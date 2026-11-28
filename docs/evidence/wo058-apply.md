@@ -80,7 +80,36 @@ Before this slice's pull request, a reviewer with fresh context, who hadn't writ
 
 ## The gate
 
-GATE-RESULTS
+On the sandbox, at the tree under test, after a pre-flight on the same tree (fmt, clippy on both toolchains, the changed crates' tests and the run cell tests):
+
+- `cargo build --workspace`, `cargo fmt --check`, and clippy with `-D warnings` on 1.98.1 and 1.85.0: clean.
+- The whole workspace's tests: 4816 passed, 0 failed, with `HATCHLING_REQUIRE_CELL=1`. `hatchling-dev audit`: all checks passed.
+- **Hand-breaks**, each caught by these tests:
+  - a target that changed written;
+  - a merge retiring nothing;
+  - a check not due;
+  - the loop rereading what it read;
+  - a failed run never read again;
+  - with Ask me, a keep kept;
+  - a merge retiring words the kept one doesn't say;
+  - a merge retiring the owner's words;
+  - a tainted correction applied;
+  - a correction spending none of the day's;
+  - a run capping nothing;
+  - a memory standing in for the owner's message;
+  - a stopped run applying;
+  - taint read only at the end;
+  - the loop forgetting what it read.
+
+  A break that didn't compile would have been reported as such, never as caught.
+- **Mutation** on the slice's changed lines, the broker's with its run cell tests (`--lib --test schedule_run`):
+  - `hatchling-core`: 2 mutants, 2 caught;
+  - `hatchling-memory`: 1, none missed;
+  - `hatchling-broker`: 123 mutants, 100 caught, 23 unviable, none missed or timed out.
+- **Found on the way, each fixed before this record:**
+  - An earlier gate missed 2 mutants: nothing failed a write partway through apply. The test with no schedule store does now.
+  - The six problems and two smaller ones the independent review found.
+  - A run cell fixture that slept: the cell's filter has no `nanosleep`, so it spins on the clock.
 
 ## Not here
 
