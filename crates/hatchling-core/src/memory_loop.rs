@@ -30,8 +30,177 @@ pub const MAX_WORDS_BYTES: usize = 2048;
 /// The most memories one merge may name.
 pub const MAX_MERGED: usize = 8;
 
-/// What a memory seat is told to do, and the shape of each claim.
-pub const ASSIGNMENT: &str = include_str!("memory_loop_assignment.txt");
+/// What a memory seat is told to do, and the shape of each claim: the head
+/// of its [`assignment`], before the rules.
+const TASK: &str = include_str!("memory_loop_assignment.txt");
+
+/// A rule a memory seat's output is held to (#792). Every refusal is one of
+/// these, and the seat's assignment says each: no check refuses what the
+/// seat wasn't told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rule {
+    /// Exactly the claims' shapes: no unknown field or claim.
+    Shape,
+    /// Claims, or no change: one of the two.
+    ClaimsOrNoChange,
+    /// At most [`seat::MAX_CLAIMS`] claims.
+    MostClaims,
+    /// Each claim cites at least one record, and at most
+    /// [`seat::MAX_CITATIONS`].
+    Cites,
+    /// Each cited handle is a record the seat was given.
+    CitesResolve,
+    /// A quote is its record's own words, exactly, at most
+    /// [`seat::MAX_QUOTE_BYTES`].
+    QuoteVerbatim,
+    /// A merge names 2 to [`MAX_MERGED`] distinct memories, the one kept
+    /// among them.
+    MergeShape,
+    /// What a merge, a correct or a check names is a memory the seat was
+    /// given.
+    TargetsMemories,
+    /// Words and reasons are not empty, and at most [`MAX_WORDS_BYTES`].
+    WordsFit,
+}
+
+impl Rule {
+    /// Every rule, in the order the assignment says them.
+    pub const ALL: [Self; 9] = [
+        Self::Shape,
+        Self::ClaimsOrNoChange,
+        Self::MostClaims,
+        Self::Cites,
+        Self::CitesResolve,
+        Self::QuoteVerbatim,
+        Self::MergeShape,
+        Self::TargetsMemories,
+        Self::WordsFit,
+    ];
+
+    /// The rule as the seat is told it.
+    #[must_use]
+    pub fn said(self) -> String {
+        match self {
+            Self::Shape => String::from(
+                "Hand back exactly the shapes above: a field or a claim they don't have is refused.",
+            ),
+            Self::ClaimsOrNoChange => String::from(
+                "Hand back claims, or no_change: true when nothing needs changing, never both or neither.",
+            ),
+            Self::MostClaims => format!("At most {} claims.", seat::MAX_CLAIMS),
+            Self::Cites => format!(
+                "Each claim cites at least one record, and at most {}.",
+                seat::MAX_CITATIONS
+            ),
+            Self::CitesResolve => {
+                String::from("Each handle you cite is one of the records you were given.")
+            }
+            Self::QuoteVerbatim => format!(
+                "A quote is its record's own words, exactly as written, at most {} bytes.",
+                seat::MAX_QUOTE_BYTES
+            ),
+            Self::MergeShape => format!(
+                "A merge names 2 to {MAX_MERGED} different memories, and the one kept is among them."
+            ),
+            Self::TargetsMemories => String::from(
+                "What a merge, a correct or a check names is a memory you were given, by its handle.",
+            ),
+            Self::WordsFit => {
+                format!("Words and reasons are not empty, and at most {MAX_WORDS_BYTES} bytes.")
+            }
+        }
+    }
+}
+
+/// What a memory seat is told to do: its task, the claims' shapes, and
+/// every rule its output is held to.
+#[must_use]
+pub fn assignment() -> String {
+    Rule::ALL
+        .iter()
+        .fold(format!("{TASK}\nThe rules, each checked: an output that breaks one is refused, and you're told which.\n"), |mut said, rule| {
+            said.push_str("- ");
+            said.push_str(&rule.said());
+            said.push('\n');
+            said
+        })
+}
+
+/// The JSON schema of a memory seat's `finish` (#792): what its tool tells
+/// the model, from the same claims [`check`] reads.
+#[must_use]
+pub fn finish_schema() -> serde_json::Value {
+    use serde_json::json;
+    let handle = json!({"type": "string", "maxLength": seat::MAX_HANDLE_BYTES});
+    let words = json!({"type": "string", "minLength": 1, "maxLength": MAX_WORDS_BYTES});
+    let cites = json!({
+        "type": "array",
+        "minItems": 1,
+        "maxItems": seat::MAX_CITATIONS,
+        "items": {
+            "type": "object",
+            "properties": {
+                "handle": handle,
+                "quote": {"type": "string", "minLength": 1, "maxLength": seat::MAX_QUOTE_BYTES},
+            },
+            "required": ["handle"],
+            "additionalProperties": false,
+        },
+    });
+    let claim = |name: &str, properties: serde_json::Value, required: &[&str]| {
+        let mut properties = properties;
+        if let Some(map) = properties.as_object_mut() {
+            map.insert(String::from("claim"), json!({"const": name}));
+            map.insert(String::from("cites"), cites.clone());
+        }
+        let mut required: Vec<&str> = required.to_vec();
+        required.extend(["claim", "cites"]);
+        json!({
+            "type": "object",
+            "properties": properties,
+            "required": required,
+            "additionalProperties": false,
+        })
+    };
+    let claims = [
+        claim(
+            "merge",
+            json!({
+                "memories": {"type": "array", "minItems": 2, "maxItems": MAX_MERGED, "uniqueItems": true, "items": handle},
+                "keep": handle,
+            }),
+            &["memories", "keep"],
+        ),
+        claim(
+            "correct",
+            json!({"memory": handle, "words": words}),
+            &["memory", "words"],
+        ),
+        claim(
+            "check",
+            json!({"memory": handle, "why": words}),
+            &["memory", "why"],
+        ),
+        claim(
+            "keep",
+            json!({
+                "words": words,
+                "kind": {"enum": ["owner", "guidance", "work", "pointer"]},
+                "why": words,
+                "how_to_apply": words,
+            }),
+            &["words", "kind"],
+        ),
+    ];
+    json!({
+        "type": "object",
+        "properties": {
+            "claims": {"type": "array", "maxItems": seat::MAX_CLAIMS, "items": {"anyOf": claims}},
+            "no_change": {"type": "boolean"},
+        },
+        "additionalProperties": false,
+    })
+}
 
 /// What a memory kept by the loop is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -108,27 +277,36 @@ impl Claim for LoopClaim {
     }
 }
 
+/// Why a claim's shape is refused: the rule it breaks, and how.
+type Broken = (Rule, String);
+
 /// Whether `said` is a memory `snapshot` holds.
-fn memory_in(said: &str, snapshot: &Snapshot) -> Result<Handle, String> {
+fn memory_in(said: &str, snapshot: &Snapshot) -> Result<Handle, Broken> {
+    let broken = |how: String| (Rule::TargetsMemories, how);
     let handle: Handle = said
         .parse()
-        .map_err(|error| format!("{said:?} isn't a handle: {error}"))?;
+        .map_err(|error| broken(format!("{said:?} isn't a handle: {error}")))?;
     if !matches!(handle, Handle::Memory(_)) {
-        return Err(format!("{handle} isn't a memory"));
+        return Err(broken(format!("{handle} isn't a memory")));
     }
     if snapshot.get(&handle).is_none() {
-        return Err(format!("{handle} isn't among the records you were given"));
+        return Err(broken(format!(
+            "{handle} isn't among the records you were given"
+        )));
     }
     Ok(handle)
 }
 
 /// Whether `words` are words a claim may carry: `what` names them.
-fn words_fit(words: &str, what: &str) -> Result<(), String> {
+fn words_fit(words: &str, what: &str) -> Result<(), Broken> {
     if words.trim().is_empty() {
-        return Err(format!("its {what} are empty"));
+        return Err((Rule::WordsFit, format!("its {what} are empty")));
     }
     if words.len() > MAX_WORDS_BYTES {
-        return Err(format!("its {what} are over {MAX_WORDS_BYTES} bytes"));
+        return Err((
+            Rule::WordsFit,
+            format!("its {what} are over {MAX_WORDS_BYTES} bytes"),
+        ));
     }
     Ok(())
 }
@@ -136,26 +314,31 @@ fn words_fit(words: &str, what: &str) -> Result<(), String> {
 impl LoopClaim {
     /// Why its targets and words aren't what its kind needs, if they
     /// aren't.
-    fn shape(&self, snapshot: &Snapshot) -> Result<(), String> {
+    fn shape(&self, snapshot: &Snapshot) -> Result<(), Broken> {
         match self {
             Self::Merge { memories, keep, .. } => {
+                let broken = |how: String| (Rule::MergeShape, how);
                 if memories.len() < 2 {
-                    return Err(String::from("a merge names at least two memories"));
+                    return Err(broken(String::from("a merge names at least two memories")));
                 }
                 if memories.len() > MAX_MERGED {
-                    return Err(format!("a merge names at most {MAX_MERGED} memories"));
+                    return Err(broken(format!(
+                        "a merge names at most {MAX_MERGED} memories"
+                    )));
                 }
                 let mut seen = Vec::with_capacity(memories.len());
                 for said in memories {
                     let handle = memory_in(said, snapshot)?;
                     if seen.contains(&handle) {
-                        return Err(format!("{handle} is named twice"));
+                        return Err(broken(format!("{handle} is named twice")));
                     }
                     seen.push(handle);
                 }
                 let kept = memory_in(keep, snapshot)?;
                 if !seen.contains(&kept) {
-                    return Err(format!("{kept}, the one kept, isn't among its memories"));
+                    return Err(broken(format!(
+                        "{kept}, the one kept, isn't among its memories"
+                    )));
                 }
                 Ok(())
             }
@@ -203,7 +386,7 @@ pub fn check(output: &str, snapshot: &Snapshot) -> Result<Checked<LoopClaim>, Re
     };
     if let Ok(finish) = serde_json::from_str::<Finish<LoopClaim>>(output) {
         for (at, claim) in finish.claims.iter().enumerate().take(seat::MAX_CLAIMS) {
-            if let Err(reason) = claim.shape(snapshot) {
+            if let Err((_, reason)) = claim.shape(snapshot) {
                 reasons.push(format!("claim {at}: {reason}"));
             }
         }

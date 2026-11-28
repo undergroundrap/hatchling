@@ -49,7 +49,7 @@ pub const fn memory_loop() -> Loop {
 pub fn packet(snapshot: &Snapshot) -> Packet {
     Packet {
         prompt: hatchling_prompt::system_prompt_for(hatchling_prompt::PromptKind::Memory),
-        assignment: hatchling_core::memory_loop::ASSIGNMENT.to_owned(),
+        assignment: hatchling_core::memory_loop::assignment(),
         records: snapshot
             .records()
             .map(|record| PacketRecord {

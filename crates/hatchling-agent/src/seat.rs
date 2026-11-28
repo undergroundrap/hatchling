@@ -68,6 +68,16 @@ pub fn check_for(seat: &str) -> Option<&'static Check> {
     }
 }
 
+/// The schema of the seat named `seat`'s `finish` (#792): its claims'
+/// shapes, as its check reads them. None for a loop with no seat.
+#[must_use]
+pub fn schema_for(seat: &str) -> Option<Value> {
+    match seat {
+        "memory" => Some(hatchling_core::memory_loop::finish_schema()),
+        _ => None,
+    }
+}
+
 /// Where the step is, shared by its `finish`.
 #[derive(Debug, Default)]
 struct Progress {
@@ -75,10 +85,12 @@ struct Progress {
     ending: Option<Ending>,
 }
 
-/// The step's tools, over `snapshot`, with `finish` checked by `check`.
+/// The step's tools, over `snapshot`, with `finish` taking `schema` and
+/// checked by `check`.
 fn registry<'a>(
     snapshot: &'a Snapshot,
     check: &'a Check,
+    schema: &'a Value,
     progress: &'a Mutex<Progress>,
 ) -> ToolRegistry<'a> {
     let mut tools = ToolRegistry::new();
@@ -87,6 +99,7 @@ fn registry<'a>(
     tools.register(Box::new(Finish {
         snapshot,
         check,
+        schema,
         progress,
     }));
     tools
@@ -98,7 +111,8 @@ pub fn offered() -> Vec<String> {
     let snapshot = Snapshot::default();
     let progress = Mutex::new(Progress::default());
     let check: &Check = &|_: &str, _: &Snapshot| Ok(());
-    let mut names: Vec<String> = registry(&snapshot, check, &progress)
+    let schema = json!({"type": "object"});
+    let mut names: Vec<String> = registry(&snapshot, check, &schema, &progress)
         .descriptions()
         .into_iter()
         .map(|tool| tool.name)
@@ -108,18 +122,19 @@ pub fn offered() -> Vec<String> {
 }
 
 /// Runs one seat step: `packet`'s prompt and assignment, its records as
-/// `snapshot`, at most `max_steps` model turns, its output held to `check`.
+/// `snapshot`, at most `max_steps` model turns, its output shaped by
+/// `schema` and held to `check`.
 #[must_use]
 pub fn run(
     model: &dyn Model,
     packet: &Packet,
     snapshot: &Snapshot,
-    check: &Check,
+    (check, schema): (&Check, &Value),
     max_steps: u32,
 ) -> Ending {
     let progress = Mutex::new(Progress::default());
     {
-        let tools = registry(snapshot, check, &progress);
+        let tools = registry(snapshot, check, schema, &progress);
         let ran = Loop::new(&tools, hatchling_loop::PromptKind::Worker)
             .with_system_prompt(packet.prompt.clone())
             .with_budget(LoopBudget { max_steps })
@@ -223,6 +238,7 @@ impl Tool for Read<'_> {
 struct Finish<'a> {
     snapshot: &'a Snapshot,
     check: &'a Check,
+    schema: &'a Value,
     progress: &'a Mutex<Progress>,
 }
 
@@ -236,7 +252,7 @@ impl Tool for Finish<'_> {
     }
 
     fn parameters_schema(&self) -> Value {
-        json!({"type": "object"})
+        self.schema.clone()
     }
 
     fn execute(&self, arguments: Value) -> Result<ToolOutput, hatchling_loop::Error> {

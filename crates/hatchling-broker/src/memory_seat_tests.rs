@@ -71,7 +71,7 @@ fn a_seats_packet_is_the_memory_kinds_prompt_the_assignment_and_its_records() {
         packet.prompt,
         hatchling_prompt::system_prompt_for(hatchling_prompt::PromptKind::Memory)
     );
-    assert_eq!(packet.assignment, hatchling_core::memory_loop::ASSIGNMENT);
+    assert_eq!(packet.assignment, hatchling_core::memory_loop::assignment());
     let handles: Vec<&str> = packet
         .records
         .iter()
