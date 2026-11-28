@@ -803,6 +803,106 @@ fn only_a_chat_run_is_told_the_builders_and_keeps_ideas() {
     assert!(run_dirs(&config.scheduler.run_root()).is_empty());
 }
 
+/// The memory loop's seat in a real cell, with the owner having said
+/// `owner` in the conversation kept: how it ended, its tally, and what its
+/// launcher and run say of themselves. `stop` asks it to stop as it starts.
+fn memory_seat(
+    name: &str,
+    owner: &str,
+    stop: bool,
+) -> (
+    hatchling_scheduler::background::Outcome,
+    Option<hatchling_broker::memory_loop::Tally>,
+    [String; 2],
+) {
+    use hatchling_broker::memory_seat::MemoryLauncher;
+    use hatchling_scheduler::background::{Launcher as _, Run as _};
+    let base = base(name);
+    let mut config = config(&base, &[]);
+    config.scheduler.conversation = base.join("conversation");
+    let key = MasterKey::generate().unwrap();
+    let store = hatchling_broker::conversation_store::ConversationStore::of(&config, &key).unwrap();
+    let said = hatchling_core::conversation::Conversation {
+        earlier: Vec::new(),
+        exchanges: vec![hatchling_core::conversation::ChatExchange {
+            user: owner.to_owned(),
+            assistant: String::from("Noted."),
+        }],
+    };
+    assert!(store.keep_if(|| true, &said, None, None).unwrap());
+    let ended = std::thread::scope(|scope| {
+        let launcher = MemoryLauncher::new(
+            CellLauncher::new(scope, &config, &key, env(&config, RUN_DEADLINE)),
+            &config,
+            &key,
+        );
+        assert!(launcher.start("ideas", false).is_err());
+        let mut run = launcher.start("memory", false).unwrap();
+        if stop {
+            run.stop();
+        }
+        let deadline = Instant::now() + RUN_DEADLINE + Duration::from_secs(10);
+        let outcome = loop {
+            if let Some(outcome) = run.poll() {
+                break outcome;
+            }
+            assert!(Instant::now() < deadline, "the seat never ended");
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        (
+            outcome,
+            run.tally(),
+            [format!("{launcher:?}"), format!("{run:?}")],
+        )
+    });
+    assert!(run_dirs(&config.scheduler.run_root()).is_empty());
+    ended
+}
+
+/// WO-058, in a real cell: the memory loop's seat is launched with its
+/// packet in its cell config, as `seat memory`, and what its cell says is
+/// checked again and judged. The fixture stands in for the agent's seat:
+/// it keeps what the owner said, quoting the exchange it was given.
+#[test]
+fn the_memory_loops_seat_runs_in_its_cell_and_its_claims_are_judged() {
+    use hatchling_broker::memory_loop::Tally;
+    use hatchling_scheduler::background::Outcome;
+    if !guard_cell_available().unwrap() {
+        return;
+    }
+    let (outcome, tally, said) = memory_seat("memory-seat", "My dog is called Rook.", false);
+    assert_eq!(outcome, Outcome::Done);
+    // Memory has no store here, so no keeps are left today: it waits.
+    assert_eq!(
+        tally,
+        Some(Tally {
+            apply: 0,
+            wait: 1,
+            dropped: 0
+        })
+    );
+    let [launcher, run] = said;
+    assert!(launcher.starts_with("MemoryLauncher"), "{launcher}");
+    assert!(
+        run.starts_with("MemoryRun") && run.contains("stopped: false"),
+        "{run}"
+    );
+}
+
+/// WO-058, in a real cell: a seat stopped as it runs (a chat run started)
+/// ends stopped, and one whose cell fails ends failed, each with no tally.
+#[test]
+fn a_memory_seat_stopped_or_failing_ends_so() {
+    use hatchling_scheduler::background::Outcome;
+    if !guard_cell_available().unwrap() {
+        return;
+    }
+    let (stopped, none, _) = memory_seat("memory-seat-stop", "hang", true);
+    let (failed, nothing, _) = memory_seat("memory-seat-fail", "fail", false);
+    assert_eq!((stopped, none), (Outcome::Stopped, None));
+    assert_eq!((failed, nothing), (Outcome::Failed, None));
+}
+
 #[test]
 fn a_run_that_never_connects_still_ends_and_cleans_up() {
     if !guard_cell_available().unwrap() {

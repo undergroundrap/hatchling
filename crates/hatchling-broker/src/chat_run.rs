@@ -922,7 +922,16 @@ pub fn chat_forever<'scope, 'env>(
         );
         match step {
             Step::Idle | Step::Running => std::thread::sleep(CHAT_POLL),
-            Step::Started | Step::Answered | Step::Undelivered => {}
+            Step::Started => {}
+            // A run ended: the background loops that wait for things to
+            // go quiet start counting again (WO-058).
+            Step::Answered | Step::Undelivered => {
+                if let Err(error) =
+                    crate::background_ops::activity(&config.scheduler, key, Timestamp::now())
+                {
+                    tracing::warn!(%error, "the background clock wasn't told of the chat");
+                }
+            }
         }
     }
 }

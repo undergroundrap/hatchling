@@ -619,3 +619,35 @@ fn the_owners_list_says_who_kept_each() {
     assert_eq!(by("kept-none"), Some((None, false)));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// WO-058: the memory loop reads every memory a run recalls, by its listed
+/// id, and counts the day's automatic keeps left as a proposal does. With
+/// no store, there's nothing to read and no keep left.
+#[test]
+fn the_memory_loop_reads_what_runs_recall_and_the_days_keeps_left() {
+    let (config, dir) = broker("loop-reads");
+    let (mut none, none_dir) = broker("loop-reads-none");
+    none.memory.root = std::path::PathBuf::new();
+    let nothing = super::recalled(&none, now()).unwrap();
+    let none_left = super::keeps_left(&none, now());
+    let id = kept_as(&propose_in(
+        &config,
+        None,
+        "task-l",
+        &Asked::about_owner("Pepper is a cat."),
+        in_chat(),
+        true,
+    ));
+    let read = super::recalled(&config, now()).unwrap();
+    let left = super::keeps_left(&config, now());
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&none_dir);
+    assert!(nothing.is_empty());
+    assert_eq!(none_left, 0);
+    let read: Vec<(&str, &str)> = read
+        .iter()
+        .map(|(listed, item)| (listed.as_str(), item.content.as_str()))
+        .collect();
+    assert_eq!(read, [(format!("user/{id}").as_str(), "Pepper is a cat.")]);
+    assert_eq!(left, MAX_AUTOMATIC_PER_DAY - 1);
+}

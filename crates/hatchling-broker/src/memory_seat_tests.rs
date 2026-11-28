@@ -1,0 +1,211 @@
+use hatchling_core::conversation::ChatExchange;
+use hatchling_core::seat::MAX_ENV_STRING_BYTES;
+use serde_json::json;
+
+use super::*;
+
+const fn no_secret(_: &str) -> bool {
+    false
+}
+
+const fn not_refused(_: &crate::memory_proposal::Checked) -> bool {
+    false
+}
+
+/// A snapshot of one exchange, numbered 7, and what it was made of.
+fn one_exchange() -> (Snapshot, Given) {
+    let exchange = ChatExchange {
+        user: String::from("My dog is called Rook."),
+        assistant: String::from("Noted."),
+    };
+    crate::memory_loop::snapshot(&[], CHAT, &[(7, exchange)])
+}
+
+/// What the broker knows of a clean conversation, inside the day.
+fn clean_facts(given: &Given) -> Facts<'_> {
+    Facts {
+        given,
+        tainted: false,
+        keeps_left: 20,
+        now: 1_795_000_000,
+        holds_secret: &no_secret,
+        refused: &not_refused,
+    }
+}
+
+/// A cell's line for a step that finished with `output`.
+fn finished(output: &serde_json::Value, repaired: bool) -> String {
+    json!({"ending": "finished", "output": output.to_string(), "repaired": repaired}).to_string()
+}
+
+fn keep() -> serde_json::Value {
+    json!({"claims": [{
+        "claim": "keep",
+        "words": "The owner has a dog called Rook.",
+        "kind": "owner",
+        "cites": [{"handle": "message:chat/7-owner", "quote": "My dog is called Rook."}],
+    }]})
+}
+
+#[test]
+fn the_memory_loop_waits_for_an_hour_of_quiet_after_a_chat() {
+    let memory = memory_loop();
+    assert_eq!(memory.name, "memory");
+    assert!(memory.needs_activity);
+    assert!(matches!(
+        memory.cadence,
+        Cadence::AfterActivity { quiet_secs: 3600 }
+    ));
+}
+
+#[test]
+fn a_seats_packet_is_the_memory_kinds_prompt_the_assignment_and_its_records() {
+    let (snapshot, _) = one_exchange();
+    let packet = packet(&snapshot);
+    assert_eq!(
+        packet.prompt,
+        hatchling_prompt::system_prompt_for(hatchling_prompt::PromptKind::Memory)
+    );
+    assert_eq!(packet.assignment, hatchling_core::memory_loop::ASSIGNMENT);
+    let handles: Vec<&str> = packet
+        .records
+        .iter()
+        .map(|record| record.handle.as_str())
+        .collect();
+    // In the snapshot's order: by handle.
+    assert_eq!(handles, ["message:chat/7-agent", "message:chat/7-owner"]);
+    assert_eq!(
+        packet.snapshot().unwrap(),
+        snapshot,
+        "the cell reads what was given"
+    );
+    let env = packet.env().unwrap();
+    assert!(
+        env.iter()
+            .all(|(name, value)| name.len() + value.len() + 2 <= MAX_ENV_STRING_BYTES)
+    );
+}
+
+#[test]
+fn a_finished_steps_claims_are_checked_again_and_judged() {
+    let (snapshot, given) = one_exchange();
+    let facts = clean_facts(&given);
+    let applies = Tally {
+        apply: 1,
+        wait: 0,
+        dropped: 0,
+    };
+    assert_eq!(
+        judged(&finished(&keep(), false), &snapshot, &facts),
+        Ok((applies, false))
+    );
+    assert_eq!(
+        judged(&format!("{}\n", finished(&keep(), true)), &snapshot, &facts),
+        Ok((applies, true)),
+        "its line, as the cell prints it"
+    );
+    let tainted = Facts {
+        tainted: true,
+        ..clean_facts(&given)
+    };
+    assert_eq!(
+        judged(&finished(&keep(), false), &snapshot, &tainted),
+        Ok((
+            Tally {
+                apply: 0,
+                wait: 1,
+                dropped: 0,
+            },
+            false
+        ))
+    );
+    assert_eq!(
+        judged(
+            &finished(&json!({"no_change": true}), false),
+            &snapshot,
+            &facts
+        ),
+        Ok((Tally::default(), false))
+    );
+}
+
+#[test]
+fn a_step_that_came_to_nothing_says_why_without_its_text() {
+    let (snapshot, given) = one_exchange();
+    let facts = clean_facts(&given);
+    let invented = json!({"claims": [{
+        "claim": "keep",
+        "words": "The owner's secret word is swordfish.",
+        "kind": "owner",
+        "cites": [{"handle": "message:chat/9-owner", "quote": "swordfish"}],
+    }]});
+    let refused = judged(&finished(&invented, false), &snapshot, &facts).unwrap_err();
+    assert!(
+        refused.starts_with("the broker refused its output, for "),
+        "{refused}"
+    );
+    let failed = json!({"ending": "failed", "reasons": ["swordfish", "again"]}).to_string();
+    let unfinished = json!({"ending": "unfinished"}).to_string();
+    let off = json!({"ending": "applied", "output": "swordfish"}).to_string();
+    let said = [
+        refused,
+        judged(&failed, &snapshot, &facts).unwrap_err(),
+        judged(&unfinished, &snapshot, &facts).unwrap_err(),
+        judged(&off, &snapshot, &facts).unwrap_err(),
+        judged("swordfish", &snapshot, &facts).unwrap_err(),
+    ];
+    assert_eq!(
+        said[1..],
+        [
+            String::from("its output was refused twice, for 2 reasons"),
+            String::from("it never handed anything back"),
+            String::from("its cell didn't say how its step ended"),
+            String::from("its cell didn't say how its step ended"),
+        ]
+    );
+    assert!(said.iter().all(|reason| !reason.contains("swordfish")));
+}
+
+#[test]
+fn a_seat_runs_as_a_scheduled_run_with_no_grants_and_no_follow_up() {
+    let request = crate::run_launcher::seat_request(LOOP, true);
+    assert_eq!(request.schedule_id, "background-memory");
+    assert_eq!(request.task, "memory");
+    assert!(request.grants.is_empty());
+    assert!(request.missed);
+    assert!(!request.chat);
+    assert!(request.history.is_empty() && request.earlier.is_empty() && request.records.is_empty());
+    let mut config = crate::api_auth::tests::owner_config(None);
+    config.scheduler.root = std::path::PathBuf::from("/var/lib/hatchling/schedules");
+    let scoped = crate::run_launcher::scoped_config(
+        &config,
+        &request,
+        "run-token",
+        "/run/broker.sock".parse().unwrap(),
+    );
+    assert!(
+        scoped.scheduler.followup.is_some(),
+        "a scheduled run's may ask"
+    );
+    let seat = crate::run_launcher::seat_config(
+        &config,
+        &request,
+        "run-token",
+        "/run/broker.sock".parse().unwrap(),
+    );
+    assert!(seat.scheduler.followup.is_none());
+    assert!(seat.vault.grants.is_empty());
+    assert!(seat.memory.grants.is_empty());
+    assert!(seat.egress.grants.is_empty());
+    assert!(seat.goals.grants.is_empty());
+    assert!(seat.channels.is_empty());
+}
+
+#[test]
+fn the_loops_clock_is_this_machines() {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    assert!(unix_now().abs_diff(now) < 60);
+}

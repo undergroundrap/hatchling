@@ -301,3 +301,27 @@ fn the_bounds_are_what_they_say() {
     assert_eq!(MAX_WORDS_BYTES, 2048);
     assert_eq!(MAX_MERGED, 8);
 }
+
+#[test]
+fn the_assignment_gives_each_claims_shape_and_fits_a_brief() {
+    for said in [
+        "\"claim\": \"merge\"",
+        "\"claim\": \"correct\"",
+        "\"claim\": \"check\"",
+        "\"claim\": \"keep\"",
+        "\"memories\"",
+        "\"keep\": \"the one whose words stay\"",
+        "\"how_to_apply\"",
+        "\"no_change\": true",
+        "\"quote\"",
+        "seat_records",
+        "seat_read",
+    ] {
+        assert!(ASSIGNMENT.contains(said), "{said}");
+    }
+    for kind in ["owner", "guidance", "work", "pointer"] {
+        assert!(ASSIGNMENT.contains(&format!("\"{kind}\"")), "{kind}");
+    }
+    assert!(!ASSIGNMENT.contains("remove"), "there is no remove");
+    assert!(ASSIGNMENT.len() <= seat::MAX_BRIEF_BYTES);
+}

@@ -465,6 +465,45 @@ pub fn scoped_config(
     run
 }
 
+/// The most model turns a background loop's seat takes (WO-058): enough to
+/// list its records, read them a few at a turn, finish and take its repair.
+pub const SEAT_STEPS: u32 = 24;
+
+/// The request a background loop's seat runs as: the loop's name as its
+/// task, no grants, nothing of the conversation, due now.
+#[must_use]
+pub fn seat_request(name: &str, missed: bool) -> RunRequest {
+    RunRequest {
+        schedule_id: format!("background-{name}"),
+        task: name.to_owned(),
+        grants: Vec::new(),
+        due: Timestamp::now(),
+        missed,
+        channel: hatchling_channel::ChannelId::local().0,
+        depth: 0,
+        event: None,
+        space: None,
+        feed: None,
+        chat: false,
+        history: Vec::new(),
+        earlier: Vec::new(),
+        records: Vec::new(),
+    }
+}
+
+/// A seat's session: a scheduled run's for `request`, with no follow-up.
+#[must_use]
+pub fn seat_config(
+    config: &Config,
+    request: &RunRequest,
+    token: &str,
+    socket: SocketPath,
+) -> Config {
+    let mut run = scoped_config(config, request, token, socket);
+    run.scheduler.followup = None;
+    run
+}
+
 /// The spaces a run of `request` may use: a space task's run its own space
 /// and no other, and any other run none at all.
 fn run_spaces(config: &Config, request: &RunRequest) -> SpaceConfig {
@@ -624,6 +663,28 @@ impl<'scope> Launcher for CellLauncher<'scope, '_> {
 }
 
 impl<'scope> CellLauncher<'scope, '_> {
+    /// Starts the seat of the background loop `name` (WO-058) in a fresh
+    /// cell, its `packet` in its cell config, ended by `hit`.
+    ///
+    /// Its session is a scheduled run's with no grants, and it can't ask
+    /// for a follow-up: the seat reads what it's given and hands back one
+    /// output.
+    pub(crate) fn launch_seat(
+        &self,
+        name: &str,
+        packet: hatchling_core::seat::Packet,
+        missed: bool,
+        hit: HeldHit,
+    ) -> Result<CellRun<'scope>, String> {
+        let request = seat_request(name, missed);
+        let mut run = scheduled_run(self.config, &request);
+        run.seat = Some(packet);
+        run.max_steps = Some(SEAT_STEPS);
+        self.launch_cell(&request.schedule_id, run, hit, |token, socket| {
+            seat_config(self.config, &request, token, socket)
+        })
+    }
+
     /// Starts `run` in a fresh cell with a connection of its own, serving
     /// its session under the configuration `scoped` makes from the run's
     /// token and the broker's socket path (which no run binds). Shared by
@@ -1285,6 +1346,11 @@ pub fn dispatch_forever<'scope, 'env>(
 ) -> ! {
     // Feed runs are answered by the broker; every other run
     // gets its own cell.
+    let memory = crate::memory_seat::MemoryLauncher::new(
+        CellLauncher::new(scope, config, key, env.clone()),
+        config,
+        key,
+    );
     let launcher =
         crate::feed_run::FeedLauncher::new(config, CellLauncher::new(scope, config, key, env));
     let mut dispatcher = Dispatcher::default();
@@ -1294,9 +1360,10 @@ pub fn dispatch_forever<'scope, 'env>(
     // fails leaves them claimed or running, which the dispatcher skips.
     hold_in_flight(config, key);
     // Hatchling's own background loops (WO-054), after the owner's
-    // schedules on each tick. None is registered yet: the first comes with
-    // the seat runner, and until then the clock records the broker's uptime.
-    let mut background = hatchling_scheduler::background::Clock::new(Vec::new());
+    // schedules on each tick: the memory loop (WO-058). The clock also
+    // records the broker's uptime.
+    let mut background =
+        hatchling_scheduler::background::Clock::new(crate::background_ops::loops());
     loop {
         std::thread::sleep(until_next_tick(Timestamp::now()));
         match dispatch_once(
@@ -1319,7 +1386,7 @@ pub fn dispatch_forever<'scope, 'env>(
             &config.scheduler,
             key,
             hub,
-            &crate::background_ops::NoLoops,
+            &memory,
             Timestamp::now(),
         ) {
             Ok(report) => tracing::debug!(?report, "background tick"),

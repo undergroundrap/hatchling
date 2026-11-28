@@ -845,6 +845,51 @@ fn list(store: &MemoryStore, principal: &MemoryPrincipal, now: u64) -> KeptResul
     KeptResult::Listed { kept }
 }
 
+/// Every item a run recalls, by its listed id, `<scope>/<id>`: what the
+/// memory loop reads (WO-058). None when the operator gave memory no store.
+///
+/// # Errors
+///
+/// Why the store can't be read.
+pub(crate) fn recalled(
+    config: &Config,
+    now: u64,
+) -> Result<Vec<(String, hatchling_memory::MemoryItem)>, String> {
+    if config.memory.root.as_os_str().is_empty() {
+        return Ok(Vec::new());
+    }
+    let (principal, store) = open(config).map_err(|error| error.to_string())?;
+    let recall: Tag = RECALL_TAG
+        .parse()
+        .map_err(|_| String::from("the recall tag is invalid"))?;
+    let mut recalled = Vec::new();
+    for name in ["user", "project"] {
+        let scope = crate::memory_ops::bind_scope(name, &principal)?;
+        let items = store
+            .recall_by_tag(&principal, &scope, &recall, now)
+            .map_err(|error| error.to_string())?;
+        recalled.extend(
+            items
+                .into_iter()
+                .map(|item| (format!("{name}/{}", item.id), item)),
+        );
+    }
+    Ok(recalled)
+}
+
+/// How many more memories may be kept automatically in the day to `now`
+/// (WO-057's [`MAX_AUTOMATIC_PER_DAY`]): none when the store can't be read.
+pub(crate) fn keeps_left(config: &Config, now: u64) -> usize {
+    open(config).map_or(0, |(principal, store)| {
+        MAX_AUTOMATIC_PER_DAY.saturating_sub(kept_automatically_since(
+            &store,
+            &principal,
+            now.saturating_sub(DAY_SECS),
+            now,
+        ))
+    })
+}
+
 /// A listed id, `<scope>/<id>`, bound for `principal`: `None` for anything
 /// else.
 fn parse_kept_id(raw: &str, principal: &MemoryPrincipal) -> Option<(MemoryScope, MemoryId)> {
