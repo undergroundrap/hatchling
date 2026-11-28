@@ -472,6 +472,12 @@ fn the_finish_schema_is_the_claims_shapes() {
             .and_then(serde_json::Value::as_str)
             .unwrap();
         names.push(name);
+        // Strict: the model is told no field but these.
+        assert_eq!(
+            claim.get("additionalProperties"),
+            Some(&json!(false)),
+            "{name}"
+        );
         let full = instance_of(claim);
         // Every field the schema gives is one the claim reads.
         serde_json::from_value::<LoopClaim>(full.clone())
@@ -513,6 +519,7 @@ fn the_finish_schema_is_the_claims_shapes() {
         }
     }
     assert_eq!(names, ["merge", "correct", "check", "keep"]);
+    assert_eq!(schema.get("additionalProperties"), Some(&json!(false)));
     assert_eq!(
         schema.pointer("/properties/claims/maxItems"),
         Some(&json!(seat::MAX_CLAIMS))
@@ -528,4 +535,30 @@ fn the_finish_schema_is_the_claims_shapes() {
     let finish: serde_json::Value =
         json!({"claims": [instance_of(claims.first().unwrap())], "no_change": false});
     assert!(serde_json::from_value::<Finish<LoopClaim>>(finish).is_ok());
+}
+
+#[test]
+fn each_rule_says_its_own_limits() {
+    let said: Vec<String> = Rule::ALL.iter().map(|rule| rule.said()).collect();
+    let mut distinct = said.clone();
+    distinct.sort();
+    distinct.dedup();
+    assert_eq!(
+        distinct.len(),
+        said.len(),
+        "each rule says something of its own"
+    );
+    for (rule, words) in [
+        (Rule::MostClaims, seat::MAX_CLAIMS.to_string()),
+        (Rule::Cites, seat::MAX_CITATIONS.to_string()),
+        (Rule::QuoteVerbatim, seat::MAX_QUOTE_BYTES.to_string()),
+        (Rule::MergeShape, MAX_MERGED.to_string()),
+        (Rule::WordsFit, MAX_WORDS_BYTES.to_string()),
+        (Rule::ClaimsOrNoChange, String::from("no_change")),
+        (Rule::Shape, String::from("refused")),
+        (Rule::CitesResolve, String::from("records you were given")),
+        (Rule::TargetsMemories, String::from("memory")),
+    ] {
+        assert!(rule.said().contains(&words), "{rule:?}: {}", rule.said());
+    }
 }
