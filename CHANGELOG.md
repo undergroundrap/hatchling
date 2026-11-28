@@ -8,6 +8,8 @@ Each pull request adds its line under **Unreleased**. When a version is cut, tha
 
 ### Added
 
+- **Hatchling reads over its memory after you chat** ([WO-058](docs/workorders/workorder-058-memory-loop.md), slice 1). An hour after your last chat, Hatchling's first background loop runs once. Its model reads the memories the agent recalls and the conversation kept, and proposes what to merge, correct, check or keep, each citing what it read. Hatchling checks every proposal again and decides what it would do: apply it, wait for you, or drop it. For now it changes nothing: its log says only how many of each, never the words. It runs in a cell of its own with no grants, never while a chat run is going, and it uses your model, so it spends a run's tokens. It doesn't run when there's been no chat since it last ran. Not in any release.
+
 - **Your say over automatic memory, in the app** ([WO-057](docs/workorders/workorder-057-automatic-memory.md), slice 3).
   - Settings and the Memory page have one switch: "Keep what you tell it automatically". Off, the agent asks you first every time, as before.
   - The chat's "Remembered: …" notice for a memory kept automatically has a "Forget it" choice under it: one press, and the agent isn't given it from your next message on.
