@@ -34,17 +34,35 @@ The background clock runs its first loop. Each run's claims are judged and count
   - a seat's packet is the memory kind's prompt, the assignment and its records, read back by the cell as given, within its strings;
   - a finished step's claims are checked again and judged: a keep quoting the owner applies, waits when the conversation read from outside, and no change counts nothing;
   - a step that came to nothing says why without its text: an invented handle, refused twice, unfinished, off the form, not an ending at all;
-  - a seat runs as a scheduled run with no grants and no follow-up, where a scheduled run's may ask for one.
+  - a seat runs as a scheduled run with no grants and no follow-up, where a scheduled run's may ask for one;
+  - the loop's clock is this machine's.
+- **`memory_keep`:** the loop reads every memory a run recalls, by its listed id, and the day's keeps left count down as automatic keeps are made. With no store, there's nothing to read and no keep left.
 - **`background_ops`:** a chat makes the memory loop due an hour later, and the clock starts it then, not a second before; with no store, a chat tells no clock.
 - **`conversation_store`:** the loop reads each exchange with its number, oldest first, the numbers going on across a new conversation, and reading changes nothing.
 - **End to end, in a real cell** (`tests/schedule_run.rs`). The run fixture stands in for the agent's seat: it reads its packet from its environment and keeps what the owner said, quoting it.
   - The launcher starts it as `seat memory` with the conversation kept.
   - What it says is checked again and judged: the run is done, and its one keep would wait, since memory has no store and so no keeps are left.
   - A loop with no seat doesn't start, and the run's directory is gone after.
+  - A seat stopped as it runs (a chat run started) ends stopped, and one whose cell fails ends failed, each with no tally. The fixture hangs or exits 5 when the owner said `hang` or `fail`.
 
 ## The gate
 
-GATE-RESULTS
+On the sandbox:
+
+- `cargo build --workspace`, `cargo fmt --check`, and clippy with `-D warnings` on 1.98.1 and 1.85.0: clean.
+- The whole workspace's tests: 4795 passed, 0 failed, with `HATCHLING_REQUIRE_CELL=1`. `hatchling-dev audit`: all checks passed.
+- **Hand-breaks**, each caught by these tests:
+  - the cell's word taken off its form;
+  - a refusal carrying its text;
+  - the loop running with nothing new;
+  - the quiet not an hour;
+  - a seat speaking with a worker's prompt;
+  - a seat able to ask for a follow-up;
+  - a chat telling the clock nothing.
+- **Mutation** on the changed lines, with the broker's run cell tests (`--lib --test schedule_run`), since only a real cell reaches the launcher:
+  - `hatchling-core`: 12 mutants, 7 caught, 5 unviable;
+  - `hatchling-broker`: 44 mutants, 20 caught, 15 unviable, 9 missed. Nothing tested reading memories or the day's keeps left, the loop's clock, a seat stopped or failing, or what the launcher and run say of themselves.
+  - The tests above for each were added, and the broker's rerun was 35 mutants, 22 caught, 13 unviable, none missed. The 18 run cell tests pass, and clippy is clean on both toolchains across the workspace.
 
 ## Not here
 

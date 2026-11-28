@@ -200,3 +200,12 @@ fn a_seat_runs_as_a_scheduled_run_with_no_grants_and_no_follow_up() {
     assert!(seat.goals.grants.is_empty());
     assert!(seat.channels.is_empty());
 }
+
+#[test]
+fn the_loops_clock_is_this_machines() {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    assert!(unix_now().abs_diff(now) < 60);
+}

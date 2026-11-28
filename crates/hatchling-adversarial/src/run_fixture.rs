@@ -4,7 +4,8 @@
 //! (WO-058): it reads its packet from its environment, keeps what the
 //! owner said in the first exchange it was given, quoting it, and prints
 //! how its step ended, as the agent's `seat` command does. It exits 3 when
-//! its packet isn't all there, and 4 when its loop isn't `memory`.
+//! its packet isn't all there, and 4 when its loop isn't `memory`. When the
+//! owner said `hang`, it never ends; when they said `fail`, it exits 5.
 //!
 //! The broker's run launcher starts it in place of the agent, inside a
 //! real run cell, as `run <task>`. It reports what the run can see and do
@@ -113,6 +114,13 @@ fn seat(out: &mut impl std::io::Write) -> ExitCode {
         .records
         .iter()
         .find(|record| record.handle.starts_with("message:") && record.handle.ends_with("-owner"));
+    match owner.map(|record| record.text.as_str()) {
+        Some("hang") => loop {
+            std::hint::spin_loop();
+        },
+        Some("fail") => return ExitCode::from(5),
+        _ => {}
+    }
     let output = owner.map_or_else(
         || serde_json::json!({"no_change": true}),
         |record| {
