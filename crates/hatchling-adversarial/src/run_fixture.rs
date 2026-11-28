@@ -1,5 +1,11 @@
 //! `hatchling-run-fixture`: a test program for scheduled runs (-2).
 //!
+//! Started as `seat <loop>`, it stands in for a background loop's seat
+//! (WO-058): it reads its packet from its environment, keeps what the
+//! owner said in the first exchange it was given, quoting it, and prints
+//! how its step ended, as the agent's `seat` command does. It exits 3 when
+//! its packet isn't all there, and 4 when its loop isn't `memory`.
+//!
 //! The broker's run launcher starts it in place of the agent, inside a
 //! real run cell, as `run <task>`. It reports what the run can see and do
 //! through its own connection, one line per fact, which the dispatcher
@@ -76,6 +82,40 @@ const HELD: &str = "the-value-this-run-was-told";
 /// A chat turn's view of the conversation (WO-026): what it was given,
 /// as given, without connecting. What the owner said earlier follows,
 /// when it was given any.
+/// A memory seat's step: a keep of what the owner said first, quoting it,
+/// or no change when it was given nothing they said.
+fn seat(out: &mut impl std::io::Write) -> ExitCode {
+    if std::env::args().nth(2).as_deref() != Some("memory") {
+        return ExitCode::from(4);
+    }
+    let Ok(packet) = hatchling_core::seat::Packet::from_env(|name| std::env::var(name).ok()) else {
+        return ExitCode::from(3);
+    };
+    let owner = packet
+        .records
+        .iter()
+        .find(|record| record.handle.starts_with("message:") && record.handle.ends_with("-owner"));
+    let output = owner.map_or_else(
+        || serde_json::json!({"no_change": true}),
+        |record| {
+            serde_json::json!({"claims": [{
+                "claim": "keep",
+                "words": format!("The owner said: {}", record.text),
+                "kind": "owner",
+                "cites": [{"handle": record.handle, "quote": record.text}],
+            }]})
+        },
+    );
+    let ended = hatchling_core::seat::Ended::Finished {
+        output: output.to_string(),
+        repaired: false,
+    };
+    match serde_json::to_string(&ended) {
+        Ok(line) if writeln!(out, "{line}").and_then(|()| out.flush()).is_ok() => ExitCode::SUCCESS,
+        _ => ExitCode::from(2),
+    }
+}
+
 fn history(out: &mut impl std::io::Write) -> ExitCode {
     let env = |key: &str| std::env::var(key).unwrap_or_default();
     let mut line = format!(
@@ -134,6 +174,9 @@ fn spin_on_vault_channel(name: &str) -> ! {
 fn main() -> ExitCode {
     let task = std::env::args().skip(2).collect::<Vec<_>>().join(" ");
     let mut out = std::io::stdout().lock();
+    if std::env::args().nth(1).as_deref() == Some("seat") {
+        return seat(&mut out);
+    }
     if task == "noconnect" {
         return ExitCode::SUCCESS;
     }

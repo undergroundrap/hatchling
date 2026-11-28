@@ -30,6 +30,9 @@ pub const MAX_WORDS_BYTES: usize = 2048;
 /// The most memories one merge may name.
 pub const MAX_MERGED: usize = 8;
 
+/// What a memory seat is told to do, and the shape of each claim.
+pub const ASSIGNMENT: &str = include_str!("memory_loop_assignment.txt");
+
 /// What a memory kept by the loop is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]

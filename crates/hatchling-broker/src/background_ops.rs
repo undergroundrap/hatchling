@@ -6,8 +6,8 @@
 //! from every schedule's: a schedule op can't name it, and it holds no
 //! text, only due times, outcomes and gaps.
 //!
-//! No loop is registered yet: the first, memory reconciliation, comes with
-//! the seat runner. Until then each tick records the broker's
+//! Its loops ([`loops`]): memory reconciliation (WO-058), an hour after the
+//! owner's last chat ([`activity`]). Each tick also records the broker's
 //! uptime, so a gap shows when Hatchling was stopped or the machine slept.
 
 use std::sync::{Mutex, PoisonError};
@@ -15,7 +15,9 @@ use std::sync::{Mutex, PoisonError};
 use hatchling_channel::LocalHub;
 use hatchling_core::ui::StoppedView;
 use hatchling_scheduler::Timestamp;
-use hatchling_scheduler::background::{Clock, Gate, Launcher, Outcome, Report, Run, State, Store};
+use hatchling_scheduler::background::{
+    Clock, Gate, Launcher, Loop, Outcome, Report, Run, State, Store,
+};
 use hatchling_vault::{OpensStores, SealedVault};
 
 use crate::schedule_ops::{read_json, write_json};
@@ -93,6 +95,29 @@ impl Launcher for NoLoops {
     fn start(&self, name: &str, _missed: bool) -> Result<NoRun, String> {
         Err(format!("no background loop named {name:?} can run yet"))
     }
+}
+
+/// The background loops the clock runs: the memory loop (WO-058).
+#[must_use]
+pub fn loops() -> Vec<Loop> {
+    vec![crate::memory_seat::memory_loop()]
+}
+
+/// There was activity at `now` that the loops run on: a chat run ended.
+/// Nothing when the broker has no schedule store.
+///
+/// # Errors
+///
+/// Returns [`Error`] when the store can't be read or written.
+pub fn activity(
+    scheduler: &SchedulerConfig,
+    key: &dyn OpensStores,
+    now: Timestamp,
+) -> Result<(), Error> {
+    if !scheduler.enabled() {
+        return Ok(());
+    }
+    Clock::<NoRun>::new(loops()).activity(now, &SealedBackgroundStore::new(&scheduler.root, key))
 }
 
 /// What holds background work back now: a run in flight for the chat
@@ -258,6 +283,60 @@ mod tests {
         assert_eq!(kept.gaps, vec![gap]);
         assert_eq!(kept.seen, Some(later));
         assert!(sealed.is_err(), "read under another key");
+    }
+
+    /// Starts loops by name, and says which it was asked for.
+    #[derive(Debug, Default)]
+    struct Starts(Mutex<Vec<String>>);
+
+    impl Launcher for Starts {
+        type Run = NoRun;
+
+        fn start(&self, name: &str, _missed: bool) -> Result<NoRun, String> {
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(name.to_owned());
+            Ok(NoRun)
+        }
+    }
+
+    /// WO-058: a chat run's end is activity. The memory loop is due an hour
+    /// after the last, and the clock starts it then, not a second before.
+    #[test]
+    fn the_memory_loop_starts_after_an_hour_of_quiet_after_a_chat() {
+        let root = root("activity");
+        let key = MasterKey::generate().unwrap();
+        let config = config(&root);
+        let starts = Starts::default();
+        let mut clock = Clock::new(loops());
+        let _ = tick_once(&mut clock, &config, &key, None, &starts, at(T0)).unwrap();
+        activity(&config, &key, at(T0)).unwrap();
+        let kept = SealedBackgroundStore::new(&root, &key).read();
+        let mut early = Vec::new();
+        for second in [T0 + 60, T0 + 3599] {
+            let _ = tick_once(&mut clock, &config, &key, None, &starts, at(second)).unwrap();
+            early.push(starts.0.lock().unwrap().len());
+        }
+        let _ = tick_once(&mut clock, &config, &key, None, &starts, at(T0 + 3600)).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        let names: Vec<&str> = loops().iter().map(|each| each.name).collect();
+        assert_eq!(names, ["memory"]);
+        let memory = kept.unwrap().loops.get("memory").cloned().unwrap();
+        assert_eq!(memory.activity, Some(T0));
+        assert_eq!(memory.due, Some(T0 + 3600));
+        assert_eq!(early, [0, 0]);
+        assert_eq!(*starts.0.lock().unwrap(), ["memory"]);
+    }
+
+    /// With no schedule store, a chat tells no clock.
+    #[test]
+    fn no_store_no_activity() {
+        let key = MasterKey::generate().unwrap();
+        let mut config = config(&root("no-activity"));
+        config.root = std::path::PathBuf::new();
+        assert!(activity(&config, &key, at(T0)).is_ok());
+        assert!(!config.root.exists());
     }
 
     /// The owner's switches are kept: off as a whole, and loop by loop.

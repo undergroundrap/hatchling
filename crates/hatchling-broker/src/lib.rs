@@ -114,6 +114,7 @@ pub mod memory_mode;
 pub mod memory_ops;
 pub mod memory_proposal;
 pub mod memory_sealed;
+pub mod memory_seat;
 pub mod model_choice;
 pub mod model_switch;
 pub mod model_window;

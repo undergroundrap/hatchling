@@ -121,7 +121,7 @@ No session protocol change: the seat's packet rides in its cell config, as a run
    - **1a, what needs no cell:** `PromptKind::Memory` and its adapted section, the four claims' schema and check, the broker's rule for each claim, the fingerprint and the snapshot.
    - **1b, running it,** in two parts:
      - **1b-i, the seat's cell:** the packet in the cell config (`ScheduledRun.seat`, three environment strings) and the agent's `seat` command, which prints how its step ended.
-     - **1b-ii, launching it:** the clock's `memory` loop with activity, the launcher, and the gate record. Each run's claims are counted and logged as "would apply", "would wait" or "dropped". This proves the runner end to end before anything changes memory.
+     - **1b-ii, launching it:** the clock's `memory` loop with activity, the launcher, and the gate record. Each run's claims are counted and logged as "would apply", "would wait" or "dropped". This proves the runner end to end before anything changes memory. Each run reads the whole conversation kept: the mark of what it last read moves only when slice 2 applies what it read.
 2. **Apply:** each claim's rule above, the queue for what waits, `stale` on a changed target, and the record's `merged`.
 3. **The app:** the report, the labels and the switch (UI v20).
 4. **A real-model trial on the demo,** with the maintainer's yes: seeded duplicates merge, a moved city is corrected or waits, a stale fact is asked about, a page's injected "remember …" is dropped. Then close.
@@ -149,6 +149,7 @@ Each slice commits its evidence under `docs/evidence/`.
 
 - Slice 1a, the claims and the rule: [wo058-claims.md](../evidence/wo058-claims.md).
 - Slice 1b-i, the seat's cell: [wo058-seat-command.md](../evidence/wo058-seat-command.md).
+- Slice 1b-ii, launching it: [wo058-seat-launch.md](../evidence/wo058-seat-launch.md).
 
 ## Notes
 

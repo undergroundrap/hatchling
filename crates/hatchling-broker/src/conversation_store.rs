@@ -365,6 +365,33 @@ impl<'k> ConversationStore<'k> {
         })
     }
 
+    /// The exchanges kept, each with its number, oldest first: what the
+    /// memory loop reads (WO-058). Nothing is changed: a conversation still
+    /// in an older store's slots is read where it is.
+    ///
+    /// # Errors
+    ///
+    /// Why it can't be read.
+    pub fn numbered(&self) -> Result<Vec<(u64, ChatExchange)>, String> {
+        let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+        let vault = self.vault()?;
+        let Some(index) = Self::read_index(&vault)? else {
+            return Ok(Vec::new());
+        };
+        (index.next.saturating_sub(index.kept)..index.next)
+            .map(|number| {
+                let [user, assistant] = Self::sides(slot(number, index.slots));
+                Ok((
+                    number,
+                    ChatExchange {
+                        user: Self::read_side(&vault, &user)?,
+                        assistant: Self::read_side(&vault, &assistant)?,
+                    },
+                ))
+            })
+            .collect()
+    }
+
     /// Moves a conversation kept in `index`'s slots to [`SLOTS`], its
     /// `exchanges` read: each is written again, numbered from
     /// `index.slots` on, so in a slot the old index never names; then the
@@ -809,6 +836,29 @@ mod tests {
                 &Secret::new(bytes.to_vec()).unwrap(),
             )
             .unwrap();
+    }
+
+    /// WO-058: the memory loop reads each exchange kept with its number,
+    /// the oldest first, and the numbers go on across a new conversation.
+    /// Reading changes nothing.
+    #[test]
+    fn the_memory_loop_reads_each_exchange_with_its_number() {
+        let (config, _scratch, key) = kept("numbered");
+        let store = ConversationStore::of(&config, &key).unwrap();
+        assert_eq!(store.numbered().unwrap(), Vec::new());
+        let first = [exchange("a", "b"), exchange("c", "d")];
+        let _ = keep_all(&store, &first);
+        let before = held(&config, &key);
+        let read = store.numbered().unwrap();
+        let after = held(&config, &key);
+        store.start_new(|| {}).unwrap();
+        let fresh = store.numbered().unwrap();
+        let _ = keep_all(&store, &[exchange("e", "f")]);
+        let next = store.numbered().unwrap();
+        assert_eq!(read, vec![(0, first[0].clone()), (1, first[1].clone())]);
+        assert_eq!(after, before, "reading changes nothing");
+        assert_eq!(fresh, Vec::new());
+        assert_eq!(next, vec![(2, exchange("e", "f"))]);
     }
 
     /// WO-057: the chat's store marks the conversation a run was sent in

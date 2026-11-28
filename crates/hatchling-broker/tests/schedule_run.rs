@@ -803,6 +803,61 @@ fn only_a_chat_run_is_told_the_builders_and_keeps_ideas() {
     assert!(run_dirs(&config.scheduler.run_root()).is_empty());
 }
 
+/// WO-058, in a real cell: the memory loop's seat is launched with its
+/// packet in its cell config, as `seat memory`, and what its cell says is
+/// checked again and judged. The fixture stands in for the agent's seat:
+/// it keeps what the owner said, quoting the exchange it was given.
+#[test]
+fn the_memory_loops_seat_runs_in_its_cell_and_its_claims_are_judged() {
+    use hatchling_broker::memory_loop::Tally;
+    use hatchling_broker::memory_seat::MemoryLauncher;
+    use hatchling_scheduler::background::{Launcher as _, Outcome, Run as _};
+    if !guard_cell_available().unwrap() {
+        return;
+    }
+    let base = base("memory-seat");
+    let mut config = config(&base, &[]);
+    config.scheduler.conversation = base.join("conversation");
+    let key = MasterKey::generate().unwrap();
+    let store = hatchling_broker::conversation_store::ConversationStore::of(&config, &key).unwrap();
+    let said = hatchling_core::conversation::Conversation {
+        earlier: Vec::new(),
+        exchanges: vec![hatchling_core::conversation::ChatExchange {
+            user: String::from("My dog is called Rook."),
+            assistant: String::from("Noted."),
+        }],
+    };
+    assert!(store.keep_if(|| true, &said, None, None).unwrap());
+    let (outcome, tally) = std::thread::scope(|scope| {
+        let launcher = MemoryLauncher::new(
+            CellLauncher::new(scope, &config, &key, env(&config, RUN_DEADLINE)),
+            &config,
+            &key,
+        );
+        assert!(launcher.start("ideas", false).is_err());
+        let mut run = launcher.start("memory", false).unwrap();
+        let deadline = Instant::now() + RUN_DEADLINE;
+        let outcome = loop {
+            if let Some(outcome) = run.poll() {
+                break outcome;
+            }
+            assert!(Instant::now() < deadline, "the seat never ended");
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        (outcome, run.tally())
+    });
+    assert_eq!(outcome, Outcome::Done);
+    assert_eq!(
+        tally,
+        Some(Tally {
+            apply: 0,
+            wait: 1,
+            dropped: 0
+        })
+    );
+    assert!(run_dirs(&config.scheduler.run_root()).is_empty());
+}
+
 #[test]
 fn a_run_that_never_connects_still_ends_and_cleans_up() {
     if !guard_cell_available().unwrap() {

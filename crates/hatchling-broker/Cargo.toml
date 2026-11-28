@@ -45,6 +45,8 @@ hatchling-goals.workspace = true
 # the schedule session ops, and the dispatcher's real store and delivery
 # path. The cell never sees any of it.
 hatchling-scheduler.workspace = true
+# A background loop's seat is handed its prompt by the broker (WO-058).
+hatchling-prompt.workspace = true
 # The broker owns the only path to the network: every egress request is
 # mediated through the peer-authorized session with surrogate validation
 # and allowlist checking.
