@@ -700,6 +700,7 @@ mod tests {
             builders: std::collections::BTreeMap::new(),
             tools: None,
             now: String::new(),
+            seat: None,
         };
         let request = hatchling_scheduler::RunRequest {
             schedule_id: String::from(PLANTED[0]),

@@ -43,6 +43,31 @@ pub enum Ending {
     Unfinished,
 }
 
+impl From<Ending> for hatchling_core::seat::Ended {
+    fn from(ending: Ending) -> Self {
+        match ending {
+            Ending::Finished { output, repaired } => Self::Finished { output, repaired },
+            Ending::Failed(reasons) => Self::Failed { reasons },
+            Ending::Unfinished => Self::Unfinished,
+        }
+    }
+}
+
+/// The memory loop's check (WO-058): its claims, their targets and words.
+fn memory(output: &str, snapshot: &Snapshot) -> Result<(), Refused> {
+    hatchling_core::memory_loop::check(output, snapshot).map(|_| ())
+}
+
+/// The check the seat named `seat` holds its output to: none for a loop
+/// with no seat.
+#[must_use]
+pub fn check_for(seat: &str) -> Option<&'static Check> {
+    match seat {
+        "memory" => Some(&memory),
+        _ => None,
+    }
+}
+
 /// Where the step is, shared by its `finish`.
 #[derive(Debug, Default)]
 struct Progress {

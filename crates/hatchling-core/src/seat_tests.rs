@@ -423,3 +423,163 @@ fn the_bounds_are_what_they_say() {
         (256, 16_384, 32_768)
     );
 }
+
+fn owned(handle: &str, text: &str) -> PacketRecord {
+    PacketRecord {
+        handle: handle.to_owned(),
+        fingerprint: format!("fp-{handle}"),
+        origin: Origin::Owner,
+        text: text.to_owned(),
+    }
+}
+
+fn packet_of(records: Vec<PacketRecord>) -> Packet {
+    Packet {
+        prompt: String::from("rules"),
+        assignment: String::from("do this"),
+        records,
+    }
+}
+
+#[test]
+fn a_packet_reaches_its_cell_in_three_environment_strings() {
+    assert_eq!(
+        [ENV_PROMPT, ENV_ASSIGNMENT, ENV_RECORDS],
+        [
+            "HATCHLING_SEAT_PROMPT",
+            "HATCHLING_SEAT_ASSIGNMENT",
+            "HATCHLING_SEAT_RECORDS"
+        ]
+    );
+    let packet = packet_of(vec![
+        owned("memory:k1", "one \"quoted\"\n"),
+        owned("message:c1/1-owner", "two"),
+    ]);
+    let env = packet.env().unwrap();
+    assert_eq!(
+        env.clone().map(|(name, _)| name),
+        [ENV_PROMPT, ENV_ASSIGNMENT, ENV_RECORDS]
+    );
+    let vars: BTreeMap<&str, String> = env.into_iter().collect();
+    assert_eq!(Packet::from_env(|name| vars.get(name).cloned()), Ok(packet));
+    for unset in [ENV_PROMPT, ENV_ASSIGNMENT, ENV_RECORDS] {
+        assert_eq!(
+            Packet::from_env(|name| vars.get(name).filter(|_| name != unset).cloned()),
+            Err(PacketError::Missing(unset))
+        );
+    }
+    let records = |said: String| {
+        let vars = &vars;
+        move |name: &str| {
+            if name == ENV_RECORDS {
+                Some(said.clone())
+            } else {
+                vars.get(name).cloned()
+            }
+        }
+    };
+    assert!(matches!(
+        Packet::from_env(records(String::from("[{}]"))),
+        Err(PacketError::Malformed(_))
+    ));
+    // What the cell reads, it checks as the broker made it.
+    let unhandled = serde_json::to_string(&[owned("k1", "x")]).unwrap();
+    assert!(matches!(
+        Packet::from_env(records(unhandled)),
+        Err(PacketError::Handle { .. })
+    ));
+}
+
+#[test]
+fn a_packet_that_wont_fit_one_environment_string_says_which() {
+    // Its name, `=`, the value and a NUL: exactly at the bound fits.
+    let at = |name: &str| MAX_ENV_STRING_BYTES - name.len() - 2;
+    let empty = packet_of(Vec::new());
+    assert!(
+        Packet {
+            prompt: "x".repeat(at(ENV_PROMPT)),
+            ..empty.clone()
+        }
+        .env()
+        .is_ok()
+    );
+    assert_eq!(
+        Packet {
+            prompt: "x".repeat(at(ENV_PROMPT) + 1),
+            ..empty.clone()
+        }
+        .env(),
+        Err(PacketError::TooBig(ENV_PROMPT))
+    );
+    assert!(
+        Packet {
+            assignment: "x".repeat(at(ENV_ASSIGNMENT)),
+            ..empty.clone()
+        }
+        .env()
+        .is_ok()
+    );
+    assert_eq!(
+        Packet {
+            assignment: "x".repeat(at(ENV_ASSIGNMENT) + 1),
+            ..empty.clone()
+        }
+        .env(),
+        Err(PacketError::TooBig(ENV_ASSIGNMENT))
+    );
+    let full = "x".repeat(MAX_RECORD_BYTES);
+    let many = (0..9)
+        .map(|at| owned(&format!("memory:k{at}"), &full))
+        .collect();
+    assert_eq!(packet_of(many).env(), Err(PacketError::TooBig(ENV_RECORDS)));
+    assert_eq!(
+        Packet {
+            prompt: String::from("a\0b"),
+            ..empty.clone()
+        }
+        .env(),
+        Err(PacketError::Nul(ENV_PROMPT))
+    );
+    assert_eq!(
+        Packet {
+            assignment: String::from("a\0b"),
+            ..empty
+        }
+        .env(),
+        Err(PacketError::Nul(ENV_ASSIGNMENT))
+    );
+    // A record's NUL is JSON's to escape.
+    assert!(packet_of(vec![owned("memory:k1", "a\0b")]).env().is_ok());
+}
+
+#[test]
+fn a_seats_ending_is_said_in_one_fixed_form() {
+    use serde_json::json;
+    let cases = [
+        (
+            Ended::Finished {
+                output: String::from("{}"),
+                repaired: true,
+            },
+            json!({"ending": "finished", "output": "{}", "repaired": true}),
+        ),
+        (
+            Ended::Failed {
+                reasons: vec![String::from("r")],
+            },
+            json!({"ending": "failed", "reasons": ["r"]}),
+        ),
+        (Ended::Unfinished, json!({"ending": "unfinished"})),
+    ];
+    for (ended, said) in cases {
+        assert_eq!(serde_json::to_value(&ended).unwrap(), said);
+        assert_eq!(serde_json::from_value::<Ended>(said).unwrap(), ended);
+    }
+    for off in [
+        json!({"ending": "finished", "output": "{}", "repaired": false, "applied": true}),
+        json!({"ending": "applied"}),
+        json!({"output": "{}", "repaired": false}),
+    ] {
+        assert!(serde_json::from_value::<Ended>(off).is_err());
+    }
+}

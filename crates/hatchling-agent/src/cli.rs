@@ -54,8 +54,8 @@ pub fn main(program: &str, args: &[String]) -> ExitCode {
 pub fn help(program: &str) -> String {
     render_help(
         program,
-        "[run \"task\"] | --help | -h",
-        "Runs inside a cell built by the broker; the broker supplies its\nidentity, socket and configuration. With no subcommand, complete the\ncell handshake and report readiness. run executes one task and prints\nits final answer. Model requests cross the broker's egress boundary.",
+        "[run \"task\" | seat <loop>] | --help | -h",
+        "Runs inside a cell built by the broker; the broker supplies its\nidentity, socket and configuration. With no subcommand, complete the\ncell handshake and report readiness. run executes one task and prints\nits final answer. seat runs a background loop's step on the records the\nbroker gave it and prints how it ended, as JSON. Model requests cross\nthe broker's egress boundary.",
         crate::environment::ENVIRONMENT,
     )
 }
@@ -64,6 +64,7 @@ fn valid_args(args: &[String]) -> bool {
     match args.first().map(String::as_str) {
         None => true,
         Some("run") => args.len() >= 2,
+        Some("seat") => args.len() == 2,
         Some(_) => false,
     }
 }
@@ -74,6 +75,7 @@ fn run(program: &str, args: &[String]) -> Result<u8, Error> {
     match args.first().map(String::as_str) {
         None => run_lifecycle().map(|()| 0),
         Some("run") => run_task(args.get(1..).unwrap_or_default()),
+        Some("seat") => run_seat(args.get(1).map_or("", String::as_str)),
         Some(other) => Err(Error::Usage(format!(
             "unknown subcommand {other:?}; usage: {program} run \"task\""
         ))),
@@ -135,6 +137,21 @@ fn run_task(task_args: &[String]) -> Result<u8, Error> {
     let mut stdout = std::io::stdout().lock();
     let _ = writeln!(stdout, "{}", run.answer);
     Ok(answered(&run))
+}
+
+/// Prints how one seat step ended to stdout, as JSON: the broker checks it
+/// again before anything is applied.
+///
+/// # Errors
+///
+/// Propagates [`Error`] from [`crate::model::seat_command`].
+fn run_seat(seat: &str) -> Result<u8, Error> {
+    let ended = crate::model::seat_command(seat)?;
+    let said =
+        serde_json::to_string(&ended).map_err(|error| Error::LoopFailed(error.to_string()))?;
+    let mut stdout = std::io::stdout().lock();
+    let _ = writeln!(stdout, "{said}");
+    Ok(0)
 }
 
 #[cfg(test)]
@@ -227,5 +244,13 @@ mod tests {
         assert!(valid_args(&args(&["run", "--a-task-not-a-flag"])));
         assert!(!valid_args(&args(&["run"])));
         assert!(!valid_args(&args(&["bogus"])));
+        assert!(valid_args(&args(&["seat", "memory"])));
+        assert!(!valid_args(&args(&["seat"])));
+        assert!(!valid_args(&args(&["seat", "memory", "extra"])));
+        // A loop with no seat is refused before anything is read.
+        assert_eq!(
+            main("hatchling-agent", &args(&["seat", "bogus"])),
+            ExitCode::from(EX_USAGE)
+        );
     }
 }

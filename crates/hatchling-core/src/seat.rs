@@ -270,7 +270,27 @@ pub enum PacketError {
     /// Two records under one handle.
     #[error(transparent)]
     Duplicate(#[from] Duplicate),
+    /// One of its environment variables isn't set.
+    #[error("{0} isn't set")]
+    Missing(&'static str),
+    /// Its records aren't records.
+    #[error("its records can't be read: {0}")]
+    Malformed(String),
+    /// A string holds a NUL, which no environment string can.
+    #[error("{0} holds a NUL")]
+    Nul(&'static str),
 }
+
+/// The environment variable a seat's cell reads its prompt from.
+pub const ENV_PROMPT: &str = "HATCHLING_SEAT_PROMPT";
+/// Its assignment's.
+pub const ENV_ASSIGNMENT: &str = "HATCHLING_SEAT_ASSIGNMENT";
+/// Its records', as a JSON array.
+pub const ENV_RECORDS: &str = "HATCHLING_SEAT_RECORDS";
+
+/// The most one environment string holds on Linux: 32 pages, its name,
+/// `=`, its value and the NUL that ends it.
+pub const MAX_ENV_STRING_BYTES: usize = 131_072;
 
 impl Packet {
     /// The snapshot its records make.
@@ -304,6 +324,74 @@ impl Packet {
         }
         Ok(Snapshot::new(records)?)
     }
+
+    /// The packet as its cell's environment: the prompt, the assignment
+    /// and the records as JSON, one string each.
+    ///
+    /// # Errors
+    ///
+    /// [`PacketError::TooBig`] naming the variable that wouldn't fit in one
+    /// environment string, or [`PacketError::Nul`] naming one that holds a
+    /// NUL. Either would fail the cell's start.
+    pub fn env(&self) -> Result<[(&'static str, String); 3], PacketError> {
+        let records = serde_json::to_string(&self.records)
+            .map_err(|error| PacketError::Malformed(error.to_string()))?;
+        let env = [
+            (ENV_PROMPT, self.prompt.clone()),
+            (ENV_ASSIGNMENT, self.assignment.clone()),
+            (ENV_RECORDS, records),
+        ];
+        for (name, value) in &env {
+            if name.len() + value.len() + 2 > MAX_ENV_STRING_BYTES {
+                return Err(PacketError::TooBig(name));
+            }
+            if value.contains('\0') {
+                return Err(PacketError::Nul(name));
+            }
+        }
+        Ok(env)
+    }
+
+    /// The packet in a cell's environment, each variable read with `get`.
+    ///
+    /// # Errors
+    ///
+    /// [`PacketError::Missing`] for a variable that isn't set,
+    /// [`PacketError::Malformed`] for records that aren't, and whatever
+    /// [`Packet::snapshot`] refuses.
+    pub fn from_env(get: impl Fn(&str) -> Option<String>) -> Result<Self, PacketError> {
+        let read = |name: &'static str| get(name).ok_or(PacketError::Missing(name));
+        let records = serde_json::from_str(&read(ENV_RECORDS)?)
+            .map_err(|error| PacketError::Malformed(error.to_string()))?;
+        let packet = Self {
+            prompt: read(ENV_PROMPT)?,
+            assignment: read(ENV_ASSIGNMENT)?,
+            records,
+        };
+        packet.snapshot()?;
+        Ok(packet)
+    }
+}
+
+/// How a seat's step ended, as its cell prints it on stdout: the broker
+/// checks a finished output again before anything is applied.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "ending", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Ended {
+    /// It handed back an output its cell's check passed.
+    Finished {
+        /// The output, as `finish` was given it.
+        output: String,
+        /// Whether it took its one repair.
+        repaired: bool,
+    },
+    /// Refused twice, with the second refusal's reasons: nothing.
+    Failed {
+        /// Why.
+        reasons: Vec<String>,
+    },
+    /// It never handed anything back.
+    Unfinished,
 }
 
 /// A citation: a handle, and the words quoted from its record, if any.

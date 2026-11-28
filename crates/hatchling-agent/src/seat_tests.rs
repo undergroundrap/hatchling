@@ -259,3 +259,40 @@ fn each_tool_says_what_its_for() {
             && said("finish").contains("one more try")
     );
 }
+
+#[test]
+fn only_the_memory_loop_has_a_seat_and_it_holds_the_loops_claims() {
+    for none in ["", "run", "Memory", "memory "] {
+        assert!(check_for(none).is_none(), "{none:?}");
+    }
+    let check = check_for("memory").unwrap();
+    let snapshot = Snapshot::default();
+    assert_eq!(
+        check(&json!({"no_change": true}).to_string(), &snapshot),
+        Ok(())
+    );
+    let remove = json!({"claims": [{"claim": "remove", "memory": "memory:user/k1", "cites": []}]});
+    assert!(check(&remove.to_string(), &snapshot).is_err());
+}
+
+#[test]
+fn a_seats_ending_is_printed_as_the_broker_reads_it() {
+    use hatchling_core::seat::Ended;
+    assert_eq!(
+        Ended::from(Ending::Finished {
+            output: String::from("o"),
+            repaired: true,
+        }),
+        Ended::Finished {
+            output: String::from("o"),
+            repaired: true,
+        }
+    );
+    assert_eq!(
+        Ended::from(Ending::Failed(vec![String::from("r")])),
+        Ended::Failed {
+            reasons: vec![String::from("r")],
+        }
+    );
+    assert_eq!(Ended::from(Ending::Unfinished), Ended::Unfinished);
+}

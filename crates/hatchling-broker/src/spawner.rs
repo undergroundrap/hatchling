@@ -5244,6 +5244,7 @@ sleep 30 </dev/null >/dev/null 2>&1 &
                 builders: std::collections::BTreeMap::new(),
                 tools: None,
                 now: String::new(),
+                seat: None,
             });
         };
         assert_eq!(
@@ -5298,6 +5299,7 @@ sleep 30 </dev/null >/dev/null 2>&1 &
             builders: std::collections::BTreeMap::new(),
             tools: None,
             now: String::new(),
+            seat: None,
         });
         let configured = Policy {
             agent_program: Some(run.agent_bin.clone()),
@@ -5369,6 +5371,7 @@ sleep 30 </dev/null >/dev/null 2>&1 &
             builders: std::collections::BTreeMap::new(),
             tools: None,
             now: String::new(),
+            seat: None,
         });
         run.connected = true;
         assert_eq!(

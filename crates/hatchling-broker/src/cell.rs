@@ -631,6 +631,11 @@ pub struct ScheduledRun {
     /// an older spec, says nothing.
     #[serde(default)]
     pub now: String,
+    /// For a background loop's seat (WO-058), its packet: the cell runs
+    /// `seat <task>` on it, the task naming the loop, and prints how the
+    /// step ended. `None` for every other run.
+    #[serde(default)]
+    pub seat: Option<hatchling_core::seat::Packet>,
 }
 
 impl ScheduledRun {
@@ -711,13 +716,20 @@ impl ScheduledRun {
         if let Some(window) = self.model_context_window {
             env.push(("HATCHLING_MODEL_CONTEXT_WINDOW", window.to_string()));
         }
+        // A packet that wouldn't fit leaves its variables unset, and the
+        // seat fails for want of them: its launcher checks it first.
+        if let Some(seat) = self.seat.as_ref().and_then(|seat| seat.env().ok()) {
+            env.extend(seat);
+        }
         env
     }
 
-    /// The agent's argv: `run` and the task.
+    /// The agent's argv: `run` and the task, or for a seat, `seat` and its
+    /// loop.
     #[must_use]
     pub fn argv(&self) -> [&str; 3] {
-        [PROGRAM, "run", self.task.as_str()]
+        let command = if self.seat.is_some() { "seat" } else { "run" };
+        [PROGRAM, command, self.task.as_str()]
     }
 }
 
@@ -2676,6 +2688,7 @@ mod run_cell_tests {
             builders: std::collections::BTreeMap::new(),
             tools: None,
             now: String::new(),
+            seat: None,
         }
     }
 
@@ -2803,6 +2816,43 @@ mod run_cell_tests {
     #[test]
     fn a_runs_argv_is_the_agents_run_subcommand() {
         assert_eq!(run().argv(), [PROGRAM, "run", "check the build"]);
+    }
+
+    #[test]
+    fn a_seats_run_is_the_agents_seat_subcommand_with_its_packet() {
+        use hatchling_core::seat::{MAX_ENV_STRING_BYTES, Origin, Packet, PacketRecord};
+        let seated = |name: &str| name.starts_with("HATCHLING_SEAT_");
+        let packet = Packet {
+            prompt: String::from("rules"),
+            assignment: String::from("do this"),
+            records: vec![PacketRecord {
+                handle: String::from("memory:user/k1"),
+                fingerprint: String::from("fp"),
+                origin: Origin::Owner,
+                text: String::from("one"),
+            }],
+        };
+        let seat = ScheduledRun {
+            task: String::from("memory"),
+            seat: Some(packet.clone()),
+            ..run()
+        };
+        assert_eq!(seat.argv(), [PROGRAM, "seat", "memory"]);
+        let env = seat.env();
+        let given = packet.env().unwrap();
+        assert!(given.iter().all(|var| env.contains(var)), "{env:?}");
+        assert_eq!(env.iter().filter(|(name, _)| seated(name)).count(), 3);
+        assert!(run().env().iter().all(|(name, _)| !seated(name)));
+        // Too big for its strings: none of them, and the seat fails for
+        // want of them.
+        let big = ScheduledRun {
+            seat: Some(Packet {
+                prompt: "x".repeat(MAX_ENV_STRING_BYTES),
+                ..packet
+            }),
+            ..seat
+        };
+        assert!(big.env().iter().all(|(name, _)| !seated(name)));
     }
 
     #[test]

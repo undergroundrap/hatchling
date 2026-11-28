@@ -1048,6 +1048,7 @@ fn scheduled_run(config: &Config, request: &RunRequest) -> ScheduledRun {
             &request.grants,
             crate::room_ops::offered(request.chat, crate::room_ops::open),
         )),
+        seat: None,
     }
 }
 
@@ -2233,6 +2234,7 @@ mod tests {
             builders: std::collections::BTreeMap::new(),
             tools: None,
             now: String::new(),
+            seat: None,
         };
         std::thread::scope(|scope| {
             let env = RunEnv {
@@ -2734,6 +2736,7 @@ echo the answer
             builders: std::collections::BTreeMap::new(),
             tools: None,
             now: String::new(),
+            seat: None,
         });
         let err =
             run_helper(Some(&test_spec(&serde_json::to_string(&skill).unwrap()))).unwrap_err();
@@ -2772,6 +2775,7 @@ echo the answer
             builders: std::collections::BTreeMap::new(),
             tools: None,
             now: String::new(),
+            seat: None,
         });
         assert_eq!(agent_log_level(&agent, Some("debug")), LogLevel::Error);
     }
