@@ -472,3 +472,25 @@ fn with_no_schedule_store_a_keep_fails_and_nothing_is_kept() {
     );
     assert!(words.is_empty());
 }
+
+#[test]
+fn a_run_with_a_stale_claim_reads_its_exchanges_again() {
+    let clean = Applied {
+        kept: 1,
+        ..Applied::default()
+    };
+    let stale = Applied {
+        kept: 1,
+        stale: 1,
+        ..Applied::default()
+    };
+    assert_eq!(read_after(Some(7), Some(3), &clean), Some(7));
+    assert_eq!(
+        read_after(None, Some(3), &clean),
+        Some(3),
+        "nothing new read"
+    );
+    assert_eq!(read_after(None, None, &clean), None);
+    assert_eq!(read_after(Some(7), Some(3), &stale), Some(3));
+    assert_eq!(read_after(Some(7), None, &stale), None);
+}

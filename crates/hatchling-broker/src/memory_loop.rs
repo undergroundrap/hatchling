@@ -303,16 +303,22 @@ fn proposal_of(
 type Ruling = (Verdict, Option<crate::memory_proposal::Checked>);
 
 /// The rule for a merge of `memories`: one kind, or dropped.
-fn judge_merge(memories: &[String], facts: &Facts<'_>) -> Ruling {
+fn judge_merge(memories: &[String], keep: &str, facts: &Facts<'_>) -> Ruling {
     let mut kinds = Vec::with_capacity(memories.len());
+    let mut owners = false;
     for said in memories {
         let Some((_, item)) = memory(said, facts) else {
             return (Verdict::Drop(Dropped::Unknown), None);
         };
         kinds.push(item.record.as_ref().and_then(|record| record.kind));
+        owners |= item.approved_by_owner();
     }
     if kinds.iter().any(|kind| Some(kind) != kinds.first()) {
         return (Verdict::Drop(Dropped::DifferentKinds), None);
+    }
+    // Words the owner approved are never retired for the agent's own.
+    if owners && !memory(keep, facts).is_some_and(|(_, item)| item.approved_by_owner()) {
+        return (Verdict::Drop(Dropped::NotTheOwners), None);
     }
     (Verdict::Apply, None)
 }
@@ -325,6 +331,7 @@ fn judge_correct(
     cites: &[hatchling_core::seat::Cited],
     snapshot: &Snapshot,
     facts: &Facts<'_>,
+    keeps_left: &mut usize,
 ) -> Ruling {
     let Some((_, old)) = memory(said, facts) else {
         return (Verdict::Drop(Dropped::Unknown), None);
@@ -356,7 +363,11 @@ fn judge_correct(
         && matches!(kind, None | Some(MemoryKind::Owner | MemoryKind::Guidance));
     let verdict = if owners_own {
         Verdict::Wait(Waits::OwnersOwn)
+    } else if *keeps_left == 0 {
+        Verdict::Wait(Waits::DayFull)
     } else {
+        // It's kept automatically, so it's one of the day's, as a keep is.
+        *keeps_left -= 1;
         Verdict::Apply
     };
     (verdict, Some(proposal))
@@ -405,7 +416,7 @@ fn judge_one(
     keeps_left: &mut usize,
 ) -> Ruling {
     match claim {
-        LoopClaim::Merge { memories, .. } => judge_merge(memories, facts),
+        LoopClaim::Merge { memories, keep, .. } => judge_merge(memories, keep, facts),
         LoopClaim::Check { memory: said, .. } => {
             if memory(said, facts).is_none() {
                 return (Verdict::Drop(Dropped::Unknown), None);
@@ -416,7 +427,7 @@ fn judge_one(
             memory: said,
             words,
             cites,
-        } => judge_correct(said, words, cites, snapshot, facts),
+        } => judge_correct(said, words, cites, snapshot, facts, keeps_left),
         LoopClaim::Keep {
             words,
             kind,

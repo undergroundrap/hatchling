@@ -137,6 +137,22 @@ pub fn unread<T>(exchanges: Vec<(u64, T)>, read_to: Option<u64>) -> Vec<(u64, T)
         .collect()
 }
 
+/// What the loop has read after a run that `applied` as it did, having
+/// read to `read` from `before`: the claims it skipped as stale are read
+/// again next run, on the memory as it is then, so nothing it read is
+/// marked read.
+#[must_use]
+pub const fn read_after(read: Option<u64>, before: Option<u64>, applied: &Applied) -> Option<u64> {
+    if applied.stale == 0 {
+        match read {
+            Some(read) => Some(read),
+            None => before,
+        }
+    } else {
+        before
+    }
+}
+
 /// What apply writes with: the owner's store, the review queue's key, the
 /// loop's run, and the time.
 struct Writer<'a> {

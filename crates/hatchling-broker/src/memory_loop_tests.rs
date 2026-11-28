@@ -784,3 +784,56 @@ fn the_snapshot_keeps_within_its_bytes() {
     };
     assert_eq!(cost(&quoted), 6 + "memory:user/q".len() + 1 + 64);
 }
+
+#[test]
+fn a_merge_never_retires_the_owners_words_for_the_agents() {
+    let merge = |keep: &str, other: &str| {
+        json!([{"claim": "merge", "memories": [keep, other], "keep": keep,
+                                                  "cites": [{"handle": keep}, {"handle": other}]}])
+    };
+    // m1 the owner approved; m2 was kept automatically.
+    assert_eq!(
+        verdicts(&merge("memory:user/m1", "memory:user/m2")),
+        [Verdict::Apply]
+    );
+    assert_eq!(
+        verdicts(&merge("memory:user/m2", "memory:user/m1")),
+        [Verdict::Drop(Dropped::NotTheOwners)]
+    );
+    // Neither is the owner's, or both are: either's words may stay.
+    assert_eq!(
+        verdicts(&merge("memory:user/m5", "memory:user/m2")),
+        [Verdict::Apply]
+    );
+}
+
+#[test]
+fn a_correction_kept_automatically_spends_one_of_the_days_keeps() {
+    let correct = json!({"claim": "correct", "memory": "memory:user/m4", "words": "The build runs on CI.",
+                         "cites": quoted("The build runs on CI now.")});
+    let keep = json!({"claim": "keep", "words": "The owner has a dog called Rook.", "kind": "owner",
+                      "cites": quoted("My dog is called Rook.")});
+    let run = run();
+    let with = |left: usize, claims: &serde_json::Value| -> Vec<Verdict> {
+        let facts = Facts {
+            keeps_left: left,
+            ..facts(&run)
+        };
+        judged_with(claims, &run, &facts)
+            .into_iter()
+            .map(|judged| judged.verdict)
+            .collect()
+    };
+    assert_eq!(
+        with(0, &json!([correct.clone()])),
+        [Verdict::Wait(Waits::DayFull)]
+    );
+    assert_eq!(
+        with(1, &json!([correct.clone(), keep.clone()])),
+        [Verdict::Apply, Verdict::Wait(Waits::DayFull)]
+    );
+    assert_eq!(
+        with(2, &json!([correct, keep])),
+        [Verdict::Apply, Verdict::Apply]
+    );
+}

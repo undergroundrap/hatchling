@@ -255,7 +255,11 @@ impl MemoryRun<'_, '_> {
             now,
         );
         let state = LoopState {
-            read_to: self.given.read_to.or(self.state.read_to),
+            read_to: crate::memory_apply::read_after(
+                self.given.read_to,
+                self.state.read_to,
+                &applied,
+            ),
             last_run: Some(now),
             applied,
         };
