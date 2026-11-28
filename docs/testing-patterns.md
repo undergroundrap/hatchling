@@ -76,6 +76,25 @@ The test must pass on the fixed source and fail by assertion on the broken
 source, not be killed by a runner timeout. A bounded deadline assertion
 for unexpected survival is valid. Keep attacks bounded and reap their children.
 
+## Edge review for what runs without the owner
+
+A background loop, a scheduled run, or anything else that reads the owner's data or writes it while they're away gets this review before its real-model trial. Reading the code seam by seam finds edges one at a time and never says when it's done. Go through every row, for every path that reads or writes, and file or fix each finding. Then have a reviewer with fresh context (not the author) go through it again.
+
+| Ask | For example |
+| --- | --- |
+| **What the owner can do meanwhile.** Forget, edit, confirm, change a mode or a choice, turn it off, start a new conversation, switch the model. | A forgotten memory kept again from the message it came from ([#803](https://github.com/undergroundrap/hatchling/issues/803)). A write that ignores the owner's Ask me (found in WO-058 slice 2 before it merged). |
+| **Who else writes the same thing at the same time.** A chat run, another loop, the app. | A check, then a write, in two calls ([#795](https://github.com/undergroundrap/hatchling/issues/795)). |
+| **Every bound, against every other bound it meets:** the model's window, a run's output, an environment string, a day's count. | A snapshot of fixed size on an 8K model ([#807](https://github.com/undergroundrap/hatchling/issues/807)). An honest answer over a run's output bound ([#804](https://github.com/undergroundrap/hatchling/issues/804)). A count spent for one kind of write and not another. |
+| **A crash between any two writes.** What's left, and what the next run makes of it. | A merge's record written before its duplicates are retired. |
+| **Where each piece of data goes.** Which server, which cell, which log, and whether it went there before. | A conversation from a local model sent to a hosted one ([#806](https://github.com/undergroundrap/hatchling/issues/806)). |
+| **Where each input came from, by code, not by the model's word:** the owner's words, a paste, the agent's words, outside content. And whether the evidence a claim cites says what the claim says. | A paste counted as the owner's ([#794](https://github.com/undergroundrap/hatchling/issues/794)). A quote that doesn't support what's kept ([#805](https://github.com/undergroundrap/hatchling/issues/805)). |
+| **What failure does:** a run that fails, is stopped or is refused. What's kept, what's read again, and whether the same input fails forever. | A window retried every quiet hour ([#799](https://github.com/undergroundrap/hatchling/issues/799)). A skipped claim whose evidence was marked read. |
+| **What's lost before it's read.** Compaction, a new conversation, a bound that drops the oldest. | Exchanges cleared by a new conversation before the loop read them ([#797](https://github.com/undergroundrap/hatchling/issues/797)). |
+| **How much it can do to the owner at once.** Questions asked, items queued, tokens spent. | No cap on what one run asks the owner to confirm ([#800](https://github.com/undergroundrap/hatchling/issues/800)). Its cost unseen ([#796](https://github.com/undergroundrap/hatchling/issues/796)). |
+| **Whether the owner can undo it.** Everything it changes, in one press, and not done again. | [#793](https://github.com/undergroundrap/hatchling/issues/793). |
+
+A finding is a test first: the edge as an input, failing, then the fix.
+
 ## Lints and failures
 
 Run plain clippy first on both toolchains so warnings in dependent crates
