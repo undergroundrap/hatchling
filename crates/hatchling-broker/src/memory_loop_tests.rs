@@ -434,7 +434,7 @@ fn a_correct_quotes_the_owner_and_waits_when_it_is_theirs() {
     assert_eq!(
         proposal.supersedes,
         Some(Replaced {
-            id: String::from("user/m4"),
+            id: String::from("m4"),
             content: String::from("The build runs on the sandbox."),
         })
     );
@@ -783,4 +783,116 @@ fn the_snapshot_keeps_within_its_bytes() {
         text: String::from("\"\n"),
     };
     assert_eq!(cost(&quoted), 6 + "memory:user/q".len() + 1 + 64);
+}
+
+#[test]
+fn a_merge_never_retires_the_owners_words_for_the_agents() {
+    let merge = |keep: &str, other: &str| {
+        json!([{"claim": "merge", "memories": [keep, other], "keep": keep,
+                                                  "cites": [{"handle": keep}, {"handle": other}]}])
+    };
+    // m1 the owner approved; m2 was kept automatically.
+    assert_eq!(
+        verdicts(&merge("memory:user/m1", "memory:user/m2")),
+        [Verdict::Apply]
+    );
+    assert_eq!(
+        verdicts(&merge("memory:user/m2", "memory:user/m1")),
+        [Verdict::Drop(Dropped::NotTheOwners)]
+    );
+    // Neither is the owner's, or both are: either's words may stay.
+    assert_eq!(
+        verdicts(&merge("memory:user/m5", "memory:user/m2")),
+        [Verdict::Drop(Dropped::LosesWords)]
+    );
+}
+
+#[test]
+fn a_correction_kept_automatically_spends_one_of_the_days_keeps() {
+    let correct = json!({"claim": "correct", "memory": "memory:user/m4", "words": "The build runs on CI.",
+                         "cites": quoted("The build runs on CI now.")});
+    let keep = json!({"claim": "keep", "words": "The owner has a dog called Rook.", "kind": "owner",
+                      "cites": quoted("My dog is called Rook.")});
+    let run = run();
+    let with = |left: usize, claims: &serde_json::Value| -> Vec<Verdict> {
+        let facts = Facts {
+            keeps_left: left,
+            ..facts(&run)
+        };
+        judged_with(claims, &run, &facts)
+            .into_iter()
+            .map(|judged| judged.verdict)
+            .collect()
+    };
+    assert_eq!(with(0, &json!([correct])), [Verdict::Wait(Waits::DayFull)]);
+    assert_eq!(
+        with(1, &json!([correct, keep])),
+        [Verdict::Apply, Verdict::Wait(Waits::DayFull)]
+    );
+    assert_eq!(
+        with(2, &json!([correct, keep])),
+        [Verdict::Apply, Verdict::Apply]
+    );
+}
+
+#[test]
+fn a_merge_retires_only_what_the_kept_memory_still_says() {
+    let merge = |keep: &str, other: &str| {
+        json!([{"claim": "merge", "memories": [keep, other], "keep": keep,
+                                                  "cites": [{"handle": keep}, {"handle": other}]}])
+    };
+    // m2 says nothing m1 doesn't: "the", "owner" and "'s" are every memory's.
+    assert_eq!(
+        verdicts(&merge("memory:user/m1", "memory:user/m2")),
+        [Verdict::Apply]
+    );
+    // m5 says where in Bath, which m3 doesn't: that would be lost.
+    assert_eq!(
+        verdicts(&merge("memory:user/m3", "memory:user/m5")),
+        [Verdict::Drop(Dropped::LosesWords)]
+    );
+}
+
+#[test]
+fn a_correction_from_a_conversation_that_read_from_outside_waits() {
+    let correct = json!([{"claim": "correct", "memory": "memory:user/m4", "words": "The build runs on CI.",
+                          "cites": quoted("The build runs on CI now.")}]);
+    let run = run();
+    let tainted = Facts {
+        tainted: true,
+        ..facts(&run)
+    };
+    let verdicts: Vec<Verdict> = judged_with(&correct, &run, &tainted)
+        .into_iter()
+        .map(|judged| judged.verdict)
+        .collect();
+    assert_eq!(verdicts, [Verdict::Wait(Waits::ReadFromOutside)]);
+}
+
+#[test]
+fn a_keep_quoting_a_memory_the_owner_approved_isnt_their_message() {
+    let keep = json!([{"claim": "keep", "words": "Pepper is a cat.", "kind": "owner",
+                       "cites": [{"handle": "memory:user/m1", "quote": "Pepper is a cat."}]}]);
+    assert_eq!(verdicts(&keep), [Verdict::Drop(Dropped::NotTheOwners)]);
+}
+
+#[test]
+fn one_run_merges_and_asks_only_so_many() {
+    let merge = json!({"claim": "merge", "memories": ["memory:user/m1", "memory:user/m2"], "keep": "memory:user/m1",
+                       "cites": [{"handle": "memory:user/m1"}]});
+    let merges = serde_json::Value::Array(vec![merge; MAX_MERGES_PER_RUN + 1]);
+    let mut want = vec![Verdict::Apply; MAX_MERGES_PER_RUN];
+    want.push(Verdict::Drop(Dropped::TooMany));
+    assert_eq!(verdicts(&merges), want);
+    let checks: Vec<serde_json::Value> = ["m1", "m2", "m3", "m4"]
+        .iter()
+        .map(|id| {
+            json!({"claim": "check", "memory": format!("memory:user/{id}"), "why": "It's old.",
+                         "cites": [{"handle": format!("memory:user/{id}")}]})
+        })
+        .collect();
+    let mut want = vec![Verdict::Apply; MAX_CHECKS_PER_RUN];
+    want.push(Verdict::Drop(Dropped::TooMany));
+    assert_eq!(verdicts(&serde_json::Value::Array(checks)), want);
+    assert_eq!((MAX_MERGES_PER_RUN, MAX_CHECKS_PER_RUN), (4, 3));
 }

@@ -47,6 +47,11 @@ fn keep() -> serde_json::Value {
     }]})
 }
 
+/// What [`judged`] says, as a tally.
+fn tallied(said: &str, snapshot: &Snapshot, facts: &Facts<'_>) -> Result<(Tally, bool), String> {
+    judged(said, snapshot, facts).map(|(judged, repaired)| (Tally::of(&judged), repaired))
+}
+
 #[test]
 fn the_memory_loop_waits_for_an_hour_of_quiet_after_a_chat() {
     let memory = memory_loop();
@@ -96,11 +101,11 @@ fn a_finished_steps_claims_are_checked_again_and_judged() {
         dropped: 0,
     };
     assert_eq!(
-        judged(&finished(&keep(), false), &snapshot, &facts),
+        tallied(&finished(&keep(), false), &snapshot, &facts),
         Ok((applies, false))
     );
     assert_eq!(
-        judged(&format!("{}\n", finished(&keep(), true)), &snapshot, &facts),
+        tallied(&format!("{}\n", finished(&keep(), true)), &snapshot, &facts),
         Ok((applies, true)),
         "its line, as the cell prints it"
     );
@@ -109,7 +114,7 @@ fn a_finished_steps_claims_are_checked_again_and_judged() {
         ..clean_facts(&given)
     };
     assert_eq!(
-        judged(&finished(&keep(), false), &snapshot, &tainted),
+        tallied(&finished(&keep(), false), &snapshot, &tainted),
         Ok((
             Tally {
                 apply: 0,
@@ -120,7 +125,7 @@ fn a_finished_steps_claims_are_checked_again_and_judged() {
         ))
     );
     assert_eq!(
-        judged(
+        tallied(
             &finished(&json!({"no_change": true}), false),
             &snapshot,
             &facts

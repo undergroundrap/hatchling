@@ -1,0 +1,530 @@
+use hatchling_core::conversation::ChatExchange;
+use hatchling_memory::{KeptBy, MemoryId};
+use hatchling_vault::MasterKey;
+use serde_json::json;
+
+use super::*;
+use crate::memory_keep::RECALL_TAG;
+use crate::memory_loop::{Facts, judge};
+use crate::memory_proposal::Asked;
+
+/// The loop's run, as apply records it.
+const RUN: &str = "run-loop";
+
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+/// A broker with a memory store, a schedule store and a review queue in a
+/// scratch directory.
+fn broker(name: &str) -> (Config, std::path::PathBuf, MasterKey) {
+    let dir = std::env::temp_dir().join(format!(
+        "hatchling-memory-apply-{name}-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut config = crate::api_auth::tests::owner_config(None);
+    config.vault.root = dir.join("vault");
+    config.memory.root = dir.join("memory");
+    config.scheduler.root = dir.join("schedules");
+    (config, dir, MasterKey::generate().unwrap())
+}
+
+/// Keeps `words` of `kind` automatically, as a chat's run would: its id.
+fn kept(config: &Config, words: &str, kind: &str) -> String {
+    let reasons = matches!(kind, "guidance" | "work");
+    let asked = Asked {
+        content: words,
+        kind: Some(kind),
+        why: reasons.then_some("They said so."),
+        how_to_apply: reasons.then_some("When it comes up."),
+        check_by: None,
+        absence: false,
+        supersedes: None,
+    };
+    let proposal = crate::memory_proposal::check(&asked, now()).unwrap();
+    let record = KeptRecord::automatic(
+        Some(String::from("run-chat")),
+        Some(String::from("local")),
+        now(),
+    );
+    match crate::memory_keep::keep_as(config, &proposal, record, i64::try_from(now()).unwrap())
+        .unwrap()
+    {
+        Keeping::Kept { id } => id.to_string(),
+        // Not kept as new: a test asserting on it fails on the empty id.
+        Keeping::Already | Keeping::Replaced { .. } => String::new(),
+    }
+}
+
+/// The memory `id` as the store holds it now.
+fn held(config: &Config, id: &str) -> MemoryItem {
+    let (principal, store) = crate::memory_keep::open(config).unwrap();
+    store
+        .recall(
+            &principal,
+            &MemoryScope::User,
+            &id.parse::<MemoryId>().unwrap(),
+            now(),
+        )
+        .unwrap()
+        .unwrap()
+}
+
+/// The words the agent recalls now.
+fn recalled_words(config: &Config) -> Vec<String> {
+    let mut words: Vec<String> = crate::memory_keep::recalled(config, now())
+        .unwrap()
+        .into_iter()
+        .map(|(_, item)| item.content)
+        .collect();
+    words.sort();
+    words
+}
+
+/// One exchange in which the owner said `said`.
+fn owner_said(said: &str) -> Vec<(u64, ChatExchange)> {
+    vec![(
+        1,
+        ChatExchange {
+            user: said.to_owned(),
+            assistant: String::from("Noted."),
+        },
+    )]
+}
+
+/// A run's claims, checked and judged on a snapshot taken now.
+struct Judging {
+    snapshot: Snapshot,
+    given: Given,
+    judged: Vec<Judged>,
+}
+
+fn judging(
+    config: &Config,
+    exchanges: &[(u64, ChatExchange)],
+    claims: &serde_json::Value,
+    tainted: bool,
+) -> Judging {
+    let memories = crate::memory_keep::recalled(config, now()).unwrap();
+    let (snapshot, given) = crate::memory_loop::snapshot(&memories, "chat", exchanges);
+    let checked =
+        hatchling_core::memory_loop::check(&json!({ "claims": claims }).to_string(), &snapshot)
+            .unwrap();
+    let judged = {
+        let facts = Facts {
+            given: &given,
+            tainted,
+            keeps_left: 20,
+            now: now(),
+            holds_secret: &|_: &str| false,
+            refused: &|_: &crate::memory_proposal::Checked| false,
+        };
+        judge(checked, &snapshot, &facts)
+    };
+    Judging {
+        snapshot,
+        given,
+        judged,
+    }
+}
+
+fn applied(config: &Config, key: &MasterKey, judging: &Judging) -> Applied {
+    apply(
+        config,
+        key,
+        &judging.judged,
+        &judging.snapshot,
+        &judging.given,
+        RUN,
+        now(),
+    )
+}
+
+fn handle(id: &str) -> String {
+    format!("memory:user/{id}")
+}
+
+#[test]
+fn a_merge_keeps_one_duplicates_words_and_retires_the_rest_into_it() {
+    let (config, dir, key) = broker("merge");
+    let first = kept(&config, "Pepper is a cat.", "owner");
+    let second = kept(&config, "Pepper is a cat, a tabby.", "owner");
+    let claims = json!([{"claim": "merge", "memories": [handle(&first), handle(&second)], "keep": handle(&second),
+                         "cites": [{"handle": handle(&first)}, {"handle": handle(&second)}]}]);
+    let counts = applied(&config, &key, &judging(&config, &[], &claims, false));
+    let words = recalled_words(&config);
+    let kept_one = held(&config, &second);
+    let retired = held(&config, &first);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        counts,
+        Applied {
+            merged: 1,
+            ..Applied::default()
+        }
+    );
+    assert_eq!(words, ["Pepper is a cat, a tabby."]);
+    assert_eq!(kept_one.content, "Pepper is a cat, a tabby.");
+    assert_eq!(
+        kept_one.record.unwrap().merged,
+        [first.parse::<MemoryId>().unwrap()]
+    );
+    assert_eq!(
+        retired.content, "Pepper is a cat.",
+        "retired, never removed"
+    );
+    assert!(
+        retired
+            .tags
+            .iter()
+            .any(|tag| tag.as_str() == SUPERSEDED_TAG)
+    );
+    assert!(!retired.tags.iter().any(|tag| tag.as_str() == RECALL_TAG));
+}
+
+#[test]
+fn a_target_that_changed_since_the_snapshot_is_skipped_as_stale() {
+    let (config, dir, key) = broker("stale");
+    let first = kept(&config, "Pepper is a cat.", "owner");
+    let second = kept(&config, "Pepper is a cat, a tabby.", "owner");
+    let merge = json!([{"claim": "merge", "memories": [handle(&first), handle(&second)], "keep": handle(&second),
+                        "cites": [{"handle": handle(&first)}]}]);
+    let check = json!([{"claim": "check", "memory": handle(&second), "why": "It's old.", "cites": [{"handle": handle(&second)}]}]);
+    let merging = judging(&config, &[], &merge, false);
+    let checking = judging(&config, &[], &check, false);
+    // The owner confirms one meanwhile: its record changes.
+    let (principal, store) = crate::memory_keep::open(&config).unwrap();
+    let record = held(&config, &second).record.unwrap();
+    store
+        .rerecord(
+            &principal,
+            &MemoryScope::User,
+            &second.parse().unwrap(),
+            KeptRecord {
+                confirmed_at_secs: record.confirmed_at_secs + 1,
+                ..record
+            },
+        )
+        .unwrap();
+    let counts = [
+        applied(&config, &key, &merging),
+        applied(&config, &key, &checking),
+    ];
+    let words = recalled_words(&config);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        counts,
+        [Applied {
+            stale: 1,
+            ..Applied::default()
+        }; 2]
+    );
+    assert_eq!(
+        words,
+        ["Pepper is a cat, a tabby.", "Pepper is a cat."],
+        "nothing changed"
+    );
+}
+
+#[test]
+fn a_correction_or_a_keep_is_kept_by_the_loops_run_and_a_check_is_due_now() {
+    let (config, dir, key) = broker("writes");
+    let build = kept(&config, "The build runs on the sandbox.", "work");
+    let old = kept(&config, "The owner works from Leeds.", "owner");
+    let exchanges = owner_said("We moved the build to CI. My dog is called Rook.");
+    let quote = |words: &str| json!([{"handle": "message:chat/1-owner", "quote": words}]);
+    let claims = json!([
+        {"claim": "correct", "memory": handle(&build), "words": "The build runs on CI.", "cites": quote("We moved the build to CI.")},
+        {"claim": "keep", "words": "The owner has a dog called Rook.", "kind": "owner", "cites": quote("My dog is called Rook.")},
+        {"claim": "check", "memory": handle(&old), "why": "It's from a while ago.", "cites": [{"handle": handle(&old)}]},
+    ]);
+    let counts = applied(&config, &key, &judging(&config, &exchanges, &claims, false));
+    let words = recalled_words(&config);
+    let corrected = held(&config, &build);
+    let asked = held(&config, &old);
+    let new: Vec<MemoryItem> = crate::memory_keep::recalled(&config, now())
+        .unwrap()
+        .into_iter()
+        .map(|(_, item)| item)
+        .filter(|item| item.id.as_str() != old)
+        .collect();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        counts,
+        Applied {
+            corrected: 1,
+            kept: 1,
+            asked: 1,
+            ..Applied::default()
+        }
+    );
+    assert_eq!(
+        words,
+        [
+            "The build runs on CI.",
+            "The owner has a dog called Rook.",
+            "The owner works from Leeds."
+        ]
+    );
+    assert!(
+        corrected
+            .tags
+            .iter()
+            .any(|tag| tag.as_str() == SUPERSEDED_TAG)
+    );
+    for item in &new {
+        let record = item.record.as_ref().unwrap();
+        assert_eq!(record.kept_by, KeptBy::Automatic, "{}", item.content);
+        assert_eq!(
+            (record.run.as_deref(), record.chat.as_deref()),
+            (Some(RUN), None)
+        );
+    }
+    assert!(
+        new.iter()
+            .any(|item| item.record.as_ref().unwrap().supersedes == Some(build.parse().unwrap()))
+    );
+    let check_by = asked.record.unwrap().check_by.unwrap();
+    assert_eq!(check_by, hatchling_memory::utc_day(now() - 86_400));
+}
+
+#[test]
+fn what_waits_goes_to_the_owners_page_and_a_drop_writes_nothing() {
+    let (config, dir, key) = broker("waits");
+    let exchanges = owner_said("My dog is called Rook.");
+    let claims = json!([
+        {"claim": "keep", "words": "The owner has a dog called Rook.", "kind": "owner",
+         "cites": [{"handle": "message:chat/1-owner", "quote": "My dog is called Rook."}]},
+        {"claim": "keep", "words": "The owner likes tea.", "kind": "owner",
+         "cites": [{"handle": "message:chat/1-agent", "quote": "Noted."}]},
+    ]);
+    // The conversation read from outside: the keep waits.
+    let counts = applied(&config, &key, &judging(&config, &exchanges, &claims, true));
+    let waiting = crate::review_queue::list(&config.scheduler.owners(), &key).unwrap();
+    let words = crate::memory_keep::recalled(&config, now()).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        counts,
+        Applied {
+            waiting: 1,
+            dropped: 1,
+            ..Applied::default()
+        }
+    );
+    assert!(words.is_empty(), "nothing kept");
+    let changes: Vec<&str> = waiting.iter().map(|item| item.change.as_str()).collect();
+    assert_eq!(changes, ["The owner has a dog called Rook."]);
+}
+
+#[test]
+fn with_no_store_every_write_fails_and_drops_stay_drops() {
+    let (config, dir, key) = broker("no-store");
+    let exchanges = owner_said("My dog is called Rook.");
+    let claims = json!([
+        {"claim": "keep", "words": "The owner has a dog called Rook.", "kind": "owner",
+         "cites": [{"handle": "message:chat/1-owner", "quote": "My dog is called Rook."}]},
+        {"claim": "keep", "words": "The owner likes tea.", "kind": "owner",
+         "cites": [{"handle": "message:chat/1-agent", "quote": "Noted."}]},
+    ]);
+    let judging = judging(&config, &exchanges, &claims, false);
+    let mut none = config;
+    none.memory.root = std::path::PathBuf::new();
+    let counts = apply(
+        &none,
+        &key,
+        &judging.judged,
+        &judging.snapshot,
+        &judging.given,
+        RUN,
+        now(),
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        counts,
+        Applied {
+            failed: 1,
+            dropped: 1,
+            ..Applied::default()
+        }
+    );
+}
+
+#[test]
+fn the_loop_reads_only_what_is_new_and_all_when_numbers_start_again() {
+    let numbered = |numbers: &[u64]| numbers.iter().map(|n| (*n, ())).collect::<Vec<_>>();
+    let numbers = |read: Vec<(u64, ())>| read.into_iter().map(|(n, ())| n).collect::<Vec<_>>();
+    assert_eq!(numbers(unread(numbered(&[3, 4, 5]), None)), [3, 4, 5]);
+    assert_eq!(numbers(unread(numbered(&[3, 4, 5, 6, 7]), Some(5))), [6, 7]);
+    assert_eq!(
+        numbers(unread(numbered(&[3, 4, 5]), Some(5))),
+        Vec::<u64>::new()
+    );
+    assert_eq!(
+        numbers(unread(numbered(&[0, 1]), Some(5))),
+        [0, 1],
+        "a cleared store"
+    );
+    assert_eq!(numbers(unread(numbered(&[]), Some(5))), Vec::<u64>::new());
+}
+
+#[test]
+fn the_loops_state_is_kept_sealed_and_none_without_a_store() {
+    let (config, dir, key) = broker("state");
+    let fresh = state(&config.scheduler, &key).unwrap();
+    let kept = LoopState {
+        read_to: Some(7),
+        last_run: Some(1_795_000_000),
+        applied: Applied {
+            merged: 1,
+            stale: 2,
+            ..Applied::default()
+        },
+    };
+    keep_state(&config.scheduler, &key, &kept).unwrap();
+    let read = state(&config.scheduler, &key).unwrap();
+    let other = state(&config.scheduler, &MasterKey::generate().unwrap());
+    let mut off = config.scheduler;
+    off.root = std::path::PathBuf::new();
+    let none =
+        keep_state(&off, &key, &kept).is_ok() && state(&off, &key).unwrap() == LoopState::default();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(fresh, LoopState::default());
+    assert_eq!(read, kept);
+    assert!(other.is_err(), "sealed under its key");
+    assert!(none);
+}
+
+/// With Ask me (WO-057), the loop changes nothing on its own: a keep and a
+/// correction wait on the owner's page, a merge is held, and a check still
+/// asks.
+#[test]
+fn with_ask_me_the_loop_keeps_nothing_on_its_own() {
+    let (config, dir, key) = broker("ask-me");
+    crate::memory_mode::set(&config.scheduler.owners(), crate::memory_mode::Mode::Ask).unwrap();
+    let first = kept(&config, "Pepper is a cat.", "owner");
+    let second = kept(&config, "Pepper is a cat, a tabby.", "owner");
+    let build = kept(&config, "The build runs on the sandbox.", "work");
+    let exchanges = owner_said("We moved the build to CI. My dog is called Rook.");
+    let quote = |words: &str| json!([{"handle": "message:chat/1-owner", "quote": words}]);
+    let claims = json!([
+        {"claim": "merge", "memories": [handle(&first), handle(&second)], "keep": handle(&second),
+         "cites": [{"handle": handle(&first)}, {"handle": handle(&second)}]},
+        {"claim": "correct", "memory": handle(&build), "words": "The build runs on CI.", "cites": quote("We moved the build to CI.")},
+        {"claim": "keep", "words": "The owner has a dog called Rook.", "kind": "owner", "cites": quote("My dog is called Rook.")},
+        {"claim": "check", "memory": handle(&first), "why": "It's from a while ago.", "cites": [{"handle": handle(&first)}]},
+    ]);
+    let counts = applied(&config, &key, &judging(&config, &exchanges, &claims, false));
+    let words = recalled_words(&config);
+    let waiting = crate::review_queue::list(&config.scheduler.owners(), &key).unwrap();
+    let asked = held(&config, &first);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        counts,
+        Applied {
+            waiting: 2,
+            held: 1,
+            asked: 1,
+            ..Applied::default()
+        }
+    );
+    assert_eq!(
+        words,
+        [
+            "Pepper is a cat, a tabby.",
+            "Pepper is a cat.",
+            "The build runs on the sandbox."
+        ],
+        "nothing kept, corrected or merged"
+    );
+    let mut changes: Vec<&str> = waiting.iter().map(|item| item.change.as_str()).collect();
+    changes.sort_unstable();
+    assert_eq!(
+        changes,
+        ["The build runs on CI.", "The owner has a dog called Rook."]
+    );
+    assert!(asked.record.unwrap().check_by.is_some());
+}
+
+/// With no schedule store, the owner's choice can't be read, so it's Ask
+/// me, and there's no Memory page to wait on: a keep fails, counted, and
+/// nothing is kept.
+#[test]
+fn with_no_schedule_store_a_keep_fails_and_nothing_is_kept() {
+    let (mut config, dir, key) = broker("no-schedules");
+    config.scheduler.root = std::path::PathBuf::new();
+    let exchanges = owner_said("My dog is called Rook.");
+    let claims = json!([{"claim": "keep", "words": "The owner has a dog called Rook.", "kind": "owner",
+                         "cites": [{"handle": "message:chat/1-owner", "quote": "My dog is called Rook."}]}]);
+    let counts = applied(&config, &key, &judging(&config, &exchanges, &claims, false));
+    let words = recalled_words(&config);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        counts,
+        Applied {
+            failed: 1,
+            ..Applied::default()
+        }
+    );
+    assert!(words.is_empty());
+}
+
+#[test]
+fn a_run_is_read_again_only_when_it_wrote_nothing_and_a_write_failed() {
+    let wrote = Applied {
+        kept: 1,
+        ..Applied::default()
+    };
+    let stale = Applied {
+        kept: 1,
+        stale: 1,
+        ..Applied::default()
+    };
+    let wrote_and_failed = Applied {
+        waiting: 1,
+        failed: 1,
+        ..Applied::default()
+    };
+    let only_failed = Applied {
+        failed: 2,
+        dropped: 1,
+        stale: 1,
+        ..Applied::default()
+    };
+    assert_eq!(read_after(Some(7), Some(3), &wrote), Some(7));
+    assert_eq!(
+        read_after(None, Some(3), &wrote),
+        Some(3),
+        "nothing new read"
+    );
+    assert_eq!(read_after(None, None, &wrote), None);
+    assert_eq!(
+        read_after(Some(7), Some(3), &stale),
+        Some(7),
+        "the owner's change wins"
+    );
+    assert_eq!(
+        read_after(Some(7), Some(3), &wrote_and_failed),
+        Some(7),
+        "never written twice"
+    );
+    assert_eq!(read_after(Some(7), Some(3), &only_failed), Some(3));
+    assert_eq!(read_after(Some(7), None, &only_failed), None);
+    assert_eq!(read_after(Some(7), Some(3), &Applied::default()), Some(7));
+    let all = Applied {
+        merged: 1,
+        corrected: 1,
+        kept: 1,
+        asked: 1,
+        waiting: 1,
+        held: 1,
+        dropped: 1,
+        stale: 1,
+        failed: 1,
+    };
+    assert_eq!(all.wrote(), 5);
+}

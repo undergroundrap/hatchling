@@ -181,6 +181,9 @@ pub fn quotes_the_owner(cites: &[Cited], snapshot: &Snapshot) -> bool {
                 .handle
                 .parse::<Handle>()
                 .ok()
+                // A message: a memory the owner approved is theirs, but it
+                // isn't something they said since.
+                .filter(|handle| matches!(handle, Handle::Message { .. }))
                 .and_then(|handle| snapshot.get(&handle))
                 .is_some_and(|record| record.origin == Origin::Owner)
     })

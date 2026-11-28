@@ -106,6 +106,10 @@ pub struct KeptRecord {
     /// The item it corrects.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supersedes: Option<MemoryId>,
+    /// The items the memory loop retired into this one as its duplicates
+    /// (WO-058), in the order it merged them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub merged: Vec<MemoryId>,
 }
 
 impl KeptRecord {
@@ -132,6 +136,7 @@ impl KeptRecord {
             check_by: None,
             absence: false,
             supersedes: None,
+            merged: Vec::new(),
         }
     }
 
@@ -223,10 +228,12 @@ mod tests {
             check_by: Some(String::from("2027-01-01")),
             absence: true,
             supersedes: Some("kept-1".parse().unwrap()),
+            merged: vec!["kept-2".parse().unwrap(), "kept-3".parse().unwrap()],
             ..record
         };
         let json = serde_json::to_string(&full).unwrap();
         assert!(json.contains(r#""kind":"guidance""#) && json.contains(r#""absence":true"#));
+        assert!(json.contains(r#""merged":["kept-2","kept-3"]"#), "{json}");
         assert_eq!(serde_json::from_str::<KeptRecord>(&json).unwrap(), full);
     }
 

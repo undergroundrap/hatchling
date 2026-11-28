@@ -229,6 +229,32 @@ pub enum Dropped {
     AlreadyKept,
     /// It names a memory the snapshot wasn't made of.
     Unknown,
+    /// A merge would retire words the memory it keeps doesn't say.
+    LosesWords,
+    /// Past what one run may do of its kind.
+    TooMany,
+}
+
+/// The most merges one run applies.
+pub const MAX_MERGES_PER_RUN: usize = 4;
+
+/// The most memories one run puts to the owner to confirm.
+pub const MAX_CHECKS_PER_RUN: usize = 3;
+
+/// The words that say what a memory is about: lowercase, letters and digits,
+/// without the words every memory shares ("the", "owner", ...).
+fn terms(words: &str) -> std::collections::BTreeSet<String> {
+    const SHARED: [&str; 40] = [
+        "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "has", "have", "he", "her",
+        "his", "i", "in", "is", "it", "its", "me", "my", "of", "on", "or", "owner", "owners", "s",
+        "she", "that", "the", "their", "they", "this", "to", "user", "was", "we", "with", "you",
+    ];
+    words
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_lowercase)
+        .filter(|word| !SHARED.contains(&word.as_str()))
+        .collect()
 }
 
 /// What the rule makes of one claim.
@@ -303,16 +329,36 @@ fn proposal_of(
 type Ruling = (Verdict, Option<crate::memory_proposal::Checked>);
 
 /// The rule for a merge of `memories`: one kind, or dropped.
-fn judge_merge(memories: &[String], facts: &Facts<'_>) -> Ruling {
+fn judge_merge(memories: &[String], keep: &str, facts: &Facts<'_>) -> Ruling {
     let mut kinds = Vec::with_capacity(memories.len());
+    let mut owners = false;
     for said in memories {
         let Some((_, item)) = memory(said, facts) else {
             return (Verdict::Drop(Dropped::Unknown), None);
         };
         kinds.push(item.record.as_ref().and_then(|record| record.kind));
+        owners |= item.approved_by_owner();
     }
     if kinds.iter().any(|kind| Some(kind) != kinds.first()) {
         return (Verdict::Drop(Dropped::DifferentKinds), None);
+    }
+    // Words the owner approved are never retired for the agent's own.
+    let Some((_, kept)) = memory(keep, facts) else {
+        return (Verdict::Drop(Dropped::Unknown), None);
+    };
+    if owners && !kept.approved_by_owner() {
+        return (Verdict::Drop(Dropped::NotTheOwners), None);
+    }
+    // A duplicate says nothing the kept memory doesn't: a merge retires
+    // only words that stay said.
+    let says = terms(&kept.content);
+    for said in memories {
+        let Some((_, item)) = memory(said, facts) else {
+            return (Verdict::Drop(Dropped::Unknown), None);
+        };
+        if !terms(&item.content).is_subset(&says) {
+            return (Verdict::Drop(Dropped::LosesWords), None);
+        }
     }
     (Verdict::Apply, None)
 }
@@ -325,8 +371,9 @@ fn judge_correct(
     cites: &[hatchling_core::seat::Cited],
     snapshot: &Snapshot,
     facts: &Facts<'_>,
+    keeps_left: &mut usize,
 ) -> Ruling {
-    let Some((id, old)) = memory(said, facts) else {
+    let Some((_, old)) = memory(said, facts) else {
         return (Verdict::Drop(Dropped::Unknown), None);
     };
     if !quotes_the_owner(cites, snapshot) {
@@ -347,15 +394,22 @@ fn judge_correct(
         Ok(proposal) => proposal,
         Err(dropped) => return (Verdict::Drop(dropped), None),
     };
+    // By the store's own id, as a correction the agent asks for names it.
     proposal.supersedes = Some(Replaced {
-        id: id.clone(),
+        id: old.id.to_string(),
         content: old.content.clone(),
     });
     let owners_own = old.approved_by_owner()
         && matches!(kind, None | Some(MemoryKind::Owner | MemoryKind::Guidance));
     let verdict = if owners_own {
         Verdict::Wait(Waits::OwnersOwn)
+    } else if facts.tainted {
+        Verdict::Wait(Waits::ReadFromOutside)
+    } else if *keeps_left == 0 {
+        Verdict::Wait(Waits::DayFull)
     } else {
+        // It's kept automatically, so it's one of the day's, as a keep is.
+        *keeps_left -= 1;
         Verdict::Apply
     };
     (verdict, Some(proposal))
@@ -404,7 +458,7 @@ fn judge_one(
     keeps_left: &mut usize,
 ) -> Ruling {
     match claim {
-        LoopClaim::Merge { memories, .. } => judge_merge(memories, facts),
+        LoopClaim::Merge { memories, keep, .. } => judge_merge(memories, keep, facts),
         LoopClaim::Check { memory: said, .. } => {
             if memory(said, facts).is_none() {
                 return (Verdict::Drop(Dropped::Unknown), None);
@@ -415,7 +469,7 @@ fn judge_one(
             memory: said,
             words,
             cites,
-        } => judge_correct(said, words, cites, snapshot, facts),
+        } => judge_correct(said, words, cites, snapshot, facts, keeps_left),
         LoopClaim::Keep {
             words,
             kind,
@@ -450,10 +504,25 @@ pub fn judge(checked: Checked<LoopClaim>, snapshot: &Snapshot, facts: &Facts<'_>
     let mut grounded = checked.grounded;
     grounded.sort_by_key(order);
     let mut keeps_left = facts.keeps_left;
+    let (mut merges, mut checks) = (0_usize, 0_usize);
     let mut judged: Vec<Judged> = grounded
         .into_iter()
         .map(|claim| {
-            let (verdict, proposal) = judge_one(&claim, snapshot, facts, &mut keeps_left);
+            let (mut verdict, proposal) = judge_one(&claim, snapshot, facts, &mut keeps_left);
+            if verdict == Verdict::Apply {
+                let spent = match claim {
+                    LoopClaim::Merge { .. } => Some((&mut merges, MAX_MERGES_PER_RUN)),
+                    LoopClaim::Check { .. } => Some((&mut checks, MAX_CHECKS_PER_RUN)),
+                    LoopClaim::Correct { .. } | LoopClaim::Keep { .. } => None,
+                };
+                if let Some((spent, most)) = spent {
+                    if *spent < most {
+                        *spent += 1;
+                    } else {
+                        verdict = Verdict::Drop(Dropped::TooMany);
+                    }
+                }
+            }
             Judged {
                 claim,
                 verdict,

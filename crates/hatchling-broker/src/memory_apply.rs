@@ -1,0 +1,444 @@
+//! The memory loop's apply (WO-058 slice 2): what its judged claims do to
+//! the owner's memory, in one serial pass, and what the loop keeps of it.
+//!
+//! In the order the rule judged them (merges, corrections, keeps, checks):
+//! - **Each target is rechecked first.** Its fingerprint must still be the
+//!   snapshot's: a memory that changed since, or was retired, is skipped
+//!   and counted `stale`.
+//! - **A merge** keeps one duplicate's own words: the others are retired
+//!   (tagged `superseded`, never removed), and the kept one's record names
+//!   them (`merged`).
+//! - **A correction** is kept automatically, by the loop's run, and the
+//!   memory it corrects is retired.
+//! - **A keep** is kept automatically, by the loop's run.
+//! - **What waits** goes to the owner's Memory page, as a run's own
+//!   proposal that read from outside does (WO-057).
+//! - **A check** only sets the day to ask, so the owner is asked "Is this
+//!   still so?" (WO-048): nothing else changes.
+//!
+//! Nothing is removed, and nothing outside the owner's user scope is
+//! written: a project's memory is the project's.
+//!
+//! **When the owner chose Ask me** (WO-057), the loop changes nothing on
+//! its own: each correction and keep waits on their Memory page, and a
+//! merge is held, counted. A check still applies: it only asks.
+//!
+//! The loop's state ([`LoopState`]) is one entry in the schedule store:
+//! the last exchange it read, so the next run reads only what's new, and
+//! its last run's counts for the owner's report. Never text.
+
+use hatchling_core::memory_loop::LoopClaim;
+use hatchling_core::seat::{Handle, Snapshot};
+use hatchling_memory::{KeptRecord, MemoryItem, MemoryPrincipal, MemoryScope, MemoryStore, Tag};
+use hatchling_vault::{OpensStores, SealedVault};
+use serde::{Deserialize, Serialize};
+
+use crate::memory_keep::{Keeping, ProposedIn, SUPERSEDED_TAG};
+use crate::memory_loop::{Given, Judged, Verdict, fingerprint};
+use crate::schedule_ops::{read_json, write_json};
+use crate::{Config, Error, SchedulerConfig};
+
+/// The loop's entry in the schedule store.
+const STATE: &str = "memory-loop-state";
+
+/// What one run's apply did: counts, never text.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Applied {
+    /// Merges applied.
+    pub merged: usize,
+    /// Corrections kept.
+    pub corrected: usize,
+    /// New memories kept.
+    pub kept: usize,
+    /// Memories put to the owner to confirm.
+    pub asked: usize,
+    /// Claims waiting for the owner on their Memory page.
+    pub waiting: usize,
+    /// Merges held: the owner chose to be asked, and a merge can't be.
+    #[serde(default)]
+    pub held: usize,
+    /// Claims the rule dropped.
+    pub dropped: usize,
+    /// Claims skipped: a target changed since the snapshot.
+    pub stale: usize,
+    /// Claims that couldn't be written: the store's failure, a full queue,
+    /// a target with no record, or one outside the owner's user scope.
+    pub failed: usize,
+}
+
+/// What the loop keeps between runs.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoopState {
+    /// The number of the last exchange it read.
+    #[serde(default)]
+    pub read_to: Option<u64>,
+    /// When its last run that applied ended, Unix seconds.
+    #[serde(default)]
+    pub last_run: Option<u64>,
+    /// What that run did.
+    #[serde(default)]
+    pub applied: Applied,
+}
+
+/// The loop's state in `scheduler`'s store: the default when there's none,
+/// or no store.
+///
+/// # Errors
+///
+/// Returns [`Error`] on a backend failure, or a corrupt entry.
+pub fn state(scheduler: &SchedulerConfig, key: &dyn OpensStores) -> Result<LoopState, Error> {
+    if !scheduler.enabled() {
+        return Ok(LoopState::default());
+    }
+    Ok(read_json(&vault(scheduler, key)?, STATE)?.unwrap_or_default())
+}
+
+/// Keeps `state` as the loop's.
+///
+/// # Errors
+///
+/// Returns [`Error`] on a backend failure.
+pub fn keep_state(
+    scheduler: &SchedulerConfig,
+    key: &dyn OpensStores,
+    state: &LoopState,
+) -> Result<(), Error> {
+    if !scheduler.enabled() {
+        return Ok(());
+    }
+    write_json(&vault(scheduler, key)?, STATE, state)
+}
+
+fn vault<'k>(
+    scheduler: &'k SchedulerConfig,
+    key: &'k dyn OpensStores,
+) -> Result<SealedVault<'k>, Error> {
+    SealedVault::open_in(&scheduler.root, key, hatchling_vault::Store::SCHEDULES)
+        .map_err(|source| Error::Vault { source })
+}
+
+/// The exchanges after `read_to`, the last the loop read: all of them when
+/// the conversation's numbers start again below it, as a store that was
+/// cleared does.
+#[must_use]
+pub fn unread<T>(exchanges: Vec<(u64, T)>, read_to: Option<u64>) -> Vec<(u64, T)> {
+    let Some(read_to) = read_to else {
+        return exchanges;
+    };
+    if exchanges
+        .last()
+        .is_some_and(|(newest, _)| *newest < read_to)
+    {
+        return exchanges;
+    }
+    exchanges
+        .into_iter()
+        .filter(|(number, _)| *number > read_to)
+        .collect()
+}
+
+/// What the loop has read after a run that `applied` as it did, having
+/// read to `read` from `before`.
+///
+/// A run that wrote nothing and had a write fail (the store or the review
+/// queue couldn't be reached) is read again next run. A run that wrote
+/// anything isn't: read again, it would write it twice. A stale claim
+/// isn't either: what changed its target meanwhile was the owner's or a
+/// chat's, which wins.
+#[must_use]
+pub const fn read_after(read: Option<u64>, before: Option<u64>, applied: &Applied) -> Option<u64> {
+    if applied.failed > 0 && applied.wrote() == 0 {
+        return before;
+    }
+    match read {
+        Some(read) => Some(read),
+        None => before,
+    }
+}
+
+impl Applied {
+    /// How many claims it wrote, or put to the owner.
+    #[must_use]
+    pub const fn wrote(&self) -> usize {
+        self.merged + self.corrected + self.kept + self.asked + self.waiting
+    }
+}
+
+/// What apply writes with: the owner's store, the review queue's key, the
+/// loop's run, and the time.
+struct Writer<'a> {
+    config: &'a Config,
+    key: &'a dyn OpensStores,
+    principal: MemoryPrincipal,
+    store: MemoryStore,
+    run: &'a str,
+    now: u64,
+    /// Whether the owner lets memory be kept without asking.
+    automatic: bool,
+}
+
+/// Applies `judged`, what the rule made of a run's claims on `snapshot`
+/// (made of `given`), as the loop's run `run` at `now`: what it did.
+#[must_use]
+pub fn apply(
+    config: &Config,
+    key: &dyn OpensStores,
+    judged: &[Judged],
+    snapshot: &Snapshot,
+    given: &Given,
+    run: &str,
+    now: u64,
+) -> Applied {
+    let mut applied = Applied::default();
+    let Ok((principal, store)) = crate::memory_keep::open(config) else {
+        // Nothing can be written: each claim that would be is a failure.
+        for each in judged {
+            match each.verdict {
+                Verdict::Drop(_) => applied.dropped += 1,
+                Verdict::Apply | Verdict::Wait(_) => applied.failed += 1,
+            }
+        }
+        return applied;
+    };
+    let writer = Writer {
+        config,
+        key,
+        principal,
+        store,
+        run,
+        now,
+        automatic: crate::memory_mode::mode(&config.scheduler.owners())
+            == crate::memory_mode::Mode::Automatic,
+    };
+    for each in judged {
+        let did = match each.verdict {
+            Verdict::Drop(_) => Did::Dropped,
+            Verdict::Apply | Verdict::Wait(_) => writer.write(each, snapshot, given),
+        };
+        match did {
+            Did::Merged => applied.merged += 1,
+            Did::Corrected => applied.corrected += 1,
+            Did::Kept => applied.kept += 1,
+            Did::Asked => applied.asked += 1,
+            Did::Waiting => applied.waiting += 1,
+            Did::Held => applied.held += 1,
+            Did::Dropped => applied.dropped += 1,
+            Did::Stale => applied.stale += 1,
+            Did::Failed => applied.failed += 1,
+            Did::Nothing => {}
+        }
+    }
+    applied
+}
+
+/// What one claim came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Did {
+    Merged,
+    Corrected,
+    Kept,
+    Asked,
+    Waiting,
+    Held,
+    Dropped,
+    Stale,
+    Failed,
+    /// Its words were kept already.
+    Nothing,
+}
+
+impl Writer<'_> {
+    fn write(&self, judged: &Judged, snapshot: &Snapshot, given: &Given) -> Did {
+        // With Ask me, what would be kept waits for the owner too.
+        let waits = matches!(judged.verdict, Verdict::Wait(_)) || !self.automatic;
+        match &judged.claim {
+            LoopClaim::Merge { .. } if !self.automatic => Did::Held,
+            LoopClaim::Merge { memories, keep, .. } => self.merge(memories, keep, snapshot, given),
+            LoopClaim::Correct { memory, .. } => {
+                match self.unchanged(memory, snapshot, given) {
+                    Target::Unchanged(MemoryScope::User, _) => {}
+                    Target::Unchanged(..) | Target::Unknown => return Did::Failed,
+                    Target::Changed => return Did::Stale,
+                }
+                if waits {
+                    self.wait(judged)
+                } else {
+                    self.keep(judged, Did::Corrected)
+                }
+            }
+            LoopClaim::Keep { .. } => {
+                if waits {
+                    self.wait(judged)
+                } else {
+                    self.keep(judged, Did::Kept)
+                }
+            }
+            LoopClaim::Check { memory, .. } => self.ask(memory, snapshot, given),
+        }
+    }
+
+    /// Whether the memory `said` names is as the snapshot took it, and if
+    /// so, its scope and what it holds now.
+    fn unchanged(&self, said: &str, snapshot: &Snapshot, given: &Given) -> Target {
+        let Ok(handle) = said.parse::<Handle>() else {
+            return Target::Unknown;
+        };
+        let (Some((listed, _)), Some(record)) =
+            (given.memories.get(&handle), snapshot.get(&handle))
+        else {
+            return Target::Unknown;
+        };
+        let Some((scope, id)) = crate::memory_keep::parse_kept_id(listed, &self.principal) else {
+            return Target::Unknown;
+        };
+        match self.store.recall(&self.principal, &scope, &id, self.now) {
+            Ok(Some(item)) if fingerprint(&item) == record.fingerprint => {
+                Target::Unchanged(scope, Box::new(item))
+            }
+            Ok(_) => Target::Changed,
+            Err(error) => {
+                tracing::error!(%error, "a memory the loop would change couldn't be read");
+                Target::Unknown
+            }
+        }
+    }
+
+    /// A merge of `memories` into `keep`: each must be unchanged and the
+    /// owner's own, `keep`'s record names the rest, and they're retired.
+    fn merge(&self, memories: &[String], keep: &str, snapshot: &Snapshot, given: &Given) -> Did {
+        let mut kept = None;
+        let mut rest = Vec::new();
+        for said in memories {
+            match self.unchanged(said, snapshot, given) {
+                Target::Unchanged(MemoryScope::User, item) if said == keep => kept = Some(*item),
+                Target::Unchanged(MemoryScope::User, item) => rest.push(*item),
+                Target::Unchanged(..) | Target::Unknown => return Did::Failed,
+                Target::Changed => return Did::Stale,
+            }
+        }
+        let Some(kept) = kept else {
+            return Did::Failed;
+        };
+        let Some(record) = kept.record.clone() else {
+            // From before records: nothing can say what it replaced.
+            return Did::Failed;
+        };
+        let mut merged = record.merged.clone();
+        merged.extend(rest.iter().map(|item| item.id.clone()));
+        let record = KeptRecord { merged, ..record };
+        if !matches!(
+            self.store
+                .rerecord(&self.principal, &MemoryScope::User, &kept.id, record),
+            Ok(true)
+        ) {
+            return Did::Failed;
+        }
+        if rest.iter().all(|item| self.retire(item)) {
+            Did::Merged
+        } else {
+            Did::Failed
+        }
+    }
+
+    /// Stops `item` being recalled: it's tagged `superseded`, and the tag
+    /// that says the owner approved it, from before records, stays.
+    fn retire(&self, item: &MemoryItem) -> bool {
+        let Ok(superseded) = SUPERSEDED_TAG.parse::<Tag>() else {
+            return false;
+        };
+        let tags: Vec<Tag> = std::iter::once(superseded)
+            .chain(
+                item.tags
+                    .iter()
+                    .filter(|tag| tag.as_str() == hatchling_memory::LEGACY_APPROVED_TAG)
+                    .cloned(),
+            )
+            .collect();
+        self.store
+            .retag(&self.principal, &MemoryScope::User, &item.id, &tags)
+            .unwrap_or_else(|error| {
+                tracing::error!(%error, "a memory the loop merged is still recalled");
+                false
+            })
+    }
+
+    /// Keeps `judged`'s words automatically, by the loop's run: `did` when
+    /// they're kept, nothing when they were already.
+    fn keep(&self, judged: &Judged, did: Did) -> Did {
+        let Some(proposal) = &judged.proposal else {
+            return Did::Failed;
+        };
+        let record = KeptRecord::automatic(Some(self.run.to_owned()), None, self.now);
+        let now = i64::try_from(self.now).unwrap_or(i64::MAX);
+        match crate::memory_keep::keep_as(self.config, proposal, record, now) {
+            Ok(Keeping::Kept { .. } | Keeping::Replaced { retired: true, .. }) => did,
+            // Kept, but what it corrects had changed or gone meanwhile.
+            Ok(Keeping::Replaced { retired: false, .. }) => Did::Stale,
+            Ok(Keeping::Already) => Did::Nothing,
+            Err(error) => {
+                tracing::error!(%error, "a memory the loop would keep wasn't kept");
+                Did::Failed
+            }
+        }
+    }
+
+    /// Puts `judged` to the owner on their Memory page, asked by the loop's
+    /// run.
+    fn wait(&self, judged: &Judged) -> Did {
+        let Some(proposal) = &judged.proposal else {
+            return Did::Failed;
+        };
+        let from = ProposedIn {
+            run: Some(self.run.to_owned()),
+            chat: None,
+        };
+        match crate::memory_keep::wait_for_review(self.config, self.key, proposal, &from) {
+            Some(hatchling_core::MemoryResult::Proposed) => Did::Waiting,
+            _ => Did::Failed,
+        }
+    }
+
+    /// Asks the owner whether the memory `said` names is still so: its day
+    /// to check it is yesterday, so it's due now.
+    fn ask(&self, said: &str, snapshot: &Snapshot, given: &Given) -> Did {
+        let item = match self.unchanged(said, snapshot, given) {
+            Target::Unchanged(MemoryScope::User, item) => item,
+            Target::Unchanged(..) | Target::Unknown => return Did::Failed,
+            Target::Changed => return Did::Stale,
+        };
+        let Some(record) = item.record else {
+            return Did::Failed;
+        };
+        let record = KeptRecord {
+            check_by: Some(hatchling_memory::utc_day(
+                self.now.saturating_sub(crate::memory_keep::DAY_SECS),
+            )),
+            ..record
+        };
+        match self
+            .store
+            .rerecord(&self.principal, &MemoryScope::User, &item.id, record)
+        {
+            Ok(true) => Did::Asked,
+            Ok(false) => Did::Stale,
+            Err(error) => {
+                tracing::error!(%error, "a memory the loop would ask about wasn't changed");
+                Did::Failed
+            }
+        }
+    }
+}
+
+/// A claim's target, rechecked.
+enum Target {
+    /// As the snapshot took it, in its scope, as it is now.
+    Unchanged(MemoryScope, Box<MemoryItem>),
+    /// Changed or retired since.
+    Changed,
+    /// Not one the snapshot was made of, or it can't be read.
+    Unknown,
+}
+
+#[cfg(test)]
+#[path = "memory_apply_tests.rs"]
+mod tests;

@@ -5,7 +5,8 @@
 //! owner said in the first exchange it was given, quoting it, and prints
 //! how its step ended, as the agent's `seat` command does. It exits 3 when
 //! its packet isn't all there, and 4 when its loop isn't `memory`. When the
-//! owner said `hang`, it never ends; when they said `fail`, it exits 5.
+//! owner said `hang`, it never ends; when they said `fail`, it exits 5; when
+//! what they said starts `slow`, it answers after 3 seconds.
 //!
 //! The broker's run launcher starts it in place of the agent, inside a
 //! real run cell, as `run <task>`. It reports what the run can see and do
@@ -119,6 +120,14 @@ fn seat(out: &mut impl std::io::Write) -> ExitCode {
             std::hint::spin_loop();
         },
         Some("fail") => return ExitCode::from(5),
+        // Spun, not slept: the cell's filter has no sleep, and the clock
+        // is read without a call.
+        Some(said) if said.starts_with("slow") => {
+            let start = std::time::Instant::now();
+            while start.elapsed() < std::time::Duration::from_secs(3) {
+                std::hint::spin_loop();
+            }
+        }
         _ => {}
     }
     let output = owner.map_or_else(
