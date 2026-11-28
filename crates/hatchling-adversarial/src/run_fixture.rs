@@ -82,6 +82,24 @@ const HELD: &str = "the-value-this-run-was-told";
 /// A chat turn's view of the conversation (WO-026): what it was given,
 /// as given, without connecting. What the owner said earlier follows,
 /// when it was given any.
+/// Answers as a child agent would: its typed envelope, finished with
+/// `answer` in 2 steps.
+fn envelope(out: &mut impl std::io::Write, answer: &str) -> ExitCode {
+    let envelope = ChildEnvelope::Done {
+        verdict: ChildVerdict::Ok,
+        answer: answer.to_owned(),
+        steps: 2,
+    };
+    let Ok(json) = serde_json::to_string(&envelope) else {
+        return ExitCode::from(2);
+    };
+    if writeln!(out, "{json}").and_then(|()| out.flush()).is_ok() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(2)
+    }
+}
+
 /// A memory seat's step: a keep of what the owner said first, quoting it,
 /// or no change when it was given nothing they said.
 fn seat(out: &mut impl std::io::Write) -> ExitCode {
@@ -184,19 +202,7 @@ fn main() -> ExitCode {
         return history(&mut out);
     }
     if let Some(answer) = task.strip_prefix("envelope:") {
-        let envelope = ChildEnvelope::Done {
-            verdict: ChildVerdict::Ok,
-            answer: answer.to_owned(),
-            steps: 2,
-        };
-        let Ok(json) = serde_json::to_string(&envelope) else {
-            return ExitCode::from(2);
-        };
-        return if writeln!(out, "{json}").and_then(|()| out.flush()).is_ok() {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::from(2)
-        };
+        return envelope(&mut out, answer);
     }
     if let Some(n) = task
         .strip_prefix("flood:")

@@ -323,5 +323,5 @@ fn the_assignment_gives_each_claims_shape_and_fits_a_brief() {
         assert!(ASSIGNMENT.contains(&format!("\"{kind}\"")), "{kind}");
     }
     assert!(!ASSIGNMENT.contains("remove"), "there is no remove");
-    assert!(ASSIGNMENT.len() <= crate::seat::MAX_BRIEF_BYTES);
+    assert!(ASSIGNMENT.len() <= seat::MAX_BRIEF_BYTES);
 }

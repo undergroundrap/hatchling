@@ -21,7 +21,8 @@ fn one_exchange() -> (Snapshot, Given) {
     crate::memory_loop::snapshot(&[], CHAT, &[(7, exchange)])
 }
 
-fn facts(given: &Given) -> Facts<'_> {
+/// What the broker knows of a clean conversation, inside the day.
+fn clean_facts(given: &Given) -> Facts<'_> {
     Facts {
         given,
         tainted: false,
@@ -71,7 +72,8 @@ fn a_seats_packet_is_the_memory_kinds_prompt_the_assignment_and_its_records() {
         .iter()
         .map(|record| record.handle.as_str())
         .collect();
-    assert_eq!(handles, ["message:chat/7-owner", "message:chat/7-agent"]);
+    // In the snapshot's order: by handle.
+    assert_eq!(handles, ["message:chat/7-agent", "message:chat/7-owner"]);
     assert_eq!(
         packet.snapshot().unwrap(),
         snapshot,
@@ -87,8 +89,8 @@ fn a_seats_packet_is_the_memory_kinds_prompt_the_assignment_and_its_records() {
 #[test]
 fn a_finished_steps_claims_are_checked_again_and_judged() {
     let (snapshot, given) = one_exchange();
-    let facts = facts(&given);
-    let applies = crate::memory_loop::Tally {
+    let facts = clean_facts(&given);
+    let applies = Tally {
         apply: 1,
         wait: 0,
         dropped: 0,
@@ -104,12 +106,12 @@ fn a_finished_steps_claims_are_checked_again_and_judged() {
     );
     let tainted = Facts {
         tainted: true,
-        ..facts(&given)
+        ..clean_facts(&given)
     };
     assert_eq!(
         judged(&finished(&keep(), false), &snapshot, &tainted),
         Ok((
-            crate::memory_loop::Tally {
+            Tally {
                 apply: 0,
                 wait: 1,
                 dropped: 0,
@@ -123,14 +125,14 @@ fn a_finished_steps_claims_are_checked_again_and_judged() {
             &snapshot,
             &facts
         ),
-        Ok((crate::memory_loop::Tally::default(), false))
+        Ok((Tally::default(), false))
     );
 }
 
 #[test]
 fn a_step_that_came_to_nothing_says_why_without_its_text() {
     let (snapshot, given) = one_exchange();
-    let facts = facts(&given);
+    let facts = clean_facts(&given);
     let invented = json!({"claims": [{
         "claim": "keep",
         "words": "The owner's secret word is swordfish.",
