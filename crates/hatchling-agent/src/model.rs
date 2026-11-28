@@ -429,12 +429,20 @@ pub fn run_command(task_args: &[String]) -> Result<RunAnswer, Error> {
 pub fn seat_command(seat: &str) -> Result<hatchling_core::seat::Ended, Error> {
     let check = crate::seat::check_for(seat)
         .ok_or_else(|| Error::Usage(format!("no seat named {seat:?}")))?;
-    let packet = hatchling_core::seat::Packet::from_env(|name| std::env::var(name).ok()).map_err(
-        |error| Error::InvalidConfig {
-            key: hatchling_core::seat::ENV_RECORDS,
-            reason: error.to_string(),
-        },
-    )?;
+    // Each read by its own name, as the help lists it.
+    let prompt = std::env::var("HATCHLING_SEAT_PROMPT").ok();
+    let assignment = std::env::var("HATCHLING_SEAT_ASSIGNMENT").ok();
+    let records = std::env::var("HATCHLING_SEAT_RECORDS").ok();
+    let packet = hatchling_core::seat::Packet::from_env(|name| match name {
+        hatchling_core::seat::ENV_PROMPT => prompt.clone(),
+        hatchling_core::seat::ENV_ASSIGNMENT => assignment.clone(),
+        hatchling_core::seat::ENV_RECORDS => records.clone(),
+        _ => None,
+    })
+    .map_err(|error| Error::InvalidConfig {
+        key: hatchling_core::seat::ENV_RECORDS,
+        reason: error.to_string(),
+    })?;
     let config = Config::from_env()?;
     let provider = provider_config(&config)?;
     let max_steps = config.model_max_steps;
