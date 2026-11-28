@@ -1000,7 +1000,7 @@ fn a_memory_seat_stopped_after_its_cell_answered_applies_nothing() {
 fn a_new_conversation_during_a_memory_run_doesnt_clean_what_it_read() {
     use hatchling_broker::memory_apply::Applied;
     use hatchling_broker::memory_seat::MemoryLauncher;
-    use hatchling_scheduler::background::{Launcher as _, Outcome, Run as _};
+    use hatchling_scheduler::background::{Launcher as _, Outcome};
     if !guard_cell_available().unwrap() {
         return;
     }

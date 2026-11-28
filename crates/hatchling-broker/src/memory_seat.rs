@@ -318,16 +318,17 @@ impl background::Run for MemoryRun<'_, '_> {
         let ended = hatchling_scheduler::Run::poll(cell)?;
         let run =
             hatchling_scheduler::Run::cell_id(cell).unwrap_or_else(|| format!("background-{LOOP}"));
-        Some(match ended {
-            Err(_) if self.stopped => Outcome::Stopped,
-            Err(_) => {
-                let ending = hatchling_scheduler::Run::ending(cell);
+        // Stopped as it ended: what it said, if anything, isn't applied.
+        if self.stopped {
+            return Some(Outcome::Stopped);
+        }
+        let ending = hatchling_scheduler::Run::ending(cell);
+        Some(ended.map_or_else(
+            |_| {
                 tracing::warn!(?ending, "the memory loop's seat failed");
                 Outcome::Failed
-            }
-            // Stopped as it ended: what it said isn't applied.
-            Ok(_) if self.stopped => Outcome::Stopped,
-            Ok(said) => match self.judge_said(&said, unix_now()) {
+            },
+            |said| match self.judge_said(&said, unix_now()) {
                 Ok((judged, repaired)) => {
                     self.done(&judged, repaired, &run);
                     Outcome::Done
@@ -337,7 +338,7 @@ impl background::Run for MemoryRun<'_, '_> {
                     Outcome::Failed
                 }
             },
-        })
+        ))
     }
 
     fn stop(&mut self) {

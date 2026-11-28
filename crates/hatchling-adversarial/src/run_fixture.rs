@@ -120,8 +120,13 @@ fn seat(out: &mut impl std::io::Write) -> ExitCode {
             std::hint::spin_loop();
         },
         Some("fail") => return ExitCode::from(5),
+        // Spun, not slept: the cell's filter has no sleep, and the clock
+        // is read without a call.
         Some(said) if said.starts_with("slow") => {
-            std::thread::sleep(std::time::Duration::from_secs(3));
+            let start = std::time::Instant::now();
+            while start.elapsed() < std::time::Duration::from_secs(3) {
+                std::hint::spin_loop();
+            }
         }
         _ => {}
     }
