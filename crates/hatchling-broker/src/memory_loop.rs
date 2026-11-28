@@ -326,7 +326,7 @@ fn judge_correct(
     snapshot: &Snapshot,
     facts: &Facts<'_>,
 ) -> Ruling {
-    let Some((id, old)) = memory(said, facts) else {
+    let Some((_, old)) = memory(said, facts) else {
         return (Verdict::Drop(Dropped::Unknown), None);
     };
     if !quotes_the_owner(cites, snapshot) {
@@ -347,8 +347,9 @@ fn judge_correct(
         Ok(proposal) => proposal,
         Err(dropped) => return (Verdict::Drop(dropped), None),
     };
+    // By the store's own id, as a correction the agent asks for names it.
     proposal.supersedes = Some(Replaced {
-        id: id.clone(),
+        id: old.id.to_string(),
         content: old.content.clone(),
     });
     let owners_own = old.approved_by_owner()

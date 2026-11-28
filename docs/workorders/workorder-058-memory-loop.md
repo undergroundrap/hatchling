@@ -150,6 +150,7 @@ Each slice commits its evidence under `docs/evidence/`.
 - Slice 1a, the claims and the rule: [wo058-claims.md](../evidence/wo058-claims.md).
 - Slice 1b-i, the seat's cell: [wo058-seat-command.md](../evidence/wo058-seat-command.md).
 - Slice 1b-ii, launching it: [wo058-seat-launch.md](../evidence/wo058-seat-launch.md).
+- Slice 2, apply: [wo058-apply.md](../evidence/wo058-apply.md).
 
 ## Notes
 

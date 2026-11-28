@@ -8,7 +8,20 @@ Each pull request adds its line under **Unreleased**. When a version is cut, tha
 
 ### Added
 
-- **Hatchling reads over its memory after you chat** ([WO-058](docs/workorders/workorder-058-memory-loop.md), slice 1). An hour after your last chat, Hatchling's first background loop runs once. Its model reads the memories the agent recalls and the conversation kept, and proposes what to merge, correct, check or keep, each citing what it read. Hatchling checks every proposal again and decides what it would do: apply it, wait for you, or drop it. For now it changes nothing: its log says only how many of each, never the words. It runs in a cell of its own with no grants, never while a chat run is going, and it uses your model, so it spends a run's tokens. It doesn't run when there's been no chat since it last ran. Not in any release.
+- **Hatchling tidies its memory after you chat** ([WO-058](docs/workorders/workorder-058-memory-loop.md), slices 1 and 2).
+  - An hour after your last chat, Hatchling's first background loop runs once. Its model reads the memories the agent recalls and what you've said since it last ran, and proposes what to merge, correct, check or keep, each citing what it read.
+  - Hatchling checks every proposal again and decides:
+    - **Merge:** duplicates of one kind become one, keeping one's own words. The others are retired, never removed, and the one kept says which it replaced.
+    - **Correct:** what you said later replaces an older memory about your work or where something is, or one the agent kept on its own. A correction of something you approved about you or how you want it to work waits for you on the Memory page.
+    - **Keep:** something you said, quoted, is kept automatically and counts in the day's 20, as WO-057's are. From a conversation that read from outside, it waits for you.
+    - **Check:** a memory that may no longer be so is put to you to confirm.
+    - Anything citing only the agent's own words or outside content, holding a secret, or that you said no to, is dropped.
+  - A memory that changed after the loop read it is left alone.
+  - With Ask me, the loop keeps and corrects nothing on its own: each waits for you on the Memory page, and merges wait until they can be put to you. It still asks you to confirm.
+  - Its log says how many of each it did, never the words.
+  - It runs in a cell of its own with no grants, never while a chat run is going, and not at all when there's been no chat since it last ran. It uses your model, so it spends a run's tokens.
+  - **Breaking for `hatchling-memory`:** `KeptRecord` gains `merged`, the memories merged into it.
+  - Not in any release.
 
 - **Your say over automatic memory, in the app** ([WO-057](docs/workorders/workorder-057-automatic-memory.md), slice 3).
   - Settings and the Memory page have one switch: "Keep what you tell it automatically". Off, the agent asks you first every time, as before.

@@ -434,7 +434,7 @@ fn a_correct_quotes_the_owner_and_waits_when_it_is_theirs() {
     assert_eq!(
         proposal.supersedes,
         Some(Replaced {
-            id: String::from("user/m4"),
+            id: String::from("m4"),
             content: String::from("The build runs on the sandbox."),
         })
     );

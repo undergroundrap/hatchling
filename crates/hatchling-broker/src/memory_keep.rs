@@ -57,7 +57,7 @@ pub const MAX_PROPOSAL_BYTES: usize = 1000;
 pub const MAX_AUTOMATIC_PER_DAY: usize = 20;
 
 /// A day, in seconds: what [`MAX_AUTOMATIC_PER_DAY`] counts over.
-const DAY_SECS: u64 = 86_400;
+pub(crate) const DAY_SECS: u64 = 86_400;
 
 /// Who a memory waiting on the owner's Review was asked by, as the page
 /// says it.
@@ -297,7 +297,7 @@ fn first_automatic(config: &Config) -> &'static str {
 /// Puts `proposal` on the owner's Review page, asked where `from` says,
 /// with the store `key` opens: what the agent is told, or none when it
 /// couldn't be, and it's a card instead.
-fn wait_for_review(
+pub(crate) fn wait_for_review(
     config: &Config,
     key: &dyn hatchling_vault::OpensStores,
     proposal: &crate::memory_proposal::Checked,
@@ -490,7 +490,7 @@ fn kept_automatically_since(
 
 /// Keeps `proposal` with `record`, filled in from it, at `now` (Unix
 /// seconds).
-fn keep_as(
+pub(crate) fn keep_as(
     config: &Config,
     proposal: &crate::memory_proposal::Checked,
     record: KeptRecord,
@@ -808,7 +808,9 @@ fn kept_of(
 }
 
 /// The owner's principal, as their agent presents it, and the store.
-fn open(config: &Config) -> Result<(MemoryPrincipal, MemoryStore), hatchling_memory::Error> {
+pub(crate) fn open(
+    config: &Config,
+) -> Result<(MemoryPrincipal, MemoryStore), hatchling_memory::Error> {
     let principal = MemoryPrincipal {
         peer_uid: config.agent_uid.as_u32(),
         session_id: SessionId::generate()?,
@@ -892,7 +894,10 @@ pub(crate) fn keeps_left(config: &Config, now: u64) -> usize {
 
 /// A listed id, `<scope>/<id>`, bound for `principal`: `None` for anything
 /// else.
-fn parse_kept_id(raw: &str, principal: &MemoryPrincipal) -> Option<(MemoryScope, MemoryId)> {
+pub(crate) fn parse_kept_id(
+    raw: &str,
+    principal: &MemoryPrincipal,
+) -> Option<(MemoryScope, MemoryId)> {
     let (scope, id) = raw.split_once('/')?;
     if scope != "user" && scope != "project" {
         return None;

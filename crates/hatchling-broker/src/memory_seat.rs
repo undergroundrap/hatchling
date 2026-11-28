@@ -9,9 +9,10 @@
 //!   assignment and its records. The cell runs `seat memory`.
 //! - **What it said.** Its cell prints how its step ended. A finished output
 //!   is checked again here, then judged by the loop's rule.
-//! - **Nothing is applied yet.** Each run's claims are counted, as would
-//!   apply, would wait and dropped, and the broker's log says so: counts,
-//!   never text. Apply is slice 2's.
+//! - **What it does** ([`crate::memory_apply`]): the judged claims are
+//!   applied, each target rechecked first, and the loop keeps the last
+//!   exchange it read and its run's counts. The broker's log says the
+//!   counts, never text.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -20,7 +21,8 @@ use hatchling_scheduler::background::{self, Cadence, Loop, Outcome};
 use hatchling_vault::OpensStores;
 
 use crate::held_check::HeldHit;
-use crate::memory_loop::{Facts, Given, LOOP, QUIET_SECS, Tally, judge};
+use crate::memory_apply::{Applied, LoopState};
+use crate::memory_loop::{Facts, Given, Judged, LOOP, QUIET_SECS, Tally, judge};
 use crate::run_launcher::CellRun;
 use crate::{CellLauncher, Config};
 
@@ -61,14 +63,18 @@ pub fn packet(snapshot: &Snapshot) -> Packet {
 }
 
 /// What a seat's cell `said` it did, judged against the `snapshot` it was
-/// given: the tally of its claims and whether it took its repair, or why
+/// given: its claims as judged and whether it took its repair, or why
 /// there's none. The reasons never carry its text.
 ///
 /// # Errors
 ///
 /// Why nothing came of it: its cell said something else, its output was
 /// refused here, refused twice there, or never came.
-pub fn judged(said: &str, snapshot: &Snapshot, facts: &Facts<'_>) -> Result<(Tally, bool), String> {
+pub fn judged(
+    said: &str,
+    snapshot: &Snapshot,
+    facts: &Facts<'_>,
+) -> Result<(Vec<Judged>, bool), String> {
     let ended: Ended = serde_json::from_str(said.trim())
         .map_err(|_| String::from("its cell didn't say how its step ended"))?;
     match ended {
@@ -80,7 +86,7 @@ pub fn judged(said: &str, snapshot: &Snapshot, facts: &Facts<'_>) -> Result<(Tal
                         refused.0.len()
                     )
                 })?;
-            Ok((Tally::of(&judge(checked, snapshot, facts)), repaired))
+            Ok((judge(checked, snapshot, facts), repaired))
         }
         Ended::Failed { reasons } => Err(format!(
             "its output was refused twice, for {} reasons",
@@ -121,14 +127,16 @@ impl<'scope, 'env> MemoryLauncher<'scope, 'env> {
         Self { cells, config, key }
     }
 
-    /// The snapshot the seat reads now, and what it was made of.
-    fn snapshot(&self) -> Result<(Snapshot, Given), String> {
+    /// The snapshot the seat reads now, of what's new since `state`, and
+    /// what it was made of.
+    fn snapshot(&self, state: &LoopState) -> Result<(Snapshot, Given), String> {
         let memories = crate::memory_keep::recalled(self.config, unix_now())?;
         let exchanges =
             match crate::conversation_store::ConversationStore::of(self.config, self.key) {
                 Some(store) => store.numbered()?,
                 None => Vec::new(),
             };
+        let exchanges = crate::memory_apply::unread(exchanges, state.read_to);
         Ok(crate::memory_loop::snapshot(&memories, CHAT, &exchanges))
     }
 }
@@ -140,7 +148,9 @@ impl<'scope, 'env> background::Launcher for MemoryLauncher<'scope, 'env> {
         if name != LOOP {
             return Err(format!("no background loop named {name:?} can run"));
         }
-        let (snapshot, given) = self.snapshot()?;
+        let state = crate::memory_apply::state(&self.config.scheduler, self.key)
+            .map_err(|error| format!("the loop's state can't be read: {error}"))?;
+        let (snapshot, given) = self.snapshot(&state)?;
         let cell = if snapshot.records().next().is_none() {
             None
         } else {
@@ -156,10 +166,12 @@ impl<'scope, 'env> background::Launcher for MemoryLauncher<'scope, 'env> {
             cell,
             snapshot,
             given,
+            state,
             config: self.config,
             key: self.key,
             stopped: false,
             tally: None,
+            applied: None,
         })
     }
 }
@@ -170,10 +182,13 @@ pub struct MemoryRun<'scope, 'env> {
     cell: Option<(CellRun<'scope>, HeldHit)>,
     snapshot: Snapshot,
     given: Given,
+    /// The loop's state as the run started.
+    state: LoopState,
     config: &'env Config,
     key: &'env dyn OpensStores,
     stopped: bool,
     tally: Option<Tally>,
+    applied: Option<Applied>,
 }
 
 impl std::fmt::Debug for MemoryRun<'_, '_> {
@@ -181,6 +196,7 @@ impl std::fmt::Debug for MemoryRun<'_, '_> {
         f.debug_struct("MemoryRun")
             .field("stopped", &self.stopped)
             .field("tally", &self.tally)
+            .field("applied", &self.applied)
             .finish_non_exhaustive()
     }
 }
@@ -192,9 +208,14 @@ impl MemoryRun<'_, '_> {
         self.tally
     }
 
-    /// What `said` comes to, judged with what the broker knows now.
-    fn judge_said(&self, said: &str) -> Result<(Tally, bool), String> {
-        let now = unix_now();
+    /// What it did, once it's done.
+    #[must_use]
+    pub const fn applied(&self) -> Option<Applied> {
+        self.applied
+    }
+
+    /// What `said` comes to, judged with what the broker knows at `now`.
+    fn judge_said(&self, said: &str, now: u64) -> Result<(Vec<Judged>, bool), String> {
         // Strictest when a store can't be read: a keep waits, and each
         // keep's words are taken to hold a secret.
         let tainted = crate::conversation_store::ConversationStore::of(self.config, self.key)
@@ -219,12 +240,56 @@ impl MemoryRun<'_, '_> {
     }
 }
 
+impl MemoryRun<'_, '_> {
+    /// Applies `judged` as the loop's run `run`, keeps what the loop read
+    /// and did, and logs the counts.
+    fn done(&mut self, judged: &[Judged], repaired: bool, run: &str) {
+        let now = unix_now();
+        let applied = crate::memory_apply::apply(
+            self.config,
+            self.key,
+            judged,
+            &self.snapshot,
+            &self.given,
+            run,
+            now,
+        );
+        let state = LoopState {
+            read_to: self.given.read_to.or(self.state.read_to),
+            last_run: Some(now),
+            applied,
+        };
+        if let Err(error) =
+            crate::memory_apply::keep_state(&self.config.scheduler, self.key, &state)
+        {
+            tracing::warn!(%error, "the memory loop's state wasn't kept: its next run reads this one's again");
+        }
+        tracing::info!(
+            merged = applied.merged,
+            corrected = applied.corrected,
+            kept = applied.kept,
+            asked = applied.asked,
+            waiting = applied.waiting,
+            held = applied.held,
+            dropped = applied.dropped,
+            stale = applied.stale,
+            failed = applied.failed,
+            repaired,
+            "the memory loop ran"
+        );
+        self.tally = Some(Tally::of(judged));
+        self.applied = Some(applied);
+    }
+}
+
 impl background::Run for MemoryRun<'_, '_> {
     fn poll(&mut self) -> Option<Outcome> {
         let Some((cell, _)) = self.cell.as_mut() else {
             return Some(Outcome::NothingNew);
         };
         let ended = hatchling_scheduler::Run::poll(cell)?;
+        let run =
+            hatchling_scheduler::Run::cell_id(cell).unwrap_or_else(|| format!("background-{LOOP}"));
         Some(match ended {
             Err(_) if self.stopped => Outcome::Stopped,
             Err(_) => {
@@ -232,16 +297,9 @@ impl background::Run for MemoryRun<'_, '_> {
                 tracing::warn!(?ending, "the memory loop's seat failed");
                 Outcome::Failed
             }
-            Ok(said) => match self.judge_said(&said) {
-                Ok((tally, repaired)) => {
-                    tracing::info!(
-                        would_apply = tally.apply,
-                        would_wait = tally.wait,
-                        dropped = tally.dropped,
-                        repaired,
-                        "the memory loop ran: nothing is applied yet"
-                    );
-                    self.tally = Some(tally);
+            Ok(said) => match self.judge_said(&said, unix_now()) {
+                Ok((judged, repaired)) => {
+                    self.done(&judged, repaired, &run);
                     Outcome::Done
                 }
                 Err(reason) => {
