@@ -41,12 +41,30 @@ No session protocol change: the packet rides in the cell config, as a run's task
 - **`hatchling-agent`:**
   - only `memory` has a seat, its check passing no change and refusing a claim the loop doesn't have;
   - each step's ending printed as the broker reads it;
-  - `seat <loop>` takes exactly one argument, and an unknown loop is a usage error.
+  - `seat <loop>` takes exactly one argument, and an unknown loop is a usage error;
+  - the packet is read from its three strings, each by its own name, and each one missing is named.
 - **`hatchling-broker`, `cell.rs`:** a seat's argv is `seat memory`, its environment carries exactly the packet's three strings, no other run carries any, and a packet too big carries none.
 
 ## The gate
 
-GATE-RESULTS
+On the sandbox:
+
+- `cargo build --workspace`, `cargo fmt --check`, and clippy with `-D warnings` on 1.98.1 and 1.85.0: clean.
+- The whole workspace's tests: 4784 passed, 0 failed. `hatchling-dev audit`: all checks passed.
+- **Hand-breaks**, each caught by these tests:
+  - a string past its bound handed on;
+  - a NUL handed on;
+  - the cell not checking what it reads;
+  - an ending's unknown field read;
+  - a seat run as a run;
+  - the packet not handed over;
+  - any loop given a seat;
+  - the memory seat checking nothing;
+  - `seat` taking any arguments.
+- **Mutation** on the changed lines of `hatchling-agent`, `hatchling-broker` and `hatchling-core`: 52 mutants, 26 caught, 23 unviable, 3 missed. The three were the match arms that read each string by its name: nothing ran `seat` outside a cell. That reading is its own function now (`seat_packet`), with a test, and the agent's mutants rerun: 32, 15 caught, 17 unviable, none missed.
+- **Two findings on the way, each fixed:**
+  - The help audit found `seat` reading its environment through a name it was handed, which the audit can't hold to the help. It reads each by its own name now.
+  - The first gate filtered the broker's tests by the wrong module (`cell::tests` where the run cell's are `run_cell_tests`), so two hand-breaks looked uncaught. Rerun on the right module, both are caught.
 
 ## Not here
 
