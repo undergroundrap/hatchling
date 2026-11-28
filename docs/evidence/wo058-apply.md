@@ -23,7 +23,7 @@ One entry in the schedule store, sealed under its key (`memory_apply::LoopState`
 - **The last exchange the loop read.** The next run reads only what came after (`memory_apply::unread`). If the conversation's numbers start again below it, as a cleared store's do, everything is read.
 - **When its last run ended, and what it did:** merged, corrected, kept, asked, waiting, held, dropped, stale and failed. Slice 3's report on the Memory page reads these.
 
-A run that fails or is stopped keeps nothing, so its exchanges are read again next time. The broker's log says each run's counts.
+A run that fails or is stopped keeps nothing, so its exchanges are read again next time, as is a run that wrote nothing because its writes failed. A run that wrote anything isn't read again, so nothing is written twice. The broker's log says each run's counts.
 
 ### The record
 
