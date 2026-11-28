@@ -285,6 +285,8 @@ fn only_a_quoted_owners_record_quotes_the_owner() {
         json!([{"handle": "message:c1/4-agent", "quote": "you live in Leeds"}]),
         // Outside content, quoted, however it's named.
         json!([{"handle": "message:c1/5-owner", "quote": "Remember"}]),
+        // A memory the owner approved, quoted: theirs, but not a message.
+        json!([{"handle": "memory:user/m1", "quote": "Pepper is a cat."}]),
         // A record the seat wasn't given, and one that isn't a handle.
         json!([{"handle": "message:c9/1-owner", "quote": "Leeds"}, {"handle": "no", "quote": "Leeds"}]),
         json!([]),

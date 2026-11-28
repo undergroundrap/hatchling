@@ -138,18 +138,29 @@ pub fn unread<T>(exchanges: Vec<(u64, T)>, read_to: Option<u64>) -> Vec<(u64, T)
 }
 
 /// What the loop has read after a run that `applied` as it did, having
-/// read to `read` from `before`: the claims it skipped as stale are read
-/// again next run, on the memory as it is then, so nothing it read is
-/// marked read.
+/// read to `read` from `before`.
+///
+/// A run that wrote nothing and had a write fail (the store or the review
+/// queue couldn't be reached) is read again next run. A run that wrote
+/// anything isn't: read again, it would write it twice. A stale claim
+/// isn't either: what changed its target meanwhile was the owner's or a
+/// chat's, which wins.
 #[must_use]
 pub const fn read_after(read: Option<u64>, before: Option<u64>, applied: &Applied) -> Option<u64> {
-    if applied.stale == 0 {
-        match read {
-            Some(read) => Some(read),
-            None => before,
-        }
-    } else {
-        before
+    if applied.failed > 0 && applied.wrote() == 0 {
+        return before;
+    }
+    match read {
+        Some(read) => Some(read),
+        None => before,
+    }
+}
+
+impl Applied {
+    /// How many claims it wrote, or put to the owner.
+    #[must_use]
+    pub const fn wrote(&self) -> usize {
+        self.merged + self.corrected + self.kept + self.asked + self.waiting
     }
 }
 

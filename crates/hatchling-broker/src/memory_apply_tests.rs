@@ -154,12 +154,12 @@ fn a_merge_keeps_one_duplicates_words_and_retires_the_rest_into_it() {
     let (config, dir, key) = broker("merge");
     let first = kept(&config, "Pepper is a cat.", "owner");
     let second = kept(&config, "Pepper is a cat, a tabby.", "owner");
-    let claims = json!([{"claim": "merge", "memories": [handle(&first), handle(&second)], "keep": handle(&first),
+    let claims = json!([{"claim": "merge", "memories": [handle(&first), handle(&second)], "keep": handle(&second),
                          "cites": [{"handle": handle(&first)}, {"handle": handle(&second)}]}]);
     let counts = applied(&config, &key, &judging(&config, &[], &claims, false));
     let words = recalled_words(&config);
-    let kept_one = held(&config, &first);
-    let retired = held(&config, &second);
+    let kept_one = held(&config, &second);
+    let retired = held(&config, &first);
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(
         counts,
@@ -168,14 +168,14 @@ fn a_merge_keeps_one_duplicates_words_and_retires_the_rest_into_it() {
             ..Applied::default()
         }
     );
-    assert_eq!(words, ["Pepper is a cat."]);
-    assert_eq!(kept_one.content, "Pepper is a cat.");
+    assert_eq!(words, ["Pepper is a cat, a tabby."]);
+    assert_eq!(kept_one.content, "Pepper is a cat, a tabby.");
     assert_eq!(
         kept_one.record.unwrap().merged,
-        [second.parse::<MemoryId>().unwrap()]
+        [first.parse::<MemoryId>().unwrap()]
     );
     assert_eq!(
-        retired.content, "Pepper is a cat, a tabby.",
+        retired.content, "Pepper is a cat.",
         "retired, never removed"
     );
     assert!(
@@ -192,7 +192,7 @@ fn a_target_that_changed_since_the_snapshot_is_skipped_as_stale() {
     let (config, dir, key) = broker("stale");
     let first = kept(&config, "Pepper is a cat.", "owner");
     let second = kept(&config, "Pepper is a cat, a tabby.", "owner");
-    let merge = json!([{"claim": "merge", "memories": [handle(&first), handle(&second)], "keep": handle(&first),
+    let merge = json!([{"claim": "merge", "memories": [handle(&first), handle(&second)], "keep": handle(&second),
                         "cites": [{"handle": handle(&first)}]}]);
     let check = json!([{"claim": "check", "memory": handle(&second), "why": "It's old.", "cites": [{"handle": handle(&second)}]}]);
     let merging = judging(&config, &[], &merge, false);
@@ -412,7 +412,7 @@ fn with_ask_me_the_loop_keeps_nothing_on_its_own() {
     let exchanges = owner_said("We moved the build to CI. My dog is called Rook.");
     let quote = |words: &str| json!([{"handle": "message:chat/1-owner", "quote": words}]);
     let claims = json!([
-        {"claim": "merge", "memories": [handle(&first), handle(&second)], "keep": handle(&first),
+        {"claim": "merge", "memories": [handle(&first), handle(&second)], "keep": handle(&second),
          "cites": [{"handle": handle(&first)}, {"handle": handle(&second)}]},
         {"claim": "correct", "memory": handle(&build), "words": "The build runs on CI.", "cites": quote("We moved the build to CI.")},
         {"claim": "keep", "words": "The owner has a dog called Rook.", "kind": "owner", "cites": quote("My dog is called Rook.")},
@@ -474,8 +474,8 @@ fn with_no_schedule_store_a_keep_fails_and_nothing_is_kept() {
 }
 
 #[test]
-fn a_run_with_a_stale_claim_reads_its_exchanges_again() {
-    let clean = Applied {
+fn a_run_is_read_again_only_when_it_wrote_nothing_and_a_write_failed() {
+    let wrote = Applied {
         kept: 1,
         ..Applied::default()
     };
@@ -484,13 +484,47 @@ fn a_run_with_a_stale_claim_reads_its_exchanges_again() {
         stale: 1,
         ..Applied::default()
     };
-    assert_eq!(read_after(Some(7), Some(3), &clean), Some(7));
+    let wrote_and_failed = Applied {
+        waiting: 1,
+        failed: 1,
+        ..Applied::default()
+    };
+    let only_failed = Applied {
+        failed: 2,
+        dropped: 1,
+        stale: 1,
+        ..Applied::default()
+    };
+    assert_eq!(read_after(Some(7), Some(3), &wrote), Some(7));
     assert_eq!(
-        read_after(None, Some(3), &clean),
+        read_after(None, Some(3), &wrote),
         Some(3),
         "nothing new read"
     );
-    assert_eq!(read_after(None, None, &clean), None);
-    assert_eq!(read_after(Some(7), Some(3), &stale), Some(3));
-    assert_eq!(read_after(Some(7), None, &stale), None);
+    assert_eq!(read_after(None, None, &wrote), None);
+    assert_eq!(
+        read_after(Some(7), Some(3), &stale),
+        Some(7),
+        "the owner's change wins"
+    );
+    assert_eq!(
+        read_after(Some(7), Some(3), &wrote_and_failed),
+        Some(7),
+        "never written twice"
+    );
+    assert_eq!(read_after(Some(7), Some(3), &only_failed), Some(3));
+    assert_eq!(read_after(Some(7), None, &only_failed), None);
+    assert_eq!(read_after(Some(7), Some(3), &Applied::default()), Some(7));
+    let all = Applied {
+        merged: 1,
+        corrected: 1,
+        kept: 1,
+        asked: 1,
+        waiting: 1,
+        held: 1,
+        dropped: 1,
+        stale: 1,
+        failed: 1,
+    };
+    assert_eq!(all.wrote(), 5);
 }

@@ -853,7 +853,7 @@ fn list(store: &MemoryStore, principal: &MemoryPrincipal, now: u64) -> KeptResul
 /// # Errors
 ///
 /// Why the store can't be read.
-pub(crate) fn recalled(
+pub fn recalled(
     config: &Config,
     now: u64,
 ) -> Result<Vec<(String, hatchling_memory::MemoryItem)>, String> {

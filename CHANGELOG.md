@@ -11,10 +11,10 @@ Each pull request adds its line under **Unreleased**. When a version is cut, tha
 - **Hatchling tidies its memory after you chat** ([WO-058](docs/workorders/workorder-058-memory-loop.md), slices 1 and 2).
   - An hour after your last chat, Hatchling's first background loop runs once. Its model reads the memories the agent recalls and what you've said since it last ran, and proposes what to merge, correct, check or keep, each citing what it read.
   - Hatchling checks every proposal again and decides:
-    - **Merge:** duplicates of one kind become one, keeping one's own words. The others are retired, never removed, and the one kept says which it replaced.
+    - **Merge:** duplicates of one kind become one, keeping one's own words. Only a memory that says nothing the kept one doesn't is retired, never removed, and the one kept says which it replaced. When one was yours, yours is kept. At most 4 a run.
     - **Correct:** what you said later replaces an older memory about your work or where something is, or one the agent kept on its own. A correction of something you approved about you or how you want it to work waits for you on the Memory page.
-    - **Keep:** something you said, quoted, is kept automatically and counts in the day's 20, as WO-057's are. From a conversation that read from outside, it waits for you.
-    - **Check:** a memory that may no longer be so is put to you to confirm.
+    - **Keep:** something you said, quoted from your own message, is kept automatically and counts in the day's 20, as WO-057's are. So does a correction. From a conversation that read from outside, either waits for you, even if you start a new conversation while the loop reads.
+    - **Check:** a memory that may no longer be so is put to you to confirm, at most 3 a run.
     - Anything citing only the agent's own words or outside content, holding a secret, or that you said no to, is dropped.
   - A memory that changed after the loop read it is left alone.
   - With Ask me, the loop keeps and corrects nothing on its own: each waits for you on the Memory page, and merges wait until they can be put to you. It still asks you to confirm.

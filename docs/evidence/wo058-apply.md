@@ -29,6 +29,25 @@ A run that fails or is stopped keeps nothing, so its exchanges are read again ne
 
 `KeptRecord` gains `merged`: the memories merged into it, left out when there are none. Older records read as merging nothing. **Breaking for `hatchling-memory`**, as the changelog says.
 
+## The independent review
+
+Before this slice's pull request, a reviewer with fresh context, who hadn't written it, went through it against the edge review in `docs/testing-patterns.md` (#808). It found six problems and two smaller ones, all fixed here:
+
+- **A merge could retire memories that weren't duplicates.**
+  - Nothing compared their words, and a merge needs no quote of the owner.
+  - A merge now retires only a memory whose words the kept one already says: the content terms of each are a subset of the kept one's, ignoring the words every memory shares (`terms`).
+  - The owner's words are kept when any duplicate is theirs.
+  - At most 4 merges a run.
+- **A correction from a conversation that read from outside was kept automatically.** It waits for the owner now, as a keep does.
+- **A memory the owner approved could stand in for their message.** A keep or a correction must quote a message (`message:` handle) whose origin is the owner's. A memory isn't something they said since.
+- **Taint was read when the run ended.** A new conversation started while the seat read a tainted one made its keeps look clean. It's read at the start and at the end now, and either taints.
+- **A run whose every write failed marked its window read.** The window is read again now when the run wrote nothing and a write failed. A run that wrote anything isn't read again, so nothing is written twice.
+- **A stale claim held the window, and the run often made the claim stale itself.** For example, a merge and then a check of the same memory. Reread, the window's other claims would be written twice. A stale claim no longer holds the window: what changed its target meanwhile was the owner's or a chat's, and it wins.
+- **Smaller:**
+  - a run stopped after its cell answered still applied: it applies nothing now;
+  - a corrupt loop state stopped the loop for good: it starts over now, and the state is written whole at the run's end.
+- **Checks:** at most 3 a run (part of #800).
+
 ## Tests
 
 - **`hatchling-memory`:** a full record, `merged` included, reads back as written.
@@ -43,12 +62,21 @@ A run that fails or is stopped keeps nothing, so its exchanges are read again ne
   - with no store, every write fails and drops stay drops;
   - the loop reads only what's new, all of it when the numbers start again, and nothing when nothing is new;
   - the loop's state is kept sealed under its key, and there's none without a schedule store;
-  - with Ask me, a keep and a correction wait, a merge is held, a check asks, and nothing is kept, corrected or merged.
-- **`memory_loop_tests.rs`:** a correction names its target by the store's own id.
+  - with Ask me, a keep and a correction wait, a merge is held, a check asks, and nothing is kept, corrected or merged;
+  - with no schedule store, a keep fails, counted, and nothing is kept;
+  - a run is read again only when it wrote nothing and a write failed: never after a stale claim, or after a run that wrote.
+- **`memory_loop_tests.rs`:**
+  - a merge retires only what the kept memory still says, never the owner's words for the agent's;
+  - a correction from a tainted conversation waits, and a kept one spends one of the day's keeps;
+  - a keep quoting a memory the owner approved isn't their message;
+  - one run merges at most 4 and asks at most 3.
+- **`memory_loop_tests.rs`,** besides the above: a correction names its target by the store's own id.
 - **End to end, in a real cell** (`tests/schedule_run.rs`), with a memory store. The fixture stands in for the agent's seat.
   - The first run keeps what the owner said: one kept.
   - The second run reads nothing new, so the fixture finds nothing the owner said, and nothing changes.
   - A stopped seat and a failing one do nothing.
+  - A seat stopped after its cell answered, before the broker read it, applies nothing.
+  - A new conversation started while the seat reads a tainted one leaves its keep waiting for the owner.
 
 ## The gate
 

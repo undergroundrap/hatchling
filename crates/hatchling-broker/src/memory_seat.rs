@@ -141,6 +141,15 @@ impl<'scope, 'env> MemoryLauncher<'scope, 'env> {
     }
 }
 
+impl MemoryLauncher<'_, '_> {
+    /// Whether the conversation kept read from outside: so when its store
+    /// can't say.
+    fn tainted(&self) -> bool {
+        crate::conversation_store::ConversationStore::of(self.config, self.key)
+            .is_some_and(|store| store.tainted().unwrap_or(true))
+    }
+}
+
 impl<'scope, 'env> background::Launcher for MemoryLauncher<'scope, 'env> {
     type Run = MemoryRun<'scope, 'env>;
 
@@ -148,8 +157,19 @@ impl<'scope, 'env> background::Launcher for MemoryLauncher<'scope, 'env> {
         if name != LOOP {
             return Err(format!("no background loop named {name:?} can run"));
         }
-        let state = crate::memory_apply::state(&self.config.scheduler, self.key)
-            .map_err(|error| format!("the loop's state can't be read: {error}"))?;
+        let state = match crate::memory_apply::state(&self.config.scheduler, self.key) {
+            Ok(state) => state,
+            // A corrupt entry starts the loop over, as a new install's:
+            // it's written whole at the run's end.
+            Err(crate::Error::ScheduleStore { reason }) => {
+                tracing::warn!(%reason, "the memory loop's state was corrupt: it starts over");
+                LoopState::default()
+            }
+            Err(error) => return Err(format!("the loop's state can't be read: {error}")),
+        };
+        // Whether the conversation it reads had read from outside, as it
+        // reads it: a new conversation started before it ends doesn't clean it.
+        let tainted_at_start = self.tainted();
         let (snapshot, given) = self.snapshot(&state)?;
         let cell = if snapshot.records().next().is_none() {
             None
@@ -167,6 +187,7 @@ impl<'scope, 'env> background::Launcher for MemoryLauncher<'scope, 'env> {
             snapshot,
             given,
             state,
+            tainted_at_start,
             config: self.config,
             key: self.key,
             stopped: false,
@@ -184,6 +205,8 @@ pub struct MemoryRun<'scope, 'env> {
     given: Given,
     /// The loop's state as the run started.
     state: LoopState,
+    /// Whether the conversation had read from outside as the run started.
+    tainted_at_start: bool,
     config: &'env Config,
     key: &'env dyn OpensStores,
     stopped: bool,
@@ -218,8 +241,9 @@ impl MemoryRun<'_, '_> {
     fn judge_said(&self, said: &str, now: u64) -> Result<(Vec<Judged>, bool), String> {
         // Strictest when a store can't be read: a keep waits, and each
         // keep's words are taken to hold a secret.
-        let tainted = crate::conversation_store::ConversationStore::of(self.config, self.key)
-            .is_some_and(|store| store.tainted().unwrap_or(true));
+        let tainted = self.tainted_at_start
+            || crate::conversation_store::ConversationStore::of(self.config, self.key)
+                .is_some_and(|store| store.tainted().unwrap_or(true));
         let secrets = crate::artifact_ops::held_secrets(self.config, self.key);
         let holds_secret = |text: &str| {
             secrets
@@ -301,6 +325,8 @@ impl background::Run for MemoryRun<'_, '_> {
                 tracing::warn!(?ending, "the memory loop's seat failed");
                 Outcome::Failed
             }
+            // Stopped as it ended: what it said isn't applied.
+            Ok(_) if self.stopped => Outcome::Stopped,
             Ok(said) => match self.judge_said(&said, unix_now()) {
                 Ok((judged, repaired)) => {
                     self.done(&judged, repaired, &run);

@@ -927,6 +927,108 @@ fn a_memory_seat_stopped_or_failing_ends_so() {
     assert_eq!(failed, [(Outcome::Failed, None, None)]);
 }
 
+/// A memory seat's broker: the owner said `owner` in the conversation
+/// kept, memory has a store, and the keys are published.
+fn seat_broker(name: &str, owner: &str) -> (common::TestDir, Config, MasterKey) {
+    let base = base(name);
+    let mut config = config(&base, &[]);
+    config.scheduler.conversation = base.join("conversation");
+    config.memory.root = base.join("memory");
+    hatchling_broker::held_keys::publish(Box::new(MasterKey::generate().unwrap()));
+    let key = MasterKey::generate().unwrap();
+    let store = hatchling_broker::conversation_store::ConversationStore::of(&config, &key).unwrap();
+    let said = hatchling_core::conversation::Conversation {
+        earlier: Vec::new(),
+        exchanges: vec![hatchling_core::conversation::ChatExchange {
+            user: owner.to_owned(),
+            assistant: String::from("Noted."),
+        }],
+    };
+    assert!(store.keep_if(|| true, &said, None, None).unwrap());
+    (base, config, key)
+}
+
+/// Polls `run` until it ends.
+fn ended(
+    run: &mut impl hatchling_scheduler::background::Run,
+) -> hatchling_scheduler::background::Outcome {
+    let deadline = Instant::now() + RUN_DEADLINE + Duration::from_secs(10);
+    loop {
+        if let Some(outcome) = run.poll() {
+            return outcome;
+        }
+        assert!(Instant::now() < deadline, "the seat never ended");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// WO-058, in a real cell: a run stopped after its cell answered, but
+/// before the broker read the answer, applies nothing of it.
+#[test]
+fn a_memory_seat_stopped_after_its_cell_answered_applies_nothing() {
+    use hatchling_broker::memory_seat::MemoryLauncher;
+    use hatchling_scheduler::background::{Launcher as _, Outcome, Run as _};
+    if !guard_cell_available().unwrap() {
+        return;
+    }
+    let (_base, config, key) = seat_broker("memory-seat-late-stop", "My dog is called Rook.");
+    let (outcome, applied) = std::thread::scope(|scope| {
+        let launcher = MemoryLauncher::new(
+            CellLauncher::new(scope, &config, &key, env(&config, RUN_DEADLINE)),
+            &config,
+            &key,
+        );
+        let mut run = launcher.start("memory", false).unwrap();
+        // The fixture answers at once: by now its cell has ended.
+        std::thread::sleep(Duration::from_secs(3));
+        run.stop();
+        (ended(&mut run), run.applied())
+    });
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let kept = hatchling_broker::memory_keep::recalled(&config, now).unwrap();
+    assert_eq!((outcome, applied), (Outcome::Stopped, None));
+    assert!(kept.is_empty(), "{kept:?}");
+}
+
+/// WO-058, in a real cell: a conversation that read from outside, and a new
+/// one started while the loop reads it, is still the one the loop read.
+/// What it keeps from it waits for the owner.
+#[test]
+fn a_new_conversation_during_a_memory_run_doesnt_clean_what_it_read() {
+    use hatchling_broker::memory_apply::Applied;
+    use hatchling_broker::memory_seat::MemoryLauncher;
+    use hatchling_scheduler::background::{Launcher as _, Outcome, Run as _};
+    if !guard_cell_available().unwrap() {
+        return;
+    }
+    let (_base, config, key) = seat_broker("memory-seat-taint", "slow My dog is called Rook.");
+    let store = hatchling_broker::conversation_store::ConversationStore::of(&config, &key).unwrap();
+    assert!(store.taint_if(|| true).unwrap());
+    let (outcome, applied) = std::thread::scope(|scope| {
+        let launcher = MemoryLauncher::new(
+            CellLauncher::new(scope, &config, &key, env(&config, RUN_DEADLINE)),
+            &config,
+            &key,
+        );
+        let mut run = launcher.start("memory", false).unwrap();
+        // The owner starts a new conversation while the seat reads.
+        store.start_new(|| {}).unwrap();
+        assert!(!store.tainted().unwrap(), "the new one is clean");
+        (ended(&mut run), run.applied())
+    });
+    assert_eq!(outcome, Outcome::Done);
+    assert_eq!(
+        applied,
+        Some(Applied {
+            waiting: 1,
+            ..Applied::default()
+        })
+    );
+}
+
 #[test]
 fn a_run_that_never_connects_still_ends_and_cleans_up() {
     if !guard_cell_available().unwrap() {
