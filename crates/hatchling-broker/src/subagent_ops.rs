@@ -473,6 +473,7 @@ impl<'scope, 'env> Subagents<'scope, 'env> {
                 false,
             )),
             now: hatchling_scheduler::clock::machine_stamp(Timestamp::now()),
+            seat: None,
         };
         let config = self.config;
         let started = launcher.launch_cell("subagent", run, self.hit.clone(), |token, socket| {

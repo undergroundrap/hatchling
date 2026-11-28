@@ -133,6 +133,50 @@ impl Cell<Ready> {
         provider: ProviderConfig,
         max_steps: u32,
     ) -> Result<LoopResult, Error> {
+        let (provider, destination) = self.provider(provider)?;
+        let model_grant = hatchling_core::ScheduleGrant::Egress { destination };
+        self.run_loop_delegating(
+            kind,
+            &provider,
+            task,
+            hatchling_loop::LoopBudget { max_steps },
+            Some(model_grant),
+        )
+        .map_err(|error| loop_error(&error))
+    }
+
+    /// Runs one seat step (WO-058): `packet`'s prompt and assignment over
+    /// its records, at most `max_steps` model turns, its output held to
+    /// `check`. The model is reached as a run's is, and the seat's own tools
+    /// are all it's offered.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidConfig`] for a packet that isn't one, and the model's
+    /// errors as [`Cell::run_task`] returns them.
+    pub fn run_seat(
+        &self,
+        packet: &hatchling_core::seat::Packet,
+        check: &crate::seat::Check,
+        provider: ProviderConfig,
+        max_steps: u32,
+    ) -> Result<crate::seat::Ending, Error> {
+        let snapshot = packet.snapshot().map_err(|error| Error::InvalidConfig {
+            key: hatchling_core::seat::ENV_RECORDS,
+            reason: error.to_string(),
+        })?;
+        let (provider, _) = self.provider(provider)?;
+        Ok(crate::seat::run(
+            &provider, packet, &snapshot, check, max_steps,
+        ))
+    }
+
+    /// The model `provider` names, reached through the broker's egress and
+    /// checked to call tools, and the destination it's reached at.
+    fn provider(
+        &self,
+        provider: ProviderConfig,
+    ) -> Result<(ChatCompletionsProvider<EgressTransport<'_>>, String), Error> {
         let endpoint =
             Endpoint::parse(&provider.endpoint).map_err(|error| Error::InvalidConfig {
                 key: "HATCHLING_MODEL_ENDPOINT",
@@ -180,38 +224,7 @@ impl Cell<Ready> {
                 | hatchling_model::Error::EmptyReply
                 | hatchling_model::Error::ThoughtOnly => Error::ModelRefused(error.to_string()),
             })?;
-        let model_grant = hatchling_core::ScheduleGrant::Egress {
-            destination: endpoint.destination().to_owned(),
-        };
-        self.run_loop_delegating(
-            kind,
-            &provider,
-            task,
-            hatchling_loop::LoopBudget { max_steps },
-            Some(model_grant),
-        )
-        .map_err(|error| match error {
-            hatchling_loop::Error::BudgetExhausted { steps } => {
-                Error::LoopBudgetExhausted { steps }
-            }
-            hatchling_loop::Error::ModelFailed(_) => Error::ModelFailed(error.to_string()),
-            hatchling_loop::Error::ModelCutOff(_) | hatchling_loop::Error::OutOfRoom => {
-                Error::ModelCutOff(error.to_string())
-            }
-            hatchling_loop::Error::OutOfTime => Error::OutOfTime(error.to_string()),
-            hatchling_loop::Error::OutOfTokens => Error::OutOfTokens(error.to_string()),
-            hatchling_loop::Error::ModelSilent(_) => Error::ModelSilent(error.to_string()),
-            hatchling_loop::Error::ModelThoughtOnly(_) => {
-                Error::ModelThoughtOnly(error.to_string())
-            }
-            hatchling_loop::Error::UnknownTool(_)
-            | hatchling_loop::Error::InvalidArguments { .. } => {
-                Error::ToolsMisused(error.to_string())
-            }
-            hatchling_loop::Error::ToolFailed { .. } | hatchling_loop::Error::Io(_) => {
-                Error::LoopFailed(error.to_string())
-            }
-        })
+        Ok((provider, endpoint.destination().to_owned()))
     }
 
     /// Runs one channel-driven turn: receive → loop → reply.
@@ -292,6 +305,29 @@ impl Cell<Ready> {
     }
 }
 
+/// A loop's error, as the agent says it.
+fn loop_error(error: &hatchling_loop::Error) -> Error {
+    match error {
+        hatchling_loop::Error::BudgetExhausted { steps } => {
+            Error::LoopBudgetExhausted { steps: *steps }
+        }
+        hatchling_loop::Error::ModelFailed(_) => Error::ModelFailed(error.to_string()),
+        hatchling_loop::Error::ModelCutOff(_) | hatchling_loop::Error::OutOfRoom => {
+            Error::ModelCutOff(error.to_string())
+        }
+        hatchling_loop::Error::OutOfTime => Error::OutOfTime(error.to_string()),
+        hatchling_loop::Error::OutOfTokens => Error::OutOfTokens(error.to_string()),
+        hatchling_loop::Error::ModelSilent(_) => Error::ModelSilent(error.to_string()),
+        hatchling_loop::Error::ModelThoughtOnly(_) => Error::ModelThoughtOnly(error.to_string()),
+        hatchling_loop::Error::UnknownTool(_) | hatchling_loop::Error::InvalidArguments { .. } => {
+            Error::ToolsMisused(error.to_string())
+        }
+        hatchling_loop::Error::ToolFailed { .. } | hatchling_loop::Error::Io(_) => {
+            Error::LoopFailed(error.to_string())
+        }
+    }
+}
+
 /// A scheduled or hook run's task, as its model is given it.
 ///
 /// It's due now, with the owner away, so the answer is what they should be
@@ -347,21 +383,7 @@ pub fn run_command(task_args: &[String]) -> Result<RunAnswer, Error> {
         )));
     }
     let config = Config::from_env()?;
-    let provider = ProviderConfig {
-        endpoint: config
-            .model_endpoint
-            .clone()
-            .ok_or(Error::MissingConfig("HATCHLING_MODEL_ENDPOINT"))?,
-        model: config
-            .model_name
-            .clone()
-            .ok_or(Error::MissingConfig("HATCHLING_MODEL_NAME"))?,
-        // No bearer: the egress proxy swaps the minted surrogate for
-        // the real credential and sets the Authorization header — the
-        // only way it gets set.
-        bearer: None,
-        context_window: config.model_context_window,
-    };
+    let provider = provider_config(&config)?;
     let max_steps = config.model_max_steps;
     let config_subagent = config.run_subagent;
     // Background work is told it's due now, and that no one is there to
@@ -394,6 +416,78 @@ pub fn run_command(task_args: &[String]) -> Result<RunAnswer, Error> {
         });
     }
     Ok(outcome?.into())
+}
+
+/// Runs the `seat` subcommand's flow (WO-058): the packet in the cell's
+/// environment, the check `seat` names, and how the step ended.
+///
+/// # Errors
+///
+/// [`Error::Usage`] for a loop with no seat, [`Error::InvalidConfig`] for a
+/// packet that isn't one, [`Error::MissingConfig`] for absent model
+/// configuration, and the cell's and the model's errors.
+pub fn seat_command(seat: &str) -> Result<hatchling_core::seat::Ended, Error> {
+    let check = crate::seat::check_for(seat)
+        .ok_or_else(|| Error::Usage(format!("no seat named {seat:?}")))?;
+    // Each read by its own name, as the help lists it.
+    let packet = seat_packet([
+        std::env::var("HATCHLING_SEAT_PROMPT").ok(),
+        std::env::var("HATCHLING_SEAT_ASSIGNMENT").ok(),
+        std::env::var("HATCHLING_SEAT_RECORDS").ok(),
+    ])?;
+    let config = Config::from_env()?;
+    let provider = provider_config(&config)?;
+    let max_steps = config.model_max_steps;
+    let _ = tracing_subscriber::fmt()
+        .with_max_level(config.log_level.to_tracing())
+        .with_writer(std::io::stderr)
+        .try_init();
+    let cell = Cell::new(config)
+        .check_preconditions()?
+        .connect_broker()?
+        .authorize()?
+        .handshake()?;
+    cell.run_seat(&packet, check, provider, max_steps)
+        .map(Into::into)
+}
+
+/// The seat's packet from its environment strings, as `seat` reads them:
+/// the prompt, the assignment and the records, each `None` when unset.
+///
+/// # Errors
+///
+/// [`Error::InvalidConfig`] saying what [`hatchling_core::seat::Packet::from_env`]
+/// refused.
+fn seat_packet(said: [Option<String>; 3]) -> Result<hatchling_core::seat::Packet, Error> {
+    let [prompt, assignment, records] = said;
+    hatchling_core::seat::Packet::from_env(|name| match name {
+        hatchling_core::seat::ENV_PROMPT => prompt.clone(),
+        hatchling_core::seat::ENV_ASSIGNMENT => assignment.clone(),
+        hatchling_core::seat::ENV_RECORDS => records.clone(),
+        _ => None,
+    })
+    .map_err(|error| Error::InvalidConfig {
+        key: hatchling_core::seat::ENV_RECORDS,
+        reason: error.to_string(),
+    })
+}
+
+/// The model a run's configuration names. No bearer: the egress proxy swaps
+/// the minted surrogate for the real credential and sets the Authorization
+/// header, the only way it gets set.
+fn provider_config(config: &Config) -> Result<ProviderConfig, Error> {
+    Ok(ProviderConfig {
+        endpoint: config
+            .model_endpoint
+            .clone()
+            .ok_or(Error::MissingConfig("HATCHLING_MODEL_ENDPOINT"))?,
+        model: config
+            .model_name
+            .clone()
+            .ok_or(Error::MissingConfig("HATCHLING_MODEL_NAME"))?,
+        bearer: None,
+        context_window: config.model_context_window,
+    })
 }
 
 /// The prompt a `run` speaks with: the chat prompt when the broker says
@@ -437,6 +531,39 @@ pub fn subagent_report(outcome: Result<LoopResult, Error>) -> Result<String, Err
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_seats_packet_is_read_from_its_three_strings_each_by_its_name() {
+        use hatchling_core::seat::{Origin, Packet, PacketRecord};
+        let packet = Packet {
+            prompt: String::from("rules"),
+            assignment: String::from("do this"),
+            records: vec![PacketRecord {
+                handle: String::from("memory:user/k1"),
+                fingerprint: String::from("fp"),
+                origin: Origin::Owner,
+                text: String::from("one"),
+            }],
+        };
+        let [prompt, assignment, records] = packet.env().unwrap().map(|(_, value)| Some(value));
+        let said = [prompt, assignment, records];
+        assert_eq!(seat_packet(said.clone()).unwrap(), packet);
+        for (unset, name) in [
+            "HATCHLING_SEAT_PROMPT",
+            "HATCHLING_SEAT_ASSIGNMENT",
+            "HATCHLING_SEAT_RECORDS",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut missing = said.clone();
+            if let Some(gone) = missing.get_mut(unset) {
+                *gone = None;
+            }
+            let refused = seat_packet(missing).unwrap_err().to_string();
+            assert!(refused.contains(&format!("{name} isn't set")), "{refused}");
+        }
+    }
 
     #[test]
     fn a_scheduled_task_is_framed_as_due_now() {
