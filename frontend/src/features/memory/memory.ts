@@ -69,6 +69,7 @@ function liveMemory(ctx: AppContext): HTMLElement {
     const choice = memoryModeToggle(ctx, () => ctx.render());
     if (choice)
         page.append(choice);
+    appendLoop(ctx, page);
     appendReview(ctx, page);
     const retry = (): HTMLElement => button('Try again', () => { void port?.retry(); }, { variant: 'link', id: 'memory-retry' });
     const kept = ctx.state.memory.length > 0;
@@ -91,6 +92,24 @@ function liveMemory(ctx: AppContext): HTMLElement {
         page.append(h('article', { class: 'memory-entry' }, h('header', {}, h('div', {}, h('p', {}, entry.body), h('time', { class: 'tiny muted' }, entry.date)), button('Forget', () => ctx.dialogs.confirm('Forget this?', 'The agent isn’t given it from the next chat on. This can’t be undone.', () => { void ctx.run({ type: 'memory.delete', id: entry.id }); }, { label: 'Forget', danger: true }), { variant: 'ghost' })), ...memoryDetails(ctx, entry.id)));
     page.append(h('div', { class: 'notice muted' }, icon('lock', 20), 'Passwords, codes, tokens, card and account numbers don’t belong in memory: say no if the agent ever asks to keep one.'));
     return page;
+}
+/**
+ * The memory loop (WO-058): what it last did, and the owner's switch for
+ * it. Nothing until the broker has said; a report it couldn't read says so.
+ */
+function appendLoop(ctx: AppContext, page: HTMLElement): void {
+    const port = ctx.memoryDetails;
+    const loop = port?.loop();
+    if (!port || !loop)
+        return;
+    if (loop.kind !== 'read') {
+        if (loop.kind === 'failed')
+            page.append(h('p', { class: 'notice muted' }, 'Hatchling couldn’t say what the memory loop last did.'));
+        return;
+    }
+    page.append(h('div', { class: 'settings-group memory-loop' }, h('p', { class: 'memory-loop-report' }, loop.said), toggle('Tidy memory in the background', loop.on, (on) => {
+        void port.setLoop(on).then((result) => { ctx.toast(result.message, !result.ok); ctx.render(); });
+    }, 'An hour after you last chat, Hatchling merges duplicates, corrects what you’ve changed and asks about what may be out of date. Off, it does none of it.')));
 }
 /**
  * What background work proposed and may not apply on its own: waiting for
@@ -134,7 +153,7 @@ function memoryDetails(ctx: AppContext, id: string): HTMLElement[] {
         return [];
     const port = ctx.memoryDetails;
     const said = (result: CommandResult): void => { ctx.toast(result.message, !result.ok); ctx.render(); };
-    const pills = [detail.automatic ? 'Kept automatically' : null, detail.kind, detail.absence ? 'Known not to be so' : null].filter((label): label is string => label !== null);
+    const pills = [detail.automatic ? 'Kept automatically' : null, detail.byLoop ? 'Tidied by the memory loop' : null, detail.kind, detail.absence ? 'Known not to be so' : null].filter((label): label is string => label !== null);
     const lines: HTMLElement[] = [];
     if (pills.length)
         lines.push(h('div', { class: 'metadata' }, ...pills.map((label) => pill(label))));
@@ -144,6 +163,8 @@ function memoryDetails(ctx: AppContext, id: string): HTMLElement[] {
         lines.push(h('p', { class: 'muted' }, `When it applies: ${detail.howToApply}`));
     if (detail.replaces)
         lines.push(h('p', { class: 'muted' }, `It replaced “${detail.replaces}”`));
+    if (detail.merged.length)
+        lines.push(h('p', { class: 'muted' }, `It merged these, as saying the same: ${detail.merged.map((words) => `“${words}”`).join(', ')}`));
     lines.push(h('p', { class: 'tiny muted' }, detail.confirmed ? `${detail.origin}. ${detail.confirmed}.` : `${detail.origin}.`));
     if (detail.due && port)
         lines.push(h('div', { class: 'notice' }, h('p', {}, 'Is this still so? You asked to be asked by now.'), h('div', { class: 'action-row' }, button('Still so', () => { void port.confirm(id).then(said); }, { variant: 'primary' }))));

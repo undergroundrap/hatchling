@@ -119,6 +119,7 @@ pub mod machine;
 pub mod memory_apply;
 pub mod memory_keep;
 pub mod memory_loop;
+pub mod memory_loop_report;
 pub mod memory_mode;
 pub mod memory_ops;
 pub mod memory_proposal;

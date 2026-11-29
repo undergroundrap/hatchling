@@ -5509,6 +5509,13 @@
             "null"
           ]
         },
+        "merged": {
+          "description": "The words of the memories the memory loop merged into it, as\nduplicates (v21): they're retired, so they aren't listed.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "replaces": {
           "description": "The words of the memory it replaced, when it corrects one.",
           "type": [
@@ -5691,6 +5698,37 @@
             "mode"
           ],
           "type": "object"
+        },
+        {
+          "description": "Say what the memory loop last did, and whether it runs (v21,\nWO-058).",
+          "properties": {
+            "op": {
+              "const": "loop",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Turn the memory loop on or off (v21): the owner's alone.",
+          "properties": {
+            "on": {
+              "description": "Whether it runs.",
+              "type": "boolean"
+            },
+            "op": {
+              "const": "set_loop",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "on"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -5759,6 +5797,24 @@
           "required": [
             "result",
             "mode"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "What the memory loop last did, and whether it runs, now (v21).",
+          "properties": {
+            "report": {
+              "$ref": "#/$defs/LoopReport",
+              "description": "It."
+            },
+            "result": {
+              "const": "loop",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "report"
           ],
           "type": "object"
         },
@@ -6117,6 +6173,63 @@
         "read",
         "read_limit",
         "conversation"
+      ],
+      "type": "object"
+    },
+    "LoopReport": {
+      "description": "What the memory loop last did, and whether it runs (v21, WO-058): the\ncounts of its last run that applied, never what it read or wrote.",
+      "properties": {
+        "asked": {
+          "description": "Memories it asked the owner to confirm.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "corrected": {
+          "description": "Memories it corrected.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kept": {
+          "description": "Memories it kept.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "last_run": {
+          "description": "When its last run that applied ended, Unix seconds; none before\nits first.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "merged": {
+          "description": "Duplicates that run merged.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "on": {
+          "description": "Whether it runs: the owner's switch.",
+          "type": "boolean"
+        },
+        "waiting": {
+          "description": "Changes it left waiting for the owner on their Memory page.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "on",
+        "merged",
+        "corrected",
+        "kept",
+        "asked",
+        "waiting"
       ],
       "type": "object"
     },
@@ -17592,7 +17705,7 @@
       "frontend_newer": "frontend v{frontend} needs broker ≥ v{frontend}; broker is v{backend} — restart the broker to update"
     },
     "session_protocol": 40,
-    "ui_schema_version": 20
+    "ui_schema_version": 21
   },
   "x-roots": {
     "ActivityEvent": {

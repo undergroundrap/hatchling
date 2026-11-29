@@ -8,7 +8,7 @@ Each pull request adds its line under **Unreleased**. When a version is cut, tha
 
 ### Added
 
-- **Hatchling tidies its memory after you chat** ([WO-058](docs/workorders/workorder-058-memory-loop.md), slices 1 and 2).
+- **Hatchling tidies its memory after you chat** ([WO-058](docs/workorders/workorder-058-memory-loop.md), slices 1 to 3).
   - An hour after your last chat, Hatchling's first background loop runs once. Its model reads the memories the agent recalls and what you've said since it last ran, and proposes what to merge, correct, check or keep, each citing what it read.
   - Hatchling checks every proposal again and decides:
     - **Merge:** duplicates of one kind become one, keeping one's own words. Only a memory that says nothing the kept one doesn't is retired, never removed, and the one kept says which it replaced. When one was yours, yours is kept. At most 4 a run.
@@ -20,6 +20,8 @@ Each pull request adds its line under **Unreleased**. When a version is cut, tha
   - With Ask me, the loop keeps and corrects nothing on its own: each waits for you on the Memory page, and merges wait until they can be put to you. It still asks you to confirm.
   - Its log says how many of each it did, never the words.
   - It runs in a cell of its own that may reach only your model's server, never while a chat run is going, and not at all when there's been no chat since it last ran. It uses your model, so it spends a run's tokens.
+  - **The Memory page says what it did** (slice 3): "Tidied 2 hours ago: merged 2, corrected 1.", or that it hasn't run yet. A switch beside it turns the loop off and on. Each memory it kept or changed is labelled "Tidied by the memory loop", and one it merged duplicates into lists their words.
+  - **Local API v21:** a kept memory's `merged`, and `manage_memory`'s `loop` and `set_loop`.
   - **Breaking for `hatchling-memory`:** `KeptRecord` gains `merged`, the memories merged into it.
   - Not in any release.
 

@@ -1,0 +1,224 @@
+use hatchling_core::ui::{Kept, KeptBy, KeptFrom, KeptOp, KeptResult, LoopReport};
+use hatchling_memory::{KeptRecord, MemoryId};
+use hatchling_vault::MasterKey;
+
+use super::*;
+use crate::memory_apply::{Applied, LoopState};
+use crate::memory_keep::Keeping;
+use crate::memory_proposal::Asked;
+
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+fn broker(name: &str) -> (Config, std::path::PathBuf, MasterKey) {
+    let dir = std::env::temp_dir().join(format!(
+        "hatchling-memory-loop-report-{name}-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut config = crate::api_auth::tests::owner_config(None);
+    config.vault.root = dir.join("vault");
+    config.memory.root = dir.join("memory");
+    config.scheduler.root = dir.join("schedules");
+    (config, dir, MasterKey::generate().unwrap())
+}
+
+fn report(config: &Config, key: &MasterKey, op: &KeptOp) -> Option<LoopReport> {
+    if let KeptResult::Loop { report } = handle(config, key, op) {
+        Some(report)
+    } else {
+        None
+    }
+}
+
+/// Keeps `words` as the owner's, recorded as `record`: its id.
+fn kept_as(config: &Config, words: &str, record: KeptRecord) -> String {
+    let proposal = crate::memory_proposal::check(&Asked::about_owner(words), now()).unwrap();
+    match crate::memory_keep::keep_as(config, &proposal, record, i64::try_from(now()).unwrap())
+        .unwrap()
+    {
+        Keeping::Kept { id } => id.to_string(),
+        Keeping::Already | Keeping::Replaced { .. } => String::new(),
+    }
+}
+
+fn listed(config: &Config, key: &MasterKey) -> Vec<Kept> {
+    if let KeptResult::Listed { kept } = handle(config, key, &KeptOp::List) {
+        kept
+    } else {
+        Vec::new()
+    }
+}
+
+/// The Memory page's report: what the loop's last run did, from its state,
+/// and whether it runs; before its first run, that it hasn't.
+#[test]
+fn the_report_says_what_the_last_run_did() {
+    let (config, dir, key) = broker("report");
+    assert_eq!(
+        report(&config, &key, &KeptOp::Loop),
+        Some(LoopReport {
+            on: true,
+            ..LoopReport::default()
+        }),
+        "on, and never run"
+    );
+    let ran = LoopState {
+        last_run: Some(1_795_000_000),
+        applied: Applied {
+            merged: 2,
+            corrected: 1,
+            kept: 3,
+            asked: 4,
+            waiting: 5,
+            held: 6,
+            dropped: 7,
+            stale: 8,
+            failed: 9,
+        },
+        ..LoopState::default()
+    };
+    crate::memory_apply::keep_state(&config.scheduler, &key, &ran).unwrap();
+    let said = report(&config, &key, &KeptOp::Loop);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        said,
+        Some(LoopReport {
+            on: true,
+            last_run: Some(1_795_000_000),
+            merged: 2,
+            corrected: 1,
+            kept: 3,
+            asked: 4,
+            waiting: 5,
+        })
+    );
+}
+
+/// The owner's switch: off, the clock doesn't run the loop and the report
+/// says so; on again, it does. Only the memory loop is switched.
+#[test]
+fn the_owner_switches_the_loop_off_and_on() {
+    let (config, dir, key) = broker("switch");
+    let off = report(&config, &key, &KeptOp::SetLoop { on: false });
+    let read = report(&config, &key, &KeptOp::Loop);
+    let clock = crate::background_ops::SealedBackgroundStore::new(&config.scheduler.root, &key)
+        .read()
+        .unwrap();
+    let on = report(&config, &key, &KeptOp::SetLoop { on: true });
+    let again = crate::background_ops::SealedBackgroundStore::new(&config.scheduler.root, &key)
+        .read()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(off.map(|report| report.on), Some(false));
+    assert_eq!(read.map(|report| report.on), Some(false));
+    assert!(!clock.on(LOOP) && !clock.off, "the loop alone: {clock:?}");
+    assert_eq!(on.map(|report| report.on), Some(true));
+    assert!(again.on(LOOP));
+}
+
+/// With no memory, there's no loop to report; with no schedule store, it
+/// never runs and can't be switched; every other op is the list's.
+#[test]
+fn no_memory_or_no_schedule_store_says_so() {
+    let (mut config, dir, key) = broker("none");
+    let root = config.scheduler.root.clone();
+    config.scheduler.root = std::path::PathBuf::new();
+    assert_eq!(
+        report(&config, &key, &KeptOp::Loop),
+        Some(LoopReport::default())
+    );
+    assert_eq!(
+        handle(&config, &key, &KeptOp::SetLoop { on: true }),
+        KeptResult::Failed
+    );
+    config.scheduler.root = root;
+    assert_eq!(listed(&config, &key), Vec::new());
+    config.memory.root = std::path::PathBuf::new();
+    for op in [KeptOp::Loop, KeptOp::SetLoop { on: false }, KeptOp::List] {
+        assert_eq!(handle(&config, &key, &op), KeptResult::Off, "{op:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Asked without the schedule store's key, the loop can't be said.
+#[test]
+fn without_the_key_the_loop_fails() {
+    let (config, dir, _key) = broker("keyless");
+    let loop_ = crate::memory_keep::handle_kept_op(&config, &KeptOp::Loop);
+    let switch = crate::memory_keep::handle_kept_op(&config, &KeptOp::SetLoop { on: true });
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(loop_, KeptResult::Failed);
+    assert_eq!(switch, KeptResult::Failed);
+}
+
+/// A state that can't be read is a failure, not a loop that never ran.
+#[test]
+fn an_unreadable_state_fails() {
+    let (config, dir, key) = broker("unreadable");
+    crate::memory_apply::keep_state(&config.scheduler, &key, &LoopState::default()).unwrap();
+    let other = MasterKey::generate().unwrap();
+    let said = handle(&config, &other, &KeptOp::Loop);
+    let switched = handle(&config, &other, &KeptOp::SetLoop { on: false });
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(said, KeptResult::Failed);
+    assert_eq!(switched, KeptResult::Failed);
+}
+
+/// A memory the loop merged duplicates into is kept automatically, from a
+/// run, with their words; one a chat kept is from the chat, and one the
+/// owner approved is theirs, with none merged.
+#[test]
+fn a_memory_the_loop_kept_or_merged_says_so() {
+    let (config, dir, key) = broker("labels");
+    let at = now();
+    let cat = kept_as(
+        &config,
+        "Pepper is a cat.",
+        KeptRecord::automatic(
+            Some(String::from("run-chat")),
+            Some(String::from("local")),
+            at,
+        ),
+    );
+    let pet = kept_as(
+        &config,
+        "Their cat is Pepper.",
+        KeptRecord::agent_words(Some(String::from("approval-1")), None, None, at),
+    );
+    let mut merging = KeptRecord::automatic(Some(String::from("run-loop")), None, at);
+    merging.merged = vec![
+        cat.parse::<MemoryId>().unwrap(),
+        pet.parse::<MemoryId>().unwrap(),
+    ];
+    let merged = kept_as(&config, "The owner's cat is called Pepper.", merging);
+    let list = listed(&config, &key);
+    let _ = std::fs::remove_dir_all(&dir);
+    let of = |id: &str| list.iter().find(|kept| kept.id.ends_with(id)).cloned();
+    let merged = of(&merged).unwrap();
+    assert_eq!(
+        (merged.kept_by, merged.from),
+        (Some(KeptBy::Automatic), KeptFrom::Run)
+    );
+    assert_eq!(merged.merged, ["Pepper is a cat.", "Their cat is Pepper."]);
+    let cat = of(&cat).unwrap();
+    assert_eq!(
+        (cat.kept_by, cat.from.clone()),
+        (
+            Some(KeptBy::Automatic),
+            KeptFrom::Chat {
+                chat: String::from("local")
+            }
+        )
+    );
+    let pet = of(&pet).unwrap();
+    assert_eq!(pet.kept_by, Some(KeptBy::Owner));
+    for other in [cat, pet] {
+        assert!(other.merged.is_empty(), "{other:?}");
+    }
+}

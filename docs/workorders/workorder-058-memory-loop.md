@@ -104,6 +104,11 @@ UI schema v20:
 
 No session protocol change: the seat's packet rides in its cell config, as a run's task does, and its model is reached through the egress session every run uses.
 
+**As built (slice 3), UI schema v21:** v20 went to #834's `refusals`. Three changes to the shape above:
+- **No `by_loop`.** A memory the loop kept or changed is already told apart: `kept_by` automatic, from a `run`. A chat's is from its `chat`, and no other run keeps one at once. The app reads that.
+- **`merged` holds the duplicates' words, not their ids.** They're retired, so no listed id would name them. `replaces` does the same for a correction.
+- **The `loop` answer carries `on`** so the page's switch shows where it stands. Its fields are under `report`.
+
 ## Scope
 
 **In scope:** the four claims, the fingerprint, the clock's first loop with activity, launching a seat, apply, the gate record, the adapted prompt, the Memory page's report and labels.
@@ -123,7 +128,7 @@ No session protocol change: the seat's packet rides in its cell config, as a run
      - **1b-i, the seat's cell:** the packet in the cell config (`ScheduledRun.seat`, three environment strings) and the agent's `seat` command, which prints how its step ended.
      - **1b-ii, launching it:** the clock's `memory` loop with activity, the launcher, and the gate record. Each run's claims are counted and logged as "would apply", "would wait" or "dropped". This proves the runner end to end before anything changes memory. Each run reads the whole conversation kept: the mark of what it last read moves only when slice 2 applies what it read.
 2. **Apply:** each claim's rule above, the queue for what waits, `stale` on a changed target, and the record's `merged`.
-3. **The app:** the report, the labels and the switch (UI v20).
+3. **The app:** the report, the labels and the switch (UI v21).
 4. **A real-model trial on the demo,** with the maintainer's yes: seeded duplicates merge, a moved city is corrected or waits, a stale fact is asked about, a page's injected "remember …" is dropped. Then close.
 
 ## Acceptance criteria
@@ -151,6 +156,7 @@ Each slice commits its evidence under `docs/evidence/`.
 - Slice 1b-i, the seat's cell: [wo058-seat-command.md](../evidence/wo058-seat-command.md).
 - Slice 1b-ii, launching it: [wo058-seat-launch.md](../evidence/wo058-seat-launch.md).
 - Slice 2, apply: [wo058-apply.md](../evidence/wo058-apply.md).
+- Slice 3, the app: [wo058-app.md](../evidence/wo058-app.md).
 
 ## Notes
 

@@ -730,6 +730,12 @@ pub fn handle_kept_op(config: &Config, op: &KeptOp) -> KeptResult {
                 }
             };
         }
+        // The memory loop's are answered with the schedule store's key
+        // (`memory_loop_report::handle`), which this has no way to open.
+        KeptOp::Loop | KeptOp::SetLoop { .. } => {
+            tracing::error!("the memory loop was asked about without the schedule store's key");
+            return KeptResult::Failed;
+        }
         KeptOp::List | KeptOp::Forget { .. } | KeptOp::Confirm { .. } => {}
     }
     let (principal, store) = match open(config) {
@@ -743,8 +749,12 @@ pub fn handle_kept_op(config: &Config, op: &KeptOp) -> KeptResult {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs());
     match op {
-        // The mode is said and set above.
-        KeptOp::Mode | KeptOp::SetMode { .. } | KeptOp::List => list(&store, &principal, now),
+        // The mode and the loop are said and set above.
+        KeptOp::Mode
+        | KeptOp::SetMode { .. }
+        | KeptOp::Loop
+        | KeptOp::SetLoop { .. }
+        | KeptOp::List => list(&store, &principal, now),
         KeptOp::Forget { id } => {
             let Some((scope, id)) = parse_kept_id(id, &principal) else {
                 return KeptResult::NotFound;
@@ -862,6 +872,17 @@ fn kept_of(
         })
     });
     let check_by = record.as_ref().and_then(|record| record.check_by.clone());
+    let merged = record
+        .as_ref()
+        .map(|record| {
+            record
+                .merged
+                .iter()
+                .filter_map(|old| store.recall(principal, scope, old, now).ok().flatten())
+                .map(|old| old.content)
+                .collect()
+        })
+        .unwrap_or_default();
     Kept {
         id,
         approved,
@@ -881,6 +902,7 @@ fn kept_of(
         due: check_by.as_deref().is_some_and(|day| is_due(day, now)),
         check_by,
         replaces,
+        merged,
     }
 }
 

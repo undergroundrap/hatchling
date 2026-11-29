@@ -113,7 +113,10 @@ pub use surfaces::{
 /// 20: why a run's uses were refused or failed (#834): a `run_summary`'s
 /// `refusals`, each a tool and the broker's reason, never what a call
 /// carried.
-pub const UI_SCHEMA_VERSION: u16 = 20;
+/// 21: the memory loop on the Memory page (WO-058 slice 3): a kept
+/// memory's `merged`, and `manage_memory`'s `loop` and `set_loop`,
+/// answered `loop`. One the loop kept is `kept_by` automatic from a `run`.
+pub const UI_SCHEMA_VERSION: u16 = 21;
 
 /// The incompatibility sentence when the frontend is newer than the
 /// backend. `{frontend}` and `{backend}` are replaced by the versions.
@@ -1484,6 +1487,14 @@ pub enum KeptOp {
         /// The choice.
         mode: MemoryMode,
     },
+    /// Say what the memory loop last did, and whether it runs (v21,
+    /// WO-058).
+    Loop,
+    /// Turn the memory loop on or off (v21): the owner's alone.
+    SetLoop {
+        /// Whether it runs.
+        on: bool,
+    },
 }
 
 /// Whether what the agent asks to remember is kept at once (WO-057): the
@@ -1572,6 +1583,32 @@ pub struct Kept {
     /// The words of the memory it replaced, when it corrects one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replaces: Option<String>,
+    /// The words of the memories the memory loop merged into it, as
+    /// duplicates (v21): they're retired, so they aren't listed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub merged: Vec<String>,
+}
+
+/// What the memory loop last did, and whether it runs (v21, WO-058): the
+/// counts of its last run that applied, never what it read or wrote.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct LoopReport {
+    /// Whether it runs: the owner's switch.
+    pub on: bool,
+    /// When its last run that applied ended, Unix seconds; none before
+    /// its first.
+    pub last_run: Option<u64>,
+    /// Duplicates that run merged.
+    pub merged: u32,
+    /// Memories it corrected.
+    pub corrected: u32,
+    /// Memories it kept.
+    pub kept: u32,
+    /// Memories it asked the owner to confirm.
+    pub asked: u32,
+    /// Changes it left waiting for the owner on their Memory page.
+    pub waiting: u32,
 }
 
 /// Where a memory listed without it came from.
@@ -1597,6 +1634,11 @@ pub enum KeptResult {
     Mode {
         /// The owner's choice.
         mode: MemoryMode,
+    },
+    /// What the memory loop last did, and whether it runs, now (v21).
+    Loop {
+        /// It.
+        report: LoopReport,
     },
     /// Nothing kept has the id.
     NotFound,
@@ -2929,7 +2971,7 @@ mod tests {
                 &expected,
             );
         }
-        assert_eq!(UI_SCHEMA_VERSION, 20);
+        assert_eq!(UI_SCHEMA_VERSION, 21);
     }
 
     /// A batch card's items on the wire (WO-055, v15): each memory's fields
@@ -4731,6 +4773,7 @@ mod tests {
             check_by: None,
             due: false,
             replaces: None,
+            merged: Vec::new(),
         };
         let recorded = Kept {
             id: s("kept-2"),
@@ -4744,7 +4787,7 @@ mod tests {
             check_by: Some(s("2027-01-01")),
             due: true,
             replaces: Some(s("Use miles.")),
-            ..old
+            ..old.clone()
         };
         pinned(
             &UiActionResult::Memory {
@@ -4785,6 +4828,70 @@ mod tests {
             let wire = serde_json::to_value(UiActionResult::Memory { outcome }).unwrap();
             assert_eq!(wire.pointer("/outcome/result"), Some(&json!(tag)), "{wire}");
         }
+    }
+
+    /// v21 (WO-058 slice 3): what the memory loop did and whether it runs,
+    /// the owner's switch for it, and a memory it kept or merged; a
+    /// listing from before says it kept and merged none.
+    #[test]
+    fn the_memory_loop_is_on_the_wire() {
+        pinned(
+            &UiAction::ManageMemory { op: KeptOp::Loop },
+            &json!({"action": "manage_memory", "op": {"op": "loop"}}),
+        );
+        pinned(
+            &UiAction::ManageMemory {
+                op: KeptOp::SetLoop { on: false },
+            },
+            &json!({"action": "manage_memory", "op": {"op": "set_loop", "on": false}}),
+        );
+        pinned(
+            &UiActionResult::Memory {
+                outcome: KeptResult::Loop {
+                    report: LoopReport {
+                        on: true,
+                        last_run: Some(1_795_000_000),
+                        merged: 2,
+                        corrected: 1,
+                        kept: 3,
+                        asked: 1,
+                        waiting: 0,
+                    },
+                },
+            },
+            &json!({"result": "memory", "outcome": {"result": "loop", "report": {
+                "on": true, "last_run": 1_795_000_000_u64, "merged": 2, "corrected": 1,
+                "kept": 3, "asked": 1, "waiting": 0
+            }}}),
+        );
+        pinned(
+            &UiActionResult::Memory {
+                outcome: KeptResult::Loop {
+                    report: LoopReport::default(),
+                },
+            },
+            &json!({"result": "memory", "outcome": {"result": "loop", "report": {
+                "on": false, "last_run": null, "merged": 0, "corrected": 0,
+                "kept": 0, "asked": 0, "waiting": 0
+            }}}),
+        );
+        let older: Kept = serde_json::from_value(
+            json!({"id": "kept-1", "content": "x", "kept_at": 1, "approved": false}),
+        )
+        .unwrap();
+        assert!(older.merged.is_empty());
+        let tidied = Kept {
+            from: KeptFrom::Run,
+            kept_by: Some(KeptBy::Automatic),
+            merged: vec![s("Pepper is a cat."), s("Their cat is Pepper.")],
+            ..older
+        };
+        pinned(
+            &tidied,
+            &json!({"id": "kept-1", "content": "x", "kept_at": 1, "approved": false,
+                    "from": {"from": "run"}, "kept_by": "automatic",
+                    "merged": ["Pepper is a cat.", "Their cat is Pepper."]}),
+        );
     }
 
     /// v19 (#775): a step says what the run has spent, and the model its
