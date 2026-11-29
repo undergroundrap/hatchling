@@ -3,6 +3,7 @@ import { h, valueOf } from '../../components/dom.js';
 import { icon } from '../../components/icons.js';
 import { button, emptyState, field, markdown, menu, pill, tabs, textareaField, toggle } from '../../components/ui.js';
 import type { CommandResult } from '../../protocol/models.js';
+import type { MemoryModeView } from '../../session/memory.js';
 import type { ReviewEntry } from '../../session/review.js';
 const filters: readonly {
     id: UiState['memoryFilter'];
@@ -41,22 +42,46 @@ export function memoryModeToggle(ctx: AppContext, after: () => void): HTMLElemen
         void port.setMode(automatic).then((result) => { ctx.toast(result.message, !result.ok); after(); });
     }, 'At once, from a conversation that read nothing from outside, at most 20 a day, each said in the chat. Off, the agent asks you first every time.'));
 }
+/** The page's intro, by the mode the broker said; none said, neither mode's. */
+const INTRO: Readonly<Record<MemoryModeView, string>> = {
+    automatic: 'What the agent is given in every chat and scheduled run. What you tell it about yourself is kept at once, and the chat says so, unless the conversation read something from outside: then it waits here for you. Forget anything here.',
+    ask: 'What the agent is given in every chat and scheduled run. It asks to remember something when you tell it about yourself, and it’s kept only once you approve the words. Forget anything here.',
+    unread: 'What the agent is given in every chat and scheduled run. Forget anything here.',
+    off: 'What the agent is given in every chat and scheduled run. Forget anything here.',
+};
+/** How something comes to be kept, by the mode the broker said. */
+const HOW_KEPT: Readonly<Partial<Record<MemoryModeView, string>>> = {
+    automatic: 'Tell the agent something about yourself worth keeping: it’s kept, and the chat says so.',
+    ask: 'Tell the agent something about yourself worth keeping: it asks to remember it, and you approve.',
+};
 /**
  * Connected to Hatchling: what the agent is given, each as approved or kept
  * automatically, and forgotten here. Nothing is added from this page: the
  * agent asks in the chat, and it's kept at once or once the owner approves.
+ * It says only what it read (#835): a list it couldn't read is said to be,
+ * never "nothing kept", and a mode the broker hasn't said isn't described.
  */
 function liveMemory(ctx: AppContext): HTMLElement {
-    const automatic = ctx.memoryDetails?.mode() === 'automatic';
-    const page = h('div', { class: 'page memory-page reading-wide', 'data-scroll': 'memory' }, h('header', { class: 'page-header' }, h('h1', {}, 'Memory')), h('p', { class: 'page-intro muted' }, automatic
-        ? 'What the agent is given in every chat and scheduled run. What you tell it about yourself is kept at once, and the chat says so, unless the conversation read something from outside: then it waits here for you. Forget anything here.'
-        : 'What the agent is given in every chat and scheduled run. It asks to remember something when you tell it about yourself, and it’s kept only once you approve the words. Forget anything here.'));
+    const port = ctx.memoryDetails;
+    const mode = port?.mode() ?? 'unread';
+    const listed = port?.listed() ?? 'unread';
+    const page = h('div', { class: 'page memory-page reading-wide', 'data-scroll': 'memory' }, h('header', { class: 'page-header' }, h('h1', {}, 'Memory')), h('p', { class: 'page-intro muted' }, INTRO[mode]));
     const choice = memoryModeToggle(ctx, () => ctx.render());
     if (choice)
         page.append(choice);
     appendReview(ctx, page);
-    if (!ctx.state.memory.length)
-        page.append(emptyState('memory', 'Nothing kept yet.', automatic ? 'Tell the agent something about yourself worth keeping: it’s kept, and the chat says so.' : 'Tell the agent something about yourself worth keeping: it asks to remember it, and you approve.'));
+    const retry = (): HTMLElement => button('Try again', () => { void port?.retry(); }, { variant: 'link', id: 'memory-retry' });
+    const kept = ctx.state.memory.length > 0;
+    if (listed === 'off')
+        page.append(emptyState('memory', 'Hatchling keeps no memory on this install.', 'Its configuration doesn’t give it a place (HATCHLING_MEMORY_DIR).'));
+    else if (listed === 'failed' && kept)
+        page.append(h('p', { class: 'notice' }, 'Hatchling couldn’t read your memory just now. This is what it last read. ', retry()));
+    else if (listed === 'failed')
+        page.append(emptyState('memory', 'Hatchling couldn’t read your memory.', 'What’s kept isn’t shown until it can be read.'), retry());
+    else if (listed === 'unread' && !kept)
+        page.append(emptyState('memory', 'Hatchling hasn’t read your memory yet.', 'It reads it once it’s connected.'), retry());
+    else if (!kept)
+        page.append(emptyState('memory', 'Nothing kept yet.', HOW_KEPT[mode]));
     const shown = ctx.state.memory.filter((entry) => ctx.ui.keptFilter === 'all' || ctx.memoryDetails?.of(entry.id)?.automatic === true);
     if (ctx.state.memory.length)
         page.append(tabs(keptFilters, ctx.ui.keptFilter, (id) => { ctx.ui.keptFilter = id; ctx.render(); }));

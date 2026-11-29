@@ -3,7 +3,7 @@
 // connection opens and when an approval is decided, and forgotten from the
 // Memory page. The list is the broker's, never this app's guess.
 import type { CommandResult, MemoryEntry } from '../../protocol/models.js';
-import type { MemoryDetail, MemoryDetailsPort, MemoryModeView } from '../../session/memory.js';
+import type { MemoryDetail, MemoryDetailsPort, MemoryListView, MemoryModeView } from '../../session/memory.js';
 import type { LiveClient } from './client.js';
 import type { Kept, KeptOp, KeptResult, UiEvent } from './protocol/generated.js';
 const FORGOTTEN = 'Forgotten. The agent isn’t given it any more.';
@@ -88,6 +88,7 @@ export class LiveMemory implements MemoryDetailsPort {
     #entries: readonly MemoryEntry[] = [];
     #details = new Map<string, MemoryDetail>();
     #mode: MemoryModeView = 'unread';
+    #listed: MemoryListView = 'unread';
     #ready = false;
     constructor(client: LiveClient, changed: () => void, nextId: () => string) {
         this.#client = client;
@@ -113,8 +114,15 @@ export class LiveMemory implements MemoryDetailsPort {
     mode(): MemoryModeView {
         return this.#mode;
     }
+    listed(): MemoryListView {
+        return this.#listed;
+    }
     opened(): Promise<void> {
-        return this.#ready ? this.#readMode() : Promise.resolve();
+        return this.#ready ? this.retry() : Promise.resolve();
+    }
+    async retry(): Promise<void> {
+        await this.refresh();
+        await this.#readMode();
     }
     async setMode(automatic: boolean): Promise<CommandResult> {
         const outcome = await this.#change({ op: 'set_mode', mode: automatic ? 'automatic' : 'ask' });
@@ -144,10 +152,25 @@ export class LiveMemory implements MemoryDetailsPort {
         if (body.kind === 'confirmation_decided' || (body.kind === 'chat_message' && body.author === 'system'))
             void this.refresh();
     }
+    /**
+     * What's kept, as the broker lists it. Not read, what was last read
+     * stays, said as such (#835); memory off on this install, nothing is.
+     */
     async refresh(): Promise<void> {
         const outcome = await this.#ask({ op: 'list' });
-        if (outcome?.result !== 'listed')
+        if (outcome?.result !== 'listed') {
+            const listed = outcome?.result === 'off' ? 'off' : 'failed';
+            if (listed === this.#listed)
+                return;
+            this.#listed = listed;
+            if (listed === 'off') {
+                this.#entries = [];
+                this.#details = new Map();
+            }
+            this.#changed();
             return;
+        }
+        this.#listed = 'read';
         this.#entries = outcome.kept.map(entryOf);
         this.#details = new Map(outcome.kept.map(kept => [kept.id, detailOf(kept)]));
         this.#changed();
@@ -188,7 +211,7 @@ export class LiveMemory implements MemoryDetailsPort {
     #watch(): void {
         const ready = this.#client.connection().kind === 'ready';
         if (ready && !this.#ready)
-            void this.refresh().then(() => this.#readMode());
+            void this.retry();
         this.#ready = ready;
     }
     async #ask(op: KeptOp): Promise<KeptResult | undefined> {
