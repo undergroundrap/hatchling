@@ -104,6 +104,19 @@ fn refused_now(config: &Config, proposal: &crate::memory_proposal::Checked) -> b
         || crate::memory_refused::refused(&config.scheduler.owners(), &proposal.content)
 }
 
+/// Lets go of the exchanges set aside for the loop up to `read_to`, the
+/// last it read as its state keeps (#797), logged when it can't: a run
+/// that ends with nothing new, or fails, lets go at the next one's start.
+fn release(config: &Config, key: &dyn OpensStores, read_to: Option<u64>) {
+    let store = crate::conversation_store::ConversationStore::of(config, key);
+    let Some((store, read_to)) = store.zip(read_to) else {
+        return;
+    };
+    if let Err(error) = store.release(read_to) {
+        tracing::warn!(%error, "the exchanges the memory loop read weren't let go");
+    }
+}
+
 /// Seconds since the epoch.
 fn unix_now() -> u64 {
     SystemTime::now()
@@ -135,17 +148,24 @@ impl<'scope, 'env> MemoryLauncher<'scope, 'env> {
         Self { cells, config, key }
     }
 
-    /// The snapshot the seat reads now, of what's new since `state`, and
-    /// what it was made of.
-    fn snapshot(&self, state: &LoopState) -> Result<(Snapshot, Given), String> {
+    /// The snapshot the seat reads now, of what's new since `state`, what
+    /// it was made of, and whether any exchange unread is from a
+    /// conversation that read from outside: one set aside may be (#797).
+    fn snapshot(&self, state: &LoopState) -> Result<(Snapshot, Given, bool), String> {
         let memories = crate::memory_keep::recalled(self.config, unix_now())?;
         let exchanges =
             match crate::conversation_store::ConversationStore::of(self.config, self.key) {
-                Some(store) => store.numbered()?,
+                Some(store) => store.for_loop()?,
                 None => Vec::new(),
             };
-        let exchanges = crate::memory_apply::unread(exchanges, state.read_to);
-        Ok(crate::memory_loop::snapshot(&memories, CHAT, &exchanges))
+        let unread = crate::memory_apply::unread(exchanges, state.read_to);
+        let tainted = unread.iter().any(|(_, read)| read.tainted);
+        let exchanges: Vec<_> = unread
+            .into_iter()
+            .map(|(number, read)| (number, read.exchange))
+            .collect();
+        let (snapshot, given) = crate::memory_loop::snapshot(&memories, CHAT, &exchanges);
+        Ok((snapshot, given, tainted))
     }
 }
 
@@ -175,10 +195,13 @@ impl<'scope, 'env> background::Launcher for MemoryLauncher<'scope, 'env> {
             }
             Err(error) => return Err(format!("the loop's state can't be read: {error}")),
         };
+        // What it read before, kept in its state, is let go first.
+        release(self.config, self.key, state.read_to);
         // Whether the conversation it reads had read from outside, as it
         // reads it: a new conversation started before it ends doesn't clean it.
-        let tainted_at_start = self.tainted();
-        let (snapshot, given) = self.snapshot(&state)?;
+        let tainted_now = self.tainted();
+        let (snapshot, given, unread_tainted) = self.snapshot(&state)?;
+        let tainted_at_start = tainted_now || unread_tainted;
         let cell = if snapshot.records().next().is_none() {
             None
         } else {
@@ -295,10 +318,12 @@ impl MemoryRun<'_, '_> {
             last_run: Some(now),
             applied,
         };
-        if let Err(error) =
-            crate::memory_apply::keep_state(&self.config.scheduler, self.key, &state)
-        {
-            tracing::warn!(%error, "the memory loop's state wasn't kept: its next run reads this one's again");
+        match crate::memory_apply::keep_state(&self.config.scheduler, self.key, &state) {
+            // What it read, set aside, is let go once its reading is kept.
+            Ok(()) => release(self.config, self.key, state.read_to),
+            Err(error) => {
+                tracing::warn!(%error, "the memory loop's state wasn't kept: its next run reads this one's again");
+            }
         }
         tracing::info!(
             merged = applied.merged,
