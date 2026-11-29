@@ -58,11 +58,23 @@ fn a_file_that_doesnt_read_refuses_everything_until_one_is_kept() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join(REFUSED_FILE), b"not json").unwrap();
     assert!(refused(&scheduler, "Anything at all."));
-    std::fs::write(
-        dir.join(REFUSED_FILE),
-        vec![b' '; usize::try_from(MAX_FILE_BYTES).unwrap() + 1],
-    )
-    .unwrap();
+    // Valid, and exactly at its size: read. One byte over: refused.
+    let max = usize::try_from(MAX_FILE_BYTES).unwrap();
+    let padded = |len: usize| {
+        // `{"digests": [` and `]}`, without a brace in a literal.
+        let empty = serde_json::json!({"digests": []}).to_string();
+        let (open, close) = empty.split_at(empty.len() - 2);
+        format!(
+            "{open}{}{close}",
+            " ".repeat(len - open.len() - close.len())
+        )
+    };
+    std::fs::write(dir.join(REFUSED_FILE), padded(max)).unwrap();
+    assert!(!refused(&scheduler, "Anything at all."), "at its size");
+    let valid = serde_json::json!({"digests": []}).to_string();
+    let over = format!("{valid}{}", " ".repeat(max + 1 - valid.len()));
+    assert_eq!(over.len(), max + 1);
+    std::fs::write(dir.join(REFUSED_FILE), over).unwrap();
     assert!(refused(&scheduler, "Anything at all."), "over its size");
     // Started over with the one refused.
     refuse(&scheduler, "Pepper is a cat.").unwrap();
@@ -78,4 +90,18 @@ fn with_no_place_to_keep_them_nothing_is_refused_here() {
         refuse(&scheduler, "Pepper is a cat.").unwrap_err().kind(),
         std::io::ErrorKind::Unsupported
     );
+}
+
+#[test]
+fn a_file_that_cant_be_opened_refuses_everything() {
+    // Its directory is a file: opening it fails, and not for want of it.
+    let (scheduler, _scratch) = scheduler("not-a-dir");
+    let dir = scheduler.owner_dir();
+    std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
+    std::fs::write(&dir, b"a file, not a directory").unwrap();
+    assert!(refused(&scheduler, "Anything at all."));
+    // The file is a directory: it opens, and doesn't read.
+    let (scheduler, _scratch) = scheduler("a-dir");
+    std::fs::create_dir_all(scheduler.owner_dir().join(REFUSED_FILE)).unwrap();
+    assert!(refused(&scheduler, "Anything at all."));
 }
