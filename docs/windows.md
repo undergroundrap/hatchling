@@ -193,6 +193,21 @@ WSL distros share their control groups and their network, so two copies of Hatch
 
 One copy is also what a machine has room for. Every WSL distro draws on the one allowance of memory Windows gives WSL, and on the one GPU. A model running on your machine can need most of both, so a second copy, or any other heavy distro, takes from the first. It matters less with a hosted model, which runs elsewhere.
 
+### Giving memory back to Windows
+
+WSL keeps the files it has read in memory, as a cache, and by default it doesn't give that memory back to Windows when it's done with it. Hatchling reads a lot of files: its runs, its tests and a model's weights. Over a day, WSL can hold several gigabytes that Windows could use, and Task Manager shows it under "Vmmem" or "VmmemWSL".
+
+You can have WSL hand unused cache back gradually. Add this to `C:\Users\<you>\.wslconfig`, or create the file if you have none:
+
+```ini
+[experimental]
+autoMemoryReclaim=gradual
+```
+
+It takes effect the next time WSL starts: after you restart your PC, or once every distro has stopped. It doesn't cap WSL, so Hatchling and a model on your machine can still use what they need.
+
+Hatchling doesn't write this file for you. It applies to every WSL distro on your PC, not only Hatchling's, so it's yours to choose. Don't run `wsl --shutdown` just to apply it: that stops every distro, Hatchling's included, and Hatchling then needs your key to unlock again.
+
 Another distro that isn't Hatchling can get in the way of one more thing. If a distro that runs systemd (another Ubuntu, say) starts while Hatchling is locked, it takes the cpu controller away from Hatchling's service. `sudo hatchling-broker unlock` puts it back itself before it asks for your key, and says that it did; if it can't, it stops and says what to run. Once Hatchling is unlocked and working, another distro starting changes nothing.
 
 ## Removing it
