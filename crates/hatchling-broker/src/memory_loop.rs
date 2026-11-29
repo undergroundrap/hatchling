@@ -47,9 +47,57 @@ pub const MAX_MEMORIES: usize = 192;
 
 /// The most a snapshot's records come to, as the seat's cell is handed them.
 ///
-/// It's under the 128 KiB Linux allows one environment string, and about
-/// what a small model's window holds. Memories take at most half.
+/// It's under the 128 KiB Linux allows one environment string. Memories
+/// take at most half. Within it, a snapshot is sized to the model's window
+/// ([`snapshot_bytes`], #807).
 pub const MAX_SNAPSHOT_BYTES: usize = 98_304;
+
+/// What a snapshot holds with no window declared: what the chat gives a
+/// run then, the history and earlier bytes of [`Bounds::LEAST`].
+///
+/// [`Bounds::LEAST`]: hatchling_core::conversation::Bounds::LEAST
+pub const DEFAULT_SNAPSHOT_BYTES: usize = hatchling_core::conversation::MAX_HISTORY_BYTES
+    + hatchling_core::conversation::MAX_EARLIER_BYTES;
+
+/// The least a snapshot holds: a model whose window leaves less than this
+/// for the records doesn't run the loop.
+pub const MIN_SNAPSHOT_BYTES: usize = 4096;
+
+/// Bytes kept for the seat's tools' definitions, beside `finish`'s schema.
+pub const SEAT_TOOLS_BYTES: usize = 4096;
+
+/// Tokens kept for the seat's own turns: its calls and their replies, past
+/// the records it reads.
+pub const SEAT_TURN_TOKENS: usize = 2048;
+
+/// The most a snapshot's records come to for a model whose window is
+/// `window` tokens, the seat's prompt, assignment and `finish` schema being
+/// `brief_bytes` (#807).
+///
+/// Its tools, one output at its budget and its turns are set aside with
+/// them, and the records take half of what's left, as the chat's history
+/// does. Within [`MAX_SNAPSHOT_BYTES`]. With no window declared,
+/// [`DEFAULT_SNAPSHOT_BYTES`]; `None` when what's left is under
+/// [`MIN_SNAPSHOT_BYTES`]: the loop doesn't run on that model.
+#[must_use]
+pub fn snapshot_bytes(window: Option<u32>, brief_bytes: usize) -> Option<usize> {
+    use hatchling_core::conversation::BYTES_PER_TOKEN;
+    let Some(window) = window else {
+        return Some(DEFAULT_SNAPSHOT_BYTES);
+    };
+    let reserved = brief_bytes
+        .saturating_add(SEAT_TOOLS_BYTES)
+        .saturating_add(hatchling_core::seat::MAX_OUTPUT_BYTES)
+        .div_ceil(BYTES_PER_TOKEN)
+        .saturating_add(SEAT_TURN_TOKENS);
+    let left = usize::try_from(window)
+        .unwrap_or(usize::MAX)
+        .saturating_sub(reserved);
+    let bytes = (left / 2)
+        .saturating_mul(BYTES_PER_TOKEN)
+        .min(MAX_SNAPSHOT_BYTES);
+    (bytes >= MIN_SNAPSHOT_BYTES).then_some(bytes)
+}
 
 /// What `record` costs of [`MAX_SNAPSHOT_BYTES`]: its fields as JSON
 /// writes them, and their keys.
@@ -74,12 +122,12 @@ fn said_fingerprint(text: &str) -> String {
     crate::approval::hex_token("", &Sha256::digest(text.as_bytes()))
 }
 
-/// `text` within a record's bound, cut at a character's edge.
-fn bounded(text: &str) -> String {
+/// `text` within `most` bytes, cut at a character's edge.
+fn bounded(text: &str, most: usize) -> String {
     text.chars()
         .scan(0_usize, |used, c| {
             *used = used.saturating_add(c.len_utf8());
-            (*used <= MAX_RECORD_BYTES).then_some(c)
+            (*used <= most).then_some(c)
         })
         .collect()
 }
@@ -107,6 +155,22 @@ pub fn snapshot(
     conversation: &str,
     exchanges: &[(u64, ChatExchange)],
 ) -> (Snapshot, Given) {
+    snapshot_within(memories, conversation, exchanges, MAX_SNAPSHOT_BYTES)
+}
+
+/// [`snapshot`], within `budget` bytes rather than [`MAX_SNAPSHOT_BYTES`].
+///
+/// Memories take at most half of it, and each record's text a quarter, so
+/// a small window still reads a few exchanges at a time (#807).
+#[must_use]
+pub fn snapshot_within(
+    memories: &[(String, MemoryItem)],
+    conversation: &str,
+    exchanges: &[(u64, ChatExchange)],
+    budget: usize,
+) -> (Snapshot, Given) {
+    let budget = budget.min(MAX_SNAPSHOT_BYTES);
+    let text_bytes = MAX_RECORD_BYTES.min(budget / 4);
     let mut newest: Vec<&(String, MemoryItem)> = memories.iter().collect();
     newest.sort_by(|a, b| {
         b.1.updated_at_secs
@@ -131,10 +195,10 @@ pub fn snapshot(
             } else {
                 Origin::Agent
             },
-            text: bounded(&item.content),
+            text: bounded(&item.content, text_bytes),
         };
         let costs = spent.saturating_add(cost(&record));
-        if costs > MAX_SNAPSHOT_BYTES / 2 {
+        if costs > budget / 2 {
             break;
         }
         spent = costs;
@@ -169,13 +233,13 @@ pub fn snapshot(
                 handle,
                 fingerprint: said_fingerprint(text),
                 origin,
-                text: bounded(text),
+                text: bounded(text, text_bytes),
             })
             .collect();
         let costs = pair
             .iter()
             .fold(spent, |sum, record| sum.saturating_add(cost(record)));
-        if costs > MAX_SNAPSHOT_BYTES {
+        if costs > budget {
             break;
         }
         spent = costs;
