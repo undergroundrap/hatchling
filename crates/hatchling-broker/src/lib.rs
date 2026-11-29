@@ -16,6 +16,14 @@
 //! The shared contract (framing, messages, identity types, peer
 //! credentials) lives in [`hatchling_core`].
 
+#![cfg_attr(
+    test,
+    allow(
+        clippy::large_stack_arrays,
+        reason = "the test harness's own list of this crate's tests passed 16 KiB at 2,048 tests: clippy 1.85 flags that generated array, with no span"
+    )
+)]
+
 pub mod activation;
 pub use activation::{ConfirmError, confirm_activation};
 pub mod api;
