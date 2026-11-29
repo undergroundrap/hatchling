@@ -28,4 +28,18 @@ Before anything else the rule checks for a keep or a correction, the owner's quo
 
 ## The gate
 
-GATE-RESULTS
+On the sandbox, after a green pre-flight on each tree (fmt, clippy on 1.98.1 and 1.85.0, and the tests of core, memory, the broker, the agent and the run cells):
+
+- The whole workspace's tests: 4822 passed, 0 failed. `hatchling-dev audit`: all checks passed.
+- **Hand-breaks**, each caught:
+  - names and numbers unchecked;
+  - words needn't be in common;
+  - a keep not checked for support;
+  - a correction not checked for support;
+  - a memory's quote supporting;
+  - a few words supporting anything.
+- **Mutation** on the broker's changed lines: 22 mutants, 19 caught, 2 unviable, 1 missed.
+- **Two gaps found, and fixed by tests:**
+  - The miss was `found * 2` made `found + 2`: no case had 1 term of 3 in common, where the two disagree. "I like green apples." for "The owner likes green tea." does now, and "I like green tea." passes.
+  - The word-count hand-break was first uncaught: every short quote tested also failed on terms. "Pepper cat." for "Pepper is a cat." has every term in common and only 2 words.
+  - Both are test-only, so they're proven by hand on the tree with them: the mutant and the hand-break are each caught.
