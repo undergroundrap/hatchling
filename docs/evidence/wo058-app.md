@@ -1,0 +1,51 @@
+# WO-058 slice 3: the memory loop on the Memory page
+
+Part of [#782](https://github.com/undergroundrap/hatchling/issues/782) ([WO-058](../workorders/workorder-058-memory-loop.md)). Local API v21, with the wire shape the maintainer approved on 2026-11-27, and their yes to build it on 2026-11-29.
+
+## What it is
+
+- **The report.** The Memory page says what the loop's last run that applied did:
+  - "Tidied 2 hours ago: merged 2, corrected 1, kept 3, asked you about 1, 1 waiting for you." Only the counts that aren't zero.
+  - "nothing needed changing" when it changed nothing.
+  - "The memory loop hasn't run yet: it tidies your memory an hour after you last chat."
+  - Off, the sentence starts "The memory loop is off."
+  - It's read from the loop's own state (`last_run`, `applied`), which slice 2 already kept: counts, never what it read or wrote.
+- **The switch.** "Tidy memory in the background", beside the report. It turns off only this loop (`background_ops::set_loop_on`, from WO-054), and is answered with the report as it now is.
+- **The labels.** A memory the loop kept or changed carries "Tidied by the memory loop". It's one kept automatically by a background run, never a chat's, so a chat's automatic keep isn't labelled. One it merged duplicates into lists their words: "It merged these, as saying the same: …".
+- **When it isn't read.** Nothing is shown until the broker has said, and nothing with no memory on the install. One it couldn't read says "Hatchling couldn't say what the memory loop last did."
+- **It's read as the Memory page or Settings opens, and on Try again,** since the loop runs without the app being told. Connecting reads only the list and the mode, as before.
+
+## The wire (v21)
+
+- **A kept memory:** `merged`, the duplicates' words, left out when none. Whether the loop kept it isn't a field: it's `kept_by` automatic from a `run`, since a chat's is from its `chat` and no other run keeps one at once. The app reads that.
+- **`manage_memory`:** `loop`, and `set_loop` with `on`, both answered `loop` with a `report`: `on`, `last_run` (Unix seconds or null), and `merged`, `corrected`, `kept`, `asked` and `waiting`.
+- **As built, three changes to the approved shape** (recorded in the work order):
+  - No `by_loop`: it would say again what `kept_by` and `from` already say, and a fourth flag on a kept memory is one more to keep in step.
+  - `merged` holds words, not ids: the duplicates are retired, so no listed id names them. `replaces` already does the same.
+  - The answer carries `on`, for the switch.
+- **v20 went to #834,** so this is v21.
+- **Two things that answer `failed`:** `set_loop` with scheduling off, and either op asked of `memory_keep::handle_kept_op`, which has no key to the schedule store. The API asks `memory_loop_report::handle`, which has it.
+
+## Tests
+
+**Rust:**
+- **`memory_loop_report_tests.rs`:**
+  - the report before the first run, then after one, with every count;
+  - the switch off and on, turning off only the memory loop;
+  - no memory (`off`), and no schedule store (never run, can't be switched);
+  - asked without the key, `failed`; a state that can't be read, `failed`;
+  - the labels: a merge by a background run listed automatic, from a run, with the duplicates' words; a chat's automatic keep listed from its chat, and an approved one as the owner's, each with none merged.
+- **`ui.rs`:** the v21 wire form of every new op, answer and field, and a listing from before v21 reading as none.
+
+**The app:**
+- **`live-memory.test.mjs`:**
+  - "N minutes ago", "N hours ago", "N days ago", and a clock behind the broker's;
+  - each form of the report;
+  - the switch, and every answer it can get;
+  - a loop not read, and memory off;
+  - Try again and opening the page each read the loop;
+  - a memory's `byLoop`, true only for one kept automatically from a run, and `merged`;
+  - the default clock.
+- **`memory-page.test.mjs`:** the report and the switch, which asks the broker and says its answer; nothing shown unread or off; the failed notice; the label and the merged words.
+
+## The gate

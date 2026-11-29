@@ -3,7 +3,7 @@
 // Memory page, and every broker answer as a sentence.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { LiveMemory, detailOf, entryOf, titleOf } from '../../dist/app/adapters/live/memory.js';
+import { LiveMemory, detailOf, entryOf, loopSaid, since, titleOf } from '../../dist/app/adapters/live/memory.js';
 process.env.TZ = 'UTC';
 /** A client that answers each request from a script, and records it. */
 class FakeClient {
@@ -34,11 +34,12 @@ const memory = outcome => ({ kind: 'answered', result: { result: 'memory', outco
 const listed = (...items) => memory({ result: 'listed', kept: items });
 const moded = mode => memory({ result: 'mode', mode });
 const flush = () => new Promise(resolve => setImmediate(resolve));
+const looped = (report = {}) => memory({ result: 'loop', report: { on: true, last_run: null, merged: 0, corrected: 0, kept: 0, asked: 0, waiting: 0, ...report } });
 const surface = answers => {
     const client = new FakeClient(answers);
     let changes = 0;
     let serial = 0;
-    const live = new LiveMemory(client, () => { changes++; }, () => `r${++serial}`);
+    const live = new LiveMemory(client, () => { changes++; }, () => `r${++serial}`, () => AT);
     return { client, live, changes: () => changes };
 };
 test('a kept thing reads as a Memory page entry, titled by its first words', () => {
@@ -79,15 +80,55 @@ test('what is kept is listed once each time the connection opens, and is empty u
     assert.equal(live.listed(), 'off');
     assert.equal(changes(), 4);
 });
-test('trying again reads what is kept, then the mode, and says what was read', async () => {
-    const { client, live } = surface([memory({ result: 'failed' }), moded('ask'), listed(kept('user/b', 'B')), moded('ask')]);
+test('trying again reads what is kept, then the mode and the memory loop, and says what was read', async () => {
+    const { client, live } = surface([memory({ result: 'failed' }), moded('ask'), memory({ result: 'failed' }), listed(kept('user/b', 'B')), moded('ask'), looped()]);
     await live.retry();
-    assert.deepEqual(client.sent.map(action => action.op.op), ['list', 'mode']);
+    assert.deepEqual(client.sent.map(action => action.op.op), ['list', 'mode', 'loop']);
+    assert.deepEqual(live.loop(), { kind: 'failed' });
     assert.equal(live.listed(), 'failed');
     assert.equal(live.mode(), 'ask');
     await live.retry();
     assert.equal(live.listed(), 'read');
     assert.deepEqual(live.entries().map(entry => entry.id), ['user/b']);
+    assert.deepEqual(live.loop(), { kind: 'read', on: true, said: 'The memory loop hasn’t run yet: it tidies your memory an hour after you last chat.' });
+});
+test('the memory loop is said in a few words: when it last ran and what it did, never what it read', () => {
+    assert.deepEqual([0, 59, 60, 119, 3599, 3600, 7200, 86399, 86400, 3 * 86400].map(ago => since(AT - ago, AT)), [
+        'just now', 'just now', '1 minute ago', '1 minute ago', '59 minutes ago', '1 hour ago', '2 hours ago', '23 hours ago', '1 day ago', '3 days ago',
+    ]);
+    assert.equal(since(AT + 60, AT), 'just now', 'a clock behind the broker\'s');
+    const report = (fields) => ({ on: true, last_run: AT - 7200, merged: 0, corrected: 0, kept: 0, asked: 0, waiting: 0, ...fields });
+    assert.equal(loopSaid(report({ merged: 2, corrected: 1, kept: 3, asked: 1, waiting: 1 }), AT), 'Tidied 2 hours ago: merged 2, corrected 1, kept 3, asked you about 1, 1 waiting for you.');
+    assert.equal(loopSaid(report({ corrected: 1 }), AT), 'Tidied 2 hours ago: corrected 1.');
+    assert.equal(loopSaid(report({}), AT), 'Tidied 2 hours ago: nothing needed changing.');
+    assert.equal(loopSaid(report({ on: false, kept: 1 }), AT), 'The memory loop is off. Tidied 2 hours ago: kept 1.');
+    assert.equal(loopSaid(report({ last_run: null }), AT), 'The memory loop hasn’t run yet: it tidies your memory an hour after you last chat.');
+    assert.equal(loopSaid(report({ last_run: undefined }), AT), 'The memory loop hasn’t run yet: it tidies your memory an hour after you last chat.');
+    assert.equal(loopSaid(report({ on: false, last_run: null }), AT), 'The memory loop is off. It hasn’t run yet.');
+});
+test('the memory loop is switched only by the owner, and every answer is said', async () => {
+    const { client, live, changes } = surface([looped({ on: false }), looped({ on: true, last_run: AT - 60, kept: 1 }), memory({ result: 'failed' }), memory({ result: 'mode', mode: 'ask' }), { kind: 'answered', result: { result: 'refused', reason: 'not_granted' } }, memory({ result: 'off' })]);
+    assert.deepEqual(live.loop(), { kind: 'unread' });
+    assert.deepEqual(await live.setLoop(false), { ok: true, message: 'The memory loop is off: nothing is tidied in the background.' });
+    assert.deepEqual(client.sent.at(-1), { action: 'manage_memory', op: { op: 'set_loop', on: false } });
+    assert.deepEqual(live.loop(), { kind: 'read', on: false, said: 'The memory loop is off. It hasn’t run yet.' });
+    assert.equal(changes(), 1);
+    assert.deepEqual(await live.setLoop(true), { ok: true, message: 'The memory loop is on: an hour after you last chat, it tidies your memory.' });
+    assert.deepEqual(live.loop(), { kind: 'read', on: true, said: 'Tidied 1 minute ago: kept 1.' });
+    // Not switched: it's as it was, and the owner is told why.
+    assert.deepEqual(await live.setLoop(false), { ok: false, message: 'Hatchling couldn’t change your memory. Its log says why.' });
+    assert.match((await live.setLoop(false)).message, /something else/);
+    assert.equal((await live.setLoop(false)).message, 'This connection may not change your memory.');
+    assert.match((await live.setLoop(false)).message, /HATCHLING_MEMORY_DIR/);
+    assert.equal(live.loop().on, true);
+    assert.equal(changes(), 2);
+});
+test('the memory loop not read, or no memory, is said as such', async () => {
+    const { live } = surface([listed(), moded('ask'), memory({ result: 'off' }), listed(), moded('ask'), { kind: 'unsent', detail: 'Not connected.' }]);
+    await live.retry();
+    assert.deepEqual(live.loop(), { kind: 'off' });
+    await live.retry();
+    assert.deepEqual(live.loop(), { kind: 'failed' });
 });
 test('a decision, or Hatchling\'s own word, reads it again; anything else does not', async () => {
     const { client, live } = surface([listed(), listed()]);
@@ -129,9 +170,17 @@ test('a kept memory\'s details read in the page\'s words', () => {
     })), {
         kind: 'How you want it to work', why: 'They live in Europe.', howToApply: 'Any measurement.', absence: false,
         origin: 'Asked to remember in your chat', confirmed: 'Last confirmed Nov 4, 2026', due: true, replaces: 'They use miles.', automatic: false,
+        byLoop: false, merged: [],
     });
     const plain = detailOf(kept('user/b', 'x'));
-    assert.deepEqual(plain, { kind: null, why: null, howToApply: null, absence: false, origin: 'Where it came from isn’t recorded', confirmed: null, due: false, replaces: null, automatic: false });
+    assert.deepEqual(plain, { kind: null, why: null, howToApply: null, absence: false, origin: 'Where it came from isn’t recorded', confirmed: null, due: false, replaces: null, automatic: false, byLoop: false, merged: [] });
+    // The memory loop's (WO-058): labelled so, with what it merged.
+    const tidied = detailOf(kept('user/k', 'The owner\'s cat is Pepper.', false, { kept_by: 'automatic', from: { from: 'run' }, merged: ['Pepper is a cat.', 'Their cat is Pepper.'] }));
+    assert.deepEqual([tidied.byLoop, tidied.merged, tidied.origin], [true, ['Pepper is a cat.', 'Their cat is Pepper.'], 'Asked to remember by a scheduled run']);
+    // A chat's automatic keep, or one approved from a run, isn't the loop's.
+    assert.equal(detailOf(kept('user/l', 'x', false, { kept_by: 'automatic', from: { from: 'chat', chat: 'local' } })).byLoop, false);
+    assert.equal(detailOf(kept('user/m', 'x', true, { kept_by: 'owner', from: { from: 'run' } })).byLoop, false);
+    assert.equal(detailOf(kept('user/n', 'x', false, { kept_by: 'automatic', from: undefined })).byLoop, false, 'from before records');
     // Kept automatically (WO-057): labelled so, on its line and in its details.
     const automatic = kept('user/i', 'Pepper is a cat.', false, { kept_by: 'automatic', from: { from: 'chat', chat: 'local' } });
     assert.equal(detailOf(automatic).automatic, true);
@@ -180,7 +229,7 @@ test('a listed memory\'s details are kept beside it, and confirming reads the li
     assert.match((await odd.live.forget('user/a')).message, /something else/);
 });
 test('whether memory is automatic is read as a page that says it opens, and set only by the owner', async () => {
-    const { client, live, changes } = surface([listed(), moded('automatic'), listed(kept('user/a', 'A')), moded('automatic'), moded('ask'), memory({ result: 'off' }), memory({ result: 'off' })]);
+    const { client, live, changes } = surface([listed(), moded('automatic'), listed(kept('user/a', 'A')), moded('automatic'), looped(), moded('ask'), memory({ result: 'off' }), memory({ result: 'off' }), memory({ result: 'off' })]);
     assert.equal(live.mode(), 'unread');
     // Not connected, opening reads nothing.
     await live.opened();
@@ -188,13 +237,14 @@ test('whether memory is automatic is read as a page that says it opens, and set 
     client.set('ready');
     await flush();
     assert.equal(live.mode(), 'automatic');
-    // Opened again, what's kept and the mode are read again (#835): what
-    // background work kept since is listed; the mode, unchanged, isn't drawn again.
+    // Opened again, what's kept, the mode and the memory loop are read again
+    // (#835, WO-058): what background work kept since is listed; the mode,
+    // unchanged, isn't drawn again.
     const read = changes();
     await live.opened();
-    assert.deepEqual(client.sent.slice(2).map(action => action.op.op), ['list', 'mode']);
+    assert.deepEqual(client.sent.slice(2).map(action => action.op.op), ['list', 'mode', 'loop']);
     assert.deepEqual(live.entries().map(entry => entry.id), ['user/a']);
-    assert.equal(changes(), read + 1);
+    assert.equal(changes(), read + 2);
     const drawn = changes();
     assert.deepEqual(await live.setMode(false), { ok: true, message: 'The agent asks you first now: nothing is kept until you approve its words.' });
     assert.deepEqual(client.sent.at(-1), { action: 'manage_memory', op: { op: 'set_mode', mode: 'ask' } });
@@ -219,10 +269,16 @@ test('setting the mode says what it is now, or why it is not set', async () => {
     assert.equal(live.mode(), 'automatic');
 });
 test('a mode that does not read leaves what was read', async () => {
-    const { client, live } = surface([listed(), moded('ask'), listed(), memory({ result: 'failed' })]);
+    const { client, live } = surface([listed(), moded('ask'), listed(), memory({ result: 'failed' }), looped()]);
     client.set('ready');
     await flush();
     await live.opened();
-    assert.equal(client.sent.length, 4);
+    assert.equal(client.sent.length, 5);
     assert.equal(live.mode(), 'ask');
+});
+test('the memory loop\'s time is read from the computer\'s clock by default', async () => {
+    const client = new FakeClient([looped({ last_run: Math.floor(Date.now() / 1000) - 7200, merged: 1 })]);
+    const live = new LiveMemory(client, () => { }, () => 'r1');
+    await live.setLoop(true);
+    assert.deepEqual(live.loop(), { kind: 'read', on: true, said: 'Tidied 2 hours ago: merged 1.' });
 });

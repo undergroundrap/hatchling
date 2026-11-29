@@ -2668,6 +2668,12 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                     "null"
                 ]
             },
+            "merged": {
+                "items": {
+                    "type": "string"
+                },
+                "type": "array"
+            },
             "replaces": {
                 "type": [
                     "string",
@@ -2830,6 +2836,34 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                     "mode"
                 ],
                 "type": "object"
+            },
+            {
+                "properties": {
+                    "op": {
+                        "const": "loop",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "op"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "on": {
+                        "type": "boolean"
+                    },
+                    "op": {
+                        "const": "set_loop",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "op",
+                    "on"
+                ],
+                "type": "object"
             }
         ]
     },
@@ -2891,6 +2925,22 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                 "required": [
                     "result",
                     "mode"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "report": {
+                        "$ref": "#/$defs/LoopReport"
+                    },
+                    "result": {
+                        "const": "loop",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result",
+                    "report"
                 ],
                 "type": "object"
             },
@@ -3174,6 +3224,49 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             "read",
             "read_limit",
             "conversation"
+        ],
+        "type": "object"
+    },
+    "LoopReport": {
+        "properties": {
+            "asked": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "corrected": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "kept": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "last_run": {
+                "minimum": 0,
+                "type": [
+                    "integer",
+                    "null"
+                ]
+            },
+            "merged": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "on": {
+                "type": "boolean"
+            },
+            "waiting": {
+                "minimum": 0,
+                "type": "integer"
+            }
+        },
+        "required": [
+            "on",
+            "merged",
+            "corrected",
+            "kept",
+            "asked",
+            "waiting"
         ],
         "type": "object"
     },

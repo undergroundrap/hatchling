@@ -42,12 +42,15 @@ const ENTRY = { id: 'user/a', kind: 'memory', title: 'Sam is vegetarian.', body:
 const AUTOMATIC_INTRO = /kept at once, and the chat says so/;
 const ASK_INTRO = /kept only once you approve the words/;
 /** The page as live, its memory port saying `mode` and `listed`. */
-function page({ mode = 'automatic', listed = 'read', memory = [] } = {}) {
+function page({ mode = 'automatic', listed = 'read', memory = [], loop = { kind: 'unread' }, details = {} } = {}) {
     const asked = [];
+    const toasts = [];
     const port = {
         mode: () => mode,
         listed: () => listed,
-        of: () => undefined,
+        loop: () => loop,
+        setLoop: (on) => { asked.push(`set_loop ${on}`); return Promise.resolve({ ok: true, message: on ? 'on' : 'off' }); },
+        of: (id) => details[id],
         retry: () => { asked.push('retry'); return Promise.resolve(); },
         opened: () => Promise.resolve(),
         setMode: () => Promise.resolve({ ok: true, message: '' }),
@@ -59,11 +62,11 @@ function page({ mode = 'automatic', listed = 'read', memory = [] } = {}) {
         memoryDetails: port,
         review: undefined,
         render: () => { },
-        toast: () => { },
+        toast: (message, failed) => { toasts.push([message, failed]); },
         dialogs: { confirm: () => { }, open: () => ({ close() { } }) },
         run: () => Promise.resolve({ ok: true, message: '' }),
     };
-    return { root: renderMemory(ctx), asked };
+    return { root: renderMemory(ctx), asked, toasts };
 }
 test('read and empty, it says nothing is kept, in the mode the broker said', () => {
     const automatic = text(page().root);
@@ -118,4 +121,36 @@ test('no memory on this install says so, and lists nothing', () => {
     const said = text(page({ mode: 'off', listed: 'off' }).root);
     assert.match(said, /Hatchling keeps no memory on this install\./);
     assert.doesNotMatch(said, /Nothing kept yet|couldn’t read/);
+});
+const DETAIL = { kind: 'About you', why: null, howToApply: null, absence: false, origin: 'Asked to remember by a scheduled run', confirmed: null, due: false, replaces: null, automatic: true, byLoop: false, merged: [] };
+test('the memory loop says what it last did, and the owner switches it', async () => {
+    const said = 'Tidied 2 hours ago: merged 2, corrected 1.';
+    const { root, asked, toasts } = page({ loop: { kind: 'read', on: true, said } });
+    const text_ = text(root);
+    assert.match(text_, /Tidied 2 hours ago: merged 2, corrected 1\./);
+    assert.match(text_, /Tidy memory in the background/);
+    const switches = findAll(root, element => element.tagName === 'input' && element.getAttribute('aria-label') === 'Tidy memory in the background');
+    assert.equal(switches.length, 1);
+    switches[0].checked = false;
+    switches[0].fire('change');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(asked, ['set_loop false']);
+    assert.deepEqual(toasts, [['off', false]]);
+});
+test('the memory loop not read, or no memory, says nothing; not readable, says so', () => {
+    for (const kind of ['unread', 'off']) {
+        const said = text(page({ loop: { kind } }).root);
+        assert.doesNotMatch(said, /Tidy memory|memory loop/, kind);
+    }
+    const failed = text(page({ loop: { kind: 'failed' } }).root);
+    assert.match(failed, /Hatchling couldn’t say what the memory loop last did\./);
+    assert.doesNotMatch(failed, /Tidy memory in the background/);
+});
+test('a memory the loop tidied is labelled, with what it merged', () => {
+    const tidied = { ...DETAIL, byLoop: true, merged: ['Pepper is a cat.', 'Their cat is Pepper.'] };
+    const said = text(page({ memory: [ENTRY], details: { [ENTRY.id]: tidied } }).root);
+    assert.match(said, /Tidied by the memory loop/);
+    assert.match(said, /It merged these, as saying the same: “Pepper is a cat\.”, “Their cat is Pepper\.”/);
+    const plain = text(page({ memory: [ENTRY], details: { [ENTRY.id]: DETAIL } }).root);
+    assert.doesNotMatch(plain, /Tidied by the memory loop|It merged/);
 });

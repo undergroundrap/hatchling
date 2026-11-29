@@ -3,9 +3,9 @@
 // connection opens and when an approval is decided, and forgotten from the
 // Memory page. The list is the broker's, never this app's guess.
 import type { CommandResult, MemoryEntry } from '../../protocol/models.js';
-import type { MemoryDetail, MemoryDetailsPort, MemoryListView, MemoryModeView } from '../../session/memory.js';
+import type { MemoryDetail, MemoryDetailsPort, MemoryListView, MemoryLoopView, MemoryModeView } from '../../session/memory.js';
 import type { LiveClient } from './client.js';
-import type { Kept, KeptOp, KeptResult, UiEvent } from './protocol/generated.js';
+import type { Kept, KeptOp, KeptResult, LoopReport, UiEvent } from './protocol/generated.js';
 const FORGOTTEN = 'Forgotten. The agent isn’t given it any more.';
 const CONFIRMED = 'Confirmed: it’s still so, as of today.';
 /** What setting the mode is answered, by what it is now. */
@@ -13,7 +13,43 @@ const MODE_SET: Readonly<Record<'automatic' | 'ask', string>> = {
     automatic: 'Memory is automatic: what you tell the agent about yourself is kept at once, unless the conversation read something from outside.',
     ask: 'The agent asks you first now: nothing is kept until you approve its words.',
 };
-const SAID: Readonly<Record<Exclude<KeptResult['result'], 'listed' | 'forgotten' | 'confirmed' | 'mode'>, string>> = {
+/** What switching the memory loop is answered, by what it is now. */
+const LOOP_SET = {
+    on: 'The memory loop is on: an hour after you last chat, it tidies your memory.',
+    off: 'The memory loop is off: nothing is tidied in the background.',
+} as const;
+/** How long ago `then` was, at `now`, both Unix seconds: "2 hours ago". */
+export function since(then: number, now: number): string {
+    const secs = Math.max(0, now - then);
+    const count = (n: number, one: string): string => `${n} ${one}${n === 1 ? '' : 's'} ago`;
+    if (secs < 60)
+        return 'just now';
+    if (secs < 3600)
+        return count(Math.floor(secs / 60), 'minute');
+    if (secs < 86400)
+        return count(Math.floor(secs / 3600), 'hour');
+    return count(Math.floor(secs / 86400), 'day');
+}
+/**
+ * What the memory loop last did, in the page's words (WO-058): "Tidied 2
+ * hours ago: merged 2, corrected 1." Only its counts, never what it read.
+ */
+export function loopSaid(report: LoopReport, now: number): string {
+    const lead = report.on ? '' : 'The memory loop is off. ';
+    const last = report.last_run ?? null;
+    if (last === null)
+        return report.on ? 'The memory loop hasn’t run yet: it tidies your memory an hour after you last chat.' : `${lead}It hasn’t run yet.`;
+    const parts = [
+        [report.merged, `merged ${report.merged}`],
+        [report.corrected, `corrected ${report.corrected}`],
+        [report.kept, `kept ${report.kept}`],
+        [report.asked, `asked you about ${report.asked}`],
+        [report.waiting, `${report.waiting} waiting for you`],
+    ] as const;
+    const did = parts.filter(([n]) => n > 0).map(([, words]) => words);
+    return `${lead}Tidied ${since(last, now)}: ${did.length === 0 ? 'nothing needed changing' : did.join(', ')}.`;
+}
+const SAID: Readonly<Record<Exclude<KeptResult['result'], 'listed' | 'forgotten' | 'confirmed' | 'mode' | 'loop'>, string>> = {
     not_found: 'That was no longer kept.',
     off: 'Hatchling keeps no memory on this install: its configuration doesn’t give it a place (HATCHLING_MEMORY_DIR).',
     failed: 'Hatchling couldn’t change your memory. Its log says why.',
@@ -75,6 +111,10 @@ export function detailOf(kept: Kept): MemoryDetail {
         due: kept.due ?? false,
         replaces: kept.replaces ?? null,
         automatic: kept.kept_by === 'automatic',
+        // The memory loop's (WO-058): kept automatically by a background
+        // run. A chat's is from its chat, and no other run keeps one at once.
+        byLoop: kept.kept_by === 'automatic' && kept.from?.from === 'run',
+        merged: kept.merged ?? [],
     };
 }
 /** What a change is answered: anything but a listing. */
@@ -89,11 +129,14 @@ export class LiveMemory implements MemoryDetailsPort {
     #details = new Map<string, MemoryDetail>();
     #mode: MemoryModeView = 'unread';
     #listed: MemoryListView = 'unread';
+    #loop: MemoryLoopView = { kind: 'unread' };
+    readonly #now: () => number;
     #ready = false;
-    constructor(client: LiveClient, changed: () => void, nextId: () => string) {
+    constructor(client: LiveClient, changed: () => void, nextId: () => string, now: () => number = () => Math.floor(Date.now() / 1000)) {
         this.#client = client;
         this.#changed = changed;
         this.#nextId = nextId;
+        this.#now = now;
         client.subscribe(() => this.#watch());
     }
     /** What's kept, the newest first. */
@@ -123,6 +166,30 @@ export class LiveMemory implements MemoryDetailsPort {
     async retry(): Promise<void> {
         await this.refresh();
         await this.#readMode();
+        await this.#readLoop();
+    }
+    loop(): MemoryLoopView {
+        return this.#loop;
+    }
+    async setLoop(on: boolean): Promise<CommandResult> {
+        const outcome = await this.#change({ op: 'set_loop', on });
+        if (typeof outcome === 'string')
+            return { ok: false, message: outcome };
+        if (outcome.result !== 'loop')
+            return { ok: false, message: this.#says(outcome) };
+        this.#loop = this.#loopOf(outcome.report);
+        this.#changed();
+        return { ok: true, message: outcome.report.on ? LOOP_SET.on : LOOP_SET.off };
+    }
+    /** The memory loop's report, in the page's words. */
+    #loopOf(report: LoopReport): MemoryLoopView {
+        return { kind: 'read', on: report.on, said: loopSaid(report, this.#now()) };
+    }
+    /** What the memory loop last did, as the broker says it (WO-058). */
+    async #readLoop(): Promise<void> {
+        const outcome = await this.#ask({ op: 'loop' });
+        this.#loop = outcome?.result === 'loop' ? this.#loopOf(outcome.report) : { kind: outcome?.result === 'off' ? 'off' : 'failed' };
+        this.#changed();
     }
     async setMode(automatic: boolean): Promise<CommandResult> {
         const outcome = await this.#change({ op: 'set_mode', mode: automatic ? 'automatic' : 'ask' });
@@ -204,6 +271,7 @@ export class LiveMemory implements MemoryDetailsPort {
             case 'forgotten':
             case 'confirmed':
             case 'mode':
+            case 'loop':
                 return UNEXPECTED;
         }
     }
@@ -211,7 +279,7 @@ export class LiveMemory implements MemoryDetailsPort {
     #watch(): void {
         const ready = this.#client.connection().kind === 'ready';
         if (ready && !this.#ready)
-            void this.retry();
+            void this.refresh().then(() => this.#readMode());
         this.#ready = ready;
     }
     async #ask(op: KeptOp): Promise<KeptResult | undefined> {

@@ -445,7 +445,7 @@ impl<'a> Ops<'a> {
                 outcome: crate::goal_ops::handle_goal_op(self.config, op),
             },
             Owned::Memory(op) => UiActionResult::Memory {
-                outcome: crate::memory_keep::handle_kept_op(self.config, op),
+                outcome: crate::memory_loop_report::handle(self.config, self.key, op),
             },
             Owned::Skills(op) => UiActionResult::Skills {
                 outcome: crate::skill_enablement::handle_skills_op(

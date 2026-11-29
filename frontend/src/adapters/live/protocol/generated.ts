@@ -2,7 +2,7 @@
 // generated from hatchling-core by `cargo run -p hatchling-dev -- protocol-schema --write`.
 // Do not edit: regenerate with `npm run protocol:generate`. `npm run protocol:check` fails on drift.
 /** The frontend protocol version this build speaks. */
-export const UI_SCHEMA_VERSION = 20;
+export const UI_SCHEMA_VERSION = 21;
 /** The broker session protocol version the schema was generated at. */
 export const SESSION_PROTOCOL_VERSION = 40;
 /** The mismatch sentence when this frontend is the newer side. */
@@ -2261,6 +2261,11 @@ export type Kept = {
      */
     readonly kind?: string | null;
     /**
+     * The words of the memories the memory loop merged into it, as
+     * duplicates (v21): they're retired, so they aren't listed.
+     */
+    readonly merged?: readonly (string)[];
+    /**
      * The words of the memory it replaced, when it corrects one.
      */
     readonly replaces?: string | null;
@@ -2315,6 +2320,14 @@ export type KeptOp = {
      */
     readonly mode: MemoryMode;
     readonly op: 'set_mode';
+} | {
+    readonly op: 'loop';
+} | {
+    /**
+     * Whether it runs.
+     */
+    readonly on: boolean;
+    readonly op: 'set_loop';
 };
 /**
  * The result of a [`KeptOp`].
@@ -2335,6 +2348,12 @@ export type KeptResult = {
      */
     readonly mode: MemoryMode;
     readonly result: 'mode';
+} | {
+    /**
+     * It.
+     */
+    readonly report: LoopReport;
+    readonly result: 'loop';
 } | {
     readonly result: 'not_found';
 } | {
@@ -2526,6 +2545,41 @@ export type LibraryStanding = {
      * The most one conversation reads (v8).
      */
     readonly read_limit: number;
+};
+/**
+ * What the memory loop last did, and whether it runs (v21, WO-058): the
+ * counts of its last run that applied, never what it read or wrote.
+ */
+export type LoopReport = {
+    /**
+     * Memories it asked the owner to confirm.
+     */
+    readonly asked: number;
+    /**
+     * Memories it corrected.
+     */
+    readonly corrected: number;
+    /**
+     * Memories it kept.
+     */
+    readonly kept: number;
+    /**
+     * When its last run that applied ended, Unix seconds; none before
+     * its first.
+     */
+    readonly last_run?: number | null;
+    /**
+     * Duplicates that run merged.
+     */
+    readonly merged: number;
+    /**
+     * Whether it runs: the owner's switch.
+     */
+    readonly on: boolean;
+    /**
+     * Changes it left waiting for the owner on their Memory page.
+     */
+    readonly waiting: number;
 };
 /**
  * One response header the broker sets on served media.

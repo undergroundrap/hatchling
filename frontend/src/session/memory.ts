@@ -22,7 +22,24 @@ export interface MemoryDetail {
     readonly replaces: string | null;
     /** Whether Hatchling kept it automatically, from what the owner said, without their approval (WO-057). */
     readonly automatic: boolean;
+    /** Whether the memory loop kept it or changed it (WO-058). */
+    readonly byLoop: boolean;
+    /** The words of the duplicates the memory loop merged into it. */
+    readonly merged: readonly string[];
 }
+/**
+ * What the memory loop last did, and whether it runs (WO-058), as last read:
+ * not yet, read, couldn't be, or no memory on this install.
+ */
+export type MemoryLoopView = {
+    readonly kind: 'unread' | 'failed' | 'off';
+} | {
+    readonly kind: 'read';
+    /** Whether it runs: the owner's switch. */
+    readonly on: boolean;
+    /** What it last did, in the page's words. */
+    readonly said: string;
+};
 /**
  * Whether what the agent asks to remember is kept at once, as last read
  * (WO-057): not yet, kept at once, asked first, or no memory on this install.
@@ -47,10 +64,14 @@ export interface MemoryDetailsPort {
     listed(): MemoryListView;
     /**
      * The owner opened a page that says the mode or lists what's kept: when
-     * connected, read both again, settled once read or not. Background work
-     * keeps memories without the app being told.
+     * connected, read them and the memory loop again, settled once read or
+     * not. Background work keeps memories without the app being told.
      */
     opened(): Promise<void>;
-    /** The owner asked to try again: read what's kept, then the mode, now. */
+    /** The owner asked to try again: read what's kept, the mode and the memory loop, now. */
     retry(): Promise<void>;
+    /** What the memory loop last did, and whether it runs. */
+    loop(): MemoryLoopView;
+    /** The owner's switch for the memory loop: only their own click sets it. */
+    setLoop(on: boolean): Promise<CommandResult>;
 }
