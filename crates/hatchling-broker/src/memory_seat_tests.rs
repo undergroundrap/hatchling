@@ -283,3 +283,16 @@ fn the_loop_lets_go_of_what_its_state_says_it_read() {
     release(&config, &key, Some(0));
     assert_eq!(numbers(), [1]);
 }
+
+/// #807: with the seat's real brief, a 32K window runs the loop and an 8K
+/// one doesn't, and the brief is counted whole.
+#[test]
+fn the_seats_real_brief_fits_a_32k_window() {
+    let brief = brief_bytes();
+    assert!(brief > hatchling_core::memory_loop::assignment().len());
+    assert!(
+        crate::memory_loop::snapshot_bytes(Some(32_768), brief).is_some(),
+        "{brief}"
+    );
+    assert_eq!(crate::memory_loop::snapshot_bytes(Some(8_192), brief), None);
+}

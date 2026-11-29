@@ -340,7 +340,90 @@ fn a_record_over_its_bound_is_cut_at_a_characters_edge() {
     assert_eq!(record.fingerprint, said_fingerprint(&long));
     assert_ne!(said_fingerprint(&long), said_fingerprint(&record.text));
     let fits = "b".repeat(MAX_RECORD_BYTES);
-    assert_eq!(bounded(&fits), fits);
+    assert_eq!(bounded(&fits, MAX_RECORD_BYTES), fits);
+}
+
+/// A brief of 12,000 bytes: about what a seat is told beside its records.
+const BRIEF: usize = 12_000;
+
+/// #807: the snapshot is sized to the model's window: none for a window
+/// too small to hold the seat's step, half of what's left past it for a
+/// 32K one, and its most for a 128K one. With no window, the chat's
+/// default.
+#[test]
+fn the_snapshot_is_sized_to_the_models_window() {
+    use hatchling_core::conversation::BYTES_PER_TOKEN;
+    let reserved = (BRIEF + SEAT_TOOLS_BYTES + hatchling_core::seat::MAX_OUTPUT_BYTES)
+        .div_ceil(BYTES_PER_TOKEN)
+        + SEAT_TURN_TOKENS;
+    assert_eq!(snapshot_bytes(Some(8_192), BRIEF), None, "8K: too small");
+    assert_eq!(
+        snapshot_bytes(Some(32_768), BRIEF),
+        Some((32_768 - reserved) / 2 * BYTES_PER_TOKEN)
+    );
+    assert_eq!(
+        snapshot_bytes(Some(131_072), BRIEF),
+        Some(MAX_SNAPSHOT_BYTES)
+    );
+    assert_eq!(snapshot_bytes(None, BRIEF), Some(DEFAULT_SNAPSHOT_BYTES));
+    assert_eq!(DEFAULT_SNAPSHOT_BYTES, 32 * 1024);
+    // The least, exactly: a window that leaves it runs, one token less doesn't.
+    let least = u32::try_from(reserved + MIN_SNAPSHOT_BYTES.div_ceil(BYTES_PER_TOKEN) * 2).unwrap();
+    let at = snapshot_bytes(Some(least), BRIEF).unwrap();
+    assert!(
+        (MIN_SNAPSHOT_BYTES..MIN_SNAPSHOT_BYTES + BYTES_PER_TOKEN).contains(&at),
+        "{at}"
+    );
+    assert_eq!(snapshot_bytes(Some(least - 2), BRIEF), None);
+    // A bigger brief leaves less.
+    assert!(snapshot_bytes(Some(32_768), BRIEF * 2) < snapshot_bytes(Some(32_768), BRIEF));
+    assert_eq!(
+        (MIN_SNAPSHOT_BYTES, SEAT_TOOLS_BYTES, SEAT_TURN_TOKENS),
+        (4096, 4096, 2048)
+    );
+}
+
+/// #807: within a small budget, memories take at most half of it, each
+/// record's text a quarter, and the exchanges that don't fit are left for
+/// the next run.
+#[test]
+fn a_small_budget_reads_a_few_exchanges_at_a_time() {
+    let budget = 8 * 1024;
+    let long = "w".repeat(MAX_RECORD_BYTES);
+    let talk: Vec<(u64, ChatExchange)> = (1..=6)
+        .map(|at| {
+            (
+                at,
+                ChatExchange {
+                    user: format!("{at} {long}"),
+                    assistant: String::from("ok"),
+                },
+            )
+        })
+        .collect();
+    let many: Vec<_> = (0..40)
+        .map(|at| item(&format!("m{at}"), &"x".repeat(400), None, true))
+        .collect();
+    let (snapshot, given) = snapshot_within(&many, "c1", &talk, budget);
+    let spent: usize = snapshot.records().map(cost).sum();
+    let memory_bytes: usize = snapshot
+        .records()
+        .filter(|record| record.handle.to_string().starts_with("memory:"))
+        .map(cost)
+        .sum();
+    assert!(spent <= budget, "{spent}");
+    assert!(memory_bytes <= budget / 2, "{memory_bytes}");
+    assert!(
+        snapshot
+            .records()
+            .all(|record| record.text.len() <= budget / 4)
+    );
+    let read = given.read_to.unwrap();
+    assert!((1..6).contains(&read), "some read, the rest left: {read}");
+    // A budget past the most is held to it.
+    let (_, wide) = snapshot_within(&[], "c1", &talk, MAX_SNAPSHOT_BYTES * 2);
+    let (_, most) = snapshot_within(&[], "c1", &talk, MAX_SNAPSHOT_BYTES);
+    assert_eq!(wide.read_to, most.read_to);
 }
 
 #[test]

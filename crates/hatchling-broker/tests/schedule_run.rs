@@ -1178,6 +1178,38 @@ fn a_seats_output_at_its_budget_is_read_whole() {
     assert_eq!(tally.apply + tally.wait + tally.dropped, 2, "{tally:?}");
 }
 
+/// #807, in a real cell: on a model whose declared window can't hold the
+/// seat's step, the loop doesn't run, and what's unread stays unread; on
+/// one whose window can, it reads and keeps.
+#[test]
+fn a_window_too_small_for_the_seat_runs_nothing() {
+    use hatchling_broker::memory_apply::state;
+    use hatchling_broker::memory_seat::MemoryLauncher;
+    use hatchling_scheduler::background::{Launcher as _, Outcome};
+    if !guard_cell_available().unwrap() {
+        return;
+    }
+    for (window, ran) in [(8_192, Outcome::NothingNew), (32_768, Outcome::Done)] {
+        let (_base, mut config, key) = seat_broker(
+            &format!("memory-seat-window-{window}"),
+            "My dog is called Rook.",
+        );
+        config.scheduler.model_context_window = Some(window);
+        let outcome = std::thread::scope(|scope| {
+            let launcher = MemoryLauncher::new(
+                CellLauncher::new(scope, &config, &key, env(&config, RUN_DEADLINE)),
+                &config,
+                &key,
+            );
+            let mut run = launcher.start("memory", false).unwrap();
+            ended(&mut run)
+        });
+        let read_to = state(&config.scheduler, &key).unwrap().read_to;
+        assert_eq!(outcome, ran, "{window}");
+        assert_eq!(read_to, (ran == Outcome::Done).then_some(0), "{window}");
+    }
+}
+
 #[test]
 fn a_run_that_never_connects_still_ends_and_cleans_up() {
     if !guard_cell_available().unwrap() {

@@ -55,7 +55,7 @@ pub const MAX_EARLIER_BYTES: usize = 8 * 1024;
 /// How many bytes a token is taken to be, sizing the bounds to a window:
 /// fewer than English prose takes, so the window is overestimated in
 /// tokens, as the agent's context guard does.
-const BYTES_PER_TOKEN: usize = 3;
+pub const BYTES_PER_TOKEN: usize = 3;
 
 /// How far [`Bounds::MOST`] goes past [`Bounds::LEAST`].
 const MOST_TIMES: usize = 3;
