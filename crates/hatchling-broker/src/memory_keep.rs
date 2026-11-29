@@ -128,6 +128,7 @@ pub fn propose_in(
         .iter()
         .any(|grant| grant.scope == "user" && grant.action == MemoryAction::Propose);
     if config.memory.root.as_os_str().is_empty() || !granted {
+        tracing::info!("a memory proposal was refused: this session may not propose memories");
         return MemoryResult::Denied;
     }
     let now = SystemTime::now()
@@ -135,18 +136,25 @@ pub fn propose_in(
         .map_or(0, |since| since.as_secs());
     let proposal = match crate::memory_proposal::check(asked, now) {
         Ok(proposal) => proposal,
-        Err(crate::memory_proposal::Unfit::Words) => return MemoryResult::MemoryError,
-        Err(crate::memory_proposal::Unfit::Said(reason)) => {
-            return MemoryResult::Unasked { reason };
+        Err(unfit) => {
+            tracing::info!(
+                reason = unfit.logged(),
+                "a memory proposal was refused by its check"
+            );
+            return match unfit {
+                crate::memory_proposal::Unfit::Words => MemoryResult::MemoryError,
+                crate::memory_proposal::Unfit::Said(_)
+                | crate::memory_proposal::Unfit::Dated(_) => MemoryResult::Unasked {
+                    reason: unfit.told(),
+                },
+            };
         }
     };
     let content = proposal.content.as_str();
     // What the owner already approved isn't asked again (#596). A store
     // that can't be read asks: keeping checks again.
     if open(config).is_ok_and(|(principal, store)| already_kept(&store, &principal, content, now)) {
-        return MemoryResult::Unasked {
-            reason: String::from("it's already kept: the agent is given it in every run"),
-        };
+        return unasked(ALREADY_KEPT);
     }
     // What it corrects is a memory the owner approved, recalled as it is.
     let mut proposal = proposal;
@@ -159,6 +167,11 @@ pub fn propose_in(
             .ok()
             .and_then(|(principal, store)| recalled_kept(&store, &principal, raw, now))
         else {
+            // The id is the agent's to say; the log says only what's wrong.
+            tracing::info!(
+                reason = "it corrects no memory the owner approved",
+                "a memory proposal wasn't kept or put to the owner"
+            );
             return MemoryResult::Unasked {
                 reason: format!(
                     "no memory the owner approved is recalled with the id {raw}: name one by the id it's recalled with"
@@ -194,29 +207,39 @@ pub fn propose_in(
     let now = i64::try_from(now).unwrap_or(i64::MAX);
     match board(config).propose_memory(&proposal, task, from, now) {
         Ok(_) => MemoryResult::Proposed,
-        Err(refusal) => MemoryResult::Unasked {
-            reason: String::from(match refusal {
-                CardRefusal::Full => {
-                    "the card waiting for the owner already holds five memories: ask for the rest once they've answered"
-                }
-                CardRefusal::CorrectsTheSame => {
-                    "another memory waiting for the owner already corrects that one"
-                }
-                CardRefusal::Ledger(Refusal::Denied) => "the owner said no to keeping this",
-                CardRefusal::Ledger(Refusal::Paused) => {
-                    "the owner's approval requests are paused for now"
-                }
-                CardRefusal::Ledger(Refusal::QueueFull) => {
-                    "too many requests already wait for the owner"
-                }
-                CardRefusal::Ledger(
-                    refusal @ (Refusal::Unfrozen(_) | Refusal::Entropy | Refusal::NotWaiting),
-                ) => {
-                    tracing::error!(error = %refusal, "a memory proposal couldn't be put to the owner");
-                    "it couldn't be put to the owner"
-                }
-            }),
-        },
+        Err(refusal) => unasked(match refusal {
+            CardRefusal::Full => {
+                "the card waiting for the owner already holds five memories: ask for the rest once they've answered"
+            }
+            CardRefusal::CorrectsTheSame => {
+                "another memory waiting for the owner already corrects that one"
+            }
+            CardRefusal::Ledger(Refusal::Denied) => "the owner said no to keeping this",
+            CardRefusal::Ledger(Refusal::Paused) => {
+                "the owner's approval requests are paused for now"
+            }
+            CardRefusal::Ledger(Refusal::QueueFull) => {
+                "too many requests already wait for the owner"
+            }
+            CardRefusal::Ledger(
+                refusal @ (Refusal::Unfrozen(_) | Refusal::Entropy | Refusal::NotWaiting),
+            ) => {
+                tracing::error!(error = %refusal, "a memory proposal couldn't be put to the owner");
+                "it couldn't be put to the owner"
+            }
+        }),
+    }
+}
+
+/// What a proposal of something already kept is told.
+const ALREADY_KEPT: &str = "it's already kept: the agent is given it in every run";
+
+/// A proposal neither kept nor put to the owner, for `reason`, which the
+/// agent is told and the log says (#834): never the proposal's own words.
+fn unasked(reason: &str) -> MemoryResult {
+    tracing::info!(reason, "a memory proposal wasn't kept or put to the owner");
+    MemoryResult::Unasked {
+        reason: String::from(reason),
     }
 }
 
@@ -269,9 +292,7 @@ fn keep_at_once(
                 Keeping::Kept { id } | Keeping::Replaced { id, .. } => {
                     MemoryResult::Kept { id: id.to_string() }
                 }
-                Keeping::Already => MemoryResult::Unasked {
-                    reason: String::from("it's already kept: the agent is given it in every run"),
-                },
+                Keeping::Already => unasked(ALREADY_KEPT),
             }
         }
         Err(error) => {
@@ -368,11 +389,9 @@ pub(crate) fn wait_for_review(
             }
             Some(MemoryResult::Proposed)
         }
-        Ok(crate::review_queue::Proposed::Full) => Some(MemoryResult::Unasked {
-            reason: String::from(
-                "too many things already wait on the owner's Memory page: ask again once they've looked",
-            ),
-        }),
+        Ok(crate::review_queue::Proposed::Full) => Some(unasked(
+            "too many things already wait on the owner's Memory page: ask again once they've looked",
+        )),
         Ok(crate::review_queue::Proposed::Refused(why)) => {
             tracing::warn!(
                 why,
@@ -1339,10 +1358,24 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
         // Said with a relative date, nothing is put to the owner.
         let relative =
             crate::memory_proposal::Asked::about_owner("Their dentist is next Thursday.");
+        let mut answer = None;
+        let logged = crate::test_log::captured(|| {
+            answer = Some(propose(&config, "task-x", &relative, ProposedIn::default()));
+        });
         assert!(matches!(
-            propose(&config, "task-x", &relative, ProposedIn::default()),
-            MemoryResult::Unasked { reason } if reason.contains("“next thursday”")
+            answer,
+            Some(MemoryResult::Unasked { reason }) if reason.contains("“next thursday”")
         ));
+        // The log says why, and never the words (#834).
+        assert!(
+            logged.contains("a memory proposal was refused by its check")
+                && logged.contains("it names a day relative to today"),
+            "{logged}"
+        );
+        assert!(
+            !logged.to_lowercase().contains("thursday") && !logged.contains("dentist"),
+            "{logged}"
+        );
         assert!(
             board
                 .approvals()
