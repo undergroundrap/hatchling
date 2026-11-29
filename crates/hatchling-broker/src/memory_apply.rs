@@ -26,6 +26,13 @@
 //! The loop's state ([`LoopState`]) is one entry in the schedule store:
 //! the last exchange it read, so the next run reads only what's new, and
 //! its last run's counts for the owner's report. Never text.
+//!
+//! **A window that keeps failing is skipped** (#799): after
+//! [`MAX_FAILED_RUNS`] runs in a row whose output was refused for what the
+//! same window held, the loop marks it read, and keeps when, and which
+//! exchanges, for the owner's report ([`after_refused`]). A run that handed
+//! nothing back, or whose cell failed, never counts: a model that's down
+//! isn't the window's doing, and skipping would lose what the owner said.
 
 use hatchling_core::memory_loop::LoopClaim;
 use hatchling_core::seat::{Handle, Snapshot};
@@ -66,6 +73,34 @@ pub struct Applied {
     pub failed: usize,
 }
 
+/// Runs in a row whose output was refused for the window a run reads
+/// first: how many before one is skipped.
+pub const MAX_FAILED_RUNS: u32 = 3;
+
+/// The most windows skipped kept for the owner's report: the newest.
+pub const MAX_SKIPPED: usize = 16;
+
+/// Runs in a row whose output was refused for the window read after
+/// `from`, the last exchange read before it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Failing {
+    /// The last exchange read before the window: none for the first.
+    pub from: Option<u64>,
+    /// How many runs in a row.
+    pub runs: u32,
+}
+
+/// A window the loop skipped: when, and which exchanges, never what.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Skipped {
+    /// When, Unix seconds.
+    pub at: u64,
+    /// The last exchange read before it: none for the first.
+    pub from: Option<u64>,
+    /// Its last exchange.
+    pub to: u64,
+}
+
 /// What the loop keeps between runs.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LoopState {
@@ -78,6 +113,48 @@ pub struct LoopState {
     /// What that run did.
     #[serde(default)]
     pub applied: Applied,
+    /// Runs in a row refused for the window it reads next (#799).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failing: Option<Failing>,
+    /// The windows it skipped, oldest first, at most [`MAX_SKIPPED`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<Skipped>,
+}
+
+/// The loop's state after a refused run (#799).
+///
+/// The run started from `state` and read to `read`, none when it read no
+/// exchange, and ended at `now`. It's counted, and the window is skipped
+/// once it's been refused [`MAX_FAILED_RUNS`] runs in a row. A window read
+/// from somewhere else starts the count again. One with no exchange is
+/// only counted: there's nothing to skip.
+#[must_use]
+pub fn after_refused(state: &LoopState, read: Option<u64>, now: u64) -> LoopState {
+    let runs = match state.failing {
+        Some(failing) if failing.from == state.read_to => failing.runs.saturating_add(1),
+        _ => 1,
+    };
+    let mut next = state.clone();
+    match read.filter(|_| runs >= MAX_FAILED_RUNS) {
+        Some(to) => {
+            next.skipped.push(Skipped {
+                at: now,
+                from: state.read_to,
+                to,
+            });
+            let over = next.skipped.len().saturating_sub(MAX_SKIPPED);
+            next.skipped.drain(..over);
+            next.read_to = Some(to);
+            next.failing = None;
+        }
+        None => {
+            next.failing = Some(Failing {
+                from: state.read_to,
+                runs,
+            });
+        }
+    }
+    next
 }
 
 /// The loop's state in `scheduler`'s store: the default when there's none,

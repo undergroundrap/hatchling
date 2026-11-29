@@ -384,6 +384,15 @@ fn the_loops_state_is_kept_sealed_and_none_without_a_store() {
             stale: 2,
             ..Applied::default()
         },
+        failing: Some(Failing {
+            from: Some(3),
+            runs: 2,
+        }),
+        skipped: vec![Skipped {
+            at: 1_794_000_000,
+            from: None,
+            to: 3,
+        }],
     };
     keep_state(&config.scheduler, &key, &kept).unwrap();
     let read = state(&config.scheduler, &key).unwrap();
@@ -527,4 +536,72 @@ fn a_run_is_read_again_only_when_it_wrote_nothing_and_a_write_failed() {
         failed: 1,
     };
     assert_eq!(all.wrote(), 5);
+}
+
+/// #799: a window refused run after run is counted, then skipped on the
+/// [`MAX_FAILED_RUNS`]th, with when and which exchanges kept; the count
+/// starts again for a window read from somewhere else.
+#[test]
+fn a_window_refused_too_often_is_skipped() {
+    let start = LoopState {
+        read_to: Some(4),
+        ..LoopState::default()
+    };
+    let once = after_refused(&start, Some(9), 100);
+    let twice = after_refused(&once, Some(9), 200);
+    let skipped = after_refused(&twice, Some(9), 300);
+    assert_eq!(
+        (once.failing, once.read_to),
+        (
+            Some(Failing {
+                from: Some(4),
+                runs: 1
+            }),
+            Some(4)
+        )
+    );
+    assert_eq!(twice.failing.map(|failing| failing.runs), Some(2));
+    assert_eq!(skipped.read_to, Some(9));
+    assert_eq!(skipped.failing, None);
+    assert_eq!(
+        skipped.skipped,
+        [Skipped {
+            at: 300,
+            from: Some(4),
+            to: 9
+        }]
+    );
+    assert_eq!(MAX_FAILED_RUNS, 3);
+    // A count from another window starts again.
+    let moved = LoopState {
+        read_to: Some(9),
+        ..twice.clone()
+    };
+    assert_eq!(
+        after_refused(&moved, Some(12), 400).failing,
+        Some(Failing {
+            from: Some(9),
+            runs: 1
+        })
+    );
+    // With no exchange read, nothing is skipped: only counted.
+    let none = after_refused(&twice, None, 300);
+    assert_eq!((none.read_to, none.skipped.len()), (Some(4), 0));
+    assert_eq!(none.failing.map(|failing| failing.runs), Some(3));
+}
+
+/// #799: the owner's report keeps the newest [`MAX_SKIPPED`] windows
+/// skipped.
+#[test]
+fn the_windows_skipped_are_bounded() {
+    let mut state = LoopState::default();
+    for at in 0..=u64::try_from(MAX_SKIPPED).unwrap() {
+        for _ in 0..MAX_FAILED_RUNS {
+            state = after_refused(&state, Some(at), at);
+        }
+    }
+    assert_eq!(state.skipped.len(), MAX_SKIPPED);
+    assert_eq!(state.skipped.first().map(|skipped| skipped.to), Some(1));
+    assert_eq!(state.read_to, u64::try_from(MAX_SKIPPED).ok());
+    assert_eq!(MAX_SKIPPED, 16);
 }

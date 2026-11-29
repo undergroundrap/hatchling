@@ -120,6 +120,22 @@ fn seat(out: &mut impl std::io::Write) -> ExitCode {
             std::hint::spin_loop();
         },
         Some("fail") => return ExitCode::from(5),
+        // Refused twice by its own check, or handed nothing back (#799).
+        Some(said @ ("refuse" | "unfinished")) => {
+            let ended = if said == "refuse" {
+                hatchling_core::seat::Ended::Failed {
+                    reasons: vec![String::from("refused"), String::from("again")],
+                }
+            } else {
+                hatchling_core::seat::Ended::Unfinished
+            };
+            return match serde_json::to_string(&ended) {
+                Ok(line) if writeln!(out, "{line}").and_then(|()| out.flush()).is_ok() => {
+                    ExitCode::SUCCESS
+                }
+                _ => ExitCode::from(2),
+            };
+        }
         // Spun, not slept: the cell's filter has no sleep, and the clock
         // is read without a call.
         Some(said) if said.starts_with("slow") => {
