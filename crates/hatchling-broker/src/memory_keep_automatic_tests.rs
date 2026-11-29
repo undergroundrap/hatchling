@@ -179,11 +179,29 @@ fn a_clean_chat_proposal_is_kept_at_once_and_the_owner_told() {
             "Remembered: “Pepper is a cat.” The agent is given it from now on. Kept automatically: nothing in this conversation came from outside. If it's wrong, forget it here or on the Memory page.{FIRST}"
         )]
     );
-    // Kept is kept once: asked again, it's said to be.
+    // Kept is kept once: asked again, it's said to be, and the log says
+    // why without the words (#834).
+    let mut again = None;
+    let logged = crate::test_log::captured(|| {
+        again = Some(propose_in(
+            &config,
+            None,
+            "task-a",
+            &Asked::about_owner("Pepper is a cat."),
+            in_chat(),
+            true,
+        ));
+    });
     assert!(matches!(
-        propose_in(&config, None, "task-a", &Asked::about_owner("Pepper is a cat."), in_chat(), true),
-        MemoryResult::Unasked { reason } if reason.starts_with("it's already kept")
+        again,
+        Some(MemoryResult::Unasked { reason }) if reason.starts_with("it's already kept")
     ));
+    assert!(
+        logged.contains("a memory proposal wasn't kept or put to the owner")
+            && logged.contains("it's already kept"),
+        "{logged}"
+    );
+    assert!(!logged.contains("Pepper"), "{logged}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
