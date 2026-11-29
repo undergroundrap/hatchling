@@ -28,6 +28,12 @@ export interface MemoryDetail {
  * (WO-057): not yet, kept at once, asked first, or no memory on this install.
  */
 export type MemoryModeView = 'unread' | 'automatic' | 'ask' | 'off';
+/**
+ * Whether what's kept was read, as last asked (#835): not yet, read,
+ * couldn't be read, or no memory on this install. A page says only what
+ * was read: an empty list it couldn't read isn't "nothing kept".
+ */
+export type MemoryListView = 'unread' | 'read' | 'failed' | 'off';
 export interface MemoryDetailsPort {
     /** The details of the kept memory `id`, when it's listed. */
     of(id: string): MemoryDetail | undefined;
@@ -37,6 +43,14 @@ export interface MemoryDetailsPort {
     mode(): MemoryModeView;
     /** The owner's choice: kept at once, or asked first. Only their own click sets it. */
     setMode(automatic: boolean): Promise<CommandResult>;
-    /** The owner opened a page that says the mode: read it again, settled once it's read or couldn't be. */
+    /** Whether what's kept was read. */
+    listed(): MemoryListView;
+    /**
+     * The owner opened a page that says the mode or lists what's kept: when
+     * connected, read both again, settled once read or not. Background work
+     * keeps memories without the app being told.
+     */
     opened(): Promise<void>;
+    /** The owner asked to try again: read what's kept, then the mode, now. */
+    retry(): Promise<void>;
 }

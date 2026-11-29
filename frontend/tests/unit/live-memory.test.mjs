@@ -52,19 +52,42 @@ test('a kept thing reads as a Memory page entry, titled by its first words', () 
     assert.equal(titleOf(''), '');
 });
 test('what is kept is listed once each time the connection opens, and is empty until then', async () => {
-    const { client, live, changes } = surface([listed(kept('user/a', 'A')), moded('automatic'), memory({ result: 'off' })]);
+    const { client, live, changes } = surface([listed(kept('user/a', 'A')), moded('automatic'), { kind: 'unsent', detail: 'Not connected.' }, memory({ result: 'failed' }), memory({ result: 'off' })]);
     assert.deepEqual(live.entries(), []);
+    assert.equal(live.listed(), 'unread');
     client.set('ready');
     client.set('ready');
     await flush();
     // Then whether memory is automatic (WO-057), so the page says it from the start.
     assert.deepEqual(client.sent, [{ action: 'manage_memory', op: { op: 'list' } }, { action: 'manage_memory', op: { op: 'mode' } }]);
     assert.deepEqual(live.entries().map(entry => entry.id), ['user/a']);
+    assert.equal(live.listed(), 'read');
     assert.equal(live.mode(), 'automatic');
     assert.equal(changes(), 2);
-    // A list that isn't one leaves it as it was.
+    // A list that couldn't be read leaves what was read, said as such (#835),
+    // and drawn again once: unsent, then refused.
     await live.refresh();
     assert.deepEqual(live.entries().map(entry => entry.id), ['user/a']);
+    assert.equal(live.listed(), 'failed');
+    assert.equal(changes(), 3);
+    await live.refresh();
+    assert.equal(live.listed(), 'failed');
+    assert.equal(changes(), 3);
+    // No memory on this install: nothing is listed.
+    await live.refresh();
+    assert.deepEqual(live.entries(), []);
+    assert.equal(live.listed(), 'off');
+    assert.equal(changes(), 4);
+});
+test('trying again reads what is kept, then the mode, and says what was read', async () => {
+    const { client, live } = surface([memory({ result: 'failed' }), moded('ask'), listed(kept('user/b', 'B')), moded('ask')]);
+    await live.retry();
+    assert.deepEqual(client.sent.map(action => action.op.op), ['list', 'mode']);
+    assert.equal(live.listed(), 'failed');
+    assert.equal(live.mode(), 'ask');
+    await live.retry();
+    assert.equal(live.listed(), 'read');
+    assert.deepEqual(live.entries().map(entry => entry.id), ['user/b']);
 });
 test('a decision, or Hatchling\'s own word, reads it again; anything else does not', async () => {
     const { client, live } = surface([listed(), listed()]);
@@ -157,7 +180,7 @@ test('a listed memory\'s details are kept beside it, and confirming reads the li
     assert.match((await odd.live.forget('user/a')).message, /something else/);
 });
 test('whether memory is automatic is read as a page that says it opens, and set only by the owner', async () => {
-    const { client, live, changes } = surface([listed(), moded('automatic'), moded('automatic'), moded('ask'), memory({ result: 'off' })]);
+    const { client, live, changes } = surface([listed(), moded('automatic'), listed(kept('user/a', 'A')), moded('automatic'), moded('ask'), memory({ result: 'off' }), memory({ result: 'off' })]);
     assert.equal(live.mode(), 'unread');
     // Not connected, opening reads nothing.
     await live.opened();
@@ -165,19 +188,21 @@ test('whether memory is automatic is read as a page that says it opens, and set 
     client.set('ready');
     await flush();
     assert.equal(live.mode(), 'automatic');
-    // Opened again, it's read again: unchanged, nothing is drawn again.
+    // Opened again, what's kept and the mode are read again (#835): what
+    // background work kept since is listed; the mode, unchanged, isn't drawn again.
     const read = changes();
     await live.opened();
-    assert.deepEqual(client.sent.at(-1), { action: 'manage_memory', op: { op: 'mode' } });
-    assert.equal(client.sent.length, 3);
-    assert.equal(changes(), read);
+    assert.deepEqual(client.sent.slice(2).map(action => action.op.op), ['list', 'mode']);
+    assert.deepEqual(live.entries().map(entry => entry.id), ['user/a']);
+    assert.equal(changes(), read + 1);
     const drawn = changes();
     assert.deepEqual(await live.setMode(false), { ok: true, message: 'The agent asks you first now: nothing is kept until you approve its words.' });
     assert.deepEqual(client.sent.at(-1), { action: 'manage_memory', op: { op: 'set_mode', mode: 'ask' } });
     assert.equal(live.mode(), 'ask');
     assert.equal(changes(), drawn + 1);
-    // Memory off on this install: no mode, and the setting isn't shown.
+    // Memory off on this install: nothing listed, no mode, and the setting isn't shown.
     await live.opened();
+    assert.equal(live.listed(), 'off');
     assert.equal(live.mode(), 'off');
 });
 test('setting the mode says what it is now, or why it is not set', async () => {
@@ -194,10 +219,10 @@ test('setting the mode says what it is now, or why it is not set', async () => {
     assert.equal(live.mode(), 'automatic');
 });
 test('a mode that does not read leaves what was read', async () => {
-    const { client, live } = surface([listed(), moded('ask'), memory({ result: 'failed' })]);
+    const { client, live } = surface([listed(), moded('ask'), listed(), memory({ result: 'failed' })]);
     client.set('ready');
     await flush();
     await live.opened();
-    assert.equal(client.sent.length, 3);
+    assert.equal(client.sent.length, 4);
     assert.equal(live.mode(), 'ask');
 });
