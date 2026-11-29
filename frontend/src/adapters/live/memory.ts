@@ -18,6 +18,11 @@ const LOOP_SET = {
     on: 'The memory loop is on: an hour after you last chat, it tidies your memory.',
     off: 'The memory loop is off: nothing is tidied in the background.',
 } as const;
+/** What asking to tidy now is answered (#846), by whether the loop is on. */
+const LOOP_NOW = {
+    on: 'The memory loop runs within a minute, once no chat is answering. Its report here says what it did.',
+    off: 'The memory loop is off: turn it on to tidy now.',
+} as const;
 /** How long ago `then` was, at `now`, both Unix seconds: "2 hours ago". */
 export function since(then: number, now: number): string {
     const secs = Math.max(0, now - then);
@@ -180,6 +185,16 @@ export class LiveMemory implements MemoryDetailsPort {
         this.#loop = this.#loopOf(outcome.report);
         this.#changed();
         return { ok: true, message: outcome.report.on ? LOOP_SET.on : LOOP_SET.off };
+    }
+    async runLoop(): Promise<CommandResult> {
+        const outcome = await this.#change({ op: 'run_loop' });
+        if (typeof outcome === 'string')
+            return { ok: false, message: outcome };
+        if (outcome.result !== 'loop')
+            return { ok: false, message: this.#says(outcome) };
+        this.#loop = this.#loopOf(outcome.report);
+        this.#changed();
+        return outcome.report.on ? { ok: true, message: LOOP_NOW.on } : { ok: false, message: LOOP_NOW.off };
     }
     /** The memory loop's report, in the page's words. */
     #loopOf(report: LoopReport): MemoryLoopView {

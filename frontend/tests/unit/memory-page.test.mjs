@@ -50,6 +50,7 @@ function page({ mode = 'automatic', listed = 'read', memory = [], loop = { kind:
         listed: () => listed,
         loop: () => loop,
         setLoop: (on) => { asked.push(`set_loop ${on}`); return Promise.resolve({ ok: true, message: on ? 'on' : 'off' }); },
+        runLoop: () => { asked.push('run_loop'); return Promise.resolve({ ok: true, message: 'soon' }); },
         of: (id) => details[id],
         retry: () => { asked.push('retry'); return Promise.resolve(); },
         opened: () => Promise.resolve(),
@@ -153,4 +154,14 @@ test('a memory the loop tidied is labelled, with what it merged', () => {
     assert.match(said, /It merged these, as saying the same: “Pepper is a cat\.”, “Their cat is Pepper\.”/);
     const plain = text(page({ memory: [ENTRY], details: { [ENTRY.id]: DETAIL } }).root);
     assert.doesNotMatch(plain, /Tidied by the memory loop|It merged/);
+});
+test('the owner can tidy now while the loop is on, and is told what happens (#846)', async () => {
+    const { root, asked, toasts } = page({ loop: { kind: 'read', on: true, said: 'Tidied 2 hours ago: merged 1.' } });
+    buttonNamed(root, 'Tidy now').fire('click');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(asked, ['run_loop']);
+    assert.deepEqual(toasts, [['soon', false]]);
+    // Off, there's nothing to run now: no button.
+    const off = page({ loop: { kind: 'read', on: false, said: 'The memory loop is off. It hasn’t run yet.' } });
+    assert.equal(buttonNamed(off.root, 'Tidy now'), undefined);
 });

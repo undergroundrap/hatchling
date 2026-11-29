@@ -2,7 +2,7 @@
 // generated from hatchling-core by `cargo run -p hatchling-dev -- protocol-schema --write`.
 // Do not edit: regenerate with `npm run protocol:generate`. `npm run protocol:check` fails on drift.
 /** The frontend protocol version this build speaks. */
-export const UI_SCHEMA_VERSION = 21;
+export const UI_SCHEMA_VERSION = 22;
 /** The broker session protocol version the schema was generated at. */
 export const SESSION_PROTOCOL_VERSION = 40;
 /** The mismatch sentence when this frontend is the newer side. */
@@ -2328,6 +2328,8 @@ export type KeptOp = {
      */
     readonly on: boolean;
     readonly op: 'set_loop';
+} | {
+    readonly op: 'run_loop';
 };
 /**
  * The result of a [`KeptOp`].

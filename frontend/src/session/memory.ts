@@ -74,4 +74,6 @@ export interface MemoryDetailsPort {
     loop(): MemoryLoopView;
     /** The owner's switch for the memory loop: only their own click sets it. */
     setLoop(on: boolean): Promise<CommandResult>;
+    /** Run the memory loop now (#846), not an hour after the last chat: only the owner's own click asks. */
+    runLoop(): Promise<CommandResult>;
 }
