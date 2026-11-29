@@ -157,6 +157,7 @@ Each slice commits its evidence under `docs/evidence/`.
 - Slice 1b-ii, launching it: [wo058-seat-launch.md](../evidence/wo058-seat-launch.md).
 - Slice 2, apply: [wo058-apply.md](../evidence/wo058-apply.md).
 - Slice 3, the app: [wo058-app.md](../evidence/wo058-app.md).
+- Slice 4, the real-model trial: [wo058-trial.md](../evidence/wo058-trial.md).
 
 ## Notes
 
