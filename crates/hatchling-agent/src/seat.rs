@@ -47,7 +47,8 @@ impl From<Ending> for hatchling_core::seat::Ended {
     fn from(ending: Ending) -> Self {
         match ending {
             Ending::Finished { output, repaired } => Self::Finished { output, repaired },
-            Ending::Failed(reasons) => Self::Failed { reasons },
+            // Fitted to what its cell may print (#804).
+            Ending::Failed(reasons) => Self::failed(reasons),
             Ending::Unfinished => Self::Unfinished,
         }
     }

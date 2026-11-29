@@ -45,6 +45,8 @@ pub enum Rule {
     ClaimsOrNoChange,
     /// At most [`seat::MAX_CLAIMS`] claims.
     MostClaims,
+    /// The whole output is at most [`seat::MAX_OUTPUT_BYTES`] (#804).
+    OutputFits,
     /// Each claim cites at least one record, and at most
     /// [`seat::MAX_CITATIONS`].
     Cites,
@@ -65,10 +67,11 @@ pub enum Rule {
 
 impl Rule {
     /// Every rule, in the order the assignment says them.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Shape,
         Self::ClaimsOrNoChange,
         Self::MostClaims,
+        Self::OutputFits,
         Self::Cites,
         Self::CitesResolve,
         Self::QuoteVerbatim,
@@ -88,6 +91,10 @@ impl Rule {
                 "Hand back claims, or no_change: true when nothing needs changing, never both or neither.",
             ),
             Self::MostClaims => format!("At most {} claims.", seat::MAX_CLAIMS),
+            Self::OutputFits => format!(
+                "The whole output is at most {} bytes as JSON: when it's more, hand back fewer claims, or shorter ones, never the same.",
+                seat::MAX_OUTPUT_BYTES
+            ),
             Self::Cites => format!(
                 "Each claim cites at least one record, and at most {}.",
                 seat::MAX_CITATIONS
@@ -194,6 +201,10 @@ pub fn finish_schema() -> serde_json::Value {
     ];
     json!({
         "type": "object",
+        "description": format!(
+            "At most {} bytes in all, as JSON: fewer claims, or shorter ones, when it's more.",
+            seat::MAX_OUTPUT_BYTES
+        ),
         "properties": {
             "claims": {"type": "array", "maxItems": seat::MAX_CLAIMS, "items": {"anyOf": claims}},
             "no_change": {"type": "boolean"},

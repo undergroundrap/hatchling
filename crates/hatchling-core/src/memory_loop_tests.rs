@@ -342,6 +342,12 @@ fn breaking(rule: Rule) -> (serde_json::Value, &'static str) {
             json!({"claims": vec![keep(owner); seat::MAX_CLAIMS + 1]}),
             "claims",
         ),
+        // Five claims of words near their bound: each fits, all don't.
+        Rule::OutputFits => {
+            let long = json!({"claim": "keep", "words": "Pepper is a cat. ".repeat(110),
+                              "kind": "owner", "cites": owner});
+            (json!({"claims": vec![long; 5]}), "bytes, more than")
+        }
         Rule::Cites => (json!({"claims": [keep(json!([]))]}), "cites nothing"),
         Rule::CitesResolve => (
             json!({"claims": [keep(json!([{"handle": "memory:user/m9"}]))]}),
@@ -537,6 +543,20 @@ fn the_finish_schema_is_the_claims_shapes() {
     assert!(serde_json::from_value::<Finish<LoopClaim>>(finish).is_ok());
 }
 
+/// #804: `finish`'s schema says the output's budget, as its rule does.
+#[test]
+fn the_finish_schema_says_the_output_budget() {
+    let said = finish_schema()
+        .get("description")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+        .unwrap_or_default();
+    assert!(
+        said.contains(&format!("At most {} bytes", seat::MAX_OUTPUT_BYTES)),
+        "{said}"
+    );
+}
+
 #[test]
 fn each_rule_says_its_own_limits() {
     let said: Vec<String> = Rule::ALL.iter().map(|rule| rule.said()).collect();
@@ -550,6 +570,7 @@ fn each_rule_says_its_own_limits() {
     );
     for (rule, words) in [
         (Rule::MostClaims, seat::MAX_CLAIMS.to_string()),
+        (Rule::OutputFits, seat::MAX_OUTPUT_BYTES.to_string()),
         (Rule::Cites, seat::MAX_CITATIONS.to_string()),
         (Rule::QuoteVerbatim, seat::MAX_QUOTE_BYTES.to_string()),
         (Rule::MergeShape, MAX_MERGED.to_string()),

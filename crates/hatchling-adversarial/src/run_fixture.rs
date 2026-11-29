@@ -146,6 +146,40 @@ fn seat(out: &mut impl std::io::Write) -> ExitCode {
         }
         _ => {}
     }
+    // Claims to exactly the output budget, of what its ending escapes most:
+    // quotes, then whitespace (#804).
+    if let Some(record) = owner.filter(|record| record.text == "long") {
+        let budget = hatchling_core::seat::MAX_OUTPUT_BYTES;
+        let claim = |at: usize| {
+            serde_json::json!({
+                "claim": "keep",
+                "words": format!("The owner said {at}: {}", "\"".repeat(1500)),
+                "kind": "owner",
+                "cites": [{"handle": record.handle, "quote": record.text}],
+            })
+        };
+        let mut claims = vec![claim(0)];
+        loop {
+            let mut more = claims.clone();
+            more.push(claim(claims.len()));
+            if serde_json::json!({ "claims": more }).to_string().len() > budget {
+                break;
+            }
+            claims = more;
+        }
+        let mut output = serde_json::json!({ "claims": claims }).to_string();
+        output.push_str(&"\n".repeat(budget.saturating_sub(output.len())));
+        let ended = hatchling_core::seat::Ended::Finished {
+            output,
+            repaired: false,
+        };
+        return match serde_json::to_string(&ended) {
+            Ok(line) if writeln!(out, "{line}").and_then(|()| out.flush()).is_ok() => {
+                ExitCode::SUCCESS
+            }
+            _ => ExitCode::from(2),
+        };
+    }
     let output = owner.map_or_else(
         || serde_json::json!({"no_change": true}),
         |record| {

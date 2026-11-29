@@ -1152,6 +1152,32 @@ fn a_memory_window_refused_too_often_is_skipped() {
     }
 }
 
+/// #804, in a real cell: a seat's output at exactly its budget, made of
+/// what its ending escapes most, is printed within a run's output bound
+/// and read whole by the broker.
+#[test]
+fn a_seats_output_at_its_budget_is_read_whole() {
+    use hatchling_broker::memory_seat::MemoryLauncher;
+    use hatchling_scheduler::background::{Launcher as _, Outcome};
+    if !guard_cell_available().unwrap() {
+        return;
+    }
+    let (_base, config, key) = seat_broker("memory-seat-long", "long");
+    let (outcome, tally) = std::thread::scope(|scope| {
+        let launcher = MemoryLauncher::new(
+            CellLauncher::new(scope, &config, &key, env(&config, RUN_DEADLINE)),
+            &config,
+            &key,
+        );
+        let mut run = launcher.start("memory", false).unwrap();
+        (ended(&mut run), run.tally())
+    });
+    assert_eq!(outcome, Outcome::Done, "read, not refused as too long");
+    // Every claim was read and judged: the fixture fits two.
+    let tally = tally.unwrap();
+    assert_eq!(tally.apply + tally.wait + tally.dropped, 2, "{tally:?}");
+}
+
 #[test]
 fn a_run_that_never_connects_still_ends_and_cleans_up() {
     if !guard_cell_available().unwrap() {

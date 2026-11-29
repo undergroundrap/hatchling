@@ -203,7 +203,18 @@ fn the_bounds_hold() {
             vec![claim(cites); claims].join(",")
         )
     };
-    assert!(checked(&output(MAX_CLAIMS, MAX_CITATIONS)).is_ok());
+    // Each bound holds at its most; all at once is past the output's
+    // budget (#804), and refused for that alone.
+    assert!(checked(&output(MAX_CLAIMS, 1)).is_ok());
+    assert!(checked(&output(1, MAX_CITATIONS)).is_ok());
+    let most = output(MAX_CLAIMS, MAX_CITATIONS);
+    assert_eq!(
+        reasons(&most),
+        [format!(
+            "the output is {} bytes, more than {MAX_OUTPUT_BYTES}: hand back fewer claims, or shorter ones",
+            most.len()
+        )]
+    );
     assert_eq!(
         reasons(&output(MAX_CLAIMS + 1, 1)),
         [format!("more than {MAX_CLAIMS} claims")]
@@ -582,4 +593,135 @@ fn a_seats_ending_is_said_in_one_fixed_form() {
     ] {
         assert!(serde_json::from_value::<Ended>(off).is_err());
     }
+}
+
+/// An output of exactly `len` bytes: no change, padded with what its
+/// ending escapes most, the whitespace between tokens.
+fn padded(len: usize) -> String {
+    let bare = r#"{"no_change":true}"#;
+    format!("{bare}{}", "\n".repeat(len - bare.len()))
+}
+
+/// #804: an output at the budget is checked as any other, and one byte
+/// past it is refused, saying the budget, with the step's other reasons.
+#[test]
+fn an_output_is_held_to_what_its_cell_can_print() {
+    let at = padded(MAX_OUTPUT_BYTES);
+    assert_eq!(at.len(), MAX_OUTPUT_BYTES);
+    assert!(check::<Note>(&at, &snapshot()).unwrap().no_change);
+    let past = padded(MAX_OUTPUT_BYTES + 1);
+    let Refused(reasons) = check::<Note>(&past, &snapshot()).unwrap_err();
+    assert_eq!(
+        reasons,
+        [format!(
+            "the output is {} bytes, more than {MAX_OUTPUT_BYTES}: hand back fewer claims, or shorter ones",
+            MAX_OUTPUT_BYTES + 1
+        )]
+    );
+    // Said with the rest: a repair fixes every reason at once.
+    let both = format!(
+        r#"{{"claims":[],"no_change":false}}{}"#,
+        " ".repeat(MAX_OUTPUT_BYTES)
+    );
+    let Refused(reasons) = check::<Note>(&both, &snapshot()).unwrap_err();
+    assert_eq!(reasons.len(), 2, "{reasons:?}");
+    let broken = format!("not json{}", " ".repeat(MAX_OUTPUT_BYTES));
+    let Refused(reasons) = check::<Note>(&broken, &snapshot()).unwrap_err();
+    assert_eq!(reasons.len(), 2, "{reasons:?}");
+    assert_eq!((MAX_ENDED_BYTES, MAX_OUTPUT_BYTES), (16 * 1024, 8128));
+}
+
+/// #804: any output the budget allows prints within the bound, even one
+/// of nothing but what its ending escapes.
+#[test]
+fn an_output_at_its_budget_prints_within_the_bound() {
+    for output in [
+        padded(MAX_OUTPUT_BYTES),
+        // A string of backslashes and quotes, each escaped in two.
+        format!(r#""{}""#, r#"\""#.repeat((MAX_OUTPUT_BYTES - 2) / 2)),
+        "\u{1F980}".repeat(MAX_OUTPUT_BYTES / 4),
+    ] {
+        assert!(output.len() <= MAX_OUTPUT_BYTES);
+        let ended = Ended::Finished {
+            output,
+            repaired: true,
+        };
+        assert!(
+            ended.printed_bytes() <= MAX_ENDED_BYTES,
+            "{}",
+            ended.printed_bytes()
+        );
+    }
+    // The wrapping is within its allowance.
+    let empty = Ended::Finished {
+        output: String::new(),
+        repaired: false,
+    };
+    assert!(empty.printed_bytes() <= FINISHED_WRAPPING_BYTES);
+}
+
+/// A refused step's reasons: none for any other ending.
+fn reasons_of(ended: &Ended) -> Vec<String> {
+    match ended {
+        Ended::Failed { reasons } => reasons.clone(),
+        Ended::Finished { .. } | Ended::Unfinished => Vec::new(),
+    }
+}
+
+/// #804: a refused step's reasons are fitted to the bound printed: each
+/// cut at a character, and the last let go until the line fits.
+#[test]
+fn a_refused_steps_reasons_fit_the_bound() {
+    // Reasons of control characters, each printed in six bytes.
+    let wide = "\u{1}".repeat(MAX_REASON_BYTES * 2);
+    let fitted = Ended::failed(vec![wide; MAX_REASONS + 4]);
+    assert!(
+        fitted.printed_bytes() <= MAX_ENDED_BYTES,
+        "{}",
+        fitted.printed_bytes()
+    );
+    let reasons = reasons_of(&fitted);
+    assert!(reasons.len() < MAX_REASONS, "some were let go");
+    assert!(
+        reasons
+            .iter()
+            .all(|reason| reason.len() == MAX_REASON_BYTES)
+    );
+    // One more would be past the bound.
+    let mut more = reasons;
+    more.push("\u{1}".repeat(MAX_REASON_BYTES));
+    assert!(Ended::Failed { reasons: more }.printed_bytes() > MAX_ENDED_BYTES);
+    // Cut at a character, never inside one.
+    let crabs = "\u{1F980}".repeat(MAX_REASON_BYTES);
+    let reasons = reasons_of(&Ended::failed(vec![crabs]));
+    assert_eq!(reasons.first().map(String::len), Some(MAX_REASON_BYTES));
+    let odd = format!("a{}", "\u{1F980}".repeat(MAX_REASON_BYTES));
+    let reasons = reasons_of(&Ended::failed(vec![odd]));
+    assert_eq!(reasons.first().map(String::len), Some(MAX_REASON_BYTES - 3));
+    // Reasons that print at exactly the bound are kept whole.
+    let mut exact = vec!["\u{1}".repeat(MAX_REASON_BYTES); 5];
+    loop {
+        let mut with = exact.clone();
+        with.push(String::new());
+        let gap = MAX_ENDED_BYTES - Ended::Failed { reasons: with }.printed_bytes();
+        if gap <= MAX_REASON_BYTES {
+            exact.push("a".repeat(gap));
+            break;
+        }
+        exact.push("a".repeat(MAX_REASON_BYTES));
+    }
+    let whole = Ended::Failed {
+        reasons: exact.clone(),
+    };
+    assert_eq!(whole.printed_bytes(), MAX_ENDED_BYTES);
+    assert_eq!(Ended::failed(exact), whole);
+    // Short reasons are kept as they are, up to how many are said.
+    let short = Ended::failed(vec![String::from("r"); MAX_REASONS + 1]);
+    assert_eq!(
+        short,
+        Ended::Failed {
+            reasons: vec![String::from("r"); MAX_REASONS]
+        }
+    );
+    assert_eq!(MAX_REASON_BYTES, 512);
 }
