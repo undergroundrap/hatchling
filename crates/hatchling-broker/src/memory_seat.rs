@@ -126,6 +126,19 @@ pub fn judged(
     }
 }
 
+/// The bytes of what a seat is told beside its records: the memory kind's
+/// prompt, the loop's assignment and `finish`'s schema (#807).
+fn brief_bytes() -> usize {
+    hatchling_prompt::system_prompt_for(hatchling_prompt::PromptKind::Memory)
+        .len()
+        .saturating_add(hatchling_core::memory_loop::assignment().len())
+        .saturating_add(
+            hatchling_core::memory_loop::finish_schema()
+                .to_string()
+                .len(),
+        )
+}
+
 /// Whether the owner refused `proposal`'s words: on a card, a skip or the
 /// Review page in this broker's life, or past it, or by forgetting them
 /// (#803, #824).
@@ -194,7 +207,17 @@ impl<'scope, 'env> MemoryLauncher<'scope, 'env> {
             .into_iter()
             .map(|(number, read)| (number, read.exchange))
             .collect();
-        let (snapshot, given) = crate::memory_loop::snapshot(&memories, CHAT, &exchanges);
+        // Sized to the window of the model the seat runs on (#807).
+        let window = crate::model_choice::server(&self.config.scheduler).context_window;
+        let Some(budget) = crate::memory_loop::snapshot_bytes(window, brief_bytes()) else {
+            tracing::warn!(
+                ?window,
+                "the model's window is too small for the memory loop's step: it doesn't run, and what's unread stays unread"
+            );
+            return Ok((Snapshot::default(), Given::default(), false));
+        };
+        let (snapshot, given) =
+            crate::memory_loop::snapshot_within(&memories, CHAT, &exchanges, budget);
         Ok((snapshot, given, tainted))
     }
 }
