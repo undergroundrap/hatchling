@@ -319,11 +319,246 @@ fn the_assignment_gives_each_claims_shape_and_fits_a_brief() {
         "seat_records",
         "seat_read",
     ] {
-        assert!(ASSIGNMENT.contains(said), "{said}");
+        assert!(assignment().contains(said), "{said}");
     }
     for kind in ["owner", "guidance", "work", "pointer"] {
-        assert!(ASSIGNMENT.contains(&format!("\"{kind}\"")), "{kind}");
+        assert!(assignment().contains(&format!("\"{kind}\"")), "{kind}");
     }
-    assert!(!ASSIGNMENT.contains("remove"), "there is no remove");
-    assert!(ASSIGNMENT.len() <= seat::MAX_BRIEF_BYTES);
+    assert!(!assignment().contains("remove"), "there is no remove");
+    assert!(assignment().len() <= seat::MAX_BRIEF_BYTES);
+}
+
+/// An output that breaks `rule` alone, and words its refusal says.
+fn breaking(rule: Rule) -> (serde_json::Value, &'static str) {
+    let keep = |cites: serde_json::Value| json!({"claim": "keep", "words": "Pepper is a cat.", "kind": "owner", "cites": cites});
+    let owner = json!([{"handle": "message:c1/4-owner", "quote": "Leeds"}]);
+    match rule {
+        Rule::Shape => (
+            json!({"claims": [{"claim": "remove", "memory": "memory:user/m1", "cites": owner}]}),
+            "isn't the step's schema",
+        ),
+        Rule::ClaimsOrNoChange => (json!({"claims": []}), "no claims"),
+        Rule::MostClaims => (
+            json!({"claims": vec![keep(owner); seat::MAX_CLAIMS + 1]}),
+            "claims",
+        ),
+        Rule::Cites => (json!({"claims": [keep(json!([]))]}), "cites nothing"),
+        Rule::CitesResolve => (
+            json!({"claims": [keep(json!([{"handle": "memory:user/m9"}]))]}),
+            "isn't among the records you were given",
+        ),
+        Rule::QuoteVerbatim => (
+            json!({"claims": [keep(json!([{"handle": "message:c1/4-owner", "quote": "York"}]))]}),
+            "doesn't say what's quoted",
+        ),
+        Rule::MergeShape => (
+            json!({"claims": [{"claim": "merge", "memories": ["memory:user/m1"], "keep": "memory:user/m1",
+                               "cites": [{"handle": "memory:user/m1"}]}]}),
+            "at least two memories",
+        ),
+        Rule::TargetsMemories => (
+            json!({"claims": [{"claim": "correct", "memory": "message:c1/4-owner", "words": "Leeds.",
+                               "cites": owner}]}),
+            "isn't a memory",
+        ),
+        Rule::WordsFit => (
+            json!({"claims": [{"claim": "keep", "words": " ", "kind": "owner", "cites": owner}]}),
+            "are empty",
+        ),
+    }
+}
+
+#[test]
+fn every_rule_a_check_holds_is_one_the_assignment_says() {
+    let said = assignment();
+    for rule in Rule::ALL {
+        assert!(said.contains(&rule.said()), "{rule:?} isn't said");
+        let (output, refusal) = breaking(rule);
+        let reasons = check(&output.to_string(), &snapshot())
+            .err()
+            .map(|refused| refused.0)
+            .unwrap_or_default();
+        assert!(!reasons.is_empty(), "{rule:?}: not refused");
+        assert!(
+            reasons.iter().any(|reason| reason.contains(refusal)),
+            "{rule:?}: {reasons:?}"
+        );
+    }
+    // The shapes a claim's own check refuses carry their rule.
+    let merge: LoopClaim =
+        serde_json::from_value(json!({"claim": "merge", "memories": ["memory:user/m1"],
+        "keep": "memory:user/m1", "cites": [{"handle": "memory:user/m1"}]}))
+        .unwrap();
+    assert_eq!(
+        merge.shape(&snapshot()).map_err(|(rule, _)| rule),
+        Err(Rule::MergeShape)
+    );
+    let correct: LoopClaim =
+        serde_json::from_value(json!({"claim": "correct", "memory": "message:c1/4-owner",
+        "words": "x", "cites": []}))
+        .unwrap();
+    assert_eq!(
+        correct.shape(&snapshot()).map_err(|(rule, _)| rule),
+        Err(Rule::TargetsMemories)
+    );
+    let keep: LoopClaim =
+        serde_json::from_value(json!({"claim": "keep", "words": "", "kind": "owner", "cites": []}))
+            .unwrap();
+    assert_eq!(
+        keep.shape(&snapshot()).map_err(|(rule, _)| rule),
+        Err(Rule::WordsFit)
+    );
+    // Every rule is said once, in its order.
+    let rules = said.split("The rules").nth(1).unwrap_or_default();
+    assert_eq!(
+        rules.lines().filter(|line| line.starts_with("- ")).count(),
+        Rule::ALL.len()
+    );
+}
+
+/// A value of the shape `schema` describes.
+fn instance_of(schema: &serde_json::Value) -> serde_json::Value {
+    if let Some(name) = schema.get("const") {
+        return name.clone();
+    }
+    if let Some(kinds) = schema.get("enum").and_then(serde_json::Value::as_array) {
+        return kinds.first().cloned().unwrap();
+    }
+    match schema.get("type").and_then(serde_json::Value::as_str) {
+        Some("string") => json!("memory:user/m1"),
+        Some("boolean") => json!(false),
+        Some("array") => {
+            let item = schema.get("items").unwrap();
+            let least = schema
+                .get("minItems")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(1);
+            let distinct = ["memory:user/m1", "memory:user/m2", "memory:user/m3"];
+            (0..least.max(1))
+                .map(|at| {
+                    if item.get("type").and_then(serde_json::Value::as_str) == Some("string") {
+                        json!(distinct.get(usize::try_from(at).unwrap()).copied().unwrap())
+                    } else {
+                        instance_of(item)
+                    }
+                })
+                .collect()
+        }
+        _ => {
+            let properties = schema
+                .get("properties")
+                .and_then(serde_json::Value::as_object)
+                .unwrap();
+            properties
+                .iter()
+                .map(|(name, property)| (name.clone(), instance_of(property)))
+                .collect::<serde_json::Map<_, _>>()
+                .into()
+        }
+    }
+}
+
+#[test]
+fn the_finish_schema_is_the_claims_shapes() {
+    let schema = finish_schema();
+    let claims = schema
+        .pointer("/properties/claims/items/anyOf")
+        .and_then(serde_json::Value::as_array)
+        .unwrap();
+    let mut names = Vec::new();
+    for claim in claims {
+        let name = claim
+            .pointer("/properties/claim/const")
+            .and_then(serde_json::Value::as_str)
+            .unwrap();
+        names.push(name);
+        // Strict: the model is told no field but these.
+        assert_eq!(
+            claim.get("additionalProperties"),
+            Some(&json!(false)),
+            "{name}"
+        );
+        let full = instance_of(claim);
+        // Every field the schema gives is one the claim reads.
+        serde_json::from_value::<LoopClaim>(full.clone())
+            .map_err(|error| format!("{name}: {error}"))
+            .unwrap();
+        // Its required fields are all the claim needs.
+        let required: Vec<&str> = claim
+            .get("required")
+            .and_then(serde_json::Value::as_array)
+            .unwrap()
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .collect();
+        let least: serde_json::Map<String, serde_json::Value> = full
+            .as_object()
+            .unwrap()
+            .iter()
+            .filter(|(field, _)| required.contains(&field.as_str()))
+            .map(|(field, value)| (field.clone(), value.clone()))
+            .collect();
+        serde_json::from_value::<LoopClaim>(least.into())
+            .map_err(|error| format!("{name}: {error}"))
+            .unwrap();
+        // And a field it doesn't give is one the claim refuses.
+        let mut extra = full.as_object().unwrap().clone();
+        extra.insert(String::from("extra"), json!(1));
+        assert!(
+            serde_json::from_value::<LoopClaim>(extra.into()).is_err(),
+            "{name}"
+        );
+        // Each required field is needed.
+        for field in &required {
+            let mut without = full.as_object().unwrap().clone();
+            without.remove(*field);
+            assert!(
+                serde_json::from_value::<LoopClaim>(without.into()).is_err(),
+                "{name} without {field}"
+            );
+        }
+    }
+    assert_eq!(names, ["merge", "correct", "check", "keep"]);
+    assert_eq!(schema.get("additionalProperties"), Some(&json!(false)));
+    assert_eq!(
+        schema.pointer("/properties/claims/maxItems"),
+        Some(&json!(seat::MAX_CLAIMS))
+    );
+    assert_eq!(
+        schema.pointer("/properties/claims/items/anyOf/0/properties/memories/maxItems"),
+        Some(&json!(MAX_MERGED))
+    );
+    assert_eq!(
+        schema.pointer("/properties/claims/items/anyOf/1/properties/words/maxLength"),
+        Some(&json!(MAX_WORDS_BYTES))
+    );
+    let finish: serde_json::Value =
+        json!({"claims": [instance_of(claims.first().unwrap())], "no_change": false});
+    assert!(serde_json::from_value::<Finish<LoopClaim>>(finish).is_ok());
+}
+
+#[test]
+fn each_rule_says_its_own_limits() {
+    let said: Vec<String> = Rule::ALL.iter().map(|rule| rule.said()).collect();
+    let mut distinct = said.clone();
+    distinct.sort();
+    distinct.dedup();
+    assert_eq!(
+        distinct.len(),
+        said.len(),
+        "each rule says something of its own"
+    );
+    for (rule, words) in [
+        (Rule::MostClaims, seat::MAX_CLAIMS.to_string()),
+        (Rule::Cites, seat::MAX_CITATIONS.to_string()),
+        (Rule::QuoteVerbatim, seat::MAX_QUOTE_BYTES.to_string()),
+        (Rule::MergeShape, MAX_MERGED.to_string()),
+        (Rule::WordsFit, MAX_WORDS_BYTES.to_string()),
+        (Rule::ClaimsOrNoChange, String::from("no_change")),
+        (Rule::Shape, String::from("refused")),
+        (Rule::CitesResolve, String::from("records you were given")),
+        (Rule::TargetsMemories, String::from("memory")),
+    ] {
+        assert!(rule.said().contains(&words), "{rule:?}: {}", rule.said());
+    }
 }

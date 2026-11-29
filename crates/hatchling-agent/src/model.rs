@@ -157,7 +157,7 @@ impl Cell<Ready> {
     pub fn run_seat(
         &self,
         packet: &hatchling_core::seat::Packet,
-        check: &crate::seat::Check,
+        seat: (&crate::seat::Check, &serde_json::Value),
         provider: ProviderConfig,
         max_steps: u32,
     ) -> Result<crate::seat::Ending, Error> {
@@ -167,7 +167,7 @@ impl Cell<Ready> {
         })?;
         let (provider, _) = self.provider(provider)?;
         Ok(crate::seat::run(
-            &provider, packet, &snapshot, check, max_steps,
+            &provider, packet, &snapshot, seat, max_steps,
         ))
     }
 
@@ -427,8 +427,10 @@ pub fn run_command(task_args: &[String]) -> Result<RunAnswer, Error> {
 /// packet that isn't one, [`Error::MissingConfig`] for absent model
 /// configuration, and the cell's and the model's errors.
 pub fn seat_command(seat: &str) -> Result<hatchling_core::seat::Ended, Error> {
-    let check = crate::seat::check_for(seat)
-        .ok_or_else(|| Error::Usage(format!("no seat named {seat:?}")))?;
+    let (Some(check), Some(schema)) = (crate::seat::check_for(seat), crate::seat::schema_for(seat))
+    else {
+        return Err(Error::Usage(format!("no seat named {seat:?}")));
+    };
     // Each read by its own name, as the help lists it.
     let packet = seat_packet([
         std::env::var("HATCHLING_SEAT_PROMPT").ok(),
@@ -447,7 +449,7 @@ pub fn seat_command(seat: &str) -> Result<hatchling_core::seat::Ended, Error> {
         .connect_broker()?
         .authorize()?
         .handshake()?;
-    cell.run_seat(&packet, check, provider, max_steps)
+    cell.run_seat(&packet, (check, &schema), provider, max_steps)
         .map(Into::into)
 }
 

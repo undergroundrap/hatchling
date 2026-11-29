@@ -73,7 +73,8 @@ fn seated(actions: Vec<ModelAction>, max_steps: u32) -> (Ending, Vec<Vec<Message
     let packet = packet();
     let snapshot = packet.snapshot().unwrap();
     let model = FakeModel::new(actions);
-    let ending = run(&model, &packet, &snapshot, &notes, max_steps);
+    let schema = json!({"type": "object"});
+    let ending = run(&model, &packet, &snapshot, (&notes, &schema), max_steps);
     (ending, model.seen_histories())
 }
 
@@ -239,7 +240,8 @@ fn each_tool_says_what_its_for() {
     let snapshot = Snapshot::default();
     let progress = Mutex::new(Progress::default());
     let check: &Check = &|_: &str, _: &Snapshot| Ok(());
-    let tools = registry(&snapshot, check, &progress);
+    let schema = json!({"type": "object"});
+    let tools = registry(&snapshot, check, &schema, &progress);
     let said = |name: &str| {
         tools
             .descriptions()
@@ -295,4 +297,21 @@ fn a_seats_ending_is_printed_as_the_broker_reads_it() {
         }
     );
     assert_eq!(Ended::from(Ending::Unfinished), Ended::Unfinished);
+}
+
+#[test]
+fn the_memory_seats_finish_says_its_claims_shapes() {
+    assert!(schema_for("run").is_none());
+    let schema = schema_for("memory").unwrap();
+    assert_eq!(schema, hatchling_core::memory_loop::finish_schema());
+    let snapshot = Snapshot::default();
+    let progress = Mutex::new(Progress::default());
+    let check = check_for("memory").unwrap();
+    let tools = registry(&snapshot, check, &schema, &progress);
+    let finish = tools
+        .descriptions()
+        .into_iter()
+        .find(|tool| tool.name == "finish")
+        .unwrap();
+    assert_eq!(finish.parameters_schema, schema);
 }
