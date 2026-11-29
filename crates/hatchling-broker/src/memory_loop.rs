@@ -278,6 +278,10 @@ pub enum Waits {
     ReadFromOutside,
     /// The day's automatic keeps are spent.
     DayFull,
+    /// It keeps the owner's words that a correction in the same run cited,
+    /// and the correction was dropped (#852): kept alone, it would sit
+    /// beside the memory it contradicts.
+    Contested,
 }
 
 /// Why a claim is dropped.
@@ -731,10 +735,27 @@ pub fn judge(checked: Checked<LoopClaim>, snapshot: &Snapshot, facts: &Facts<'_>
     grounded.sort_by_key(order);
     let mut keeps_left = facts.keeps_left;
     let (mut merges, mut checks) = (0_usize, 0_usize);
+    // The owner's messages a dropped correction cited (#852). Corrections
+    // are judged before keeps, so a keep of the same words is known.
+    let mut contested: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     let mut judged: Vec<Judged> = grounded
         .into_iter()
         .map(|claim| {
             let (mut verdict, proposal) = judge_one(&claim, snapshot, facts, &mut keeps_left);
+            match (&claim, verdict) {
+                (LoopClaim::Correct { cites, .. }, Verdict::Drop(_)) => {
+                    contested.extend(messages(cites));
+                }
+                (LoopClaim::Keep { cites, .. }, Verdict::Apply)
+                    if messages(cites).any(|handle| contested.contains(&handle)) =>
+                {
+                    verdict = Verdict::Wait(Waits::Contested);
+                    // It isn't kept today: its place in the day's keeps is
+                    // given back.
+                    keeps_left = keeps_left.saturating_add(1);
+                }
+                _ => {}
+            }
             if verdict == Verdict::Apply {
                 let spent = match claim {
                     LoopClaim::Merge { .. } => Some((&mut merges, MAX_MERGES_PER_RUN)),
@@ -762,6 +783,14 @@ pub fn judge(checked: Checked<LoopClaim>, snapshot: &Snapshot, facts: &Facts<'_>
         proposal: None,
     }));
     judged
+}
+
+/// The owner's messages among `cites`, by handle.
+fn messages(cites: &[hatchling_core::seat::Cited]) -> impl Iterator<Item = String> + '_ {
+    cites
+        .iter()
+        .filter(|cited| cited.handle.starts_with("message:"))
+        .map(|cited| cited.handle.clone())
 }
 
 /// What a run's claims came to, as the gate records it: counts, never

@@ -1203,6 +1203,67 @@ fn a_message_shaped_like_a_paste_is_outside_content_to_the_loop() {
     assert_eq!(origin("message:c1/2-owner"), Some(Origin::Owner));
 }
 
+/// #852: a correction the rule drops leaves its memory as it was, so a
+/// keep of the same owner's words, in the same run, waits for the owner
+/// rather than sitting beside the memory it contradicts. Alone, or beside
+/// a correction that applies, a keep is kept. A keep that waits gives its
+/// place in the day's keeps back.
+#[test]
+fn a_keep_beside_a_dropped_correction_waits() {
+    let moved = "We moved to Leeds on 2026-11-02.";
+    let unsupported = json!({"claim": "correct", "memory": "memory:user/m5",
+        "words": "The owner lives in Leeds, near the river.", "cites": quoted(moved)});
+    let supported = json!({"claim": "correct", "memory": "memory:user/m5",
+        "words": "The owner moved to Leeds on 2026-11-02.", "cites": quoted(moved)});
+    let keep = json!({"claim": "keep", "words": "The owner moved to Leeds on 2026-11-02.",
+        "kind": "owner", "cites": quoted(moved)});
+    assert_eq!(
+        verdicts(&json!([unsupported, keep])),
+        [
+            Verdict::Drop(Dropped::Unsupported),
+            Verdict::Wait(Waits::Contested)
+        ]
+    );
+    assert_eq!(
+        verdicts(&json!([keep])),
+        [Verdict::Apply],
+        "alone, it's kept"
+    );
+    assert_eq!(
+        verdicts(&json!([supported, keep])),
+        [Verdict::Apply, Verdict::Apply],
+        "beside a correction that applies, it's kept"
+    );
+    // One keep left today: the contested keep gives it back, and a keep of
+    // other words takes it.
+    let mut other = exchanges();
+    other.push((
+        6,
+        ChatExchange {
+            user: String::from("My dog Rook loves the river walk."),
+            assistant: String::from("Lovely."),
+        },
+    ));
+    let (snapshot, given) = snapshot(&memories(), "c1", &other);
+    let run = Run { snapshot, given };
+    let mut one_left = facts(&run);
+    one_left.keeps_left = 1;
+    let rook = json!({"claim": "keep", "words": "The owner's dog Rook loves the river walk.",
+        "kind": "owner", "cites": [{"handle": owner_message(6), "quote": "My dog Rook loves the river walk."}]});
+    let judged: Vec<Verdict> = judged_with(&json!([unsupported, keep, rook]), &run, &one_left)
+        .into_iter()
+        .map(|judged| judged.verdict)
+        .collect();
+    assert_eq!(
+        judged,
+        [
+            Verdict::Drop(Dropped::Unsupported),
+            Verdict::Wait(Waits::Contested),
+            Verdict::Apply
+        ]
+    );
+}
+
 /// #851: a keep a memory already says, in other words, is dropped as
 /// already kept: every term of its words is the memory's, names and
 /// numbers by value. One with a term the memory hasn't is kept.

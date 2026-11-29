@@ -258,7 +258,7 @@ class DetailsCases:
         self.assertEqual(float(glyph.get_attribute('data-frame')), 64)
         for route in ['goals', 'feed', 'ideas', 'chat']:
             self.route(route)
-            expect(self.page.locator('.icon-rail .lottie-glyph')).to_have_count(6)
+            expect(self.page.locator('.icon-rail .lottie-glyph')).to_have_count(7)
         expect(self.page.locator('.icon-rail .icon-playing')).to_have_count(0)
 
     def test_61_evidence_download_is_a_real_local_file_with_the_expected_name(self):
