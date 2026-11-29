@@ -1067,6 +1067,91 @@ fn a_conversation_started_anew_before_the_loop_runs_is_still_read() {
     assert_eq!(store.for_loop().unwrap(), Vec::new(), "read, and let go");
 }
 
+/// #799, in a real cell: a window whose output is refused run after run is
+/// skipped on the third, and what's said after it is read. One whose step
+/// hands nothing back is never skipped: a model that's down isn't the
+/// window's doing.
+#[test]
+fn a_memory_window_refused_too_often_is_skipped() {
+    use hatchling_broker::memory_apply::{MAX_FAILED_RUNS, state};
+    use hatchling_broker::memory_seat::MemoryLauncher;
+    use hatchling_scheduler::background::{Launcher as _, Outcome};
+    if !guard_cell_available().unwrap() {
+        return;
+    }
+    for (said, skips) in [("refuse", true), ("unfinished", false)] {
+        let (_base, config, key) = seat_broker(&format!("memory-seat-{said}"), said);
+        // Set aside by a new conversation (#797): a skip lets it go.
+        let store =
+            hatchling_broker::conversation_store::ConversationStore::of(&config, &key).unwrap();
+        store.start_new(|| {}).unwrap();
+        let outcomes = std::thread::scope(|scope| {
+            let launcher = MemoryLauncher::new(
+                CellLauncher::new(scope, &config, &key, env(&config, RUN_DEADLINE)),
+                &config,
+                &key,
+            );
+            let mut outcomes = Vec::new();
+            for _ in 0..=MAX_FAILED_RUNS {
+                let mut run = launcher.start("memory", false).unwrap();
+                // What's still set aside as each run ends.
+                outcomes.push((ended(&mut run), store.for_loop().unwrap().len()));
+            }
+            outcomes
+        });
+        let kept = state(&config.scheduler, &key).unwrap();
+        let runs = usize::try_from(MAX_FAILED_RUNS).unwrap();
+        if skips {
+            let mut want = vec![(Outcome::Failed, 1); runs - 1];
+            want.push((Outcome::Failed, 0));
+            want.push((Outcome::NothingNew, 0));
+            assert_eq!(outcomes, want, "{said}: skipped on the last, and let go");
+            assert_eq!(kept.read_to, Some(0), "{said}");
+            assert_eq!(kept.skipped.len(), 1, "{said}");
+            // What the owner says next is read.
+            let exchange = |user: &str| hatchling_core::conversation::ChatExchange {
+                user: user.to_owned(),
+                assistant: String::from("Noted."),
+            };
+            let next = hatchling_core::conversation::Conversation {
+                earlier: Vec::new(),
+                exchanges: vec![exchange(said), exchange("My dog is called Rook.")],
+            };
+            assert!(store.keep_if(|| true, &next, None, None).unwrap());
+            let applied = std::thread::scope(|scope| {
+                let launcher = MemoryLauncher::new(
+                    CellLauncher::new(scope, &config, &key, env(&config, RUN_DEADLINE)),
+                    &config,
+                    &key,
+                );
+                let mut run = launcher.start("memory", false).unwrap();
+                (ended(&mut run), run.applied())
+            });
+            assert_eq!(
+                applied,
+                (
+                    Outcome::Done,
+                    Some(hatchling_broker::memory_apply::Applied {
+                        kept: 1,
+                        ..hatchling_broker::memory_apply::Applied::default()
+                    })
+                )
+            );
+            let after = state(&config.scheduler, &key).unwrap();
+            assert_eq!(after.read_to, Some(1));
+            assert_eq!(after.skipped, kept.skipped, "still told");
+        } else {
+            assert_eq!(
+                outcomes,
+                vec![(Outcome::Failed, 1); runs + 1],
+                "{said}: never skipped, still set aside"
+            );
+            assert_eq!((kept.read_to, kept.failing), (None, None), "{said}");
+            assert!(kept.skipped.is_empty(), "{said}");
+        }
+    }
+}
+
 #[test]
 fn a_run_that_never_connects_still_ends_and_cleans_up() {
     if !guard_cell_available().unwrap() {

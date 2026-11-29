@@ -62,6 +62,45 @@ pub fn packet(snapshot: &Snapshot) -> Packet {
     }
 }
 
+/// Why a run came to nothing: what its cell said, never its text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NothingCame {
+    /// Its cell didn't say how its step ended.
+    Unsaid,
+    /// The broker refused its output, for this many reasons.
+    Refused(usize),
+    /// Its own check refused its output twice, for this many reasons.
+    RefusedTwice(usize),
+    /// It never handed anything back.
+    Unfinished,
+}
+
+impl NothingCame {
+    /// Whether the window it read made it so (#799): its output, refused
+    /// for what it was given. Never when it handed nothing back, or said
+    /// nothing the broker reads: a model that's down, or a cell that
+    /// failed, isn't the window's doing.
+    #[must_use]
+    pub const fn the_windows(self) -> bool {
+        matches!(self, Self::Refused(_) | Self::RefusedTwice(_))
+    }
+}
+
+impl std::fmt::Display for NothingCame {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unsaid => f.write_str("its cell didn't say how its step ended"),
+            Self::Refused(reasons) => {
+                write!(f, "the broker refused its output, for {reasons} reasons")
+            }
+            Self::RefusedTwice(reasons) => {
+                write!(f, "its output was refused twice, for {reasons} reasons")
+            }
+            Self::Unfinished => f.write_str("it never handed anything back"),
+        }
+    }
+}
+
 /// What a seat's cell `said` it did, judged against the `snapshot` it was
 /// given: its claims as judged and whether it took its repair, or why
 /// there's none. The reasons never carry its text.
@@ -74,25 +113,16 @@ pub fn judged(
     said: &str,
     snapshot: &Snapshot,
     facts: &Facts<'_>,
-) -> Result<(Vec<Judged>, bool), String> {
-    let ended: Ended = serde_json::from_str(said.trim())
-        .map_err(|_| String::from("its cell didn't say how its step ended"))?;
+) -> Result<(Vec<Judged>, bool), NothingCame> {
+    let ended: Ended = serde_json::from_str(said.trim()).map_err(|_| NothingCame::Unsaid)?;
     match ended {
         Ended::Finished { output, repaired } => {
-            let checked =
-                hatchling_core::memory_loop::check(&output, snapshot).map_err(|refused| {
-                    format!(
-                        "the broker refused its output, for {} reasons",
-                        refused.0.len()
-                    )
-                })?;
+            let checked = hatchling_core::memory_loop::check(&output, snapshot)
+                .map_err(|refused| NothingCame::Refused(refused.0.len()))?;
             Ok((judge(checked, snapshot, facts), repaired))
         }
-        Ended::Failed { reasons } => Err(format!(
-            "its output was refused twice, for {} reasons",
-            reasons.len()
-        )),
-        Ended::Unfinished => Err(String::from("it never handed anything back")),
+        Ended::Failed { reasons } => Err(NothingCame::RefusedTwice(reasons.len())),
+        Ended::Unfinished => Err(NothingCame::Unfinished),
     }
 }
 
@@ -269,7 +299,7 @@ impl MemoryRun<'_, '_> {
     }
 
     /// What `said` comes to, judged with what the broker knows at `now`.
-    fn judge_said(&self, said: &str, now: u64) -> Result<(Vec<Judged>, bool), String> {
+    fn judge_said(&self, said: &str, now: u64) -> Result<(Vec<Judged>, bool), NothingCame> {
         // Strictest when a store can't be read: a keep waits, and each
         // keep's words are taken to hold a secret.
         let tainted = self.tainted_at_start
@@ -317,6 +347,8 @@ impl MemoryRun<'_, '_> {
             ),
             last_run: Some(now),
             applied,
+            failing: None,
+            skipped: self.state.skipped.clone(),
         };
         match crate::memory_apply::keep_state(&self.config.scheduler, self.key, &state) {
             // What it read, set aside, is let go once its reading is kept.
@@ -340,6 +372,29 @@ impl MemoryRun<'_, '_> {
         );
         self.tally = Some(Tally::of(judged));
         self.applied = Some(applied);
+    }
+}
+
+impl MemoryRun<'_, '_> {
+    /// Counts a run whose output was refused for the window it read, and
+    /// skips the window once that's happened too often in a row (#799).
+    fn refused_for_window(&self) {
+        let state = crate::memory_apply::after_refused(&self.state, self.given.read_to, unix_now());
+        match crate::memory_apply::keep_state(&self.config.scheduler, self.key, &state) {
+            Ok(()) => {
+                // A window skipped is read: what was set aside of it goes.
+                tracing::warn!(
+                    runs = ?state.failing.map(|failing| failing.runs),
+                    from = ?self.state.read_to,
+                    read_to = ?state.read_to,
+                    "the memory loop's run was refused for what it read: a window refused too often is skipped"
+                );
+                release(self.config, self.key, state.read_to);
+            }
+            Err(error) => {
+                tracing::warn!(%error, "the memory loop's failed runs weren't counted");
+            }
+        }
     }
 }
 
@@ -368,6 +423,9 @@ impl background::Run for MemoryRun<'_, '_> {
                 }
                 Err(reason) => {
                     tracing::warn!(%reason, "the memory loop's run came to nothing");
+                    if reason.the_windows() {
+                        self.refused_for_window();
+                    }
                     Outcome::Failed
                 }
             },

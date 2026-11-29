@@ -49,7 +49,9 @@ fn keep() -> serde_json::Value {
 
 /// What [`judged`] says, as a tally.
 fn tallied(said: &str, snapshot: &Snapshot, facts: &Facts<'_>) -> Result<(Tally, bool), String> {
-    judged(said, snapshot, facts).map(|(judged, repaired)| (Tally::of(&judged), repaired))
+    judged(said, snapshot, facts)
+        .map(|(judged, repaired)| (Tally::of(&judged), repaired))
+        .map_err(|came| came.to_string())
 }
 
 #[test]
@@ -145,6 +147,8 @@ fn a_step_that_came_to_nothing_says_why_without_its_text() {
         "cites": [{"handle": "message:chat/9-owner", "quote": "swordfish"}],
     }]});
     let refused = judged(&finished(&invented, false), &snapshot, &facts).unwrap_err();
+    assert!(matches!(refused, NothingCame::Refused(found) if found > 0));
+    let refused = refused.to_string();
     assert!(
         refused.starts_with("the broker refused its output, for "),
         "{refused}"
@@ -152,15 +156,22 @@ fn a_step_that_came_to_nothing_says_why_without_its_text() {
     let failed = json!({"ending": "failed", "reasons": ["swordfish", "again"]}).to_string();
     let unfinished = json!({"ending": "unfinished"}).to_string();
     let off = json!({"ending": "applied", "output": "swordfish"}).to_string();
-    let said = [
-        refused,
+    let came = [
         judged(&failed, &snapshot, &facts).unwrap_err(),
         judged(&unfinished, &snapshot, &facts).unwrap_err(),
         judged(&off, &snapshot, &facts).unwrap_err(),
         judged("swordfish", &snapshot, &facts).unwrap_err(),
     ];
+    // #799: only a refusal is the window's doing.
     assert_eq!(
-        said[1..],
+        came.map(NothingCame::the_windows),
+        [true, false, false, false]
+    );
+    assert!(NothingCame::Refused(1).the_windows());
+    let mut said = vec![refused];
+    said.extend(came.map(|came| came.to_string()));
+    assert_eq!(
+        said.get(1..).unwrap(),
         [
             String::from("its output was refused twice, for 2 reasons"),
             String::from("it never handed anything back"),
