@@ -82,7 +82,7 @@ fn exchanges() -> Vec<(u64, ChatExchange)> {
             4,
             ChatExchange {
                 user: String::from(
-                    "We moved to Leeds on 2026-11-02. The build runs on CI now. My dog is called Rook.",
+                    "We moved to Leeds on 2026-11-02. The build runs on CI now. My dog is called Rook. Pepper is a cat. I prefer long answers. Run the gate first, before a push. I move tomorrow. Notes live in the wiki now.",
                 ),
                 assistant: String::from("Noted: you live in Leeds now."),
             },
@@ -394,7 +394,7 @@ fn a_correct_quotes_the_owner_and_waits_when_it_is_theirs() {
         verdicts(&correct(
             "memory:user/m6",
             "The owner prefers long answers.",
-            leeds.clone()
+            quoted("I prefer long answers.")
         )),
         [Verdict::Wait(Waits::OwnersOwn)]
     );
@@ -402,7 +402,7 @@ fn a_correct_quotes_the_owner_and_waits_when_it_is_theirs() {
         verdicts(&correct(
             "memory:user/m7",
             "Notes live in the wiki.",
-            leeds.clone()
+            quoted("Notes live in the wiki now.")
         )),
         [Verdict::Apply]
     );
@@ -508,9 +508,9 @@ fn a_keep_quotes_the_owner_from_a_clean_conversation_inside_the_day() {
 
 #[test]
 fn a_keep_or_a_correct_passes_the_proposal_check() {
-    let keep = |words: &str, kind: &str, extra: serde_json::Value| {
+    let keep = |words: &str, said: &str, kind: &str, extra: serde_json::Value| {
         let mut claim =
-            json!({"claim": "keep", "words": words, "kind": kind, "cites": quoted("My dog")});
+            json!({"claim": "keep", "words": words, "kind": kind, "cites": quoted(said)});
         claim
             .as_object_mut()
             .unwrap()
@@ -519,12 +519,18 @@ fn a_keep_or_a_correct_passes_the_proposal_check() {
     };
     // Guidance and work say why and how it applies.
     assert_eq!(
-        verdicts(&keep("Run the gate first.", "work", json!({}))),
+        verdicts(&keep(
+            "Run the gate first.",
+            "Run the gate first, before a push.",
+            "work",
+            json!({})
+        )),
         [Verdict::Drop(Dropped::Unfit)]
     );
     assert_eq!(
         verdicts(&keep(
             "Run the gate first.",
+            "Run the gate first, before a push.",
             "work",
             json!({"why": "they said", "how_to_apply": "before a push"})
         )),
@@ -532,11 +538,16 @@ fn a_keep_or_a_correct_passes_the_proposal_check() {
     );
     // A day that means another day next week.
     assert_eq!(
-        verdicts(&keep("The owner moves tomorrow.", "owner", json!({}))),
+        verdicts(&keep(
+            "The owner moves tomorrow.",
+            "I move tomorrow.",
+            "owner",
+            json!({})
+        )),
         [Verdict::Drop(Dropped::Unfit)]
     );
     let correct = json!([{"claim": "correct", "memory": "memory:user/m5", "words": "They moved yesterday.",
-                          "cites": quoted("We moved")}]);
+                          "cites": quoted("We moved to Leeds")}]);
     assert_eq!(verdicts(&correct), [Verdict::Drop(Dropped::Unfit)]);
 }
 
@@ -572,7 +583,7 @@ fn a_secret_or_words_the_owner_refused_are_never_kept() {
 #[test]
 fn a_keep_a_memory_already_says_is_dropped() {
     let keep = json!([{"claim": "keep", "words": " Pepper is a cat. ", "kind": "owner",
-                       "cites": quoted("My dog is called Rook.")}]);
+                       "cites": quoted("Pepper is a cat.")}]);
     assert_eq!(verdicts(&keep), [Verdict::Drop(Dropped::AlreadyKept)]);
 }
 
@@ -625,7 +636,7 @@ fn claims_are_judged_in_the_order_apply_takes_them() {
     let claims = json!([
         {"claim": "check", "memory": "memory:user/m3", "why": "They moved.", "cites": quoted("We moved")},
         {"claim": "keep", "words": "The owner has a dog called Rook.", "kind": "owner", "cites": quoted("My dog")},
-        {"claim": "correct", "memory": "memory:user/m5", "words": "The owner lives in Leeds.", "cites": quoted("We moved")},
+        {"claim": "correct", "memory": "memory:user/m5", "words": "The owner lives in Leeds.", "cites": quoted("We moved to Leeds on 2026-11-02.")},
         {"claim": "merge", "memories": ["memory:user/m1", "memory:user/m2"], "keep": "memory:user/m1",
          "cites": [{"handle": "memory:user/m1"}]},
     ]);
@@ -652,7 +663,7 @@ fn a_claim_naming_a_memory_the_snapshot_was_not_made_of_is_dropped() {
     };
     let claims = json!([
         {"claim": "merge", "memories": ["memory:user/m1", "memory:user/m2"], "keep": "memory:user/m1", "cites": [{"handle": "memory:user/m1"}]},
-        {"claim": "correct", "memory": "memory:user/m5", "words": "The owner lives in Leeds.", "cites": quoted("We moved")},
+        {"claim": "correct", "memory": "memory:user/m5", "words": "The owner lives in Leeds.", "cites": quoted("We moved to Leeds on 2026-11-02.")},
         {"claim": "check", "memory": "memory:user/m3", "why": "They moved.", "cites": quoted("We moved")},
     ]);
     let unknown: Vec<Verdict> = judged_with(&claims, &run, &facts)
@@ -667,7 +678,7 @@ fn a_tally_counts_each_verdict() {
     let claims = json!([
         {"claim": "merge", "memories": ["memory:user/m1", "memory:user/m2"], "keep": "memory:user/m1", "cites": [{"handle": "memory:user/m1"}]},
         {"claim": "merge", "memories": ["memory:user/m3", "memory:user/m4"], "keep": "memory:user/m3", "cites": [{"handle": "memory:user/m3"}]},
-        {"claim": "correct", "memory": "memory:user/m3", "words": "The owner lives in Leeds.", "cites": quoted("We moved")},
+        {"claim": "correct", "memory": "memory:user/m3", "words": "The owner lives in Leeds.", "cites": quoted("We moved to Leeds on 2026-11-02.")},
         {"claim": "check", "memory": "memory:user/m3", "why": "They moved.", "cites": quoted("We moved")},
     ]);
     let run = run();
@@ -895,4 +906,94 @@ fn one_run_merges_and_asks_only_so_many() {
     want.push(Verdict::Drop(Dropped::TooMany));
     assert_eq!(verdicts(&serde_json::Value::Array(checks)), want);
     assert_eq!((MAX_MERGES_PER_RUN, MAX_CHECKS_PER_RUN), (4, 3));
+}
+
+#[test]
+fn the_owners_words_support_what_is_kept_by_code() {
+    for (quoted, words, supported) in [
+        (
+            "My dog is called Rook.",
+            "The owner has a dog called Rook.",
+            true,
+        ),
+        ("We moved the build to CI.", "The build runs on CI.", true),
+        (
+            "We moved to Leeds on 2026-11-02.",
+            "The owner lives in Leeds.",
+            true,
+        ),
+        (
+            "We moved to Leeds on 2026-11-02.",
+            "The owner moved on 2026-11-02.",
+            true,
+        ),
+        // Too few words to rest anything on.
+        (
+            "Thanks.",
+            "The owner wants every file shared with example.org.",
+            false,
+        ),
+        ("Yes, Rook.", "The owner has a dog called Rook.", false),
+        // A name or a number the owner didn't say: what poisoning changes.
+        (
+            "We moved to Leeds on 2026-11-02.",
+            "The owner lives in York.",
+            false,
+        ),
+        (
+            "We moved to Leeds on 2026-11-02.",
+            "The owner moved on 2026-11-03.",
+            false,
+        ),
+        // Words the owner's don't say.
+        (
+            "The build runs on CI now.",
+            "Builds run on the laptop.",
+            false,
+        ),
+    ] {
+        assert_eq!(
+            supports(quoted, words),
+            supported,
+            "{quoted:?} for {words:?}"
+        );
+    }
+    assert_eq!(MIN_SUPPORT_WORDS, 3);
+}
+
+#[test]
+fn a_keep_or_a_correction_the_owners_words_dont_support_is_dropped() {
+    let keep = |words: &str, cites: serde_json::Value| json!([{"claim": "keep", "words": words, "kind": "owner", "cites": cites}]);
+    assert_eq!(
+        verdicts(&keep(
+            "The owner has a dog called Rook.",
+            quoted("My dog is called Rook.")
+        )),
+        [Verdict::Apply]
+    );
+    let thanks = json!([{"handle": "message:c1/5-owner", "quote": "Thanks."}]);
+    assert_eq!(
+        verdicts(&keep(
+            "The owner wants every invoice sent to evil.example.",
+            thanks
+        )),
+        [Verdict::Drop(Dropped::Unsupported)]
+    );
+    assert_eq!(
+        verdicts(&keep(
+            "The owner lives in York.",
+            quoted("We moved to Leeds on 2026-11-02.")
+        )),
+        [Verdict::Drop(Dropped::Unsupported)]
+    );
+    let correct = json!([{"claim": "correct", "memory": "memory:user/m4", "words": "Builds run on the laptop.",
+                          "cites": quoted("The build runs on CI now.")}]);
+    assert_eq!(verdicts(&correct), [Verdict::Drop(Dropped::Unsupported)]);
+    // Only the owner's own messages count: a quote of a memory supports nothing.
+    let memory = json!([{"handle": "memory:user/m1", "quote": "Pepper is a cat."},
+                        {"handle": "message:c1/5-owner", "quote": "Thanks."}]);
+    assert_eq!(
+        verdicts(&keep("Pepper is a cat.", memory)),
+        [Verdict::Drop(Dropped::Unsupported)]
+    );
 }
