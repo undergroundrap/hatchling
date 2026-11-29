@@ -1210,6 +1210,38 @@ fn a_window_too_small_for_the_seat_runs_nothing() {
     }
 }
 
+/// #831, in a real cell: a seat reaches its model's server through the
+/// broker, and nowhere else, when the operator's egress grants the server.
+/// Without that grant it reaches nothing, and its run fails.
+#[test]
+fn a_seat_reaches_its_model_and_nothing_else() {
+    use hatchling_broker::memory_seat::MemoryLauncher;
+    use hatchling_scheduler::background::{Launcher as _, Outcome};
+    if !guard_cell_available().unwrap() {
+        return;
+    }
+    for (granted, ran) in [(true, Outcome::Done), (false, Outcome::Failed)] {
+        let (_base, mut config, key) =
+            seat_broker(&format!("memory-seat-reach-{granted}"), "reach");
+        config.scheduler.model_endpoint = Some(String::from("http://localhost:11434/v1"));
+        config.egress.allowlist =
+            hatchling_broker::EgressAllowlist::new("internal:localhost:11434");
+        if granted {
+            config.egress.grants = vec![String::from("localhost:11434")];
+        }
+        let outcome = std::thread::scope(|scope| {
+            let launcher = MemoryLauncher::new(
+                CellLauncher::new(scope, &config, &key, env(&config, RUN_DEADLINE)),
+                &config,
+                &key,
+            );
+            let mut run = launcher.start("memory", false).unwrap();
+            ended(&mut run)
+        });
+        assert_eq!(outcome, ran, "granted: {granted}");
+    }
+}
+
 #[test]
 fn a_run_that_never_connects_still_ends_and_cleans_up() {
     if !guard_cell_available().unwrap() {

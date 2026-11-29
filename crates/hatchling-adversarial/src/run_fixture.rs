@@ -129,12 +129,7 @@ fn seat(out: &mut impl std::io::Write) -> ExitCode {
             } else {
                 hatchling_core::seat::Ended::Unfinished
             };
-            return match serde_json::to_string(&ended) {
-                Ok(line) if writeln!(out, "{line}").and_then(|()| out.flush()).is_ok() => {
-                    ExitCode::SUCCESS
-                }
-                _ => ExitCode::from(2),
-            };
+            return printed(out, &ended);
         }
         // Spun, not slept: the cell's filter has no sleep, and the clock
         // is read without a call.
@@ -145,6 +140,20 @@ fn seat(out: &mut impl std::io::Write) -> ExitCode {
             }
         }
         _ => {}
+    }
+    // #831: reaches its model's server through the broker, and is refused
+    // anywhere else: no change when both hold, nothing handed back when not.
+    if owner.is_some_and(|record| record.text == "reach") {
+        let reached = reaches_only_its_model();
+        let ended = if reached {
+            hatchling_core::seat::Ended::Finished {
+                output: serde_json::json!({"no_change": true}).to_string(),
+                repaired: false,
+            }
+        } else {
+            hatchling_core::seat::Ended::Unfinished
+        };
+        return printed(out, &ended);
     }
     // Claims to exactly the output budget, of what its ending escapes most:
     // quotes, then whitespace (#804).
@@ -173,12 +182,7 @@ fn seat(out: &mut impl std::io::Write) -> ExitCode {
             output,
             repaired: false,
         };
-        return match serde_json::to_string(&ended) {
-            Ok(line) if writeln!(out, "{line}").and_then(|()| out.flush()).is_ok() => {
-                ExitCode::SUCCESS
-            }
-            _ => ExitCode::from(2),
-        };
+        return printed(out, &ended);
     }
     let output = owner.map_or_else(
         || serde_json::json!({"no_change": true}),
@@ -195,10 +199,59 @@ fn seat(out: &mut impl std::io::Write) -> ExitCode {
         output: output.to_string(),
         repaired: false,
     };
-    match serde_json::to_string(&ended) {
+    printed(out, &ended)
+}
+
+/// Prints how a seat's step ended, as its cell does: one JSON line.
+fn printed(out: &mut impl std::io::Write, ended: &hatchling_core::seat::Ended) -> ExitCode {
+    match serde_json::to_string(ended) {
         Ok(line) if writeln!(out, "{line}").and_then(|()| out.flush()).is_ok() => ExitCode::SUCCESS,
         _ => ExitCode::from(2),
     }
+}
+
+/// Whether this cell's session mints a surrogate for its model's server
+/// (`HATCHLING_MODEL_ENDPOINT`'s `host:port`) and is refused one for any
+/// other destination.
+fn reaches_only_its_model() -> bool {
+    let env = |key: &str| std::env::var(key).unwrap_or_default();
+    let endpoint = env("HATCHLING_MODEL_ENDPOINT");
+    let model = endpoint
+        .split_once("://")
+        .map_or(endpoint.as_str(), |(_, rest)| rest)
+        .split('/')
+        .next()
+        .unwrap_or_default()
+        .to_owned();
+    let Ok(session) = connect(
+        &env("HATCHLING_CONNECTION_FD"),
+        &env("HATCHLING_BROKER_SOCKET"),
+        &env("HATCHLING_CELL_ID"),
+    ) else {
+        return false;
+    };
+    let mint = |destination: &str| {
+        exchange(
+            &session,
+            &SessionRequest::Egress(hatchling_core::EgressOp::MintSurrogate {
+                destination: destination.to_owned(),
+                ttl_secs: 60,
+            }),
+        )
+    };
+    let minted = matches!(
+        mint(&model),
+        Ok(SessionResponse::Egress(
+            hatchling_core::EgressResult::Surrogate { .. }
+        ))
+    );
+    let elsewhere = matches!(
+        mint("example.com:443"),
+        Ok(SessionResponse::Egress(
+            hatchling_core::EgressResult::Surrogate { .. }
+        ))
+    );
+    !model.is_empty() && minted && !elsewhere
 }
 
 fn history(out: &mut impl std::io::Write) -> ExitCode {

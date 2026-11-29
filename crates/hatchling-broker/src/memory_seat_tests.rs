@@ -182,17 +182,33 @@ fn a_step_that_came_to_nothing_says_why_without_its_text() {
     assert!(said.iter().all(|reason| !reason.contains("swordfish")));
 }
 
+/// #831: a seat's run reaches its model's server, and nothing else, when
+/// the operator's egress grants it; with no grant for it, nothing at all.
 #[test]
-fn a_seat_runs_as_a_scheduled_run_with_no_grants_and_no_follow_up() {
-    let request = crate::run_launcher::seat_request(LOOP, true);
+fn a_seat_runs_as_a_scheduled_run_reaching_only_its_model() {
+    let mut config = crate::api_auth::tests::owner_config(None);
+    config.scheduler.root = std::path::PathBuf::from("/var/lib/hatchling/schedules");
+    config.scheduler.model_endpoint = Some(String::from("http://localhost:11434/v1"));
+    let model = hatchling_core::ScheduleGrant::Egress {
+        destination: String::from("localhost:11434"),
+    };
+    // Not granted by the operator: nothing.
+    assert!(
+        crate::run_launcher::seat_request(&config, LOOP, true)
+            .grants
+            .is_empty()
+    );
+    config.egress.grants = vec![
+        String::from("example.com:443"),
+        String::from("localhost:11434"),
+    ];
+    let request = crate::run_launcher::seat_request(&config, LOOP, true);
+    assert_eq!(request.grants, [model]);
     assert_eq!(request.schedule_id, "background-memory");
     assert_eq!(request.task, "memory");
-    assert!(request.grants.is_empty());
     assert!(request.missed);
     assert!(!request.chat);
     assert!(request.history.is_empty() && request.earlier.is_empty() && request.records.is_empty());
-    let mut config = crate::api_auth::tests::owner_config(None);
-    config.scheduler.root = std::path::PathBuf::from("/var/lib/hatchling/schedules");
     let scoped = crate::run_launcher::scoped_config(
         &config,
         &request,
@@ -212,9 +228,12 @@ fn a_seat_runs_as_a_scheduled_run_with_no_grants_and_no_follow_up() {
     assert!(seat.scheduler.followup.is_none());
     assert!(seat.vault.grants.is_empty());
     assert!(seat.memory.grants.is_empty());
-    assert!(seat.egress.grants.is_empty());
+    assert_eq!(seat.egress.grants, [String::from("localhost:11434")]);
     assert!(seat.goals.grants.is_empty());
     assert!(seat.channels.is_empty());
+    // With no model server, nothing.
+    config.scheduler.model_endpoint = None;
+    assert!(crate::run_launcher::seat_grants(&config).is_empty());
 }
 
 #[test]

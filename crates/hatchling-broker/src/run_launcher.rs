@@ -475,11 +475,11 @@ pub const SEAT_STEPS: u32 = 24;
 /// The request a background loop's seat runs as: the loop's name as its
 /// task, no grants, nothing of the conversation, due now.
 #[must_use]
-pub fn seat_request(name: &str, missed: bool) -> RunRequest {
+pub fn seat_request(config: &Config, name: &str, missed: bool) -> RunRequest {
     RunRequest {
         schedule_id: format!("background-{name}"),
         task: name.to_owned(),
-        grants: Vec::new(),
+        grants: seat_grants(config),
         due: Timestamp::now(),
         missed,
         channel: hatchling_channel::ChannelId::local().0,
@@ -492,6 +492,21 @@ pub fn seat_request(name: &str, missed: bool) -> RunRequest {
         earlier: Vec::new(),
         records: Vec::new(),
     }
+}
+
+/// What a seat's run may do (#831): reach its model's server, and nothing else.
+///
+/// Only when the operator's egress grants that server. No vault, memory,
+/// goals or channel: a seat reads what it's handed and calls its model.
+#[must_use]
+pub fn seat_grants(config: &Config) -> Vec<ScheduleGrant> {
+    crate::model_choice::server(&config.scheduler)
+        .endpoint
+        .as_deref()
+        .and_then(crate::model_choice::destination)
+        .filter(|destination| config.egress.grants.contains(destination))
+        .map(|destination| vec![ScheduleGrant::Egress { destination }])
+        .unwrap_or_default()
 }
 
 /// A seat's session: a scheduled run's for `request`, with no follow-up.
@@ -679,7 +694,7 @@ impl<'scope> CellLauncher<'scope, '_> {
         missed: bool,
         hit: HeldHit,
     ) -> Result<CellRun<'scope>, String> {
-        let request = seat_request(name, missed);
+        let request = seat_request(self.config, name, missed);
         let mut run = scheduled_run(self.config, &request);
         run.seat = Some(packet);
         run.max_steps = Some(SEAT_STEPS);
