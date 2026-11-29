@@ -444,6 +444,19 @@ fn number(word: &str) -> Option<u64> {
         })
 }
 
+/// Whether `kept`, a memory's words, already says all of `words` (#851):
+/// every term of `words` is one of its terms, names and numbers by value.
+/// "Pepper is the owner's cat." is said by "The user's cat is named
+/// Pepper."; "green apples" isn't by "green tea". Words with no terms say
+/// nothing new, but aren't said either.
+pub(crate) fn says_already(kept: &str, words: &str) -> bool {
+    let said: std::collections::BTreeSet<String> =
+        terms(kept).iter().map(|term| compared(term)).collect();
+    let new: std::collections::BTreeSet<String> =
+        terms(words).iter().map(|term| compared(term)).collect();
+    !new.is_empty() && new.is_subset(&said)
+}
+
 /// The most merges one run applies.
 pub const MAX_MERGES_PER_RUN: usize = 4;
 
@@ -646,12 +659,10 @@ fn judge_keep(
         Ok(proposal) => proposal,
         Err(dropped) => return (Verdict::Drop(dropped), None),
     };
-    if facts
-        .given
-        .memories
-        .values()
-        .any(|(_, item)| item.content.trim() == proposal.content)
-    {
+    // A memory that says it, word for word or in other words (#851).
+    if facts.given.memories.values().any(|(_, item)| {
+        item.content.trim() == proposal.content || says_already(&item.content, &proposal.content)
+    }) {
         return (Verdict::Drop(Dropped::AlreadyKept), None);
     }
     let verdict = if facts.tainted {
