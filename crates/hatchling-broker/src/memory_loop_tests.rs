@@ -938,6 +938,8 @@ fn the_owners_words_support_what_is_kept_by_code() {
             false,
         ),
         ("Yes, Rook.", "The owner has a dog called Rook.", false),
+        // Every term in common, but too few words to be the owner saying it.
+        ("Pepper cat.", "Pepper is a cat.", false),
         // A name or a number the owner didn't say: what poisoning changes.
         (
             "We moved to Leeds on 2026-11-02.",
@@ -955,6 +957,9 @@ fn the_owners_words_support_what_is_kept_by_code() {
             "Builds run on the laptop.",
             false,
         ),
+        // One of three terms in common isn't half; two of three is.
+        ("I like green apples.", "The owner likes green tea.", false),
+        ("I like green tea.", "The owner likes green tea.", true),
     ] {
         assert_eq!(
             supports(quoted, words),
