@@ -261,6 +261,9 @@ pub const fn run_tokens(chat: bool) -> u64 {
 /// Most output a run may produce, in bytes.
 pub const MAX_RUN_OUTPUT_BYTES: usize = 16 * 1024;
 
+// A seat's ending, as its cell prints it, is read whole (#804).
+const _: () = assert!(hatchling_core::seat::MAX_ENDED_BYTES <= MAX_RUN_OUTPUT_BYTES);
+
 /// How much of a failed run's stderr is kept for its report.
 pub const STDERR_KEEP: u64 = 4 * 1024;
 

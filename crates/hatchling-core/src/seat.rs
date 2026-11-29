@@ -55,6 +55,26 @@ pub const MAX_RECORD_BYTES: usize = 16_384;
 /// The longest a seat's prompt or assignment is.
 pub const MAX_BRIEF_BYTES: usize = 32_768;
 
+/// The most a seat's ending is once its cell prints it, its newline
+/// included (#804): within a run's output bound, which the broker holds
+/// to at least this.
+pub const MAX_ENDED_BYTES: usize = 16 * 1024;
+
+/// The most an [`Ended::Finished`] line adds to its output: its tag, its
+/// fields' names and values, and its newline.
+const FINISHED_WRAPPING_BYTES: usize = 128;
+
+/// The longest an output is (#804).
+///
+/// An output that passes [`check`] is a JSON text, and printed inside its
+/// ending it at most doubles: only `"`,
+/// `\` and the whitespace between tokens are escaped there, each in two
+/// bytes. So any output this long fits [`MAX_ENDED_BYTES`] printed.
+pub const MAX_OUTPUT_BYTES: usize = (MAX_ENDED_BYTES - FINISHED_WRAPPING_BYTES) / 2;
+
+/// The longest one reason of a refused step is, as its ending prints it.
+pub const MAX_REASON_BYTES: usize = 512;
+
 /// Where a claim came from: a record the step was given.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Handle {
@@ -394,6 +414,50 @@ pub enum Ended {
     Unfinished,
 }
 
+impl Ended {
+    /// A step refused twice, for `reasons`, fitted to [`MAX_ENDED_BYTES`]
+    /// printed (#804): each reason cut to [`MAX_REASON_BYTES`], at a
+    /// character, and the last let go until the line fits. A reason may
+    /// quote what it was given, and a control character there prints in
+    /// six bytes, so the line is measured, not guessed.
+    #[must_use]
+    pub fn failed(reasons: Vec<String>) -> Self {
+        let mut reasons: Vec<String> = reasons
+            .into_iter()
+            .take(MAX_REASONS)
+            .map(|mut reason| {
+                // The last character boundary within the bound: 0 is one.
+                let at = (0..=reason.len().min(MAX_REASON_BYTES))
+                    .rev()
+                    .find(|&at| reason.is_char_boundary(at))
+                    .unwrap_or(0);
+                reason.truncate(at);
+                reason
+            })
+            .collect();
+        // With none it's a few bytes: this ends.
+        while Self::failed_bytes(&reasons) > MAX_ENDED_BYTES {
+            let _last = reasons.pop();
+        }
+        Self::Failed { reasons }
+    }
+
+    /// How many bytes a step refused for `reasons` is printed.
+    fn failed_bytes(reasons: &[String]) -> usize {
+        Self::Failed {
+            reasons: reasons.to_vec(),
+        }
+        .printed_bytes()
+    }
+
+    /// How many bytes this is printed, its newline included: what its
+    /// cell writes on stdout.
+    #[must_use]
+    pub fn printed_bytes(&self) -> usize {
+        serde_json::to_string(self).map_or(usize::MAX, |line| line.len().saturating_add(1))
+    }
+}
+
 /// A citation: a handle, and the words quoted from its record, if any.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -448,9 +512,21 @@ pub struct Refused(pub Vec<String>);
 /// bound, says both or neither of claims and no change, or cites anything
 /// that doesn't resolve.
 pub fn check<C: Claim>(output: &str, snapshot: &Snapshot) -> Result<Checked<C>, Refused> {
-    let finish: Finish<C> = serde_json::from_str(output)
-        .map_err(|error| Refused(vec![format!("the output isn't the step's schema: {error}")]))?;
     let mut reasons = Vec::new();
+    // Past it, its cell couldn't print it whole (#804): said with the rest.
+    if output.len() > MAX_OUTPUT_BYTES {
+        reasons.push(format!(
+            "the output is {} bytes, more than {MAX_OUTPUT_BYTES}: hand back fewer claims, or shorter ones",
+            output.len()
+        ));
+    }
+    let finish: Finish<C> = match serde_json::from_str(output) {
+        Ok(finish) => finish,
+        Err(error) => {
+            reasons.push(format!("the output isn't the step's schema: {error}"));
+            return Err(Refused(reasons));
+        }
+    };
     if finish.no_change && !finish.claims.is_empty() {
         reasons.push(String::from(
             "no_change says there's nothing, yet there are claims",

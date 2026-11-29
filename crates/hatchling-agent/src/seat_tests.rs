@@ -166,6 +166,30 @@ fn a_refused_output_is_answered_once_with_every_reason() {
     );
 }
 
+/// #804: an output past what its cell can print is refused in the cell,
+/// saying the budget, and its repair is one that fits.
+#[test]
+fn an_output_past_its_budget_is_refused_in_the_cell() {
+    let long = "prefers tea ".repeat(hatchling_core::seat::MAX_OUTPUT_BYTES / 12);
+    let past = call(
+        "finish",
+        json!({"claims": [{"text": long, "cites": [{"handle": "message:c1/m1", "quote": "rather tea"}]}]}),
+    );
+    let (ending, histories) = seated(vec![past, good(), done()], 10);
+    assert!(
+        matches!(&ending, Ending::Finished { repaired: true, output } if output.len() < 200),
+        "{ending:?}"
+    );
+    let said = told(&histories);
+    assert!(
+        nth(&said, 0).contains(&format!(
+            "more than {}: hand back fewer claims, or shorter ones",
+            hatchling_core::seat::MAX_OUTPUT_BYTES
+        )),
+        "{said:?}"
+    );
+}
+
 #[test]
 fn a_second_refusal_ends_the_step_with_nothing() {
     let (ending, histories) = seated(vec![bad(), bad(), good(), done()], 10);
@@ -295,6 +319,11 @@ fn a_seats_ending_is_printed_as_the_broker_reads_it() {
         Ended::Failed {
             reasons: vec![String::from("r")],
         }
+    );
+    // #804: fitted to what its cell may print.
+    let wide = vec!["\u{1}".repeat(4096); 16];
+    assert!(
+        Ended::from(Ending::Failed(wide)).printed_bytes() <= hatchling_core::seat::MAX_ENDED_BYTES
     );
     assert_eq!(Ended::from(Ending::Unfinished), Ended::Unfinished);
 }
