@@ -214,3 +214,24 @@ fn the_loops_clock_is_this_machines() {
         .as_secs();
     assert!(unix_now().abs_diff(now) < 60);
 }
+
+/// #803, #824: the loop refuses words the owner refused past the broker's
+/// life, as well as those its ledger holds.
+#[test]
+fn the_loop_refuses_what_the_owner_refused_before_a_restart() {
+    let scratch = crate::api_auth::tests::scratch("memory-seat-refused");
+    let mut config = crate::api_auth::tests::owner_config(None);
+    config.vault.root = scratch.0.join("vault");
+    config.scheduler.root = scratch.0.join("schedules");
+    let proposal = crate::memory_proposal::Checked::owner("Pepper is a cat.");
+    let before = refused_now(&config, &proposal);
+    crate::memory_refused::refuse(&config.scheduler.owners(), "Pepper is a cat.").unwrap();
+    let after = refused_now(&config, &proposal);
+    let other = refused_now(
+        &config,
+        &crate::memory_proposal::Checked::owner("Pepper is a dog."),
+    );
+    assert!(!before);
+    assert!(after);
+    assert!(!other);
+}

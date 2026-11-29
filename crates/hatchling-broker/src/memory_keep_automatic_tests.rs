@@ -651,3 +651,92 @@ fn the_memory_loop_reads_what_runs_recall_and_the_days_keeps_left() {
     assert_eq!(read, [(format!("user/{id}").as_str(), "Pepper is a cat.")]);
     assert_eq!(left, MAX_AUTOMATIC_PER_DAY - 1);
 }
+
+/// #803: a memory the owner forgets has its words refused, past this
+/// broker's life. Asked again in a clean conversation, it's put on a card,
+/// never kept at once: the owner can still change their mind.
+#[test]
+fn a_forgotten_memorys_words_are_never_kept_again_without_the_owner() {
+    let (config, dir) = broker("forgotten");
+    let asked = Asked::about_owner("Pepper is a cat.");
+    let id = kept_as(&propose_in(
+        &config,
+        None,
+        "task-f1",
+        &asked,
+        in_chat(),
+        true,
+    ));
+    assert_eq!(
+        handle_kept_op(
+            &config,
+            &KeptOp::Forget {
+                id: format!("user/{id}")
+            }
+        ),
+        KeptResult::Forgotten
+    );
+    let refused = crate::memory_refused::refused(&config.scheduler.owners(), "Pepper is a cat.");
+    let again = propose_in(&config, None, "task-f2", &asked, in_chat(), true);
+    let kept = recalled(&config, RECALL_TAG);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(refused);
+    assert_eq!(again, MemoryResult::Proposed, "a card asks");
+    assert!(kept.is_empty());
+}
+
+/// #824: a memory card the owner denied, or an item they skipped on one,
+/// has its words refused past this broker's life; an item they kept
+/// doesn't.
+#[test]
+fn a_denied_or_skipped_cards_words_are_refused_past_a_restart() {
+    let (config, dir) = broker("card-refused");
+    let key = hatchling_vault::MasterKey::generate().unwrap();
+    let owners = config.scheduler.owners();
+    let decided = |task: &str, words: &[&str], decision: Decision, keep: Option<&[u32]>| {
+        for said in words {
+            assert_eq!(
+                propose_in(
+                    &config,
+                    None,
+                    task,
+                    &Asked::about_owner(said),
+                    in_chat(),
+                    false
+                ),
+                MemoryResult::Proposed
+            );
+        }
+        let board = board(&config);
+        let id = board
+            .approvals()
+            .find_run(task, crate::approvals::State::Pending, |_| true)
+            .unwrap();
+        let request = board.approvals().get(&id).unwrap();
+        crate::approval_board::decide_as_owner(
+            &config,
+            &key,
+            &id,
+            (request.revision, &request.digest),
+            decision,
+            keep,
+            1,
+        )
+        .unwrap();
+    };
+    decided("task-d1", &["They hate mornings."], Decision::Deny, None);
+    decided(
+        "task-d2",
+        &["They like tea.", "They live in Bath."],
+        Decision::Approve,
+        Some(&[0]),
+    );
+    let refused = |words: &str| crate::memory_refused::refused(&owners, words);
+    let found = [
+        refused("They hate mornings."),
+        refused("They like tea."),
+        refused("They live in Bath."),
+    ];
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(found, [true, false, true]);
+}

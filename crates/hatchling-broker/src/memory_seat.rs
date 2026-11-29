@@ -96,6 +96,14 @@ pub fn judged(
     }
 }
 
+/// Whether the owner refused `proposal`'s words: on a card, a skip or the
+/// Review page in this broker's life, or past it, or by forgetting them
+/// (#803, #824).
+fn refused_now(config: &Config, proposal: &crate::memory_proposal::Checked) -> bool {
+    crate::approval_board::board(config).refuses_memory(proposal)
+        || crate::memory_refused::refused(&config.scheduler.owners(), &proposal.content)
+}
+
 /// Seconds since the epoch.
 fn unix_now() -> u64 {
     SystemTime::now()
@@ -250,8 +258,8 @@ impl MemoryRun<'_, '_> {
                 .as_ref()
                 .map_or(true, |held| held.exposed_in(text.as_bytes()))
         };
-        let board = crate::approval_board::board(self.config);
-        let refused = |proposal: &crate::memory_proposal::Checked| board.refuses_memory(proposal);
+        let refused =
+            |proposal: &crate::memory_proposal::Checked| refused_now(self.config, proposal);
         let facts = Facts {
             given: &self.given,
             tainted,
