@@ -223,23 +223,33 @@ impl Snapshot {
         self.records.get(handle)
     }
 
-    /// Where `cited` came from, or why it can't be said to.
-    fn origin_of(&self, cited: &Cited) -> Result<Origin, String> {
-        let handle: Handle = cited
-            .handle
-            .parse()
-            .map_err(|error| format!("{:?} isn't a handle: {error}", cited.handle))?;
-        let record = self
-            .get(&handle)
-            .ok_or_else(|| format!("{handle} isn't among the records you were given"))?;
+    /// Where `cited` came from, or why it can't be said to: the rule it
+    /// breaks, by name, and how.
+    fn origin_of(&self, cited: &Cited) -> Result<Origin, (&'static str, String)> {
+        let handle: Handle = cited.handle.parse().map_err(|error| {
+            (
+                CITES_RESOLVE,
+                format!("{:?} isn't a handle: {error}", cited.handle),
+            )
+        })?;
+        let record = self.get(&handle).ok_or_else(|| {
+            (
+                CITES_RESOLVE,
+                format!("{handle} isn't among the records you were given"),
+            )
+        })?;
         if let Some(quote) = &cited.quote {
             if quote.len() > MAX_QUOTE_BYTES {
-                return Err(format!(
-                    "the quote from {handle} is over {MAX_QUOTE_BYTES} bytes"
+                return Err((
+                    QUOTE_VERBATIM,
+                    format!("the quote from {handle} is over {MAX_QUOTE_BYTES} bytes"),
                 ));
             }
             if quote.trim().is_empty() || !record.text.contains(quote.as_str()) {
-                return Err(format!("{handle} doesn't say what's quoted from it"));
+                return Err((
+                    QUOTE_VERBATIM,
+                    format!("{handle} doesn't say what's quoted from it"),
+                ));
             }
         }
         Ok(record.origin)
@@ -499,9 +509,92 @@ pub struct Checked<C> {
     pub no_change: bool,
 }
 
-/// Why an output was refused: every reason, as the repair turn says them.
+/// Why an output was refused: every reason, as the repair turn says them,
+/// each starting with the name of the rule it breaks ([`named`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refused(pub Vec<String>);
+
+/// The rule that the whole output is at most [`MAX_OUTPUT_BYTES`].
+pub const OUTPUT_FITS: &str = "output_fits";
+/// The rule that the output is the step's schema.
+pub const SCHEMA: &str = "schema";
+/// The rule of claims, or no change: one of the two.
+pub const CLAIMS_OR_NO_CHANGE: &str = "claims_or_no_change";
+/// The rule of at most [`MAX_CLAIMS`] claims.
+pub const MOST_CLAIMS: &str = "most_claims";
+/// The rule that each claim cites at least one record, at most
+/// [`MAX_CITATIONS`].
+pub const CITES: &str = "cites";
+/// The rule that each cited handle is a record the seat was given.
+pub const CITES_RESOLVE: &str = "cites_resolve";
+/// The rule that a quote is its record's own words, exactly.
+pub const QUOTE_VERBATIM: &str = "quote_verbatim";
+
+/// Every rule a seat's output is checked against, by name (#845).
+///
+/// These, and the step's own claims' ([`crate::memory_loop::Rule::name`]).
+/// A refusal says which it broke by these alone, never its reasons' text,
+/// which can quote what the model wrote.
+pub const RULES: [&str; 10] = [
+    OUTPUT_FITS,
+    SCHEMA,
+    CLAIMS_OR_NO_CHANGE,
+    MOST_CLAIMS,
+    CITES,
+    CITES_RESOLVE,
+    QUOTE_VERBATIM,
+    "merge_shape",
+    "targets_memories",
+    "words_fit",
+];
+
+/// `reason`, as breaking the rule named `rule`: what the repair turn is
+/// told, and what [`Broke::of`] reads the rule from.
+#[must_use]
+pub fn named(rule: &str, reason: &str) -> String {
+    format!("{rule}: {reason}")
+}
+
+/// Which of [`RULES`] a refusal's reasons broke, and whether any named
+/// none of them: what's said of a refused output, without its text (#845).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Broke {
+    rules: u16,
+    unknown: bool,
+}
+
+impl Broke {
+    /// The rules `reasons` name, each by the name it starts with.
+    #[must_use]
+    pub fn of(reasons: &[String]) -> Self {
+        reasons.iter().fold(Self::default(), |mut broke, reason| {
+            let name = reason.split_once(": ").map_or("", |(name, _)| name);
+            match RULES.iter().position(|rule| *rule == name) {
+                Some(at) => broke.rules |= 1_u16 << at,
+                None => broke.unknown = true,
+            }
+            broke
+        })
+    }
+
+    /// Its rules' names, in [`RULES`]' order, then `unknown` when a reason
+    /// named none of them.
+    pub fn names(self) -> impl Iterator<Item = &'static str> {
+        RULES
+            .iter()
+            .enumerate()
+            .filter(move |(at, _)| self.rules & (1_u16 << at) != 0)
+            .map(|(_, name)| *name)
+            .chain(self.unknown.then_some("unknown"))
+    }
+}
+
+impl fmt::Display for Broke {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let names: Vec<&str> = self.names().collect();
+        f.write_str(&names.join(", "))
+    }
+}
 
 /// Checks `output`, a `finish` call's JSON, against the step's claim type
 /// and `snapshot`.
@@ -515,45 +608,59 @@ pub fn check<C: Claim>(output: &str, snapshot: &Snapshot) -> Result<Checked<C>, 
     let mut reasons = Vec::new();
     // Past it, its cell couldn't print it whole (#804): said with the rest.
     if output.len() > MAX_OUTPUT_BYTES {
-        reasons.push(format!(
-            "the output is {} bytes, more than {MAX_OUTPUT_BYTES}: hand back fewer claims, or shorter ones",
-            output.len()
+        reasons.push(named(
+            OUTPUT_FITS,
+            &format!(
+                "the output is {} bytes, more than {MAX_OUTPUT_BYTES}: hand back fewer claims, or shorter ones",
+                output.len()
+            ),
         ));
     }
     let finish: Finish<C> = match serde_json::from_str(output) {
         Ok(finish) => finish,
         Err(error) => {
-            reasons.push(format!("the output isn't the step's schema: {error}"));
+            reasons.push(named(
+                SCHEMA,
+                &format!("the output isn't the step's schema: {error}"),
+            ));
             return Err(Refused(reasons));
         }
     };
     if finish.no_change && !finish.claims.is_empty() {
-        reasons.push(String::from(
+        reasons.push(named(
+            CLAIMS_OR_NO_CHANGE,
             "no_change says there's nothing, yet there are claims",
         ));
     }
     if !finish.no_change && finish.claims.is_empty() {
-        reasons.push(String::from(
+        reasons.push(named(
+            CLAIMS_OR_NO_CHANGE,
             "no claims: say no_change when there's nothing to change",
         ));
     }
     if finish.claims.len() > MAX_CLAIMS {
-        reasons.push(format!("more than {MAX_CLAIMS} claims"));
+        reasons.push(named(
+            MOST_CLAIMS,
+            &format!("more than {MAX_CLAIMS} claims"),
+        ));
     }
     let mut origins = Vec::with_capacity(finish.claims.len());
     for (at, claim) in finish.claims.iter().enumerate() {
         let cites = claim.cites();
         if cites.is_empty() {
-            reasons.push(format!("claim {at} cites nothing"));
+            reasons.push(named(CITES, &format!("claim {at} cites nothing")));
         }
         if cites.len() > MAX_CITATIONS {
-            reasons.push(format!("claim {at} cites more than {MAX_CITATIONS}"));
+            reasons.push(named(
+                CITES,
+                &format!("claim {at} cites more than {MAX_CITATIONS}"),
+            ));
         }
         let mut outside_only = true;
         for cited in cites {
             match snapshot.origin_of(cited) {
                 Ok(origin) => outside_only &= origin == Origin::Outside,
-                Err(reason) => reasons.push(format!("claim {at}: {reason}")),
+                Err((rule, reason)) => reasons.push(named(rule, &format!("claim {at}: {reason}"))),
             }
         }
         origins.push(outside_only);

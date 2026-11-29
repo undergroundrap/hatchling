@@ -47,7 +47,20 @@ fn checked(output: &str) -> Result<Checked<Note>, Refused> {
 }
 
 fn reasons(output: &str) -> Vec<String> {
-    checked(output).unwrap_err().0
+    bare(checked(output).unwrap_err().0)
+}
+
+/// `reasons` without the rule each starts by naming (#845): what the
+/// tests compare.
+fn bare(reasons: Vec<String>) -> Vec<String> {
+    reasons
+        .into_iter()
+        .map(|reason| {
+            reason
+                .split_once(": ")
+                .map_or_else(|| reason.clone(), |(_, rest)| rest.to_owned())
+        })
+        .collect()
 }
 
 #[test]
@@ -258,7 +271,7 @@ fn a_step_takes_one_repair_then_ends_with_nothing() {
     assert_eq!(
         first,
         Verdict::Repair(vec![String::from(
-            "claim 0: memory:k9 isn't among the records you were given"
+            "cites_resolve: claim 0: memory:k9 isn't among the records you were given"
         )])
     );
     assert_eq!(
@@ -612,7 +625,7 @@ fn an_output_is_held_to_what_its_cell_can_print() {
     let past = padded(MAX_OUTPUT_BYTES + 1);
     let Refused(reasons) = check::<Note>(&past, &snapshot()).unwrap_err();
     assert_eq!(
-        reasons,
+        bare(reasons),
         [format!(
             "the output is {} bytes, more than {MAX_OUTPUT_BYTES}: hand back fewer claims, or shorter ones",
             MAX_OUTPUT_BYTES + 1
@@ -724,4 +737,45 @@ fn a_refused_steps_reasons_fit_the_bound() {
         }
     );
     assert_eq!(MAX_REASON_BYTES, 512);
+}
+
+/// #845: which rules a refusal's reasons broke, by the names they start
+/// with: each once, in order, and a reason naming none of them as unknown.
+/// Never a reason's own words.
+#[test]
+fn a_refusal_says_which_rules_it_broke() {
+    let reasons = [
+        named(
+            SCHEMA,
+            "the output isn't the step's schema: invalid type: string \"Pepper\"",
+        ),
+        named(
+            QUOTE_VERBATIM,
+            "claim 0: message:c1/m1 doesn't say what's quoted from it",
+        ),
+        String::from("claim 1: no rule named"),
+        named(SCHEMA, "again"),
+        String::from("forged_rule: claim 2: anything"),
+    ];
+    let broke = Broke::of(&reasons);
+    assert_eq!(
+        broke.names().collect::<Vec<_>>(),
+        [SCHEMA, QUOTE_VERBATIM, "unknown"]
+    );
+    assert_eq!(broke.to_string(), "schema, quote_verbatim, unknown");
+    assert!(!broke.to_string().contains("Pepper"));
+    assert_eq!(Broke::of(&[]).to_string(), "");
+    assert_eq!(Broke::default(), Broke::of(&[]));
+    let every: Vec<String> = RULES.iter().map(|rule| named(rule, "x")).collect();
+    assert_eq!(Broke::of(&every).names().collect::<Vec<_>>(), RULES);
+    // The generic check names its own rules: past the bound, and not the
+    // schema at all.
+    let past = Refused(
+        check::<Note>(&padded(MAX_OUTPUT_BYTES + 1), &snapshot())
+            .unwrap_err()
+            .0,
+    );
+    assert_eq!(Broke::of(&past.0).to_string(), OUTPUT_FITS);
+    let unread = check::<Note>("not json", &snapshot()).unwrap_err();
+    assert_eq!(Broke::of(&unread.0).to_string(), SCHEMA);
 }
