@@ -2864,6 +2864,18 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                     "on"
                 ],
                 "type": "object"
+            },
+            {
+                "properties": {
+                    "op": {
+                        "const": "run_loop",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "op"
+                ],
+                "type": "object"
             }
         ]
     },

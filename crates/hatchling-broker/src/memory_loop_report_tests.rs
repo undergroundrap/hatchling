@@ -239,8 +239,14 @@ fn the_owner_runs_the_loop_now() {
     let after = hatchling_scheduler::Timestamp::now().as_second();
     let kept = clock.loops.get(LOOP).cloned().unwrap_or_default();
     assert_eq!(now.map(|report| report.on), Some(true));
-    assert!(kept.due.is_some_and(|due| (before..=after).contains(&due)), "{kept:?}");
-    assert_eq!(kept.activity, kept.due, "the owner's asking is its activity");
+    assert!(
+        kept.due.is_some_and(|due| (before..=after).contains(&due)),
+        "{kept:?}"
+    );
+    assert_eq!(
+        kept.activity, kept.due,
+        "the owner's asking is its activity"
+    );
     // Off: not made due.
     let _ = report(&config, &key, &KeptOp::SetLoop { on: false });
     crate::background_ops::SealedBackgroundStore::new(&config.scheduler.root, &key)
@@ -257,7 +263,11 @@ fn the_owner_runs_the_loop_now() {
         .unwrap();
     let kept = clock.loops.get(LOOP).cloned().unwrap_or_default();
     assert_eq!(off.map(|report| report.on), Some(false));
-    assert_eq!((kept.due, kept.activity), (None, None), "off, nothing is made due");
+    assert_eq!(
+        (kept.due, kept.activity),
+        (None, None),
+        "off, nothing is made due"
+    );
     let keyless = crate::memory_keep::handle_kept_op(&config, &KeptOp::RunLoop);
     let mut none = config;
     none.scheduler.root = std::path::PathBuf::new();
