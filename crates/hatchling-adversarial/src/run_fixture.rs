@@ -129,12 +129,7 @@ fn seat(out: &mut impl std::io::Write) -> ExitCode {
             } else {
                 hatchling_core::seat::Ended::Unfinished
             };
-            return match serde_json::to_string(&ended) {
-                Ok(line) if writeln!(out, "{line}").and_then(|()| out.flush()).is_ok() => {
-                    ExitCode::SUCCESS
-                }
-                _ => ExitCode::from(2),
-            };
+            return printed(out, &ended);
         }
         // Spun, not slept: the cell's filter has no sleep, and the clock
         // is read without a call.
@@ -158,12 +153,7 @@ fn seat(out: &mut impl std::io::Write) -> ExitCode {
         } else {
             hatchling_core::seat::Ended::Unfinished
         };
-        return match serde_json::to_string(&ended) {
-            Ok(line) if writeln!(out, "{line}").and_then(|()| out.flush()).is_ok() => {
-                ExitCode::SUCCESS
-            }
-            _ => ExitCode::from(2),
-        };
+        return printed(out, &ended);
     }
     // Claims to exactly the output budget, of what its ending escapes most:
     // quotes, then whitespace (#804).
@@ -192,12 +182,7 @@ fn seat(out: &mut impl std::io::Write) -> ExitCode {
             output,
             repaired: false,
         };
-        return match serde_json::to_string(&ended) {
-            Ok(line) if writeln!(out, "{line}").and_then(|()| out.flush()).is_ok() => {
-                ExitCode::SUCCESS
-            }
-            _ => ExitCode::from(2),
-        };
+        return printed(out, &ended);
     }
     let output = owner.map_or_else(
         || serde_json::json!({"no_change": true}),
@@ -214,7 +199,12 @@ fn seat(out: &mut impl std::io::Write) -> ExitCode {
         output: output.to_string(),
         repaired: false,
     };
-    match serde_json::to_string(&ended) {
+    printed(out, &ended)
+}
+
+/// Prints how a seat's step ended, as its cell does: one JSON line.
+fn printed(out: &mut impl std::io::Write, ended: &hatchling_core::seat::Ended) -> ExitCode {
+    match serde_json::to_string(ended) {
         Ok(line) if writeln!(out, "{line}").and_then(|()| out.flush()).is_ok() => ExitCode::SUCCESS,
         _ => ExitCode::from(2),
     }

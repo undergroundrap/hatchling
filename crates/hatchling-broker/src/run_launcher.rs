@@ -494,10 +494,10 @@ pub fn seat_request(config: &Config, name: &str, missed: bool) -> RunRequest {
     }
 }
 
-/// What a seat's run may do (#831): reach the server its model is on, and
-/// nothing else, when the operator's egress grants that server. No vault,
-/// memory, goals or channel: a seat reads what it's handed and calls its
-/// model.
+/// What a seat's run may do (#831): reach its model's server, and nothing else.
+///
+/// Only when the operator's egress grants that server. No vault, memory,
+/// goals or channel: a seat reads what it's handed and calls its model.
 #[must_use]
 pub fn seat_grants(config: &Config) -> Vec<ScheduleGrant> {
     crate::model_choice::server(&config.scheduler)

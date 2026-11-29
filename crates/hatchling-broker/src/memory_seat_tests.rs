@@ -189,7 +189,7 @@ fn a_seat_runs_as_a_scheduled_run_reaching_only_its_model() {
     let mut config = crate::api_auth::tests::owner_config(None);
     config.scheduler.root = std::path::PathBuf::from("/var/lib/hatchling/schedules");
     config.scheduler.model_endpoint = Some(String::from("http://localhost:11434/v1"));
-    let model = crate::ScheduleGrant::Egress {
+    let model = hatchling_core::ScheduleGrant::Egress {
         destination: String::from("localhost:11434"),
     };
     // Not granted by the operator: nothing.
@@ -209,10 +209,6 @@ fn a_seat_runs_as_a_scheduled_run_reaching_only_its_model() {
     assert!(request.missed);
     assert!(!request.chat);
     assert!(request.history.is_empty() && request.earlier.is_empty() && request.records.is_empty());
-    // With no model server, nothing.
-    let mut none = config.clone();
-    none.scheduler.model_endpoint = None;
-    assert!(crate::run_launcher::seat_grants(&none).is_empty());
     let scoped = crate::run_launcher::scoped_config(
         &config,
         &request,
@@ -235,6 +231,9 @@ fn a_seat_runs_as_a_scheduled_run_reaching_only_its_model() {
     assert_eq!(seat.egress.grants, [String::from("localhost:11434")]);
     assert!(seat.goals.grants.is_empty());
     assert!(seat.channels.is_empty());
+    // With no model server, nothing.
+    config.scheduler.model_endpoint = None;
+    assert!(crate::run_launcher::seat_grants(&config).is_empty());
 }
 
 #[test]
