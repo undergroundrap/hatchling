@@ -114,8 +114,38 @@ impl Checked {
 pub enum Unfit {
     /// Its words are empty, too long, or hold control characters.
     Words,
-    /// What the agent is told to change.
+    /// What the agent is told to change. Never the proposal's own words:
+    /// the log says it too (#834).
     Said(String),
+    /// It names a day relative to today: the phrase, from its own words.
+    Dated(String),
+}
+
+/// What [`Unfit::Words`] is said as.
+const UNFIT_WORDS: &str = "its words are empty, too long, or hold control characters";
+
+impl Unfit {
+    /// What the agent is told: what to change.
+    #[must_use]
+    pub fn told(&self) -> String {
+        match self {
+            Self::Words => String::from(UNFIT_WORDS),
+            Self::Said(said) => said.clone(),
+            Self::Dated(phrase) => format!(
+                "“{phrase}” means a different day next week: name the calendar date instead, as YYYY-MM-DD"
+            ),
+        }
+    }
+
+    /// What the log says of it (#834): never the proposal's own words.
+    #[must_use]
+    pub fn logged(&self) -> &str {
+        match self {
+            Self::Words => UNFIT_WORDS,
+            Self::Said(said) => said,
+            Self::Dated(_) => "it names a day relative to today",
+        }
+    }
 }
 
 /// Checks `asked`, today being the day of `now_secs`.
@@ -153,9 +183,7 @@ pub fn check(asked: &Asked<'_>, now_secs: u64) -> Result<Checked, Unfit> {
         .flatten()
     {
         if let Some(phrase) = relative_date(text) {
-            return Err(Unfit::Said(format!(
-                "“{phrase}” means a different day next week: name the calendar date instead, as YYYY-MM-DD"
-            )));
+            return Err(Unfit::Dated(phrase));
         }
     }
     let check_by = match asked.check_by.map(str::trim) {
@@ -463,35 +491,33 @@ mod tests {
             ("Busy last month.", "last month"),
             ("Back the coming Monday.", "coming monday"),
         ] {
-            let message = format!(
-                "“{phrase}” means a different day next week: name the calendar date instead, as YYYY-MM-DD"
-            );
+            let message = Unfit::Dated(String::from(phrase));
             assert_eq!(
                 check(&Asked::about_owner(text), NOW),
-                Err(Unfit::Said(message.clone())),
+                Err(message.clone()),
                 "{text}"
             );
+            // The agent is told the phrase; the log never says it (#834).
+            assert_eq!(
+                message.told(),
+                format!(
+                    "“{phrase}” means a different day next week: name the calendar date instead, as YYYY-MM-DD"
+                )
+            );
+            assert_eq!(message.logged(), "it names a day relative to today");
             let guidance = Asked {
                 kind: Some("guidance"),
                 why: Some(text),
                 how_to_apply: Some("Always."),
                 ..Asked::about_owner("Remind them.")
             };
-            assert_eq!(
-                check(&guidance, NOW),
-                Err(Unfit::Said(message.clone())),
-                "why: {text}"
-            );
+            assert_eq!(check(&guidance, NOW), Err(message.clone()), "why: {text}");
             let applied = Asked {
                 why: Some("They asked."),
                 how_to_apply: Some(text),
                 ..guidance
             };
-            assert_eq!(
-                check(&applied, NOW),
-                Err(Unfit::Said(message)),
-                "how: {text}"
-            );
+            assert_eq!(check(&applied, NOW), Err(message), "how: {text}");
         }
         for fine in [
             "Their dentist is on 2026-12-03.",

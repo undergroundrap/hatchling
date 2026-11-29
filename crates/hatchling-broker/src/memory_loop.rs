@@ -522,7 +522,7 @@ fn proposal_of(
 ) -> Result<crate::memory_proposal::Checked, Dropped> {
     let proposal =
         crate::memory_proposal::check(asked, facts.now).map_err(|unfit| match unfit {
-            Unfit::Words | Unfit::Said(_) => Dropped::Unfit,
+            Unfit::Words | Unfit::Said(_) | Unfit::Dated(_) => Dropped::Unfit,
         })?;
     if (facts.holds_secret)(&proposal.content) {
         return Err(Dropped::Secret);

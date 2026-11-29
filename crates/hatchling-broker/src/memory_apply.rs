@@ -267,6 +267,16 @@ pub fn apply(
     now: u64,
 ) -> Applied {
     let mut applied = Applied::default();
+    // Each claim dropped says why in the log (#834), never its words.
+    for each in judged {
+        if let Verdict::Drop(reason) = each.verdict {
+            tracing::info!(
+                claim = claim_said(&each.claim),
+                ?reason,
+                "the memory loop dropped a claim"
+            );
+        }
+    }
     let Ok((principal, store)) = crate::memory_keep::open(config) else {
         // Nothing can be written: each claim that would be is a failure.
         for each in judged {
@@ -514,6 +524,16 @@ enum Target {
     Changed,
     /// Not one the snapshot was made of, or it can't be read.
     Unknown,
+}
+
+/// What a claim is, as the log says it: what it does, and a keep's kind.
+fn claim_said(claim: &LoopClaim) -> String {
+    match claim {
+        LoopClaim::Merge { .. } => String::from("merge"),
+        LoopClaim::Correct { .. } => String::from("correct"),
+        LoopClaim::Check { .. } => String::from("check"),
+        LoopClaim::Keep { kind, .. } => format!("keep ({kind:?})"),
+    }
 }
 
 #[cfg(test)]

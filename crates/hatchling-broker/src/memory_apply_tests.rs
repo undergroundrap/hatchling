@@ -303,8 +303,22 @@ fn what_waits_goes_to_the_owners_page_and_a_drop_writes_nothing() {
         {"claim": "keep", "words": "The owner likes tea.", "kind": "owner",
          "cites": [{"handle": "message:chat/1-agent", "quote": "Noted."}]},
     ]);
-    // The conversation read from outside: the keep waits.
-    let counts = applied(&config, &key, &judging(&config, &exchanges, &claims, true));
+    // The conversation read from outside: the keep waits. The drop says
+    // why in the log, and never its words (#834).
+    let mut counts = Applied::default();
+    let logged = crate::test_log::captured(|| {
+        counts = applied(&config, &key, &judging(&config, &exchanges, &claims, true));
+    });
+    assert!(
+        logged.contains("the memory loop dropped a claim")
+            && logged.contains("claim=\"keep (Owner)\"")
+            && logged.contains("reason=NotTheOwners"),
+        "{logged}"
+    );
+    assert!(
+        !logged.contains("likes tea") && !logged.contains("Noted"),
+        "{logged}"
+    );
     let waiting = crate::review_queue::list(&config.scheduler.owners(), &key).unwrap();
     let words = crate::memory_keep::recalled(&config, now()).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
