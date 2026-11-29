@@ -233,6 +233,73 @@ pub enum Dropped {
     LosesWords,
     /// Past what one run may do of its kind.
     TooMany,
+    /// The owner's words it quotes don't say what it keeps (#805).
+    Unsupported,
+}
+
+/// The fewest words the owner's quoted words come to, for a keep or a
+/// correction they support (#805): "Thanks." supports nothing.
+pub const MIN_SUPPORT_WORDS: usize = 3;
+
+/// What the owner said, quoted in `cites` from their own messages, as one
+/// text: what a keep or a correction rests on.
+fn owners_quotes(cites: &[hatchling_core::seat::Cited], snapshot: &Snapshot) -> String {
+    cites
+        .iter()
+        .filter(|cited| {
+            cited
+                .handle
+                .parse::<Handle>()
+                .ok()
+                .filter(|handle| matches!(handle, Handle::Message { .. }))
+                .and_then(|handle| snapshot.get(&handle))
+                .is_some_and(|record| record.origin == Origin::Owner)
+        })
+        .filter_map(|cited| cited.quote.as_deref())
+        .fold(String::new(), |mut all, quote| {
+            all.push(' ');
+            all.push_str(quote);
+            all
+        })
+}
+
+/// Whether the owner's `quoted` words support `words` (#805), by code:
+///
+/// - they're at least [`MIN_SUPPORT_WORDS`] words;
+/// - every name and number in `words` (a capitalized word after the first,
+///   a word with a digit) is in them, since that's what poisoning changes;
+/// - at least half of `words`' terms are in them (rounded up), the rest
+///   being the third person a memory is written in.
+fn supports(quoted: &str, words: &str) -> bool {
+    let lower = |word: &str| word.to_lowercase();
+    let said: std::collections::BTreeSet<String> = quoted
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(lower)
+        .collect();
+    let count = quoted.split_whitespace().count();
+    if count < MIN_SUPPORT_WORDS {
+        return false;
+    }
+    // A word every memory shares ("My", "The") isn't a name.
+    let names_and_numbers = words
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .skip(1)
+        .filter(|word| {
+            word.chars().any(|c| c.is_ascii_digit())
+                || word.chars().next().is_some_and(char::is_uppercase)
+        })
+        .map(lower)
+        .filter(|word| terms(word).len() == 1);
+    for word in names_and_numbers {
+        if !said.contains(&word) {
+            return false;
+        }
+    }
+    let kept = terms(words);
+    let found = kept.iter().filter(|term| said.contains(*term)).count();
+    found * 2 >= kept.len()
 }
 
 /// The most merges one run applies.
@@ -379,6 +446,9 @@ fn judge_correct(
     if !quotes_the_owner(cites, snapshot) {
         return (Verdict::Drop(Dropped::NotTheOwners), None);
     }
+    if !supports(&owners_quotes(cites, snapshot), words) {
+        return (Verdict::Drop(Dropped::Unsupported), None);
+    }
     let record = old.record.as_ref();
     let kind = record.and_then(|record| record.kind);
     let asked = Asked {
@@ -426,6 +496,9 @@ fn judge_keep(
 ) -> Ruling {
     if !quotes_the_owner(cites, snapshot) {
         return (Verdict::Drop(Dropped::NotTheOwners), None);
+    }
+    if !supports(&owners_quotes(cites, snapshot), asked.content) {
+        return (Verdict::Drop(Dropped::Unsupported), None);
     }
     let proposal = match proposal_of(asked, facts) {
         Ok(proposal) => proposal,
