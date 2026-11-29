@@ -107,8 +107,11 @@ function appendLoop(ctx: AppContext, page: HTMLElement): void {
             page.append(h('p', { class: 'notice muted' }, 'Hatchling couldn’t say what the memory loop last did.'));
         return;
     }
-    page.append(h('div', { class: 'settings-group memory-loop' }, h('p', { class: 'memory-loop-report' }, loop.said), toggle('Tidy memory in the background', loop.on, (on) => {
-        void port.setLoop(on).then((result) => { ctx.toast(result.message, !result.ok); ctx.render(); });
+    const said = (result: CommandResult): void => { ctx.toast(result.message, !result.ok); ctx.render(); };
+    // Run it now (#846), not an hour after the last chat: only while it's on.
+    const now = loop.on ? h('div', { class: 'action-row' }, button('Tidy now', () => { void port.runLoop().then(said); }, { variant: 'secondary', id: 'memory-loop-now' })) : null;
+    page.append(h('div', { class: 'settings-group memory-loop' }, h('p', { class: 'memory-loop-report' }, loop.said), now, toggle('Tidy memory in the background', loop.on, (on) => {
+        void port.setLoop(on).then(said);
     }, 'An hour after you last chat, Hatchling merges duplicates, corrects what you’ve changed and asks about what may be out of date. Off, it does none of it.')));
 }
 /**

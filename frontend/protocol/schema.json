@@ -5729,6 +5729,19 @@
             "on"
           ],
           "type": "object"
+        },
+        {
+          "description": "Run the memory loop now (v22, #846): at the clock's next tick,\nunder its usual rules. The owner's alone.",
+          "properties": {
+            "op": {
+              "const": "run_loop",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -17705,7 +17718,7 @@
       "frontend_newer": "frontend v{frontend} needs broker ≥ v{frontend}; broker is v{backend} — restart the broker to update"
     },
     "session_protocol": 40,
-    "ui_schema_version": 21
+    "ui_schema_version": 22
   },
   "x-roots": {
     "ActivityEvent": {

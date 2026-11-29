@@ -125,6 +125,20 @@ test('the memory loop is switched only by the owner, and every answer is said', 
     assert.equal(live.loop().on, true);
     assert.equal(changes(), 2);
 });
+test('the memory loop is run now only by the owner, and every answer is said (#846)', async () => {
+    const { client, live, changes } = surface([looped({ on: true }), looped({ on: false }), memory({ result: 'failed' }), memory({ result: 'mode', mode: 'ask' }), { kind: 'answered', result: { result: 'refused', reason: 'not_granted' } }]);
+    assert.deepEqual(await live.runLoop(), { ok: true, message: 'The memory loop runs within a minute, once no chat is answering. Its report here says what it did.' });
+    assert.deepEqual(client.sent.at(-1), { action: 'manage_memory', op: { op: 'run_loop' } });
+    assert.equal(live.loop().kind, 'read');
+    assert.equal(changes(), 1);
+    // Off, it isn't run: the owner is told to turn it on.
+    assert.deepEqual(await live.runLoop(), { ok: false, message: 'The memory loop is off: turn it on to tidy now.' });
+    assert.equal(live.loop().on, false);
+    assert.deepEqual(await live.runLoop(), { ok: false, message: 'Hatchling couldn’t change your memory. Its log says why.' });
+    assert.match((await live.runLoop()).message, /something else/);
+    assert.equal((await live.runLoop()).message, 'This connection may not change your memory.');
+    assert.equal(changes(), 2);
+});
 test('the memory loop not read, or no memory, is said as such', async () => {
     const { live } = surface([listed(), moded('ask'), memory({ result: 'off' }), listed(), moded('ask'), { kind: 'unsent', detail: 'Not connected.' }]);
     await live.retry();
