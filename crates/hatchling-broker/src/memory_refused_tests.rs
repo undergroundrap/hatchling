@@ -95,13 +95,13 @@ fn with_no_place_to_keep_them_nothing_is_refused_here() {
 #[test]
 fn a_file_that_cant_be_opened_refuses_everything() {
     // Its directory is a file: opening it fails, and not for want of it.
-    let (scheduler, _scratch) = scheduler("not-a-dir");
-    let dir = scheduler.owner_dir();
+    let (not_a_dir, _first) = scheduler("not-a-dir");
+    let dir = not_a_dir.owner_dir();
     std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
     std::fs::write(&dir, b"a file, not a directory").unwrap();
-    assert!(refused(&scheduler, "Anything at all."));
+    assert!(refused(&not_a_dir, "Anything at all."));
     // The file is a directory: it opens, and doesn't read.
-    let (scheduler, _scratch) = scheduler("a-dir");
-    std::fs::create_dir_all(scheduler.owner_dir().join(REFUSED_FILE)).unwrap();
-    assert!(refused(&scheduler, "Anything at all."));
+    let (a_dir, _second) = scheduler("a-dir");
+    std::fs::create_dir_all(a_dir.owner_dir().join(REFUSED_FILE)).unwrap();
+    assert!(refused(&a_dir, "Anything at all."));
 }
