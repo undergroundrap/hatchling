@@ -38,4 +38,19 @@ A store of the words the owner refused (`hatchling_broker::memory_refused`):
 
 ## The gate
 
-GATE-RESULTS
+On the sandbox, after a green pre-flight on each tree (fmt, clippy on 1.98.1 and 1.85.0, and the tests of core, memory, the broker, the agent and the run cells):
+
+- The whole workspace's tests: 4836 passed, 0 failed. `hatchling-dev audit`: all checks passed.
+- **Hand-breaks**, each caught:
+  - forgetting refusing nothing;
+  - a rejection not kept past a restart;
+  - an automatic keep ignoring refusals;
+  - a card's no not kept past a restart;
+  - a skipped item not refused;
+  - an unreadable file refusing nothing;
+  - the oldest refusal not let go;
+  - the loop ignoring refusals past a restart.
+- **Mutation** on the broker's changed lines, its unit tests: 39 mutants, 27 caught, 5 unviable, 7 missed.
+  - Five were the refusal file's read: no test had a file that can't be opened for a reason other than its absence, or a valid file at its size bound and one byte past it. Tests do now.
+  - Two were the memory loop's judging, which only the run cell tests reach, and this pass ran the unit tests.
+  - All seven, applied by hand on the tree with the new tests, are caught: the five by `memory_refused`'s tests, the two by `tests/schedule_run.rs`.
