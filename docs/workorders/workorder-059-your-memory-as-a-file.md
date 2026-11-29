@@ -125,7 +125,7 @@ Each slice commits its evidence under `docs/evidence/`.
 ## Notes
 
 - **Asked for by the maintainer on 2026-11-29,** from the demo's MEMORY cover. The Memory page stays the place for what waits, the loop and the mode.
-- **Open questions for the maintainer:**
-  1. **How a bullet keeps its id.** A hidden reference is the proposal. The other choice, one row per memory in a list editor, is safer to parse but isn't a file.
-  2. **Whether `why` and `how_to_apply` show in the document** (as indented lines under the bullet) or only on the Memory page.
-  3. **Whether the owner's edits count in the day's 20** (WO-057). The proposal: they don't, since the limit is on what's kept without the owner asking.
+- **The maintainer's decisions (2026-11-29): approved as proposed,** with the UI v23 wire shape above:
+  1. **A bullet keeps its memory's id in a hidden reference.** The editor keeps it, and rendering hides it.
+  2. **`why` and `how_to_apply` stay on the Memory page.** The document holds each memory's words only, so it reads as a file and parses simply. A changed bullet keeps its memory's reasons.
+  3. **The owner's edits don't count in the day's 20** (WO-057). The limit is on what's kept without the owner asking.
