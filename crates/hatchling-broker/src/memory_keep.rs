@@ -175,7 +175,8 @@ pub fn propose_in(
     // The owner's, whether this is the broker or one of its runs.
     let automatic = crate::memory_mode::mode(&config.scheduler.owners())
         == crate::memory_mode::Mode::Automatic
-        && !board(config).refuses_memory(&proposal);
+        && !board(config).refuses_memory(&proposal)
+        && !crate::memory_refused::refused(&config.scheduler.owners(), &proposal.content);
     if automatic
         && clean
         && open(config).is_ok_and(|(principal, store)| {
@@ -413,6 +414,7 @@ pub fn reviewed(
     };
     if item.state != hatchling_core::ui::ReviewState::Approved {
         board(config).deny_memory(&waiting.proposal);
+        crate::memory_refused::refuse_logged(&config.scheduler.owners(), &waiting.proposal.content);
         return;
     }
     let now = SystemTime::now()
@@ -683,8 +685,19 @@ pub fn handle_kept_op(config: &Config, op: &KeptOp) -> KeptResult {
             let Some((scope, id)) = parse_kept_id(id, &principal) else {
                 return KeptResult::NotFound;
             };
+            // What it said, so its words are refused once it's gone (#803).
+            let said = store
+                .recall(&principal, &scope, &id, now)
+                .ok()
+                .flatten()
+                .map(|item| item.content);
             match store.remove(&principal, &scope, &id) {
-                Ok(true) => KeptResult::Forgotten,
+                Ok(true) => {
+                    if let Some(said) = said {
+                        crate::memory_refused::refuse_logged(&config.scheduler.owners(), &said);
+                    }
+                    KeptResult::Forgotten
+                }
                 Ok(false) => KeptResult::NotFound,
                 Err(error) => {
                     tracing::error!(%error, "a kept memory couldn't be forgotten");

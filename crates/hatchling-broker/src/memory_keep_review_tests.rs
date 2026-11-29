@@ -209,6 +209,11 @@ fn rejected_on_the_review_page_its_words_are_refused_from_then_on() {
     let item = listed(&config, &key).into_iter().next().unwrap();
     decide(&config, &key, &item, false);
     assert!(recalled(&config, RECALL_TAG).is_empty());
+    // Kept past this broker's life (#824).
+    assert!(crate::memory_refused::refused(
+        &config.scheduler.owners(),
+        "They hate mornings."
+    ));
     // Not kept at once in a clean conversation, nor asked again.
     for clean in [true, false] {
         assert!(

@@ -122,6 +122,7 @@ pub mod memory_loop;
 pub mod memory_mode;
 pub mod memory_ops;
 pub mod memory_proposal;
+pub mod memory_refused;
 pub mod memory_sealed;
 pub mod memory_seat;
 pub mod model_choice;

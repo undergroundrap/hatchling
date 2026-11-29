@@ -261,6 +261,22 @@ pub fn decide_as_owner(
 ) -> Result<OwnerDecision, DecisionRejection> {
     let board = board(config);
     let decided = board.decide_items(id, revision, digest, decision, keep, now)?;
+    // A memory card's words the owner said no to, or skipped, are refused
+    // past this broker's life (#824).
+    if let Some(Approved::Memory(card)) =
+        board.approvals.get(id).map(|request| request.run().clone())
+    {
+        let denied = matches!(decision, Decision::Deny);
+        let skipped = card.items().enumerate().filter(|(place, _)| {
+            denied
+                || keep.is_some_and(|keep| {
+                    u32::try_from(*place).map_or(true, |place| !keep.contains(&place))
+                })
+        });
+        for (_, item) in skipped {
+            crate::memory_refused::refuse_logged(&config.scheduler.owners(), &item.content);
+        }
+    }
     let site = board
         .approvals
         .get(id)
