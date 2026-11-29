@@ -227,7 +227,7 @@ test('Markdown allows safe explicit URLs, rejects code schemes, controls, and re
         assert.equal(safeLink(value), null, value);
 });
 test('authored Lottie documents have bounded frame counts and no external images or expressions', () => {
-    assert.equal(Object.keys(animationLibrary).length, 8);
+    assert.equal(Object.keys(animationLibrary).length, 9);
     for (const [name, animation] of Object.entries(animationLibrary)) {
         assert.equal(animation.fr, 60);
         assert.equal(animation.w, 24);

@@ -5,7 +5,7 @@ const players = new Map<SVGSVGElement, IconAnimation>();
 /** Original Lottie-format assets, with a small typed SVG player. Never uses the reference vector data. */
 export function bindIconMotion(button: HTMLButtonElement, playOnMount = false): void {
     const fallback = button.querySelector('svg');
-    const name = (['chat', 'feed', 'goal', 'idea', 'library', 'search', 'arrow', 'spark'] satisfies IconName[]).find((key) => fallback?.classList.contains(`glyph-${key}`));
+    const name = (['chat', 'feed', 'goal', 'idea', 'library', 'memory', 'search', 'arrow', 'spark'] satisfies IconName[]).find((key) => fallback?.classList.contains(`glyph-${key}`));
     const data = name ? animationLibrary[name] : undefined;
     if (!fallback || !name || !data)
         return;

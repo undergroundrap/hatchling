@@ -3,7 +3,7 @@ import { h, valueOf } from '../components/dom.js';
 import { button, field, markdown, textareaField } from '../components/ui.js';
 const shortcuts = [
     ['Search', 'Ctrl / ⌘ K'], ['Settings', 'Ctrl / ⌘ ,'], ['Keyboard shortcuts', 'Ctrl / ⌘ /'],
-    ['Sample workflows', 'Ctrl / ⌘ Shift D'], ['Switch main area', 'Alt 1–6'], ['Send message', 'Enter'], ['New line', 'Shift Enter'], ['Close menu or window', 'Escape'],
+    ['Sample workflows', 'Ctrl / ⌘ Shift D'], ['Switch main area', 'Alt 1–7'], ['Send message', 'Enter'], ['New line', 'Shift Enter'], ['Close menu or window', 'Escape'],
 ];
 export function openShortcuts(ctx: AppContext): void {
     const body = h('div', { class: 'shortcut-list' }, ...shortcuts.filter(([name]) => !(ctx.state.mode === 'live' && name === 'Sample workflows')).map(([name, keys]) => h('div', {}, h('span', {}, name ?? ''), h('kbd', {}, keys ?? ''))));
