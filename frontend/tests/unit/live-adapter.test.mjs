@@ -518,7 +518,7 @@ test('a Library name is plain ASCII, bounded, and never hidden', () => {
 test('a run\'s trail is a thread of its own: a row per tool by how its uses ended, and the model\'s calls', () => {
     const { transport, adapter } = connected();
     const tally = (tool, done, asked, refused, failed) => ({ tool, done, asked, refused, failed });
-    const summary = (seq, chat, tools, calls, refused = 0) => sampleEvent(seq, seq, { kind: 'activity', state: 'success', event: { event: 'run_summary', event_id: `session-${seq}:summary`, run_id: `session-${seq}`, ts: sampleTime(seq), cell_id: `run-${seq}`, chat, tools, model_calls: calls, model_calls_refused: refused, peak_input_tokens: 5432, output_tokens: 310 } });
+    const summary = (seq, chat, tools, calls, refused = 0, refusals) => sampleEvent(seq, seq, { kind: 'activity', state: 'success', event: { event: 'run_summary', event_id: `session-${seq}:summary`, run_id: `session-${seq}`, ts: sampleTime(seq), cell_id: `run-${seq}`, chat, tools, model_calls: calls, model_calls_refused: refused, peak_input_tokens: 5432, output_tokens: 310, ...(refusals ? { refusals } : {}) } });
     const tools = [tally('goals_read', 1, 0, 0, 0), tally('memory_propose', 0, 1, 1, 0), tally('web_page', 0, 0, 1, 1)];
     replay(transport, [summary(1, true, tools, 3), summary(2, false, [], 1, 2), summary(1, true, tools, 3)]);
     const threads = adapter.getSnapshot().threads;
@@ -547,6 +547,17 @@ test('a run\'s trail is a thread of its own: a row per tool by how its uses ende
     const refusedOnly = none.adapter.getSnapshot().threads[0].lanes[0].rows[0];
     assert.equal(refusedOnly.subtitle, 'No model call answered · 1 refused at your usage limit');
     assert.equal(refusedOnly.report, 'The run made 0 model calls, as the model server reported them. Hatchling refused 1 call past a usage limit you set.');
+    // v20 (#834): why a use was refused or failed, as Hatchling said it, under
+    // its own tool's row only; a summary from before says none.
+    const kept = "it's already kept: the agent is given it in every run";
+    const dated = 'it names a day relative to today';
+    const why = connected();
+    const refused = [tally('memory_propose', 0, 0, 2, 1), tally('goals_read', 1, 0, 0, 0)];
+    replay(why.transport, [summary(4, true, refused, 1, 0, [{ tool: 'memory_propose', reason: kept }, { tool: 'memory_propose', reason: dated }])]);
+    const [proposed, read] = why.adapter.getSnapshot().threads[0].lanes[0].rows;
+    assert.equal(proposed.subtitle, `2 refused · 1 failed: ${kept}; ${dated}`);
+    assert.equal(proposed.report, `Asked to remember something: 2 refused · 1 failed. Why, as Hatchling said it: ${kept}; ${dated}. Hatchling counted each use as it answered it, never from what the agent said.`);
+    assert.deepEqual([read.subtitle, read.report], ['1 done', 'Read your goals: 1 done. Hatchling counted each use as it answered it, never from what the agent said.']);
 });
 test('interrupted and partial render distinctly from failure and success; the existing two are unchanged', () => {
     // The pre- rendering, which the e2e suites and screenshots pin.

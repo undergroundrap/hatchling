@@ -64,6 +64,6 @@ pub use secret::{MAX_SECRET_BYTES, SecretB64, decode as decode_secret, encode as
 pub use subagent::{
     ActivityEvent, ChildEnvelope, ChildFailure, ChildOutcome, ChildReport, ChildVerdict,
     FileInEnded, FileOutEnded, SubagentEvent, SubagentOp, SubagentRefusal, SubagentResult,
-    ToolTally, ToolUse, grant_label, parse_grant_label,
+    ToolRefusal, ToolTally, ToolUse, grant_label, parse_grant_label,
 };
 pub use types::{CapabilityName, CellId, PeerPid, PeerUid, SecretName, SocketPath};

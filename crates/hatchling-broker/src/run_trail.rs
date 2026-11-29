@@ -20,11 +20,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use hatchling_core::subagent::{MAX_REFUSAL_BYTES, MAX_REFUSALS};
 use hatchling_core::{
     ActivityEvent, ArtifactResult, BrowserResult, ChannelOp, ChannelResult, EgressOp, EgressResult,
     GoalsResult, HookResult, MemoryOp, MemoryResult, QueryOp, QueryResult, RoomResult, ScheduleOp,
     ScheduleResult, SessionRequest, SessionResponse, SkillResult, SpaceResult, SubagentEvent,
-    SubagentResult, SuggestResult, ToolTally, ToolUse, VaultResult, WebOp, WebResult,
+    SubagentResult, SuggestResult, ToolRefusal, ToolTally, ToolUse, VaultResult, WebOp, WebResult,
 };
 
 /// How one use of a tool ended.
@@ -66,6 +67,8 @@ pub struct Trail {
     /// [`crate::model_window::is_loaded`].
     loaded: fn(&str, &str) -> Option<bool>,
     tools: Vec<ToolTally>,
+    /// Why uses were refused or failed, as the broker says it (#834).
+    refusals: Vec<ToolRefusal>,
     model_calls: u32,
     model_calls_refused: u32,
     peak_input_tokens: u64,
@@ -112,6 +115,7 @@ impl Trail {
             memory: crate::model_window::memory,
             loaded: crate::model_window::is_loaded,
             tools: Vec::new(),
+            refusals: Vec::new(),
             model_calls: 0,
             model_calls_refused: 0,
             peak_input_tokens: 0,
@@ -355,6 +359,22 @@ impl Trail {
             Ending::Failed => &mut tally.failed,
         };
         *count = count.saturating_add(1);
+        if matches!(ending, Ending::Refused | Ending::Failed) {
+            self.why(tool, response);
+        }
+    }
+
+    /// Keeps why a use of `tool` answered with `response` was refused or
+    /// failed, when the broker has words for it ([`said_of`]): each reason
+    /// once per tool, at most [`MAX_REFUSALS`].
+    fn why(&mut self, tool: ToolUse, response: &SessionResponse) {
+        let Some(reason) = said_of(response) else {
+            return;
+        };
+        let refusal = ToolRefusal { tool, reason };
+        if self.refusals.len() < MAX_REFUSALS && !self.refusals.contains(&refusal) {
+            self.refusals.push(refusal);
+        }
     }
 
     /// Notes a model call answered, with the tokens it read and wrote as
@@ -374,6 +394,7 @@ impl Trail {
                 cell_id: self.cell_id.clone(),
                 chat: self.chat,
                 tools: self.tools.clone(),
+                refusals: self.refusals.clone(),
                 model_calls: self.model_calls,
                 model_calls_refused: self.model_calls_refused,
                 peak_input_tokens: self.peak_input_tokens,
@@ -470,6 +491,28 @@ pub fn tool_of(request: &SessionRequest) -> Option<ToolUse> {
         SessionRequest::Suggest(_) => ToolUse::IdeaSuggest,
         SessionRequest::Room(_) => ToolUse::Room,
     })
+}
+
+/// Why a use answered with `response` was refused or failed, in the
+/// broker's own words (#834).
+///
+/// Never what the call carried, and within [`MAX_REFUSAL_BYTES`]. None
+/// when it has none to give: only a memory use's are said, so far.
+#[must_use]
+pub fn said_of(response: &SessionResponse) -> Option<String> {
+    let SessionResponse::Memory(result) = response else {
+        return None;
+    };
+    let said = crate::memory_keep::said_of(result)?;
+    // The last character's end within the bound: a bounded scan, never a
+    // search back that could run on.
+    let end = said
+        .char_indices()
+        .map(|(at, c)| at.saturating_add(c.len_utf8()))
+        .take_while(|end| *end <= MAX_REFUSAL_BYTES)
+        .last()
+        .unwrap_or(0);
+    said.get(..end).map(str::to_owned)
 }
 
 /// How the use `response` answers ended.
@@ -1183,6 +1226,10 @@ mod tests {
                 ],
                 model_calls: 3,
                 model_calls_refused: 1,
+                refusals: vec![ToolRefusal {
+                    tool: ToolUse::MemoryPropose,
+                    reason: s("paused"),
+                }],
                 peak_input_tokens: 5400,
                 output_tokens: 320,
                 context_window: None,
@@ -1192,6 +1239,91 @@ mod tests {
                 chat_id: None,
                 context_parts: None,
             })
+        );
+    }
+
+    /// #834: why a use was refused or failed, in the broker's own words: a
+    /// memory proposal's reason as the agent was told it, but never the
+    /// agent's own words; each once per tool, within its bounds.
+    #[test]
+    fn a_trail_says_why_a_use_was_refused_never_its_words() {
+        let unasked =
+            |reason: &str| SessionResponse::Memory(MemoryResult::Unasked { reason: s(reason) });
+        let refusals = |trail: &Trail| {
+            let Some(SubagentEvent::RunSummary { refusals, .. }) = trail.summary() else {
+                unreachable!("a run's summary");
+            };
+            refusals
+        };
+        let said = |tool, reason: &str| ToolRefusal {
+            tool,
+            reason: s(reason),
+        };
+        let memory = Some(ToolUse::MemoryPropose);
+        let kept = "it's already kept: the agent is given it in every run";
+        let mut trail = Trail::new(None, "session-1", "run-1");
+        trail.note(memory, &unasked(kept));
+        trail.note(memory, &unasked(kept));
+        trail.note(
+            memory,
+            &unasked(
+                "“next thursday” means a different day next week: name the calendar date instead, as YYYY-MM-DD",
+            ),
+        );
+        trail.note(
+            memory,
+            &unasked(
+                "no memory the owner approved is recalled with the id user/plan-for-tuesday: name one by the id it's recalled with",
+            ),
+        );
+        trail.note(
+            Some(ToolUse::MemoryRecall),
+            &SessionResponse::Memory(MemoryResult::Denied),
+        );
+        trail.note(memory, &SessionResponse::Memory(MemoryResult::MemoryError));
+        // Neither refused nor failed, or no words for it: nothing said.
+        trail.note(memory, &SessionResponse::Memory(MemoryResult::Proposed));
+        trail.note(
+            Some(ToolUse::Network),
+            &SessionResponse::Egress(EgressResult::Denied),
+        );
+        assert_eq!(
+            refusals(&trail),
+            [
+                said(ToolUse::MemoryPropose, kept),
+                said(ToolUse::MemoryPropose, "it names a day relative to today"),
+                said(
+                    ToolUse::MemoryPropose,
+                    "it corrects no memory the owner approved"
+                ),
+                said(ToolUse::MemoryRecall, "it isn't granted to this run"),
+                said(
+                    ToolUse::MemoryPropose,
+                    "Hatchling couldn't do it: its log says why"
+                ),
+            ]
+        );
+        // At most MAX_REFUSALS, each within MAX_REFUSAL_BYTES, cut at a
+        // character's edge.
+        let mut many = Trail::new(None, "session-2", "run-2");
+        for n in 0..=MAX_REFUSALS {
+            many.note(memory, &unasked(&format!("reason {n}")));
+        }
+        assert_eq!(refusals(&many).len(), MAX_REFUSALS);
+        let mut long = Trail::new(None, "session-3", "run-3");
+        // The bound falls inside an "é": cut before it.
+        let wide = format!("a{}", "é".repeat(MAX_REFUSAL_BYTES));
+        long.note(memory, &unasked(&wide));
+        let cut = refusals(&long);
+        let reason = cut.first().map(|refusal| refusal.reason.as_str());
+        let kept = format!("a{}", "é".repeat(MAX_REFUSAL_BYTES / 2 - 1));
+        assert_eq!(reason, Some(kept.as_str()));
+        let mut exact = Trail::new(None, "session-4", "run-4");
+        exact.note(memory, &unasked(&"a".repeat(MAX_REFUSAL_BYTES + 1)));
+        let exactly = refusals(&exact);
+        assert_eq!(
+            exactly.first().map(|refusal| refusal.reason.len()),
+            Some(MAX_REFUSAL_BYTES)
         );
     }
 
@@ -1237,6 +1369,7 @@ mod tests {
                 tools: Vec::new(),
                 model_calls: 1,
                 model_calls_refused: 1,
+                refusals: Vec::new(),
                 peak_input_tokens: 40,
                 output_tokens: 2,
                 context_window: None,

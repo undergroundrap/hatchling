@@ -2,7 +2,7 @@
 // generated from hatchling-core by `cargo run -p hatchling-dev -- protocol-schema --write`.
 // Do not edit: regenerate with `npm run protocol:generate`. `npm run protocol:check` fails on drift.
 /** The frontend protocol version this build speaks. */
-export const UI_SCHEMA_VERSION = 19;
+export const UI_SCHEMA_VERSION = 20;
 /** The broker session protocol version the schema was generated at. */
 export const SESSION_PROTOCOL_VERSION = 40;
 /** The mismatch sentence when this frontend is the newer side. */
@@ -288,6 +288,13 @@ export type ActivityEvent = {
      * context got.
      */
     readonly peak_input_tokens: number;
+    /**
+     * Why uses were refused or failed, in the broker's own words
+     * (v20, #834): each reason once per tool, at most
+     * [`MAX_REFUSALS`], never what a call carried. Empty when the
+     * broker had none to give.
+     */
+    readonly refusals?: readonly (ToolRefusal)[];
     /**
      * Each tool it used, in the order first used.
      */
@@ -5735,6 +5742,20 @@ export type SyncItem = {
  * A tool group the operator turns on.
  */
 export type ToolGroup = 'web' | 'search' | 'browser' | 'skills' | 'goals' | 'memory' | 'schedule' | 'suggest' | 'room' | 'files';
+/**
+ * Why one of a session's uses of a tool was refused or failed, in the
+ * broker's own words (v20, #834): never what the call carried.
+ */
+export type ToolRefusal = {
+    /**
+     * Why, as the broker says it: at most [`MAX_REFUSAL_BYTES`].
+     */
+    readonly reason: string;
+    /**
+     * The tool.
+     */
+    readonly tool: ToolUse;
+};
 /**
  * How often a session used one tool, by how each use ended.
  */
