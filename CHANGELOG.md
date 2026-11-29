@@ -157,6 +157,7 @@ Each pull request adds its line under **Unreleased**. When a version is cut, tha
 
 ### Fixed
 
+- **A memory held because you pasted its words says so** ([#858](https://github.com/undergroundrap/hatchling/issues/858)). When the agent asked to remember something a page you pasted says, Hatchling rightly didn't keep it without you, but told you the conversation had read from outside, though it read nothing. Now the chat and your Memory page say these are words you pasted, which may not be yours.
 - **The memory loop no longer leaves a memory beside one it contradicts** ([#852](https://github.com/undergroundrap/hatchling/issues/852)). When it couldn't correct a memory from what you said, it could keep your new words as a second memory, so the agent was given both, such as "training for the half marathon" and "the half marathon is cancelled". Now that new memory waits on your Memory page for you to approve.
 - **Memory is in the app's left rail** ([#849](https://github.com/undergroundrap/hatchling/issues/849)). The Memory page, where you see, forget and approve what the agent is given about you, wasn't in the rail or the More menu: you could only reach it by its address. Now it's beside Goals, and Alt 1–7 switch between the areas.
 - **A memory loop run that came to nothing says why** ([#845](https://github.com/undergroundrap/hatchling/issues/845)). When the model's tidy-up was refused, the log said only how many reasons there were. Now it names the rules it broke, such as a quote that isn't the record's own words, never the words themselves.
