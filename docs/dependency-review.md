@@ -406,6 +406,11 @@ key. No hand-rolled crypto — this is the standard, well-reviewed
 implementation. The `serde` feature is enabled for signature
 serialization in tests. MIT/Apache-2.0 (via the RustCrypto project).
 
+**An advisory exception:** [RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620) (#841), a scalar multiplication bug in `curve25519-dalek`'s AVX-512 backend, which `ed25519-dalek` 2 brings in at 4.1.3.
+- **For 4.0.0 to 4.1.3, it applies only to a build made with nightly Rust** on a CPU with `avx512ifma` and `avx512vl`. Hatchling builds on stable: `rust-toolchain.toml` pins it, for CI and releases alike.
+- **Even on an affected build, `ed25519-dalek` fails closed:** at worst, a valid signature under an attacker-chosen key appears invalid, so a skill is refused, never forged.
+- **`deny.toml` lists it with that reason.** The exception goes with the move to `ed25519-dalek` 3 and `curve25519-dalek` 5.1 or later (5.0.0 is affected too).
+
 ## hatchling-skill
 
 Workspace crate, not an external dependency. The skill trust core
