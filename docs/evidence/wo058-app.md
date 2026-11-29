@@ -49,3 +49,26 @@ Part of [#782](https://github.com/undergroundrap/hatchling/issues/782) ([WO-058]
 - **`memory-page.test.mjs`:** the report and the switch, which asks the broker and says its answer; nothing shown unread or off; the failed notice; the label and the merged words.
 
 ## The gate
+
+On the sandbox, after a green pre-flight on the tree (fmt, clippy on 1.98.1 and 1.85.0, the workspace build, and the tests of core, memory, the broker, the agent and the run cells):
+
+- **The whole workspace's tests:** 4,879 passed, 0 failed. `hatchling-dev audit`: all checks passed. `protocol-schema`: the schema matches the Rust types.
+- **Hand-breaks in the broker: all 4 caught**, the report's tests run unbroken first:
+  - what it merged never said;
+  - the switch ignoring the owner;
+  - the report saying on whatever the switch;
+  - the report dropping a count.
+- **Mutation on the broker's changed lines:** 5 mutants, 1 caught (`delete !` on the schedule store's check), 4 unviable (each replaces a whole function with a `Default` its type doesn't have), none missed.
+  - The rest of the new code has no operator for cargo-mutants to change: its matches name every variant, and its closures aren't mutated. The hand-breaks above, and the tests' every branch, are what hold it.
+- **The app** (Windows, by hand from Git Bash):
+  - `npm run check`: 660 passed;
+  - the live adapters' and the operator's coverage: 100% lines, branches and functions, `memory.js` listed;
+  - **hand-breaks: all 8 caught**:
+    - the switch never asking the broker;
+    - no label for the loop's memories;
+    - what it merged not shown;
+    - the loop never read;
+    - the report showing counts of zero;
+    - the switch's answer not kept;
+    - a chat's automatic keep labelled the loop's;
+    - an approved memory from a run labelled the loop's.

@@ -29,9 +29,10 @@ fn broker(name: &str) -> (Config, std::path::PathBuf, MasterKey) {
 }
 
 fn report(config: &Config, key: &MasterKey, op: &KeptOp) -> Option<LoopReport> {
-    match handle(config, key, op) {
-        KeptResult::Loop { report } => Some(report),
-        _ => None,
+    if let KeptResult::Loop { report } = handle(config, key, op) {
+        Some(report)
+    } else {
+        None
     }
 }
 
@@ -47,9 +48,10 @@ fn kept_as(config: &Config, words: &str, record: KeptRecord) -> String {
 }
 
 fn listed(config: &Config, key: &MasterKey) -> Vec<Kept> {
-    match handle(config, key, &KeptOp::List) {
-        KeptResult::Listed { kept } => kept,
-        _ => Vec::new(),
+    if let KeptResult::Listed { kept } = handle(config, key, &KeptOp::List) {
+        kept
+    } else {
+        Vec::new()
     }
 }
 
@@ -136,12 +138,11 @@ fn no_memory_or_no_schedule_store_says_so() {
         KeptResult::Failed
     );
     config.scheduler.root = root;
-    let mut none = config.clone();
-    none.memory.root = std::path::PathBuf::new();
-    for op in [KeptOp::Loop, KeptOp::SetLoop { on: false }, KeptOp::List] {
-        assert_eq!(handle(&none, &key, &op), KeptResult::Off, "{op:?}");
-    }
     assert_eq!(listed(&config, &key), Vec::new());
+    config.memory.root = std::path::PathBuf::new();
+    for op in [KeptOp::Loop, KeptOp::SetLoop { on: false }, KeptOp::List] {
+        assert_eq!(handle(&config, &key, &op), KeptResult::Off, "{op:?}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

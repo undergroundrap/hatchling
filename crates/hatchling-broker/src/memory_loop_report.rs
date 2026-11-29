@@ -31,22 +31,18 @@ pub fn handle(config: &Config, key: &dyn OpensStores, op: &KeptOp) -> KeptResult
     }
     // With no schedule store there's no clock: the loop never runs.
     if !config.scheduler.enabled() {
-        return match switch {
-            None => KeptResult::Loop {
-                report: LoopReport::default(),
-            },
-            Some(_) => {
-                tracing::error!("the memory loop can't be switched: there's no schedule store");
-                KeptResult::Failed
-            }
+        if switch.is_some() {
+            tracing::error!("the memory loop can't be switched: there's no schedule store");
+            return KeptResult::Failed;
+        }
+        return KeptResult::Loop {
+            report: LoopReport::default(),
         };
     }
-    let clock = match switch {
-        Some(on) => crate::background_ops::set_loop_on(&config.scheduler, key, LOOP, on),
-        None => {
-            crate::background_ops::SealedBackgroundStore::new(&config.scheduler.root, key).read()
-        }
-    };
+    let clock = switch.map_or_else(
+        || crate::background_ops::SealedBackgroundStore::new(&config.scheduler.root, key).read(),
+        |on| crate::background_ops::set_loop_on(&config.scheduler, key, LOOP, on),
+    );
     let clock = match clock {
         Ok(clock) => clock,
         Err(error) => {
