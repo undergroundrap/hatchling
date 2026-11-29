@@ -235,3 +235,40 @@ fn the_loop_refuses_what_the_owner_refused_before_a_restart() {
     assert!(after);
     assert!(!other);
 }
+
+/// #797: the loop lets go of what was set aside up to what its state says
+/// it read, and of nothing without one.
+#[test]
+fn the_loop_lets_go_of_what_its_state_says_it_read() {
+    use hatchling_core::conversation::{Bounds, ChatExchange, Conversation};
+    let scratch = crate::api_auth::tests::scratch("memory-seat-release");
+    let mut config = crate::api_auth::tests::owner_config(None);
+    config.scheduler.root = scratch.0.join("schedules");
+    config.scheduler.conversation = scratch.0.join("conversation");
+    let key = hatchling_vault::MasterKey::generate().unwrap();
+    let store = crate::conversation_store::ConversationStore::of(&config, &key).unwrap();
+    let mut conversation = Conversation::default();
+    for at in 0..2 {
+        conversation.push(
+            ChatExchange {
+                user: format!("Said {at}."),
+                assistant: String::from("Noted."),
+            },
+            &Bounds::LEAST,
+        );
+        assert!(store.keep_if(|| true, &conversation, None, None).unwrap());
+    }
+    store.start_new(|| {}).unwrap();
+    let numbers = || -> Vec<u64> {
+        store
+            .for_loop()
+            .unwrap()
+            .into_iter()
+            .map(|(number, _)| number)
+            .collect()
+    };
+    release(&config, &key, None);
+    assert_eq!(numbers(), [0, 1], "no state, nothing let go");
+    release(&config, &key, Some(0));
+    assert_eq!(numbers(), [1]);
+}

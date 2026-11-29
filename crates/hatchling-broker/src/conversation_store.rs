@@ -24,7 +24,10 @@
 //!   index names them, then the old slots go. Stopped at any step, the
 //!   index names a whole conversation, the old one or the moved one.
 //! - **A new conversation removes every slot,** whatever the index says,
-//!   before the owner is told it started. A keep checks, with the store
+//!   before the owner is told it started. What the memory loop hasn't read
+//!   of it is set aside for the loop alone first
+//!   (`conversation_aside`, #797), as is what compaction takes out; the
+//!   chat is never given it again. A keep checks, with the store
 //!   locked, that its conversation is still the chat's, so an answer to a
 //!   message sent before is never written after.
 //! - **Read once, at the broker's start** ([`at_start`]): the chat resumes
@@ -49,6 +52,10 @@ use serde::{Deserialize, Serialize};
 use crate::Config;
 use crate::api_stream::Bus;
 use crate::chat_run::Keeps;
+
+#[path = "conversation_aside.rs"]
+mod aside;
+pub use aside::{ASIDE_SLOTS, ForLoop};
 
 /// The slots the sides are kept in: one more than a conversation holds at
 /// the most ([`Bounds::MOST`]).
@@ -166,6 +173,9 @@ pub enum Resumed {
 pub struct ConversationStore<'k> {
     root: &'k Path,
     keys: &'k dyn OpensStores,
+    /// Whether exchanges taken out are set aside for the memory loop: only
+    /// when scheduling is on, as the loop runs only then (#797).
+    aside: bool,
 }
 
 impl std::fmt::Debug for ConversationStore<'_> {
@@ -182,7 +192,11 @@ impl<'k> ConversationStore<'k> {
     #[must_use]
     pub fn of(config: &'k Config, keys: &'k dyn OpensStores) -> Option<Self> {
         let root = config.scheduler.conversation.as_path();
-        (!root.as_os_str().is_empty()).then_some(Self { root, keys })
+        (!root.as_os_str().is_empty()).then_some(Self {
+            root,
+            keys,
+            aside: config.scheduler.enabled(),
+        })
     }
 
     fn vault(&self) -> Result<SealedVault<'_>, String> {
@@ -247,6 +261,15 @@ impl<'k> ConversationStore<'k> {
         vault
             .store(&Self::name(name)?, &secret)
             .map_err(|error| format!("the conversation's {name} can't be written: {error}"))
+    }
+
+    /// The index, or a new store's: numbered past any exchange set aside,
+    /// so a number is never the loop's twice (#797).
+    fn index_or_new(vault: &SealedVault<'_>) -> Result<Index, String> {
+        Ok(Self::read_index(vault)?.unwrap_or_else(|| Index {
+            next: Self::numbered_past(vault),
+            ..Index::default()
+        }))
     }
 
     fn write_index(vault: &SealedVault<'_>, index: &Index) -> Result<(), String> {
@@ -365,33 +388,6 @@ impl<'k> ConversationStore<'k> {
         })
     }
 
-    /// The exchanges kept, each with its number, oldest first: what the
-    /// memory loop reads (WO-058). Nothing is changed: a conversation still
-    /// in an older store's slots is read where it is.
-    ///
-    /// # Errors
-    ///
-    /// Why it can't be read.
-    pub fn numbered(&self) -> Result<Vec<(u64, ChatExchange)>, String> {
-        let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
-        let vault = self.vault()?;
-        let Some(index) = Self::read_index(&vault)? else {
-            return Ok(Vec::new());
-        };
-        (index.next.saturating_sub(index.kept)..index.next)
-            .map(|number| {
-                let [user, assistant] = Self::sides(slot(number, index.slots));
-                Ok((
-                    number,
-                    ChatExchange {
-                        user: Self::read_side(&vault, &user)?,
-                        assistant: Self::read_side(&vault, &assistant)?,
-                    },
-                ))
-            })
-            .collect()
-    }
-
     /// Moves a conversation kept in `index`'s slots to [`SLOTS`], its
     /// `exchanges` read: each is written again, numbered from
     /// `index.slots` on, so in a slot the old index never names; then the
@@ -455,7 +451,7 @@ impl<'k> ConversationStore<'k> {
             return Ok(false);
         }
         let vault = self.vault()?;
-        let index = Self::read_index(&vault)?.unwrap_or_default();
+        let index = Self::index_or_new(&vault)?;
         let kept = u64::try_from(conversation.exchanges.len())
             .unwrap_or(u64::MAX)
             .min(index.kept.saturating_add(1))
@@ -484,6 +480,11 @@ impl<'k> ConversationStore<'k> {
             .checked_add(1)
             .ok_or_else(|| String::from("the conversation has no number left"))?;
         let earlier = conversation::earlier(&conversation.earlier, &Bounds::MOST);
+        // The exchanges the conversation no longer holds, set aside for the
+        // memory loop before they go (#797).
+        if self.aside {
+            Self::set_aside_logged(&vault, &index, number - index.kept..next - kept);
+        }
         // The run that answered each exchange kept: those before, as the
         // index says them, and the newest's, kept with it in this one write.
         // With none kept, the last `kept` of them are none.
@@ -580,7 +581,7 @@ impl<'k> ConversationStore<'k> {
             return Ok(false);
         }
         let vault = self.vault()?;
-        let index = Self::read_index(&vault)?.unwrap_or_default();
+        let index = Self::index_or_new(&vault)?;
         if !index.tainted {
             Self::write_index(
                 &vault,
@@ -605,7 +606,9 @@ impl<'k> ConversationStore<'k> {
     }
 
     /// Starts a new conversation: every slot is removed, whatever the
-    /// index says, and then `start` runs, with the store locked.
+    /// index says, and then `start` runs, with the store locked. What the
+    /// memory loop hasn't read is set aside for it first (#797), and an
+    /// index that didn't read numbers on past what was.
     ///
     /// # Errors
     ///
@@ -613,10 +616,11 @@ impl<'k> ConversationStore<'k> {
     pub fn start_new(&self, start: impl FnOnce()) -> Result<(), String> {
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
         let vault = self.vault()?;
-        let next = Self::read_index(&vault)
-            .ok()
-            .flatten()
-            .map_or(0, |index| index.next);
+        let index = Self::read_index(&vault).ok().flatten();
+        if let Some(index) = index.as_ref().filter(|_| self.aside) {
+            Self::set_aside_logged(&vault, index, index.next - index.kept..index.next);
+        }
+        let next = index.map_or_else(|| Self::numbered_past(&vault), |index| index.next);
         let empty = Index {
             next,
             ..Index::default()
@@ -773,6 +777,8 @@ mod tests {
         let scratch = crate::api_auth::tests::scratch(&format!("conversation-{name}"));
         let mut config = crate::api_auth::tests::owner_config(None);
         config.scheduler.conversation = scratch.0.join("conversation");
+        // Scheduling on, as the memory loop runs only then (#797).
+        config.scheduler.root = scratch.0.join("schedules");
         (config, scratch, MasterKey::generate().unwrap())
     }
 
@@ -838,27 +844,43 @@ mod tests {
             .unwrap();
     }
 
+    /// The exchanges the memory loop reads, each with its number, without
+    /// their taint.
+    pub(super) fn numbered(store: &ConversationStore<'_>) -> Vec<(u64, ChatExchange)> {
+        store
+            .for_loop()
+            .unwrap()
+            .into_iter()
+            .map(|(number, read)| (number, read.exchange))
+            .collect()
+    }
+
     /// WO-058: the memory loop reads each exchange kept with its number,
-    /// the oldest first, and the numbers go on across a new conversation.
-    /// Reading changes nothing.
+    /// the oldest first, and the numbers go on across a new conversation,
+    /// whose exchanges before are set aside for it (#797). Reading changes
+    /// nothing.
     #[test]
     fn the_memory_loop_reads_each_exchange_with_its_number() {
         let (config, _scratch, key) = kept("numbered");
         let store = ConversationStore::of(&config, &key).unwrap();
-        assert_eq!(store.numbered().unwrap(), Vec::new());
+        assert_eq!(numbered(&store), Vec::new());
         let first = [exchange("a", "b"), exchange("c", "d")];
         let _ = keep_all(&store, &first);
         let before = held(&config, &key);
-        let read = store.numbered().unwrap();
+        let read = numbered(&store);
         let after = held(&config, &key);
         store.start_new(|| {}).unwrap();
-        let fresh = store.numbered().unwrap();
+        let fresh = numbered(&store);
         let _ = keep_all(&store, &[exchange("e", "f")]);
-        let next = store.numbered().unwrap();
-        assert_eq!(read, vec![(0, first[0].clone()), (1, first[1].clone())]);
+        let next = numbered(&store);
+        let both = vec![(0, first[0].clone()), (1, first[1].clone())];
+        assert_eq!(read, both);
         assert_eq!(after, before, "reading changes nothing");
-        assert_eq!(fresh, Vec::new());
-        assert_eq!(next, vec![(2, exchange("e", "f"))]);
+        assert_eq!(fresh, both, "set aside, unread");
+        assert_eq!(held(&config, &key).len(), 1, "the new conversation's one");
+        let mut all = both;
+        all.push((2, exchange("e", "f")));
+        assert_eq!(next, all);
     }
 
     /// WO-057: the chat's store marks the conversation a run was sent in

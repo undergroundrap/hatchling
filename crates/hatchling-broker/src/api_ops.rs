@@ -978,7 +978,8 @@ impl Ops<'_> {
             None => None,
         };
         // What was kept is removed before the hub moves on, so a new
-        // conversation the owner is told started outlives a restart.
+        // conversation the owner is told started outlives a restart. What
+        // the memory loop hasn't read is set aside for it alone (#797).
         match ConversationStore::of(self.config, self.key) {
             Some(store) => {
                 if let Err(error) = store.start_new(start) {

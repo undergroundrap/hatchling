@@ -1029,6 +1029,44 @@ fn a_new_conversation_during_a_memory_run_doesnt_clean_what_it_read() {
     );
 }
 
+/// #797, in a real cell: what the owner said in a conversation that read
+/// from outside, before they started a new one and before the loop ran, is
+/// still read. It's still from outside, so what's kept of it waits for the
+/// owner, and once read it's let go.
+#[test]
+fn a_conversation_started_anew_before_the_loop_runs_is_still_read() {
+    use hatchling_broker::memory_apply::Applied;
+    use hatchling_broker::memory_seat::MemoryLauncher;
+    use hatchling_scheduler::background::{Launcher as _, Outcome};
+    if !guard_cell_available().unwrap() {
+        return;
+    }
+    let (_base, config, key) = seat_broker("memory-seat-aside", "My dog is called Rook.");
+    let store = hatchling_broker::conversation_store::ConversationStore::of(&config, &key).unwrap();
+    assert!(store.taint_if(|| true).unwrap());
+    store.start_new(|| {}).unwrap();
+    assert!(!store.tainted().unwrap(), "the new one is clean");
+    assert_eq!(store.for_loop().unwrap().len(), 1, "set aside");
+    let (outcome, applied) = std::thread::scope(|scope| {
+        let launcher = MemoryLauncher::new(
+            CellLauncher::new(scope, &config, &key, env(&config, RUN_DEADLINE)),
+            &config,
+            &key,
+        );
+        let mut run = launcher.start("memory", false).unwrap();
+        (ended(&mut run), run.applied())
+    });
+    assert_eq!(outcome, Outcome::Done);
+    assert_eq!(
+        applied,
+        Some(Applied {
+            waiting: 1,
+            ..Applied::default()
+        })
+    );
+    assert_eq!(store.for_loop().unwrap(), Vec::new(), "read, and let go");
+}
+
 #[test]
 fn a_run_that_never_connects_still_ends_and_cleans_up() {
     if !guard_cell_available().unwrap() {
