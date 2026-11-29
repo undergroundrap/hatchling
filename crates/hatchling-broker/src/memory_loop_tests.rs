@@ -995,6 +995,9 @@ fn one_run_merges_and_asks_only_so_many() {
     assert_eq!((MAX_MERGES_PER_RUN, MAX_CHECKS_PER_RUN), (4, 3));
 }
 
+/// What the owner said in WO-058's smoke test (#838).
+const TRAINS: &str = "I prefer trains over flying whenever the trip is under six hours, so check rail options first next time I travel.";
+
 #[test]
 fn the_owners_words_support_what_is_kept_by_code() {
     for (quoted, words, supported) in [
@@ -1051,6 +1054,98 @@ fn the_owners_words_support_what_is_kept_by_code() {
         );
     }
     assert_eq!(MIN_SUPPORT_WORDS, 3);
+}
+
+/// #838: a number by its value, in digits or a word; another value never,
+/// whichever way it's written, first word or not.
+#[test]
+fn a_number_is_supported_by_its_value() {
+    for (quoted, words, supported) in [
+        (
+            TRAINS,
+            "For trips under 6 hours, the owner prefers trains over flying.",
+            true,
+        ),
+        (
+            TRAINS,
+            "The owner prefers trains over flying for trips under six hours.",
+            true,
+        ),
+        (
+            TRAINS,
+            "The owner prefers trains over flying for trips under seven hours.",
+            false,
+        ),
+        (
+            TRAINS,
+            "The owner prefers trains over flying for trips under 7 hours.",
+            false,
+        ),
+        (
+            TRAINS,
+            "Seven hours is the most the owner travels by train.",
+            false,
+        ),
+        (
+            "Six hours is the most I'll ride a train.",
+            "6 hours is the most the owner rides a train.",
+            true,
+        ),
+        (
+            "I have two dogs, Rook and Pip.",
+            "The owner has 2 dogs, Rook and Pip.",
+            true,
+        ),
+        (
+            "I have two dogs, Rook and Pip.",
+            "The owner has three dogs, Rook and Pip.",
+            false,
+        ),
+        (
+            "I have 2 dogs, Rook and Pip.",
+            "The owner has twenty dogs, Rook and Pip.",
+            false,
+        ),
+        (
+            "We moved to Leeds on 2026-11-02.",
+            "The owner moved to Leeds on 2026-11-2.",
+            true,
+        ),
+        // "one" is "a" as often as a count: left to the terms.
+        (
+            "I have a cat called Pepper.",
+            "The owner has one cat called Pepper.",
+            true,
+        ),
+        (
+            "I have a cat called Pepper.",
+            "The owner has 1 cat called Pepper.",
+            false,
+        ),
+        // A number too long to be one stays a name, said as it is.
+        (
+            "My ticket is 123456789012345678901234567890.",
+            "The owner's ticket is 123456789012345678901234567890.",
+            true,
+        ),
+        (
+            "My ticket is 123456789012345678901234567890.",
+            "The owner's ticket is 123456789012345678901234567891.",
+            false,
+        ),
+        // Free rewording isn't support: the check doesn't judge meaning.
+        (
+            TRAINS,
+            "When travelling, the owner would rather take the train than fly if the trip takes under six hours.",
+            false,
+        ),
+    ] {
+        assert_eq!(
+            supports(quoted, words),
+            supported,
+            "{quoted:?} for {words:?}"
+        );
+    }
 }
 
 #[test]

@@ -336,40 +336,112 @@ fn owners_quotes(cites: &[hatchling_core::seat::Cited], snapshot: &Snapshot) -> 
 /// Whether the owner's `quoted` words support `words` (#805), by code:
 ///
 /// - they're at least [`MIN_SUPPORT_WORDS`] words;
-/// - every name and number in `words` (a capitalized word after the first,
-///   a word with a digit) is in them, since that's what poisoning changes;
-/// - at least half of `words`' terms are in them (rounded up), the rest
-///   being the third person a memory is written in.
+/// - every number in `words`, in digits or a word, is one they say, by
+///   value (#838): "6" for "six", never "seven". "one" alone is left to the
+///   terms, being "a" as often as a count;
+/// - every other name in `words` (a capitalized word after the first, a
+///   word with a digit) is in them;
+/// - at least half of `words`' terms are in them (rounded up), numbers by
+///   value, the rest being the third person a memory is written in.
+///
+/// Names and numbers are what poisoning changes.
 pub(crate) fn supports(quoted: &str, words: &str) -> bool {
-    let lower = |word: &str| word.to_lowercase();
-    let said: std::collections::BTreeSet<String> = quoted
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|word| !word.is_empty())
-        .map(lower)
-        .collect();
+    let said: std::collections::BTreeSet<String> = words_in(quoted).map(compared).collect();
     let count = quoted.split_whitespace().count();
     if count < MIN_SUPPORT_WORDS {
         return false;
     }
+    let numbers = words_in(words)
+        .filter(|word| !word.eq_ignore_ascii_case("one"))
+        .filter_map(number);
+    for value in numbers {
+        if !said.contains(&value.to_string()) {
+            return false;
+        }
+    }
     // A word every memory shares ("My", "The") isn't a name.
-    let names_and_numbers = words
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|word| !word.is_empty())
+    let names = words_in(words)
         .skip(1)
+        .filter(|word| number(word).is_none())
         .filter(|word| {
             word.chars().any(|c| c.is_ascii_digit())
                 || word.chars().next().is_some_and(char::is_uppercase)
         })
-        .map(lower)
+        .map(str::to_lowercase)
         .filter(|word| terms(word).len() == 1);
-    for word in names_and_numbers {
-        if !said.contains(&word) {
+    for name in names {
+        if !said.contains(&name) {
             return false;
         }
     }
-    let kept = terms(words);
+    let kept: std::collections::BTreeSet<String> =
+        terms(words).iter().map(|term| compared(term)).collect();
     let found = kept.iter().filter(|term| said.contains(*term)).count();
     found * 2 >= kept.len()
+}
+
+/// The words of `text`: its runs of letters and digits.
+fn words_in(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+}
+
+/// A word as the support check compares it: lowercase, and a number by its
+/// value (#838).
+fn compared(word: &str) -> String {
+    number(word).map_or_else(|| word.to_lowercase(), |value| value.to_string())
+}
+
+/// The value `word` says, in digits or as a number word ("six", "forty",
+/// "hundred"); none when it's no number.
+fn number(word: &str) -> Option<u64> {
+    const UNITS: [&str; 21] = [
+        "zero",
+        "one",
+        "two",
+        "three",
+        "four",
+        "five",
+        "six",
+        "seven",
+        "eight",
+        "nine",
+        "ten",
+        "eleven",
+        "twelve",
+        "thirteen",
+        "fourteen",
+        "fifteen",
+        "sixteen",
+        "seventeen",
+        "eighteen",
+        "nineteen",
+        "twenty",
+    ];
+    const MORE: [(&str, u64); 9] = [
+        ("thirty", 30),
+        ("forty", 40),
+        ("fifty", 50),
+        ("sixty", 60),
+        ("seventy", 70),
+        ("eighty", 80),
+        ("ninety", 90),
+        ("hundred", 100),
+        ("thousand", 1000),
+    ];
+    if !word.is_empty() && word.bytes().all(|byte| byte.is_ascii_digit()) {
+        return word.parse().ok();
+    }
+    let lower = word.to_lowercase();
+    UNITS
+        .iter()
+        .position(|unit| *unit == lower)
+        .and_then(|value| u64::try_from(value).ok())
+        .or_else(|| {
+            MORE.iter()
+                .find(|(named, _)| *named == lower)
+                .map(|(_, value)| *value)
+        })
 }
 
 /// The most merges one run applies.
