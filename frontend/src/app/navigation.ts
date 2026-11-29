@@ -11,7 +11,7 @@ export const primaryAreas: readonly {
     route: Route;
     name: string;
     icon: IconName;
-}[] = [{ route: 'chat', name: 'Chat', icon: 'chat' }, { route: 'search', name: 'Search', icon: 'search' }, { route: 'feed', name: 'Feed', icon: 'feed' }, { route: 'ideas', name: 'Ideas', icon: 'idea' }, { route: 'goals', name: 'Goals', icon: 'goal' }, { route: 'library', name: 'Library', icon: 'library' }];
+}[] = [{ route: 'chat', name: 'Chat', icon: 'chat' }, { route: 'search', name: 'Search', icon: 'search' }, { route: 'feed', name: 'Feed', icon: 'feed' }, { route: 'ideas', name: 'Ideas', icon: 'idea' }, { route: 'goals', name: 'Goals', icon: 'goal' }, { route: 'memory', name: 'Memory', icon: 'memory' }, { route: 'library', name: 'Library', icon: 'library' }];
 export function renderRail(ctx: AppContext): HTMLElement {
     const nav = h('nav', { class: 'icon-rail', 'aria-label': 'Product areas' }, h('div', { class: 'rail-primary' }, ...primaryAreas.map((area) => {
         const node = iconButton(area.icon, area.name, () => area.route === 'search' ? ctx.openSearch() : ctx.navigate(area.route, area.route === 'chat' ? ctx.ui.chatId : undefined), ctx.ui.route === area.route ? 'active' : '');

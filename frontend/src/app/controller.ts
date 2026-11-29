@@ -591,7 +591,7 @@ export class App implements AppContext {
             event.preventDefault();
             this.openSearch();
         }
-        if (event.altKey && /^[1-6]$/.test(event.key)) {
+        if (event.altKey && /^[1-7]$/.test(event.key)) {
             const area = primaryAreas[Number(event.key) - 1];
             if (area) {
                 event.preventDefault();
