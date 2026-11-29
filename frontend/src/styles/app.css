@@ -545,6 +545,12 @@ meter::-moz-meter-bar, progress::-moz-progress-bar { background: var(--primary);
 .memory-entry h2 { font-size: calc(17px * var(--ui-scale, 1)); margin-bottom: 6px; }
 .memory-entry .markdown { font-size: calc(14px * var(--ui-scale, 1)); line-height: 1.7; }
 .memory-page > .notice { margin-top: 25px; }
+/* The memory mode and the memory loop: two cards apart, then the filters; the loop's report, its Tidy now and its switch each on a row of their own (WO-058, #846). */
+.memory-page > .settings-group + .settings-group { margin-top: 14px; }
+.memory-page > .memory-loop { margin-bottom: 22px; }
+.memory-loop-report { margin: 0; padding: 15px 0 4px; font-size: calc(14px * var(--ui-scale, 1)); line-height: 1.5; }
+.memory-loop > .action-row { padding: 8px 0 15px; border-bottom: 1px solid var(--border-strong); }
+.memory-loop .button { background: var(--surface-raised); }
 .job-card { border: 1px solid var(--border); border-radius: 16px; padding: 23px; margin-bottom: 16px; }
 .job-card > header { display: flex; align-items: center; gap: 13px; }
 .job-card h2 { font-size: calc(16px * var(--ui-scale, 1)); }
