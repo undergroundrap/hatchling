@@ -196,7 +196,7 @@ fn a_second_refusal_ends_the_step_with_nothing() {
     assert_eq!(
         ending,
         Ending::Failed(vec![String::from(
-            "claim 0: memory:k9 isn't among the records you were given"
+            "cites_resolve: claim 0: memory:k9 isn't among the records you were given"
         )])
     );
     let said = told(&histories);

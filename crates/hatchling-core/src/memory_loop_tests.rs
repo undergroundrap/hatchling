@@ -49,7 +49,20 @@ fn one(claim: &serde_json::Value) -> String {
 }
 
 fn reasons(claim: &serde_json::Value) -> Vec<String> {
-    check(&one(claim), &snapshot()).unwrap_err().0
+    bare(check(&one(claim), &snapshot()).unwrap_err().0)
+}
+
+/// `reasons` without the rule each starts by naming (#845): what the
+/// tests compare.
+fn bare(reasons: Vec<String>) -> Vec<String> {
+    reasons
+        .into_iter()
+        .map(|reason| {
+            reason
+                .split_once(": ")
+                .map_or_else(|| reason.clone(), |(_, rest)| rest.to_owned())
+        })
+        .collect()
 }
 
 #[test]
@@ -180,7 +193,7 @@ fn a_merge_names_two_or_more_given_memories_and_keeps_one_of_them() {
     };
     assert!(check(&at(MAX_MERGED), &many).is_ok());
     assert_eq!(
-        check(&at(MAX_MERGED + 1), &many).unwrap_err().0,
+        bare(check(&at(MAX_MERGED + 1), &many).unwrap_err().0),
         [format!(
             "claim 0: a merge names at most {MAX_MERGED} memories"
         )]
@@ -236,7 +249,7 @@ fn the_seats_reasons_and_the_claims_are_said_together() {
     ]})
     .to_string();
     assert_eq!(
-        check(&output, &snapshot()).unwrap_err().0,
+        bare(check(&output, &snapshot()).unwrap_err().0),
         [
             "claim 0: message:c9/1-owner isn't among the records you were given",
             "claim 1: message:c1/4-owner doesn't say what's quoted from it",
@@ -385,6 +398,20 @@ fn every_rule_a_check_holds_is_one_the_assignment_says() {
             .map(|refused| refused.0)
             .unwrap_or_default();
         assert!(!reasons.is_empty(), "{rule:?}: not refused");
+        // #845: a reason names the rule it breaks, so a refusal says which
+        // without its text.
+        assert!(
+            reasons
+                .iter()
+                .any(|reason| reason.starts_with(&format!("{}: ", rule.name()))),
+            "{rule:?}: {reasons:?}"
+        );
+        assert!(
+            seat::Broke::of(&reasons)
+                .names()
+                .any(|name| name == rule.name()),
+            "{rule:?}"
+        );
         assert!(
             reasons.iter().any(|reason| reason.contains(refusal)),
             "{rule:?}: {reasons:?}"
@@ -582,4 +609,15 @@ fn each_rule_says_its_own_limits() {
     ] {
         assert!(rule.said().contains(&words), "{rule:?}: {}", rule.said());
     }
+}
+
+/// #845: each rule has its own name, every one of them among the seat's
+/// rules, and every seat rule is one of them.
+#[test]
+fn each_rule_has_a_name_the_seat_knows() {
+    let names: std::collections::BTreeSet<&str> =
+        Rule::ALL.iter().map(|rule| rule.name()).collect();
+    assert_eq!(names.len(), Rule::ALL.len(), "two rules share a name");
+    let known: std::collections::BTreeSet<&str> = seat::RULES.into_iter().collect();
+    assert_eq!(names, known);
 }

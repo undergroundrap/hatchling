@@ -66,6 +66,24 @@ pub enum Rule {
 }
 
 impl Rule {
+    /// Its name, as a refusal names the rule it broke (#845): one of
+    /// [`seat::RULES`].
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Shape => seat::SCHEMA,
+            Self::ClaimsOrNoChange => seat::CLAIMS_OR_NO_CHANGE,
+            Self::MostClaims => seat::MOST_CLAIMS,
+            Self::OutputFits => seat::OUTPUT_FITS,
+            Self::Cites => seat::CITES,
+            Self::CitesResolve => seat::CITES_RESOLVE,
+            Self::QuoteVerbatim => seat::QUOTE_VERBATIM,
+            Self::MergeShape => "merge_shape",
+            Self::TargetsMemories => "targets_memories",
+            Self::WordsFit => "words_fit",
+        }
+    }
+
     /// Every rule, in the order the assignment says them.
     pub const ALL: [Self; 10] = [
         Self::Shape,
@@ -397,8 +415,8 @@ pub fn check(output: &str, snapshot: &Snapshot) -> Result<Checked<LoopClaim>, Re
     };
     if let Ok(finish) = serde_json::from_str::<Finish<LoopClaim>>(output) {
         for (at, claim) in finish.claims.iter().enumerate().take(seat::MAX_CLAIMS) {
-            if let Err((_, reason)) = claim.shape(snapshot) {
-                reasons.push(format!("claim {at}: {reason}"));
+            if let Err((rule, reason)) = claim.shape(snapshot) {
+                reasons.push(seat::named(rule.name(), &format!("claim {at}: {reason}")));
             }
         }
     }

@@ -16,7 +16,7 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use hatchling_core::seat::{Ended, Packet, PacketRecord, Snapshot};
+use hatchling_core::seat::{Broke, Ended, Packet, PacketRecord, Snapshot};
 use hatchling_scheduler::background::{self, Cadence, Loop, Outcome};
 use hatchling_vault::OpensStores;
 
@@ -67,10 +67,11 @@ pub fn packet(snapshot: &Snapshot) -> Packet {
 pub enum NothingCame {
     /// Its cell didn't say how its step ended.
     Unsaid,
-    /// The broker refused its output, for this many reasons.
-    Refused(usize),
-    /// Its own check refused its output twice, for this many reasons.
-    RefusedTwice(usize),
+    /// The broker refused its output, breaking these rules (#845).
+    Refused(Broke),
+    /// Its own check refused its output twice, the second time breaking
+    /// these rules, as its reasons name them.
+    RefusedTwice(Broke),
     /// It never handed anything back.
     Unfinished,
 }
@@ -90,11 +91,11 @@ impl std::fmt::Display for NothingCame {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Unsaid => f.write_str("its cell didn't say how its step ended"),
-            Self::Refused(reasons) => {
-                write!(f, "the broker refused its output, for {reasons} reasons")
+            Self::Refused(broke) => {
+                write!(f, "the broker refused its output: it broke {broke}")
             }
-            Self::RefusedTwice(reasons) => {
-                write!(f, "its output was refused twice, for {reasons} reasons")
+            Self::RefusedTwice(broke) => {
+                write!(f, "its output was refused twice: it broke {broke}")
             }
             Self::Unfinished => f.write_str("it never handed anything back"),
         }
@@ -118,10 +119,12 @@ pub fn judged(
     match ended {
         Ended::Finished { output, repaired } => {
             let checked = hatchling_core::memory_loop::check(&output, snapshot)
-                .map_err(|refused| NothingCame::Refused(refused.0.len()))?;
+                .map_err(|refused| NothingCame::Refused(Broke::of(&refused.0)))?;
             Ok((judge(checked, snapshot, facts), repaired))
         }
-        Ended::Failed { reasons } => Err(NothingCame::RefusedTwice(reasons.len())),
+        // The cell's reasons are read for the rules they name, and only
+        // ones the broker knows are said: never their text.
+        Ended::Failed { reasons } => Err(NothingCame::RefusedTwice(Broke::of(&reasons))),
         Ended::Unfinished => Err(NothingCame::Unfinished),
     }
 }

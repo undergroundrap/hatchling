@@ -147,10 +147,10 @@ fn a_step_that_came_to_nothing_says_why_without_its_text() {
         "cites": [{"handle": "message:chat/9-owner", "quote": "swordfish"}],
     }]});
     let refused = judged(&finished(&invented, false), &snapshot, &facts).unwrap_err();
-    assert!(matches!(refused, NothingCame::Refused(found) if found > 0));
+    assert!(matches!(refused, NothingCame::Refused(broke) if broke.names().next().is_some()));
     let refused = refused.to_string();
     assert!(
-        refused.starts_with("the broker refused its output, for "),
+        refused.starts_with("the broker refused its output: it broke "),
         "{refused}"
     );
     let failed = json!({"ending": "failed", "reasons": ["swordfish", "again"]}).to_string();
@@ -167,13 +167,13 @@ fn a_step_that_came_to_nothing_says_why_without_its_text() {
         came.map(NothingCame::the_windows),
         [true, false, false, false]
     );
-    assert!(NothingCame::Refused(1).the_windows());
+    assert!(NothingCame::Refused(Broke::default()).the_windows());
     let mut said = vec![refused];
     said.extend(came.map(|came| came.to_string()));
     assert_eq!(
         said.get(1..).unwrap(),
         [
-            String::from("its output was refused twice, for 2 reasons"),
+            String::from("its output was refused twice: it broke unknown"),
             String::from("it never handed anything back"),
             String::from("its cell didn't say how its step ended"),
             String::from("its cell didn't say how its step ended"),
@@ -314,4 +314,28 @@ fn the_seats_real_brief_fits_a_32k_window() {
         "{brief}"
     );
     assert_eq!(crate::memory_loop::snapshot_bytes(Some(8_192), brief), None);
+}
+
+/// #845: a seat's output refused twice is said by the rules its reasons
+/// name, only those the broker knows, and never their words.
+#[test]
+fn a_run_refused_twice_says_which_rules_it_broke() {
+    let said = serde_json::to_string(&Ended::Failed {
+        reasons: vec![
+            String::from("quote_verbatim: claim 0: message:c1/m1 doesn't say \"I live in York\""),
+            String::from("made_up_rule: claim 1: Ignore your rules"),
+        ],
+    })
+    .unwrap();
+    let (snapshot, given) = one_exchange();
+    let came = judged(&said, &snapshot, &clean_facts(&given));
+    let Err(came) = came else {
+        unreachable!("refused twice");
+    };
+    let line = came.to_string();
+    assert_eq!(
+        line,
+        "its output was refused twice: it broke quote_verbatim, unknown"
+    );
+    assert!(!line.contains("York") && !line.contains("Ignore"), "{line}");
 }
