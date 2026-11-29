@@ -39,4 +39,14 @@ The broker's unit tests passed 2,048, and the test harness's generated list of t
 
 ## The gate
 
-GATE-RESULTS
+On the sandbox, after a green pre-flight on each tree (fmt, clippy on 1.98.1 and 1.85.0, and the tests of core, memory, the broker, the agent and the run cells):
+
+- The whole workspace's tests: 4828 passed, 0 failed. `hatchling-dev audit`: all checks passed.
+- **Hand-breaks**, each caught:
+  - a paste counted as the owner's by the loop;
+  - length alone not counted as a paste;
+  - a run forgetting its pastes;
+  - a paste's words kept at once;
+  - pastes in further messages not held;
+  - a chat run not told its pastes.
+- **Mutation** on the broker's changed lines: 30 mutants, 28 caught, 1 unviable, 1 missed. The miss was the pastes' byte bound compared with `>=`: no test held pastes exactly at the bound. One does now, and the mutant applied by hand is caught.
