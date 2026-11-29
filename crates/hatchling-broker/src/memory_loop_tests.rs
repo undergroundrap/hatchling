@@ -1263,3 +1263,69 @@ fn a_keep_beside_a_dropped_correction_waits() {
         ]
     );
 }
+
+/// #851: a keep a memory already says, in other words, is dropped as
+/// already kept: every term of its words is the memory's, names and
+/// numbers by value. One with a term the memory hasn't is kept.
+#[test]
+fn a_keep_a_memory_says_in_other_words_is_already_kept() {
+    for (kept, words, said) in [
+        (
+            "The user's cat is named Pepper.",
+            "Pepper is the owner's cat.",
+            true,
+        ),
+        (
+            "Pepper is a cat.",
+            "The owner has a cat called Pepper.",
+            false,
+        ),
+        (
+            "The owner likes green tea.",
+            "The owner likes green apples.",
+            false,
+        ),
+        (
+            "The owner likes green tea.",
+            "The owner likes green tea.",
+            true,
+        ),
+        (
+            "The owner runs 5 km each morning.",
+            "The owner runs five km.",
+            true,
+        ),
+        (
+            "The owner runs 5 km each morning.",
+            "The owner runs six km.",
+            false,
+        ),
+        (
+            "The owner lives in Leeds.",
+            "The owner lives in York.",
+            false,
+        ),
+        (
+            "The owner has a cat named Pepper.",
+            "The owner has a cat.",
+            true,
+        ),
+        ("Anything at all.", "The owner.", false),
+    ] {
+        assert_eq!(says_already(kept, words), said, "{kept:?} says {words:?}");
+    }
+    // In a run: m1 says "Pepper is a cat.", so the owner's quote of it
+    // kept again in other words is dropped; a new fact is kept.
+    let keep = |words: &str, quote: &str| json!([{"claim": "keep", "words": words, "kind": "owner", "cites": quoted(quote)}]);
+    assert_eq!(
+        verdicts(&keep("Pepper is the owner's cat.", "Pepper is a cat.")),
+        [Verdict::Drop(Dropped::AlreadyKept)]
+    );
+    assert_eq!(
+        verdicts(&keep(
+            "The owner has a dog called Rook.",
+            "My dog is called Rook."
+        )),
+        [Verdict::Apply]
+    );
+}
