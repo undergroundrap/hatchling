@@ -207,6 +207,26 @@ pub fn set_loop_on(
     })
 }
 
+/// Makes the loop `name` due at `now`, as the owner asked (#846), and
+/// counts their asking as activity it runs on: the clock starts it at its
+/// next tick, under its usual rules. The state as written.
+///
+/// # Errors
+///
+/// Returns [`Error`] on a backend failure.
+pub fn run_now(
+    scheduler: &SchedulerConfig,
+    key: &dyn OpensStores,
+    name: &str,
+    now: i64,
+) -> Result<State, Error> {
+    SealedBackgroundStore::new(&scheduler.root, key).update(&mut |state| {
+        let kept = state.loops.entry(name.to_owned()).or_default();
+        kept.due = Some(now);
+        kept.activity = Some(now);
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use hatchling_scheduler::background::{GAP_SECS, Gap};

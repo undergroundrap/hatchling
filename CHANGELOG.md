@@ -8,6 +8,8 @@ Each pull request adds its line under **Unreleased**. When a version is cut, tha
 
 ### Added
 
+- **Tidy now** ([#846](https://github.com/undergroundrap/hatchling/issues/846)). The Memory page has a "Tidy now" button beside the memory loop's switch: the loop runs within a minute, not an hour after your last chat, and its report says what it did. **Local API v22:** `manage_memory`'s `run_loop`.
+
 - **Hatchling tidies its memory after you chat** ([WO-058](docs/workorders/workorder-058-memory-loop.md), slices 1 to 3).
   - An hour after your last chat, Hatchling's first background loop runs once. Its model reads the memories the agent recalls and what you've said since it last ran, and proposes what to merge, correct, check or keep, each citing what it read.
   - Hatchling checks every proposal again and decides:

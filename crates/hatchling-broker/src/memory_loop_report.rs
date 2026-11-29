@@ -12,14 +12,26 @@ use hatchling_vault::OpensStores;
 use crate::Config;
 use crate::memory_loop::LOOP;
 
+/// What the owner asked of the memory loop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    /// What it last did.
+    Report,
+    /// Turn it on or off.
+    Switch(bool),
+    /// Run it now (#846).
+    Now,
+}
+
 /// Answers the owner's `op` on their memory, with `key` to the schedule
-/// store: `loop` and `set_loop` here, every other op as
+/// store: `loop`, `set_loop` and `run_loop` here, every other op as
 /// [`crate::memory_keep::handle_kept_op`] answers it.
 #[must_use]
 pub fn handle(config: &Config, key: &dyn OpensStores, op: &KeptOp) -> KeptResult {
-    let switch = match op {
-        KeptOp::Loop => None,
-        KeptOp::SetLoop { on } => Some(*on),
+    let asked = match op {
+        KeptOp::Loop => Asked::Report,
+        KeptOp::SetLoop { on } => Asked::Switch(*on),
+        KeptOp::RunLoop => Asked::Now,
         KeptOp::List
         | KeptOp::Forget { .. }
         | KeptOp::Confirm { .. }
@@ -31,18 +43,28 @@ pub fn handle(config: &Config, key: &dyn OpensStores, op: &KeptOp) -> KeptResult
     }
     // With no schedule store there's no clock: the loop never runs.
     if !config.scheduler.enabled() {
-        if switch.is_some() {
-            tracing::error!("the memory loop can't be switched: there's no schedule store");
+        if asked != Asked::Report {
+            tracing::error!("the memory loop can't be switched or run: there's no schedule store");
             return KeptResult::Failed;
         }
         return KeptResult::Loop {
             report: LoopReport::default(),
         };
     }
-    let clock = switch.map_or_else(
-        || crate::background_ops::SealedBackgroundStore::new(&config.scheduler.root, key).read(),
-        |on| crate::background_ops::set_loop_on(&config.scheduler, key, LOOP, on),
-    );
+    let store = crate::background_ops::SealedBackgroundStore::new(&config.scheduler.root, key);
+    let clock = match asked {
+        Asked::Report => store.read(),
+        Asked::Switch(on) => crate::background_ops::set_loop_on(&config.scheduler, key, LOOP, on),
+        // Off, it isn't made due: the answer says it's off.
+        Asked::Now => store.read().and_then(|clock| {
+            if clock.on(LOOP) {
+                let now = hatchling_scheduler::Timestamp::now().as_second();
+                crate::background_ops::run_now(&config.scheduler, key, LOOP, now)
+            } else {
+                Ok(clock)
+            }
+        }),
+    };
     let clock = match clock {
         Ok(clock) => clock,
         Err(error) => {

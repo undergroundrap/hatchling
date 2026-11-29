@@ -1,5 +1,6 @@
 use hatchling_core::ui::{Kept, KeptBy, KeptFrom, KeptOp, KeptResult, LoopReport};
 use hatchling_memory::{KeptRecord, MemoryId};
+use hatchling_scheduler::background::Store as _;
 use hatchling_vault::MasterKey;
 
 use super::*;
@@ -221,4 +222,47 @@ fn a_memory_the_loop_kept_or_merged_says_so() {
     for other in [cat, pet] {
         assert!(other.merged.is_empty(), "{other:?}");
     }
+}
+
+/// #846: the owner runs the loop now: it's due now, and their asking is
+/// the activity it runs on, so the clock starts it at its next tick even
+/// right after a run. Off, it isn't made due, and the answer says it's
+/// off; with no schedule store, or no key, it can't be run.
+#[test]
+fn the_owner_runs_the_loop_now() {
+    let (config, dir, key) = broker("now");
+    let before = hatchling_scheduler::Timestamp::now().as_second();
+    let now = report(&config, &key, &KeptOp::RunLoop);
+    let clock = crate::background_ops::SealedBackgroundStore::new(&config.scheduler.root, &key)
+        .read()
+        .unwrap();
+    let after = hatchling_scheduler::Timestamp::now().as_second();
+    let kept = clock.loops.get(LOOP).cloned().unwrap_or_default();
+    assert_eq!(now.map(|report| report.on), Some(true));
+    assert!(kept.due.is_some_and(|due| (before..=after).contains(&due)), "{kept:?}");
+    assert_eq!(kept.activity, kept.due, "the owner's asking is its activity");
+    // Off: not made due.
+    let _ = report(&config, &key, &KeptOp::SetLoop { on: false });
+    crate::background_ops::SealedBackgroundStore::new(&config.scheduler.root, &key)
+        .update(&mut |state| {
+            if let Some(kept) = state.loops.get_mut(LOOP) {
+                kept.due = None;
+                kept.activity = None;
+            }
+        })
+        .unwrap();
+    let off = report(&config, &key, &KeptOp::RunLoop);
+    let clock = crate::background_ops::SealedBackgroundStore::new(&config.scheduler.root, &key)
+        .read()
+        .unwrap();
+    let kept = clock.loops.get(LOOP).cloned().unwrap_or_default();
+    assert_eq!(off.map(|report| report.on), Some(false));
+    assert_eq!((kept.due, kept.activity), (None, None), "off, nothing is made due");
+    let keyless = crate::memory_keep::handle_kept_op(&config, &KeptOp::RunLoop);
+    let mut none = config;
+    none.scheduler.root = std::path::PathBuf::new();
+    let storeless = handle(&none, &key, &KeptOp::RunLoop);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(keyless, KeptResult::Failed);
+    assert_eq!(storeless, KeptResult::Failed);
 }

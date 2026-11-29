@@ -116,7 +116,9 @@ pub use surfaces::{
 /// 21: the memory loop on the Memory page (WO-058 slice 3): a kept
 /// memory's `merged`, and `manage_memory`'s `loop` and `set_loop`,
 /// answered `loop`. One the loop kept is `kept_by` automatic from a `run`.
-pub const UI_SCHEMA_VERSION: u16 = 21;
+/// 22: the owner runs the memory loop now (#846): `manage_memory`'s
+/// `run_loop`, answered `loop`.
+pub const UI_SCHEMA_VERSION: u16 = 22;
 
 /// The incompatibility sentence when the frontend is newer than the
 /// backend. `{frontend}` and `{backend}` are replaced by the versions.
@@ -1495,6 +1497,9 @@ pub enum KeptOp {
         /// Whether it runs.
         on: bool,
     },
+    /// Run the memory loop now (v22, #846): at the clock's next tick,
+    /// under its usual rules. The owner's alone.
+    RunLoop,
 }
 
 /// Whether what the agent asks to remember is kept at once (WO-057): the
@@ -2971,7 +2976,7 @@ mod tests {
                 &expected,
             );
         }
-        assert_eq!(UI_SCHEMA_VERSION, 21);
+        assert_eq!(UI_SCHEMA_VERSION, 22);
     }
 
     /// A batch card's items on the wire (WO-055, v15): each memory's fields
@@ -4844,6 +4849,13 @@ mod tests {
                 op: KeptOp::SetLoop { on: false },
             },
             &json!({"action": "manage_memory", "op": {"op": "set_loop", "on": false}}),
+        );
+        // v22 (#846): run it now.
+        pinned(
+            &UiAction::ManageMemory {
+                op: KeptOp::RunLoop,
+            },
+            &json!({"action": "manage_memory", "op": {"op": "run_loop"}}),
         );
         pinned(
             &UiActionResult::Memory {
