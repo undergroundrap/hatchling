@@ -121,6 +121,10 @@ pub enum Unfit {
     Dated(String),
 }
 
+/// What [`Unfit::Dated`] is said as where the agent's words aren't: the
+/// log, and the run's trail (#834).
+pub const DATED: &str = "it names a day relative to today";
+
 /// What [`Unfit::Words`] is said as.
 const UNFIT_WORDS: &str = "its words are empty, too long, or hold control characters";
 
@@ -143,7 +147,7 @@ impl Unfit {
         match self {
             Self::Words => UNFIT_WORDS,
             Self::Said(said) => said,
-            Self::Dated(_) => "it names a day relative to today",
+            Self::Dated(_) => DATED,
         }
     }
 }

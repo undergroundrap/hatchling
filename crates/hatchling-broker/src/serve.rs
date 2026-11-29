@@ -3190,6 +3190,7 @@ mod gate_scope_tests {
                     tools: Vec::new(),
                     model_calls: 1,
                     model_calls_refused: 0,
+                    refusals: Vec::new(),
                     peak_input_tokens: 11,
                     output_tokens: 3,
                     context_window: None,

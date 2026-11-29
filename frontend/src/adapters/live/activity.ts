@@ -26,7 +26,7 @@
 // recorded them as it answered, so they say what the run really did, whatever
 // its answer says.
 import type { ActionIcon, ActivityLane, ActivityRow, ActivityThread, RunningActivityStep, Verdict } from '../../protocol/models.js';
-import type { ActivityEvent, ApiRequest, ChatMessage, ChildFailure, ChildVerdict, FileInEnded, FileOutEnded, HarnessOutcome, ToolTally, ToolUse } from './protocol/generated.js';
+import type { ActivityEvent, ApiRequest, ChatMessage, ChildFailure, ChildVerdict, FileInEnded, FileOutEnded, HarnessOutcome, ToolRefusal, ToolTally, ToolUse } from './protocol/generated.js';
 import { isLibraryName } from '../../session/inbox.js';
 import { between, clockTime, count, quoted } from './text.js';
 interface Ending {
@@ -141,6 +141,8 @@ interface Trail {
     readonly lastAt: string;
     readonly chat: boolean;
     readonly tools: readonly ToolTally[];
+    /** Why uses were refused or failed, in the broker's own words (v20, #834). */
+    readonly refusals: readonly ToolRefusal[];
     readonly modelCalls: number;
     readonly modelCallsRefused: number;
     readonly peakInputTokens: number;
@@ -220,13 +222,19 @@ export function trailLine(tools: readonly ToolTally[]): string {
     });
     return `Used: ${said.join(' · ')}`;
 }
-/** A tool's row: answered, refused or failed, as the broker served it. */
+/**
+ * A tool's row: answered, refused or failed, as the broker served it, and
+ * why any was refused or failed, as the broker said it (#834).
+ */
 function toolRow(trail: Trail, laneId: string, tally: ToolTally): ActivityRow {
     const what = TOOLS[tally.tool];
     const served = tally.done + tally.asked;
     const status: Verdict = tally.refused + tally.failed === 0 ? 'success' : served === 0 ? 'failed' : 'partial';
     const said = endings(tally);
-    return { id: `${trail.id}:${tally.tool}`, workId: `${trail.id}:${tally.tool}`, laneId, title: what, subtitle: said, icon: status === 'success' ? 'check' : 'warning', report: `${what}: ${said}. Hatchling counted each use as it answered it, never from what the agent said.`, startedAt: trail.startedAt, endedAt: trail.lastAt, durationMs: null, outputFailed: status === 'failed', status, phase: 'action' };
+    const why = trail.refusals.filter(refusal => refusal.tool === tally.tool).map(refusal => refusal.reason);
+    const subtitle = why.length === 0 ? said : `${said}: ${why.join('; ')}`;
+    const because = why.length === 0 ? '' : ` Why, as Hatchling said it: ${why.join('; ')}.`;
+    return { id: `${trail.id}:${tally.tool}`, workId: `${trail.id}:${tally.tool}`, laneId, title: what, subtitle, icon: status === 'success' ? 'check' : 'warning', report: `${what}: ${said}.${because} Hatchling counted each use as it answered it, never from what the agent said.`, startedAt: trail.startedAt, endedAt: trail.lastAt, durationMs: null, outputFailed: status === 'failed', status, phase: 'action' };
 }
 /** The model's row: its calls, the largest prompt, and any it was refused. */
 function modelRow(trail: Trail, laneId: string): ActivityRow {
@@ -661,7 +669,7 @@ export class ActivityBook {
             // A run's summary is written once, when its session ends: one seen
             // again in a replay changes nothing.
             if (!this.#trails.has(event.event_id))
-                this.#begin<Trail>(this.#trails, { kind: 'trail', id: event.event_id, startedAt: event.ts, lastAt: event.ts, chat: event.chat, tools: event.tools, modelCalls: event.model_calls, modelCallsRefused: event.model_calls_refused, peakInputTokens: event.peak_input_tokens, outputTokens: event.output_tokens });
+                this.#begin<Trail>(this.#trails, { kind: 'trail', id: event.event_id, startedAt: event.ts, lastAt: event.ts, chat: event.chat, tools: event.tools, refusals: event.refusals ?? [], modelCalls: event.model_calls, modelCallsRefused: event.model_calls_refused, peakInputTokens: event.peak_input_tokens, outputTokens: event.output_tokens });
             return;
         }
         if (event.event === 'harness_run') {

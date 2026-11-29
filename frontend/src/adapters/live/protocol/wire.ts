@@ -323,6 +323,12 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                         "minimum": 0,
                         "type": "integer"
                     },
+                    "refusals": {
+                        "items": {
+                            "$ref": "#/$defs/ToolRefusal"
+                        },
+                        "type": "array"
+                    },
                     "tools": {
                         "items": {
                             "$ref": "#/$defs/ToolTally"
@@ -5784,6 +5790,21 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                 "type": "string"
             }
         ]
+    },
+    "ToolRefusal": {
+        "properties": {
+            "reason": {
+                "type": "string"
+            },
+            "tool": {
+                "$ref": "#/$defs/ToolUse"
+            }
+        },
+        "required": [
+            "tool",
+            "reason"
+        ],
+        "type": "object"
     },
     "ToolTally": {
         "properties": {

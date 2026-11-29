@@ -169,12 +169,12 @@ pub fn propose_in(
         else {
             // The id is the agent's to say; the log says only what's wrong.
             tracing::info!(
-                reason = "it corrects no memory the owner approved",
+                reason = CORRECTS_NONE,
                 "a memory proposal wasn't kept or put to the owner"
             );
             return MemoryResult::Unasked {
                 reason: format!(
-                    "no memory the owner approved is recalled with the id {raw}: name one by the id it's recalled with"
+                    "{CORRECTS_NONE_TOLD} {raw}: name one by the id it's recalled with"
                 ),
             };
         };
@@ -229,6 +229,51 @@ pub fn propose_in(
             }
         }),
     }
+}
+
+/// What a correction naming no memory the owner approved is told, before
+/// the id it named.
+const CORRECTS_NONE_TOLD: &str = "no memory the owner approved is recalled with the id";
+
+/// What a correction naming no memory the owner approved is said as where
+/// the agent's words aren't: the log, and the run's trail (#834).
+const CORRECTS_NONE: &str = "it corrects no memory the owner approved";
+
+/// What a memory use the run wasn't granted is said as (#834).
+const NOT_GRANTED: &str = "it isn't granted to this run";
+
+/// What a memory use that failed is said as (#834): the log says why.
+const COULDNT: &str = "Hatchling couldn't do it: its log says why";
+
+/// Why a memory use answered with `result` was refused or failed, as the
+/// run's trail says it (#834).
+///
+/// It's what the agent was told, unless that holds the agent's own words
+/// (a relative date's phrase, an id it named): then what the log says.
+/// None for a use that wasn't refused or failed.
+///
+/// Every other reason a proposal is told is fixed text, never the words
+/// proposed.
+#[must_use]
+pub fn said_of(result: &MemoryResult) -> Option<String> {
+    let said = match result {
+        MemoryResult::Denied => NOT_GRANTED,
+        MemoryResult::MemoryError => COULDNT,
+        MemoryResult::Unasked { reason } if reason.contains('“') => crate::memory_proposal::DATED,
+        MemoryResult::Unasked { reason } if reason.starts_with(CORRECTS_NONE_TOLD) => CORRECTS_NONE,
+        MemoryResult::Unasked { reason } => reason,
+        MemoryResult::Proposed
+        | MemoryResult::Kept { .. }
+        | MemoryResult::Stored
+        | MemoryResult::Item { .. }
+        | MemoryResult::Items { .. }
+        | MemoryResult::NotFound
+        | MemoryResult::Removed { .. }
+        | MemoryResult::ContextAppended
+        | MemoryResult::ContextEntries { .. }
+        | MemoryResult::Recalled { .. } => return None,
+    };
+    Some(String::from(said))
 }
 
 /// What a proposal of something already kept is told.

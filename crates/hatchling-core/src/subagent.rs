@@ -390,6 +390,12 @@ pub enum SubagentEvent {
         chat: bool,
         /// Each tool it used, in the order first used.
         tools: Vec<ToolTally>,
+        /// Why uses were refused or failed, in the broker's own words
+        /// (v20, #834): each reason once per tool, at most
+        /// [`MAX_REFUSALS`], never what a call carried. Empty when the
+        /// broker had none to give.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        refusals: Vec<ToolRefusal>,
         /// Model calls answered.
         model_calls: u32,
         /// Model calls the broker refused: past a usage limit the owner
@@ -587,6 +593,23 @@ pub struct ToolTally {
     pub failed: u32,
 }
 
+/// Why one of a session's uses of a tool was refused or failed, in the
+/// broker's own words (v20, #834): never what the call carried.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ToolRefusal {
+    /// The tool.
+    pub tool: ToolUse,
+    /// Why, as the broker says it: at most [`MAX_REFUSAL_BYTES`].
+    pub reason: String,
+}
+
+/// The most refusal reasons a run's summary holds.
+pub const MAX_REFUSALS: usize = 8;
+
+/// The most bytes of one refusal's reason.
+pub const MAX_REFUSAL_BYTES: usize = 200;
+
 /// What a real CLI's run sent through its relay. Its requests
 /// are not confirmed one by one: they go to its vendor's API and nowhere
 /// else, and are counted here.
@@ -686,6 +709,7 @@ mod tests {
             tools: Vec::new(),
             model_calls: 1,
             model_calls_refused: 0,
+            refusals: Vec::new(),
             peak_input_tokens: 100,
             output_tokens: 5,
             context_window: Some(65536),
@@ -731,6 +755,56 @@ mod tests {
             before,
             "none of them sent"
         );
+    }
+
+    /// v20 (#834): why a run's uses were refused, on the wire as a tool and
+    /// the broker's reason; a summary from before v20 reads as none.
+    #[test]
+    fn a_run_summarys_refusals_have_their_wire_form() {
+        let summary = SubagentEvent::RunSummary {
+            cell_id: String::from("run-1"),
+            chat: true,
+            tools: vec![ToolTally {
+                tool: ToolUse::MemoryPropose,
+                done: 0,
+                asked: 0,
+                refused: 1,
+                failed: 0,
+            }],
+            refusals: vec![ToolRefusal {
+                tool: ToolUse::MemoryPropose,
+                reason: String::from("it names a day relative to today"),
+            }],
+            model_calls: 1,
+            model_calls_refused: 0,
+            peak_input_tokens: 100,
+            output_tokens: 5,
+            context_window: None,
+            model_on_cpu: None,
+            memory_low: false,
+            model: None,
+            chat_id: None,
+            context_parts: None,
+        };
+        let wire = serde_json::json!({
+            "event": "run_summary", "cell_id": "run-1", "chat": true,
+            "tools": [{"tool": "memory_propose", "done": 0, "asked": 0, "refused": 1, "failed": 0}],
+            "refusals": [{"tool": "memory_propose", "reason": "it names a day relative to today"}],
+            "model_calls": 1, "model_calls_refused": 0, "peak_input_tokens": 100,
+            "output_tokens": 5, "context_window": null
+        });
+        assert_eq!(serde_json::to_value(&summary).unwrap(), wire);
+        assert_eq!(
+            serde_json::from_value::<SubagentEvent>(wire.clone()).unwrap(),
+            summary
+        );
+        let mut before = wire;
+        before.as_object_mut().unwrap().remove("refusals");
+        assert!(matches!(
+            serde_json::from_value::<SubagentEvent>(before).unwrap(),
+            SubagentEvent::RunSummary { refusals, .. } if refusals.is_empty()
+        ));
+        assert_eq!((MAX_REFUSALS, MAX_REFUSAL_BYTES), (8, 200));
     }
 
     #[test]
@@ -893,6 +967,7 @@ mod tests {
             tools: Vec::new(),
             model_calls: 1,
             model_calls_refused: 0,
+            refusals: Vec::new(),
             peak_input_tokens: 5400,
             output_tokens: 70,
             context_window: Some(32768),
@@ -986,6 +1061,7 @@ mod tests {
                     }],
                     model_calls: 3,
                     model_calls_refused: 1,
+                    refusals: Vec::new(),
                     peak_input_tokens: 5400,
                     output_tokens: 700,
                     context_window: Some(16384),

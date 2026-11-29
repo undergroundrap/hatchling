@@ -454,6 +454,13 @@
               "minimum": 0,
               "type": "integer"
             },
+            "refusals": {
+              "description": "Why uses were refused or failed, in the broker's own words\n(v20, #834): each reason once per tool, at most\n[`MAX_REFUSALS`], never what a call carried. Empty when the\nbroker had none to give.",
+              "items": {
+                "$ref": "#/$defs/ToolRefusal"
+              },
+              "type": "array"
+            },
             "tools": {
               "description": "Each tool it used, in the order first used.",
               "items": {
@@ -14035,6 +14042,24 @@
         }
       ]
     },
+    "ToolRefusal": {
+      "description": "Why one of a session's uses of a tool was refused or failed, in the\nbroker's own words (v20, #834): never what the call carried.",
+      "properties": {
+        "reason": {
+          "description": "Why, as the broker says it: at most [`MAX_REFUSAL_BYTES`].",
+          "type": "string"
+        },
+        "tool": {
+          "$ref": "#/$defs/ToolUse",
+          "description": "The tool."
+        }
+      },
+      "required": [
+        "tool",
+        "reason"
+      ],
+      "type": "object"
+    },
     "ToolTally": {
       "description": "How often a session used one tool, by how each use ended.",
       "properties": {
@@ -17567,7 +17592,7 @@
       "frontend_newer": "frontend v{frontend} needs broker ≥ v{frontend}; broker is v{backend} — restart the broker to update"
     },
     "session_protocol": 40,
-    "ui_schema_version": 19
+    "ui_schema_version": 20
   },
   "x-roots": {
     "ActivityEvent": {

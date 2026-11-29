@@ -110,7 +110,10 @@ pub use surfaces::{
 /// 19: what a working chat run has spent and is waiting on (#775): an
 /// `agent_step`'s `tokens`, and `loading`, the model its server is
 /// loading.
-pub const UI_SCHEMA_VERSION: u16 = 19;
+/// 20: why a run's uses were refused or failed (#834): a `run_summary`'s
+/// `refusals`, each a tool and the broker's reason, never what a call
+/// carried.
+pub const UI_SCHEMA_VERSION: u16 = 20;
 
 /// The incompatibility sentence when the frontend is newer than the
 /// backend. `{frontend}` and `{backend}` are replaced by the versions.
@@ -2926,7 +2929,7 @@ mod tests {
                 &expected,
             );
         }
-        assert_eq!(UI_SCHEMA_VERSION, 19);
+        assert_eq!(UI_SCHEMA_VERSION, 20);
     }
 
     /// A batch card's items on the wire (WO-055, v15): each memory's fields
@@ -3284,6 +3287,7 @@ mod tests {
                     tools: Vec::new(),
                     model_calls: 1,
                     model_calls_refused: 1,
+                    refusals: Vec::new(),
                     peak_input_tokens: 10,
                     output_tokens: 2,
                     context_window: None,

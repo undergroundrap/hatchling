@@ -310,11 +310,26 @@ fn logged(config: &Config) -> Vec<ActivityEvent> {
                 other => unreachable!("not a contract event: {other}"),
             };
             let expected: BTreeSet<&str> = common.iter().chain(fields).copied().collect();
+            // v20 (#834): why uses were refused, when there were any, each a
+            // tool and a reason.
+            let refusals = value.get("refusals").and_then(Value::as_array);
+            assert!(
+                refusals.is_none_or(|all| !all.is_empty()
+                    && all
+                        .iter()
+                        .all(|refusal| refusal
+                            .as_object()
+                            .is_some_and(|fields| fields.len() == 2
+                                && fields.get("tool").is_some_and(Value::is_string)
+                                && fields.get("reason").is_some_and(Value::is_string)))),
+                "{line}"
+            );
             let seen: BTreeSet<&str> = value
                 .as_object()
                 .unwrap()
                 .keys()
                 .map(String::as_str)
+                .filter(|key| *key != "refusals" || refusals.is_none())
                 .collect();
             assert_eq!(seen, expected, "{line}");
             serde_json::from_value(value).unwrap()
