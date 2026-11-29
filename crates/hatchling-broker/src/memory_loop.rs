@@ -145,8 +145,14 @@ pub fn snapshot(
         if records.len() + 2 > MAX_RECORDS {
             break;
         }
+        // A message shaped like a paste isn't the owner's words (#794).
+        let owners = if crate::conversation_taint::pasted(&exchange.user) {
+            Origin::Outside
+        } else {
+            Origin::Owner
+        };
         let said = [
-            ("owner", Origin::Owner, &exchange.user),
+            ("owner", owners, &exchange.user),
             ("agent", Origin::Agent, &exchange.assistant),
         ];
         let handles: Vec<_> = said
@@ -270,7 +276,7 @@ fn owners_quotes(cites: &[hatchling_core::seat::Cited], snapshot: &Snapshot) -> 
 ///   a word with a digit) is in them, since that's what poisoning changes;
 /// - at least half of `words`' terms are in them (rounded up), the rest
 ///   being the third person a memory is written in.
-fn supports(quoted: &str, words: &str) -> bool {
+pub(crate) fn supports(quoted: &str, words: &str) -> bool {
     let lower = |word: &str| word.to_lowercase();
     let said: std::collections::BTreeSet<String> = quoted
         .split(|c: char| !c.is_alphanumeric())

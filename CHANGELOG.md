@@ -153,6 +153,8 @@ Each pull request adds its line under **Unreleased**. When a version is cut, tha
 
 ### Fixed
 
+- **Text you paste isn't kept as your own words** ([#794](https://github.com/undergroundrap/hatchling/issues/794)). A message shaped like a paste (over 1,500 characters, or three paragraphs or more) is recognized as one. If the agent asks to remember something a paste says, it waits for your approval on the Memory page instead of being kept at once, so a "remember this" hidden in a pasted article or email can't slip in. Pasting works as before, the conversation isn't affected, and what you type around a paste is still kept automatically. The memory loop treats a paste as outside content too. Not in any release.
+
 - **A memory that started waiting didn't show on a Memory page already open** ([#776](https://github.com/undergroundrap/hatchling/issues/776)). Hatchling's chat notice said "Waiting on your Memory page", but the page listed it only after a reload. The app now reads the waiting list again whenever Hatchling's own notice arrives. Not in any release.
 
 - **Automatic memory never applied in a real chat** ([#773](https://github.com/undergroundrap/hatchling/issues/773)). A run is served with its own settings, in which scheduling is off, so inside a chat Hatchling read your memory choice as Ask me and couldn't reach your Memory page's waiting list: every memory was a card. It now reads both where the broker keeps them. Found in the WO-057 trial; not in any release.
