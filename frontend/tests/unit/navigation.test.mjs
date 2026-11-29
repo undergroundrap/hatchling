@@ -35,3 +35,15 @@ test('the protocol is byte-for-byte unchanged from v8', () => {
     for (const [path, expected] of Object.entries(manifest.files))
         assert.equal(createHash('sha256').update(readFileSync(path)).digest('hex'), expected, path);
 });
+test('the Memory page is a main area in the rail, with its own Alt shortcut (#849)', async () => {
+    const { primaryAreas } = await import('../../dist/app/app/navigation.js');
+    const routes = primaryAreas.map(area => area.route);
+    assert.ok(routes.includes('memory'), routes.join(', '));
+    assert.equal(primaryAreas.find(area => area.route === 'memory')?.name, 'Memory');
+    // Alt and the area's place in the rail opens it: every area has one.
+    const controller = readFileSync(new URL('../../src/app/controller.ts', import.meta.url), 'utf8');
+    const range = /event\.altKey && \/\^\[1-(\d)\]\$\//.exec(controller);
+    assert.equal(Number(range?.[1]), primaryAreas.length, 'the Alt range covers every area');
+    const support = readFileSync(new URL('../../src/app/support.ts', import.meta.url), 'utf8');
+    assert.match(support, new RegExp(`'Alt 1–${primaryAreas.length}'`));
+});
