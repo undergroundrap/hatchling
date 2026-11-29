@@ -378,7 +378,7 @@ fn a_correct_quotes_the_owner_and_waits_when_it_is_theirs() {
         verdicts(&correct(
             "memory:user/m5",
             "The owner lives in Leeds.",
-            leeds.clone()
+            leeds
         )),
         [Verdict::Apply]
     );
@@ -423,7 +423,11 @@ fn a_correct_quotes_the_owner_and_waits_when_it_is_theirs() {
     // What it would keep replaces the memory it corrects, of its kind.
     let run = run();
     let judged = judged_with(
-        &correct("memory:user/m4", "The build runs on CI.", leeds),
+        &correct(
+            "memory:user/m4",
+            "The build runs on CI.",
+            quoted("The build runs on CI now."),
+        ),
         &run,
         &facts(&run),
     );
