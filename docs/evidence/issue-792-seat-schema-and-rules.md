@@ -41,4 +41,17 @@ Hatchling's checks take policy out of the model's prompt. That only pays while t
 
 ## The gate
 
-GATE-RESULTS
+On the sandbox, after a green pre-flight on each tree (fmt, clippy on 1.98.1 and 1.85.0, and the tests of core, memory, the broker, the agent and the run cells):
+
+- The whole workspace's tests: 4819 passed, 0 failed. `hatchling-dev audit`: all checks passed.
+- **Hand-breaks**, each caught:
+  - `finish` saying nothing of the claims;
+  - a rule not said;
+  - the schema allowing any field;
+  - the schema dropping a merge's kept memory;
+  - the schema letting merges grow past their bound.
+- **Mutation** on the changed lines:
+  - `hatchling-agent`: 11 mutants, 8 caught, 3 unviable;
+  - `hatchling-broker`: 1, none missed;
+  - `hatchling-core`: 23 mutants, 16 caught, 5 unviable, 2 missed. Both missed mutants replaced a rule's words: with nothing, or with the same words for every rule. The assignment is built from those words too, so a test that compares the two can't see the change.
+- **The fix:** `each_rule_says_its_own_limits` pins each rule's words to its own: distinct, and naming its bound. Applied by hand to the tree with the fix, both mutants are caught. So is the strictness hand-break: the first gate ran without its assertion, which a sync had overwritten.
