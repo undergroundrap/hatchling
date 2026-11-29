@@ -279,7 +279,7 @@ export class LiveMemory implements MemoryDetailsPort {
     #watch(): void {
         const ready = this.#client.connection().kind === 'ready';
         if (ready && !this.#ready)
-            void this.refresh().then(() => this.#readMode());
+            void this.retry();
         this.#ready = ready;
     }
     async #ask(op: KeptOp): Promise<KeptResult | undefined> {

@@ -312,15 +312,7 @@ export class App implements AppContext {
         }
         if (route === 'published')
             this.ui.publicationId = detail ?? '';
-        // Hatchling changes the Ideas page without the app being told: read it as the owner opens it.
-        if (route === 'ideas')
-            this.ideas?.opened();
-        // Background work proposes without the app being told, too.
-        if (route === 'memory')
-            this.review?.opened();
-        // It says whether memory is automatic: read it as it opens.
-        if (route === 'memory')
-            void this.memoryDetails?.opened();
+        this.readOnOpen(route);
         if (window.innerWidth <= 800)
             this.ui.navOpen = false;
         else if (route === 'library' || route === 'chat')
@@ -467,6 +459,20 @@ export class App implements AppContext {
         this.ui.attachmentNames = [...saved.attachments];
     }
     createArtifact = (format?: ArtifactFormat): void => { createArtifactDialog(this, format); };
+    /**
+     * Pages Hatchling changes without the app being told, read as the owner
+     * opens one, however they got there: a click, a link, back or forward, or
+     * a reload. The Ideas page; and the Memory page's waiting changes, its
+     * mode and what the memory loop did (WO-058).
+     */
+    private readOnOpen(route: Route): void {
+        if (route === 'ideas')
+            this.ideas?.opened();
+        if (route === 'memory') {
+            this.review?.opened();
+            void this.memoryDetails?.opened();
+        }
+    }
     private readLocation = (): void => {
         const previousRoute = this.ui.route;
         const previousChat = this.ui.chatId;
@@ -500,6 +506,8 @@ export class App implements AppContext {
             }
             if (segment === 'published')
                 this.ui.publicationId = detail;
+            if (segment !== previousRoute)
+                this.readOnOpen(segment);
         }
         this.render();
         if (this.ui.route === 'chat' && previousChat !== this.ui.chatId)

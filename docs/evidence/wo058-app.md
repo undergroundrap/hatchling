@@ -13,7 +13,8 @@ Part of [#782](https://github.com/undergroundrap/hatchling/issues/782) ([WO-058]
 - **The switch.** "Tidy memory in the background", beside the report. It turns off only this loop (`background_ops::set_loop_on`, from WO-054), and is answered with the report as it now is.
 - **The labels.** A memory the loop kept or changed carries "Tidied by the memory loop". It's one kept automatically by a background run, never a chat's, so a chat's automatic keep isn't labelled. One it merged duplicates into lists their words: "It merged these, as saying the same: …".
 - **When it isn't read.** Nothing is shown until the broker has said, and nothing with no memory on the install. One it couldn't read says "Hatchling couldn't say what the memory loop last did."
-- **It's read as the Memory page or Settings opens, and on Try again,** since the loop runs without the app being told. Connecting reads only the list and the mode, as before.
+- **It's read as the app connects, as the Memory page or Settings opens, and on Try again,** since the loop runs without the app being told.
+- **Found on the real build, before merging:** a page reached by its address (a link, back or forward, a reload) never ran the page-open reads. Only the app's own navigation did. So the report was missing there, and the Ideas page and the Review list had the same gap, from before this slice. The controller now runs one `readOnOpen` from both paths, and connecting reads the loop too. Verified on the trial's side install: opened by its address, the Memory page says "The memory loop hasn't run yet: …" with the switch. The controller has no unit harness; the adapter's tests cover reading on connect (a hand-break that skips it fails 4).
 
 ## The wire (v21)
 

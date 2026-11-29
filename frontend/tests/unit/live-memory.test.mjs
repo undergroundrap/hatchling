@@ -53,32 +53,34 @@ test('a kept thing reads as a Memory page entry, titled by its first words', () 
     assert.equal(titleOf(''), '');
 });
 test('what is kept is listed once each time the connection opens, and is empty until then', async () => {
-    const { client, live, changes } = surface([listed(kept('user/a', 'A')), moded('automatic'), { kind: 'unsent', detail: 'Not connected.' }, memory({ result: 'failed' }), memory({ result: 'off' })]);
+    const { client, live, changes } = surface([listed(kept('user/a', 'A')), moded('automatic'), looped(), { kind: 'unsent', detail: 'Not connected.' }, memory({ result: 'failed' }), memory({ result: 'off' })]);
     assert.deepEqual(live.entries(), []);
     assert.equal(live.listed(), 'unread');
     client.set('ready');
     client.set('ready');
     await flush();
-    // Then whether memory is automatic (WO-057), so the page says it from the start.
-    assert.deepEqual(client.sent, [{ action: 'manage_memory', op: { op: 'list' } }, { action: 'manage_memory', op: { op: 'mode' } }]);
+    // Then whether memory is automatic (WO-057), and what the memory loop did
+    // (WO-058), so the page says them from the start, however it was opened.
+    assert.deepEqual(client.sent.map(action => action.op.op), ['list', 'mode', 'loop']);
     assert.deepEqual(live.entries().map(entry => entry.id), ['user/a']);
     assert.equal(live.listed(), 'read');
     assert.equal(live.mode(), 'automatic');
-    assert.equal(changes(), 2);
+    assert.equal(live.loop().kind, 'read');
+    assert.equal(changes(), 3);
     // A list that couldn't be read leaves what was read, said as such (#835),
     // and drawn again once: unsent, then refused.
     await live.refresh();
     assert.deepEqual(live.entries().map(entry => entry.id), ['user/a']);
     assert.equal(live.listed(), 'failed');
-    assert.equal(changes(), 3);
+    assert.equal(changes(), 4);
     await live.refresh();
     assert.equal(live.listed(), 'failed');
-    assert.equal(changes(), 3);
+    assert.equal(changes(), 4);
     // No memory on this install: nothing is listed.
     await live.refresh();
     assert.deepEqual(live.entries(), []);
     assert.equal(live.listed(), 'off');
-    assert.equal(changes(), 4);
+    assert.equal(changes(), 5);
 });
 test('trying again reads what is kept, then the mode and the memory loop, and says what was read', async () => {
     const { client, live } = surface([memory({ result: 'failed' }), moded('ask'), memory({ result: 'failed' }), listed(kept('user/b', 'B')), moded('ask'), looped()]);
@@ -200,7 +202,7 @@ test('a kept memory\'s details read in the page\'s words', () => {
     assert.equal(detailOf(older).origin, 'Where it came from isn’t recorded');
 });
 test('a listed memory\'s details are kept beside it, and confirming reads the list again', async () => {
-    const { client, live } = surface([listed(kept('user/a', 'A', true, { due: true, kind: 'owner' })), moded('automatic')]);
+    const { client, live } = surface([listed(kept('user/a', 'A', true, { due: true, kind: 'owner' })), moded('automatic'), looped()]);
     client.set('ready');
     await flush();
     assert.equal(live.of('user/a')?.due, true);
@@ -229,7 +231,7 @@ test('a listed memory\'s details are kept beside it, and confirming reads the li
     assert.match((await odd.live.forget('user/a')).message, /something else/);
 });
 test('whether memory is automatic is read as a page that says it opens, and set only by the owner', async () => {
-    const { client, live, changes } = surface([listed(), moded('automatic'), listed(kept('user/a', 'A')), moded('automatic'), looped(), moded('ask'), memory({ result: 'off' }), memory({ result: 'off' }), memory({ result: 'off' })]);
+    const { client, live, changes } = surface([listed(), moded('automatic'), looped(), listed(kept('user/a', 'A')), moded('automatic'), looped(), moded('ask'), memory({ result: 'off' }), memory({ result: 'off' }), memory({ result: 'off' })]);
     assert.equal(live.mode(), 'unread');
     // Not connected, opening reads nothing.
     await live.opened();
@@ -242,7 +244,7 @@ test('whether memory is automatic is read as a page that says it opens, and set 
     // unchanged, isn't drawn again.
     const read = changes();
     await live.opened();
-    assert.deepEqual(client.sent.slice(2).map(action => action.op.op), ['list', 'mode', 'loop']);
+    assert.deepEqual(client.sent.slice(3).map(action => action.op.op), ['list', 'mode', 'loop']);
     assert.deepEqual(live.entries().map(entry => entry.id), ['user/a']);
     assert.equal(changes(), read + 2);
     const drawn = changes();
@@ -256,7 +258,7 @@ test('whether memory is automatic is read as a page that says it opens, and set 
     assert.equal(live.mode(), 'off');
 });
 test('setting the mode says what it is now, or why it is not set', async () => {
-    const { client, live } = surface([listed(), moded('ask'), moded('automatic'), memory({ result: 'failed' }), { kind: 'answered', result: { result: 'refused', reason: 'not_granted' } }, memory({ result: 'forgotten' })]);
+    const { client, live } = surface([listed(), moded('ask'), looped(), moded('automatic'), memory({ result: 'failed' }), { kind: 'answered', result: { result: 'refused', reason: 'not_granted' } }, memory({ result: 'forgotten' })]);
     client.set('ready');
     await flush();
     assert.equal(live.mode(), 'ask');
@@ -269,11 +271,11 @@ test('setting the mode says what it is now, or why it is not set', async () => {
     assert.equal(live.mode(), 'automatic');
 });
 test('a mode that does not read leaves what was read', async () => {
-    const { client, live } = surface([listed(), moded('ask'), listed(), memory({ result: 'failed' }), looped()]);
+    const { client, live } = surface([listed(), moded('ask'), looped(), listed(), memory({ result: 'failed' }), looped()]);
     client.set('ready');
     await flush();
     await live.opened();
-    assert.equal(client.sent.length, 5);
+    assert.equal(client.sent.length, 6);
     assert.equal(live.mode(), 'ask');
 });
 test('the memory loop\'s time is read from the computer\'s clock by default', async () => {
