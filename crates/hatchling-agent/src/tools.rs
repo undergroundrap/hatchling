@@ -521,13 +521,33 @@ fn goal_of(item_json: &str) -> Option<Value> {
 /// holds (v40, WO-057).
 pub struct MemoryProposeTool<'s> {
     stream: &'s UnixStream,
+    /// Set once a proposal in the run was kept or put to the owner (#811).
+    noted: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl<'s> MemoryProposeTool<'s> {
     /// Build over the broker session.
     #[must_use]
     pub const fn new(stream: &'s UnixStream) -> Self {
-        Self { stream }
+        Self {
+            stream,
+            noted: None,
+        }
+    }
+
+    /// Sets `noted` once a proposal is kept or put to the owner: what the
+    /// run's answer may say it did (#811).
+    #[must_use]
+    pub fn noting(mut self, noted: Arc<std::sync::atomic::AtomicBool>) -> Self {
+        self.noted = Some(noted);
+        self
+    }
+
+    /// Notes that a proposal went through.
+    fn went_through(&self) {
+        if let Some(noted) = &self.noted {
+            noted.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
     }
 }
 
@@ -599,7 +619,14 @@ impl Tool for MemoryProposeTool<'_> {
                 .unwrap_or(false),
             supersedes: text("supersedes"),
         };
-        Ok(match crate::memory::propose(self.stream, &asked) {
+        let proposed = crate::memory::propose(self.stream, &asked);
+        if matches!(
+            proposed,
+            Ok(crate::memory::Proposal::Asked | crate::memory::Proposal::Kept(_))
+        ) {
+            self.went_through();
+        }
+        Ok(match proposed {
             Ok(crate::memory::Proposal::Asked) => ToolOutput::Ok(json!({
                 "asked": true,
                 "note": "The owner was asked in the app: on a card with anything else you asked them to remember in this answer, or on their Memory page. Each is kept only if they approve it."
@@ -665,7 +692,17 @@ pub fn register_memory<'s>(
     registry: &mut hatchling_loop::ToolRegistry<'s>,
     stream: &'s UnixStream,
 ) {
-    registry.register(Box::new(MemoryProposeTool::new(stream)));
+    register_memory_noting(registry, stream, Arc::default());
+}
+
+/// [`register_memory`], with `noted` set once a proposal goes through
+/// (#811).
+pub fn register_memory_noting<'s>(
+    registry: &mut hatchling_loop::ToolRegistry<'s>,
+    stream: &'s UnixStream,
+    noted: Arc<std::sync::atomic::AtomicBool>,
+) {
+    registry.register(Box::new(MemoryProposeTool::new(stream).noting(noted)));
     let looks = Arc::new(MemoryLooks::default());
     registry.register(Box::new(MemorySearchTool::new(stream, Arc::clone(&looks))));
     registry.register(Box::new(MemoryReadTool::new(stream, looks)));
@@ -5077,6 +5114,59 @@ mod tests {
             listed(read.execute(json!({"id": "kept-1"})).unwrap()),
             refused
         );
+    }
+
+    /// The memory tools register as before for a caller with no flag of
+    /// its own: proposing, searching and reading.
+    #[test]
+    fn the_memory_tools_register_without_a_flag() {
+        let (stream, _broker) = socket_pair();
+        let mut registry = hatchling_loop::ToolRegistry::new();
+        register_memory(&mut registry, &stream);
+        let mut names: Vec<String> = registry
+            .descriptions()
+            .into_iter()
+            .map(|tool| tool.name)
+            .collect();
+        names.sort();
+        assert_eq!(names, ["memory_propose", "memory_read", "memory_search"]);
+    }
+
+    /// #811: the run's flag is set when a proposal is asked or kept, and
+    /// not when it isn't asked or fails.
+    #[test]
+    fn a_proposal_that_went_through_is_noted() {
+        for (reply, went) in [
+            (hatchling_core::MemoryResult::Proposed, true),
+            (
+                hatchling_core::MemoryResult::Kept {
+                    id: String::from("kept-1"),
+                },
+                true,
+            ),
+            (
+                hatchling_core::MemoryResult::Unasked {
+                    reason: String::from("already kept"),
+                },
+                false,
+            ),
+            (hatchling_core::MemoryResult::Denied, false),
+            (hatchling_core::MemoryResult::MemoryError, false),
+        ] {
+            let noted = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let (agent, broker) = remembered(reply.clone());
+            let _ = MemoryProposeTool::new(&agent)
+                .noting(Arc::clone(&noted))
+                .execute(json!({"content": "Pepper is a cat.", "kind": "owner"}))
+                .unwrap();
+            drop(agent);
+            let _ = broker.join();
+            assert_eq!(
+                noted.load(std::sync::atomic::Ordering::SeqCst),
+                went,
+                "{reply:?}"
+            );
+        }
     }
 
     /// A broker stand-in answering one memory op with `reply`, and handing
