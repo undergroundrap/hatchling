@@ -81,7 +81,7 @@ export function entryOf(kept: Kept): MemoryEntry {
         kind: 'memory',
         title: titleOf(kept.content),
         body: kept.content,
-        date: kept.kept_by === 'automatic' ? `Kept automatically, ${day}` : kept.approved ? `Approved by you, ${day}` : `Kept ${day}`,
+        date: kept.kept_by === 'automatic' ? `Kept automatically, ${day}` : kept.from?.from === 'edit' ? `Written by you, ${day}` : kept.approved ? `Approved by you, ${day}` : `Kept ${day}`,
         closeness: 0,
     };
 }

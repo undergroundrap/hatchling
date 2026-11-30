@@ -29,7 +29,7 @@ Part of [#853](https://github.com/undergroundrap/hatchling/issues/853), [WO-059]
   - The MEMORY file opens to read, with Edit (in the toolbar and the menu), and the editor keeps the references in the source.
   - Save asks for the preview first, then "Save your memory?" with what it will keep, change and forget. When it forgets, it asks again on its own: "Forget 1 memory?", that it can't be undone. Cancel or Escape at either keeps the edit.
   - Saved, the file shows Hatchling's document as it now is, the new memories' references included.
-  - Changed since: nothing saved, the file as it now is opens beside the edit, read-only, and the next save is made from it.
+  - Changed since: nothing saved, and the file as it now is is shown in a dialog over the edit, read-only. The edit stays open, and the next save is made from the file as it now is. An unsaved edit is there again when MEMORY is reopened.
   - Not saved: "Not saved. Bullet 2: it says the same as bullet 1."
   - The confirm dialog says when it's closed without its action (`cancelled`).
 
@@ -69,3 +69,9 @@ On the sandbox, after a green pre-flight on the tree (fmt, clippy on 1.98.1 and 
 - **The frontend:** `npm run check` green, and the live and operator coverage gates at 100%, run by hand. Hand-breaks, all 7 caught: forgetting with no confirmation of its own; a save with no preview; a changed file's version not taken; the file not read again once saved; a cancel not said; a save not reading the list again; the editor showing the draft once saved. The first run missed two, as the saved draft and Hatchling's document said the same; the test's saved document now differs from the draft.
 - **The wire types,** regenerated from the schema (`protocol-schema --write`, `npm run protocol:generate`).
 - **Main merged in:** the tree after the merge is the one gated, byte for byte.
+
+## Found by the trial, fixed here
+
+On the side install, the "as it is now" view opened in the app's one dock, so it replaced the edit, and the draft, kept under the old version's key, was gone when MEMORY was reopened. Now it's a dialog over the edit, and the draft has one key, so reopening restores it. A memory the owner wrote is dated "Written by you", not "Approved by you". Frontend only: `npm run check` green, coverage at 100%, and 3 more hand-breaks caught (the draft keyed by version, the view replacing the edit, a written memory dated as approved).
+
+The same trial found [#865](https://github.com/undergroundrap/hatchling/issues/865): in the same conversation, the agent replaced the owner's edit with an older fact from its context. It's the broker's rule for chat corrections, not this slice's, and has its own issue.

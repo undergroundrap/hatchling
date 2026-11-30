@@ -63,13 +63,15 @@ function panel({ mode = 'live', read = { kind: 'read', text: DOCUMENT, version: 
     const asked = [];
     const saved = [];
     const confirms = [];
+    const opened = [];
+    let current = read;
     const toasts = [];
     const runs = [];
     const docks = [];
     const actions = new FakeElement('div');
     const port = {
         newest: () => newest,
-        readDocument: () => { asked.push('document'); return Promise.resolve(read); },
+        readDocument: () => { asked.push('document'); return Promise.resolve(current); },
         memoryDocument: () => read,
         saveDocument: (text, version, confirm) => {
             saved.push([text, version, confirm]);
@@ -88,7 +90,7 @@ function panel({ mode = 'live', read = { kind: 'read', text: DOCUMENT, version: 
         openMemoryDocument: (id) => asked.push(`open ${id}`),
         dialogs: {
             closeAll() { },
-            open: () => ({ close() { } }),
+            open: (title, content) => { opened.push([title, content]); return { close() { } }; },
             confirm: (title, body, action, options) => {
                 confirms.push([title, body, options?.label, options?.danger === true]);
                 if (answers.shift())
@@ -107,7 +109,7 @@ function panel({ mode = 'live', read = { kind: 'read', text: DOCUMENT, version: 
         },
         render() { },
     };
-    return { root: renderIdentity(ctx), asked, toasts, runs, docks, actions, saved, confirms };
+    return { root: renderIdentity(ctx), asked, toasts, runs, docks, actions, saved, confirms, opened, ctx, reads: (next) => { current = next; } };
 }
 const covers = root => findAll(root, element => element.tagName === 'button' && String(element.getAttribute('class')).includes('identity-cover'));
 test('connected, the MEMORY cover opens the owner\'s memory, read from Hatchling, without its references', async () => {
@@ -260,25 +262,34 @@ test('a save that isn\'t applied says why, and keeps the edit', async () => {
     const { toasts } = await saving({ saves: [{ kind: 'would', kept: 1, changed: 0, forgotten: 0 }, { kind: 'would', kept: 1, changed: 0, forgotten: 0 }], answers: [true] }, EDITED);
     assert.match(toasts[0][0], /answered with something else/);
 });
-test('memories changed since: nothing saved, the file as it now is beside the edit, and the next save is made from it', async () => {
+test('memories changed since: nothing saved, the file as it now is over the edit, and the next save is made from it', async () => {
     const NOW = '# Memory\n\n## About you\n\n- The owner lives in York. <!-- m:user/m1 -->\n';
-    const { toasts, docks, area, saved, toolbar } = await saving({
+    const { toasts, docks, area, saved, toolbar, opened, root, reads } = await saving({
         saves: [
             { kind: 'changed_since', text: NOW, version: 'v9' },
-            { kind: 'would', kept: 0, changed: 0, forgotten: 0 },
+            { kind: 'would', kept: 0, changed: 1, forgotten: 0 },
         ],
+        answers: [false],
     }, EDITED);
-    assert.deepEqual(toasts, [['Your memory changed since you opened it, so nothing was saved. It’s open beside your edit as it is now: check it, then save again.', true]]);
-    assert.equal(docks.length, 2);
-    assert.equal(docks[1].title, 'MEMORY.md, as it is now');
-    assert.match(text(docks[1].root), /The owner lives in York\./);
-    assert.doesNotMatch(text(docks[1].root), /m:user|Pepper/);
-    assert.equal(findAll(docks[1].root, element => element.tagName === 'textarea').length, 0, 'only read');
+    assert.deepEqual(toasts, [['Your memory changed since you opened it, so nothing was saved. It’s shown as it is now: check it, then save your edit again.', true]]);
+    // Shown over the edit, in a dialog: the edit's dock is still the one open.
+    assert.equal(docks.length, 1);
+    assert.equal(opened.length, 1);
+    assert.equal(opened[0][0], 'MEMORY.md, as it is now');
+    assert.match(text(opened[0][1]), /The owner lives in York\./);
+    assert.doesNotMatch(text(opened[0][1]), /m:user|Pepper/);
+    assert.equal(findAll(opened[0][1], element => element.tagName === 'textarea').length, 0, 'only read');
     assert.equal(area()?.value, EDITED, 'the edit is kept to redo');
     named(toolbar, /Save document/).fire('click');
     for (let i = 0; i < 6; i++)
         await flush();
     assert.deepEqual(saved.at(-1), [EDITED, 'v9', false]);
+    // Closed and opened again, read as it now is, the unsaved edit is there.
+    reads({ kind: 'read', text: NOW, version: 'v9' });
+    covers(root)[0].fire('click');
+    await flush();
+    const again = findAll(docks.at(-1).root, element => element.tagName === 'textarea')[0];
+    assert.equal(again?.value, EDITED);
 });
 test('a confirmation closed without its action says so once, and an action closes without it', () => {
     const root = new FakeElement('div');

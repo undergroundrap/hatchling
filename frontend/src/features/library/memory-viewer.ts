@@ -1,4 +1,5 @@
-import { menu } from '../../components/ui.js';
+import { h } from '../../components/dom.js';
+import { markdown, menu } from '../../components/ui.js';
 import { readable, saveSaid } from '../../session/memory.js';
 import type { MemoryDetailsPort, MemorySave } from '../../session/memory.js';
 import { identityDocumentId } from '../../presentation/format.js';
@@ -7,7 +8,7 @@ import { createMarkdownEditor } from './markdown-editor.js';
 /** What the MEMORY file says of itself: not part of the file. */
 const MEMORY_ABOUT = '**About this file.** Everything Hatchling gives the agent about you, by kind, as one file. Edit it to change, add, move or remove memories: Save says what will change first. While editing, each memory ends with a note in `<!-- -->` that says which it is: leave it as it is. To approve what waits, or say whether memory is automatic, open the Memory page. This note is not part of the file.';
 /** What a save that found the memories changed says. */
-const CHANGED_SINCE = 'Your memory changed since you opened it, so nothing was saved. It’s open beside your edit as it is now: check it, then save again.';
+const CHANGED_SINCE = 'Your memory changed since you opened it, so nothing was saved. It’s shown as it is now: check it, then save your edit again.';
 /** Asks the owner `title`, saying `body`: whether they chose `label`. */
 function asked(ctx: AppContext, title: string, body: string, label: string, danger: boolean): Promise<boolean> {
     return new Promise((resolve) => { ctx.dialogs.confirm(title, body, () => resolve(true), { label, danger, cancelled: () => resolve(false) }); });
@@ -57,10 +58,12 @@ function said(ctx: AppContext, save: MemorySave, seen: (version: string, text: s
             return false;
     }
 }
-/** The MEMORY file as it is now, beside an edit made from an older one: only read. */
+/**
+ * The MEMORY file as it is now, over an edit made from an older one: only
+ * read, in a dialog, so the edit stays open in its dock beneath it.
+ */
 function openNow(ctx: AppContext, text: string): void {
-    const editor = createMarkdownEditor(ctx, { key: `memory-file-now:${text.length}:${Date.now()}`, label: 'MEMORY, as it is now', readOnly: true, shown: readable, content: () => text, save: () => Promise.resolve(false) });
-    ctx.dock.open('MEMORY.md, as it is now', editor.root, 'memory-dock memory-file-dock');
+    ctx.dialogs.open('MEMORY.md, as it is now', h('div', { class: 'memory-file-now' }, markdown(readable(text), true)), 'memory-file-now-dialog');
 }
 /** Why the MEMORY file can't be opened, when it can't. */
 const UNREAD = { off: 'Hatchling keeps no memory on this install: its configuration doesn’t give it a place (HATCHLING_MEMORY_DIR).', failed: 'Hatchling couldn’t read your memory just now. Try again in a moment.', unread: 'Hatchling hasn’t read your memory yet.' } as const;
@@ -81,7 +84,8 @@ export async function openMemoryFile(ctx: AppContext): Promise<void> {
     let now = { version: read.version, text: read.text };
     const seen = (version: string, text: string): void => { now = { version, text }; };
     const editor = createMarkdownEditor(ctx, {
-        key: `memory-file:${read.version}`, label: 'MEMORY', shown: readable, reread: true,
+        // One key for the file: an unsaved edit is there again when it's reopened.
+        key: 'memory-file', label: 'MEMORY', shown: readable, reread: true,
         content: () => now.text,
         about: MEMORY_ABOUT,
         save: (text) => saveFile(ctx, port, text, now.version, seen),

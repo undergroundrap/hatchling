@@ -384,4 +384,5 @@ test('any save answer to another change is said as unexpected, and a memory writ
     for (let i = 0; i < 4; i++)
         assert.match((await live.forget('user/a')).message, /answered with something else/);
     assert.equal(detailOf(kept('user/e', 'Mine.', true, { from: { from: 'edit' } })).origin, 'Written by you in your MEMORY file');
+    assert.equal(entryOf(kept('user/e', 'Mine.', true, { from: { from: 'edit' } })).date, 'Written by you, Nov 3, 2026');
 });
