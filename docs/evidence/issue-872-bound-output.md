@@ -12,8 +12,11 @@ Nothing bounded what one model call wrote. The agent's requests carried no `max_
 
 ## What it is
 
-- **Every request carries `max_tokens`.** That includes the capability probe's. It's `answer_tokens(window)`: the room each request already keeps for its answer (`room_kept`, an eighth of the declared window, at least 1,024), at most `MAX_ANSWER_TOKENS` (16,384). Without a declared window, it's `ANSWER_TOKENS` (8,192). The demo declares none, so its calls end within about a minute and a half on that model.
-- **A reply cut off while it was still thinking** has `finish_reason` `"length"`, thinking, and no text or tool call. It's now `ThoughtOnly`, not `CutOff`, and is asked again with thinking off, as a reply that is all thinking already was. A reply cut off after it said something is `CutOff`, as before.
+- **Every request to a local model carries `max_tokens`** (the endpoint is `http://localhost`). That includes the capability probe's. A hosted model's requests carry none: on OpenRouter, a model's thinking budget is a share of the request's `max_tokens` (about 80% at `high`, 20% at `low`), so a bound there would cut its thinking. Ocean raised it: the bound shouldn't restrict models that don't need it. It's `answer_tokens(window)`: the room each request already keeps for its answer (`room_kept`, an eighth of the declared window, at least 1,024), at most `MAX_ANSWER_TOKENS` (16,384). Without a declared window, it's `ANSWER_TOKENS` (8,192). The demo declares none, so its calls end within about a minute and a half on that model.
+- **A reply cut off while it was still thinking** has `finish_reason` `"length"`, thinking, and no text or tool call: it ran on.
+  - It's asked again, thinking as it was set, among the request's tries: running on is most often one try's.
+  - Never with thinking off. That was the first draft; Ocean's point was that an answer the model didn't think about is probably wrong, and most people always want thinking. Nothing about thinking changes for the run's next request.
+  - Out of tries, it's `ThoughtOnly`: the chat says the model thought and gave no answer. A reply cut off after it said something is `CutOff`, as before.
 - **A server that won't take the field.** If it refuses the capability probe as written (400 or 422), the probe is asked once more without the bound, among its tries and never on the last. If that's taken, no request of that provider's carries the bound. Any other status ends the probe as before. A task's refusal is the failure, as before: the probe is where the bound is tried.
 
 Checked on the demo's Ollama, its OpenAI-style endpoint, `max_tokens` 60:
@@ -32,27 +35,28 @@ No wire change to Hatchling's own protocol: the field goes to the model's server
 
 In `crates/hatchling-model/src/provider.rs`:
 - `the_answer_bound_is_the_room_kept_up_to_a_ceiling`
-- `every_request_carries_the_most_the_model_may_write`: the probe and a task, with no window, 32,768 and 1,000,000.
+- `every_request_carries_the_most_the_model_may_write`: the probe and a task, with no window, 32,768 and 1,000,000; local bounded, hosted not.
 - `an_endpoint_that_refuses_the_bound_is_asked_without_it`: 400 and 422; refused twice; refused on the last try; a task's refusal.
-- `a_reply_cut_off_while_thinking_is_asked_again_with_thinking_off`: end to end through `next_action`, and each cut-off shape.
+- `a_reply_that_runs_on_is_asked_again_still_thinking`: once, twice, three times; after a stray; a server failure between; and a reply all thinking after a run-on still turning thinking off. `a_reply_cut_off_before_it_said_anything_ran_on`: each cut-off shape.
 - `a_servers_failure_at_the_probe_is_asked_again`: now pins that 401, 403, 404 and 429 end the probe at once.
-- `the_capability_probe_is_one_required_tool_call`: the probe's exact body, with its bound.
+- `the_capability_probe_is_one_required_tool_call`: a hosted probe's exact body, unchanged.
+- `crates/hatchling-agent/tests/model.rs`, `cloud_and_local_providers_rail_identically`: a cloud and a local provider's requests through a real cell are the same but for the local one's `max_tokens`, which every local request carries and no cloud one does.
 
 ## The gate
 
 On the sandbox, after a green pre-flight on the tree (fmt, clippy on 1.98.1 and 1.85.0, the workspace build, and the tests of core, memory, the broker, the agent and the run cells):
 
-- **The whole workspace's tests:** 4,913 passed, 0 failed. `hatchling-dev audit`: all checks passed.
-- **Hand-breaks: all 12 caught**, the tests run unbroken first:
+- **The whole workspace's tests:** 4,920 passed, 0 failed. `hatchling-dev audit`: all checks passed.
+- **Hand-breaks: all 17 caught**, the tests run unbroken first:
+  - hosted models bounded, and local models unbounded;
   - no bound sent;
   - the bound ignoring the window;
   - no ceiling;
   - a refused probe keeping the bound;
-  - any refusal dropping it;
-  - 422 not dropping it;
+  - any refusal dropping it, and 422 not dropping it;
   - the last try spent dropping it;
-  - a reply cut off while thinking taken as cut off;
+  - a run-on taken as cut off, and any finish taken as running on;
+  - a run-on on the last try asked again, and a run-on answered at once;
   - a tool call, or text, not counted as saying something;
-  - the probe unbounded;
-  - a task unbounded.
-- **Mutation on the changed lines:** 28 mutants, 27 caught, 1 unviable, none missed.
+  - the probe unbounded, and a task unbounded.
+- **Mutation on the changed lines:** 39 mutants, 37 caught, 2 unviable, none missed.

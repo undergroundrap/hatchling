@@ -75,6 +75,24 @@ fn said(message: &Value) -> bool {
     text || calls
 }
 
+/// Whether `choice` was cut off while the model was still thinking: its
+/// `finish_reason` is `"length"`, and it carries thinking and says
+/// nothing (#872).
+fn ran_on(choice: &Value) -> bool {
+    choice.get("finish_reason").and_then(Value::as_str) == Some("length")
+        && choice
+            .get("message")
+            .is_some_and(|message| thought(message) && !said(message))
+}
+
+/// Whether the reply `body` is one that ran on ([`ran_on`]).
+fn reply_ran_on(body: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(body)
+        .ok()
+        .and_then(|value| value.get("choices")?.as_array()?.first().cloned())
+        .is_some_and(|choice| ran_on(&choice))
+}
+
 /// How many times one request is tried when the model's reply is a stray,
 /// or its server failed on it.
 ///
@@ -110,8 +128,9 @@ pub fn room_kept(window: u32) -> u32 {
     (window / 8).max(1024)
 }
 
-/// The most one model call may write, thinking and answer together,
-/// when the model's window isn't declared (#872).
+/// The most one call to a local model may write, thinking and answer
+/// together, when the model's window isn't declared (#872). A hosted
+/// model's calls carry no bound of Hatchling's.
 ///
 /// A thinking model on a small local server can think in a loop for
 /// minutes and never answer: `gemma4:12b` did for over four, writing
@@ -238,9 +257,12 @@ pub struct ChatCompletionsProvider<T: Transport> {
     /// The input tokens its server reported, summed over every request it
     /// answered.
     spent: AtomicU64,
-    /// Whether requests carry `max_tokens` ([`answer_tokens`]): until an
-    /// endpoint refuses the capability probe with it, and takes it
-    /// without.
+    /// Whether requests carry `max_tokens` ([`answer_tokens`]): only to a
+    /// local endpoint, and until it refuses the capability probe with it
+    /// and takes it without. A hosted model's provider keeps its own
+    /// limits: `OpenRouter`, for one, sets a model's thinking budget as a
+    /// share of the request's `max_tokens`, so a bound there would cut its
+    /// thinking.
     bounded: AtomicBool,
 }
 
@@ -260,6 +282,7 @@ impl<T: Transport> ChatCompletionsProvider<T> {
         let endpoint = Endpoint::parse(&config.endpoint)?;
         check_context_window(config.context_window)?;
         let auth_header = config.bearer.map(|bearer| format!("Bearer {bearer}"));
+        let local = endpoint.is_local();
         Ok(Self {
             endpoint,
             model: config.model,
@@ -272,7 +295,7 @@ impl<T: Transport> ChatCompletionsProvider<T> {
             seen: Mutex::new(None),
             budget: None,
             spent: AtomicU64::new(0),
-            bounded: AtomicBool::new(true),
+            bounded: AtomicBool::new(local),
         })
     }
 
@@ -422,7 +445,7 @@ impl<T: Transport> ChatCompletionsProvider<T> {
     /// Adds `max_tokens` to a request's `fields`, while requests carry it:
     /// the most the model may write, its thinking counted (#872). A call
     /// that reaches it ends cut off, and one cut off while it was still
-    /// thinking is asked again with thinking off.
+    /// thinking is asked again, thinking as it was set.
     fn bound(&self, fields: &mut serde_json::Map<String, Value>) {
         if self.bounded() {
             fields.insert(
@@ -464,6 +487,15 @@ impl<T: Transport> ChatCompletionsProvider<T> {
                 }
                 reply => reply?,
             };
+            // It thought until it was cut off. Most often that's one try's
+            // luck: asked again, thinking as it was set. Never with
+            // thinking off: an answer the model didn't think about is
+            // likely wrong, and none is better than that. Out of tries, it
+            // thought and said nothing (#872).
+            if reply_ran_on(&reply) && tries < ATTEMPTS {
+                tries += 1;
+                continue;
+            }
             match Self::parse_response(&reply) {
                 // The model's answer went into its thinking: asked again
                 // with thinking off, and every request after is too.
@@ -492,7 +524,6 @@ impl<T: Transport> ChatCompletionsProvider<T> {
             || self.fallback.load(Ordering::Relaxed) == TURNED_OFF
     }
 
-    /// Sends `body` to the endpoint and returns the raw reply.
     /// `body` as it goes to the server.
     fn wire(&self, body: &Value) -> Result<Vec<u8>, Error> {
         let mut body = body.clone();
@@ -507,6 +538,7 @@ impl<T: Transport> ChatCompletionsProvider<T> {
         })
     }
 
+    /// Sends `body` to the endpoint and returns the raw reply.
     fn post(&self, body: &Value) -> Result<Vec<u8>, Error> {
         let body_bytes = self.wire(body)?;
         let reply = self.send(&body_bytes)?;
@@ -666,9 +698,10 @@ impl<T: Transport> ChatCompletionsProvider<T> {
         // that is all thinking, and is asked again as one is (#872).
         let finish = choice.get("finish_reason").and_then(Value::as_str);
         if finish == Some("length") {
-            return Err(match choice.get("message") {
-                Some(message) if thought(message) && !said(message) => Error::ThoughtOnly,
-                _ => Error::CutOff,
+            return Err(if ran_on(choice) {
+                Error::ThoughtOnly
+            } else {
+                Error::CutOff
             });
         }
         if finish == Some("content_filter") {
@@ -1304,7 +1337,6 @@ mod tests {
             body,
             serde_json::json!({
                 "model": "test-model",
-                "max_tokens": 8192,
                 "messages": [{"role": "user", "content": PROBE_INSTRUCTION}],
                 "tools": [{
                     "type": "function",
@@ -1987,8 +2019,23 @@ mod tests {
         assert_eq!(MAX_ANSWER_TOKENS, 16_384);
     }
 
-    /// Every request carries the bound, the probe's and a task's, as the
-    /// window sets it.
+    /// A local model of `window` tokens, if declared, over `transport`.
+    fn local(window: Option<u32>, transport: Canned) -> ChatCompletionsProvider<Canned> {
+        ChatCompletionsProvider::new(
+            ProviderConfig {
+                endpoint: String::from("http://localhost:11434/v1"),
+                model: String::from("test-model"),
+                bearer: None,
+                context_window: window,
+            },
+            transport,
+        )
+        .unwrap()
+    }
+
+    /// Every request to a local model carries the bound, the probe's and
+    /// a task's, as the window sets it. A hosted model's carry none,
+    /// whatever its window.
     #[test]
     fn every_request_carries_the_most_the_model_may_write() {
         let max_tokens = |provider: &ChatCompletionsProvider<Canned>| {
@@ -2001,12 +2048,7 @@ mod tests {
             (Some(32_768), 4096),
             (Some(1_000_000), 16_384),
         ] {
-            let make = |reply: &str| {
-                window.map_or_else(
-                    || provider(Canned::ok(reply)),
-                    |window| windowed(window, Canned::ok(reply)),
-                )
-            };
+            let make = |reply: &str| local(window, Canned::ok(reply));
             let probing = make(&probe_reply(PROBE_TOOL));
             probing.verify_capabilities().unwrap();
             assert_eq!(
@@ -2019,6 +2061,20 @@ mod tests {
                 .next_action(&[Message::User(String::from("hi"))], &no_tools())
                 .unwrap();
             assert_eq!(max_tokens(&asking), Some(json!(bound)), "task, {window:?}");
+            let hosted = |reply: &str| {
+                window.map_or_else(
+                    || provider(Canned::ok(reply)),
+                    |window| windowed(window, Canned::ok(reply)),
+                )
+            };
+            let probing = hosted(&probe_reply(PROBE_TOOL));
+            probing.verify_capabilities().unwrap();
+            assert_eq!(max_tokens(&probing), None, "hosted probe, {window:?}");
+            let asking = hosted(&text_reply("done"));
+            asking
+                .next_action(&[Message::User(String::from("hi"))], &no_tools())
+                .unwrap();
+            assert_eq!(max_tokens(&asking), None, "hosted task, {window:?}");
         }
     }
 
@@ -2069,20 +2125,61 @@ mod tests {
     }
 
     /// A reply cut off at the bound while the model was still thinking,
-    /// having said nothing, is a reply that is all thinking: asked again
-    /// with thinking off. One cut off after it said something is cut off.
+    /// having said nothing, ran on. It's asked again, thinking as it was
+    /// set, never with thinking off: out of tries, it thought and said
+    /// nothing. Nothing about thinking changes for the run's next request.
     #[test]
-    fn a_reply_cut_off_while_thinking_is_asked_again_with_thinking_off() {
+    fn a_reply_that_runs_on_is_asked_again_still_thinking() {
         let cut = |message: Value| {
             json!({"choices": [{"finish_reason": "length", "message": message}]}).to_string()
         };
         let thinking = cut(json!({"content": "", "reasoning": "Let me think. Let me think."}));
-        let transport = Script::of(&[Ok(&thinking), Ok(SAID)]);
+        let r = thinking.as_str();
+        let transport = Script::of(&[Ok(r), Ok(SAID)]);
         assert!(matches!(
             ask(&scripted(&transport)),
             Ok(ModelAction::Text(text)) if text == "done"
         ));
-        assert_eq!(transport.thinking_off(), [false, true]);
+        assert_eq!(transport.thinking_off(), [false, false]);
+        let twice = Script::of(&[Ok(r), Ok(r), Ok(SAID), Ok(SAID)]);
+        let provider = scripted(&twice);
+        assert!(ask(&provider).is_ok());
+        assert!(ask(&provider).is_ok());
+        assert_eq!(twice.thinking_off(), [false, false, false, false]);
+        // Every try ran on: it thought and said nothing, and its tries are
+        // all it had.
+        let thrice = Script::of(&[Ok(r), Ok(r), Ok(r), Ok(SAID)]);
+        let error = ask(&scripted(&thrice)).unwrap_err();
+        assert!(
+            matches!(&error, LoopError::ModelThoughtOnly(_)),
+            "{error:?}"
+        );
+        assert_eq!(thrice.thinking_off(), [false, false, false]);
+        // A stray and a server failure share the same tries.
+        let stray = Script::of(&[Ok(EMPTY), Ok(r), Ok(r), Ok(SAID)]);
+        assert!(matches!(
+            ask(&scripted(&stray)),
+            Err(LoopError::ModelThoughtOnly(_))
+        ));
+        assert_eq!(stray.thinking_off(), [false, false, false]);
+        let failed = Script::of(&[Ok(r), Err(500), Ok(SAID)]);
+        assert!(ask(&scripted(&failed)).is_ok());
+        assert_eq!(failed.thinking_off(), [false, false, false]);
+        // A reply that was all thinking still turns thinking off, as
+        // before: only running on doesn't.
+        let after = Script::of(&[Ok(r), Ok(THOUGHT), Ok(SAID)]);
+        assert!(ask(&scripted(&after)).is_ok());
+        assert_eq!(after.thinking_off(), [false, false, true]);
+    }
+
+    /// What a reply cut off while it was still thinking looks like, and
+    /// what one cut off after it said something does.
+    #[test]
+    fn a_reply_cut_off_before_it_said_anything_ran_on() {
+        let cut = |message: Value| {
+            json!({"choices": [{"finish_reason": "length", "message": message}]}).to_string()
+        };
+        let thinking = cut(json!({"content": "", "reasoning": "Let me think. Let me think."}));
         let parse =
             |reply: &str| ChatCompletionsProvider::<Canned>::parse_response(reply.as_bytes());
         assert!(matches!(parse(&thinking), Err(Error::ThoughtOnly)));
