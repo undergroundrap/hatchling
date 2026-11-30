@@ -346,6 +346,7 @@ impl MemoryRun<'_, '_> {
             now,
             holds_secret: &holds_secret,
             refused: &refused,
+            curated_before: crate::memory_curated::before(&self.config.scheduler.owners()),
         };
         judged(said, &self.snapshot, &facts)
     }

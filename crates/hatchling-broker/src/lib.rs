@@ -117,6 +117,7 @@ pub use ingress::{Ingress, open_ingress};
 pub mod listener;
 pub mod machine;
 pub mod memory_apply;
+pub mod memory_curated;
 pub mod memory_document;
 pub mod memory_keep;
 pub mod memory_loop;

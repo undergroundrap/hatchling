@@ -1109,7 +1109,17 @@ fn serve_session(
                         && run_cell.is_some()
                         && crate::conversation_taint::clean(cell_id.as_str())
                     {
-                        crate::memory_keep::Heard::Clean
+                        // Kept at once only from what the owner said this
+                        // turn (#865): an earlier message may be what
+                        // they've changed or forgotten since.
+                        let said_now = config.scheduler.followup.as_ref().is_some_and(|scope| {
+                            crate::memory_loop::supports(&scope.ask, &content)
+                        });
+                        if said_now {
+                            crate::memory_keep::Heard::Clean
+                        } else {
+                            crate::memory_keep::Heard::Earlier
+                        }
                     } else {
                         crate::memory_keep::Heard::Outside
                     };
@@ -3934,9 +3944,30 @@ mod recall_ask_tests {
     }
 
     /// [`served_in_chat`], with what each waiting says is why it waits.
+    /// The owner's message this turn says what each request proposes.
     fn served_in_chat_why(
         dir: &std::path::Path,
         cell: &str,
+        requests: &[SessionRequest],
+    ) -> (Vec<SessionResponse>, Vec<(String, String)>) {
+        let said: Vec<&str> = requests
+            .iter()
+            .filter_map(|request| {
+                if let SessionRequest::Memory(MemoryOp::Propose { content, .. }) = request {
+                    Some(content.as_str())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        served_in_chat_turn(dir, cell, &said.join(" "), requests)
+    }
+
+    /// [`served_in_chat_why`], the owner having said `ask` this turn.
+    fn served_in_chat_turn(
+        dir: &std::path::Path,
+        cell: &str,
+        ask: &str,
         requests: &[SessionRequest],
     ) -> (Vec<SessionResponse>, Vec<(String, String)>) {
         // Each session's own stores, sealed under its own key.
@@ -3957,7 +3988,7 @@ mod recall_ask_tests {
             grants: Vec::new(),
             channel: String::from("local"),
             depth: 0,
-            ask: String::new(),
+            ask: ask.to_owned(),
         });
         let key = MasterKey::generate().unwrap();
         let skills = Skills::default();
@@ -4060,6 +4091,47 @@ mod recall_ask_tests {
         );
         assert_eq!(waiting, ["They like tea."]);
         let _ = std::fs::remove_dir_all(&dir.0);
+    }
+
+    /// #865, end to end: in a clean conversation, what the owner didn't say
+    /// this turn isn't kept at once: it may be what they changed or forgot
+    /// since. It waits, saying so; what they did say is kept.
+    #[test]
+    fn a_memory_the_owner_didnt_say_this_turn_waits() {
+        let dir = crate::api_auth::tests::scratch("serve-earlier");
+        let run = "run-0000000000000000000000000000e865";
+        crate::conversation_taint::began(run, false);
+        let (answers, waiting) = served_in_chat_turn(
+            &dir.0,
+            run,
+            "Also, remember that I work from home on Fridays.",
+            &[
+                proposing("They live in York."),
+                proposing("They work from home on Fridays."),
+            ],
+        );
+        let _ = std::fs::remove_dir_all(&dir.0);
+        assert_eq!(
+            answers.first(),
+            Some(&SessionResponse::Memory(MemoryResult::Proposed)),
+            "{answers:?}"
+        );
+        assert!(
+            matches!(
+                answers.get(1),
+                Some(SessionResponse::Memory(MemoryResult::Kept { .. }))
+            ),
+            "{answers:?}"
+        );
+        assert_eq!(
+            waiting,
+            [(
+                String::from("They live in York."),
+                String::from(
+                    "Asked from something you said before your last message, so it's kept only if you approve it."
+                )
+            )]
+        );
     }
 
     /// #794, end to end: the chat's run in a clean conversation keeps what

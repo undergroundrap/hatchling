@@ -145,6 +145,7 @@ fn facts(run: &Run) -> Facts<'_> {
         now: NOW,
         holds_secret: &no_secret,
         refused: &not_refused,
+        curated_before: None,
     }
 }
 
@@ -1328,4 +1329,90 @@ fn a_keep_a_memory_says_in_other_words_is_already_kept() {
         )),
         [Verdict::Apply]
     );
+}
+
+/// #866: a keep or correction resting only on what the owner said before
+/// they last curated their memory waits for them, and gives its place in
+/// the day's keeps back; one citing a message said since is kept. Never
+/// curated, nothing changes.
+#[test]
+fn what_rests_on_words_from_before_a_curation_waits() {
+    let mut said = exchanges();
+    said.push((
+        6,
+        ChatExchange {
+            user: String::from("My dog Rook loves the river walk."),
+            assistant: String::from("Lovely."),
+        },
+    ));
+    let (snapshot, given) = snapshot(&memories(), "c1", &said);
+    let run = Run { snapshot, given };
+    // Message 4, then message 6.
+    let correct = json!({"claim": "correct", "memory": "memory:user/m4",
+        "words": "The build runs on CI.", "cites": quoted("The build runs on CI now.")});
+    let keep = json!({"claim": "keep", "words": "The owner's dog Rook loves the river walk.",
+        "kind": "owner", "cites": [{"handle": owner_message(6), "quote": "My dog Rook loves the river walk."}]});
+    for (before, kept_at_once) in [
+        (None, true),
+        (Some(4), true),
+        (Some(5), false),
+        (Some(u64::MAX), false),
+    ] {
+        let facts = Facts {
+            curated_before: before,
+            ..facts(&run)
+        };
+        let expected = if kept_at_once {
+            Verdict::Apply
+        } else {
+            Verdict::Wait(Waits::BeforeCuration)
+        };
+        let corrected = judged_with(&json!([correct.clone()]), &run, &facts);
+        assert_eq!(
+            corrected.first().map(|judged| judged.verdict),
+            Some(expected),
+            "{before:?}"
+        );
+    }
+    // With one keep left today, curated after message 4: the correction
+    // waits and gives its place back, and the keep of message 6 takes it.
+    let one_left = Facts {
+        curated_before: Some(5),
+        keeps_left: 1,
+        ..facts(&run)
+    };
+    let verdicts: Vec<Verdict> = judged_with(&json!([correct, keep]), &run, &one_left)
+        .into_iter()
+        .map(|judged| judged.verdict)
+        .collect();
+    assert_eq!(
+        verdicts,
+        [Verdict::Wait(Waits::BeforeCuration), Verdict::Apply]
+    );
+}
+
+/// #866: which messages a claim rests on, by their handles' numbers.
+#[test]
+fn a_claim_rests_before_a_curation_only_on_messages_all_before_it() {
+    let cite = |handle: &str| hatchling_core::seat::Cited {
+        handle: handle.to_owned(),
+        quote: None,
+    };
+    assert!(rests_before(&[cite("message:chat/3-owner")], 4));
+    assert!(!rests_before(&[cite("message:chat/4-owner")], 4));
+    assert!(!rests_before(
+        &[cite("message:chat/3-owner"), cite("message:chat/9-owner")],
+        4
+    ));
+    assert!(rests_before(
+        &[cite("message:chat/3-owner"), cite("memory:user/m1")],
+        4
+    ));
+    assert!(
+        !rests_before(&[cite("memory:user/m1")], 4),
+        "no message: nothing to rest on"
+    );
+    assert!(!rests_before(&[], 4));
+    // A number that doesn't read is taken as before.
+    assert!(rests_before(&[cite("message:chat/x-owner")], 1));
 }

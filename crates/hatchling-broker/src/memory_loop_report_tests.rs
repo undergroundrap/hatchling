@@ -276,3 +276,88 @@ fn the_owner_runs_the_loop_now() {
     assert_eq!(keyless, KeptResult::Failed);
     assert_eq!(storeless, KeptResult::Failed);
 }
+
+/// #866: forgetting a memory, or saving the MEMORY file, is the owner
+/// curating it: what the conversation said before is marked as before.
+/// A forget of nothing isn't.
+#[test]
+fn a_forget_or_a_save_marks_the_owners_curation() {
+    let (mut config, dir, key) = broker("curated");
+    config.scheduler.conversation = dir.join("conversation");
+    let store = crate::conversation_store::ConversationStore::of(&config, &key).unwrap();
+    let mut conversation = hatchling_core::conversation::Conversation::default();
+    for n in 0..3_u64 {
+        conversation.push(
+            hatchling_core::conversation::ChatExchange {
+                user: format!("Message {n}."),
+                assistant: String::from("Noted."),
+            },
+            &hatchling_core::conversation::Bounds::LEAST,
+        );
+        assert!(store.keep_if(|| true, &conversation, None, None).unwrap());
+    }
+    let owners = config.scheduler.owners();
+    let id = kept_as(
+        &config,
+        "They live in York.",
+        KeptRecord::agent_words(None, None, None, now()),
+    );
+    assert_eq!(
+        handle(
+            &config,
+            &key,
+            &KeptOp::Forget {
+                id: String::from("user/none")
+            }
+        ),
+        KeptResult::NotFound
+    );
+    assert_eq!(
+        crate::memory_curated::before(&owners),
+        None,
+        "nothing was forgotten"
+    );
+    assert_eq!(
+        handle(
+            &config,
+            &key,
+            &KeptOp::Forget {
+                id: format!("user/{id}")
+            }
+        ),
+        KeptResult::Forgotten
+    );
+    assert_eq!(crate::memory_curated::before(&owners), Some(3));
+    // A save marks it too, once the conversation has gone on.
+    let _ = kept_as(
+        &config,
+        "Pepper is a cat.",
+        KeptRecord::agent_words(None, None, None, now()),
+    );
+    conversation.push(
+        hatchling_core::conversation::ChatExchange {
+            user: String::from("Message 3."),
+            assistant: String::from("Noted."),
+        },
+        &hatchling_core::conversation::Bounds::LEAST,
+    );
+    assert!(store.keep_if(|| true, &conversation, None, None).unwrap());
+    let KeptResult::Document { version, .. } = handle(&config, &key, &KeptOp::Document) else {
+        return;
+    };
+    let saved = handle(
+        &config,
+        &key,
+        &KeptOp::SaveDocument {
+            text: String::from("# Memory\n"),
+            version,
+            confirm: true,
+        },
+    );
+    assert!(
+        matches!(saved, KeptResult::Saved { forgotten: 1, .. }),
+        "{saved:?}"
+    );
+    assert_eq!(crate::memory_curated::before(&owners), Some(4));
+    let _ = std::fs::remove_dir_all(&dir);
+}

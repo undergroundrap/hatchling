@@ -30,6 +30,7 @@ fn clean_facts(given: &Given) -> Facts<'_> {
         now: 1_795_000_000,
         holds_secret: &no_secret,
         refused: &not_refused,
+        curated_before: None,
     }
 }
 
@@ -338,4 +339,48 @@ fn a_run_refused_twice_says_which_rules_it_broke() {
         "its output was refused twice: it broke quote_verbatim, unknown"
     );
     assert!(!line.contains("York") && !line.contains("Ignore"), "{line}");
+}
+
+/// #866: the seat judges what the model said with the owner's last
+/// curation, as kept where their choices are: a keep from message 7 is
+/// kept, until they curate after it, and then it waits.
+#[test]
+fn the_seat_judges_with_the_owners_last_curation() {
+    let scratch = crate::api_auth::tests::scratch("seat-curated");
+    let mut config = crate::api_auth::tests::owner_config(None);
+    config.vault.root = scratch.0.join("vault");
+    config.memory.root = scratch.0.join("memory");
+    config.scheduler.root = scratch.0.join("schedules");
+    let key = hatchling_vault::MasterKey::generate().unwrap();
+    let (snapshot, given) = one_exchange();
+    let run = MemoryRun {
+        cell: None,
+        snapshot,
+        given,
+        state: LoopState::default(),
+        tainted_at_start: false,
+        config: &config,
+        key: &key,
+        stopped: false,
+        tally: None,
+        applied: None,
+    };
+    let verdicts = |run: &MemoryRun<'_, '_>| {
+        run.judge_said(&finished(&keep(), false), 1_800_000_000)
+            .map(|(judged, _)| {
+                judged
+                    .into_iter()
+                    .map(|judged| judged.verdict)
+                    .collect::<Vec<_>>()
+            })
+            .map_err(|came| came.to_string())
+    };
+    assert_eq!(verdicts(&run), Ok(vec![crate::memory_loop::Verdict::Apply]));
+    crate::memory_curated::mark(&config.scheduler.owners(), 8).unwrap();
+    assert_eq!(
+        verdicts(&run),
+        Ok(vec![crate::memory_loop::Verdict::Wait(
+            crate::memory_loop::Waits::BeforeCuration
+        )])
+    );
 }

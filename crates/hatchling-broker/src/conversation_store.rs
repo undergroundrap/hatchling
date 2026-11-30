@@ -594,6 +594,18 @@ impl<'k> ConversationStore<'k> {
         Ok(true)
     }
 
+    /// The number the conversation's next exchange will have (#866): every
+    /// exchange said before now has a lower one, across new conversations.
+    ///
+    /// # Errors
+    ///
+    /// Why it can't be read.
+    pub fn next_number(&self) -> Result<u64, String> {
+        let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+        let vault = self.vault()?;
+        Ok(Self::read_index(&vault)?.map_or(0, |index| index.next))
+    }
+
     /// Whether the conversation kept read from outside (WO-057).
     ///
     /// # Errors

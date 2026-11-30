@@ -815,6 +815,8 @@ same commit.
   - the owner chose automatic memory (the default; absent, it's automatic);
   - the run is a chat's, so the owner was there and the memory comes from what they said;
   - the conversation is clean: no run in it, from its start, used anything that reads from outside (a web search or page, the browser, messages, a network request, the agent's computer, a skill, a subagent, a shared space or an artifact), and no file was sent into it. A recall or goals read counts too where runs may write memory or goals;
+  - it isn't what a paste the run was given says (#794);
+  - the owner's message for this turn supports it (#865), as the memory loop's check reads support (#805): something said earlier in the conversation may be what they've changed or forgotten since. Otherwise it waits on the Review page, saying it rests on something said before their last message;
   - fewer than 20 memories were kept automatically in the last day.
 
   Otherwise it's `Proposed`, a card, as before.
