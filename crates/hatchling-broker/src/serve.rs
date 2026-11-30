@@ -4128,7 +4128,7 @@ mod recall_ask_tests {
             [(
                 String::from("They live in York."),
                 String::from(
-                    "Asked from something you said before your last message, so it's kept only if you approve it."
+                    "Your last message doesn't say all of this, so it's kept only if you approve it: check its words."
                 )
             )]
         );
