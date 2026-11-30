@@ -60,7 +60,7 @@ and [the queue](docs/workorders/README.md). These are the rules to work by.
 
 The details are in [docs/releasing.md](docs/releasing.md) and [MAINTAINING.md](MAINTAINING.md#changelog).
 
-**The changelog, every pull request:** a user-visible change adds its line under `## [Unreleased]` in `CHANGELOG.md` in the same pull request, under **Fixed**, **Added** or **Changed**, saying what the user saw before and sees now, and naming the work order when there is one. A breaking change says `**Breaking for <crate>:**` and what callers or operators must change. A pull request with no user-visible change says why in its description. The changelog is the release notes: nothing is added to it afterwards from memory.
+**The changelog, every pull request:** a user-visible change adds its entry in the same pull request as a file of its own, `changelog.d/<added|changed|fixed>-<number>.md` ([changelog.d/README.md](changelog.d/README.md)), never by editing `CHANGELOG.md`, so open pull requests don't conflict. The entry says what the user saw before and sees now, and names the work order when there is one. A release gathers the entries into `CHANGELOG.md`'s Unreleased section (`scripts/changelog-gather.py`). A breaking change says `**Breaking for <crate>:**` and what callers or operators must change. A pull request with no user-visible change says why in its description. The changelog is the release notes: nothing is added to it afterwards from memory.
 
 **A milestone is a release:**
 

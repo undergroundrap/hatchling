@@ -7,7 +7,9 @@
 #
 # Refuses, exit 1, when the section is missing, isn't headed
 # `## [X.Y.Z] - YYYY-MM-DD` (still Unreleased, say), or is empty: a release
-# without its notes would ship.
+# without its notes would ship. Refuses a version's notes, too, while
+# changelog.d/ holds an entry not yet gathered into CHANGELOG.md
+# (scripts/changelog-gather.py): its release would ship without it (#879).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -18,6 +20,12 @@ case "${1:-}" in
   [0-9]*) version=$1 ;;
   *) echo "usage: scripts/release-notes.sh X.Y.Z | --latest" >&2; exit 64 ;;
 esac
+
+# Every entry gathered: one left in changelog.d/ isn't in any notes.
+if [ "${1:-}" != --latest ] && [ -d changelog.d ]; then
+  left=$(find changelog.d -maxdepth 1 -type f -name '*.md' ! -name README.md 2>/dev/null | sort | xargs)
+  [ -z "$left" ] || { echo "changelog.d/ still has entries: $left. Gather them first: python3 scripts/changelog-gather.py" >&2; exit 1; }
+fi
 
 # The heading, exactly once, with the version's date. A dot in the version
 # is a dot.
