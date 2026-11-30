@@ -34,7 +34,8 @@ pub enum Error {
     /// The provider stopped the reply at its limit (`finish_reason`
     /// `"length"`): out of output tokens, or out of context window,
     /// which a thinking model fills fast. A truncated reply isn't an
-    /// answer.
+    /// answer. One stopped before it said anything, all thinking, is
+    /// [`Error::ThoughtOnly`] instead (#872).
     #[error("the model's reply was cut off at its output limit (finish_reason \"length\")")]
     CutOff,
     /// The provider answered, but the response cannot be interpreted
@@ -51,8 +52,9 @@ pub enum Error {
     EmptyReply,
     /// The model thought and then said nothing: its reply carries its
     /// reasoning, and no text and no tool call. A thinking model does
-    /// this when its whole answer lands in its thinking. The provider
-    /// asks again with thinking off before this is the answer.
+    /// this when its whole answer lands in its thinking, or thinks until
+    /// it's cut off. The provider asks again with thinking off before
+    /// this is the answer.
     #[error(
         "uninterpretable provider response: the reply was all thinking, with no content or tool calls"
     )]

@@ -59,3 +59,39 @@ The hosted-model guide in [WO-001](workorders/workorder-001-help-and-tested-quic
 will use this setting for the specific tested Nemotron example. Other models
 may work with the provider default. This option does not require a paid plan
 or another API key.
+
+## When a model thinks without end
+
+A thinking model can think in a loop and never answer. `gemma4:12b` on
+Ollama did twice in one afternoon (2026-11-30): over four minutes each,
+writing about 90 tokens a second, until the owner stopped it ([#872](https://github.com/undergroundrap/hatchling/issues/872)).
+
+So every request to a local model, the capability probe's too, carries
+`max_tokens`: the most the model may write in that call, its thinking
+counted. It's the room each request keeps for the answer, an eighth of
+the declared window, and never more than 16,384 tokens; without a
+declared window, 8,192. That ends such a call in about a minute and a
+half on that model, and an ordinary answer, thinking included, was under
+2,000 tokens.
+
+A hosted model's requests carry no bound of Hatchling's: its provider
+keeps its own limits. On OpenRouter, a model's thinking effort is a share
+of the request's `max_tokens` (`high` about 80%, `low` about 20%), so a
+bound there would cut how much it thinks.
+
+A call that reaches the bound ends cut off. If the model was still
+thinking, and had said nothing yet, it ran on. Running on is most often
+one try's luck, so it's asked again, thinking as you set it, among the
+same tries as any stray reply. It's never asked with thinking off: an
+answer the model didn't think about is likely wrong, and no answer is
+better than that. If every try runs on, the chat says the model thought
+about its answer and gave none, and you can ask again. Unlike a reply
+that is all thinking, running on changes nothing for the run's next
+request.
+
+If the model had started its answer or a tool call when it was cut off,
+the chat says it ran out of room, as when its window fills.
+
+A server that won't take `max_tokens` refuses the request (400 or 422).
+The capability probe is asked once more without it, and if the server
+takes that, no request of that run carries the bound.
