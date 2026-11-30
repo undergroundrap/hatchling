@@ -1,6 +1,6 @@
 # WO-059: Your memory as a file
 
-**Status:** IN-PROGRESS
+**Status:** CLOSED
 **Area:** `crates/hatchling-broker` (the document, its parse and its apply), `crates/hatchling-core` (the UI ops), `frontend/` (the identity panel's MEMORY cover, the Markdown editor in the live app)
 **Issue:** [#853](https://github.com/undergroundrap/hatchling/issues/853)
 **Trust boundary:** yes (the owner's memory written from the app)
@@ -100,15 +100,15 @@ The owner's alone, like `set_mode` and `set_loop`. No session op reaches it.
 
 ## Acceptance criteria
 
-- [ ] The live identity panel shows a MEMORY cover that opens every memory the agent is given, as one document grouped by kind.
-- [ ] An edited bullet is kept as the owner's correction, and the old one retired, not removed.
-- [ ] A removed bullet is forgotten, its words refused afterwards, and only after a confirmation that says how many.
-- [ ] A new bullet is kept as the owner's, of its heading's kind.
-- [ ] A bullet that fails the proposal check or holds a vault secret refuses the whole save, naming the bullet, and nothing is written.
-- [ ] A save made from a version that changed since applies nothing, and shows the document as it is now.
-- [ ] No session op, and no grant an agent holds, reaches `document` or `save_document`.
-- [ ] The document renders no HTML from memory text.
-- [ ] Each slice has its evidence record, with hand-breaks of each rule above.
+- [x] The live identity panel shows a MEMORY cover that opens every memory the agent is given, as one document grouped by kind.
+- [x] An edited bullet is kept as the owner's correction, and the old one retired, not removed.
+- [x] A removed bullet is forgotten, its words refused afterwards, and only after a confirmation that says how many.
+- [x] A new bullet is kept as the owner's, of its heading's kind.
+- [x] A bullet that fails the proposal check or holds a vault secret refuses the whole save, naming the bullet, and nothing is written.
+- [x] A save made from a version that changed since applies nothing, and shows the document as it is now.
+- [x] No session op, and no grant an agent holds, reaches `document` or `save_document`.
+- [x] The document renders no HTML from memory text.
+- [x] Each slice has its evidence record, with hand-breaks of each rule above.
 
 ## Gates
 
@@ -126,6 +126,7 @@ Each slice commits its evidence under `docs/evidence/`.
 
 - Slice 1, read: [wo059-read.md](../evidence/wo059-read.md).
 - Slice 2, write: [wo059-write.md](../evidence/wo059-write.md).
+- Slice 3, the trial: [wo059-trial.md](../evidence/wo059-trial.md), and the two faults it found, fixed in #867: [issue-866-curation.md](../evidence/issue-866-curation.md).
 
 ## Notes
 
