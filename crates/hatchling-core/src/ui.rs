@@ -476,9 +476,9 @@ pub struct ChatMessage {
     /// too. Never read from the text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<String>,
-    /// Whether the run that wrote it ran out of steps as it answered,
-    /// by its agent's own exit status: what the owner asked may be
-    /// unfinished, and they may keep it for later
+    /// Whether the run that wrote it answered at a limit, by its agent's
+    /// own exit status: out of steps, room, time or tokens (WO-051). What
+    /// the owner asked may be unfinished, and they may keep it for later
     /// ([`SuggestionOp::Keep`]). Said only of an answer in their chat.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub out_of_steps: bool,

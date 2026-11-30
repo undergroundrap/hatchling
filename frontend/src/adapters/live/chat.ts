@@ -36,8 +36,8 @@ function message(entry: ChatMessage, at: string): Message {
             return { ...base, kind: 'notice', role: 'agent', text: entry.text, evidenceId: null };
     }
 }
-/** What the chat asks under an answer whose run ran out of steps. */
-export const KEEP_ASK = 'The agent ran out of steps before it finished. Keep what you asked for later, on your Ideas page?';
+/** What the chat asks under an answer whose run stopped at a limit (#878): steps, room, time or tokens. */
+export const KEEP_ASK = 'The agent stopped before it finished. Keep what you asked for later, on your Ideas page?';
 /** The one choice it offers. */
 export const KEEP = 'Keep for later';
 /** How the offer to keep is named, after the answer it is under. */
@@ -81,7 +81,7 @@ export class ChatBook {
             this.#remembered.set(entry.message_id, entry.remembered);
         if (entry.author === 'agent' && typeof entry.run === 'string') {
             this.#runs.set(entry.message_id, entry.run);
-            // The broker's word that its run ran out of steps: the owner may keep what they asked.
+            // The broker's word that its run stopped at a limit: the owner may keep what they asked.
             if (entry.out_of_steps === true && entry.chat_id === BROKER_MAIN_CHAT)
                 this.#unfinished.set(entry.message_id, entry.run);
         }
