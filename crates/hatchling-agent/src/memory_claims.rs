@@ -10,9 +10,12 @@
 //! kept or put to the owner, the model is told so once, and asked again.
 //! The model needn't remember to check; the loop holds it to what it did.
 //!
-//! It reads only the answer's own words, for a few phrases. A claim worded
-//! another way isn't caught, and that's the safe side: an answer is held
-//! once at most, and never changed by this.
+//! It reads only the answer's own words: a few phrases, and any sentence
+//! where "I" does something with memory (remember, noted, saved, recorded,
+//! logged, my memory, your records), unless the sentence says it didn't
+//! or can't. A claim worded another way isn't caught, and one caught
+//! wrongly costs a turn: an answer is held once at most, and never changed
+//! by this.
 
 /// What the model is told when its answer claims memory work that no
 /// call to `memory_propose` in the run did.
@@ -54,12 +57,53 @@ const CLAIMS: [&str; 26] = [
     "like me to remember",
 ];
 
+/// Words that do something with memory, when "I" does them.
+const MEMORY_WORDS: [&str; 14] = [
+    "remember",
+    "remembered",
+    "remembering",
+    "note",
+    "noted",
+    "noting",
+    "save",
+    "saved",
+    "saving",
+    "recorded",
+    "recording",
+    "logged",
+    "memory",
+    "records",
+];
+
+/// Words that say it didn't, or can't.
+const NOT: [&str; 9] = [
+    "not", "can't", "cannot", "couldn't", "don't", "didn't", "won't", "wasn't", "never",
+];
+
+/// Whether `sentence`, in lower case, has "I" doing something with memory,
+/// and doesn't say it didn't or can't.
+fn first_person_memory(sentence: &str) -> bool {
+    let words: Vec<&str> = sentence
+        .split(|c: char| !(c.is_alphanumeric() || c == '\''))
+        .filter(|word| !word.is_empty())
+        .collect();
+    let mine = words
+        .iter()
+        .any(|word| *word == "i" || word.starts_with("i'"));
+    let memory = words.iter().any(|word| MEMORY_WORDS.contains(word));
+    let not = words.iter().any(|word| NOT.contains(word));
+    mine && memory && !not
+}
+
 /// Whether `answer` tells the owner something about them was kept, noted
 /// or will be remembered, or asks them in words whether it may be.
 #[must_use]
 pub fn says_remembered(answer: &str) -> bool {
     let said = answer.to_lowercase().replace(['\u{2019}', '\u{2018}'], "'");
     CLAIMS.iter().any(|claim| said.contains(claim))
+        || said
+            .split(['.', '!', '?', '\n', ';'])
+            .any(first_person_memory)
 }
 
 /// What the model is told of `answer`, in a run where a memory proposal
@@ -94,6 +138,9 @@ mod tests {
             "Would you like me to remember that?",
             "Got it. I HAVE SAVED that for next time.",
             "Since your previous record says you're in Leeds, I've proposed an update to my memory to reflect your new move to York.",
+            "I've got that. I'll stick to trains for any trips under six hours.\n\nI'm also going to remember that preference for future travel planning.",
+            "Got it, I'll keep a note of that.",
+            "I'm saving that for later chats.",
         ] {
             assert!(says_remembered(said), "{said}");
         }
@@ -101,6 +148,10 @@ mod tests {
             "That's a big move! Good luck with the interview.",
             "How about the lemon chickpea pasta?",
             "I can't remember things between chats here.",
+            "I couldn't save that: memory is off here, so nothing was kept.",
+            "I didn't keep that, as you asked.",
+            "Note that the train is faster.",
+            "Your memory of the trip sounds lovely.",
             "Do you remember where you put it?",
             "",
         ] {
