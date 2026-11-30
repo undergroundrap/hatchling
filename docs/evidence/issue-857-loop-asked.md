@@ -31,6 +31,18 @@ After a run that dropped two claims, the page also said "Tidied just now: nothin
   - `live-memory.test.mjs`: the detail's `loopAsked`, and "nothing changed";
   - `memory-page.test.mjs`: the owner's wording, the loop's wording with its reason, and no empty reason.
 
+## On a real model
+
+On the side install the trial used (gemma4:12b), with this build. The owner said "I've got a job interview in Manchester next week. If it goes well I'd probably move there, so York might not be home for long." Tidy now ran `asked=1 dropped=1`, and the Memory page said, under "The user lives in York.":
+
+> Is this still so? The memory loop asks.
+>
+> Its reason: The owner mentioned they might move to Manchester after a job interview next week.
+>
+> [Still so]
+
+Still so cleared the question, and the memory stayed kept. A question the trial's earlier build had asked, recorded with no reason, still read "You asked to be asked by now": only a build of the memory loop from before this change records one so, and none was released. The loop's last report before that said "Tidied 1 hour ago: nothing changed."
+
 ## The gate
 
 On the sandbox, after a green pre-flight on the tree (fmt, clippy on 1.98.1 and 1.85.0, the workspace build, and the tests of core, memory, the broker, the agent and the run cells):

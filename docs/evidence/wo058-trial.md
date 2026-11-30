@@ -35,6 +35,7 @@ The side install has no Room disk, so it can't take a file in the chat ("The age
 - **"Tidied just now: nothing needed changing."** was said after the paste round, when the loop had dropped two claims. Nothing changed, but the loop didn't find that nothing needed to. Noted on #857, which rewords the same report.
 - [#844](https://github.com/undergroundrap/hatchling/issues/844): a reloaded app tab stuck on "Connecting".
 
-## Left
+## Since
 
-- **#857:** the loop's question says who asked and why. It's a local API change, so it waits for the maintainer's approval, and WO-058 closes with it.
+- **#857, fixed and checked on the same side install** ([issue-857-loop-asked.md](issue-857-loop-asked.md)). The owner said "I've got a job interview in Manchester next week. If it goes well I'd probably move there, so York might not be home for long." Tidy now ran `asked=1`, and the page said "Is this still so? The memory loop asks." with "Its reason: The owner mentioned they might move to Manchester after a job interview next week." Still so cleared the question and kept the memory. After the run that changed nothing, the report said "nothing changed".
+- **#858, fixed** ([issue-858-paste-said.md](issue-858-paste-said.md)): a memory held because the owner pasted its words says so.
