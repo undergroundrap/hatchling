@@ -39,6 +39,8 @@ export class LiveUsage implements UsagePort {
     readonly #contexts = new Map<string, ContextUse>();
     /** What the model has written so far for the run answering the owner, as the broker counted it (#775). */
     #writing: number | null = null;
+    /** Since when the run answering the owner has waited on its model, by the broker's time (#872). */
+    #waiting: string | null = null;
     #settling = false;
     #ready = false;
     constructor(client: LiveClient, changed: () => void, nextId: () => string, later: (run: () => void) => void = run => { setTimeout(run, SETTLE_MS); }) {
@@ -58,12 +60,24 @@ export class LiveUsage implements UsagePort {
     written(chatId: string): number | null {
         return chatId === MAIN_CHAT ? this.#writing : null;
     }
-    /** A step of the run answering the owner, with what its model has written so far when the broker said. */
+    /** Since when the run answering the owner has waited on its model: the main chat's alone. */
+    waitingSince(chatId: string): string | null {
+        return chatId === MAIN_CHAT ? this.#waiting : null;
+    }
+    /**
+     * A step of the run answering the owner, at `ts` as the broker timed it,
+     * with what its model has written so far when the broker said. A step of
+     * its model's, and not one loading it, starts its wait for the model; the
+     * broker says one as each call starts after a tool, and after each reply.
+     */
     observeStep(step: {
+        readonly tool?: string | null;
         readonly tokens?: number | null;
-    }): void {
+        readonly loading?: string | null;
+    }, ts: string | null = null): void {
         if (typeof step.tokens === 'number')
             this.#writing = step.tokens;
+        this.#waiting = (step.tool ?? null) === null && (step.loading ?? null) === null ? ts : null;
     }
     /**
      * A run's record: a chat answer's model calls say how full the context got,
@@ -98,6 +112,7 @@ export class LiveUsage implements UsagePort {
             return;
         // Its answer, or Hatchling's word that it ended: the run is over.
         this.#writing = null;
+        this.#waiting = null;
         void this.refresh();
     }
     async refresh(): Promise<void> {

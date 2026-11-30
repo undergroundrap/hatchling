@@ -3211,6 +3211,7 @@ mod gate_scope_tests {
                     refusals: Vec::new(),
                     peak_input_tokens: 11,
                     output_tokens: 3,
+                    thinking_off: 0,
                     context_window: None,
                     model_on_cpu: None,
                     memory_low: false,

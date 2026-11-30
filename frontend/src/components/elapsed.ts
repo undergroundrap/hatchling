@@ -9,6 +9,34 @@ export function elapsedWords(ms: number): string {
         return `${minutes} min ${seconds % 60} s`;
     return `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
 }
+/** How long a model may go without replying before the chat says so (#872): ordinary calls take under a minute. */
+export const QUIET_MS = 60000;
+/** Whether, at `now`, it has been `QUIET_MS` or more since `since`: never for a time that can't be read. */
+export function quietLong(since: string, now: number): boolean {
+    const started = Date.parse(since);
+    return !Number.isNaN(started) && now - started >= QUIET_MS;
+}
+/**
+ * `words`, said once it has been quiet long enough since `since` ([`quietLong`]),
+ * and nothing before: a line that appears once and then stays as it is, so
+ * it is read out once. It stops looking when it leaves the page.
+ */
+export function afterQuiet(since: string, words: string, now: () => number = Date.now): HTMLElement {
+    const node = h('p', { class: 'composer-caption', role: 'status' });
+    const look = (): boolean => {
+        if (!quietLong(since, now()))
+            return false;
+        node.textContent = words;
+        return true;
+    };
+    if (!look()) {
+        const timer = setInterval(() => {
+            if (!node.isConnected || look())
+                clearInterval(timer);
+        }, 1000);
+    }
+    return node;
+}
 /**
  * The time since `since`, counted up each second beside a status that says
  * what is going on. It is a real time, from when the broker said the work
