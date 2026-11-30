@@ -86,17 +86,28 @@ impl<'a> ToolRegistry<'a> {
         self.tools.get(name).map(AsRef::as_ref)
     }
 
-    /// The tool descriptions shown to the model.
+    /// The tool descriptions shown to the model, in name order (#883).
+    ///
+    /// The same tools are listed the same way in every run. Tool
+    /// definitions sit near the top of a request, before the conversation,
+    /// so a model server that reuses a cached prompt prefix (Ollama's KV
+    /// cache, a hosted provider's prompt cache) can reuse it from one run
+    /// to the next. Listed in the map's own order, which changes with each
+    /// process, it never could: on gemma4:12b, an 8,400-token prompt took
+    /// about 4.4 s each time instead of 0.5 s.
     #[must_use]
     pub fn descriptions(&self) -> Vec<ToolDescription> {
-        self.tools
+        let mut descriptions: Vec<ToolDescription> = self
+            .tools
             .values()
             .map(|t| ToolDescription {
                 name: t.name().to_owned(),
                 description: t.description().to_owned(),
                 parameters_schema: t.parameters_schema(),
             })
-            .collect()
+            .collect();
+        descriptions.sort_by(|a, b| a.name.cmp(&b.name));
+        descriptions
     }
 
     /// Checks a call without running it: its tool is registered, and its
@@ -301,5 +312,83 @@ impl std::fmt::Debug for ToolRegistry<'_> {
         f.debug_struct("ToolRegistry")
             .field("tools", &self.tools.keys().collect::<Vec<_>>())
             .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A tool that is only its name.
+    struct Named(&'static str);
+
+    impl Tool for Named {
+        fn name(&self) -> &'static str {
+            self.0
+        }
+
+        fn description(&self) -> &'static str {
+            "a test tool"
+        }
+
+        fn parameters_schema(&self) -> Value {
+            serde_json::json!({"type": "object"})
+        }
+
+        fn execute(&self, _arguments: Value) -> Result<ToolOutput, Error> {
+            Ok(ToolOutput::Ok(Value::Null))
+        }
+    }
+
+    fn listed(names: &[&'static str]) -> Vec<String> {
+        let mut registry = ToolRegistry::new();
+        for name in names {
+            registry.register(Box::new(Named(name)));
+        }
+        registry
+            .descriptions()
+            .into_iter()
+            .map(|description| description.name)
+            .collect()
+    }
+
+    /// #883: the model is shown the tools in name order, whatever order
+    /// they were registered in, so every run's request starts the same
+    /// and a model server can reuse its cached prompt.
+    #[test]
+    fn the_tools_are_listed_in_name_order_however_they_were_registered() {
+        // Ten names: a map's own order is sorted by chance once in 3.6 million.
+        let sorted = [
+            "browser_read",
+            "memory_propose",
+            "memory_read",
+            "room_edit",
+            "room_read",
+            "run",
+            "skill_read",
+            "spawn_subagent",
+            "web_fetch",
+            "web_search",
+        ];
+        assert_eq!(listed(&sorted), sorted);
+        let mut backwards = sorted;
+        backwards.reverse();
+        assert_eq!(listed(&backwards), sorted);
+        assert_eq!(
+            listed(&[
+                "room_read",
+                "web_fetch",
+                "run",
+                "spawn_subagent",
+                "browser_read",
+                "web_search",
+                "memory_read",
+                "skill_read",
+                "room_edit",
+                "memory_propose",
+            ]),
+            sorted
+        );
+        assert!(listed(&[]).is_empty());
     }
 }
