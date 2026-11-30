@@ -102,7 +102,8 @@ pub enum Heard {
     Pasted,
     /// A clean chat run's, but not what the owner said this turn (#865):
     /// it rests on something said earlier, which they may have changed or
-    /// forgotten since.
+    /// forgotten since, or on words the model added to what they said
+    /// (#873). Either way, their last message doesn't say it all.
     Earlier,
 }
 
@@ -411,7 +412,7 @@ const fn waits_because(in_chat: bool, heard: Heard) -> &'static str {
             "Asked from words you pasted, which may not be yours, so it's kept only if you approve it."
         }
         (true, Heard::Earlier) => {
-            "Asked from something you said before your last message, so it's kept only if you approve it."
+            "Your last message doesn't say all of this, so it's kept only if you approve it: check its words."
         }
         (true, Heard::Clean | Heard::Outside) => {
             "Asked in a conversation that read from outside, so it's kept only if you approve it."
@@ -495,7 +496,7 @@ pub(crate) fn wait_for_review(
                         "These are words you pasted, which may not be yours, so it's kept only if you approve it there."
                     }
                     Heard::Earlier => {
-                        "It rests on something you said before your last message, so it's kept only if you approve it there."
+                        "Your last message doesn't say all of this, so it's kept only if you approve it there: check its words."
                     }
                     Heard::Clean | Heard::Outside => {
                         "This conversation read from outside, so it's kept only if you approve it there."

@@ -496,7 +496,12 @@ fn one_from_a_paste_says_it_is_words_the_owner_pasted() {
     let key = MasterKey::generate().unwrap();
     let pasted = Asked::about_owner("The owner banks with Northgate.");
     let outside = Asked::about_owner("The owner likes Bath.");
-    for (asked, heard) in [(&pasted, Heard::Pasted), (&outside, Heard::Outside)] {
+    let earlier = Asked::about_owner("The owner moved to York in October 2026.");
+    for (asked, heard) in [
+        (&pasted, Heard::Pasted),
+        (&outside, Heard::Outside),
+        (&earlier, Heard::Earlier),
+    ] {
         assert_eq!(
             propose_heard(&config, Some(&key), "task-a", asked, in_chat(), heard),
             MemoryResult::Proposed
@@ -522,6 +527,13 @@ fn one_from_a_paste_says_it_is_words_the_owner_pasted() {
                     "Asked in a conversation that read from outside, so it's kept only if you approve it."
                 )
             ),
+            // #873: more than the last message said, whatever the reason.
+            (
+                String::from("The owner moved to York in October 2026."),
+                String::from(
+                    "Your last message doesn't say all of this, so it's kept only if you approve it: check its words."
+                )
+            ),
         ]
     );
     assert_eq!(
@@ -529,6 +541,7 @@ fn one_from_a_paste_says_it_is_words_the_owner_pasted() {
         [
             "Waiting on your Memory page: “The owner banks with Northgate.” These are words you pasted, which may not be yours, so it's kept only if you approve it there.",
             "Waiting on your Memory page: “The owner likes Bath.” This conversation read from outside, so it's kept only if you approve it there.",
+            "Waiting on your Memory page: “The owner moved to York in October 2026.” Your last message doesn't say all of this, so it's kept only if you approve it there: check its words.",
         ]
     );
     // Clean, it's kept at once.
