@@ -631,7 +631,8 @@ pub(crate) fn conversation_answered(
 pub const KEPT_TITLE: &str = "Pick up where a chat stopped";
 
 /// Why a card kept from a chat is on the page, in the broker's words.
-pub const KEPT_WHY: &str = "You asked for this in a chat, and its run ran out of steps before it finished. You kept it for later.";
+pub const KEPT_WHY: &str =
+    "You asked for this in a chat, and its run stopped before it finished. You kept it for later.";
 
 /// What ends words cut short to fit a card.
 const ELLIPSIS: &str = "\u{2026}";

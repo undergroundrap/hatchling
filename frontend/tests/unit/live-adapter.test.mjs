@@ -808,7 +808,7 @@ test('an answer that ran out of steps offers to keep what was asked; the owner\'
     const messages = () => adapter.getSnapshot().messages;
     assert.deepEqual(messages().map(item => item.id), ['m-1', 'm-2', 'm-2:keep', 'm-3', 'm-4', 'm-5'], 'only an answer in the owner\'s chat that names its run');
     const offer = messages()[2];
-    assert.deepEqual(offer, { ...offer, id: 'm-2:keep', chatId: 'main', source: null, reaction: null, kind: 'choice', role: 'agent', text: 'The agent ran out of steps before it finished. Keep what you asked for later, on your Ideas page?', options: ['Keep for later'], selected: null });
+    assert.deepEqual(offer, { ...offer, id: 'm-2:keep', chatId: 'main', source: null, reaction: null, kind: 'choice', role: 'agent', text: 'The agent stopped before it finished. Keep what you asked for later, on your Ideas page?', options: ['Keep for later'], selected: null });
     // Any other choice, or an offer that isn't one, keeps nothing and asks the broker nothing.
     for (const [id, option] of [['m-2:keep', 'Something else'], ['m-3:keep', 'Keep for later'], ['m-2', 'Keep for later']])
         assert.match((await adapter.execute({ type: 'message.choose', id, option })).message, /cannot do this from the app yet/, id);

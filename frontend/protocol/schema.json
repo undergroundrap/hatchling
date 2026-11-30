@@ -2486,7 +2486,7 @@
           "type": "string"
         },
         "out_of_steps": {
-          "description": "Whether the run that wrote it ran out of steps as it answered,\nby its agent's own exit status: what the owner asked may be\nunfinished, and they may keep it for later\n([`SuggestionOp::Keep`]). Said only of an answer in their chat.",
+          "description": "Whether the run that wrote it answered at a limit, by its agent's\nown exit status: out of steps, room, time or tokens (WO-051). What\nthe owner asked may be unfinished, and they may keep it for later\n([`SuggestionOp::Keep`]). Said only of an answer in their chat.",
           "type": "boolean"
         },
         "remembered": {
