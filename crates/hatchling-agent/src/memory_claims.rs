@@ -1,0 +1,116 @@
+//! What a chat answer says about the owner's memory, checked against what
+//! the run did (#811).
+//!
+//! A small model often tells the owner it noted, saved or will remember
+//! something when no memory call went through, or asks in words whether
+//! it may remember, which keeps nothing: "I've noted that you live in
+//! York." with only a recall in the run. The owner is told something
+//! false at the time, even if the memory loop later keeps the fact. So
+//! code reads the answer for such a claim, and when nothing in the run was
+//! kept or put to the owner, the model is told so once, and asked again.
+//! The model needn't remember to check; the loop holds it to what it did.
+//!
+//! It reads only the answer's own words, for a few phrases. A claim worded
+//! another way isn't caught, and that's the safe side: an answer is held
+//! once at most, and never changed by this.
+
+/// What the model is told when its answer claims memory work that no
+/// call to `memory_propose` in the run did.
+pub const KEPT_NONE: &str = "Your answer says you noted, saved or will remember something about the owner, or asks them whether you may, but no memory_propose call went through in this turn: nothing was kept, and nothing waits for their approval. If they told you something worth keeping, call memory_propose now, one thing per call: it asks them in the app itself, so don't ask in words. Otherwise give your answer again without saying you kept or noted anything.";
+
+/// What the model is told when its answer claims memory work and memory
+/// is off on this install.
+pub const MEMORY_OFF: &str = "Your answer says you noted, saved or will remember something about the owner, but you can't keep anything here: memory is off on this install. Give your answer again without saying you kept or noted anything.";
+
+/// Words in an answer that tell the owner something was kept, or ask them
+/// whether it may be. Matched in lower case, with curly apostrophes as
+/// straight ones.
+const CLAIMS: [&str; 22] = [
+    "i've noted",
+    "i have noted",
+    "i've made a note",
+    "i have made a note",
+    "i'll remember",
+    "i will remember",
+    "i'll make sure to remember",
+    "i've saved",
+    "i have saved",
+    "i've logged",
+    "i've recorded",
+    "i've updated your",
+    "i've updated my memory",
+    "i've updated everything",
+    "updated your records",
+    "added that to my memory",
+    "saved that to my memory",
+    "may i remember",
+    "shall i remember",
+    "can i remember",
+    "want me to remember",
+    "like me to remember",
+];
+
+/// Whether `answer` tells the owner something about them was kept, noted
+/// or will be remembered, or asks them in words whether it may be.
+#[must_use]
+pub fn says_remembered(answer: &str) -> bool {
+    let said = answer.to_lowercase().replace(['\u{2019}', '\u{2018}'], "'");
+    CLAIMS.iter().any(|claim| said.contains(claim))
+}
+
+/// What the model is told of `answer`, in a run where a memory proposal
+/// went through (`asked`) or not, and memory is offered (`memory_on`) or
+/// not: `None` when it claims nothing it didn't do.
+#[must_use]
+pub fn note(answer: &str, asked: bool, memory_on: bool) -> Option<String> {
+    if asked || !says_remembered(answer) {
+        return None;
+    }
+    tracing::info!(
+        memory_on,
+        "an answer said it kept something no memory call did: held once (#811)"
+    );
+    Some(String::from(if memory_on { KEPT_NONE } else { MEMORY_OFF }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The trials' own answers are caught; answers that claim nothing,
+    /// or say what memory can't do, aren't.
+    #[test]
+    fn the_trials_false_claims_are_caught_and_plain_answers_are_not() {
+        for said in [
+            "I've noted that you live in York, your cat is Pepper, and you prefer short, direct answers.",
+            "I\u{2019}ve noted your preference for trains over flying on shorter trips.",
+            "I'll remember that Pepper's the name and that you're based in Leeds.",
+            "I've updated everything on my end.",
+            "I'd like to update your records with those details. May I remember these?",
+            "Would you like me to remember that?",
+            "Got it. I HAVE SAVED that for next time.",
+        ] {
+            assert!(says_remembered(said), "{said}");
+        }
+        for said in [
+            "That's a big move! Good luck with the interview.",
+            "How about the lemon chickpea pasta?",
+            "I can't remember things between chats here.",
+            "Do you remember where you put it?",
+            "",
+        ] {
+            assert!(!says_remembered(said), "{said}");
+        }
+    }
+
+    /// Told once what's wrong, by whether memory is on; never when a
+    /// proposal went through, or nothing is claimed.
+    #[test]
+    fn the_model_is_told_only_when_nothing_backs_the_claim() {
+        let claim = "I've noted that you work from home on Fridays.";
+        assert_eq!(note(claim, false, true).as_deref(), Some(KEPT_NONE));
+        assert_eq!(note(claim, false, false).as_deref(), Some(MEMORY_OFF));
+        assert_eq!(note(claim, true, true), None, "a proposal went through");
+        assert_eq!(note("Enjoy your Friday.", false, true), None);
+    }
+}

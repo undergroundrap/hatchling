@@ -38,6 +38,10 @@ type Unfinished<'m> = Box<dyn Fn() -> Option<String> + 'm>;
 /// What the person has sent since the loop last asked, oldest first.
 type More<'m> = Box<dyn Fn() -> Vec<String> + 'm>;
 
+/// What's wrong with what an answer says, in words for its model, or
+/// `None` when nothing is (#811).
+type AnswerCheck<'m> = Box<dyn Fn(&str) -> Option<String> + 'm>;
+
 /// How long the loop may run. The bound is enforced by the loop,
 //  not requested by the model.
 #[derive(Debug, Clone, Copy)]
@@ -126,6 +130,7 @@ pub struct Loop<'t, 'r, 'm> {
     earlier: Option<String>,
     record: Option<String>,
     unfinished: Option<Unfinished<'m>>,
+    answer_check: Option<AnswerCheck<'m>>,
     more: Option<More<'m>>,
     last_step: Option<String>,
     room: Option<String>,
@@ -173,6 +178,7 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
             earlier: None,
             record: None,
             unfinished: None,
+            answer_check: None,
             more: None,
             last_step: None,
             room: None,
@@ -364,6 +370,20 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
         self
     }
 
+    /// Ask `check` of an answer the run has nothing left for: what's wrong
+    /// with what it says about the run's own work, in words for the model,
+    /// or `None` (#811). Code checks the claim against what the run did, so
+    /// the model needn't remember to.
+    ///
+    /// An answer it finds wrong is held once: the model is told why, as a
+    /// [`Message::Note`], and asked again. The next answer is taken as it
+    /// is, whatever it says, as is a held one when the steps run out.
+    #[must_use]
+    pub fn with_answer_check(mut self, check: AnswerCheck<'m>) -> Self {
+        self.answer_check = Some(check);
+        self
+    }
+
     /// The conversation before the request, as `(user, assistant)`
     /// exchanges, oldest first: each becomes a [`Message::User`] and a
     /// [`Message::Assistant`], between the system prompt and the request.
@@ -463,6 +483,31 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
     pub fn with_memory_provider(mut self, provider: Box<dyn MemoryProvider + 'm>) -> Self {
         self.memory_provider = Some(provider);
         self
+    }
+
+    /// Why `answer` isn't the run's answer yet, in words for its model, if
+    /// it isn't: what the run left, said up to [`ANSWER_HOLDS`] times as
+    /// `holds` counts, then what's wrong with what it says, once, as
+    /// `checked` keeps (#811).
+    fn hold(&self, answer: &str, holds: &mut u32, checked: &mut bool) -> Option<String> {
+        let left = self
+            .unfinished
+            .as_ref()
+            .filter(|_| *holds < ANSWER_HOLDS)
+            .and_then(|unfinished| unfinished());
+        if left.is_some() {
+            *holds += 1;
+            return left;
+        }
+        let wrong = self
+            .answer_check
+            .as_ref()
+            .filter(|_| !*checked)
+            .and_then(|check| check(answer));
+        if wrong.is_some() {
+            *checked = true;
+        }
+        wrong
     }
 
     /// Run the loop to a final answer.
@@ -585,6 +630,7 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
         let mut slips = 0;
         let mut holds = 0;
         let mut held = None;
+        let mut checked = false;
         while ledger.take_step() {
             if let Some(more) = &self.more {
                 history.extend(more().into_iter().map(Message::User));
@@ -599,14 +645,8 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
             match action {
                 ModelAction::Text(answer) => {
                     history.push(Message::Assistant(answer.clone()));
-                    let left = self
-                        .unfinished
-                        .as_ref()
-                        .filter(|_| holds < ANSWER_HOLDS)
-                        .and_then(|unfinished| unfinished());
-                    if let Some(left) = left {
-                        holds += 1;
-                        history.push(Message::Note(left));
+                    if let Some(note) = self.hold(&answer, &mut holds, &mut checked) {
+                        history.push(Message::Note(note));
                         held = Some(answer);
                         continue;
                     }
@@ -1529,6 +1569,66 @@ mod tests {
             asked.set(asked.get() + 1);
             (asked.get() <= left).then(|| format!("j-{} is still running", asked.get()))
         })
+    }
+
+    /// #811: an answer the check finds wrong is held once: the model is
+    /// told why, after its own words, and its next answer is the run's,
+    /// whatever the check says of it. What the run left comes first.
+    #[test]
+    fn an_answer_the_check_finds_wrong_is_held_once() {
+        let registry = empty_registry();
+        let checked = std::cell::RefCell::new(Vec::new());
+        let model = FakeModel::new(vec![
+            ModelAction::Text(String::from("I've noted it.")),
+            ModelAction::Text(String::from("I noted it, really.")),
+        ]);
+        let result = Loop::new(&registry, hatchling_prompt::PromptKind::Chat)
+            .with_answer_check(Box::new(|answer: &str| {
+                checked.borrow_mut().push(answer.to_owned());
+                Some(String::from("nothing was kept"))
+            }))
+            .run(&model, String::from("go"))
+            .unwrap();
+        assert_eq!(
+            result.answer, "I noted it, really.",
+            "held once, then taken"
+        );
+        assert_eq!(result.steps, 2);
+        assert_eq!(*checked.borrow(), ["I've noted it."], "checked once");
+        let seen = model.seen_histories();
+        assert!(
+            matches!(
+                seen.get(1).unwrap().as_slice(),
+                [.., Message::Assistant(said), Message::Note(told)]
+                    if said == "I've noted it." && told == "nothing was kept"
+            ),
+            "{seen:?}"
+        );
+        // What the run left is said first; the check is asked once nothing is.
+        let asked = std::cell::Cell::new(0);
+        let checks = std::cell::Cell::new(0);
+        let model = FakeModel::new(vec![
+            ModelAction::Text(String::from("one")),
+            ModelAction::Text(String::from("two")),
+            ModelAction::Text(String::from("three")),
+        ]);
+        let result = Loop::new(&registry, hatchling_prompt::PromptKind::Chat)
+            .with_unfinished(left_for(1, &asked))
+            .with_answer_check(Box::new(|_: &str| {
+                checks.set(checks.get() + 1);
+                (checks.get() == 1).then(|| String::from("wrong"))
+            }))
+            .run(&model, String::from("go"))
+            .unwrap();
+        assert_eq!(result.answer, "three");
+        assert_eq!((asked.get(), checks.get()), (3, 1));
+        // A check that finds nothing: the first answer is the run's.
+        let model = FakeModel::new(vec![ModelAction::Text(String::from("fine"))]);
+        let result = Loop::new(&registry, hatchling_prompt::PromptKind::Chat)
+            .with_answer_check(Box::new(|_: &str| None))
+            .run(&model, String::from("go"))
+            .unwrap();
+        assert_eq!((result.answer.as_str(), result.steps), ("fine", 1));
     }
 
     /// An answer given with something the run started still going isn't
