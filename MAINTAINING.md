@@ -114,9 +114,12 @@ may be closed without review, with a one-line thanks that links that section.
 
 ## Changelog
 
-Review the changelog for every PR. Add one concise entry for its
-user-visible change under `## [Unreleased]`; when there is no user-visible
-change, state that reason in the PR as the template permits. Name the WO
+Review the changelog for every PR. Its user-visible change adds one concise
+entry as a file of its own, `changelog.d/<added|changed|fixed>-<number>.md`
+([changelog.d/README.md](changelog.d/README.md)), never an edit to
+`CHANGELOG.md`: two open PRs then never conflict over the same line (#879).
+When there is no user-visible change, state that reason in the PR as the
+template permits. Name the WO
 when one exists, and describe the user's before/after behavior.
 
 - **Fixed:** behavior that was wrong now works correctly.
@@ -126,7 +129,8 @@ when one exists, and describe the user's before/after behavior.
 Mark a breaking change in the entry it belongs to, under whichever heading
 fits, with `**Breaking for <crate>:**` (or `<crate> and <crate>`), and say
 what callers or operators must change. Avoid entries that only list functions or files edited.
-At release, Unreleased becomes the version entry and a new empty Unreleased
+At release, `python3 scripts/changelog-gather.py` gathers the entries into
+Unreleased, Unreleased becomes the version entry, and a new empty Unreleased
 is added; follow [the release procedure](docs/releasing.md#cutting-a-release).
 
 ## Security alerts and private reports

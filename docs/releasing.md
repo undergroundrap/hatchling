@@ -6,13 +6,14 @@ How a Hatchling version is cut and published, and how a new crate gets onto crat
 
 - **One version for every crate** (lockstep): the root `Cargo.toml`'s `[workspace.package] version`, which every crate inherits, and the matching `[workspace.dependencies]` entries. A release bumps them together, and publishes every crate, changed or not, so every `hatchling-*` crate at one version is known to work together.
 - **Before 1.0, a breaking change bumps the minor version** (0.2.0 → 0.3.0); anything else, the patch. The `semver checks` CI job compares each crate's public API with crates.io and says when a change needs the minor bump. A crate not yet on crates.io has nothing to compare with, and is checked from its first release on.
-- **`CHANGELOG.md`** has an Unreleased section every pull request adds its line to. At a release it becomes the version's section, and that text is the release notes.
+- **`CHANGELOG.md`** is the release notes. Each pull request writes its entry as a file in [`changelog.d/`](../changelog.d/README.md); a release gathers them into the Unreleased section, which becomes the version's section.
 - **Milestones** on GitHub plan each version; [Order of work](workorders/README.md#order-of-work) sets their order.
 
 ## Cutting a release
 
 1. **A release pull request:**
    - bump the version in the root `Cargo.toml`: `[workspace.package] version` and every `[workspace.dependencies]` entry (all the same string), then `cargo update --workspace` so `Cargo.lock` follows;
+   - gather the entries: `python3 scripts/changelog-gather.py` moves every file in `changelog.d/` into Unreleased and deletes it (`release-notes.sh` refuses the release while one is left);
    - rename `## [Unreleased]` in `CHANGELOG.md` to `## [X.Y.Z] - YYYY-MM-DD`, add an empty Unreleased above it, and update the compare links at the bottom;
    - name the new version in [Install](install.md#install)'s clone and download commands, and the supported release in `SECURITY.md` (`git grep -n 'vA.B.C'` for the old version finds them), so the guide on `main` installs the release this pull request makes;
    - all required checks green, including "crates.io dry run", and the `release` workflow's dry run (it runs on a pull request that changes `Cargo.toml` or `Cargo.lock`): both builds of each target the same, the SBOMs made, and the notes taken from the version's section;
@@ -30,7 +31,7 @@ How a Hatchling version is cut and published, and how a new crate gets onto crat
    ```
 
 4. **CI releases it.** The `release` workflow (`.github/workflows/release.yml`) starts on the tag:
-   - **It refuses a bad tag:** one that isn't `vX.Y.Z`, whose commit isn't on `main`, that disagrees with the workspace version, or whose version has no dated, non-empty section in `CHANGELOG.md` ([`scripts/release-notes.sh`](../scripts/release-notes.sh) takes the section).
+   - **It refuses a bad tag:** one that isn't `vX.Y.Z`, whose commit isn't on `main`, that disagrees with the workspace version, whose version has no dated, non-empty section in `CHANGELOG.md`, or while `changelog.d/` still holds an entry not gathered ([`scripts/release-notes.sh`](../scripts/release-notes.sh) takes the section).
    - **It builds:**
      - the released programs (`hatchling-broker`, `hatchling-agent`, `hatchling-host`, `hatchling-browser` and `hatchling`) for `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu`, with [`scripts/release-artifacts.sh`](../scripts/release-artifacts.sh): the pinned toolchain, `--locked`, and `cargo auditable`;
      - each target twice, on separate runners, from different checkout paths and `CARGO_HOME`s; the release goes out only if the two builds are byte-identical.
