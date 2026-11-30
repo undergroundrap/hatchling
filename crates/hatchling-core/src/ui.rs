@@ -120,7 +120,9 @@ pub use surfaces::{
 /// `run_loop`, answered `loop`.
 /// 23: why the memory loop asked whether a memory is still so (#857): a
 /// kept memory's `loop_asked`.
-pub const UI_SCHEMA_VERSION: u16 = 23;
+/// 24: the owner's memory as one document (WO-059 slice 1):
+/// `manage_memory`'s `document`, answered `document`.
+pub const UI_SCHEMA_VERSION: u16 = 24;
 
 /// The incompatibility sentence when the frontend is newer than the
 /// backend. `{frontend}` and `{backend}` are replaced by the versions.
@@ -1502,6 +1504,10 @@ pub enum KeptOp {
     /// Run the memory loop now (v22, #846): at the clock's next tick,
     /// under its usual rules. The owner's alone.
     RunLoop,
+    /// Read the owner's memory as one Markdown document (v24, WO-059):
+    /// what the agent is given about them, by kind, each bullet with its
+    /// memory's reference. The owner's alone.
+    Document,
 }
 
 /// Whether what the agent asks to remember is kept at once (WO-057): the
@@ -1651,6 +1657,16 @@ pub enum KeptResult {
     Loop {
         /// It.
         report: LoopReport,
+    },
+    /// The owner's memory as one Markdown document (v24, WO-059).
+    Document {
+        /// It: a `# Memory` title, a `## ` heading for each kind kept, and
+        /// a bullet for each memory, ending with its reference,
+        /// `<!-- m:user/<id> -->`.
+        text: String,
+        /// A fingerprint of the memories it was made from: any change to
+        /// them changes it.
+        version: String,
     },
     /// Nothing kept has the id.
     NotFound,
@@ -2983,7 +2999,7 @@ mod tests {
                 &expected,
             );
         }
-        assert_eq!(UI_SCHEMA_VERSION, 23);
+        assert_eq!(UI_SCHEMA_VERSION, 24);
     }
 
     /// A batch card's items on the wire (WO-055, v15): each memory's fields
@@ -4865,6 +4881,22 @@ mod tests {
                 op: KeptOp::RunLoop,
             },
             &json!({"action": "manage_memory", "op": {"op": "run_loop"}}),
+        );
+        // v24 (WO-059): the owner's memory as one document.
+        pinned(
+            &UiAction::ManageMemory {
+                op: KeptOp::Document,
+            },
+            &json!({"action": "manage_memory", "op": {"op": "document"}}),
+        );
+        pinned(
+            &UiActionResult::Memory {
+                outcome: KeptResult::Document {
+                    text: s("# Memory\n"),
+                    version: s("ab12"),
+                },
+            },
+            &json!({"result": "memory", "outcome": {"result": "document", "text": "# Memory\n", "version": "ab12"}}),
         );
         pinned(
             &UiActionResult::Memory {

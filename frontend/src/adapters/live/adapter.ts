@@ -64,6 +64,17 @@ const NOT_STOPPED: Readonly<Record<ActionRefusal, string>> = {
     unavailable: 'Hatchling cannot stop the agent right now, so it is still working.',
     not_granted: 'This connection may not stop the agent, so it is still working.',
 };
+/** The most characters a downloaded note holds: a file made on this device. */
+export const MAX_DOWNLOAD_CHARS = 4 * 1024 * 1024;
+/**
+ * A note downloaded as Markdown, as the demo saves one (WO-059): made on
+ * this device, and nothing is sent to Hatchling.
+ */
+export function downloaded(title: string, body: string): CommandResult {
+    if (!title.trim() || body.length > MAX_DOWNLOAD_CHARS)
+        return { ok: false, message: 'This note can’t be downloaded.' };
+    return { ok: true, message: 'Downloaded. Nothing was sent.', download: { filename: `${title.replace(/[^a-z0-9.-]/giu, '-').slice(0, 100)}.md`, mime: 'text/markdown', text: body, asset: null } };
+}
 export class LiveAdapter implements ProtocolAdapter {
     readonly mode = 'live';
     readonly chatSession: LiveChatSession;
@@ -261,6 +272,8 @@ export class LiveAdapter implements ProtocolAdapter {
                 return { ok: false, message: 'An idea is Hatchling’s words. Start it, and change what it says in your chat box before you send it.' };
             case 'feed.react':
                 return { ok: false, message: 'Reactions aren’t kept yet. Discuss a post to tell Hatchling what you think.' };
+            case 'support.download':
+                return downloaded(command.title, command.body);
             case 'memory.delete':
                 return this.#memory.forget(command.id);
             case 'memory.save':

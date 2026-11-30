@@ -3,7 +3,7 @@
 // connection opens and when an approval is decided, and forgotten from the
 // Memory page. The list is the broker's, never this app's guess.
 import type { CommandResult, MemoryEntry } from '../../protocol/models.js';
-import type { MemoryDetail, MemoryDetailsPort, MemoryListView, MemoryLoopView, MemoryModeView } from '../../session/memory.js';
+import type { MemoryDetail, MemoryDetailsPort, MemoryDocumentView, MemoryListView, MemoryLoopView, MemoryModeView } from '../../session/memory.js';
 import type { LiveClient } from './client.js';
 import type { Kept, KeptOp, KeptResult, LoopReport, UiEvent } from './protocol/generated.js';
 const FORGOTTEN = 'Forgotten. The agent isn’t given it any more.';
@@ -56,7 +56,7 @@ export function loopSaid(report: LoopReport, now: number): string {
     // needed changing" (#857).
     return `${lead}Tidied ${since(last, now)}: ${did.length === 0 ? 'nothing changed' : did.join(', ')}.`;
 }
-const SAID: Readonly<Record<Exclude<KeptResult['result'], 'listed' | 'forgotten' | 'confirmed' | 'mode' | 'loop'>, string>> = {
+const SAID: Readonly<Record<Exclude<KeptResult['result'], 'listed' | 'forgotten' | 'confirmed' | 'mode' | 'loop' | 'document'>, string>> = {
     not_found: 'That was no longer kept.',
     off: 'Hatchling keeps no memory on this install: its configuration doesn’t give it a place (HATCHLING_MEMORY_DIR).',
     failed: 'Hatchling couldn’t change your memory. Its log says why.',
@@ -138,6 +138,8 @@ export class LiveMemory implements MemoryDetailsPort {
     #mode: MemoryModeView = 'unread';
     #listed: MemoryListView = 'unread';
     #loop: MemoryLoopView = { kind: 'unread' };
+    #document: MemoryDocumentView = { kind: 'unread' };
+    #newest: string | null = null;
     readonly #now: () => number;
     #ready = false;
     constructor(client: LiveClient, changed: () => void, nextId: () => string, now: () => number = () => Math.floor(Date.now() / 1000)) {
@@ -199,6 +201,19 @@ export class LiveMemory implements MemoryDetailsPort {
         this.#changed();
         return outcome.report.on ? { ok: true, message: LOOP_NOW.on } : { ok: false, message: LOOP_NOW.off };
     }
+    memoryDocument(): MemoryDocumentView {
+        return this.#document;
+    }
+    /** The owner's memory as one document, as the broker makes it (WO-059): read each time it's opened. */
+    async readDocument(): Promise<MemoryDocumentView> {
+        const outcome = await this.#ask({ op: 'document' });
+        this.#document = outcome?.result === 'document' ? { kind: 'read', text: outcome.text, version: outcome.version } : { kind: outcome?.result === 'off' ? 'off' : 'failed' };
+        this.#changed();
+        return this.#document;
+    }
+    newest(): string | null {
+        return this.#newest;
+    }
     /** The memory loop's report, in the page's words. */
     #loopOf(report: LoopReport): MemoryLoopView {
         return { kind: 'read', on: report.on, said: loopSaid(report, this.#now()) };
@@ -251,6 +266,7 @@ export class LiveMemory implements MemoryDetailsPort {
             if (listed === 'off') {
                 this.#entries = [];
                 this.#details = new Map();
+                this.#newest = null;
             }
             this.#changed();
             return;
@@ -258,6 +274,8 @@ export class LiveMemory implements MemoryDetailsPort {
         this.#listed = 'read';
         this.#entries = outcome.kept.map(entryOf);
         this.#details = new Map(outcome.kept.map(kept => [kept.id, detailOf(kept)]));
+        const newest = Math.max(...outcome.kept.map(kept => kept.kept_at));
+        this.#newest = outcome.kept.length === 0 ? null : dayOf(newest);
         this.#changed();
     }
     async forget(id: string): Promise<CommandResult> {
@@ -290,6 +308,7 @@ export class LiveMemory implements MemoryDetailsPort {
             case 'confirmed':
             case 'mode':
             case 'loop':
+            case 'document':
                 return UNEXPECTED;
         }
     }

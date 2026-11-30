@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { LiveAdapter } from '../../dist/app/adapters/live/adapter.js';
+import { LiveAdapter, MAX_DOWNLOAD_CHARS, downloaded } from '../../dist/app/adapters/live/adapter.js';
 import { expiryWords } from '../../dist/app/adapters/live/approvals.js';
 import { LiveClient } from '../../dist/app/adapters/live/client.js';
 import { HOSTILE_TEXT, SAMPLE_EVENTS, SAMPLE_RUN, SAMPLE_WELCOME, sampleActivity, sampleEvent, sampleTime } from '../../dist/app/adapters/live/fixtures.js';
@@ -1728,6 +1728,18 @@ test('memory: listed into the snapshot, forgotten from the page, never added the
     assert.equal((await forgetting).ok, true);
     assert.deepEqual(adapter.getSnapshot().memory, []);
     assert.match((await adapter.execute({ type: 'memory.save', id: '', title: 't', body: 'b' })).message, /you approve its words/);
+    // WO-059: a download is made on this device, and nothing is sent.
+    const sent = transport.sent.length;
+    const saved = await adapter.execute({ type: 'support.download', title: 'MEMORY', body: '# Memory\n' });
+    assert.deepEqual(saved, { ok: true, message: 'Downloaded. Nothing was sent.', download: { filename: 'MEMORY.md', mime: 'text/markdown', text: '# Memory\n', asset: null } });
+    assert.equal(transport.sent.length, sent);
+});
+test('a download keeps a safe file name, and refuses no name or too much', () => {
+    assert.equal(downloaded('my notes/../x', 'b').download.filename, 'my-notes-..-x.md');
+    assert.equal(downloaded('a'.repeat(150), 'b').download.filename, `${'a'.repeat(100)}.md`);
+    assert.equal(downloaded('   ', 'b').ok, false);
+    assert.equal(downloaded('t', 'x'.repeat(MAX_DOWNLOAD_CHARS)).ok, true);
+    assert.deepEqual(downloaded('t', 'x'.repeat(MAX_DOWNLOAD_CHARS + 1)), { ok: false, message: 'This note can’t be downloaded.' });
 });
 test('the review queue: listed on connecting, decided straight with the broker, never as a Command', async () => {
     const { transport, adapter } = connected();
