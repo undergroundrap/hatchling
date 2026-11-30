@@ -25,6 +25,16 @@ Checked on the demo's Ollama, its OpenAI-style endpoint, `max_tokens` 60:
 
 No wire change to Hatchling's own protocol: the field goes to the model's server, through the same egress.
 
+## The trial
+
+On the demo's side install with this build: gemma4:12b on Ollama, no window declared, so a bound of 8,192.
+- **The two prompts that ran away before**, each in fresh conversations and as follow-ups in one: "For trips under six hours I'd rather take the train than fly. Keep that in mind." and "Also, remember that I work from home on Fridays."
+- **8 rounds, no runaway.** Every call took 1 to 22.5 s, and the longest run wrote 2,562 tokens over three calls, far under the bound. Each answer was right: kept through the memory tool, or recalled.
+- **Round 1's calls took 37 to 44 s.** Ollama's own llama-server crashed twice on a CUDA error and reloaded the model, and Hatchling asked again after each 500 and answered. That's the server, not this change.
+- **The runaway wasn't reproduced.** Then, the model ran partly on the CPU (about 550%); this time it was all on the GPU. So the trial shows the bound leaves ordinary calls alone, not that it ends a real runaway.
+- **Forcing one with a small declared window didn't work.** At 8,192 the run had no room to start, and at 12,288 (a bound of 1,536) the room check of WO-051 wrapped the run up before any call reached the bound. A run-on reply's shape is checked against Ollama directly (above), and the retry by the unit tests.
+- **Found on the way:** #878. An answer wrapped up for want of room offered "The agent ran out of steps before it finished."
+
 ## Not in this slice
 
 - **Showing thinking as it streams.** The agent's model calls aren't streamed, and the chat's token count adds each call's `completion_tokens` when the call ends. So a long call shows a still count, whatever it's doing.
