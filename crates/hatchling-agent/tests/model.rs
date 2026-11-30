@@ -394,7 +394,7 @@ fn cloud_and_local_providers_rail_identically() {
     ];
     let cloud = run_scenario("parity-cloud", CLOUD, &script);
     let local = run_scenario("parity-local", LOCAL, &script);
-    assert_eq!(cloud.requests, local.requests);
+    assert_eq!(cloud.requests, unbounded(&local, &cloud));
     assert_eq!(cloud.outcome, local.outcome);
     assert_eq!(cloud.outcome, "answer \"done\" after 2 steps");
     assert_eq!(cloud.requests.len(), 2);
@@ -420,5 +420,30 @@ fn cloud_and_local_providers_rail_identically() {
     let local = run_scenario("parity-local-unknown", LOCAL, &unknown);
     assert_eq!(cloud.outcome, local.outcome);
     assert_eq!(cloud.outcome, "error unknown tool: delete_everything");
-    assert_eq!(cloud.requests, local.requests);
+    assert_eq!(cloud.requests, unbounded(&local, &cloud));
+}
+
+/// `local`'s requests without the one way they differ from `cloud`'s: a
+/// local model's requests carry Hatchling's bound on what it may write,
+/// and a hosted one's don't (#872).
+fn unbounded(local: &Run, cloud: &Run) -> Vec<Value> {
+    assert!(
+        cloud
+            .requests
+            .iter()
+            .all(|request| request.get("max_tokens").is_none()),
+        "a hosted request carries no bound"
+    );
+    local
+        .requests
+        .iter()
+        .map(|request| {
+            let mut request = request.clone();
+            let bound = request
+                .as_object_mut()
+                .and_then(|fields| fields.remove("max_tokens"));
+            assert_eq!(bound, Some(json!(8192)), "a local request's bound");
+            request
+        })
+        .collect()
 }
