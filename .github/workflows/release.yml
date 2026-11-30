@@ -59,6 +59,8 @@ on:
       - crates/hatchling-runtime/src/main.rs
       - .cargo/config.toml
       - scripts/test_release_notes.py
+      - scripts/changelog-gather.py
+      - scripts/test_changelog_gather.py
       - scripts/publish-crates.sh
       - Cargo.toml
       - Cargo.lock
@@ -88,7 +90,9 @@ jobs:
           persist-credentials: false
 
       - name: The notes script's tests
-        run: python3 -m unittest discover -s scripts -p 'test_release_notes.py' -v
+        run: |
+          python3 -m unittest discover -s scripts -p 'test_release_notes.py' -v
+          python3 -m unittest discover -s scripts -p 'test_changelog_gather.py' -v
 
       # A release whose tag, workspace version and changelog disagree would
       # ship the wrong version, or one with no notes; one from a commit

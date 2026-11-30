@@ -11,8 +11,9 @@ expect and why.
 3. Every UI PR carries screenshots.
 4. Docs must match code. The wire-format docs are checked by the build;
    the rest is on you and the reviewer.
-5. A user-visible change adds its line to [`CHANGELOG.md`](CHANGELOG.md)
-   under **Unreleased**, in the same PR.
+5. A user-visible change adds its changelog entry in the same PR, as a file
+   of its own in [`changelog.d/`](changelog.d/README.md), not by editing
+   `CHANGELOG.md`: a release gathers them.
 6. Be kind. Be precise. No drive-by criticism without evidence. See the
    [code of conduct](CODE_OF_CONDUCT.md).
 
