@@ -25,7 +25,7 @@ pub const MEMORY_OFF: &str = "Your answer says you noted, saved or will remember
 /// Words in an answer that tell the owner something was kept, or ask them
 /// whether it may be. Matched in lower case, with curly apostrophes as
 /// straight ones.
-const CLAIMS: [&str; 22] = [
+const CLAIMS: [&str; 26] = [
     "i've noted",
     "i have noted",
     "i've made a note",
@@ -37,6 +37,10 @@ const CLAIMS: [&str; 22] = [
     "i have saved",
     "i've logged",
     "i've recorded",
+    "i've proposed",
+    "i have proposed",
+    "proposed an update",
+    "i've asked to remember",
     "i've updated your",
     "i've updated my memory",
     "i've updated everything",
@@ -89,6 +93,7 @@ mod tests {
             "I'd like to update your records with those details. May I remember these?",
             "Would you like me to remember that?",
             "Got it. I HAVE SAVED that for next time.",
+            "Since your previous record says you're in Leeds, I've proposed an update to my memory to reflect your new move to York.",
         ] {
             assert!(says_remembered(said), "{said}");
         }
