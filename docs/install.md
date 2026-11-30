@@ -38,6 +38,8 @@ Either way, the other kind is one command after (`use-hosted` or `use-local`, [b
 
 ## Keep it running on Windows
 
+**Installed with Windows Setup? It already did this for you:** it adds the shortcut below, and you have nothing to run. This section is for an install made by hand inside WSL.
+
 WSL stops a distro about 30 seconds after the last terminal into it closes, and Hatchling stops with it: the app goes offline, and nothing scheduled runs. Turning on systemd or `loginctl enable-linger` doesn't change this.
 
 To keep it running while you're logged in, run this once, in PowerShell, **not** as administrator. Put your distro's name in place of `Ubuntu` (`wsl -l -v` lists them); `get-hatchling.sh` prints this with the name filled in:
