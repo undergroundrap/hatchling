@@ -59,4 +59,13 @@ Part of [#853](https://github.com/undergroundrap/hatchling/issues/853), [WO-059]
 
 ## The gate
 
-GATE
+On the sandbox, after a green pre-flight on the tree (fmt, clippy on 1.98.1 and 1.85.0, the workspace build, and the tests of core, memory, the broker, the agent and the run cells):
+
+- **The whole workspace's tests:** 4,900 passed, 0 failed. `hatchling-dev audit`: all checks passed.
+- **Hand-breaks in the broker: all 15 caught**, the tests run unbroken first: a stale version saved; a preview applying; a secret saved; a removal not forgotten; a correction not retired; a new bullet not of its heading's kind; Other taking new memories; a memory named twice; the same words twice; an edit kept as the agent's; forgetting last; a broken reference read as words; a save past its bound; a relative day kept; an unknown heading read.
+- **Mutation on the changed lines** (the broker and memory crates): 87 mutants, 69 caught, 18 unviable, none missed.
+  - **The first run missed 6, and one hand-break wasn't caught.** The save checks the version twice, so breaking the first check was hidden by the second. Neither check was tested alone, nor were a correction keeping `absence`, the bound at exactly 48 KiB, the save's clock, or `owner_words` in its own crate.
+  - **Tests added:** a stale preview is told so; the vault's check, which runs between the two, changes the memory, and nothing is applied; a correction of an absence keeps it; a text at the bound is read, not refused for its size; what's kept is kept now; and the record of the owner's own words.
+- **The frontend:** `npm run check` green, and the live and operator coverage gates at 100%, run by hand. Hand-breaks, all 7 caught: forgetting with no confirmation of its own; a save with no preview; a changed file's version not taken; the file not read again once saved; a cancel not said; a save not reading the list again; the editor showing the draft once saved. The first run missed two, as the saved draft and Hatchling's document said the same; the test's saved document now differs from the draft.
+- **The wire types,** regenerated from the schema (`protocol-schema --write`, `npm run protocol:generate`).
+- **Main merged in:** the tree after the merge is the one gated, byte for byte.
