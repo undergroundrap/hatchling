@@ -450,10 +450,20 @@ impl Cell<Ready> {
 
     /// Registers in `registry` the tool groups the broker says are on
     /// (all of them, from an older broker that says nothing).
+    /// Whether the run is offered `group`: unless the broker's list of
+    /// tool groups leaves it out.
+    fn offers(&self, group: hatchling_core::run_tools::ToolGroup) -> bool {
+        self.config()
+            .run_tools
+            .as_ref()
+            .is_none_or(|on| on.contains(&group))
+    }
+
     fn offer_groups<'s>(
         &'s self,
         registry: &mut hatchling_loop::ToolRegistry<'s>,
         running: &'s crate::room::Running,
+        noted: &std::sync::Arc<std::sync::atomic::AtomicBool>,
     ) {
         // Skills, the web, search and a browser only when the operator
         // turned them on: a tool the broker can only refuse costs a small
@@ -481,7 +491,11 @@ impl Cell<Ready> {
             )));
         }
         if on(hatchling_core::run_tools::ToolGroup::Memory) {
-            crate::tools::register_memory(registry, self.connection());
+            crate::tools::register_memory_noting(
+                registry,
+                self.connection(),
+                std::sync::Arc::clone(noted),
+            );
         }
         if on(hatchling_core::run_tools::ToolGroup::Suggest) {
             registry.register(Box::new(crate::tools::IdeaSuggestTool::new(
@@ -572,11 +586,15 @@ impl Cell<Ready> {
         // The programs the run has going in its computer: an answer given
         // with one still running is held back, and the model told.
         let running = crate::room::Running::new();
+        // Set once a memory proposal goes through: what the answer may
+        // say it kept (#811).
+        let noted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let memory_on = self.offers(hatchling_core::run_tools::ToolGroup::Memory);
         let mut registry = hatchling_loop::ToolRegistry::new();
         registry.register(Box::new(crate::tools::EgressRequestTool::new(
             self.connection(),
         )));
-        self.offer_groups(&mut registry, &running);
+        self.offer_groups(&mut registry, &running, &noted);
         // A chat turn told the operator's builders proposes builds from
         // ideas, for the owner to approve (WO-032).
         for tool in crate::tools::IdeaTool::all(self.connection(), &self.config().run_builders) {
@@ -616,6 +634,8 @@ impl Cell<Ready> {
         };
         // A chat run is given what its owner sends while it works. No
         // other run asks: the broker would give it nothing.
+        // A chat's answer is held once when it says it kept something
+        // about the owner that no memory call did (#811).
         let asking = if self.config().run_chat {
             asking
                 .with_system_note(crate::chat::NOTE)
@@ -624,6 +644,13 @@ impl Cell<Ready> {
                         tracing::debug!(%error, "the owner's further messages weren't read");
                         Vec::new()
                     })
+                }))
+                .with_answer_check(Box::new(|answer| {
+                    crate::memory_claims::note(
+                        answer,
+                        noted.load(std::sync::atomic::Ordering::SeqCst),
+                        memory_on,
+                    )
                 }))
         } else {
             asking
@@ -1020,6 +1047,112 @@ mod tests {
             }
             ops
         })
+    }
+
+    /// #811, end to end: a chat run whose answer says it noted something
+    /// no memory call kept is told so once, as a note after its answer,
+    /// and asked again; the words depend on whether memory is offered. One
+    /// whose proposal went through isn't held, and a run that isn't a
+    /// chat's isn't checked.
+    #[test]
+    fn a_chat_answer_that_claims_memory_work_nothing_did_is_held_once() {
+        type Groups = Option<std::collections::BTreeSet<hatchling_core::run_tools::ToolGroup>>;
+        use hatchling_core::framing::{read_frame, write_frame};
+        use hatchling_core::{ChatResult, SessionRequest, SessionResponse};
+        use hatchling_loop::{FakeModel, Message, ModelAction};
+        let run = |chat: bool, tools: Groups, proposes: bool| {
+            let (broker, agent) = UnixStream::pair().unwrap();
+            let mut config = config_with_socket("/no/such/dir-xyz/broker.sock");
+            config.broker = BrokerAddress::Connection(handed(agent));
+            config.broker_uid = PeerUid::from_kernel(rustix::process::getuid().as_raw());
+            config.run_chat = chat;
+            config.run_tools = tools;
+            // The broker welcomes the cell, puts a memory proposal to the
+            // owner, and answers anything else with nothing new from them.
+            let serve = std::thread::spawn(move || {
+                read_frame(&broker).unwrap();
+                let welcome = serde_json::to_vec(&hatchling_core::BrokerMessage::Welcome {
+                    v: hatchling_core::PROTOCOL_VERSION,
+                })
+                .unwrap();
+                write_frame(&broker, &welcome).unwrap();
+                while let Ok(frame) = read_frame(&broker) {
+                    let request: SessionRequest = serde_json::from_slice(&frame).unwrap();
+                    let reply = if matches!(
+                        request,
+                        SessionRequest::Memory(hatchling_core::MemoryOp::Propose { .. })
+                    ) {
+                        SessionResponse::Memory(hatchling_core::MemoryResult::Proposed)
+                    } else {
+                        SessionResponse::Chat(ChatResult::More {
+                            messages: Vec::new(),
+                        })
+                    };
+                    write_frame(&broker, &serde_json::to_vec(&reply).unwrap()).unwrap();
+                }
+            });
+            let cell = Cell::new(config)
+                .check_preconditions()
+                .and_then(Cell::connect_broker)
+                .and_then(Cell::authorize)
+                .and_then(Cell::handshake)
+                .unwrap();
+            let mut actions = Vec::new();
+            if proposes {
+                actions.push(ModelAction::ToolCalls(vec![hatchling_loop::ToolCall {
+                    name: String::from("memory_propose"),
+                    arguments: serde_json::json!({"content": "They work from home on Fridays.", "kind": "owner"}),
+                }]));
+            }
+            actions.push(ModelAction::Text(String::from(
+                "I've noted that you work from home on Fridays.",
+            )));
+            actions.push(ModelAction::Text(String::from(
+                "Enjoy your Fridays at home.",
+            )));
+            let model = FakeModel::new(actions);
+            let result = cell
+                .run_loop_delegating(
+                    hatchling_loop::PromptKind::Chat,
+                    &model,
+                    String::from("I work from home on Fridays."),
+                    hatchling_loop::LoopBudget { max_steps: 4 },
+                    None,
+                )
+                .unwrap();
+            drop(cell);
+            serve.join().unwrap();
+            let notes: Vec<String> = model
+                .seen_histories()
+                .iter()
+                .flatten()
+                .filter_map(|message| {
+                    if let Message::Note(note) = message {
+                        Some(note.clone())
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            (result.answer, notes)
+        };
+        let (answer, notes) = run(true, None, false);
+        assert_eq!(answer, "Enjoy your Fridays at home.");
+        assert_eq!(notes, [crate::memory_claims::KEPT_NONE]);
+        let goals_only = Some([hatchling_core::run_tools::ToolGroup::Goals].into());
+        let (_, notes) = run(true, goals_only, false);
+        assert_eq!(
+            notes,
+            [crate::memory_claims::MEMORY_OFF],
+            "memory isn't offered"
+        );
+        // A proposal went through: the claim is what the run did.
+        let (answer, notes) = run(true, None, true);
+        assert_eq!(answer, "I've noted that you work from home on Fridays.");
+        assert!(notes.is_empty(), "{notes:?}");
+        let (answer, notes) = run(false, None, false);
+        assert_eq!(answer, "I've noted that you work from home on Fridays.");
+        assert!(notes.is_empty(), "not a chat's: {notes:?}");
     }
 
     /// A chat run asks its broker, before each of its model's turns, for

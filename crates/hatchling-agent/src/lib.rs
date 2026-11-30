@@ -30,6 +30,7 @@ pub mod goals;
 pub mod handshake;
 pub mod ideas;
 pub mod memory;
+pub mod memory_claims;
 pub mod memory_provider;
 pub mod model;
 pub mod research;
