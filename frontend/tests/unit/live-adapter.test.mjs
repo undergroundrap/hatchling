@@ -888,6 +888,15 @@ test('an answer from a run is followed by what the run used, opening its record;
     assert.deepEqual(messages.map(item => item.id), ['m-1', 'm-2', 'm-2:trail', 'm-3', 'm-4', 'm-4:trail', 'm-5', 'm-5:trail'], 'a scheduled run’s answer has its line too');
     assert.deepEqual(messages[2], { id: 'm-2:trail', chatId: 'main', time: '09:00', source: null, reaction: null, kind: 'notice', role: 'agent', text: 'Used: Read your goals · Read a web page (1 refused)', evidenceId: 's-6:summary' });
     assert.equal(messages[5].text, 'Used no tools: this answer came from the model alone.');
+    // #876: a run that turned its model's thinking off says so on its answer's line.
+    const off = (seq, cell, tools, thinking_off) => sampleEvent(seq, seq, { kind: 'activity', state: 'success', event: { event: 'run_summary', event_id: `s-${seq}:summary`, run_id: `s-${seq}`, ts: sampleTime(seq), cell_id: cell, chat: true, tools, model_calls: 3, model_calls_refused: 0, peak_input_tokens: 5000, output_tokens: 40, context_window: 16384, thinking_off } });
+    transport.deliver(off(9, 'run-a', [goals], 1));
+    transport.deliver(off(10, 'run-b', [], 2));
+    const later = adapter.getSnapshot().messages;
+    assert.equal(later[2].text, 'Used: Read your goals · Written with thinking off');
+    assert.equal(later[5].text, 'Used no tools: this answer came from the model alone. Written with thinking off.');
+    transport.deliver(off(11, 'run-a', [goals], 0));
+    assert.equal(adapter.getSnapshot().messages[2].text, 'Used: Read your goals', 'none turned off, nothing said');
     // How full the context got on the main chat's last answer, against the declared window.
     assert.deepEqual(adapter.usage.context('main'), { tokens: 5000, window: 16384, onCpu: null, memoryLow: false, model: null, parts: null });
 });

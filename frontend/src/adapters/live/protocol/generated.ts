@@ -2,7 +2,7 @@
 // generated from hatchling-core by `cargo run -p hatchling-dev -- protocol-schema --write`.
 // Do not edit: regenerate with `npm run protocol:generate`. `npm run protocol:check` fails on drift.
 /** The frontend protocol version this build speaks. */
-export const UI_SCHEMA_VERSION = 25;
+export const UI_SCHEMA_VERSION = 26;
 /** The broker session protocol version the schema was generated at. */
 export const SESSION_PROTOCOL_VERSION = 40;
 /** The mismatch sentence when this frontend is the newer side. */
@@ -295,6 +295,15 @@ export type ActivityEvent = {
      * broker had none to give.
      */
     readonly refusals?: readonly (ToolRefusal)[];
+    /**
+     * Model calls the agent sent with its model's thinking turned off
+     * after an earlier call in the session went with it on (v26,
+     * #876): Hatchling's fallback for a model that put its whole
+     * answer in its thinking. Never the owner's setting, which turns
+     * thinking off from the first call. What those calls wrote was
+     * written without thinking, and the owner is told.
+     */
+    readonly thinking_off?: number;
     /**
      * Each tool it used, in the order first used.
      */

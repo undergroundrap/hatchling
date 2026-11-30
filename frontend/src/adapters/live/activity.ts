@@ -212,15 +212,22 @@ export function endings(tally: ToolTally): string {
     const parts = [[tally.done, 'done'], [tally.asked, 'asked you'], [tally.refused, 'refused'], [tally.failed, 'failed']] as const;
     return parts.filter(([value]) => value > 0).map(([value, what]) => `${value} ${what}`).join(' · ');
 }
-/** The line under an answer: the tools its run used, as Hatchling served them. */
-export function trailLine(tools: readonly ToolTally[]): string {
+/** What an answer's line adds when its run turned its model's thinking off (#876). */
+export const THINKING_OFF = 'Written with thinking off';
+/**
+ * The line under an answer: the tools its run used, as Hatchling served them,
+ * and, when the run turned its model's thinking off after it had thought,
+ * that this answer was written without it (#876).
+ */
+export function trailLine(tools: readonly ToolTally[], thinkingOff = 0): string {
+    const off = thinkingOff > 0;
     if (tools.length === 0)
-        return 'Used no tools: this answer came from the model alone.';
+        return off ? `Used no tools: this answer came from the model alone. ${THINKING_OFF}.` : 'Used no tools: this answer came from the model alone.';
     const said = tools.map(tally => {
         const what = TOOLS[tally.tool];
         return tally.refused + tally.failed === 0 ? what : `${what} (${endings(tally)})`;
     });
-    return `Used: ${said.join(' · ')}`;
+    return `Used: ${[...said, ...(off ? [THINKING_OFF] : [])].join(' · ')}`;
 }
 /**
  * A tool's row: answered, refused or failed, as the broker served it, and
