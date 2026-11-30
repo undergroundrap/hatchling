@@ -14,17 +14,45 @@ pub enum ModelReasoning {
     /// Send `reasoning: {"enabled": false, "effort": "none"}`; an endpoint
     /// may refuse it.
     Disabled,
+    /// Send `reasoning: {"effort": "minimal"}` (#877): the least thinking
+    /// the model does at all. The levels below ask for more, in order. A
+    /// provider maps one it doesn't take to the nearest it does; some local
+    /// models think the same at every level.
+    Minimal,
+    /// Send `reasoning: {"effort": "low"}` (#877).
+    Low,
+    /// Send `reasoning: {"effort": "medium"}` (#877).
+    Medium,
+    /// Send `reasoning: {"effort": "high"}` (#877).
+    High,
+    /// Send `reasoning: {"effort": "xhigh"}` (#877).
+    Xhigh,
+    /// Send `reasoning: {"effort": "max"}` (#877): the most the provider
+    /// offers.
+    Max,
 }
 
 impl ModelReasoning {
+    /// Every setting, in the order they're listed to the operator.
+    pub const ALL: [Self; 8] = [
+        Self::ProviderDefault,
+        Self::Disabled,
+        Self::Minimal,
+        Self::Low,
+        Self::Medium,
+        Self::High,
+        Self::Xhigh,
+        Self::Max,
+    ];
+
+    /// What a setting that isn't one of these is told it should be.
+    pub const EXPECTED: &'static str =
+        "expected provider-default, disabled, minimal, low, medium, high, xhigh or max";
+
     /// Reads the exact configuration vocabulary; unknown values fail closed.
     #[must_use]
     pub fn parse(raw: &str) -> Option<Self> {
-        match raw {
-            "provider-default" => Some(Self::ProviderDefault),
-            "disabled" => Some(Self::Disabled),
-            _ => None,
-        }
+        Self::ALL.into_iter().find(|mode| mode.as_setting() == raw)
     }
 
     /// The spelling shared by environment settings and serialized runs.
@@ -33,6 +61,24 @@ impl ModelReasoning {
         match self {
             Self::ProviderDefault => "provider-default",
             Self::Disabled => "disabled",
+            Self::Minimal => "minimal",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Xhigh => "xhigh",
+            Self::Max => "max",
+        }
+    }
+
+    /// The effort a request asks for, when the operator chose one (#877):
+    /// neither the provider's default nor thinking off.
+    #[must_use]
+    pub const fn effort(self) -> Option<&'static str> {
+        match self {
+            Self::ProviderDefault | Self::Disabled => None,
+            Self::Minimal | Self::Low | Self::Medium | Self::High | Self::Xhigh | Self::Max => {
+                Some(self.as_setting())
+            }
         }
     }
 }
@@ -47,6 +93,12 @@ mod tests {
         for (raw, mode) in [
             ("provider-default", ModelReasoning::ProviderDefault),
             ("disabled", ModelReasoning::Disabled),
+            ("minimal", ModelReasoning::Minimal),
+            ("low", ModelReasoning::Low),
+            ("medium", ModelReasoning::Medium),
+            ("high", ModelReasoning::High),
+            ("xhigh", ModelReasoning::Xhigh),
+            ("max", ModelReasoning::Max),
         ] {
             assert_eq!(ModelReasoning::parse(raw), Some(mode));
             assert_eq!(mode.as_setting(), raw);
@@ -56,6 +108,24 @@ mod tests {
                 serde_json::from_str::<ModelReasoning>(&encoded).unwrap(),
                 mode
             );
+            assert!(ModelReasoning::EXPECTED.contains(raw), "{raw} is listed");
+        }
+        assert_eq!(ModelReasoning::ALL.len(), 8);
+    }
+
+    #[test]
+    fn only_a_chosen_level_is_an_effort() {
+        assert_eq!(ModelReasoning::ProviderDefault.effort(), None);
+        assert_eq!(ModelReasoning::Disabled.effort(), None);
+        for (mode, effort) in [
+            (ModelReasoning::Minimal, "minimal"),
+            (ModelReasoning::Low, "low"),
+            (ModelReasoning::Medium, "medium"),
+            (ModelReasoning::High, "high"),
+            (ModelReasoning::Xhigh, "xhigh"),
+            (ModelReasoning::Max, "max"),
+        ] {
+            assert_eq!(mode.effort(), Some(effort));
         }
     }
 
@@ -69,6 +139,10 @@ mod tests {
             "disabled ",
             " disabled",
             "auto",
+            "none",
+            "High",
+            "x-high",
+            "xhigh ",
         ] {
             assert_eq!(ModelReasoning::parse(raw), None, "{raw:?}");
             assert!(serde_json::from_value::<ModelReasoning>(serde_json::json!(raw)).is_err());

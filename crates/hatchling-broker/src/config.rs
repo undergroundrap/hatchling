@@ -1155,7 +1155,7 @@ fn parse_stores(
         Some(raw) => {
             hatchling_core::ModelReasoning::parse(&raw).ok_or_else(|| Error::InvalidConfig {
                 key: "HATCHLING_SCHEDULER_MODEL_REASONING",
-                reason: String::from("expected provider-default or disabled"),
+                reason: String::from(hatchling_core::ModelReasoning::EXPECTED),
             })?
         }
     };
@@ -2255,7 +2255,7 @@ fn parse_other_model(get: &impl Fn(&str) -> Option<String>) -> Result<Option<Oth
         Some(raw) => {
             hatchling_core::ModelReasoning::parse(&raw).ok_or_else(|| Error::InvalidConfig {
                 key: "HATCHLING_SCHEDULER_MODEL_OTHER_REASONING",
-                reason: String::from("expected provider-default or disabled"),
+                reason: String::from(hatchling_core::ModelReasoning::EXPECTED),
             })?
         }
     };
@@ -2440,7 +2440,7 @@ mod tests {
         if std::env::var_os(CHILD).is_some() {
             let error = Config::from_env().unwrap_err();
             assert!(
-                matches!(error, Error::InvalidConfig { key: "HATCHLING_SCHEDULER_MODEL_REASONING", reason } if reason == "expected provider-default or disabled")
+                matches!(error, Error::InvalidConfig { key: "HATCHLING_SCHEDULER_MODEL_REASONING", reason } if reason == hatchling_core::ModelReasoning::EXPECTED)
             );
             return;
         }
@@ -4340,6 +4340,8 @@ mod tests {
             for (raw, expected) in [
                 ("provider-default", ModelReasoning::ProviderDefault),
                 ("disabled", ModelReasoning::Disabled),
+                ("high", ModelReasoning::High),
+                ("xhigh", ModelReasoning::Xhigh),
             ] {
                 vars.insert("HATCHLING_SCHEDULER_MODEL_REASONING", raw);
                 let socket: SocketPath = "/tmp/hatchling-test/broker.sock".parse().unwrap();
@@ -4358,7 +4360,7 @@ mod tests {
                 vars.insert("HATCHLING_SCHEDULER_MODEL_REASONING", raw);
                 let error = Config::parse(lookup(&vars)).unwrap_err();
                 assert!(
-                    matches!(error, Error::InvalidConfig { key: "HATCHLING_SCHEDULER_MODEL_REASONING", reason } if reason == "expected provider-default or disabled")
+                    matches!(error, Error::InvalidConfig { key: "HATCHLING_SCHEDULER_MODEL_REASONING", reason } if reason == ModelReasoning::EXPECTED)
                 );
             }
         }

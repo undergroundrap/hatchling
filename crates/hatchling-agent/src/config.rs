@@ -178,7 +178,7 @@ impl Config {
             None => ModelReasoning::ProviderDefault,
             Some(raw) => ModelReasoning::parse(&raw).ok_or_else(|| Error::InvalidConfig {
                 key: "HATCHLING_MODEL_REASONING",
-                reason: String::from("expected provider-default or disabled"),
+                reason: String::from(ModelReasoning::EXPECTED),
             })?,
         };
         let set_max_steps = get(env::HATCHLING_MODEL_MAX_STEPS.name)
@@ -481,7 +481,7 @@ mod tests {
         if std::env::var_os(CHILD).is_some() {
             let error = Config::from_env().unwrap_err();
             assert!(
-                matches!(error, Error::InvalidConfig { key: "HATCHLING_MODEL_REASONING", reason } if reason == "expected provider-default or disabled")
+                matches!(error, Error::InvalidConfig { key: "HATCHLING_MODEL_REASONING", reason } if reason == ModelReasoning::EXPECTED)
             );
             return;
         }
@@ -1140,6 +1140,8 @@ mod tests {
         for (raw, expected) in [
             ("provider-default", ModelReasoning::ProviderDefault),
             ("disabled", ModelReasoning::Disabled),
+            ("high", ModelReasoning::High),
+            ("xhigh", ModelReasoning::Xhigh),
         ] {
             vars.insert("HATCHLING_MODEL_REASONING", raw);
             assert_eq!(
@@ -1151,7 +1153,7 @@ mod tests {
             vars.insert("HATCHLING_MODEL_REASONING", raw);
             let error = Config::parse(lookup(&vars)).unwrap_err();
             assert!(
-                matches!(error, Error::InvalidConfig { key: "HATCHLING_MODEL_REASONING", reason } if reason == "expected provider-default or disabled")
+                matches!(error, Error::InvalidConfig { key: "HATCHLING_MODEL_REASONING", reason } if reason == ModelReasoning::EXPECTED)
             );
         }
     }
