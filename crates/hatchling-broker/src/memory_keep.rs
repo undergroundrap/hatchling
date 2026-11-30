@@ -86,6 +86,22 @@ pub struct ProposedIn {
     pub chat: Option<String>,
 }
 
+/// What the broker saw of where a proposal's words come from: whether it
+/// may be kept at once, and, when it waits, what the owner is told is why
+/// (#858).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Heard {
+    /// A chat run's, in a conversation that read nothing from outside, in
+    /// words no paste it was given says.
+    Clean,
+    /// Its conversation or its run read from outside (WO-057), or the
+    /// broker can't say it didn't.
+    Outside,
+    /// What a paste the run was given says (#794): the owner sent the
+    /// words, but they may not be theirs.
+    Pasted,
+}
+
 /// Puts `content`, which task `task` asks to keep, to the owner on a card.
 ///
 /// It's from a session configured by `config` that `from` says where, and
@@ -122,6 +138,23 @@ pub fn propose_in(
     from: ProposedIn,
     clean: bool,
 ) -> MemoryResult {
+    let heard = if clean { Heard::Clean } else { Heard::Outside };
+    propose_heard(config, key, task, asked, from, heard)
+}
+
+/// [`propose_in`], from a session whose words the broker says are
+/// `heard` so: kept at once only when [`Heard::Clean`], and when it waits,
+/// the owner is told why it does.
+#[must_use]
+pub fn propose_heard(
+    config: &Config,
+    key: Option<&dyn hatchling_vault::OpensStores>,
+    task: &str,
+    asked: &crate::memory_proposal::Asked<'_>,
+    from: ProposedIn,
+    heard: Heard,
+) -> MemoryResult {
+    let clean = heard == Heard::Clean;
     let granted = config
         .memory
         .grants
@@ -200,34 +233,37 @@ pub fn propose_in(
         return keep_at_once(config, &proposal, &from, now);
     }
     if automatic && !clean {
-        if let Some(waits) = key.and_then(|key| wait_for_review(config, key, &proposal, &from)) {
+        if let Some(waits) =
+            key.and_then(|key| wait_for_review(config, key, &proposal, &from, heard))
+        {
             return waits;
         }
     }
     let now = i64::try_from(now).unwrap_or(i64::MAX);
     match board(config).propose_memory(&proposal, task, from, now) {
         Ok(_) => MemoryResult::Proposed,
-        Err(refusal) => unasked(match refusal {
-            CardRefusal::Full => {
-                "the card waiting for the owner already holds five memories: ask for the rest once they've answered"
-            }
-            CardRefusal::CorrectsTheSame => {
-                "another memory waiting for the owner already corrects that one"
-            }
-            CardRefusal::Ledger(Refusal::Denied) => "the owner said no to keeping this",
-            CardRefusal::Ledger(Refusal::Paused) => {
-                "the owner's approval requests are paused for now"
-            }
-            CardRefusal::Ledger(Refusal::QueueFull) => {
-                "too many requests already wait for the owner"
-            }
-            CardRefusal::Ledger(
-                refusal @ (Refusal::Unfrozen(_) | Refusal::Entropy | Refusal::NotWaiting),
-            ) => {
-                tracing::error!(error = %refusal, "a memory proposal couldn't be put to the owner");
-                "it couldn't be put to the owner"
-            }
-        }),
+        Err(refusal) => unasked(card_refused(&refusal)),
+    }
+}
+
+/// What the agent is told when its memory couldn't be put on a card.
+fn card_refused(refusal: &CardRefusal) -> &'static str {
+    match refusal {
+        CardRefusal::Full => {
+            "the card waiting for the owner already holds five memories: ask for the rest once they've answered"
+        }
+        CardRefusal::CorrectsTheSame => {
+            "another memory waiting for the owner already corrects that one"
+        }
+        CardRefusal::Ledger(Refusal::Denied) => "the owner said no to keeping this",
+        CardRefusal::Ledger(Refusal::Paused) => "the owner's approval requests are paused for now",
+        CardRefusal::Ledger(Refusal::QueueFull) => "too many requests already wait for the owner",
+        CardRefusal::Ledger(
+            refusal @ (Refusal::Unfrozen(_) | Refusal::Entropy | Refusal::NotWaiting),
+        ) => {
+            tracing::error!(error = %refusal, "a memory proposal couldn't be put to the owner");
+            "it couldn't be put to the owner"
+        }
     }
 }
 
@@ -362,13 +398,14 @@ fn first_automatic(config: &Config) -> &'static str {
 }
 
 /// Puts `proposal` on the owner's Review page, asked where `from` says,
-/// with the store `key` opens: what the agent is told, or none when it
-/// couldn't be, and it's a card instead.
+/// from words `heard` so, with the store `key` opens: what the agent is
+/// told, or none when it couldn't be, and it's a card instead.
 pub(crate) fn wait_for_review(
     config: &Config,
     key: &dyn hatchling_vault::OpensStores,
     proposal: &crate::memory_proposal::Checked,
     from: &ProposedIn,
+    heard: Heard,
 ) -> Option<MemoryResult> {
     let scheduler = &config.scheduler.owners();
     // The same words waiting already: asked once.
@@ -387,10 +424,18 @@ pub(crate) fn wait_for_review(
     .into_iter()
     .flatten()
     .collect();
-    let broker_why = if from.chat.is_some() {
-        "Asked in a conversation that read from outside, so it's kept only if you approve it."
-    } else {
-        "Asked by a scheduled or background run, so it's kept only if you approve it."
+    // Why it waits, as the broker saw it (#858): a paste's words aren't
+    // said to have been read from outside.
+    let broker_why = match (from.chat.is_some(), heard) {
+        (true, Heard::Pasted) => {
+            "Asked from words you pasted, which may not be yours, so it's kept only if you approve it."
+        }
+        (true, Heard::Clean | Heard::Outside) => {
+            "Asked in a conversation that read from outside, so it's kept only if you approve it."
+        }
+        (false, _) => {
+            "Asked by a scheduled or background run, so it's kept only if you approve it."
+        }
     };
     let why = proposal.why.as_deref().map_or_else(
         || broker_why.to_owned(),
@@ -427,8 +472,13 @@ pub(crate) fn wait_for_review(
     match queued {
         Ok(crate::review_queue::Proposed::Queued(_)) => {
             if from.chat.is_some() {
+                let why = if heard == Heard::Pasted {
+                    "These are words you pasted, which may not be yours, so it's kept only if you approve it there."
+                } else {
+                    "This conversation read from outside, so it's kept only if you approve it there."
+                };
                 board(config).tell_owner(&format!(
-                    "Waiting on your Memory page: “{}” This conversation read from outside, so it's kept only if you approve it there.",
+                    "Waiting on your Memory page: “{}” {why}",
                     proposal.content
                 ));
             }

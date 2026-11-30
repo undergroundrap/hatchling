@@ -11,7 +11,7 @@ use hatchling_core::ui::{
 use hatchling_memory::{KeptBy, MemoryPrincipal, MemoryScope, SessionId};
 use hatchling_vault::MasterKey;
 
-use super::{ProposedIn, RECALL_TAG, SUPERSEDED_TAG, propose_in};
+use super::{Heard, ProposedIn, RECALL_TAG, SUPERSEDED_TAG, propose_heard, propose_in};
 use crate::Config;
 use crate::approval_board::board;
 use crate::config::{MemoryAction, MemoryGrant};
@@ -484,5 +484,65 @@ fn a_runs_own_configuration_reads_the_owners_mode_and_review_page() {
         MemoryResult::Proposed
     );
     assert!(carded(&bus));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #858: one held because the owner pasted its words says so, on the
+/// Review page and in the chat, never that the conversation read from
+/// outside. One that read from outside still says that.
+#[test]
+fn one_from_a_paste_says_it_is_words_the_owner_pasted() {
+    let (config, dir, bus) = broker("pasted");
+    let key = MasterKey::generate().unwrap();
+    let pasted = Asked::about_owner("The owner banks with Northgate.");
+    let outside = Asked::about_owner("The owner likes Bath.");
+    for (asked, heard) in [(&pasted, Heard::Pasted), (&outside, Heard::Outside)] {
+        assert_eq!(
+            propose_heard(&config, Some(&key), "task-a", asked, in_chat(), heard),
+            MemoryResult::Proposed
+        );
+    }
+    let mut whys: Vec<(String, String)> = listed(&config, &key)
+        .into_iter()
+        .map(|item| (item.change, item.why))
+        .collect();
+    whys.sort();
+    assert_eq!(
+        whys,
+        [
+            (
+                String::from("The owner banks with Northgate."),
+                String::from(
+                    "Asked from words you pasted, which may not be yours, so it's kept only if you approve it."
+                )
+            ),
+            (
+                String::from("The owner likes Bath."),
+                String::from(
+                    "Asked in a conversation that read from outside, so it's kept only if you approve it."
+                )
+            ),
+        ]
+    );
+    assert_eq!(
+        told(&bus),
+        [
+            "Waiting on your Memory page: “The owner banks with Northgate.” These are words you pasted, which may not be yours, so it's kept only if you approve it there.",
+            "Waiting on your Memory page: “The owner likes Bath.” This conversation read from outside, so it's kept only if you approve it there.",
+        ]
+    );
+    // Clean, it's kept at once.
+    assert!(matches!(
+        propose_heard(
+            &config,
+            Some(&key),
+            "task-a",
+            &Asked::about_owner("The owner likes tea."),
+            in_chat(),
+            Heard::Clean
+        ),
+        MemoryResult::Kept { .. }
+    ));
+    assert!(!carded(&bus));
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -479,7 +479,13 @@ impl Writer<'_> {
             run: Some(self.run.to_owned()),
             chat: None,
         };
-        match crate::memory_keep::wait_for_review(self.config, self.key, proposal, &from) {
+        match crate::memory_keep::wait_for_review(
+            self.config,
+            self.key,
+            proposal,
+            &from,
+            crate::memory_keep::Heard::Outside,
+        ) {
             Some(hatchling_core::MemoryResult::Proposed) => Did::Waiting,
             _ => Did::Failed,
         }
