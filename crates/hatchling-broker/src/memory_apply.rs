@@ -41,7 +41,7 @@ use hatchling_vault::{OpensStores, SealedVault};
 use serde::{Deserialize, Serialize};
 
 use crate::memory_keep::{Keeping, ProposedIn, SUPERSEDED_TAG};
-use crate::memory_loop::{Given, Judged, Verdict, fingerprint};
+use crate::memory_loop::{Given, Judged, Verdict, Waits, fingerprint};
 use crate::schedule_ops::{read_json, write_json};
 use crate::{Config, Error, SchedulerConfig};
 
@@ -479,13 +479,14 @@ impl Writer<'_> {
             run: Some(self.run.to_owned()),
             chat: None,
         };
-        match crate::memory_keep::wait_for_review(
-            self.config,
-            self.key,
-            proposal,
-            &from,
-            crate::memory_keep::Heard::Outside,
-        ) {
+        // One resting on words from before the owner's last curation says
+        // so on its card (#868).
+        let heard = if judged.verdict == Verdict::Wait(Waits::BeforeCuration) {
+            crate::memory_keep::Heard::Earlier
+        } else {
+            crate::memory_keep::Heard::Outside
+        };
+        match crate::memory_keep::wait_for_review(self.config, self.key, proposal, &from, heard) {
             Some(hatchling_core::MemoryResult::Proposed) => Did::Waiting,
             _ => Did::Failed,
         }

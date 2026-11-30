@@ -401,6 +401,32 @@ fn first_automatic(config: &Config) -> &'static str {
     " Memory is now automatic: what you tell the agent about yourself is kept at once, unless the conversation read something from outside. Change it in Settings."
 }
 
+/// Why a memory asked `in_chat` (or by a run) waits on the owner's Review
+/// page, heard as `heard`, in their words: a paste's aren't said to have
+/// been read from outside (#858), and a loop's resting on words from before
+/// their last curation says so (#868).
+const fn waits_because(in_chat: bool, heard: Heard) -> &'static str {
+    match (in_chat, heard) {
+        (true, Heard::Pasted) => {
+            "Asked from words you pasted, which may not be yours, so it's kept only if you approve it."
+        }
+        (true, Heard::Earlier) => {
+            "Asked from something you said before your last message, so it's kept only if you approve it."
+        }
+        (true, Heard::Clean | Heard::Outside) => {
+            "Asked in a conversation that read from outside, so it's kept only if you approve it."
+        }
+        // The memory loop's, resting only on what the owner said before
+        // they last changed their memory (#868): approved, it may undo it.
+        (false, Heard::Earlier) => {
+            "The memory loop found it in something you said before you last changed your memory, so it's kept only if you approve it: it may be what you changed."
+        }
+        (false, Heard::Clean | Heard::Outside | Heard::Pasted) => {
+            "Asked by a scheduled or background run, so it's kept only if you approve it."
+        }
+    }
+}
+
 /// Puts `proposal` on the owner's Review page, asked where `from` says,
 /// from words `heard` so, with the store `key` opens: what the agent is
 /// told, or none when it couldn't be, and it's a card instead.
@@ -428,22 +454,7 @@ pub(crate) fn wait_for_review(
     .into_iter()
     .flatten()
     .collect();
-    // Why it waits, as the broker saw it (#858): a paste's words aren't
-    // said to have been read from outside.
-    let broker_why = match (from.chat.is_some(), heard) {
-        (true, Heard::Pasted) => {
-            "Asked from words you pasted, which may not be yours, so it's kept only if you approve it."
-        }
-        (true, Heard::Earlier) => {
-            "Asked from something you said before your last message, so it's kept only if you approve it."
-        }
-        (true, Heard::Clean | Heard::Outside) => {
-            "Asked in a conversation that read from outside, so it's kept only if you approve it."
-        }
-        (false, _) => {
-            "Asked by a scheduled or background run, so it's kept only if you approve it."
-        }
-    };
+    let broker_why = waits_because(from.chat.is_some(), heard);
     let why = proposal.why.as_deref().map_or_else(
         || broker_why.to_owned(),
         |why| format!("{broker_why} The agent's reason: {why}"),
