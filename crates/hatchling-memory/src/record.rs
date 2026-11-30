@@ -29,6 +29,8 @@ use crate::MemoryId;
 pub enum Words {
     /// The agent proposed them, and the owner approved them as shown.
     Agent,
+    /// The owner wrote them, in their memory file (WO-059).
+    Owner,
 }
 
 /// Who decided an item is kept (WO-057).
@@ -119,6 +121,16 @@ pub struct KeptRecord {
 }
 
 impl KeptRecord {
+    /// A record of the owner's own words, written in their memory file
+    /// (WO-059) at `now_secs`: theirs, kept by them, from no run.
+    #[must_use]
+    pub fn owner_words(now_secs: u64) -> Self {
+        Self {
+            words: Words::Owner,
+            ..Self::agent_words(None, None, None, now_secs)
+        }
+    }
+
     /// A record of the agent's words, approved in `approval`, proposed by
     /// `run` in `chat`, kept at `now_secs`.
     #[must_use]
@@ -262,6 +274,21 @@ mod tests {
                 .unwrap();
         assert_eq!(older.kept_by, KeptBy::Owner);
         assert_eq!(record.shareable().kept_by, KeptBy::Automatic);
+    }
+
+    /// WO-059: the owner's own words are theirs, kept by them, from no run.
+    #[test]
+    fn the_owners_own_words_are_recorded_as_theirs() {
+        let record = KeptRecord::owner_words(42);
+        assert_eq!(record.words, Words::Owner);
+        assert_eq!(record.kept_by, KeptBy::Owner);
+        assert_eq!(
+            (record.approval, record.run, record.chat),
+            (None, None, None)
+        );
+        assert_eq!((record.kept_at_secs, record.confirmed_at_secs), (42, 42));
+        let json = serde_json::to_string(&KeptRecord::owner_words(1)).unwrap();
+        assert!(json.contains(r#""words":"owner""#), "{json}");
     }
 
     /// #857: the memory loop's reason for asking is kept with the record,

@@ -56,10 +56,19 @@ export class DialogManager {
     confirm(title: string, description: string, action: () => void, options: {
         label?: string;
         danger?: boolean;
+        /** Closed without its action, by Cancel, Escape or another way (WO-059). */
+        cancelled?: () => void;
     } = {}): void {
         const content = h('div', { class: 'confirm-content' }, h('p', {}, description));
         const ref = this.open(title, content, 'confirm-dialog');
-        content.append(h('div', { class: 'dialog-actions' }, button('Cancel', ref.close), button(options.label ?? 'Confirm', () => { ref.close(); action(); }, { variant: options.danger ? 'danger' : 'primary' })));
+        let acted = false;
+        const cancelled = options.cancelled;
+        if (cancelled)
+            ref.element.addEventListener('close', () => {
+                if (!acted)
+                    cancelled();
+            });
+        content.append(h('div', { class: 'dialog-actions' }, button('Cancel', ref.close), button(options.label ?? 'Confirm', () => { acted = true; ref.close(); action(); }, { variant: options.danger ? 'danger' : 'primary' })));
     }
     closeAll(): void {
         for (const dialog of this.root.querySelectorAll<HTMLDialogElement>('dialog.dialog')) {

@@ -104,6 +104,9 @@ pub enum CheckFor {
     /// A run's record, before it's kept (WO-053): a string that holds a
     /// secret is kept as withheld.
     Record,
+    /// The owner's edit of their memory file (WO-059): a memory that holds
+    /// one refuses the save, naming the memory, never the secret.
+    MemoryEdit,
 }
 
 impl CheckFor {
@@ -118,6 +121,7 @@ impl CheckFor {
             Self::FileIn => "file-in-check",
             Self::FileOut => "file-out-check",
             Self::Record => "record-check",
+            Self::MemoryEdit => "memory-edit-check",
         }
     }
 }

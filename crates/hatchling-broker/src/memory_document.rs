@@ -11,11 +11,23 @@
 //! Only the owner's scope: the agent's own project notes aren't theirs to
 //! read as a file. It's the owner's alone, on their sockets: no session op
 //! reaches it.
+//!
+//! **A save** ([`save`], slice 2) reads the edited document back
+//! ([`parse`]), works out what it changes ([`plan`]), and applies it all or
+//! nothing, only when the memories are still what its version says. A
+//! changed bullet is the owner's correction, which retires the old memory;
+//! a removed one is forgotten, as Forget does; a new one is kept as the
+//! owner's own words; a moved one changes kind. Every word it keeps is
+//! checked as the agent's are, and for the vault's secrets.
 
 use hatchling_core::ui::KeptResult;
-use hatchling_memory::{MemoryItem, MemoryKind, MemoryPrincipal, MemoryScope, MemoryStore, Tag};
+use hatchling_memory::{
+    KeptRecord, MemoryId, MemoryItem, MemoryKind, MemoryPrincipal, MemoryScope, MemoryStore, Tag,
+};
+use hatchling_vault::OpensStores;
 use sha2::{Digest, Sha256};
 
+use crate::Config;
 use crate::memory_keep::RECALL_TAG;
 
 /// The document's title.
@@ -43,22 +55,12 @@ pub fn reference(id: &str) -> String {
 /// document and its version.
 #[must_use]
 pub fn document(store: &MemoryStore, principal: &MemoryPrincipal, now: u64) -> KeptResult {
-    let Ok(recall) = RECALL_TAG.parse::<Tag>() else {
-        return KeptResult::Failed;
-    };
-    match store.recall_by_tag(principal, &MemoryScope::User, &recall, now) {
-        Ok(items) => {
-            let listed: Vec<(String, MemoryItem)> = items
-                .into_iter()
-                .map(|item| (format!("user/{}", item.id), item))
-                .collect();
-            let (text, version) = render(&listed);
+    match listed(store, principal, now) {
+        Ok(current) => {
+            let (text, version) = render(&current);
             KeptResult::Document { text, version }
         }
-        Err(error) => {
-            tracing::error!(%error, "the owner's memory couldn't be read as a document");
-            KeptResult::Failed
-        }
+        Err(result) => result,
     }
 }
 
@@ -125,6 +127,602 @@ fn kept_at(item: &MemoryItem) -> u64 {
     item.record
         .as_ref()
         .map_or(item.created_at_secs, |record| record.kept_at_secs)
+}
+
+/// The most bytes a saved document holds: with its JSON, inside one frame
+/// of the local API (#863).
+pub const MAX_SAVE_BYTES: usize = 48 * 1024;
+
+/// The most bullets a saved document holds.
+pub const MAX_BULLETS: usize = 500;
+
+/// Why a save isn't applied: the bullet it's about, counted from 1 (none
+/// for a line that isn't one), and why, in the owner's terms.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotSaved {
+    /// The bullet, from 1; 0 when it's about another line.
+    pub bullet: u32,
+    /// Why.
+    pub reason: String,
+}
+
+impl NotSaved {
+    fn of(bullet: u32, reason: impl Into<String>) -> Self {
+        Self {
+            bullet,
+            reason: reason.into(),
+        }
+    }
+}
+
+/// One bullet of a saved document, as read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bullet {
+    /// Its number, from 1.
+    pub number: u32,
+    /// The kind of the heading it's under: none under Other, or under no
+    /// heading.
+    pub kind: Option<MemoryKind>,
+    /// Its words, without its reference.
+    pub words: String,
+    /// The memory it's a bullet of, as listed (`user/<id>`): none for a new
+    /// one.
+    pub reference: Option<String>,
+}
+
+/// A bullet's words and its reference, read from its text (WO-059): the
+/// reference is the last thing in it, in exactly the shape [`reference`]
+/// writes, and anything else is its words.
+///
+/// # Errors
+///
+/// A bullet that ends in something shaped like a reference that isn't one.
+fn words_and_reference(said: &str, number: u32) -> Result<(String, Option<String>), NotSaved> {
+    let said = said.trim_end();
+    let Some(start) = said.rfind("<!--") else {
+        return Ok((said.trim().to_owned(), None));
+    };
+    let (words, tail) = said.split_at(start);
+    // A comment at the end that starts `m:` is meant as a reference: it's
+    // one exactly, or the save is refused. Any other is the owner's words.
+    let meant = tail
+        .strip_prefix("<!--")
+        .and_then(|inner| inner.strip_suffix("-->"))
+        .is_some_and(|inner| inner.trim_start().starts_with("m:"));
+    if !meant {
+        return Ok((said.trim().to_owned(), None));
+    }
+    let id = tail
+        .strip_prefix("<!-- m:")
+        .and_then(|rest| rest.strip_suffix(" -->"))
+        .filter(|id| {
+            id.strip_prefix("user/")
+                .is_some_and(|bare| bare.parse::<MemoryId>().is_ok())
+        });
+    id.map_or_else(
+        || {
+            Err(NotSaved::of(
+                number,
+                "its reference to a memory isn't one Hatchling wrote: undo the change to the part in <!-- -->",
+            ))
+        },
+        |id| Ok((words.trim().to_owned(), Some(id.to_owned()))),
+    )
+}
+
+/// One of the document's headings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Heading {
+    /// A kind's.
+    Kind(MemoryKind),
+    /// Other: memories kept with no kind.
+    Other,
+}
+
+impl Heading {
+    /// The kind of the memories under it.
+    const fn kind(self) -> Option<MemoryKind> {
+        match self {
+            Self::Kind(kind) => Some(kind),
+            Self::Other => None,
+        }
+    }
+}
+
+/// The heading `name` names, if it's one of the document's.
+fn heading_named(name: &str) -> Option<Heading> {
+    if name == OTHER {
+        return Some(Heading::Other);
+    }
+    HEADINGS
+        .iter()
+        .find(|(_, heading)| *heading == name)
+        .map(|(kind, _)| Heading::Kind(*kind))
+}
+
+/// A bullet being read: the kind of the heading it's under, and its lines.
+type Open = Option<(Option<MemoryKind>, Vec<String>)>;
+
+/// Ends the bullet `open`, if one is, adding it to `bullets`: an empty one
+/// naming no memory is nothing, and isn't added.
+fn finish(open: &mut Open, bullets: &mut Vec<Bullet>) -> Result<(), NotSaved> {
+    let Some((under, lines)) = open.take() else {
+        return Ok(());
+    };
+    let number = u32::try_from(bullets.len().saturating_add(1)).unwrap_or(u32::MAX);
+    let (words, reference) = words_and_reference(&lines.join("\n"), number)?;
+    if words.is_empty() && reference.is_none() {
+        return Ok(());
+    }
+    if bullets.len() >= MAX_BULLETS {
+        return Err(NotSaved::of(
+            number,
+            format!("a memory file holds at most {MAX_BULLETS} memories"),
+        ));
+    }
+    bullets.push(Bullet {
+        number,
+        kind: under,
+        words,
+        reference,
+    });
+    Ok(())
+}
+
+/// The bullets of a saved document (WO-059), in order.
+///
+/// A `# ` line is the title. A `## ` line is one of the document's
+/// headings. A line starting `- ` or `* ` starts a bullet, a line indented
+/// two spaces continues it, and a blank line ends it. Anything else isn't
+/// read past: no line of the owner's is dropped unsaid.
+///
+/// # Errors
+///
+/// Which line or bullet can't be read, and why.
+pub fn parse(text: &str) -> Result<Vec<Bullet>, NotSaved> {
+    let text = text.replace("\r\n", "\n");
+    let mut bullets: Vec<Bullet> = Vec::new();
+    let mut kind: Option<MemoryKind> = None;
+    let mut open: Open = None;
+    for line in text.split('\n') {
+        if let Some(name) = line.strip_prefix("## ") {
+            finish(&mut open, &mut bullets)?;
+            let name = name.trim();
+            kind = heading_named(name).map(Heading::kind).ok_or_else(|| {
+                NotSaved::of(
+                    0,
+                    format!(
+                        "“{name}” isn't one of the headings: use About you, How you want it to work, About your work, Where something is, or Other"
+                    ),
+                )
+            })?;
+        } else if line == "#" || line.starts_with("# ") {
+            finish(&mut open, &mut bullets)?;
+        } else if let Some(first) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
+            finish(&mut open, &mut bullets)?;
+            open = Some((kind, vec![first.to_owned()]));
+        } else if line == "-" || line == "*" {
+            finish(&mut open, &mut bullets)?;
+            open = Some((kind, vec![String::new()]));
+        } else if line.trim().is_empty() {
+            finish(&mut open, &mut bullets)?;
+        } else if let (Some(more), Some((_, lines))) = (line.strip_prefix("  "), open.as_mut()) {
+            lines.push(more.to_owned());
+        } else {
+            return Err(NotSaved::of(
+                0,
+                format!(
+                    "“{}” isn't a memory or a heading: start a memory with “- ”, and indent its later lines two spaces",
+                    bounded(line.trim(), 60)
+                ),
+            ));
+        }
+    }
+    finish(&mut open, &mut bullets)?;
+    Ok(bullets)
+}
+
+/// `text` within `most` characters, with an ellipsis when cut.
+fn bounded(text: &str, most: usize) -> String {
+    if text.chars().count() <= most {
+        return text.to_owned();
+    }
+    let cut: String = text.chars().take(most).collect();
+    format!("{cut}…")
+}
+
+/// One change a save makes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Change {
+    /// A new memory, the owner's, of `kind`.
+    Keep {
+        /// The bullet it's from.
+        bullet: u32,
+        /// Its words, checked.
+        proposal: crate::memory_proposal::Checked,
+    },
+    /// A memory's words changed: the owner's correction, which retires it.
+    Correct {
+        /// The bullet it's from.
+        bullet: u32,
+        /// The correction, naming what it replaces.
+        proposal: crate::memory_proposal::Checked,
+    },
+    /// A memory moved to another heading: its kind changes.
+    Rekind {
+        /// It, as listed.
+        id: String,
+        /// Its kind now.
+        kind: MemoryKind,
+    },
+    /// A memory removed: forgotten, as Forget does.
+    Forget {
+        /// It, as listed.
+        id: String,
+    },
+}
+
+/// What a save would do: each change, in order.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Plan {
+    /// The changes.
+    pub changes: Vec<Change>,
+}
+
+impl Plan {
+    /// How many it keeps, changes and forgets.
+    #[must_use]
+    pub fn counts(&self) -> (u32, u32, u32) {
+        let count = |pick: fn(&Change) -> bool| {
+            u32::try_from(self.changes.iter().filter(|change| pick(change)).count())
+                .unwrap_or(u32::MAX)
+        };
+        (
+            count(|change| matches!(change, Change::Keep { .. })),
+            count(|change| matches!(change, Change::Correct { .. } | Change::Rekind { .. })),
+            count(|change| matches!(change, Change::Forget { .. })),
+        )
+    }
+}
+
+/// What it takes to keep `words` as a memory of `kind` that the owner
+/// wrote: what the agent's are checked for, not empty, within its bound and
+/// no day relative to today, with the bullet `number` it's said of.
+fn checked(
+    words: &str,
+    kind: MemoryKind,
+    number: u32,
+) -> Result<crate::memory_proposal::Checked, NotSaved> {
+    crate::memory_proposal::check_owners(words, kind)
+        .map_err(|unfit| NotSaved::of(number, unfit.told()))
+}
+
+/// What a save of `bullets` does to `current`, the memories its document
+/// was made from (WO-059).
+///
+/// - A bullet naming a memory, in the same words and under its kind's
+///   heading: nothing.
+/// - Its words changed: the owner's correction, under the heading it's
+///   under, keeping the memory's reasons.
+/// - Only its heading changed: its kind does.
+/// - A bullet naming no memory: a new one, of its heading's kind.
+/// - A memory no bullet names: forgotten.
+///
+/// # Errors
+///
+/// The first bullet that can't be saved, and why: nothing is applied.
+pub fn plan(bullets: &[Bullet], current: &[(String, MemoryItem)]) -> Result<Plan, NotSaved> {
+    let mut changes = Vec::new();
+    let mut named: std::collections::BTreeMap<&str, u32> = std::collections::BTreeMap::new();
+    // Two bullets that say the same are one memory: which stays is the
+    // owner's to say.
+    let mut said: std::collections::BTreeMap<&str, u32> = std::collections::BTreeMap::new();
+    for bullet in bullets {
+        if let Some(first) = said.insert(bullet.words.as_str(), bullet.number) {
+            return Err(NotSaved::of(
+                bullet.number,
+                format!("it says the same as bullet {first}: remove one of them"),
+            ));
+        }
+    }
+    let headed = |bullet: &Bullet| {
+        bullet.kind.ok_or_else(|| {
+            NotSaved::of(
+                bullet.number,
+                "put it under one of the headings, so Hatchling knows what kind of thing it is: Other is for memories kept with no kind",
+            )
+        })
+    };
+    for bullet in bullets {
+        let Some(reference) = bullet.reference.as_deref() else {
+            let kind = headed(bullet)?;
+            changes.push(Change::Keep {
+                bullet: bullet.number,
+                proposal: checked(&bullet.words, kind, bullet.number)?,
+            });
+            continue;
+        };
+        if let Some(first) = named.insert(reference, bullet.number) {
+            return Err(NotSaved::of(
+                bullet.number,
+                format!(
+                    "it names the same memory as bullet {first}: remove one, or take the part in <!-- --> off the new one"
+                ),
+            ));
+        }
+        let Some((_, item)) = current.iter().find(|(id, _)| id == reference) else {
+            return Err(NotSaved::of(
+                bullet.number,
+                "it names a memory that isn't kept: take the part in <!-- --> off it to keep it as a new one",
+            ));
+        };
+        let same_words = item.content.trim() == bullet.words;
+        let same_kind = kind_of(item) == bullet.kind;
+        if same_words && same_kind {
+            continue;
+        }
+        let kind = headed(bullet)?;
+        if same_words {
+            changes.push(Change::Rekind {
+                id: reference.to_owned(),
+                kind,
+            });
+            continue;
+        }
+        let record = item.record.as_ref();
+        let proposal = crate::memory_proposal::Checked {
+            why: record.and_then(|record| record.why.clone()),
+            how_to_apply: record.and_then(|record| record.how_to_apply.clone()),
+            absence: record.is_some_and(|record| record.absence),
+            supersedes: Some(crate::memory_proposal::Replaced {
+                id: item.id.to_string(),
+                content: item.content.clone(),
+            }),
+            ..checked(&bullet.words, kind, bullet.number)?
+        };
+        changes.push(Change::Correct {
+            bullet: bullet.number,
+            proposal,
+        });
+    }
+    // Forgotten first, then moved, then kept: words a forgotten memory held
+    // are free to keep in another bullet.
+    let forgets = current
+        .iter()
+        .filter(|(id, _)| !named.contains_key(id.as_str()))
+        .map(|(id, _)| Change::Forget { id: id.clone() });
+    let (moves, keeps): (Vec<Change>, Vec<Change>) = changes
+        .into_iter()
+        .partition(|change| matches!(change, Change::Rekind { .. }));
+    Ok(Plan {
+        changes: forgets.chain(moves).chain(keeps).collect(),
+    })
+}
+
+/// Saves the owner's edit of their memory document (WO-059 slice 2).
+///
+/// `text` is the document as they edited it, made from the document at
+/// `version`; `key` opens the vault for its check. Unconfirmed, it says
+/// what it would do, and changes nothing.
+///
+/// It's applied only when nothing changed since `version`, every bullet
+/// can be read and kept, and no memory it would keep holds a secret
+/// Hatchling keeps. Otherwise nothing is.
+#[must_use]
+pub fn save(
+    config: &Config,
+    key: &dyn OpensStores,
+    text: &str,
+    version: &str,
+    confirm: bool,
+) -> KeptResult {
+    save_checked(config, text, version, confirm, &|words: &str| {
+        // Not known is yes: a check that can't be made refuses the save.
+        crate::held_check::check(
+            crate::keeper::keeper(),
+            config,
+            key,
+            crate::held_check::CheckFor::MemoryEdit,
+            None,
+            words.as_bytes(),
+        )
+        .unwrap_or(true)
+    })
+}
+
+/// [`save`], with `holds` saying whether words hold a secret Hatchling keeps.
+fn save_checked(
+    config: &Config,
+    text: &str,
+    version: &str,
+    confirm: bool,
+    holds: &dyn Fn(&str) -> bool,
+) -> KeptResult {
+    if config.memory.root.as_os_str().is_empty() {
+        return KeptResult::Off;
+    }
+    if text.len() > MAX_SAVE_BYTES {
+        return not_saved(&NotSaved::of(
+            0,
+            format!(
+                "it's over {} KiB: Hatchling saves a memory file up to that size",
+                MAX_SAVE_BYTES / 1024
+            ),
+        ));
+    }
+    let (principal, store) = match crate::memory_keep::open(config) {
+        Ok(opened) => opened,
+        Err(error) => {
+            tracing::error!(%error, "the owner's memory couldn't be opened to save");
+            return KeptResult::Failed;
+        }
+    };
+    let now = now();
+    let current = match listed(&store, &principal, now) {
+        Ok(current) => current,
+        Err(result) => return result,
+    };
+    if self::version(&current) != version {
+        return changed_since(&current);
+    }
+    let planned = match parse(text).and_then(|bullets| plan(&bullets, &current)) {
+        Ok(planned) => planned,
+        Err(refusal) => return not_saved(&refusal),
+    };
+    for (number, words) in planned.kept_words() {
+        if holds(words) {
+            return not_saved(&NotSaved::of(
+                number,
+                "it holds something Hatchling keeps as a secret: take it out, and keep secrets in Settings, never in memory",
+            ));
+        }
+    }
+    let (kept, changed, forgotten) = planned.counts();
+    if !confirm {
+        return KeptResult::WouldSave {
+            kept,
+            changed,
+            forgotten,
+        };
+    }
+    // Read again just before writing: a change since the check is caught.
+    match listed(&store, &principal, now) {
+        Ok(again) if self::version(&again) == version => {}
+        Ok(again) => return changed_since(&again),
+        Err(result) => return result,
+    }
+    if let Err(error) = apply(config, &store, &principal, &planned, now) {
+        tracing::error!(%error, "the owner's memory file was saved only in part");
+        return KeptResult::Failed;
+    }
+    match listed(&store, &principal, now) {
+        Ok(after) => {
+            let (text, version) = render(&after);
+            KeptResult::Saved {
+                kept,
+                changed,
+                forgotten,
+                text,
+                version,
+            }
+        }
+        Err(result) => result,
+    }
+}
+
+/// The save's answer when it isn't applied.
+fn not_saved(refusal: &NotSaved) -> KeptResult {
+    KeptResult::NotSaved {
+        bullet: refusal.bullet,
+        reason: refusal.reason.clone(),
+    }
+}
+
+/// The save's answer when `current` isn't what the document was made
+/// from: the document as it is now.
+fn changed_since(current: &[(String, MemoryItem)]) -> KeptResult {
+    let (text, version) = render(current);
+    KeptResult::ChangedSince { text, version }
+}
+
+/// Now, in Unix seconds.
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
+/// The owner's memories, as the document lists them, or the answer when
+/// they can't be read.
+fn listed(
+    store: &MemoryStore,
+    principal: &MemoryPrincipal,
+    now: u64,
+) -> Result<Vec<(String, MemoryItem)>, KeptResult> {
+    let recall = RECALL_TAG.parse::<Tag>().map_err(|_| KeptResult::Failed)?;
+    store
+        .recall_by_tag(principal, &MemoryScope::User, &recall, now)
+        .map(|items| {
+            items
+                .into_iter()
+                .map(|item| (format!("user/{}", item.id), item))
+                .collect()
+        })
+        .map_err(|error| {
+            tracing::error!(%error, "the owner's memory couldn't be read as a document");
+            KeptResult::Failed
+        })
+}
+
+/// Applies `planned` to the owner's memory in `store`, at `now`: each new
+/// memory and correction kept as the owner's own words, each move
+/// rerecorded, each removal forgotten as Forget does.
+///
+/// # Errors
+///
+/// The first write that failed: what came before it is kept.
+fn apply(
+    config: &Config,
+    store: &MemoryStore,
+    principal: &MemoryPrincipal,
+    planned: &Plan,
+    now: u64,
+) -> Result<(), String> {
+    let at = i64::try_from(now).unwrap_or(i64::MAX);
+    for change in &planned.changes {
+        match change {
+            Change::Keep { proposal, .. } | Change::Correct { proposal, .. } => {
+                crate::memory_keep::keep_as(config, proposal, KeptRecord::owner_words(now), at)
+                    .map_err(|error| error.to_string())?;
+            }
+            Change::Rekind { id, kind } => {
+                let bare = bare_id(id)?;
+                let record = store
+                    .recall(principal, &MemoryScope::User, &bare, now)
+                    .map_err(|error| error.to_string())?
+                    .and_then(|item| item.record)
+                    .ok_or_else(|| String::from("a memory to move has no record"))?;
+                let moved = KeptRecord {
+                    kind: Some(*kind),
+                    ..record
+                };
+                store
+                    .rerecord(principal, &MemoryScope::User, &bare, moved)
+                    .map_err(|error| error.to_string())?;
+            }
+            Change::Forget { id } => {
+                let forgot = crate::memory_keep::handle_kept_op(
+                    config,
+                    &hatchling_core::ui::KeptOp::Forget { id: id.clone() },
+                );
+                if !matches!(forgot, KeptResult::Forgotten | KeptResult::NotFound) {
+                    return Err(String::from("a memory to forget wasn't forgotten"));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The memory id of `listed`, `user/<id>`.
+fn bare_id(listed: &str) -> Result<MemoryId, String> {
+    listed
+        .strip_prefix("user/")
+        .and_then(|bare| bare.parse().ok())
+        .ok_or_else(|| String::from("a memory's reference isn't the owner's"))
+}
+
+impl Plan {
+    /// The words each new memory and correction keeps, by bullet: what's
+    /// checked before anything is written.
+    fn kept_words(&self) -> impl Iterator<Item = (u32, &str)> {
+        self.changes.iter().filter_map(|change| match change {
+            Change::Keep { bullet, proposal } | Change::Correct { bullet, proposal } => {
+                Some((*bullet, proposal.content.as_str()))
+            }
+            Change::Rekind { .. } | Change::Forget { .. } => None,
+        })
+    }
 }
 
 #[cfg(test)]

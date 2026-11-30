@@ -1,7 +1,8 @@
-// The owner's memory as one file (WO-059 slice 1): connected, the identity
-// panel's MEMORY cover opens what Hatchling gives the agent about them, read
-// from Hatchling each time, to read and download, never edit yet; its
-// references are hidden. Over a minimal DOM that records listeners.
+// The owner's memory as one file (WO-059): connected, the identity panel's
+// MEMORY cover opens what Hatchling gives the agent about them, read from
+// Hatchling each time, with its references hidden, to read, download, and
+// edit and save: what a save would do first, a confirmation, and its own for
+// forgetting. Over a minimal DOM that records listeners.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 class FakeNode {
@@ -16,6 +17,7 @@ class FakeText extends FakeNode {
 class FakeElement extends FakeNode {
     attributes = new Map();
     listeners = new Map();
+    value = '';
     dataset = {};
     style = {};
     classList = { add() { }, remove() { }, toggle() { }, contains: () => false };
@@ -25,12 +27,18 @@ class FakeElement extends FakeNode {
     setAttribute(name, value) { this.attributes.set(name, value); }
     getAttribute(name) { return this.attributes.get(name) ?? null; }
     removeAttribute(name) { this.attributes.delete(name); }
-    addEventListener(name, handler) { this.listeners.set(name, handler); }
+    addEventListener(name, handler) { this.listeners.set(name, [...(this.listeners.get(name) ?? []), handler]); }
     querySelector() { return null; }
     querySelectorAll() { return []; }
     remove() { }
     focus() { }
-    fire(name) { return this.listeners.get(name)?.({ preventDefault() { }, stopPropagation() { }, target: this }); }
+    setSelectionRange() { }
+    showModal() { }
+    close() { this.fire('close'); }
+    fire(name) {
+        for (const handler of this.listeners.get(name) ?? [])
+            handler({ preventDefault() { }, stopPropagation() { }, target: this, key: '' });
+    }
     set textContent(value) { this.childNodes = [new FakeText(String(value))]; }
     get textContent() { return text(this); }
 }
@@ -38,6 +46,7 @@ globalThis.Node = FakeNode;
 globalThis.requestAnimationFrame = () => 0;
 globalThis.document = { createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), createDocumentFragment: () => new FakeElement('fragment'), querySelectorAll: () => [], activeElement: null, body: null, getElementById: () => null };
 const { renderIdentity } = await import('../../dist/app/features/context/identity.js');
+const { DialogManager } = await import('../../dist/app/components/dialog.js');
 const text = (node) => node instanceof FakeText ? node.data : node.childNodes.map(text).join('');
 const findAll = (node, predicate, out = []) => {
     if (node instanceof FakeElement && predicate(node))
@@ -50,8 +59,10 @@ const findAll = (node, predicate, out = []) => {
 const flush = () => new Promise(resolve => setImmediate(resolve));
 const DOCUMENT = '# Memory\n\n## About you\n\n- Pepper is the owner\'s cat. <!-- m:user/m2 -->\n- The owner lives in York. <!-- m:user/m1 -->\n';
 /** The identity panel as `mode`, its memory port reading `read`. */
-function panel({ mode = 'live', read = { kind: 'read', text: DOCUMENT, version: 'v1' }, newest = 'Nov 29, 2026', soul = false } = {}) {
+function panel({ mode = 'live', read = { kind: 'read', text: DOCUMENT, version: 'v1' }, newest = 'Nov 29, 2026', soul = false, saves = [], answers = [] } = {}) {
     const asked = [];
+    const saved = [];
+    const confirms = [];
     const toasts = [];
     const runs = [];
     const docks = [];
@@ -60,6 +71,12 @@ function panel({ mode = 'live', read = { kind: 'read', text: DOCUMENT, version: 
         newest: () => newest,
         readDocument: () => { asked.push('document'); return Promise.resolve(read); },
         memoryDocument: () => read,
+        saveDocument: (text, version, confirm) => {
+            saved.push([text, version, confirm]);
+            const next = saves.shift();
+            assert.ok(next, `no answer scripted for a save of ${version}, ${confirm}`);
+            return Promise.resolve(next);
+        },
     };
     const memory = soul ? [{ id: 'identity-soul', kind: 'memory', title: 'SOUL', body: 'x', date: 'Sep 1', closeness: 0 }, { id: 'identity-memory', kind: 'memory', title: 'MEMORY', body: 'Sample.', date: 'Sep 2', closeness: 0 }] : [];
     const ctx = {
@@ -69,7 +86,17 @@ function panel({ mode = 'live', read = { kind: 'read', text: DOCUMENT, version: 
         run: (command) => { runs.push(command); return Promise.resolve({ ok: true, message: '' }); },
         openArtifact: () => { },
         openMemoryDocument: (id) => asked.push(`open ${id}`),
-        dialogs: { closeAll() { }, confirm() { }, open: () => ({ close() { } }) },
+        dialogs: {
+            closeAll() { },
+            open: () => ({ close() { } }),
+            confirm: (title, body, action, options) => {
+                confirms.push([title, body, options?.label, options?.danger === true]);
+                if (answers.shift())
+                    action();
+                else
+                    options?.cancelled?.();
+            },
+        },
         dock: {
             open: (title, root, className) => {
                 docks.push({ title, root, className });
@@ -80,7 +107,7 @@ function panel({ mode = 'live', read = { kind: 'read', text: DOCUMENT, version: 
         },
         render() { },
     };
-    return { root: renderIdentity(ctx), asked, toasts, runs, docks, actions };
+    return { root: renderIdentity(ctx), asked, toasts, runs, docks, actions, saved, confirms };
 }
 const covers = root => findAll(root, element => element.tagName === 'button' && String(element.getAttribute('class')).includes('identity-cover'));
 test('connected, the MEMORY cover opens the owner\'s memory, read from Hatchling, without its references', async () => {
@@ -100,17 +127,18 @@ test('connected, the MEMORY cover opens the owner\'s memory, read from Hatchling
     assert.match(shown, /Pepper is the owner’s cat\.|Pepper is the owner's cat\./);
     assert.match(shown, /The owner lives in York\./);
     assert.match(shown, /About this file\./);
-    assert.doesNotMatch(shown, /m:user|<!--/);
+    assert.doesNotMatch(shown, /m:user/);
+    assert.equal(shown.split('<!--').length, 2, 'only the note about the file mentions them');
 });
-test('the file is only read: no Edit, no formatting, and its Download saves it without references', async () => {
+test('the file opens to read, offers Edit, and its Download saves it without references', async () => {
     const { root, docks, runs, actions } = panel();
     covers(root)[0].fire('click');
     await flush();
     const toolbar = actions.placedBefore[0];
     assert.ok(toolbar, 'the toolbar is placed in the dock');
-    assert.equal(findAll(toolbar, element => element.tagName === 'button' && /Edit document/.test(text(element))).length, 0);
-    assert.equal(findAll(toolbar, element => element.tagName === 'button' && /Bold|Bullet/.test(String(element.getAttribute('aria-label')))).length, 0);
+    assert.equal(findAll(toolbar, element => element.tagName === 'button' && /Edit document/.test(text(element))).length, 1);
     assert.equal(findAll(docks[0].root, element => element.tagName === 'textarea').length, 0);
+    assert.ok(findAll(actions, element => element.tagName === 'button' && /Edit document/.test(text(element)))[0], 'Edit is in the menu too');
     const download = findAll(actions, element => element.tagName === 'button' && /Download Markdown/.test(text(element)))[0];
     assert.ok(download, 'Download Markdown is offered');
     download.fire('click');
@@ -152,4 +180,115 @@ test('a memory\'s words are never markup: what an attacker got kept once shows a
     for (const link of findAll(docks[0].root, element => element.tagName === 'a'))
         assert.doesNotMatch(String(link.getAttribute('href')), /^javascript:/i);
     assert.match(text(docks[0].root), /<img src=x/);
+});
+const named = (node, pattern) => findAll(node, element => element.tagName === 'button' && pattern.test(text(element)))[0];
+/** Opens the file, edits its source to `edited`, and clicks Save. */
+async function saving(options, edited) {
+    const opened = panel(options);
+    covers(opened.root)[0].fire('click');
+    await flush();
+    const toolbar = opened.actions.placedBefore[0];
+    named(toolbar, /Edit document/).fire('click');
+    const area = findAll(opened.docks[0].root, element => element.tagName === 'textarea')[0];
+    assert.ok(area, 'editing shows the source');
+    assert.match(area.value, /<!-- m:user\/m1 -->/, 'the editor keeps the references');
+    area.value = edited;
+    named(toolbar, /Save document/).fire('click');
+    for (let i = 0; i < 6; i++)
+        await flush();
+    return { ...opened, toolbar, area: () => findAll(opened.docks[0].root, element => element.tagName === 'textarea')[0] };
+}
+const AFTER = '# Memory\n\n## About you\n\n- The owner has a dog called Rook. <!-- m:user/m3 -->\n- The owner lives in Leeds. <!-- m:user/m4 -->\n\n## Other\n\n- As Hatchling keeps it. <!-- m:user/m5 -->\n';
+const EDITED = '# Memory\n\n## About you\n\n- The owner has a dog called Rook.\n- The owner lives in Leeds. <!-- m:user/m1 -->\n';
+test('a save says what it would do, is confirmed, forgetting on its own, and then shows the file as it now is', async () => {
+    const { saved, confirms, toasts, docks, area, toolbar } = await saving({
+        saves: [
+            { kind: 'would', kept: 1, changed: 1, forgotten: 1 },
+            { kind: 'saved', kept: 1, changed: 1, forgotten: 1, text: AFTER, version: 'v2' },
+        ],
+        answers: [true, true],
+    }, EDITED);
+    assert.deepEqual(saved, [[EDITED, 'v1', false], [EDITED, 'v1', true]]);
+    assert.deepEqual(confirms, [
+        ['Save your memory?', 'Keep 1, change 1, forget 1. Hatchling makes every change at once, or none.', 'Save', false],
+        ['Forget 1 memory?', 'The agent won’t be given it any more, and Hatchling won’t ask to keep the same words again. This can’t be undone.', 'Forget 1 memory', true],
+    ]);
+    assert.deepEqual(toasts, [['Saved: keep 1, change 1, forget 1.', undefined]]);
+    assert.equal(area(), undefined, 'saved, it reads again');
+    const shown = text(docks[0].root);
+    assert.match(shown, /The owner has a dog called Rook\./);
+    assert.match(shown, /As Hatchling keeps it\./, 'the file as Hatchling now has it, not the draft');
+    assert.doesNotMatch(shown, /Pepper|m:user/);
+    // Edited again, it's Hatchling's, the new memory's reference and all.
+    named(toolbar, /Edit document/).fire('click');
+    assert.equal(area()?.value, AFTER);
+});
+test('declined at either confirmation, nothing is saved and the edit stays', async () => {
+    for (const answers of [[false], [true, false]]) {
+        const { saved, area, toasts } = await saving({ saves: [{ kind: 'would', kept: 0, changed: 0, forgotten: 2 }], answers }, EDITED);
+        assert.deepEqual(saved, [[EDITED, 'v1', false]], String(answers));
+        assert.equal(area()?.value, EDITED, 'the edit is still there');
+        assert.deepEqual(toasts, []);
+    }
+    // Forgetting more than one says how many.
+    const { confirms } = await saving({ saves: [{ kind: 'would', kept: 0, changed: 0, forgotten: 2 }], answers: [true, false] }, EDITED);
+    assert.equal(confirms[1][0], 'Forget 2 memories?');
+    assert.match(confirms[1][1], /given them any more/);
+    // Nothing forgotten: one confirmation.
+    const { confirms: once } = await saving({ saves: [{ kind: 'would', kept: 1, changed: 0, forgotten: 0 }, { kind: 'saved', kept: 1, changed: 0, forgotten: 0, text: AFTER, version: 'v2' }], answers: [true] }, EDITED);
+    assert.equal(once.length, 1);
+});
+test('nothing to change says so, with no confirmation', async () => {
+    const { confirms, toasts, saved } = await saving({ saves: [{ kind: 'would', kept: 0, changed: 0, forgotten: 0 }] }, DOCUMENT);
+    assert.deepEqual(confirms, []);
+    assert.deepEqual(saved.length, 1);
+    assert.deepEqual(toasts, [['Nothing to change.', undefined]]);
+});
+test('a save that isn\'t applied says why, and keeps the edit', async () => {
+    for (const [answer, said] of [
+        [{ kind: 'not_saved', bullet: 2, reason: 'it says the same as bullet 1' }, 'Not saved. Bullet 2: it says the same as bullet 1.'],
+        [{ kind: 'not_saved', bullet: 0, reason: '“Holidays” isn’t one of the headings' }, 'Not saved: “Holidays” isn’t one of the headings.'],
+        [{ kind: 'failed', message: 'Not connected.' }, 'Not connected.'],
+        [{ kind: 'saved', kept: 0, changed: 0, forgotten: 0, text: AFTER, version: 'v2' }, 'Hatchling answered with something else, so nothing is confirmed. Open MEMORY again to check.'],
+    ]) {
+        const { toasts, area, confirms } = await saving({ saves: [answer] }, EDITED);
+        assert.deepEqual(toasts, [[said, true]]);
+        assert.equal(area()?.value, EDITED);
+        assert.deepEqual(confirms, []);
+    }
+    // A confirmed save that comes back unexpected is said the same way.
+    const { toasts } = await saving({ saves: [{ kind: 'would', kept: 1, changed: 0, forgotten: 0 }, { kind: 'would', kept: 1, changed: 0, forgotten: 0 }], answers: [true] }, EDITED);
+    assert.match(toasts[0][0], /answered with something else/);
+});
+test('memories changed since: nothing saved, the file as it now is beside the edit, and the next save is made from it', async () => {
+    const NOW = '# Memory\n\n## About you\n\n- The owner lives in York. <!-- m:user/m1 -->\n';
+    const { toasts, docks, area, saved, toolbar } = await saving({
+        saves: [
+            { kind: 'changed_since', text: NOW, version: 'v9' },
+            { kind: 'would', kept: 0, changed: 0, forgotten: 0 },
+        ],
+    }, EDITED);
+    assert.deepEqual(toasts, [['Your memory changed since you opened it, so nothing was saved. It’s open beside your edit as it is now: check it, then save again.', true]]);
+    assert.equal(docks.length, 2);
+    assert.equal(docks[1].title, 'MEMORY.md, as it is now');
+    assert.match(text(docks[1].root), /The owner lives in York\./);
+    assert.doesNotMatch(text(docks[1].root), /m:user|Pepper/);
+    assert.equal(findAll(docks[1].root, element => element.tagName === 'textarea').length, 0, 'only read');
+    assert.equal(area()?.value, EDITED, 'the edit is kept to redo');
+    named(toolbar, /Save document/).fire('click');
+    for (let i = 0; i < 6; i++)
+        await flush();
+    assert.deepEqual(saved.at(-1), [EDITED, 'v9', false]);
+});
+test('a confirmation closed without its action says so once, and an action closes without it', () => {
+    const root = new FakeElement('div');
+    const dialogs = new DialogManager(root);
+    const said = [];
+    dialogs.confirm('Save?', 'Body.', () => said.push('action'), { cancelled: () => said.push('cancelled') });
+    named(root, /^Cancel$/).fire('click');
+    dialogs.confirm('Save?', 'Body.', () => said.push('action'), { cancelled: () => said.push('cancelled') });
+    named(root.childNodes[1], /^Confirm$/).fire('click');
+    dialogs.confirm('Save?', 'Body.', () => said.push('plain'));
+    named(root.childNodes[2], /^Cancel$/).fire('click');
+    assert.deepEqual(said, ['cancelled', 'action']);
 });

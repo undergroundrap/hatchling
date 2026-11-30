@@ -2766,6 +2766,18 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                     "from"
                 ],
                 "type": "object"
+            },
+            {
+                "properties": {
+                    "from": {
+                        "const": "edit",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "from"
+                ],
+                "type": "object"
             }
         ]
     },
@@ -2894,6 +2906,30 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                     "op"
                 ],
                 "type": "object"
+            },
+            {
+                "properties": {
+                    "confirm": {
+                        "type": "boolean"
+                    },
+                    "op": {
+                        "const": "save_document",
+                        "type": "string"
+                    },
+                    "text": {
+                        "type": "string"
+                    },
+                    "version": {
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "op",
+                    "text",
+                    "version",
+                    "confirm"
+                ],
+                "type": "object"
             }
         ]
     },
@@ -2991,6 +3027,109 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                     "result",
                     "text",
                     "version"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "changed": {
+                        "minimum": 0,
+                        "type": "integer"
+                    },
+                    "forgotten": {
+                        "minimum": 0,
+                        "type": "integer"
+                    },
+                    "kept": {
+                        "minimum": 0,
+                        "type": "integer"
+                    },
+                    "result": {
+                        "const": "would_save",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result",
+                    "kept",
+                    "changed",
+                    "forgotten"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "changed": {
+                        "minimum": 0,
+                        "type": "integer"
+                    },
+                    "forgotten": {
+                        "minimum": 0,
+                        "type": "integer"
+                    },
+                    "kept": {
+                        "minimum": 0,
+                        "type": "integer"
+                    },
+                    "result": {
+                        "const": "saved",
+                        "type": "string"
+                    },
+                    "text": {
+                        "type": "string"
+                    },
+                    "version": {
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result",
+                    "kept",
+                    "changed",
+                    "forgotten",
+                    "text",
+                    "version"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "result": {
+                        "const": "changed_since",
+                        "type": "string"
+                    },
+                    "text": {
+                        "type": "string"
+                    },
+                    "version": {
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result",
+                    "text",
+                    "version"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "bullet": {
+                        "minimum": 0,
+                        "type": "integer"
+                    },
+                    "reason": {
+                        "type": "string"
+                    },
+                    "result": {
+                        "const": "not_saved",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result",
+                    "bullet",
+                    "reason"
                 ],
                 "type": "object"
             },
