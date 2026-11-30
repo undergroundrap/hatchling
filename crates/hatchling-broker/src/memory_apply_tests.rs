@@ -110,6 +110,18 @@ fn judging(
     claims: &serde_json::Value,
     tainted: bool,
 ) -> Judging {
+    judging_curated(config, exchanges, claims, tainted, None)
+}
+
+/// [`judging`], the owner having last curated their memory before
+/// exchange `curated_before` (#866).
+fn judging_curated(
+    config: &Config,
+    exchanges: &[(u64, ChatExchange)],
+    claims: &serde_json::Value,
+    tainted: bool,
+    curated_before: Option<u64>,
+) -> Judging {
     let memories = crate::memory_keep::recalled(config, now()).unwrap();
     let (snapshot, given) = crate::memory_loop::snapshot(&memories, "chat", exchanges);
     let checked =
@@ -123,7 +135,7 @@ fn judging(
             now: now(),
             holds_secret: &|_: &str| false,
             refused: &|_: &crate::memory_proposal::Checked| false,
-            curated_before: None,
+            curated_before,
         };
         judge(checked, &snapshot, &facts)
     };
@@ -644,4 +656,55 @@ fn the_windows_skipped_are_bounded() {
     assert_eq!(state.skipped.first().map(|skipped| skipped.to), Some(1));
     assert_eq!(state.read_to, u64::try_from(MAX_SKIPPED).ok());
     assert_eq!(MAX_SKIPPED, 16);
+}
+
+/// #868: a keep that waits because it rests on words from before the
+/// owner last changed their memory says so on its card; one that waits for
+/// another reason says where it was asked, as before.
+#[test]
+fn a_keep_from_before_a_curation_says_so_on_its_card() {
+    let (config, dir, key) = broker("before-curation");
+    let exchanges = owner_said("My dog is called Rook.");
+    let claims = json!([
+        {"claim": "keep", "words": "The owner has a dog called Rook.", "kind": "owner",
+         "cites": [{"handle": "message:chat/1-owner", "quote": "My dog is called Rook."}]},
+    ]);
+    let counts = applied(
+        &config,
+        &key,
+        &judging_curated(&config, &exchanges, &claims, false, Some(2)),
+    );
+    assert_eq!(counts.waiting, 1);
+    let tainted = json!([
+        {"claim": "keep", "words": "The owner likes tea.", "kind": "owner",
+         "cites": [{"handle": "message:chat/1-owner", "quote": "I like tea."}]},
+    ]);
+    let _ = applied(
+        &config,
+        &key,
+        &judging(
+            &config,
+            &owner_said("I like tea. My dog is called Rook."),
+            &tainted,
+            true,
+        ),
+    );
+    let waiting = crate::review_queue::list(&config.scheduler.owners(), &key).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let whys: Vec<(&str, &str)> = waiting
+        .iter()
+        .map(|item| (item.change.as_str(), item.why.as_str()))
+        .collect();
+    assert!(
+        whys.contains(&(
+            "The owner has a dog called Rook.",
+            "The memory loop found it in something you said before you last changed your memory, so it's kept only if you approve it: it may be what you changed."
+        )),
+        "{whys:?}"
+    );
+    assert!(
+        whys.iter().any(|(change, why)| *change == "The owner likes tea."
+            && *why == "Asked by a scheduled or background run, so it's kept only if you approve it."),
+        "{whys:?}"
+    );
 }
