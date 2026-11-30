@@ -202,7 +202,7 @@ pub const SECTIONS: &[Section] = &[
     Section {
         name: "context",
         domain: "agent",
-        text: "Your context is finite. Spend it on what the task needs: read the history that matters, skip what doesn't, and don't re-read what you already hold. When context runs short, summarize and compact rather than dropping the task's state — what the user asked for, what you've established, and what's left to do must survive. Memory writes are for durable facts worth keeping across sessions, not a transcript of this one.",
+        text: "Your context is finite. Spend it on what the task needs: read the history that matters, skip what doesn't, and don't re-read what you already hold. Nothing is compacted for you: when it's nearly full, the run stops and asks you to wrap up, so keep the task's state where it survives — what the user asked for, what you've established, and what's left to do — and finish before it runs out. Memory writes are for durable facts worth keeping across sessions, not a transcript of this one.",
     },
     Section {
         name: "environment",
@@ -1242,7 +1242,7 @@ mod tests {
         ),
         (
             "context",
-            "Your context is finite. Spend it on what the task needs: read the history that matters, skip what doesn't, and don't re-read what you already hold. When context runs short, summarize and compact rather than dropping the task's state — what the user asked for, what you've established, and what's left to do must survive. Memory writes are for durable facts worth keeping across sessions, not a transcript of this one.",
+            "Your context is finite. Spend it on what the task needs: read the history that matters, skip what doesn't, and don't re-read what you already hold. Nothing is compacted for you: when it's nearly full, the run stops and asks you to wrap up, so keep the task's state where it survives — what the user asked for, what you've established, and what's left to do — and finish before it runs out. Memory writes are for durable facts worth keeping across sessions, not a transcript of this one.",
         ),
         (
             "environment",
