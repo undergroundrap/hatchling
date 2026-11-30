@@ -339,11 +339,22 @@ def store_is_the_keepers():
         if refused.returncode == 0 or b"Permission denied" not in refused.stderr:
             raise ValueError(f"The broker's user wasn't refused the sign-in store ({read[0]})")
     descriptors = Path(f"/proc/{environment('HATCHLING_E2E_BROKER_PID')}/fd")
-    opened = [os.readlink(each) for each in descriptors.iterdir()]
+    opened = [link for link in map(still_open, descriptors.iterdir()) if link is not None]
     if not opened or any(link.startswith(str(store)) for link in opened):
         raise ValueError("The broker has the sign-in store open, or its descriptors couldn't be read")
     print(f"browser end to end: the sign-in store's {len(files)} files are the keeper's; "
           f"the broker's user is refused it, and the broker has none of it open")
+
+
+def still_open(descriptor):
+    """Where `descriptor` points, or None if it closed since it was listed (#897).
+
+    One that closed can't be holding anything open, so skipping it doesn't
+    weaken a check of what a process has open."""
+    try:
+        return os.readlink(descriptor)
+    except FileNotFoundError:
+        return None
 
 
 def check(address):
