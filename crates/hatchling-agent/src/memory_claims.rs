@@ -13,7 +13,7 @@
 //! It reads only the answer's own words: a few phrases, and any sentence
 //! where "I" does something with memory (remember, noted, saved, recorded,
 //! logged, my memory, your records), unless the sentence says it didn't
-//! or can't. A claim worded another way isn't caught, and one caught
+//! or can't, or is a question. A claim worded another way isn't caught, and one caught
 //! wrongly costs a turn: an answer is held once at most, and never changed
 //! by this.
 
@@ -100,9 +100,12 @@ fn first_person_memory(sentence: &str) -> bool {
 #[must_use]
 pub fn says_remembered(answer: &str) -> bool {
     let said = answer.to_lowercase().replace(['\u{2019}', '\u{2018}'], "'");
+    // A question isn't a claim: "did I ask you to remember?" is often the
+    // owner's own words, quoted. Asking whether it may is a listed phrase.
     CLAIMS.iter().any(|claim| said.contains(claim))
         || said
-            .split(['.', '!', '?', '\n', ';'])
+            .split_inclusive(['.', '!', '?', '\n', ';'])
+            .filter(|sentence| !sentence.trim_end().ends_with('?'))
             .any(first_person_memory)
 }
 
@@ -152,6 +155,8 @@ mod tests {
             "I didn't keep that, as you asked.",
             "Note that the train is faster.",
             "Your memory of the trip sounds lovely.",
+            // The conversation test's stand-in model, quoting the owner.
+            "Turns before this: 2. Earlier you said: Remember the word heron. | Which word did I ask you to remember?",
             "Do you remember where you put it?",
             "",
         ] {
