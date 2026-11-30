@@ -15,7 +15,7 @@
 //! does not call tools. There is no local branch here: a local
 //! endpoint differs only in where the broker sends the bytes.
 
-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use hatchling_core::ModelReasoning;
@@ -62,6 +62,19 @@ fn thought(message: &Value) -> bool {
     })
 }
 
+/// Whether `message` says anything: text, or a tool call.
+fn said(message: &Value) -> bool {
+    let text = message
+        .get("content")
+        .and_then(Value::as_str)
+        .is_some_and(|text| !text.is_empty());
+    let calls = message
+        .get("tool_calls")
+        .and_then(Value::as_array)
+        .is_some_and(|calls| !calls.is_empty());
+    text || calls
+}
+
 /// How many times one request is tried when the model's reply is a stray,
 /// or its server failed on it.
 ///
@@ -95,6 +108,38 @@ pub const MIN_CONTEXT_WINDOW: u32 = 8192;
 #[must_use]
 pub fn room_kept(window: u32) -> u32 {
     (window / 8).max(1024)
+}
+
+/// The most one model call may write, thinking and answer together,
+/// when the model's window isn't declared (#872).
+///
+/// A thinking model on a small local server can think in a loop for
+/// minutes and never answer: `gemma4:12b` did for over four, writing
+/// about 90 tokens a second (2026-11-30). This bound ends such a call in
+/// about a minute and a half; an ordinary answer, thinking included, was
+/// under 2,000 tokens.
+pub const ANSWER_TOKENS: u32 = 8192;
+
+/// The most one model call may write, however large the window: a
+/// window of a million tokens doesn't make a reply that long useful.
+pub const MAX_ANSWER_TOKENS: u32 = 16_384;
+
+/// The most one model call may write in a `window` of tokens: the room
+/// kept for its answer ([`room_kept`]), never more than
+/// [`MAX_ANSWER_TOKENS`], and [`ANSWER_TOKENS`] when no window is
+/// declared (#872).
+#[must_use]
+pub fn answer_tokens(window: Option<u32>) -> u32 {
+    window
+        .map_or(ANSWER_TOKENS, room_kept)
+        .min(MAX_ANSWER_TOKENS)
+}
+
+/// Whether an endpoint's HTTP `status` refuses a request as written,
+/// for a field it doesn't take: what a server that won't take
+/// `max_tokens` answers.
+const fn refused_as_written(status: u16) -> bool {
+    matches!(status, 400 | 422)
 }
 
 /// What the model's server said the last request it answered came to:
@@ -193,6 +238,10 @@ pub struct ChatCompletionsProvider<T: Transport> {
     /// The input tokens its server reported, summed over every request it
     /// answered.
     spent: AtomicU64,
+    /// Whether requests carry `max_tokens` ([`answer_tokens`]): until an
+    /// endpoint refuses the capability probe with it, and takes it
+    /// without.
+    bounded: AtomicBool,
 }
 
 impl<T: Transport> ChatCompletionsProvider<T> {
@@ -223,6 +272,7 @@ impl<T: Transport> ChatCompletionsProvider<T> {
             seen: Mutex::new(None),
             budget: None,
             spent: AtomicU64::new(0),
+            bounded: AtomicBool::new(true),
         })
     }
 
@@ -287,16 +337,28 @@ impl<T: Transport> ChatCompletionsProvider<T> {
     /// calls its rails depend on. A host runs this per session, so a
     /// model swapped behind the endpoint is caught at the next one.
     ///
+    /// An endpoint that refuses the probe as written (400 or 422) is
+    /// asked again without `max_tokens`, among the probe's tries, and
+    /// if it takes that, no request of this provider's carries the bound:
+    /// a server that won't take the field still serves.
+    ///
     /// # Errors
     ///
     /// [`Error::Incapable`] for a model that does not call tools;
     /// [`Error::Transport`] when the endpoint cannot be reached,
     /// refuses the probe, or its server fails on it every time.
     pub fn verify_capabilities(&self) -> Result<(), Error> {
-        let body = self.probe_body();
         let mut refusal = String::new();
         for attempt in 1..=ATTEMPTS {
-            let reply = match self.post(&body) {
+            let reply = match self.post(&self.probe_body()) {
+                // It refused the probe as written: asked again without
+                // the bound, once.
+                Err(Error::Transport(TransportError::HttpStatus(status)))
+                    if refused_as_written(status) && self.bounded() && attempt < ATTEMPTS =>
+                {
+                    self.bounded.store(false, Ordering::Relaxed);
+                    continue;
+                }
                 // Its server failed on the probe: asked again, unless
                 // this was the last try, and then that is the failure.
                 Err(Error::Transport(TransportError::HttpStatus(status)))
@@ -327,9 +389,9 @@ impl<T: Transport> ChatCompletionsProvider<T> {
     }
 
     /// The probe request: the probe instruction, the one probe tool,
-    /// and a tool call required.
+    /// and a tool call required, bounded as a task's requests are.
     fn probe_body(&self) -> Value {
-        json!({
+        let mut body = json!({
             "model": self.model,
             "messages": [{"role": "user", "content": PROBE_INSTRUCTION}],
             "tools": [{
@@ -345,7 +407,29 @@ impl<T: Transport> ChatCompletionsProvider<T> {
                 }
             }],
             "tool_choice": "required",
-        })
+        });
+        if let Some(fields) = body.as_object_mut() {
+            self.bound(fields);
+        }
+        body
+    }
+
+    /// Whether requests carry `max_tokens`.
+    fn bounded(&self) -> bool {
+        self.bounded.load(Ordering::Relaxed)
+    }
+
+    /// Adds `max_tokens` to a request's `fields`, while requests carry it:
+    /// the most the model may write, its thinking counted (#872). A call
+    /// that reaches it ends cut off, and one cut off while it was still
+    /// thinking is asked again with thinking off.
+    fn bound(&self, fields: &mut serde_json::Map<String, Value>) {
+        if self.bounded() {
+            fields.insert(
+                String::from("max_tokens"),
+                Value::from(answer_tokens(self.window)),
+            );
+        }
     }
 
     fn next_action_inner(
@@ -484,6 +568,7 @@ impl<T: Transport> ChatCompletionsProvider<T> {
                 .collect();
             fields.insert(String::from("tools"), Value::Array(defs));
         }
+        self.bound(&mut fields);
         Ok(Value::Object(fields))
     }
 
@@ -576,10 +661,15 @@ impl<T: Transport> ChatCompletionsProvider<T> {
             .and_then(|choices| choices.first())
             .ok_or_else(|| bad("response has no choices"))?;
         // A reply the provider stopped short isn't an answer: passed on,
-        // a truncated result would look finished.
+        // a truncated result would look finished. One stopped while the
+        // model was still thinking, before it said anything, is a reply
+        // that is all thinking, and is asked again as one is (#872).
         let finish = choice.get("finish_reason").and_then(Value::as_str);
         if finish == Some("length") {
-            return Err(Error::CutOff);
+            return Err(match choice.get("message") {
+                Some(message) if thought(message) && !said(message) => Error::ThoughtOnly,
+                _ => Error::CutOff,
+            });
         }
         if finish == Some("content_filter") {
             return Err(bad(
@@ -1214,6 +1304,7 @@ mod tests {
             body,
             serde_json::json!({
                 "model": "test-model",
+                "max_tokens": 8192,
                 "messages": [{"role": "user", "content": PROBE_INSTRUCTION}],
                 "tools": [{
                     "type": "function",
@@ -1870,13 +1961,159 @@ mod tests {
             Err(Error::Incapable { reason }) if reason.contains("in text")
         ));
         assert_eq!(sent(&stray), ATTEMPTS);
-        // A refusal ends it at once.
-        let refused = Script::of(&[Err(400), Ok(&probe)]);
+        // Any other refusal ends it at once.
+        for status in [401, 403, 404, 429] {
+            let refused = Script::of(&[Err(status), Ok(&probe)]);
+            assert!(matches!(
+                scripted(&refused).verify_capabilities(),
+                Err(Error::Transport(TransportError::HttpStatus(code))) if code == status
+            ));
+            assert_eq!(sent(&refused), 1);
+        }
+    }
+
+    /// The most a call may write: the room kept for the answer, up to a
+    /// ceiling, and a default without a window (#872).
+    #[test]
+    fn the_answer_bound_is_the_room_kept_up_to_a_ceiling() {
+        assert_eq!(answer_tokens(None), 8192);
+        assert_eq!(answer_tokens(Some(8192)), 1024);
+        assert_eq!(answer_tokens(Some(32_768)), 4096);
+        assert_eq!(answer_tokens(Some(65_536)), 8192);
+        assert_eq!(answer_tokens(Some(131_072)), 16_384);
+        assert_eq!(answer_tokens(Some(131_080)), 16_384);
+        assert_eq!(answer_tokens(Some(1_000_000)), 16_384);
+        assert_eq!(ANSWER_TOKENS, 8192);
+        assert_eq!(MAX_ANSWER_TOKENS, 16_384);
+    }
+
+    /// Every request carries the bound, the probe's and a task's, as the
+    /// window sets it.
+    #[test]
+    fn every_request_carries_the_most_the_model_may_write() {
+        let max_tokens = |provider: &ChatCompletionsProvider<Canned>| {
+            let body: Value =
+                serde_json::from_slice(&provider.transport.seen().unwrap().body).unwrap();
+            body.get("max_tokens").cloned()
+        };
+        for (window, bound) in [
+            (None, 8192),
+            (Some(32_768), 4096),
+            (Some(1_000_000), 16_384),
+        ] {
+            let make = |reply: &str| {
+                window.map_or_else(
+                    || provider(Canned::ok(reply)),
+                    |window| windowed(window, Canned::ok(reply)),
+                )
+            };
+            let probing = make(&probe_reply(PROBE_TOOL));
+            probing.verify_capabilities().unwrap();
+            assert_eq!(
+                max_tokens(&probing),
+                Some(json!(bound)),
+                "probe, {window:?}"
+            );
+            let asking = make(&text_reply("done"));
+            asking
+                .next_action(&[Message::User(String::from("hi"))], &no_tools())
+                .unwrap();
+            assert_eq!(max_tokens(&asking), Some(json!(bound)), "task, {window:?}");
+        }
+    }
+
+    /// An endpoint that refuses the probe with the bound, as written, is
+    /// asked again without it; taken so, no request carries it after.
+    /// Refused again, that is the failure. Once only, and never on the
+    /// probe's last try.
+    #[test]
+    fn an_endpoint_that_refuses_the_bound_is_asked_without_it() {
+        let probe = probe_reply(PROBE_TOOL);
+        let bounds = |transport: &Script| -> Vec<bool> {
+            transport
+                .bodies
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|body| body.get("max_tokens").is_some())
+                .collect()
+        };
+        for status in [400, 422] {
+            let transport = Script::of(&[Err(status), Ok(&probe), Ok(SAID)]);
+            let provider = scripted(&transport);
+            provider.verify_capabilities().unwrap();
+            assert!(ask(&provider).is_ok());
+            assert_eq!(bounds(&transport), [true, false, false], "{status}");
+        }
+        let again = Script::of(&[Err(400), Err(400), Ok(&probe)]);
         assert!(matches!(
-            scripted(&refused).verify_capabilities(),
+            scripted(&again).verify_capabilities(),
             Err(Error::Transport(TransportError::HttpStatus(400)))
         ));
-        assert_eq!(sent(&refused), 1);
+        assert_eq!(bounds(&again), [true, false]);
+        // Its last try isn't spent: there's none after it.
+        let late = Script::of(&[Err(500), Err(500), Err(400), Ok(&probe)]);
+        assert!(matches!(
+            scripted(&late).verify_capabilities(),
+            Err(Error::Transport(TransportError::HttpStatus(400)))
+        ));
+        assert_eq!(bounds(&late), [true, true, true]);
+        // A task's refusal is the failure, as before: the probe is where
+        // the bound is tried.
+        let task = Script::of(&[Err(400), Ok(SAID)]);
+        assert!(matches!(
+            ask(&scripted(&task)),
+            Err(LoopError::ModelFailed(reason)) if reason.contains("400")
+        ));
+        assert_eq!(bounds(&task), [true]);
+    }
+
+    /// A reply cut off at the bound while the model was still thinking,
+    /// having said nothing, is a reply that is all thinking: asked again
+    /// with thinking off. One cut off after it said something is cut off.
+    #[test]
+    fn a_reply_cut_off_while_thinking_is_asked_again_with_thinking_off() {
+        let cut = |message: Value| {
+            json!({"choices": [{"finish_reason": "length", "message": message}]}).to_string()
+        };
+        let thinking = cut(json!({"content": "", "reasoning": "Let me think. Let me think."}));
+        let transport = Script::of(&[Ok(&thinking), Ok(SAID)]);
+        assert!(matches!(
+            ask(&scripted(&transport)),
+            Ok(ModelAction::Text(text)) if text == "done"
+        ));
+        assert_eq!(transport.thinking_off(), [false, true]);
+        let parse =
+            |reply: &str| ChatCompletionsProvider::<Canned>::parse_response(reply.as_bytes());
+        assert!(matches!(parse(&thinking), Err(Error::ThoughtOnly)));
+        assert!(matches!(
+            parse(&cut(json!({"reasoning_content": "x"}))),
+            Err(Error::ThoughtOnly)
+        ));
+        for message in [
+            json!({"content": "The trip", "reasoning": "x"}),
+            json!({"content": "", "reasoning": "x", "tool_calls": [{
+                "id": "c1", "type": "function", "function": {"name": "run", "arguments": "{\"a\":"}
+            }]}),
+            json!({"content": ""}),
+            json!({"content": "", "reasoning": " "}),
+        ] {
+            assert!(
+                matches!(parse(&cut(message.clone())), Err(Error::CutOff)),
+                "{message}"
+            );
+        }
+        assert!(matches!(
+            parse(r#"{"choices": [{"finish_reason": "length"}]}"#),
+            Err(Error::CutOff)
+        ));
+        // An empty list of calls says nothing.
+        assert!(matches!(
+            parse(&cut(
+                json!({"content": null, "tool_calls": [], "reasoning": "x"})
+            )),
+            Err(Error::ThoughtOnly)
+        ));
     }
 
     /// The capability probe turns nothing off: a model that only thinks
