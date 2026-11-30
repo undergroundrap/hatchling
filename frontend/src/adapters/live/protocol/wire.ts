@@ -329,6 +329,10 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                         },
                         "type": "array"
                     },
+                    "thinking_off": {
+                        "minimum": 0,
+                        "type": "integer"
+                    },
                     "tools": {
                         "items": {
                             "$ref": "#/$defs/ToolTally"

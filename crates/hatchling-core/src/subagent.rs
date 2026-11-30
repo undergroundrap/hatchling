@@ -274,6 +274,12 @@ pub struct ActivityEvent {
     pub kind: SubagentEvent,
 }
 
+/// Whether `count` is zero: a count serialized only when there is one.
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde passes a reference
+const fn is_zero(count: &u32) -> bool {
+    *count == 0
+}
+
 /// The activity events: the subagent lifecycle, and the local API's
 /// calls.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -406,6 +412,14 @@ pub enum SubagentEvent {
         peak_input_tokens: u64,
         /// Tokens the model wrote, over the session.
         output_tokens: u64,
+        /// Model calls the agent sent with its model's thinking turned off
+        /// after an earlier call in the session went with it on (v26,
+        /// #876): Hatchling's fallback for a model that put its whole
+        /// answer in its thinking. Never the owner's setting, which turns
+        /// thinking off from the first call. What those calls wrote was
+        /// written without thinking, and the owner is told.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        thinking_off: u32,
         /// The model's context window in tokens: the one the model's
         /// server says it gives the model (Ollama does), else the one the
         /// operator declared. What the largest call is measured against;
@@ -712,6 +726,7 @@ mod tests {
             refusals: Vec::new(),
             peak_input_tokens: 100,
             output_tokens: 5,
+            thinking_off: 0,
             context_window: Some(65536),
             model_on_cpu: None,
             memory_low: false,
@@ -757,6 +772,41 @@ mod tests {
         );
     }
 
+    /// v26 (#876): the calls sent with thinking turned off are on the wire
+    /// when there are any, and a run summary without them reads as none.
+    #[test]
+    fn a_run_summarys_thinking_off_is_sent_only_when_there_is_some() {
+        let summary = |thinking_off| SubagentEvent::RunSummary {
+            cell_id: String::from("run-1"),
+            chat: true,
+            tools: Vec::new(),
+            model_calls: 3,
+            model_calls_refused: 0,
+            refusals: Vec::new(),
+            peak_input_tokens: 100,
+            output_tokens: 5,
+            thinking_off,
+            context_window: None,
+            model_on_cpu: None,
+            memory_low: false,
+            model: None,
+            chat_id: None,
+            context_parts: None,
+        };
+        let wire = serde_json::to_value(summary(2)).unwrap();
+        assert_eq!(wire.get("thinking_off"), Some(&serde_json::json!(2)));
+        assert_eq!(
+            serde_json::from_value::<SubagentEvent>(wire).unwrap(),
+            summary(2)
+        );
+        let none = serde_json::to_value(summary(0)).unwrap();
+        assert_eq!(none.get("thinking_off"), None);
+        assert_eq!(
+            serde_json::from_value::<SubagentEvent>(none).unwrap(),
+            summary(0)
+        );
+    }
+
     /// v20 (#834): why a run's uses were refused, on the wire as a tool and
     /// the broker's reason; a summary from before v20 reads as none.
     #[test]
@@ -779,6 +829,7 @@ mod tests {
             model_calls_refused: 0,
             peak_input_tokens: 100,
             output_tokens: 5,
+            thinking_off: 0,
             context_window: None,
             model_on_cpu: None,
             memory_low: false,
@@ -970,6 +1021,7 @@ mod tests {
             refusals: Vec::new(),
             peak_input_tokens: 5400,
             output_tokens: 70,
+            thinking_off: 0,
             context_window: Some(32768),
             model_on_cpu: Some(1_200_000_000),
             memory_low: true,
@@ -1064,6 +1116,7 @@ mod tests {
                     refusals: Vec::new(),
                     peak_input_tokens: 5400,
                     output_tokens: 700,
+                    thinking_off: 0,
                     context_window: Some(16384),
                     model_on_cpu: None,
                     memory_low: false,

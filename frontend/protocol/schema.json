@@ -461,6 +461,12 @@
               },
               "type": "array"
             },
+            "thinking_off": {
+              "description": "Model calls the agent sent with its model's thinking turned off\nafter an earlier call in the session went with it on (v26,\n#876): Hatchling's fallback for a model that put its whole\nanswer in its thinking. Never the owner's setting, which turns\nthinking off from the first call. What those calls wrote was\nwritten without thinking, and the owner is told.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
             "tools": {
               "description": "Each tool it used, in the order first used.",
               "items": {
@@ -17928,7 +17934,7 @@
       "frontend_newer": "frontend v{frontend} needs broker ≥ v{frontend}; broker is v{backend} — restart the broker to update"
     },
     "session_protocol": 40,
-    "ui_schema_version": 25
+    "ui_schema_version": 26
   },
   "x-roots": {
     "ActivityEvent": {

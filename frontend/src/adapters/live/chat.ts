@@ -113,7 +113,7 @@ export class ChatBook {
     /** A run's record, a chat's or scheduled work's: the line under the answer it wrote, opening the record. */
     trail(event: ActivityEvent): void {
         if (event.event === 'run_summary')
-            this.#trails.set(event.cell_id, { threadId: event.event_id, line: trailLine(event.tools) });
+            this.#trails.set(event.cell_id, { threadId: event.event_id, line: trailLine(event.tools, event.thinking_off ?? 0) });
     }
     /** A file sent in a chat: an attachment message naming the artifact. Its words are plain text. */
     attach(entry: Attachment, at: string): void {
