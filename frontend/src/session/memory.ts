@@ -57,6 +57,30 @@ export type MemoryModeView = 'unread' | 'automatic' | 'ask' | 'off';
  * was read: an empty list it couldn't read isn't "nothing kept".
  */
 export type MemoryListView = 'unread' | 'read' | 'failed' | 'off';
+/**
+ * The owner's memory as one Markdown document (WO-059), as last read: not
+ * yet, read, couldn't be, or no memory on this install.
+ */
+export type MemoryDocumentView = {
+    readonly kind: 'unread' | 'failed' | 'off';
+} | {
+    readonly kind: 'read';
+    /** The document as Hatchling made it: each bullet ends with its memory's reference. */
+    readonly text: string;
+    /** Which memories it was made from. */
+    readonly version: string;
+};
+/** A bullet's reference to its memory, as the document ends each bullet with it. */
+const REFERENCE = / ?<!-- m:[a-z]+\/[A-Za-z0-9_-]{1,128} -->(?=\n|$)/gu;
+/**
+ * The document as the owner reads it and downloads it: without the
+ * references that say which memory each bullet is (WO-059). Nothing kept,
+ * it says so.
+ */
+export function readable(text: string): string {
+    const shown = text.replace(REFERENCE, '');
+    return shown.trim() === '# Memory' ? `${shown.trimEnd()}\n\nNothing kept yet.\n` : shown;
+}
 export interface MemoryDetailsPort {
     /** The details of the kept memory `id`, when it's listed. */
     of(id: string): MemoryDetail | undefined;
@@ -82,4 +106,10 @@ export interface MemoryDetailsPort {
     setLoop(on: boolean): Promise<CommandResult>;
     /** Run the memory loop now (#846), not an hour after the last chat: only the owner's own click asks. */
     runLoop(): Promise<CommandResult>;
+    /** The owner's memory as one document (WO-059), as last read. */
+    memoryDocument(): MemoryDocumentView;
+    /** Read the owner's memory as one document, now: what it is once read, or why not. */
+    readDocument(): Promise<MemoryDocumentView>;
+    /** The day the newest memory was kept, in the page's words: none when nothing is, or it isn't read. */
+    newest(): string | null;
 }

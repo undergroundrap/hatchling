@@ -786,7 +786,7 @@ pub fn handle_kept_op(config: &Config, op: &KeptOp) -> KeptResult {
             tracing::error!("the memory loop was asked about without the schedule store's key");
             return KeptResult::Failed;
         }
-        KeptOp::List | KeptOp::Forget { .. } | KeptOp::Confirm { .. } => {}
+        KeptOp::List | KeptOp::Forget { .. } | KeptOp::Confirm { .. } | KeptOp::Document => {}
     }
     let (principal, store) = match open(config) {
         Ok(opened) => opened,
@@ -806,6 +806,7 @@ pub fn handle_kept_op(config: &Config, op: &KeptOp) -> KeptResult {
         | KeptOp::SetLoop { .. }
         | KeptOp::RunLoop
         | KeptOp::List => list(&store, &principal, now),
+        KeptOp::Document => crate::memory_document::document(&store, &principal, now),
         KeptOp::Forget { id } => {
             let Some((scope, id)) = parse_kept_id(id, &principal) else {
                 return KeptResult::NotFound;
@@ -1601,6 +1602,82 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
         let tea = by("They like tea.");
         assert_eq!(tea.from, hatchling_core::ui::KeptFrom::NotRecorded);
         assert!(tea.approved && tea.confirmed_at.is_none() && tea.kind.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// WO-059: the owner's memory read as one document, as their op asks
+    /// it: what's kept in their scope, by kind, and a version that moves
+    /// when a memory changes. Forgotten, a memory isn't in it.
+    #[test]
+    fn the_owner_reads_their_memory_as_one_document() {
+        let (config, dir) = config("document", &[MemoryAction::Propose]);
+        let read = || match handle_kept_op(&config, &KeptOp::Document) {
+            KeptResult::Document { text, version } => Some((text, version)),
+            KeptResult::Listed { .. }
+            | KeptResult::Forgotten
+            | KeptResult::Confirmed
+            | KeptResult::Mode { .. }
+            | KeptResult::Loop { .. }
+            | KeptResult::NotFound
+            | KeptResult::Off
+            | KeptResult::Failed => None,
+        };
+        let (empty, empty_version) = read().unwrap();
+        assert_eq!(empty, "# Memory\n");
+        let guidance = crate::memory_proposal::Checked {
+            kind: hatchling_memory::MemoryKind::Guidance,
+            ..crate::memory_proposal::Checked::owner("Keep answers short.")
+        };
+        keep(
+            &config,
+            &guidance,
+            Some("confirm-1"),
+            &ProposedIn::default(),
+            10,
+        )
+        .unwrap();
+        keep(
+            &config,
+            &crate::memory_proposal::Checked::owner("Pepper is the owner's cat."),
+            Some("confirm-2"),
+            &ProposedIn::default(),
+            20,
+        )
+        .unwrap();
+        let (text, version) = read().unwrap();
+        assert_ne!(version, empty_version);
+        let listed = listing(handle_kept_op(&config, &KeptOp::List));
+        let id_of = |words: &str| {
+            listed
+                .iter()
+                .find(|kept| kept.content == words)
+                .unwrap()
+                .id
+                .clone()
+        };
+        assert_eq!(
+            text,
+            format!(
+                "# Memory\n\n## About you\n\n- Pepper is the owner's cat. <!-- m:{} -->\n\n## How you want it to work\n\n- Keep answers short. <!-- m:{} -->\n",
+                id_of("Pepper is the owner's cat."),
+                id_of("Keep answers short.")
+            )
+        );
+        // Read again with nothing changed: the same.
+        assert_eq!(read().unwrap(), (text, version.clone()));
+        // Forgotten, it's gone from the document, and the version moves.
+        assert_eq!(
+            handle_kept_op(
+                &config,
+                &KeptOp::Forget {
+                    id: id_of("Keep answers short.")
+                }
+            ),
+            KeptResult::Forgotten
+        );
+        let (after, after_version) = read().unwrap();
+        assert!(!after.contains("Keep answers short."), "{after}");
+        assert_ne!(after_version, version);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

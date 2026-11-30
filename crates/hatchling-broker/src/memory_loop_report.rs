@@ -36,7 +36,8 @@ pub fn handle(config: &Config, key: &dyn OpensStores, op: &KeptOp) -> KeptResult
         | KeptOp::Forget { .. }
         | KeptOp::Confirm { .. }
         | KeptOp::Mode
-        | KeptOp::SetMode { .. } => return crate::memory_keep::handle_kept_op(config, op),
+        | KeptOp::SetMode { .. }
+        | KeptOp::Document => return crate::memory_keep::handle_kept_op(config, op),
     };
     if config.memory.root.as_os_str().is_empty() {
         return KeptResult::Off;

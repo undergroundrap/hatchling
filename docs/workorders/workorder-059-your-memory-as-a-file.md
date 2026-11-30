@@ -1,6 +1,6 @@
 # WO-059: Your memory as a file
 
-**Status:** QUEUED
+**Status:** IN-PROGRESS
 **Area:** `crates/hatchling-broker` (the document, its parse and its apply), `crates/hatchling-core` (the UI ops), `frontend/` (the identity panel's MEMORY cover, the Markdown editor in the live app)
 **Issue:** [#853](https://github.com/undergroundrap/hatchling/issues/853)
 **Trust boundary:** yes (the owner's memory written from the app)
@@ -50,6 +50,8 @@ The broker owns both the document and its reading. The app sends only the edited
 - **It applies all or nothing:** a refused bullet refuses the save, and says which and why.
 
 ### Wire shape (for the maintainer's approval)
+
+Written as v23. #857 took v23 first, so `document` is v24 (slice 1), and `save_document` the next version (slice 2).
 
 ```text
 UI schema v23:
@@ -121,6 +123,8 @@ The usual:
 ## Evidence
 
 Each slice commits its evidence under `docs/evidence/`.
+
+- Slice 1, read: [wo059-read.md](../evidence/wo059-read.md).
 
 ## Notes
 

@@ -5749,6 +5749,19 @@
             "op"
           ],
           "type": "object"
+        },
+        {
+          "description": "Read the owner's memory as one Markdown document (v24, WO-059):\nwhat the agent is given about them, by kind, each bullet with its\nmemory's reference. The owner's alone.",
+          "properties": {
+            "op": {
+              "const": "document",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -5835,6 +5848,29 @@
           "required": [
             "result",
             "report"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The owner's memory as one Markdown document (v24, WO-059).",
+          "properties": {
+            "result": {
+              "const": "document",
+              "type": "string"
+            },
+            "text": {
+              "description": "It: a `# Memory` title, a `## ` heading for each kind kept, and\na bullet for each memory, ending with its reference,\n`<!-- m:user/<id> -->`.",
+              "type": "string"
+            },
+            "version": {
+              "description": "A fingerprint of the memories it was made from: any change to\nthem changes it.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "text",
+            "version"
           ],
           "type": "object"
         },
@@ -17725,7 +17761,7 @@
       "frontend_newer": "frontend v{frontend} needs broker ≥ v{frontend}; broker is v{backend} — restart the broker to update"
     },
     "session_protocol": 40,
-    "ui_schema_version": 23
+    "ui_schema_version": 24
   },
   "x-roots": {
     "ActivityEvent": {

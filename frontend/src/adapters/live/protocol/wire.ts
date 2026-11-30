@@ -2882,6 +2882,18 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                     "op"
                 ],
                 "type": "object"
+            },
+            {
+                "properties": {
+                    "op": {
+                        "const": "document",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "op"
+                ],
+                "type": "object"
             }
         ]
     },
@@ -2959,6 +2971,26 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                 "required": [
                     "result",
                     "report"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "result": {
+                        "const": "document",
+                        "type": "string"
+                    },
+                    "text": {
+                        "type": "string"
+                    },
+                    "version": {
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result",
+                    "text",
+                    "version"
                 ],
                 "type": "object"
             },

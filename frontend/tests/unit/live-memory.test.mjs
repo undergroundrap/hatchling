@@ -4,6 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { LiveMemory, detailOf, entryOf, loopSaid, since, titleOf } from '../../dist/app/adapters/live/memory.js';
+import { readable } from '../../dist/app/session/memory.js';
 process.env.TZ = 'UTC';
 /** A client that answers each request from a script, and records it. */
 class FakeClient {
@@ -300,4 +301,50 @@ test('the memory loop\'s time is read from the computer\'s clock by default', as
     const live = new LiveMemory(client, () => { }, () => 'r1');
     await live.setLoop(true);
     assert.deepEqual(live.loop(), { kind: 'read', on: true, said: 'Tidied 2 hours ago: merged 1.' });
+});
+test('the owner\'s memory is read as one document when asked, and each answer is said (WO-059)', async () => {
+    const text = '# Memory\n\n## About you\n\n- Pepper is the owner\'s cat. <!-- m:user/m2 -->\n';
+    const { client, live, changes } = surface([
+        memory({ result: 'document', text, version: 'v1' }),
+        memory({ result: 'off' }),
+        memory({ result: 'failed' }),
+        { kind: 'unsent', detail: 'Not connected.' },
+    ]);
+    assert.deepEqual(live.memoryDocument(), { kind: 'unread' });
+    assert.deepEqual(await live.readDocument(), { kind: 'read', text, version: 'v1' });
+    assert.deepEqual(client.sent.at(-1), { action: 'manage_memory', op: { op: 'document' } });
+    assert.deepEqual(live.memoryDocument(), { kind: 'read', text, version: 'v1' });
+    assert.deepEqual(await live.readDocument(), { kind: 'off' });
+    assert.deepEqual(await live.readDocument(), { kind: 'failed' });
+    assert.deepEqual(await live.readDocument(), { kind: 'failed' });
+    assert.equal(changes(), 4);
+});
+test('the newest memory\'s day is the cover\'s date: none when nothing is kept, or memory is off (WO-059)', async () => {
+    const { live } = surface([
+        listed(kept('user/a', 'A', true, { kept_at: AT - 86400 * 3 }), kept('user/b', 'B', true, { kept_at: AT })),
+        listed(),
+        listed(kept('user/a', 'A')),
+        memory({ result: 'off' }),
+    ]);
+    assert.equal(live.newest(), null);
+    await live.refresh();
+    assert.equal(live.newest(), 'Nov 3, 2026');
+    await live.refresh();
+    assert.equal(live.newest(), null);
+    await live.refresh();
+    assert.equal(live.newest(), 'Nov 3, 2026');
+    await live.refresh();
+    assert.equal(live.newest(), null);
+});
+test('a change answered with the document is said as unexpected', async () => {
+    const { live } = surface([memory({ result: 'document', text: '# Memory\n', version: 'v' })]);
+    assert.match((await live.forget('user/a')).message, /answered with something else/);
+});
+test('the document reads without its references, and says when nothing is kept (WO-059)', () => {
+    assert.equal(readable('# Memory\n\n## About you\n\n- Pepper is a cat. <!-- m:user/m2 -->\n- Two lines.\n  The second. <!-- m:user/m_3-x -->\n'), '# Memory\n\n## About you\n\n- Pepper is a cat.\n- Two lines.\n  The second.\n');
+    // Only a reference's exact shape, at a line's end: anything else is the memory's words.
+    for (const kept of ['- See <!-- m:user/a --> here.\n', '- <!-- m:user/a b -->\n', '- <!-- x:user/a -->\n', '- <!--m:user/a-->\n', `- <!-- m:user/${'a'.repeat(129)} -->\n`]) {
+        assert.equal(readable(`# Memory\n\n${kept}`), `# Memory\n\n${kept}`, kept);
+    }
+    assert.equal(readable('# Memory\n'), '# Memory\n\nNothing kept yet.\n');
 });

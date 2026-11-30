@@ -44,6 +44,10 @@ export interface MarkdownDocument {
     content(): string;
     about?: string;
     save(content: string, original: string): Promise<boolean>;
+    /** Only read: no Edit, no formatting (WO-059 slice 1). */
+    readOnly?: boolean;
+    /** What the read view shows of the source, when it isn't all of it (WO-059: a bullet's hidden reference). */
+    shown?(content: string): string;
 }
 /** Direct Markdown editing with a read view. Unsaved drafts survive closing/switching in this session. */
 export function createMarkdownEditor(ctx: AppContext, document: MarkdownDocument): {
@@ -102,7 +106,9 @@ export function createMarkdownEditor(ctx: AppContext, document: MarkdownDocument
             control.addEventListener('pointerdown', (event) => { remember(); event.preventDefault(); });
             tools.append(control);
         }
-        toolbar.append(tools);
+        // Only read, there's nothing to format: a format would start an edit.
+        if (!document.readOnly)
+            toolbar.append(tools);
         if (draft.editing) {
             toolbar.append(button('Cancel edits', () => { draft.value = document.content(); draft.original = draft.value; draft.editing = false; draw(); }, { variant: 'ghost' }), button(saving ? 'Saving…' : 'Save document', () => {
                 if (saving)
@@ -122,7 +128,7 @@ export function createMarkdownEditor(ctx: AppContext, document: MarkdownDocument
                 }).catch(() => { saving = false; ctx.toast('The document could not be saved. Your draft is still here.', true); draw(); });
             }, { variant: 'primary', disabled: saving }));
         }
-        else if (!document.compactToolbar)
+        else if (!document.compactToolbar && !document.readOnly)
             toolbar.append(button('Edit document', () => { draft.editing = true; draw(); input?.focus({ preventScroll: true }); }, { variant: 'ghost', icon: 'edit' }));
         const paper = h('div', { class: 'editor-reading-column' });
         if (document.about)
@@ -146,7 +152,7 @@ export function createMarkdownEditor(ctx: AppContext, document: MarkdownDocument
         }
         else {
             input = null;
-            paper.append(markdown(draft.value, true, { openArtifact: (id) => ctx.openArtifact(id) }));
+            paper.append(markdown(document.shown ? document.shown(draft.value) : draft.value, true, { openArtifact: (id) => ctx.openArtifact(id) }));
         }
         root.replaceChildren(paper);
     };

@@ -1,7 +1,38 @@
 import { menu } from '../../components/ui.js';
+import { readable } from '../../session/memory.js';
 import { identityDocumentId } from '../../presentation/format.js';
 import type { AppContext } from '../../app/context.js';
 import { createMarkdownEditor } from './markdown-editor.js';
+/** What the MEMORY file says of itself: not part of the file. */
+const MEMORY_ABOUT = '**About this file.** Everything Hatchling gives the agent about you, by kind, as one file. To forget a memory, approve one that waits, or say whether memory is automatic, open the Memory page. This note is not part of the file.';
+/** Why the MEMORY file can't be opened, when it can't. */
+const UNREAD = { off: 'Hatchling keeps no memory on this install: its configuration doesn’t give it a place (HATCHLING_MEMORY_DIR).', failed: 'Hatchling couldn’t read your memory just now. Try again in a moment.', unread: 'Hatchling hasn’t read your memory yet.' } as const;
+/**
+ * The owner's memory as one file (WO-059 slice 1), read from Hatchling
+ * each time it's opened: to read and download, not yet to edit.
+ */
+export async function openMemoryFile(ctx: AppContext): Promise<void> {
+    const port = ctx.memoryDetails;
+    if (!port)
+        return;
+    const read = await port.readDocument();
+    if (read.kind !== 'read') {
+        ctx.toast(UNREAD[read.kind], true);
+        return;
+    }
+    const editor = createMarkdownEditor(ctx, {
+        key: `memory-file:${read.version}`, label: 'MEMORY', readOnly: true, shown: readable,
+        content: () => read.text,
+        about: MEMORY_ABOUT,
+        save: () => Promise.resolve(false),
+    });
+    const ref = ctx.dock.open('MEMORY.md', editor.root, 'memory-dock memory-file-dock');
+    ref.element.querySelector('.dock-header-actions')?.before(editor.toolbar);
+    const actions = ref.element.querySelector('.dock-header-actions');
+    actions?.prepend(menu('Document options', [
+        { label: 'Download Markdown', icon: 'download', action: () => { void ctx.run({ type: 'support.download', title: 'MEMORY', body: readable(read.text) }); } },
+    ]));
+}
 export function openMemoryViewer(ctx: AppContext, id: string): void {
     const entry = ctx.state.memory.find((note) => note.id === id);
     if (!entry) {
