@@ -782,7 +782,7 @@ pub fn handle_kept_op(config: &Config, op: &KeptOp) -> KeptResult {
         }
         // The memory loop's are answered with the schedule store's key
         // (`memory_loop_report::handle`), which this has no way to open.
-        KeptOp::Loop | KeptOp::SetLoop { .. } | KeptOp::RunLoop => {
+        KeptOp::Loop | KeptOp::SetLoop { .. } | KeptOp::RunLoop | KeptOp::SaveDocument { .. } => {
             tracing::error!("the memory loop was asked about without the schedule store's key");
             return KeptResult::Failed;
         }
@@ -805,6 +805,7 @@ pub fn handle_kept_op(config: &Config, op: &KeptOp) -> KeptResult {
         | KeptOp::Loop
         | KeptOp::SetLoop { .. }
         | KeptOp::RunLoop
+        | KeptOp::SaveDocument { .. }
         | KeptOp::List => list(&store, &principal, now),
         KeptOp::Document => crate::memory_document::document(&store, &principal, now),
         KeptOp::Forget { id } => {
@@ -906,6 +907,9 @@ fn kept_of(
         .as_ref()
         .map_or(hatchling_core::ui::KeptFrom::NotRecorded, |record| {
             match (&record.chat, &record.run) {
+                _ if record.words == hatchling_memory::Words::Owner => {
+                    hatchling_core::ui::KeptFrom::Edit
+                }
                 (Some(chat), _) => hatchling_core::ui::KeptFrom::Chat { chat: chat.clone() },
                 (None, Some(_)) => hatchling_core::ui::KeptFrom::Run,
                 (None, None) => hatchling_core::ui::KeptFrom::Approval,
@@ -1618,6 +1622,10 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
             | KeptResult::Confirmed
             | KeptResult::Mode { .. }
             | KeptResult::Loop { .. }
+            | KeptResult::WouldSave { .. }
+            | KeptResult::Saved { .. }
+            | KeptResult::ChangedSince { .. }
+            | KeptResult::NotSaved { .. }
             | KeptResult::NotFound
             | KeptResult::Off
             | KeptResult::Failed => None,

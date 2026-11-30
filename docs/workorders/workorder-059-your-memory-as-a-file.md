@@ -51,7 +51,7 @@ The broker owns both the document and its reading. The app sends only the edited
 
 ### Wire shape (for the maintainer's approval)
 
-Written as v23. #857 took v23 first, so `document` is v24 (slice 1), and `save_document` the next version (slice 2).
+Written as v23. #857 took v23 first, so `document` is v24 (slice 1), and `save_document` v25 (slice 2). As built, a save that isn't applied is answered `not_saved`, not `refused`, so it isn't mistaken for the API's own refusal of an action; and it's bounded at 48 KiB of text, inside one frame of the local API (#863).
 
 ```text
 UI schema v23:
@@ -125,6 +125,7 @@ The usual:
 Each slice commits its evidence under `docs/evidence/`.
 
 - Slice 1, read: [wo059-read.md](../evidence/wo059-read.md).
+- Slice 2, write: [wo059-write.md](../evidence/wo059-write.md).
 
 ## Notes
 

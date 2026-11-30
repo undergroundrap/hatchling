@@ -5620,6 +5620,19 @@
             "from"
           ],
           "type": "object"
+        },
+        {
+          "description": "The owner wrote it, in their memory file (v25, WO-059).",
+          "properties": {
+            "from": {
+              "const": "edit",
+              "type": "string"
+            }
+          },
+          "required": [
+            "from"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -5762,6 +5775,34 @@
             "op"
           ],
           "type": "object"
+        },
+        {
+          "description": "Save the owner's edit of it (v25, WO-059): applied all or nothing,\nand only when `version` is the document's now. Unconfirmed, it says\nwhat it would do and changes nothing. The owner's alone.",
+          "properties": {
+            "confirm": {
+              "description": "Whether to apply it: false asks what it would do.",
+              "type": "boolean"
+            },
+            "op": {
+              "const": "save_document",
+              "type": "string"
+            },
+            "text": {
+              "description": "The document as they edited it.",
+              "type": "string"
+            },
+            "version": {
+              "description": "The version of the document they edited.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "text",
+            "version",
+            "confirm"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -5871,6 +5912,132 @@
             "result",
             "text",
             "version"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "What a save would do, unconfirmed (v25): nothing is changed.",
+          "properties": {
+            "changed": {
+              "description": "The memories whose words or kind it changes.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "forgotten": {
+              "description": "The memories it forgets.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kept": {
+              "description": "The new memories it keeps.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "result": {
+              "const": "would_save",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "kept",
+            "changed",
+            "forgotten"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The save is applied (v25).",
+          "properties": {
+            "changed": {
+              "description": "The memories whose words or kind changed.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "forgotten": {
+              "description": "The memories forgotten.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kept": {
+              "description": "The new memories kept.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "result": {
+              "const": "saved",
+              "type": "string"
+            },
+            "text": {
+              "description": "The document now.",
+              "type": "string"
+            },
+            "version": {
+              "description": "Its version now.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "kept",
+            "changed",
+            "forgotten",
+            "text",
+            "version"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The memories changed since the version saved from (v25): nothing\nis applied. The document as it is now.",
+          "properties": {
+            "result": {
+              "const": "changed_since",
+              "type": "string"
+            },
+            "text": {
+              "description": "It.",
+              "type": "string"
+            },
+            "version": {
+              "description": "Its version.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "text",
+            "version"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The save isn't applied, and nothing is (v25).",
+          "properties": {
+            "bullet": {
+              "description": "The bullet it's about, from 1; 0 for another line.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "reason": {
+              "description": "Why, in the owner's terms: never a secret's value.",
+              "type": "string"
+            },
+            "result": {
+              "const": "not_saved",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "bullet",
+            "reason"
           ],
           "type": "object"
         },
@@ -17761,7 +17928,7 @@
       "frontend_newer": "frontend v{frontend} needs broker ≥ v{frontend}; broker is v{backend} — restart the broker to update"
     },
     "session_protocol": 40,
-    "ui_schema_version": 24
+    "ui_schema_version": 25
   },
   "x-roots": {
     "ActivityEvent": {

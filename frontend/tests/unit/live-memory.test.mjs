@@ -348,3 +348,41 @@ test('the document reads without its references, and says when nothing is kept (
     }
     assert.equal(readable('# Memory\n'), '# Memory\n\nNothing kept yet.\n');
 });
+test('the MEMORY file is saved or previewed by the broker, and each answer is said (WO-059)', async () => {
+    const after = '# Memory\n\n## About you\n\n- New. <!-- m:user/n -->\n';
+    const { client, live, changes } = surface([
+        memory({ result: 'would_save', kept: 1, changed: 2, forgotten: 3 }),
+        memory({ result: 'saved', kept: 1, changed: 0, forgotten: 0, text: after, version: 'v2' }),
+        listed(kept('user/n', 'New.')),
+        memory({ result: 'changed_since', text: after, version: 'v3' }),
+        memory({ result: 'not_saved', bullet: 2, reason: 'why' }),
+        memory({ result: 'failed' }),
+        { kind: 'unsent', detail: 'Not connected.' },
+        memory({ result: 'listed', kept: [] }),
+    ]);
+    assert.deepEqual(await live.saveDocument('t', 'v1', false), { kind: 'would', kept: 1, changed: 2, forgotten: 3 });
+    assert.deepEqual(client.sent.at(-1), { action: 'manage_memory', op: { op: 'save_document', text: 't', version: 'v1', confirm: false } });
+    const before = changes();
+    assert.deepEqual(await live.saveDocument('t', 'v1', true), { kind: 'saved', kept: 1, changed: 0, forgotten: 0, text: after, version: 'v2' });
+    assert.deepEqual(client.sent.at(-1), { action: 'manage_memory', op: { op: 'list' } }, 'saved, what is kept is read again');
+    assert.deepEqual(live.memoryDocument(), { kind: 'read', text: after, version: 'v2' });
+    assert.ok(changes() > before);
+    assert.deepEqual(await live.saveDocument('t', 'v2', true), { kind: 'changed_since', text: after, version: 'v3' });
+    assert.deepEqual(live.memoryDocument(), { kind: 'read', text: after, version: 'v3' });
+    assert.deepEqual(await live.saveDocument('t', 'v3', false), { kind: 'not_saved', bullet: 2, reason: 'why' });
+    assert.deepEqual(await live.saveDocument('t', 'v3', false), { kind: 'failed', message: 'Hatchling couldn’t change your memory. Its log says why.' });
+    assert.deepEqual(await live.saveDocument('t', 'v3', false), { kind: 'failed', message: 'Not connected.' });
+    assert.match((await live.saveDocument('t', 'v3', false)).message, /answered with something else/);
+});
+test('any save answer to another change is said as unexpected, and a memory written in the file says so', async () => {
+    const { live } = surface([
+        memory({ result: 'would_save', kept: 0, changed: 0, forgotten: 0 }),
+        memory({ result: 'saved', kept: 0, changed: 0, forgotten: 0, text: '', version: '' }),
+        memory({ result: 'changed_since', text: '', version: '' }),
+        memory({ result: 'not_saved', bullet: 0, reason: '' }),
+    ]);
+    for (let i = 0; i < 4; i++)
+        assert.match((await live.forget('user/a')).message, /answered with something else/);
+    assert.equal(detailOf(kept('user/e', 'Mine.', true, { from: { from: 'edit' } })).origin, 'Written by you in your MEMORY file');
+    assert.equal(entryOf(kept('user/e', 'Mine.', true, { from: { from: 'edit' } })).date, 'Written by you, Nov 3, 2026');
+});

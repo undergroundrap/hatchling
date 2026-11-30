@@ -3,7 +3,7 @@
 // connection opens and when an approval is decided, and forgotten from the
 // Memory page. The list is the broker's, never this app's guess.
 import type { CommandResult, MemoryEntry } from '../../protocol/models.js';
-import type { MemoryDetail, MemoryDetailsPort, MemoryDocumentView, MemoryListView, MemoryLoopView, MemoryModeView } from '../../session/memory.js';
+import type { MemoryDetail, MemoryDetailsPort, MemoryDocumentView, MemoryListView, MemoryLoopView, MemoryModeView, MemorySave } from '../../session/memory.js';
 import type { LiveClient } from './client.js';
 import type { Kept, KeptOp, KeptResult, LoopReport, UiEvent } from './protocol/generated.js';
 const FORGOTTEN = 'Forgotten. The agent isn’t given it any more.';
@@ -56,7 +56,7 @@ export function loopSaid(report: LoopReport, now: number): string {
     // needed changing" (#857).
     return `${lead}Tidied ${since(last, now)}: ${did.length === 0 ? 'nothing changed' : did.join(', ')}.`;
 }
-const SAID: Readonly<Record<Exclude<KeptResult['result'], 'listed' | 'forgotten' | 'confirmed' | 'mode' | 'loop' | 'document'>, string>> = {
+const SAID: Readonly<Record<Exclude<KeptResult['result'], 'listed' | 'forgotten' | 'confirmed' | 'mode' | 'loop' | 'document' | 'would_save' | 'saved' | 'changed_since' | 'not_saved'>, string>> = {
     not_found: 'That was no longer kept.',
     off: 'Hatchling keeps no memory on this install: its configuration doesn’t give it a place (HATCHLING_MEMORY_DIR).',
     failed: 'Hatchling couldn’t change your memory. Its log says why.',
@@ -81,7 +81,7 @@ export function entryOf(kept: Kept): MemoryEntry {
         kind: 'memory',
         title: titleOf(kept.content),
         body: kept.content,
-        date: kept.kept_by === 'automatic' ? `Kept automatically, ${day}` : kept.approved ? `Approved by you, ${day}` : `Kept ${day}`,
+        date: kept.kept_by === 'automatic' ? `Kept automatically, ${day}` : kept.from?.from === 'edit' ? `Written by you, ${day}` : kept.approved ? `Approved by you, ${day}` : `Kept ${day}`,
         closeness: 0,
     };
 }
@@ -104,6 +104,7 @@ function originOf(kept: Kept): string {
         case 'run': return 'Asked to remember by a scheduled run';
         case 'approval': return 'Approved by you';
         case 'not_recorded': return 'Where it came from isn’t recorded';
+        case 'edit': return 'Written by you in your MEMORY file';
     }
 }
 /** What the Memory page says of a kept memory beyond its words. */
@@ -214,6 +215,28 @@ export class LiveMemory implements MemoryDetailsPort {
     newest(): string | null {
         return this.#newest;
     }
+    /** The owner's edit of the MEMORY file, saved or previewed by the broker (WO-059 slice 2). */
+    async saveDocument(text: string, version: string, confirm: boolean): Promise<MemorySave> {
+        const outcome = await this.#change({ op: 'save_document', text, version, confirm });
+        if (typeof outcome === 'string')
+            return { kind: 'failed', message: outcome };
+        switch (outcome.result) {
+            case 'would_save':
+                return { kind: 'would', kept: outcome.kept, changed: outcome.changed, forgotten: outcome.forgotten };
+            case 'saved':
+                this.#document = { kind: 'read', text: outcome.text, version: outcome.version };
+                await this.refresh();
+                return { kind: 'saved', kept: outcome.kept, changed: outcome.changed, forgotten: outcome.forgotten, text: outcome.text, version: outcome.version };
+            case 'changed_since':
+                this.#document = { kind: 'read', text: outcome.text, version: outcome.version };
+                this.#changed();
+                return { kind: 'changed_since', text: outcome.text, version: outcome.version };
+            case 'not_saved':
+                return { kind: 'not_saved', bullet: outcome.bullet, reason: outcome.reason };
+            default:
+                return { kind: 'failed', message: this.#says(outcome) };
+        }
+    }
     /** The memory loop's report, in the page's words. */
     #loopOf(report: LoopReport): MemoryLoopView {
         return { kind: 'read', on: report.on, said: loopSaid(report, this.#now()) };
@@ -309,6 +332,10 @@ export class LiveMemory implements MemoryDetailsPort {
             case 'mode':
             case 'loop':
             case 'document':
+            case 'would_save':
+            case 'saved':
+            case 'changed_since':
+            case 'not_saved':
                 return UNEXPECTED;
         }
     }

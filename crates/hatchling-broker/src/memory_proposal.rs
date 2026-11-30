@@ -212,6 +212,33 @@ pub fn check(asked: &Asked<'_>, now_secs: u64) -> Result<Checked, Unfit> {
     })
 }
 
+/// The owner's own words, of `kind`, as their memory file saves them
+/// (WO-059): checked as the agent's are, not empty, within their bound,
+/// with no control characters but line breaks, and naming no day relative
+/// to today. Unlike the agent's, they needn't say why: the owner decides.
+///
+/// # Errors
+///
+/// Why they can't be kept, in the owner's terms.
+pub(crate) fn check_owners(content: &str, kind: MemoryKind) -> Result<Checked, Unfit> {
+    let content = content.trim();
+    if !fit_text(content, MAX_PROPOSAL_BYTES) {
+        return Err(Unfit::Words);
+    }
+    if let Some(phrase) = relative_date(content) {
+        return Err(Unfit::Dated(phrase));
+    }
+    Ok(Checked {
+        content: content.to_owned(),
+        kind,
+        why: None,
+        how_to_apply: None,
+        check_by: None,
+        absence: false,
+        supersedes: None,
+    })
+}
+
 /// What the agent is told.
 fn said(why: &str) -> Unfit {
     Unfit::Said(why.to_owned())

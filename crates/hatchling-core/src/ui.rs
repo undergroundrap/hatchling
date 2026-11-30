@@ -122,7 +122,10 @@ pub use surfaces::{
 /// kept memory's `loop_asked`.
 /// 24: the owner's memory as one document (WO-059 slice 1):
 /// `manage_memory`'s `document`, answered `document`.
-pub const UI_SCHEMA_VERSION: u16 = 24;
+/// 25: the owner saves it (WO-059 slice 2): `manage_memory`'s
+/// `save_document`, answered `would_save`, `saved`, `changed_since` or
+/// `not_saved`; a kept memory's `from` may be `edit`.
+pub const UI_SCHEMA_VERSION: u16 = 25;
 
 /// The incompatibility sentence when the frontend is newer than the
 /// backend. `{frontend}` and `{backend}` are replaced by the versions.
@@ -1508,6 +1511,17 @@ pub enum KeptOp {
     /// what the agent is given about them, by kind, each bullet with its
     /// memory's reference. The owner's alone.
     Document,
+    /// Save the owner's edit of it (v25, WO-059): applied all or nothing,
+    /// and only when `version` is the document's now. Unconfirmed, it says
+    /// what it would do and changes nothing. The owner's alone.
+    SaveDocument {
+        /// The document as they edited it.
+        text: String,
+        /// The version of the document they edited.
+        version: String,
+        /// Whether to apply it: false asks what it would do.
+        confirm: bool,
+    },
 }
 
 /// Whether what the agent asks to remember is kept at once (WO-057): the
@@ -1551,6 +1565,8 @@ pub enum KeptFrom {
     Approval,
     /// Kept before records were: where it came from isn't recorded.
     NotRecorded,
+    /// The owner wrote it, in their memory file (v25, WO-059).
+    Edit,
 }
 
 /// One thing the agent is given from the owner's memory.
@@ -1667,6 +1683,43 @@ pub enum KeptResult {
         /// A fingerprint of the memories it was made from: any change to
         /// them changes it.
         version: String,
+    },
+    /// What a save would do, unconfirmed (v25): nothing is changed.
+    WouldSave {
+        /// The new memories it keeps.
+        kept: u32,
+        /// The memories whose words or kind it changes.
+        changed: u32,
+        /// The memories it forgets.
+        forgotten: u32,
+    },
+    /// The save is applied (v25).
+    Saved {
+        /// The new memories kept.
+        kept: u32,
+        /// The memories whose words or kind changed.
+        changed: u32,
+        /// The memories forgotten.
+        forgotten: u32,
+        /// The document now.
+        text: String,
+        /// Its version now.
+        version: String,
+    },
+    /// The memories changed since the version saved from (v25): nothing
+    /// is applied. The document as it is now.
+    ChangedSince {
+        /// It.
+        text: String,
+        /// Its version.
+        version: String,
+    },
+    /// The save isn't applied, and nothing is (v25).
+    NotSaved {
+        /// The bullet it's about, from 1; 0 for another line.
+        bullet: u32,
+        /// Why, in the owner's terms: never a secret's value.
+        reason: String,
     },
     /// Nothing kept has the id.
     NotFound,
@@ -2999,7 +3052,7 @@ mod tests {
                 &expected,
             );
         }
-        assert_eq!(UI_SCHEMA_VERSION, 24);
+        assert_eq!(UI_SCHEMA_VERSION, 25);
     }
 
     /// A batch card's items on the wire (WO-055, v15): each memory's fields
@@ -4944,6 +4997,64 @@ mod tests {
             &json!({"id": "kept-1", "content": "x", "kept_at": 1, "approved": false,
                     "from": {"from": "run"}, "kept_by": "automatic",
                     "merged": ["Pepper is a cat.", "Their cat is Pepper."]}),
+        );
+    }
+
+    /// v25 (WO-059): the owner saves their memory file, and each answer.
+    #[test]
+    fn the_memory_files_save_has_its_wire_form() {
+        pinned(
+            &UiAction::ManageMemory {
+                op: KeptOp::SaveDocument {
+                    text: s("# Memory\n"),
+                    version: s("ab12"),
+                    confirm: false,
+                },
+            },
+            &json!({"action": "manage_memory", "op": {"op": "save_document", "text": "# Memory\n", "version": "ab12", "confirm": false}}),
+        );
+        for (outcome, expected) in [
+            (
+                KeptResult::WouldSave {
+                    kept: 1,
+                    changed: 2,
+                    forgotten: 3,
+                },
+                json!({"result": "would_save", "kept": 1, "changed": 2, "forgotten": 3}),
+            ),
+            (
+                KeptResult::Saved {
+                    kept: 1,
+                    changed: 0,
+                    forgotten: 0,
+                    text: s("# Memory\n"),
+                    version: s("cd34"),
+                },
+                json!({"result": "saved", "kept": 1, "changed": 0, "forgotten": 0, "text": "# Memory\n", "version": "cd34"}),
+            ),
+            (
+                KeptResult::ChangedSince {
+                    text: s("# Memory\n"),
+                    version: s("ef56"),
+                },
+                json!({"result": "changed_since", "text": "# Memory\n", "version": "ef56"}),
+            ),
+            (
+                KeptResult::NotSaved {
+                    bullet: 2,
+                    reason: s("it says the same as bullet 1"),
+                },
+                json!({"result": "not_saved", "bullet": 2, "reason": "it says the same as bullet 1"}),
+            ),
+        ] {
+            pinned(
+                &UiActionResult::Memory { outcome },
+                &json!({"result": "memory", "outcome": expected}),
+            );
+        }
+        assert_eq!(
+            serde_json::to_value(KeptFrom::Edit).unwrap(),
+            json!({"from": "edit"})
         );
     }
 

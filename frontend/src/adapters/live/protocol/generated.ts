@@ -2,7 +2,7 @@
 // generated from hatchling-core by `cargo run -p hatchling-dev -- protocol-schema --write`.
 // Do not edit: regenerate with `npm run protocol:generate`. `npm run protocol:check` fails on drift.
 /** The frontend protocol version this build speaks. */
-export const UI_SCHEMA_VERSION = 24;
+export const UI_SCHEMA_VERSION = 25;
 /** The broker session protocol version the schema was generated at. */
 export const SESSION_PROTOCOL_VERSION = 40;
 /** The mismatch sentence when this frontend is the newer side. */
@@ -2299,6 +2299,8 @@ export type KeptFrom = {
     readonly from: 'approval';
 } | {
     readonly from: 'not_recorded';
+} | {
+    readonly from: 'edit';
 };
 /**
  * An operation on what the agent is given from the owner's memory, from
@@ -2338,6 +2340,20 @@ export type KeptOp = {
     readonly op: 'run_loop';
 } | {
     readonly op: 'document';
+} | {
+    /**
+     * Whether to apply it: false asks what it would do.
+     */
+    readonly confirm: boolean;
+    readonly op: 'save_document';
+    /**
+     * The document as they edited it.
+     */
+    readonly text: string;
+    /**
+     * The version of the document they edited.
+     */
+    readonly version: string;
 };
 /**
  * The result of a [`KeptOp`].
@@ -2377,6 +2393,62 @@ export type KeptResult = {
      * them changes it.
      */
     readonly version: string;
+} | {
+    /**
+     * The memories whose words or kind it changes.
+     */
+    readonly changed: number;
+    /**
+     * The memories it forgets.
+     */
+    readonly forgotten: number;
+    /**
+     * The new memories it keeps.
+     */
+    readonly kept: number;
+    readonly result: 'would_save';
+} | {
+    /**
+     * The memories whose words or kind changed.
+     */
+    readonly changed: number;
+    /**
+     * The memories forgotten.
+     */
+    readonly forgotten: number;
+    /**
+     * The new memories kept.
+     */
+    readonly kept: number;
+    readonly result: 'saved';
+    /**
+     * The document now.
+     */
+    readonly text: string;
+    /**
+     * Its version now.
+     */
+    readonly version: string;
+} | {
+    readonly result: 'changed_since';
+    /**
+     * It.
+     */
+    readonly text: string;
+    /**
+     * Its version.
+     */
+    readonly version: string;
+} | {
+    /**
+     * The bullet it's about, from 1; 0 for another line.
+     */
+    readonly bullet: number;
+    /**
+     * Why, in the owner's terms: never a secret's value.
+     */
+    readonly reason: string;
+    readonly result: 'not_saved';
 } | {
     readonly result: 'not_found';
 } | {

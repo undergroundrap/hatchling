@@ -70,6 +70,46 @@ export type MemoryDocumentView = {
     /** Which memories it was made from. */
     readonly version: string;
 };
+/** What a save of the MEMORY file came to (WO-059 slice 2). */
+export type MemorySave = {
+    /** Unconfirmed: what it would do. Nothing changed. */
+    readonly kind: 'would';
+    readonly kept: number;
+    readonly changed: number;
+    readonly forgotten: number;
+} | {
+    /** Applied: the document as it now is. */
+    readonly kind: 'saved';
+    readonly kept: number;
+    readonly changed: number;
+    readonly forgotten: number;
+    readonly text: string;
+    readonly version: string;
+} | {
+    /** The memories changed since the version saved from: nothing applied. The document as it now is. */
+    readonly kind: 'changed_since';
+    readonly text: string;
+    readonly version: string;
+} | {
+    /** Not applied, nor anything: the bullet it's about (0 for another line), and why. */
+    readonly kind: 'not_saved';
+    readonly bullet: number;
+    readonly reason: string;
+} | {
+    /** No answer, or another: nothing is known to be saved. */
+    readonly kind: 'failed';
+    readonly message: string;
+};
+/** What a save would do, in the page's words: "Keep 1, change 2, forget 1". */
+export function saveSaid(save: {
+    readonly kept: number;
+    readonly changed: number;
+    readonly forgotten: number;
+}): string {
+    const parts = [[save.kept, 'keep'], [save.changed, 'change'], [save.forgotten, 'forget']] as const;
+    const said = parts.filter(([n]) => n > 0).map(([n, verb]) => `${verb} ${n}`).join(', ');
+    return said === '' ? 'Nothing to change' : `${said.charAt(0).toUpperCase()}${said.slice(1)}`;
+}
 /** A bullet's reference to its memory, as the document ends each bullet with it. */
 const REFERENCE = / ?<!-- m:[a-z]+\/[A-Za-z0-9_-]{1,128} -->(?=\n|$)/gu;
 /**
@@ -112,4 +152,6 @@ export interface MemoryDetailsPort {
     readDocument(): Promise<MemoryDocumentView>;
     /** The day the newest memory was kept, in the page's words: none when nothing is, or it isn't read. */
     newest(): string | null;
+    /** Save the owner's edit of the MEMORY file, made from `version`: unconfirmed, what it would do. Only their own click asks. */
+    saveDocument(text: string, version: string, confirm: boolean): Promise<MemorySave>;
 }

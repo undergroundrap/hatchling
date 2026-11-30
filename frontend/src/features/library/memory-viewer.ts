@@ -1,15 +1,75 @@
-import { menu } from '../../components/ui.js';
-import { readable } from '../../session/memory.js';
+import { h } from '../../components/dom.js';
+import { markdown, menu } from '../../components/ui.js';
+import { readable, saveSaid } from '../../session/memory.js';
+import type { MemoryDetailsPort, MemorySave } from '../../session/memory.js';
 import { identityDocumentId } from '../../presentation/format.js';
 import type { AppContext } from '../../app/context.js';
 import { createMarkdownEditor } from './markdown-editor.js';
 /** What the MEMORY file says of itself: not part of the file. */
-const MEMORY_ABOUT = '**About this file.** Everything Hatchling gives the agent about you, by kind, as one file. To forget a memory, approve one that waits, or say whether memory is automatic, open the Memory page. This note is not part of the file.';
+const MEMORY_ABOUT = '**About this file.** Everything Hatchling gives the agent about you, by kind, as one file. Edit it to change, add, move or remove memories: Save says what will change first. While editing, each memory ends with a note in `<!-- -->` that says which it is: leave it as it is. To approve what waits, or say whether memory is automatic, open the Memory page. This note is not part of the file.';
+/** What a save that found the memories changed says. */
+const CHANGED_SINCE = 'Your memory changed since you opened it, so nothing was saved. It’s shown as it is now: check it, then save your edit again.';
+/** Asks the owner `title`, saying `body`: whether they chose `label`. */
+function asked(ctx: AppContext, title: string, body: string, label: string, danger: boolean): Promise<boolean> {
+    return new Promise((resolve) => { ctx.dialogs.confirm(title, body, () => resolve(true), { label, danger, cancelled: () => resolve(false) }); });
+}
+/**
+ * Saves `text`, made from `version`, as the owner confirms (WO-059 slice 2):
+ * what it would do first, then a confirmation, and its own for forgetting.
+ * Whether it was saved; `seen` is told each version it's now made from.
+ */
+async function saveFile(ctx: AppContext, port: MemoryDetailsPort, text: string, version: string, seen: (version: string, text: string) => void): Promise<boolean> {
+    const preview = await port.saveDocument(text, version, false);
+    if (preview.kind !== 'would')
+        return said(ctx, preview, seen);
+    if (preview.kept + preview.changed + preview.forgotten === 0) {
+        ctx.toast('Nothing to change.');
+        return true;
+    }
+    if (!await asked(ctx, 'Save your memory?', `${saveSaid(preview)}. Hatchling makes every change at once, or none.`, 'Save', false))
+        return false;
+    const many = preview.forgotten === 1 ? '1 memory' : `${preview.forgotten} memories`;
+    if (preview.forgotten > 0 && !await asked(ctx, `Forget ${many}?`, `The agent won’t be given ${preview.forgotten === 1 ? 'it' : 'them'} any more, and Hatchling won’t ask to keep the same words again. This can’t be undone.`, `Forget ${many}`, true))
+        return false;
+    const saved = await port.saveDocument(text, version, true);
+    if (saved.kind !== 'saved')
+        return said(ctx, saved, seen);
+    seen(saved.version, saved.text);
+    ctx.toast(`Saved: ${saveSaid(saved).toLowerCase()}.`);
+    return true;
+}
+/** What a save that wasn't applied says. Never saved. */
+function said(ctx: AppContext, save: MemorySave, seen: (version: string, text: string) => void): boolean {
+    switch (save.kind) {
+        case 'would':
+        case 'saved':
+            ctx.toast('Hatchling answered with something else, so nothing is confirmed. Open MEMORY again to check.', true);
+            return false;
+        case 'changed_since':
+            seen(save.version, save.text);
+            openNow(ctx, save.text);
+            ctx.toast(CHANGED_SINCE, true);
+            return false;
+        case 'not_saved':
+            ctx.toast(save.bullet > 0 ? `Not saved. Bullet ${save.bullet}: ${save.reason}.` : `Not saved: ${save.reason}.`, true);
+            return false;
+        case 'failed':
+            ctx.toast(save.message, true);
+            return false;
+    }
+}
+/**
+ * The MEMORY file as it is now, over an edit made from an older one: only
+ * read, in a dialog, so the edit stays open in its dock beneath it.
+ */
+function openNow(ctx: AppContext, text: string): void {
+    ctx.dialogs.open('MEMORY.md, as it is now', h('div', { class: 'memory-file-now' }, markdown(readable(text), true)), 'memory-file-now-dialog');
+}
 /** Why the MEMORY file can't be opened, when it can't. */
 const UNREAD = { off: 'Hatchling keeps no memory on this install: its configuration doesn’t give it a place (HATCHLING_MEMORY_DIR).', failed: 'Hatchling couldn’t read your memory just now. Try again in a moment.', unread: 'Hatchling hasn’t read your memory yet.' } as const;
 /**
- * The owner's memory as one file (WO-059 slice 1), read from Hatchling
- * each time it's opened: to read and download, not yet to edit.
+ * The owner's memory as one file (WO-059), read from Hatchling each time
+ * it's opened: to read, edit and save, and download.
  */
 export async function openMemoryFile(ctx: AppContext): Promise<void> {
     const port = ctx.memoryDetails;
@@ -20,17 +80,22 @@ export async function openMemoryFile(ctx: AppContext): Promise<void> {
         ctx.toast(UNREAD[read.kind], true);
         return;
     }
+    // The version and text the file is now made from: a save moves them.
+    let now = { version: read.version, text: read.text };
+    const seen = (version: string, text: string): void => { now = { version, text }; };
     const editor = createMarkdownEditor(ctx, {
-        key: `memory-file:${read.version}`, label: 'MEMORY', readOnly: true, shown: readable,
-        content: () => read.text,
+        // One key for the file: an unsaved edit is there again when it's reopened.
+        key: 'memory-file', label: 'MEMORY', shown: readable, reread: true,
+        content: () => now.text,
         about: MEMORY_ABOUT,
-        save: () => Promise.resolve(false),
+        save: (text) => saveFile(ctx, port, text, now.version, seen),
     });
     const ref = ctx.dock.open('MEMORY.md', editor.root, 'memory-dock memory-file-dock');
     ref.element.querySelector('.dock-header-actions')?.before(editor.toolbar);
     const actions = ref.element.querySelector('.dock-header-actions');
     actions?.prepend(menu('Document options', [
-        { label: 'Download Markdown', icon: 'download', action: () => { void ctx.run({ type: 'support.download', title: 'MEMORY', body: readable(read.text) }); } },
+        { label: 'Edit document', icon: 'edit', action: editor.edit },
+        { label: 'Download Markdown', icon: 'download', action: () => { void ctx.run({ type: 'support.download', title: 'MEMORY', body: readable(now.text) }); } },
     ]));
 }
 export function openMemoryViewer(ctx: AppContext, id: string): void {

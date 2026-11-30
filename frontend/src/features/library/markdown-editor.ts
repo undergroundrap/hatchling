@@ -48,6 +48,8 @@ export interface MarkdownDocument {
     readOnly?: boolean;
     /** What the read view shows of the source, when it isn't all of it (WO-059: a bullet's hidden reference). */
     shown?(content: string): string;
+    /** Once saved, show the document as it now is, not the draft saved (WO-059: Hatchling writes the new bullets' references). */
+    reread?: boolean;
 }
 /** Direct Markdown editing with a read view. Unsaved drafts survive closing/switching in this session. */
 export function createMarkdownEditor(ctx: AppContext, document: MarkdownDocument): {
@@ -120,8 +122,9 @@ export function createMarkdownEditor(ctx: AppContext, document: MarkdownDocument
                 void document.save(value, draft.original).then((ok) => {
                     saving = false;
                     if (ok) {
-                        draft.original = value;
-                        draft.value = value;
+                        const saved = document.reread ? document.content() : value;
+                        draft.original = saved;
+                        draft.value = saved;
                         draft.editing = false;
                     }
                     draw();
