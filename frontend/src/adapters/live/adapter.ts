@@ -414,7 +414,7 @@ export class LiveAdapter implements ProtocolAdapter {
                 return undefined;
             case 'agent_step':
                 this.#activity.step(body.tool ?? null, event.ts, body.loading ?? null);
-                this.#usage.observeStep(body);
+                this.#usage.observeStep(body, event.ts);
                 return undefined;
             case 'messages_joined':
                 this.#activity.joined(body.count, event.ts);
