@@ -88,6 +88,23 @@ with sync_playwright() as p:
 
 The app reads the key and removes it from its address. Verify that happened before capturing evidence; don't print the address to check. The forwarding page's source, redirect history and network logs can hold the key: leave them out of agent-readable traces and reports.
 
+## When WSL restarts, and other traps
+
+Found while an agent measured Hatchling on a real Windows machine (2026-11-30). Each cost time once.
+
+- **WSL can restart on its own.** Its whole machine stops and starts again, every distro with it, with no one running `wsl --shutdown`. Memory pressure is a likely cause: the model, a test install and builds all share WSL's one allowance. `uptime` showing minutes in every distro at once is the sign. A test that depends on the box is then void: run it again, don't report it.
+- **The owner's keyed install comes back locked.** Its log says "the vault is locked". Tell the owner; never try to unlock it, and never offer a backup code. Their steps, in their own PowerShell:
+  1. **Start WSL**, and keep it up: `usbipd attach` refuses with "There is no WSL 2 distribution running" when no distro is. A distro stops about 30 seconds after the last `wsl.exe` into it ends; [keep it running](install.md#keep-it-running-on-windows) with the Startup shortcut, or a `sleep infinity` for the test.
+  2. **Attach the security key:** `usbipd list`, then `usbipd attach --wsl --busid <BUSID>`. Find the key by its vendor ID (Yubico's is `1050`; it may be listed as a "Smartcard Reader"), not by a name: a microphone called "Yeti Nano" isn't a YubiKey Nano. A restart drops the attachment even though the key stays plugged in and "Shared".
+  3. **Unlock:** `wsl.exe -d <distro> -u root -- hatchling-broker unlock`, with the PIN and a touch. If it says no key was found, stop with Enter: a backup code is for when the key is lost, and each works once.
+
+  Neither window needs to stay open after: a plain `attach` lasts until WSL restarts or the key is unplugged, and unlock is done when it says so.
+- **A test install beside the owner's** (a broker started by hand, with a copy of the settings) needs what the real service has, or the agent's computer stays off:
+  - **The Room's disk in a root-only folder,** such as `/var/lib/<name>`: under `/var/tmp`, which anyone can write to, the broker refuses it as untrusted ("is writable by others"), as it should.
+  - **A delegated cgroup:** `systemd-run --property=Delegate=yes --property=DelegateSubgroup=broker`, and `HATCHLING_CELL_CGROUP` set to that unit's cgroup. Without them, every command in the Room fails with "room launch requires a delegated cgroup v2 parent".
+  - **Clean-up that finds its own disk by its image file:** unmount it, then close its mapping and loop device. Never anything the owner's install opened.
+- **A script driving the app's socket** must connect as the socket's owner, which is the host's user. The UI token file is the broker's user's alone. Read the token as root without printing it, then become the socket's owner before connecting; a connection from any other user is closed without a word.
+
 ## What completes a run
 
 - **Identify what ran.** Record the disposable box, installed version and artifact hash or source revision, relevant configuration, commands and outcomes. A local build is not proof of the published installer.
