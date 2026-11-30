@@ -1,6 +1,6 @@
 # WO-058: The memory loop
 
-**Status:** IN-PROGRESS
+**Status:** CLOSED
 **Area:** `crates/hatchling-broker` (the clock's first loop, the seat launch, apply), `crates/hatchling-core` (the loop's claims, the UI), `crates/hatchling-prompt` (the loop's prompt), `crates/hatchling-memory` (a record's fingerprint), `frontend/` (the Memory page)
 **Issue:** [#782](https://github.com/undergroundrap/hatchling/issues/782)
 **Trust boundary:** yes (the owner's memory changed while nobody is there)
@@ -133,16 +133,16 @@ No session protocol change: the seat's packet rides in its cell config, as a run
 
 ## Acceptance criteria
 
-- [ ] No seat writes memory: only apply does, after the check.
-- [ ] A Merge applies only with one duplicate's words verbatim; a rewording is dropped.
-- [ ] A Correct or Keep applies only with a quote from the owner's own message; one citing only the agent's words, or only outside, is dropped.
-- [ ] A Correct of an owner-approved `owner` or `guidance` memory waits on the Memory page and is never applied without them.
-- [ ] Nothing is removed; what's retired stays, tagged `superseded`.
-- [ ] A memory changed between snapshot and apply is skipped and counted; its waiting item turns `stale`.
-- [ ] Keep counts in the day's 20, and a conversation that read from outside makes it wait.
-- [ ] The loop runs an hour after activity, never during a chat run, and spends nothing with nothing new. (Never when paused comes with #673.)
-- [ ] The Memory page says when it last ran and what it did.
-- [ ] Each slice has its evidence record, with hand-breaks of each rule above.
+- [x] No seat writes memory: only apply does, after the check.
+- [x] A Merge applies only with one duplicate's words verbatim; a rewording is dropped.
+- [x] A Correct or Keep applies only with a quote from the owner's own message; one citing only the agent's words, or only outside, is dropped.
+- [x] A Correct of an owner-approved `owner` or `guidance` memory waits on the Memory page and is never applied without them.
+- [x] Nothing is removed; what's retired stays, tagged `superseded`.
+- [x] A memory changed between snapshot and apply is skipped and counted; its waiting item turns `stale`.
+- [x] Keep counts in the day's 20, and a conversation that read from outside makes it wait.
+- [x] The loop runs an hour after activity, never during a chat run, and spends nothing with nothing new. (Never when paused comes with #673.)
+- [x] The Memory page says when it last ran and what it did.
+- [x] Each slice has its evidence record, with hand-breaks of each rule above.
 
 ## Gates
 
@@ -158,6 +158,7 @@ Each slice commits its evidence under `docs/evidence/`.
 - Slice 2, apply: [wo058-apply.md](../evidence/wo058-apply.md).
 - Slice 3, the app: [wo058-app.md](../evidence/wo058-app.md).
 - Slice 4, the real-model trial: [wo058-trial.md](../evidence/wo058-trial.md).
+- The loop's question, said as the loop's (#857, found by the trial): [issue-857-loop-asked.md](../evidence/issue-857-loop-asked.md).
 
 ## Notes
 

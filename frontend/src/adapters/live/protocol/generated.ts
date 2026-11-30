@@ -2,7 +2,7 @@
 // generated from hatchling-core by `cargo run -p hatchling-dev -- protocol-schema --write`.
 // Do not edit: regenerate with `npm run protocol:generate`. `npm run protocol:check` fails on drift.
 /** The frontend protocol version this build speaks. */
-export const UI_SCHEMA_VERSION = 22;
+export const UI_SCHEMA_VERSION = 23;
 /** The broker session protocol version the schema was generated at. */
 export const SESSION_PROTOCOL_VERSION = 40;
 /** The mismatch sentence when this frontend is the newer side. */
@@ -2260,6 +2260,12 @@ export type Kept = {
      * What kind of thing it is: `owner`, `guidance`, `work` or `pointer`.
      */
     readonly kind?: string | null;
+    /**
+     * Why the memory loop asked whether it's still so (v23, #857), as its
+     * model gave it: with `due`, the loop asked, not the owner. None when
+     * the owner agreed the day, or once they've answered.
+     */
+    readonly loop_asked?: string | null;
     /**
      * The words of the memories the memory loop merged into it, as
      * duplicates (v21): they're retired, so they aren't listed.

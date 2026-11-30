@@ -863,6 +863,7 @@ fn confirm(
     let confirmed = KeptRecord {
         confirmed_at_secs: now,
         check_by: None,
+        loop_asked: None,
         ..record
     };
     match store.rerecord(principal, scope, id, confirmed) {
@@ -954,6 +955,7 @@ fn kept_of(
         check_by,
         replaces,
         merged,
+        loop_asked: record.and_then(|record| record.loop_asked),
     }
 }
 
@@ -1638,6 +1640,31 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
         };
         let rule = by("Use metric units.");
         assert!(rule.due);
+        assert_eq!(rule.loop_asked, None, "the owner agreed the day");
+        // #857: the memory loop asked about it, and its list says why.
+        let id: MemoryId = rule.id.trim_start_matches("user/").parse().unwrap();
+        let record = store
+            .recall(&principal, &MemoryScope::User, &id, 20)
+            .unwrap()
+            .unwrap()
+            .record
+            .unwrap();
+        let asked = KeptRecord {
+            loop_asked: Some(String::from("They may use miles now.")),
+            ..record
+        };
+        assert!(
+            store
+                .rerecord(&principal, &MemoryScope::User, &id, asked)
+                .unwrap()
+        );
+        let listed = listing(handle_kept_op(&config, &KeptOp::List));
+        let rule = listed
+            .iter()
+            .find(|kept| kept.content == "Use metric units.")
+            .unwrap()
+            .clone();
+        assert_eq!(rule.loop_asked.as_deref(), Some("They may use miles now."));
         let tea = by("They like tea.");
         // Confirmed, it isn't asked about again.
         assert_eq!(
@@ -1650,6 +1677,7 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
             .find(|kept| kept.content == "Use metric units.")
             .unwrap();
         assert!(!rule.due && rule.check_by.is_none());
+        assert_eq!(rule.loop_asked, None, "answered, the loop's question goes");
         assert!(rule.confirmed_at.is_some_and(|at| at > 10));
         // Nothing to confirm: one from before records, or none at all.
         for id in [tea.id.as_str(), "user/kept-none", "nonsense"] {

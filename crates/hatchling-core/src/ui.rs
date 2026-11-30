@@ -118,7 +118,9 @@ pub use surfaces::{
 /// answered `loop`. One the loop kept is `kept_by` automatic from a `run`.
 /// 22: the owner runs the memory loop now (#846): `manage_memory`'s
 /// `run_loop`, answered `loop`.
-pub const UI_SCHEMA_VERSION: u16 = 22;
+/// 23: why the memory loop asked whether a memory is still so (#857): a
+/// kept memory's `loop_asked`.
+pub const UI_SCHEMA_VERSION: u16 = 23;
 
 /// The incompatibility sentence when the frontend is newer than the
 /// backend. `{frontend}` and `{backend}` are replaced by the versions.
@@ -1592,6 +1594,11 @@ pub struct Kept {
     /// duplicates (v21): they're retired, so they aren't listed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub merged: Vec<String>,
+    /// Why the memory loop asked whether it's still so (v23, #857), as its
+    /// model gave it: with `due`, the loop asked, not the owner. None when
+    /// the owner agreed the day, or once they've answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_asked: Option<String>,
 }
 
 /// What the memory loop last did, and whether it runs (v21, WO-058): the
@@ -2976,7 +2983,7 @@ mod tests {
                 &expected,
             );
         }
-        assert_eq!(UI_SCHEMA_VERSION, 22);
+        assert_eq!(UI_SCHEMA_VERSION, 23);
     }
 
     /// A batch card's items on the wire (WO-055, v15): each memory's fields
@@ -4779,6 +4786,7 @@ mod tests {
             due: false,
             replaces: None,
             merged: Vec::new(),
+            loop_asked: None,
         };
         let recorded = Kept {
             id: s("kept-2"),
@@ -4792,6 +4800,7 @@ mod tests {
             check_by: Some(s("2027-01-01")),
             due: true,
             replaces: Some(s("Use miles.")),
+            loop_asked: Some(s("They may move.")),
             ..old.clone()
         };
         pinned(
@@ -4805,7 +4814,7 @@ mod tests {
                 {"id": "kept-2", "content": "Use metric units.", "kept_at": 10, "approved": true,
                  "from": {"from": "chat", "chat": "local"}, "kind": "guidance", "why": "They live in Europe.",
                  "how_to_apply": "Any measurement.", "absence": true, "confirmed_at": 20, "check_by": "2027-01-01",
-                 "due": true, "replaces": "Use miles."}
+                 "due": true, "replaces": "Use miles.", "loop_asked": "They may move."}
             ]}}),
         );
         // A listing from a broker before v14 reads as not recorded.

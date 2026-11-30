@@ -26,6 +26,12 @@ export interface MemoryDetail {
     readonly byLoop: boolean;
     /** The words of the duplicates the memory loop merged into it. */
     readonly merged: readonly string[];
+    /**
+     * Why the memory loop asked whether it's still so, as its model gave it
+     * (#857): with `due`, the loop asked, not the owner. Null when the owner
+     * agreed the day.
+     */
+    readonly loopAsked: string | null;
 }
 /**
  * What the memory loop last did, and whether it runs (WO-058), as last read:

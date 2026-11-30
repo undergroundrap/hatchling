@@ -5509,6 +5509,13 @@
             "null"
           ]
         },
+        "loop_asked": {
+          "description": "Why the memory loop asked whether it's still so (v23, #857), as its\nmodel gave it: with `due`, the loop asked, not the owner. None when\nthe owner agreed the day, or once they've answered.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "merged": {
           "description": "The words of the memories the memory loop merged into it, as\nduplicates (v21): they're retired, so they aren't listed.",
           "items": {
@@ -17718,7 +17725,7 @@
       "frontend_newer": "frontend v{frontend} needs broker ≥ v{frontend}; broker is v{backend} — restart the broker to update"
     },
     "session_protocol": 40,
-    "ui_schema_version": 22
+    "ui_schema_version": 23
   },
   "x-roots": {
     "ActivityEvent": {

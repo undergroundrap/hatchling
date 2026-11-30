@@ -360,7 +360,7 @@ impl Writer<'_> {
                     self.keep(judged, Did::Kept)
                 }
             }
-            LoopClaim::Check { memory, .. } => self.ask(memory, snapshot, given),
+            LoopClaim::Check { memory, why, .. } => self.ask(memory, why, snapshot, given),
         }
     }
 
@@ -491,9 +491,10 @@ impl Writer<'_> {
         }
     }
 
-    /// Asks the owner whether the memory `said` names is still so: its day
-    /// to check it is yesterday, so it's due now.
-    fn ask(&self, said: &str, snapshot: &Snapshot, given: &Given) -> Did {
+    /// Asks the owner whether the memory `said` names is still so, for
+    /// `why`: its day to check it is yesterday, so it's due now, and its
+    /// record says the loop asked, and why (#857).
+    fn ask(&self, said: &str, why: &str, snapshot: &Snapshot, given: &Given) -> Did {
         let item = match self.unchanged(said, snapshot, given) {
             Target::Unchanged(MemoryScope::User, item) => item,
             Target::Unchanged(..) | Target::Unknown => return Did::Failed,
@@ -506,6 +507,7 @@ impl Writer<'_> {
             check_by: Some(hatchling_memory::utc_day(
                 self.now.saturating_sub(crate::memory_keep::DAY_SECS),
             )),
+            loop_asked: Some(reason_shown(why)),
             ..record
         };
         match self
@@ -520,6 +522,22 @@ impl Writer<'_> {
             }
         }
     }
+}
+
+/// The memory loop's reason for asking, as the owner's page shows it
+/// (#857): its model's words, each run of spaces and control characters one
+/// space, cut to [`crate::memory_proposal::MAX_REASON_BYTES`] at a
+/// character's edge, as a reason the agent gives is held to.
+fn reason_shown(why: &str) -> String {
+    let said = why
+        .split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    said.char_indices()
+        .take_while(|(at, c)| at + c.len_utf8() <= crate::memory_proposal::MAX_REASON_BYTES)
+        .map(|(_, c)| c)
+        .collect()
 }
 
 /// A claim's target, rechecked.

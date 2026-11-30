@@ -169,8 +169,13 @@ function memoryDetails(ctx: AppContext, id: string): HTMLElement[] {
     if (detail.merged.length)
         lines.push(h('p', { class: 'muted' }, `It merged these, as saying the same: ${detail.merged.map((words) => `“${words}”`).join(', ')}`));
     lines.push(h('p', { class: 'tiny muted' }, detail.confirmed ? `${detail.origin}. ${detail.confirmed}.` : `${detail.origin}.`));
-    if (detail.due && port)
-        lines.push(h('div', { class: 'notice' }, h('p', {}, 'Is this still so? You asked to be asked by now.'), h('div', { class: 'action-row' }, button('Still so', () => { void port.confirm(id).then(said); }, { variant: 'primary' }))));
+    if (detail.due && port) {
+        // Who asked, and why (#857): the loop's reason is its model's words.
+        const asked = detail.loopAsked === null
+            ? [h('p', {}, 'Is this still so? You asked to be asked by now.')]
+            : [h('p', {}, 'Is this still so? The memory loop asks.'), ...(detail.loopAsked ? [h('p', { class: 'muted' }, `Its reason: ${detail.loopAsked}`)] : [])];
+        lines.push(h('div', { class: 'notice' }, ...asked, h('div', { class: 'action-row' }, button('Still so', () => { void port.confirm(id).then(said); }, { variant: 'primary' }))));
+    }
     return lines;
 }
 function editMemory(ctx: AppContext, id: string): void {

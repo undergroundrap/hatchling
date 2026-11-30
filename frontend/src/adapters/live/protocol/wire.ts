@@ -2668,6 +2668,12 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                     "null"
                 ]
             },
+            "loop_asked": {
+                "type": [
+                    "string",
+                    "null"
+                ]
+            },
             "merged": {
                 "items": {
                     "type": "string"
