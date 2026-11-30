@@ -272,6 +272,8 @@ test('a waiting task says the step its run last started, as the broker said it; 
     assert.equal(title(), 'Thinking');
     assert.equal(adapter.usage.written('main'), 2140, 'what the model has written so far');
     assert.equal(adapter.usage.written('side-1'), null);
+    // The model's step, by the broker's time: what the chat counts a quiet model from (#872).
+    assert.equal(adapter.usage.waitingSince('main'), sampleTime(7));
     const waiting = adapter.getSnapshot().threads[0];
     assert.deepEqual([waiting.state, waiting.subtitle, waiting.startedAt, waiting.chatId], ['running', 'The agent is working on it.', sampleTime(2), 'main'], 'the task began when it was asked, whatever its step');
     assert.ok(validThreadCopy(waiting.name, waiting.subtitle, waiting.statusTitle));

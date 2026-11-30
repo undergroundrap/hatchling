@@ -34,4 +34,8 @@ export class ScriptedUsage implements UsagePort {
     written(_chatId: string): number | null {
         return SAMPLE_WRITTEN;
     }
+    /** A sample run never waits long on its model. */
+    waitingSince(_chatId: string): string | null {
+        return null;
+    }
 }

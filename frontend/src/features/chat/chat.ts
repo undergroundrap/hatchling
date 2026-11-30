@@ -18,7 +18,7 @@ import { givenElsewhere, givenInReply, offeredFileDetail, offeredFolderDetail } 
 import type { AppContext } from '../../app/context.js';
 import type { ArtifactFormat, DeepReadonly, Message } from '../../protocol/models.js';
 import { h } from '../../components/dom.js';
-import { elapsedSince } from '../../components/elapsed.js';
+import { afterQuiet, elapsedSince } from '../../components/elapsed.js';
 import { icon } from '../../components/icons.js';
 import { setFloatingMenuOpen } from '../../components/floating.js';
 import { button, emptyState, iconButton, markdown, menu, pill } from '../../components/ui.js';
@@ -251,6 +251,9 @@ function renderComposer(ctx: AppContext, readOnly: boolean): HTMLElement {
         const running = ctx.state.mode === 'live' && ctx.state.turn === 'working' ? ctx.state.threads.find((thread) => thread.state === 'running' && thread.chatId === ctx.ui.chatId) : undefined;
         const stateLabel = ctx.state.turn === 'working' ? running?.statusTitle ?? 'Working on it' : ctx.state.turn === 'awaiting' ? 'Waiting for your confirmation' : ctx.state.turn === 'interrupted' ? 'Interrupted — context saved' : 'Stalled — waiting on a source';
         area.append(h('div', { class: 'turn-state', role: 'status' }, ctx.state.turn === 'working' ? workingMark() : icon('pause', 14), ctx.state.turn === 'working' ? h('span', { class: 'working-label' }, stateLabel) : stateLabel, running?.startedAt ? elapsedSince(running.startedAt) : null, writtenWords(ctx), turnButton(ctx)));
+        const waiting = ctx.state.turn === 'working' ? ctx.usage?.waitingSince(ctx.ui.chatId) ?? null : null;
+        if (waiting !== null)
+            area.append(afterQuiet(waiting, QUIET_WORDS));
     }
     if (ctx.ui.attachmentNames.length)
         area.append(h('div', { class: 'attached-files' }, ...ctx.ui.attachmentNames.map((id) => h('span', { class: 'attachment-chip' }, icon('file', 14), ctx.state.artifacts.find((item) => item.id === id)?.title ?? 'Local file', iconButton('close', 'Remove attachment', () => { ctx.ui.attachmentNames = ctx.ui.attachmentNames.filter((item) => item !== id); ctx.render(); })))));
@@ -275,6 +278,8 @@ function writtenWords(ctx: AppContext): HTMLElement | null {
 }
 /** Tokens, as the status line says them: 2.1K. */
 const TOKENS = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 });
+/** What the chat says when the model has gone a minute without replying (#872): Stop is beside it. */
+export const QUIET_WORDS = 'No reply from the model for over a minute. If it seems stuck, Stop ends this answer.';
 /** What the chat offers for the run in flight: Stop while it works, and, in the demo, Resume once it's paused. Connected to Hatchling a stopped run is over, so there's nothing to resume (WO-051). */
 export function turnAction(mode: AppContext['state']['mode'], turn: AppContext['state']['turn']): 'stop' | 'resume' | null {
     if (turn === 'working')
