@@ -448,3 +448,27 @@ fn an_older_stores_conversation_is_set_aside_from_its_slots() {
     store.start_new(|| {}).unwrap();
     assert_eq!(read(&store), numbers(9, 12, false), "set aside");
 }
+
+/// #866: the number the next exchange will have rises with each exchange
+/// kept, across new conversations: every one said before has a lower one.
+#[test]
+fn the_next_number_counts_every_exchange_across_conversations() {
+    let (config, _scratch, key) = kept("next");
+    let store = ConversationStore::of(&config, &key).unwrap();
+    assert_eq!(store.next_number().unwrap(), 0);
+    let _ = keep(&store, Conversation::default(), 0..3);
+    assert_eq!(store.next_number().unwrap(), 3);
+    store.start_new(|| {}).unwrap();
+    assert_eq!(
+        store.next_number().unwrap(),
+        3,
+        "a new conversation goes on from the last"
+    );
+    let _ = keep(&store, Conversation::default(), 3..4);
+    assert_eq!(store.next_number().unwrap(), 4);
+    // Past what a conversation keeps, it still counts every one.
+    store.start_new(|| {}).unwrap();
+    let many = u64::try_from(MAX_EXCHANGES).unwrap() * 2;
+    let _ = keep(&store, Conversation::default(), 4..4 + many);
+    assert_eq!(store.next_number().unwrap(), 4 + many);
+}

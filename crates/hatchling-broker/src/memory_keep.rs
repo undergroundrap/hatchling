@@ -100,6 +100,10 @@ pub enum Heard {
     /// What a paste the run was given says (#794): the owner sent the
     /// words, but they may not be theirs.
     Pasted,
+    /// A clean chat run's, but not what the owner said this turn (#865):
+    /// it rests on something said earlier, which they may have changed or
+    /// forgotten since.
+    Earlier,
 }
 
 /// Puts `content`, which task `task` asks to keep, to the owner on a card.
@@ -430,6 +434,9 @@ pub(crate) fn wait_for_review(
         (true, Heard::Pasted) => {
             "Asked from words you pasted, which may not be yours, so it's kept only if you approve it."
         }
+        (true, Heard::Earlier) => {
+            "Asked from something you said before your last message, so it's kept only if you approve it."
+        }
         (true, Heard::Clean | Heard::Outside) => {
             "Asked in a conversation that read from outside, so it's kept only if you approve it."
         }
@@ -472,10 +479,16 @@ pub(crate) fn wait_for_review(
     match queued {
         Ok(crate::review_queue::Proposed::Queued(_)) => {
             if from.chat.is_some() {
-                let why = if heard == Heard::Pasted {
-                    "These are words you pasted, which may not be yours, so it's kept only if you approve it there."
-                } else {
-                    "This conversation read from outside, so it's kept only if you approve it there."
+                let why = match heard {
+                    Heard::Pasted => {
+                        "These are words you pasted, which may not be yours, so it's kept only if you approve it there."
+                    }
+                    Heard::Earlier => {
+                        "It rests on something you said before your last message, so it's kept only if you approve it there."
+                    }
+                    Heard::Clean | Heard::Outside => {
+                        "This conversation read from outside, so it's kept only if you approve it there."
+                    }
                 };
                 board(config).tell_owner(&format!(
                     "Waiting on your Memory page: “{}” {why}",

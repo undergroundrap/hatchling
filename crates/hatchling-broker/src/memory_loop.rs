@@ -266,6 +266,9 @@ pub struct Facts<'a> {
     pub holds_secret: &'a dyn Fn(&str) -> bool,
     /// Whether the owner said no to keeping these words.
     pub refused: &'a dyn Fn(&crate::memory_proposal::Checked) -> bool,
+    /// The exchange number below which every message was said before the
+    /// owner last curated their memory (#866): none if they never have.
+    pub curated_before: Option<u64>,
 }
 
 /// Why a claim waits for the owner.
@@ -282,6 +285,9 @@ pub enum Waits {
     /// and the correction was dropped (#852): kept alone, it would sit
     /// beside the memory it contradicts.
     Contested,
+    /// It rests only on what the owner said before they last curated their
+    /// memory (#866): it may be what they forgot or changed since.
+    BeforeCuration,
 }
 
 /// Why a claim is dropped.
@@ -754,6 +760,16 @@ pub fn judge(checked: Checked<LoopClaim>, snapshot: &Snapshot, facts: &Facts<'_>
                     // given back.
                     keeps_left = keeps_left.saturating_add(1);
                 }
+                (
+                    LoopClaim::Keep { cites, .. } | LoopClaim::Correct { cites, .. },
+                    Verdict::Apply,
+                ) if facts
+                    .curated_before
+                    .is_some_and(|before| rests_before(cites, before)) =>
+                {
+                    verdict = Verdict::Wait(Waits::BeforeCuration);
+                    keeps_left = keeps_left.saturating_add(1);
+                }
                 _ => {}
             }
             if verdict == Verdict::Apply {
@@ -783,6 +799,23 @@ pub fn judge(checked: Checked<LoopClaim>, snapshot: &Snapshot, facts: &Facts<'_>
         proposal: None,
     }));
     judged
+}
+
+/// Whether every owner's message among `cites` was said before exchange
+/// `before`, and there's one: a handle `message:<conversation>/<n>-owner`
+/// is exchange `n`. One whose number doesn't read is taken as before.
+fn rests_before(cites: &[hatchling_core::seat::Cited], before: u64) -> bool {
+    let mut numbers = messages(cites)
+        .map(|handle| {
+            handle
+                .rsplit('/')
+                .next()
+                .and_then(|tail| tail.strip_suffix("-owner"))
+                .and_then(|number| number.parse::<u64>().ok())
+                .unwrap_or(0)
+        })
+        .peekable();
+    numbers.peek().is_some() && numbers.all(|number| number < before)
 }
 
 /// The owner's messages among `cites`, by handle.
