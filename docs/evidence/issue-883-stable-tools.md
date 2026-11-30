@@ -29,3 +29,11 @@ The last step, and each wrap-up at a limit, still send the history without tools
 
 - **`tool.rs`, `the_tools_are_listed_in_name_order_however_they_were_registered`:** ten tools registered in three orders are listed in name order. With ten, a map's own order is sorted by chance once in 3.6 million.
 - **Hand-break:** taking the sort out fails it, 3 runs of 3.
+
+## The gate
+
+On the sandbox, after a green pre-flight on the tree (fmt, clippy on 1.98.1 and 1.85.0, the workspace build, and the tests of core, memory, the broker, the agent and the run cells):
+
+- **The whole workspace's tests:** 4,921 passed, 0 failed. No other test depended on the old order. `hatchling-dev audit`: all checks passed.
+- **Hand-break caught:** the tools listed in the map's order.
+- **Mutation on the changed lines:** 2 mutants, 1 caught, 1 unviable, none missed.
