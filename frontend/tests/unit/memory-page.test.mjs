@@ -123,7 +123,22 @@ test('no memory on this install says so, and lists nothing', () => {
     assert.match(said, /Hatchling keeps no memory on this install\./);
     assert.doesNotMatch(said, /Nothing kept yet|couldn’t read/);
 });
-const DETAIL = { kind: 'About you', why: null, howToApply: null, absence: false, origin: 'Asked to remember by a scheduled run', confirmed: null, due: false, replaces: null, automatic: true, byLoop: false, merged: [] };
+const DETAIL = { kind: 'About you', why: null, howToApply: null, absence: false, origin: 'Asked to remember by a scheduled run', confirmed: null, due: false, replaces: null, automatic: true, byLoop: false, merged: [], loopAsked: null };
+test('a memory due says who asked: the owner, or the memory loop and its reason (#857)', () => {
+    const owners = text(page({ memory: [ENTRY], details: { [ENTRY.id]: { ...DETAIL, due: true } } }).root);
+    assert.match(owners, /Is this still so\? You asked to be asked by now\./);
+    assert.doesNotMatch(owners, /memory loop asks/);
+    const loops = page({ memory: [ENTRY], details: { [ENTRY.id]: { ...DETAIL, due: true, loopAsked: 'They may relocate next spring.' } } }).root;
+    const said = text(loops);
+    assert.match(said, /Is this still so\? The memory loop asks\./);
+    assert.match(said, /Its reason: They may relocate next spring\./);
+    assert.doesNotMatch(said, /You asked to be asked/);
+    assert.ok(buttonNamed(loops, 'Still so'));
+    // Asked with no reason it could show: no empty reason.
+    const bare = text(page({ memory: [ENTRY], details: { [ENTRY.id]: { ...DETAIL, due: true, loopAsked: '' } } }).root);
+    assert.match(bare, /The memory loop asks\./);
+    assert.doesNotMatch(bare, /Its reason/);
+});
 test('the memory loop says what it last did, and the owner switches it', async () => {
     const said = 'Tidied 2 hours ago: merged 2, corrected 1.';
     const { root, asked, toasts } = page({ loop: { kind: 'read', on: true, said } });

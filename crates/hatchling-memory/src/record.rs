@@ -110,6 +110,12 @@ pub struct KeptRecord {
     /// (WO-058), in the order it merged them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub merged: Vec<MemoryId>,
+    /// Why the memory loop asked the owner whether it's still so (WO-058,
+    /// #857), as its model gave it, set with the `check_by` it put to them
+    /// and cleared when they answer. The owner's to read: a run is never
+    /// given it ([`Self::shareable`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_asked: Option<String>,
 }
 
 impl KeptRecord {
@@ -137,6 +143,7 @@ impl KeptRecord {
             absence: false,
             supersedes: None,
             merged: Vec::new(),
+            loop_asked: None,
         }
     }
 
@@ -150,13 +157,16 @@ impl KeptRecord {
     }
 
     /// The record as a run is given it: without the ids of the run, chat
-    /// and approval it came from, which only the owner's list shows.
+    /// and approval it came from, which only the owner's list shows, and
+    /// without the memory loop's reason for asking about it, its model's
+    /// words, which are the owner's to read (#857).
     #[must_use]
     pub fn shareable(&self) -> Self {
         Self {
             approval: None,
             run: None,
             chat: None,
+            loop_asked: None,
             ..self.clone()
         }
     }
@@ -252,6 +262,26 @@ mod tests {
                 .unwrap();
         assert_eq!(older.kept_by, KeptBy::Owner);
         assert_eq!(record.shareable().kept_by, KeptBy::Automatic);
+    }
+
+    /// #857: the memory loop's reason for asking is kept with the record,
+    /// and never given to a run.
+    #[test]
+    fn a_run_is_not_given_the_loops_reason_for_asking() {
+        let record = KeptRecord {
+            check_by: Some(String::from("2026-11-28")),
+            loop_asked: Some(String::from("They may move next spring.")),
+            ..KeptRecord::automatic(Some(String::from("run-1")), None, 100)
+        };
+        let json = serde_json::to_string(&record).unwrap();
+        assert!(
+            json.contains(r#""loop_asked":"They may move next spring.""#),
+            "{json}"
+        );
+        assert_eq!(serde_json::from_str::<KeptRecord>(&json).unwrap(), record);
+        let shared = record.shareable();
+        assert_eq!(shared.loop_asked, None);
+        assert_eq!(shared.check_by.as_deref(), Some("2026-11-28"));
     }
 
     #[test]

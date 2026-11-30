@@ -102,7 +102,7 @@ test('the memory loop is said in a few words: when it last ran and what it did, 
     const report = (fields) => ({ on: true, last_run: AT - 7200, merged: 0, corrected: 0, kept: 0, asked: 0, waiting: 0, ...fields });
     assert.equal(loopSaid(report({ merged: 2, corrected: 1, kept: 3, asked: 1, waiting: 1 }), AT), 'Tidied 2 hours ago: merged 2, corrected 1, kept 3, asked you about 1, 1 waiting for you.');
     assert.equal(loopSaid(report({ corrected: 1 }), AT), 'Tidied 2 hours ago: corrected 1.');
-    assert.equal(loopSaid(report({}), AT), 'Tidied 2 hours ago: nothing needed changing.');
+    assert.equal(loopSaid(report({}), AT), 'Tidied 2 hours ago: nothing changed.');
     assert.equal(loopSaid(report({ on: false, kept: 1 }), AT), 'The memory loop is off. Tidied 2 hours ago: kept 1.');
     assert.equal(loopSaid(report({ last_run: null }), AT), 'The memory loop hasn’t run yet: it tidies your memory an hour after you last chat.');
     assert.equal(loopSaid(report({ last_run: undefined }), AT), 'The memory loop hasn’t run yet: it tidies your memory an hour after you last chat.');
@@ -186,10 +186,13 @@ test('a kept memory\'s details read in the page\'s words', () => {
     })), {
         kind: 'How you want it to work', why: 'They live in Europe.', howToApply: 'Any measurement.', absence: false,
         origin: 'Asked to remember in your chat', confirmed: 'Last confirmed Nov 4, 2026', due: true, replaces: 'They use miles.', automatic: false,
-        byLoop: false, merged: [],
+        byLoop: false, merged: [], loopAsked: null,
     });
     const plain = detailOf(kept('user/b', 'x'));
-    assert.deepEqual(plain, { kind: null, why: null, howToApply: null, absence: false, origin: 'Where it came from isn’t recorded', confirmed: null, due: false, replaces: null, automatic: false, byLoop: false, merged: [] });
+    assert.deepEqual(plain, { kind: null, why: null, howToApply: null, absence: false, origin: 'Where it came from isn’t recorded', confirmed: null, due: false, replaces: null, automatic: false, byLoop: false, merged: [], loopAsked: null });
+    // #857: the loop asked, and why.
+    const asked = detailOf(kept('user/c', 'The user lives in York.', false, { check_by: '2026-11-28', due: true, loop_asked: 'They may relocate next spring.' }));
+    assert.deepEqual([asked.due, asked.loopAsked], [true, 'They may relocate next spring.']);
     // The memory loop's (WO-058): labelled so, with what it merged.
     const tidied = detailOf(kept('user/k', 'The owner\'s cat is Pepper.', false, { kept_by: 'automatic', from: { from: 'run' }, merged: ['Pepper is a cat.', 'Their cat is Pepper.'] }));
     assert.deepEqual([tidied.byLoop, tidied.merged, tidied.origin], [true, ['Pepper is a cat.', 'Their cat is Pepper.'], 'Asked to remember by a scheduled run']);

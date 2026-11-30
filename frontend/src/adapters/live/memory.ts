@@ -52,7 +52,9 @@ export function loopSaid(report: LoopReport, now: number): string {
         [report.waiting, `${report.waiting} waiting for you`],
     ] as const;
     const did = parts.filter(([n]) => n > 0).map(([, words]) => words);
-    return `${lead}Tidied ${since(last, now)}: ${did.length === 0 ? 'nothing needed changing' : did.join(', ')}.`;
+    // Applied nothing: what it proposed and Hatchling refused isn't "nothing
+    // needed changing" (#857).
+    return `${lead}Tidied ${since(last, now)}: ${did.length === 0 ? 'nothing changed' : did.join(', ')}.`;
 }
 const SAID: Readonly<Record<Exclude<KeptResult['result'], 'listed' | 'forgotten' | 'confirmed' | 'mode' | 'loop'>, string>> = {
     not_found: 'That was no longer kept.',
@@ -120,6 +122,7 @@ export function detailOf(kept: Kept): MemoryDetail {
         // run. A chat's is from its chat, and no other run keeps one at once.
         byLoop: kept.kept_by === 'automatic' && kept.from?.from === 'run',
         merged: kept.merged ?? [],
+        loopAsked: kept.loop_asked ?? null,
     };
 }
 /** What a change is answered: anything but a listing. */

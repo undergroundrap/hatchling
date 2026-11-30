@@ -241,7 +241,7 @@ fn a_correction_or_a_keep_is_kept_by_the_loops_run_and_a_check_is_due_now() {
     let claims = json!([
         {"claim": "correct", "memory": handle(&build), "words": "The build runs on CI.", "cites": quote("We moved the build to CI.")},
         {"claim": "keep", "words": "The owner has a dog called Rook.", "kind": "owner", "cites": quote("My dog is called Rook.")},
-        {"claim": "check", "memory": handle(&old), "why": "It's from a while ago.", "cites": [{"handle": handle(&old)}]},
+        {"claim": "check", "memory": handle(&old), "why": "It's from\u{7}\n  a while ago.", "cites": [{"handle": handle(&old)}]},
     ]);
     let counts = applied(&config, &key, &judging(&config, &exchanges, &claims, false));
     let words = recalled_words(&config);
@@ -289,8 +289,33 @@ fn a_correction_or_a_keep_is_kept_by_the_loops_run_and_a_check_is_due_now() {
         new.iter()
             .any(|item| item.record.as_ref().unwrap().supersedes == Some(build.parse().unwrap()))
     );
-    let check_by = asked.record.unwrap().check_by.unwrap();
-    assert_eq!(check_by, hatchling_memory::utc_day(now() - 86_400));
+    let record = asked.record.unwrap();
+    assert_eq!(
+        record.check_by,
+        Some(hatchling_memory::utc_day(now() - 86_400))
+    );
+    // #857: the record says the loop asked, and why, as the page shows it.
+    assert_eq!(record.loop_asked.as_deref(), Some("It's from a while ago."));
+}
+
+/// #857: the loop's reason, as the owner's page shows it: each run of
+/// spaces and control characters one space, cut to a reason's bound at a
+/// character's edge.
+#[test]
+fn the_loops_reason_is_shown_as_a_reason_is_held() {
+    assert_eq!(
+        reason_shown("  It's\u{1b}[31m old\r\n\tnow. "),
+        "It's [31m old now."
+    );
+    let max = crate::memory_proposal::MAX_REASON_BYTES;
+    let at = "y".repeat(max);
+    assert_eq!(reason_shown(&at), at);
+    assert_eq!(reason_shown(&format!("{at}z")), at);
+    // A two-byte character that would cross the bound is left out whole.
+    let crossing = format!("{}é", "y".repeat(max - 1));
+    assert_eq!(reason_shown(&crossing), "y".repeat(max - 1));
+    let fits = format!("{}é", "y".repeat(max - 2));
+    assert_eq!(reason_shown(&fits), fits);
 }
 
 #[test]
