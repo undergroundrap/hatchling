@@ -11,7 +11,8 @@ export HATCHLING_SCHEDULER_MODEL_REASONING=disabled
 export HATCHLING_MODEL_REASONING=disabled
 ```
 
-Both settings accept exactly `provider-default` or `disabled`. Unset means
+Both settings accept exactly `provider-default`, `disabled`, or an effort:
+`minimal`, `low`, `medium`, `high`, `xhigh` or `max`. Unset means
 `provider-default`: Hatchling adds no reasoning parameter and the endpoint
 chooses its behavior. Invalid values fail during configuration parsing,
 even when scheduling is off. Help lists these settings from the declarations
@@ -24,6 +25,26 @@ capability probes and task requests: the two names an endpoint may know
 that does not support this extension may refuse it. There is no model
 substitution. Text-only or malformed capability replies still stop the
 task. Hatchling does not replay provider-specific reasoning history.
+
+## Choosing how hard the model thinks
+
+An effort asks the model to think more or less (#877): every request, the
+capability probe's too, carries `"reasoning":{"effort":"<level>"}`.
+OpenRouter documents these levels, and maps one a model doesn't take to the
+nearest it does. Its thinking budget is a share of the request's output
+limit (about 80% at `high`, 20% at `low`), and Hatchling sets no limit of
+its own on a hosted model's requests. Use `high` or `xhigh` for a hosted
+model on work that rewards thinking, `low` or `minimal` where speed matters
+more.
+
+A local model may not heed the levels at all. `gemma4:12b` on Ollama 0.40.13
+thought about as much at `low` as at `high`, and only `none`, thinking off,
+changed it (2026-11-30). Check yours before relying on a level.
+
+An effort you chose is never turned off by Hatchling: the fallback below
+applies only to `provider-default`. A reply that is all thinking is then
+asked again as you set it, and if every try is, the chat says the model
+thought and gave no answer.
 
 ## When a model's answer goes into its thinking
 

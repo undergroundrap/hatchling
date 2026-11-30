@@ -527,11 +527,20 @@ impl<T: Transport> ChatCompletionsProvider<T> {
     /// `body` as it goes to the server.
     fn wire(&self, body: &Value) -> Result<Vec<u8>, Error> {
         let mut body = body.clone();
-        if self.thinking_is_off() {
+        // Thinking off, or the effort the operator chose (#877), in the one
+        // field; nothing when the provider chooses.
+        let reasoning = if self.thinking_is_off() {
+            Some(thinking_off())
+        } else {
+            self.reasoning
+                .effort()
+                .map(|effort| json!({ "effort": effort }))
+        };
+        if let Some(reasoning) = reasoning {
             let fields = body.as_object_mut().ok_or_else(|| Error::BadResponse {
                 reason: String::from("model request must be a JSON object"),
             })?;
-            fields.insert(String::from("reasoning"), thinking_off());
+            fields.insert(String::from("reasoning"), reasoning);
         }
         serde_json::to_vec(&body).map_err(|error| Error::BadResponse {
             reason: format!("failed to serialize request: {error}"),
@@ -1923,6 +1932,46 @@ mod tests {
             Err(LoopError::ModelFailed(reason)) if reason.contains("400")
         ));
         assert_eq!(refused.thinking_off(), [true, true]);
+    }
+
+    /// An effort the operator chose goes on every request, the probe's
+    /// too, as `reasoning: {"effort": ...}` (#877), and nothing turns it
+    /// off: a reply that is all thinking is a stray, asked again as set.
+    #[test]
+    fn a_chosen_effort_goes_on_every_request_and_is_never_turned_off() {
+        let reasoning = |transport: &Script| -> Vec<Option<Value>> {
+            transport
+                .bodies
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|body| body.get("reasoning").cloned())
+                .collect()
+        };
+        for (mode, effort) in [
+            (ModelReasoning::Minimal, "minimal"),
+            (ModelReasoning::Low, "low"),
+            (ModelReasoning::Medium, "medium"),
+            (ModelReasoning::High, "high"),
+            (ModelReasoning::Xhigh, "xhigh"),
+            (ModelReasoning::Max, "max"),
+        ] {
+            let probe = probe_reply(PROBE_TOOL);
+            let transport = Script::of(&[Ok(&probe), Ok(THOUGHT), Ok(SAID)]);
+            let provider = scripted(&transport).with_reasoning(mode);
+            provider.verify_capabilities().unwrap();
+            assert!(ask(&provider).is_ok());
+            let asked = Some(json!({ "effort": effort }));
+            assert_eq!(
+                reasoning(&transport),
+                [asked.clone(), asked.clone(), asked],
+                "{effort}"
+            );
+        }
+        // The provider's default sends no field, as before.
+        let transport = Script::of(&[Ok(SAID)]);
+        assert!(ask(&scripted(&transport)).is_ok());
+        assert_eq!(reasoning(&transport), [None]);
     }
 
     /// A server that fails on a request (5xx) is asked again, among the
