@@ -241,3 +241,24 @@ test('what a working run model has written is kept from its steps, for the main 
     assert.equal(live.written('main'), 2140);
     assert.equal(live.written('side-1'), null);
 });
+test("a run waits on its model from the broker's time of the model's step, not while loading, after a tool, or once it answers (#872)", async () => {
+    const { live } = surface([usage(REPORT)]);
+    assert.equal(live.waitingSince('main'), null, 'none before any step');
+    live.observeStep({ kind: 'agent_step', tool: null }, '2026-11-30T18:00:00Z');
+    assert.equal(live.waitingSince('main'), '2026-11-30T18:00:00Z');
+    assert.equal(live.waitingSince('side-1'), null, "the main chat's alone");
+    live.observeStep({ kind: 'agent_step', tool: null, tokens: 40 }, '2026-11-30T18:00:20Z');
+    assert.equal(live.waitingSince('main'), '2026-11-30T18:00:20Z', 'a reply starts the next wait');
+    live.observeStep({ kind: 'agent_step', tool: 'room' }, '2026-11-30T18:00:30Z');
+    assert.equal(live.waitingSince('main'), null, 'a tool is not the model');
+    live.observeStep({ kind: 'agent_step', tool: null, loading: 'gemma4:12b' }, '2026-11-30T18:00:40Z');
+    assert.equal(live.waitingSince('main'), null, 'loading is said as loading');
+    live.observeStep({ kind: 'agent_step', tool: null }, '2026-11-30T18:01:00Z');
+    live.observe({ author: 'user', chat_id: 'local', message_id: 'm2', text: 'more' });
+    assert.equal(live.waitingSince('main'), '2026-11-30T18:01:00Z', "the owner's message ends no wait");
+    live.observe({ author: 'agent', chat_id: 'local', message_id: 'm3', text: 'done' });
+    assert.equal(live.waitingSince('main'), null, 'its answer ends it');
+    live.observeStep({ kind: 'agent_step', tool: null });
+    assert.equal(live.waitingSince('main'), null, 'a step with no time starts none');
+    await flush();
+});
