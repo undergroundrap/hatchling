@@ -71,6 +71,12 @@ pub struct Trail {
     refusals: Vec<ToolRefusal>,
     model_calls: u32,
     model_calls_refused: u32,
+    /// Whether a model call has gone with its thinking as set: not
+    /// turned off (#876).
+    thought: bool,
+    /// Model calls that went with thinking turned off after one went
+    /// with it on (#876).
+    thinking_off: u32,
     peak_input_tokens: u64,
     /// What filled the largest call's prompt, split by the broker (WO-056).
     peak_parts: Option<hatchling_core::subagent::ContextParts>,
@@ -118,6 +124,8 @@ impl Trail {
             refusals: Vec::new(),
             model_calls: 0,
             model_calls_refused: 0,
+            thought: false,
+            thinking_off: 0,
             peak_input_tokens: 0,
             peak_parts: None,
             chat_id: None,
@@ -308,6 +316,13 @@ impl Trail {
                 }
             }
             self.model_call(input, output);
+            // Thinking turned off after a call that thought is the agent's
+            // fallback, not the owner's setting (#876).
+            if asked_thinking_off(&request.body) {
+                self.thinking_off = self.thinking_off.saturating_add(u32::from(self.thought));
+            } else {
+                self.thought = true;
+            }
             // A chat's app is told what its model has written so far, and
             // that it's no longer loading (#775): a reply follows the
             // model's step, so the step told is the model's.
@@ -399,6 +414,7 @@ impl Trail {
                 model_calls_refused: self.model_calls_refused,
                 peak_input_tokens: self.peak_input_tokens,
                 output_tokens: self.output_tokens,
+                thinking_off: self.thinking_off,
                 context_window: self.context_window,
                 model_on_cpu: self.model_on_cpu,
                 memory_low: self.memory_low,
@@ -425,6 +441,19 @@ impl Drop for Trail {
         };
         crate::subagent_ops::record(self.log.as_deref(), &event, "run summary");
     }
+}
+
+/// Whether a model request asks for its model's thinking off: its
+/// `reasoning` says `enabled: false` or `effort: "none"`, as Hatchling's
+/// model client writes it (#876).
+fn asked_thinking_off(body: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Value>(body)
+        .ok()
+        .and_then(|body| body.get("reasoning").cloned())
+        .is_some_and(|reasoning| {
+            reasoning.get("enabled") == Some(&serde_json::Value::Bool(false))
+                || reasoning.get("effort").and_then(serde_json::Value::as_str) == Some("none")
+        })
 }
 
 /// Where a session's activity goes: the store's activity log when
@@ -1232,6 +1261,7 @@ mod tests {
                 }],
                 peak_input_tokens: 5400,
                 output_tokens: 320,
+                thinking_off: 0,
                 context_window: None,
                 model_on_cpu: None,
                 memory_low: false,
@@ -1372,6 +1402,7 @@ mod tests {
                 refusals: Vec::new(),
                 peak_input_tokens: 40,
                 output_tokens: 2,
+                thinking_off: 0,
                 context_window: None,
                 model_on_cpu: None,
                 memory_low: false,
@@ -1380,6 +1411,81 @@ mod tests {
                 context_parts: None,
             })
         );
+        let _ = std::fs::remove_dir_all(&usage);
+    }
+
+    /// A model call with thinking turned off after one that thought is
+    /// counted, and only then: the owner's own setting, off from the first
+    /// call, never is (#876). Whatever names off counts; nothing else does.
+    #[test]
+    fn thinking_turned_off_after_a_call_that_thought_is_counted() {
+        let usage =
+            std::env::temp_dir().join(format!("hatchling-trail-thinking-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&usage);
+        let now = hatchling_scheduler::Timestamp::now().as_second();
+        let request = |body: &str| hatchling_egress::EgressRequest {
+            method: s("POST"),
+            destination: s("localhost:11434"),
+            path: s("/v1/chat/completions"),
+            headers: Vec::new(),
+            body: body.as_bytes().to_vec(),
+            surrogate_b64: String::new(),
+        };
+        let reply = |status| hatchling_egress::EgressResponse {
+            status,
+            headers: Vec::new(),
+            body: br#"{"model":"m","usage":{"prompt_tokens":40,"completion_tokens":2}}"#.to_vec(),
+        };
+        let thought = r#"{"model":"m","messages":[]}"#;
+        let off = r#"{"model":"m","reasoning":{"enabled":false,"effort":"none"}}"#;
+        let off_of = |calls: &[&str]| {
+            let mut trail = Trail::new(None, "session", "run").counting_in(&usage);
+            for body in calls {
+                trail.count(&request(body), &reply(200), now);
+            }
+            match trail.summary() {
+                Some(SubagentEvent::RunSummary { thinking_off, .. }) => thinking_off,
+                _ => u32::MAX,
+            }
+        };
+        assert_eq!(
+            off_of(&[thought, off, off]),
+            2,
+            "turned off after it thought"
+        );
+        assert_eq!(off_of(&[thought, thought]), 0);
+        assert_eq!(
+            off_of(&[off, off, off]),
+            0,
+            "the owner's setting, from the first call"
+        );
+        assert_eq!(off_of(&[off, thought, off]), 1);
+        for named in [
+            r#"{"reasoning":{"enabled":false}}"#,
+            r#"{"reasoning":{"effort":"none"}}"#,
+        ] {
+            assert_eq!(off_of(&[thought, named]), 1, "{named}");
+        }
+        for not_off in [
+            r#"{"reasoning":{"enabled":true,"effort":"high"}}"#,
+            r#"{"reasoning":{"effort":"low"}}"#,
+            r#"{"reasoning":false}"#,
+            r#"{"enabled":false}"#,
+            "not json",
+        ] {
+            assert_eq!(off_of(&[thought, not_off]), 0, "{not_off}");
+        }
+        // A call its server failed on isn't a model call answered.
+        let mut failed = Trail::new(None, "session", "run").counting_in(&usage);
+        failed.count(&request(thought), &reply(200), now);
+        failed.count(&request(off), &reply(500), now);
+        assert!(matches!(
+            failed.summary(),
+            Some(SubagentEvent::RunSummary {
+                thinking_off: 0,
+                ..
+            })
+        ));
         let _ = std::fs::remove_dir_all(&usage);
     }
 

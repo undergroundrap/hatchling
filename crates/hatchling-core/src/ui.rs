@@ -125,7 +125,10 @@ pub use surfaces::{
 /// 25: the owner saves it (WO-059 slice 2): `manage_memory`'s
 /// `save_document`, answered `would_save`, `saved`, `changed_since` or
 /// `not_saved`; a kept memory's `from` may be `edit`.
-pub const UI_SCHEMA_VERSION: u16 = 25;
+/// 26: an answer written with thinking off says so (#876): a
+/// `run_summary`'s `thinking_off`, the calls the agent sent with its
+/// model's thinking turned off after one went with it on.
+pub const UI_SCHEMA_VERSION: u16 = 26;
 
 /// The incompatibility sentence when the frontend is newer than the
 /// backend. `{frontend}` and `{backend}` are replaced by the versions.
@@ -3052,7 +3055,7 @@ mod tests {
                 &expected,
             );
         }
-        assert_eq!(UI_SCHEMA_VERSION, 25);
+        assert_eq!(UI_SCHEMA_VERSION, 26);
     }
 
     /// A batch card's items on the wire (WO-055, v15): each memory's fields
@@ -3413,6 +3416,7 @@ mod tests {
                     refusals: Vec::new(),
                     peak_input_tokens: 10,
                     output_tokens: 2,
+                    thinking_off: 0,
                     context_window: None,
                     model_on_cpu: None,
                     memory_low: false,

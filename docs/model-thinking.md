@@ -40,6 +40,11 @@ rest of that run. The next run starts as you set it. This happens only
 with `provider-default`: with `disabled`, thinking is off from the first
 request and there is nothing left to turn off.
 
+The answer it gives then was written without thinking, and may be weaker.
+The chat says so on the line under it: "Written with thinking off" (#876).
+The broker counts it from the requests it forwards, so it's said whatever
+the agent claims, and never for your own setting.
+
 If the model's server refuses a request with thinking off, thinking is
 left as it was for the rest of the run, and the chat says the model
 thought about its answer and gave none. The same is said when the server

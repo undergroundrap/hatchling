@@ -87,4 +87,10 @@ export interface UsagePort {
     context(chatId: string): ContextUse | null;
     /** The tokens the model has written so far for the run working in chat `chatId`, as the broker counted them (#775): none before its first reply. */
     written(chatId: string): number | null;
+    /**
+     * Since when the run working in chat `chatId` has waited on its model's
+     * reply, as the broker timed its last word (#872): while that word was
+     * that the model is at work, and not that it's loading. None otherwise.
+     */
+    waitingSince(chatId: string): string | null;
 }
