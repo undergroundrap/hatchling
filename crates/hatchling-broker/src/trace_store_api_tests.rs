@@ -92,7 +92,8 @@ fn the_owner_lists_the_runs_newest_first() {
                     chat: Some(String::from("local")),
                     started: 1000,
                     calls: 2,
-                    bytes: 3 + 6 + 3,
+                    // The second "ask" shares all of the first.
+                    bytes: 3 + 6,
                 },
             ]
         }
@@ -133,7 +134,9 @@ fn a_runs_trace_is_its_calls_a_page_at_a_time() {
             chat: Some(String::from("local")),
             started: 1000,
             calls: TRACE_CALLS_PAGE + 3,
-            bytes: u64::from(TRACE_CALLS_PAGE + 2) * 9 + 3,
+            // Every reply, and "ask" whole every 16th of 103 calls: the
+            // rest share all of the one before.
+            bytes: u64::from(TRACE_CALLS_PAGE + 2) * 6 + 7 * 3,
         }
     );
     assert_eq!(calls.len(), page);

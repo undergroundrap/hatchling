@@ -3447,11 +3447,21 @@ mod gate_scope_tests {
                 .map(|kept| (&kept.request, kept.reply.as_deref())),
             Some((&sent, Some(&reply[..])))
         );
+        // The same request again is kept as what it doesn't share with the
+        // first: nothing. The store rebuilds it (`trace_store`'s tests).
         assert_eq!(
             bodies
                 .last()
-                .map(|kept| (&kept.request, kept.reply.is_none())),
-            Some((&sent, true))
+                .map(|kept| (kept.request.is_empty(), kept.reply.is_none())),
+            Some((true, true))
+        );
+        assert_eq!(
+            calls.last().and_then(|call| call.shared),
+            Some(crate::run_trace::Shared {
+                base: 0,
+                prefix: u64::try_from(sent.len()).unwrap(),
+                suffix: 0,
+            })
         );
     }
 

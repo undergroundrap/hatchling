@@ -52,7 +52,8 @@ fn a_run_is_kept_whole_and_read_back() {
             chat: Some(String::from("local")),
             started: 1000,
             calls: 2,
-            bytes: 24,
+            // "ask two" is kept as what it doesn't share with "ask one".
+            bytes: 7 + 10 + 3,
         }],
         "a run with no model call isn't kept"
     );
@@ -77,11 +78,13 @@ fn a_run_is_kept_whole_and_read_back() {
         })
     );
     assert_eq!(
-        traces
-            .bodies(&run, 1)
-            .unwrap()
-            .and_then(|bodies| bodies.reply),
-        None
+        traces.bodies(&run, 1).unwrap(),
+        Some(Bodies {
+            position: 1,
+            request: b"ask two".to_vec(),
+            reply: None,
+        }),
+        "rebuilt as it was forwarded"
     );
     assert_eq!(traces.bodies(&run, 2).unwrap(), None, "no such call");
     assert_eq!(traces.head("run-z@1").unwrap(), None, "no such run");
@@ -282,9 +285,11 @@ fn a_call_past_the_bound_has_no_bodies() {
     let (config, _scratch, key) = store("bound");
     let traces = TraceStore::of(&config, &key).unwrap();
     let mut recorder = Recorder::default();
-    let full = vec![b'x'; crate::run_trace::MAX_BODY_BYTES];
-    for at in 0..8 {
-        recorder.call(&full, None, at, at);
+    // Each full and sharing nothing with the one before, so each is kept
+    // whole.
+    for at in 0..8_u8 {
+        let full = vec![b'a' + at; crate::run_trace::MAX_BODY_BYTES];
+        recorder.call(&full, None, i64::from(at), i64::from(at));
     }
     recorder.call(b"past it", Some((200, b"no")), 9, 10);
     traces.keep("run-a", None, 1, recorder, 11).unwrap();
@@ -416,4 +421,111 @@ fn its_names_are_hashes_and_its_failures_say_what_failed() {
         failed("read its index", &sealed_blobs::Failure::Corrupt),
         "the trace store couldn't read its index: Corrupt"
     );
+}
+
+/// A run of growing requests, as a real chat's are, is kept as what each
+/// adds, and each reads back byte for byte (slice 3).
+#[test]
+fn a_runs_requests_read_back_as_forwarded_from_what_each_adds() {
+    let (config, _scratch, key) = store("shared");
+    let traces = TraceStore::of(&config, &key).unwrap();
+    let tools = "tool;".repeat(800);
+    let mut history = String::from("system: be kind;");
+    let mut sent = Vec::new();
+    let mut recorder = Recorder::default();
+    for turn in 0..40_u32 {
+        history.push_str("turn ");
+        history.push_str(&turn.to_string());
+        history.push_str(" said and answered;");
+        let request = format!("model;{history}{tools}");
+        recorder.call(request.as_bytes(), Some((200, b"ok")), 0, 0);
+        sent.push(request);
+    }
+    traces.keep("run-a", None, 1, recorder, 1).unwrap();
+    let run = run_name("run-a", 1);
+    for (position, request) in (0_u32..).zip(&sent) {
+        assert_eq!(
+            traces
+                .bodies(&run, position)
+                .unwrap()
+                .map(|bodies| bodies.request),
+            Some(request.clone().into_bytes()),
+            "call {position}"
+        );
+    }
+    let forwarded: usize = sent.iter().map(String::len).sum();
+    let kept = traces.list().unwrap().first().map(|listed| listed.bytes);
+    let kept = kept.unwrap();
+    assert!(
+        kept.saturating_mul(5) < u64::try_from(forwarded).unwrap(),
+        "{kept} kept of {forwarded} forwarded"
+    );
+}
+
+/// What a damaged store holds is refused, never rebuilt into a request
+/// that wasn't forwarded: a request naming itself or a later one, sharing
+/// past the earlier one's end, rebuilding to another size, or rebuilt
+/// through more than [`WHOLE_EVERY`] requests.
+#[test]
+fn a_damaged_request_chain_is_refused() {
+    let (config, _scratch, key) = store("damaged");
+    let traces = TraceStore::of(&config, &key).unwrap();
+    let asks = vec![("ask", None); 17];
+    traces
+        .keep("run-a", None, 1, recorded(&asks, 1), 1)
+        .unwrap();
+    let run = run_name("run-a", 1);
+    assert!(
+        traces.bodies(&run, 15).unwrap().is_some(),
+        "undamaged, it reads"
+    );
+    let head = traces.head(&run).unwrap().unwrap();
+    let vault = traces.vault().unwrap();
+    let shared = |base, prefix, suffix| crate::run_trace::Shared {
+        base,
+        prefix,
+        suffix,
+    };
+    let earlier = "a trace's request shares with no earlier request";
+    let misfit = "a trace's request doesn't rebuild from what's stored";
+    let too_long = "a trace's request rebuilds through more requests than are ever stored apart";
+    for (position, damage, refused, why) in [
+        (1, shared(1, 3, 0), earlier, "it names itself"),
+        (1, shared(2, 3, 0), earlier, "it names a later one"),
+        // 16 is kept whole, and would rebuild 1 to its size.
+        (
+            1,
+            shared(16, 3, 0),
+            earlier,
+            "it names a later one kept whole",
+        ),
+        (1, shared(0, 9, 0), misfit, "past the earlier one's end"),
+        (1, shared(0, 2, 0), misfit, "it rebuilds to another size"),
+        (
+            16,
+            shared(15, 0, 0),
+            too_long,
+            "through more than WHOLE_EVERY",
+        ),
+    ] {
+        let mut damaged = head.clone();
+        if let Some(call) = damaged
+            .calls
+            .iter_mut()
+            .find(|call| call.position == position)
+        {
+            call.shared = Some(damage);
+        }
+        sealed_blobs::write(
+            &vault,
+            &head_key(&run),
+            &serde_json::to_vec(&damaged).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            traces.bodies(&run, position),
+            Err(String::from(refused)),
+            "{why}"
+        );
+    }
 }

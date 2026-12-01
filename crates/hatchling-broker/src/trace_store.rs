@@ -25,7 +25,7 @@ use hatchling_core::ui::{
 use hatchling_vault::{OpensStores, SealedVault, Store};
 use serde::{Deserialize, Serialize};
 
-use crate::run_trace::{Bodies, Call, Recorder};
+use crate::run_trace::{Bodies, Call, Recorder, WHOLE_EVERY};
 use crate::sealed_blobs;
 
 /// The most runs the store keeps.
@@ -110,9 +110,70 @@ pub fn run_name(cell: &str, started: i64) -> String {
 fn kept_bytes(calls: &[Call]) -> u64 {
     calls
         .iter()
-        .filter(|call| call.kept)
-        .map(|call| call.request_bytes.saturating_add(call.reply_bytes))
+        .map(Call::stored_bytes)
         .fold(0, u64::saturating_add)
+}
+
+/// The request of the call at `position` in `calls`, rebuilt byte for
+/// byte from what `stored` reads of each call's request, through the
+/// earlier requests it shares with: at most [`WHOLE_EVERY`]. `None` when
+/// it wasn't kept.
+///
+/// # Errors
+///
+/// When a request can't be read, or what's stored doesn't rebuild to the
+/// size forwarded, as a damaged store's wouldn't.
+fn rebuilt_request(
+    calls: &[Call],
+    position: u32,
+    stored: impl Fn(u32) -> Result<Option<Vec<u8>>, String>,
+) -> Result<Option<Vec<u8>>, String> {
+    let damaged = || String::from("a trace's request doesn't rebuild from what's stored");
+    // The chain back to a request stored whole, the newest first.
+    let mut chain = Vec::new();
+    let mut at = position;
+    loop {
+        let Some(call) = calls.iter().find(|call| call.position == at && call.kept) else {
+            return if chain.is_empty() {
+                Ok(None)
+            } else {
+                Err(damaged())
+            };
+        };
+        chain.push((call.position, call.shared, call.request_bytes));
+        match call.shared {
+            None => break,
+            Some(shared) if shared.base >= at => {
+                return Err(String::from(
+                    "a trace's request shares with no earlier request",
+                ));
+            }
+            Some(_) if chain.len() >= usize::try_from(WHOLE_EVERY).unwrap_or(usize::MAX) => {
+                return Err(String::from(
+                    "a trace's request rebuilds through more requests than are ever stored apart",
+                ));
+            }
+            Some(shared) => at = shared.base,
+        }
+    }
+    let mut request: Option<Vec<u8>> = None;
+    for (at, shared, size) in chain.into_iter().rev() {
+        let Some(middle) = stored(at)? else {
+            return Err(damaged());
+        };
+        let whole = match (shared, request) {
+            (None, _) => middle,
+            (Some(shared), Some(earlier)) => {
+                crate::run_trace::rebuilt(&earlier, shared, &middle).ok_or_else(damaged)?
+            }
+            (Some(_), None) => return Err(damaged()),
+        };
+        if u64::try_from(whole.len()).ok() != Some(size) {
+            return Err(damaged());
+        }
+        request = Some(whole);
+    }
+    Ok(request)
 }
 
 /// A kept run, as the owner is shown it.
@@ -337,7 +398,8 @@ impl<'k> TraceStore<'k> {
         }
     }
 
-    /// The bodies of `run`'s call at `position`, when they were kept.
+    /// The bodies of `run`'s call at `position`, when they were kept: its
+    /// request rebuilt as it was forwarded.
     ///
     /// # Errors
     ///
@@ -353,17 +415,18 @@ impl<'k> TraceStore<'k> {
             return Ok(None);
         }
         let vault = self.vault()?;
-        let read = |side: &[u8]| {
-            sealed_blobs::read(&vault, &body_key(run, position, side))
+        let read = |at: u32, side: &[u8]| {
+            sealed_blobs::read(&vault, &body_key(run, at, side))
                 .map_err(|error| failed("read a body", &error))
         };
-        let Some(request) = read(b"request")? else {
+        let Some(request) = rebuilt_request(&head.calls, position, |at| read(at, b"request"))?
+        else {
             return Ok(None);
         };
         Ok(Some(Bodies {
             position,
             request,
-            reply: read(b"reply")?,
+            reply: read(position, b"reply")?,
         }))
     }
 
