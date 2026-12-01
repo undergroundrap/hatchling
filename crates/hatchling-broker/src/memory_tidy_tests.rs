@@ -651,13 +651,15 @@ fn the_queue_keeps_and_records_a_tidy_only_whole() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// What the owner kept is recorded before the card is decided, keeps only
-/// memories that still exist, and holds at most `MAX_TIDY_KEPT`, the latest
-/// kept last.
-#[test]
-fn what_the_owner_kept_is_pruned_and_bounded() {
-    use crate::review_queue::MAX_TIDY_KEPT;
-    let (config, dir, key) = broker("kept");
+/// A card of `memories` queued and decided at once with `choices`, those
+/// in `exist` still kept.
+fn decided_card(
+    config: &Config,
+    key: &MasterKey,
+    memories: &[String],
+    choices: &[TidyChoice],
+    exist: &BTreeSet<String>,
+) {
     let owners = config.scheduler.owners();
     let at = Timestamp::from_second(i64::try_from(now()).unwrap()).unwrap();
     let evidence = [String::from("memory:x")];
@@ -665,74 +667,24 @@ fn what_the_owner_kept_is_pruned_and_bounded() {
         proposed_by: "memory",
         kind: ReviewKind::Tidy,
         target: None,
-        change: "Forget 20 memories you may not need",
+        change: "Forget memories you may not need",
         why: "",
         evidence: &evidence,
     };
-    let mut exist = BTreeSet::new();
-    let mut all = Vec::new();
-    for card in 0..14 {
-        let candidates: Vec<TidyCandidate> = (0..MAX_CANDIDATES)
-            .map(|at| TidyCandidate {
-                memory: format!("user/kept-{card:02}-{at:02}"),
-                words: String::from("They take the bus."),
-                why: TidyWhy::Duplicate,
-                choice: None,
-            })
-            .collect();
-        for candidate in &candidates {
-            exist.insert(candidate.memory.clone());
-            all.push(candidate.memory.clone());
-        }
-        let crate::review_queue::Proposed::Queued(id) = crate::review_queue::propose_tidy(
-            &owners,
-            &key,
-            &proposal,
-            candidates,
-            &serde_json::json!({}),
-            at,
-        )
-        .unwrap() else {
-            unreachable!("not queued");
-        };
-        assert!(matches!(
-            crate::review_queue::record_tidy(
-                &owners,
-                &key,
-                &id,
-                &[TidyChoice::Kept; MAX_CANDIDATES],
-                &exist,
-                at
-            )
-            .unwrap(),
-            ReviewResult::Decided { .. }
-        ));
-        if card == 12 {
-            // Forgotten since: dropped when the next card is decided.
-            exist.remove("user/kept-12-00");
-        }
-    }
-    // A memory kept again isn't listed twice; one forgotten isn't listed.
-    let again = vec![
-        TidyCandidate {
-            memory: String::from("user/kept-13-19"),
+    let candidates = memories
+        .iter()
+        .map(|memory| TidyCandidate {
+            memory: memory.clone(),
             words: String::from("They take the bus."),
             why: TidyWhy::Duplicate,
             choice: None,
-        },
-        TidyCandidate {
-            memory: String::from("user/forgotten"),
-            words: String::from("They like trains."),
-            why: TidyWhy::Duplicate,
-            choice: None,
-        },
-    ];
-    exist.insert(String::from("user/forgotten"));
+        })
+        .collect();
     let crate::review_queue::Proposed::Queued(id) = crate::review_queue::propose_tidy(
         &owners,
-        &key,
+        key,
         &proposal,
-        again,
+        candidates,
         &serde_json::json!({}),
         at,
     )
@@ -740,23 +692,56 @@ fn what_the_owner_kept_is_pruned_and_bounded() {
         unreachable!("not queued");
     };
     assert!(matches!(
-        crate::review_queue::record_tidy(
-            &owners,
-            &key,
-            &id,
-            &[TidyChoice::Kept, TidyChoice::Forgotten],
-            &exist,
-            at
-        )
-        .unwrap(),
+        crate::review_queue::record_tidy(&owners, key, &id, choices, exist, at).unwrap(),
         ReviewResult::Decided { .. }
     ));
-    let kept = crate::review_queue::tidy_kept(&owners, &key).unwrap();
+}
+
+/// What the owner kept is recorded before the card is decided, keeps only
+/// memories that still exist, and holds at most `MAX_TIDY_KEPT`, the latest
+/// kept last. A memory kept again isn't listed twice; one forgotten isn't.
+#[test]
+fn what_the_owner_kept_is_pruned_and_bounded() {
+    use crate::review_queue::MAX_TIDY_KEPT;
+    let (config, dir, key) = broker("kept");
+    let mut exist = BTreeSet::new();
+    let mut all = Vec::new();
+    for card in 0..14 {
+        let memories: Vec<String> = (0..MAX_CANDIDATES)
+            .map(|at| format!("user/kept-{card:02}-{at:02}"))
+            .collect();
+        exist.extend(memories.iter().cloned());
+        all.extend(memories.iter().cloned());
+        decided_card(
+            &config,
+            &key,
+            &memories,
+            &[TidyChoice::Kept; MAX_CANDIDATES],
+            &exist,
+        );
+        if card == 12 {
+            // Forgotten since: dropped when the next card is decided.
+            exist.remove("user/kept-12-00");
+        }
+    }
+    let again = [
+        String::from("user/kept-13-19"),
+        String::from("user/forgotten"),
+    ];
+    exist.insert(String::from("user/forgotten"));
+    decided_card(
+        &config,
+        &key,
+        &again,
+        &[TidyChoice::Kept, TidyChoice::Forgotten],
+        &exist,
+    );
+    let kept = crate::review_queue::tidy_kept(&config.scheduler.owners(), &key).unwrap();
     assert!(
         !kept.contains("user/forgotten"),
         "what's forgotten isn't kept"
     );
-    assert_eq!(kept.len(), MAX_TIDY_KEPT);
+    assert_eq!(kept.len(), MAX_TIDY_KEPT, "none listed twice");
     assert!(!kept.contains("user/kept-12-00"), "what's gone is pruned");
     let latest: BTreeSet<String> = all
         .iter()
