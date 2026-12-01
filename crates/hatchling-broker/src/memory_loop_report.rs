@@ -36,6 +36,7 @@ pub fn handle(config: &Config, key: &dyn OpensStores, op: &KeptOp) -> KeptResult
         | KeptOp::Confirm { .. }
         | KeptOp::Mode
         | KeptOp::SetMode { .. }
+        | KeptOp::Usage
         | KeptOp::Document => return crate::memory_keep::handle_kept_op(config, op),
         // A forget and a save are the owner curating their memory (#866):
         // what's kept without them must rest on words said after.

@@ -811,6 +811,7 @@ pub fn handle_kept_op(config: &Config, op: &KeptOp) -> KeptResult {
             tracing::error!("the memory loop was asked about without the schedule store's key");
             return KeptResult::Failed;
         }
+        KeptOp::Usage => return crate::memory_usage::usage(config),
         KeptOp::List | KeptOp::Forget { .. } | KeptOp::Confirm { .. } | KeptOp::Document => {}
     }
     let (principal, store) = match open(config) {
@@ -831,6 +832,7 @@ pub fn handle_kept_op(config: &Config, op: &KeptOp) -> KeptResult {
         | KeptOp::SetLoop { .. }
         | KeptOp::RunLoop
         | KeptOp::SaveDocument { .. }
+        | KeptOp::Usage
         | KeptOp::List => list(&store, &principal, now),
         KeptOp::Document => crate::memory_document::document(&store, &principal, now),
         KeptOp::Forget { id } => {
@@ -936,6 +938,9 @@ fn kept_of(
                     hatchling_core::ui::KeptFrom::Edit
                 }
                 (Some(chat), _) => hatchling_core::ui::KeptFrom::Chat { chat: chat.clone() },
+                (None, Some(run)) if run.starts_with(LOOP_RUN) => {
+                    hatchling_core::ui::KeptFrom::Loop
+                }
                 (None, Some(_)) => hatchling_core::ui::KeptFrom::Run,
                 (None, None) => hatchling_core::ui::KeptFrom::Approval,
             }
@@ -1003,9 +1008,20 @@ pub(crate) fn open(
     ))
 }
 
+/// What a memory the memory loop keeps, or proposes, records as its run:
+/// the loop's run, marked, so the memory map can tell the loop's from a
+/// scheduled run's (WO-062).
+pub const LOOP_RUN: &str = "loop:";
+
+/// The run `run` of the memory loop, as a memory it keeps records it.
+#[must_use]
+pub fn by_loop(run: &str) -> String {
+    format!("{LOOP_RUN}{run}")
+}
+
 /// Every item a run recalls, from the user and project scopes, the newest
 /// first: each by `<scope>/<id>`.
-fn list(store: &MemoryStore, principal: &MemoryPrincipal, now: u64) -> KeptResult {
+pub(crate) fn list(store: &MemoryStore, principal: &MemoryPrincipal, now: u64) -> KeptResult {
     let Ok(recall) = RECALL_TAG.parse::<Tag>() else {
         return KeptResult::Failed;
     };
@@ -1651,6 +1667,7 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
             | KeptResult::Saved { .. }
             | KeptResult::ChangedSince { .. }
             | KeptResult::NotSaved { .. }
+            | KeptResult::Usage { .. }
             | KeptResult::NotFound
             | KeptResult::Off
             | KeptResult::Failed => None,

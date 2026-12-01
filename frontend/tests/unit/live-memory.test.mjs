@@ -201,6 +201,11 @@ test('a kept memory\'s details read in the page\'s words', () => {
     assert.equal(detailOf(kept('user/l', 'x', false, { kept_by: 'automatic', from: { from: 'chat', chat: 'local' } })).byLoop, false);
     assert.equal(detailOf(kept('user/m', 'x', true, { kept_by: 'owner', from: { from: 'run' } })).byLoop, false);
     assert.equal(detailOf(kept('user/n', 'x', false, { kept_by: 'automatic', from: undefined })).byLoop, false, 'from before records');
+    // Since v28 (WO-062) the loop's says so, kept automatically or approved from its card.
+    for (const kept_by of ['automatic', 'owner']) {
+        const looped = detailOf(kept('user/o', 'x', kept_by === 'owner', { kept_by, from: { from: 'loop' } }));
+        assert.deepEqual([looped.byLoop, looped.origin], [true, 'Kept by the memory loop'], kept_by);
+    }
     // Kept automatically (WO-057): labelled so, on its line and in its details.
     const automatic = kept('user/i', 'Pepper is a cat.', false, { kept_by: 'automatic', from: { from: 'chat', chat: 'local' } });
     assert.equal(detailOf(automatic).automatic, true);

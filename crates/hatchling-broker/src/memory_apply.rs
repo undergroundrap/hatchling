@@ -455,7 +455,8 @@ impl Writer<'_> {
         let Some(proposal) = &judged.proposal else {
             return Did::Failed;
         };
-        let record = KeptRecord::automatic(Some(self.run.to_owned()), None, self.now);
+        let record =
+            KeptRecord::automatic(Some(crate::memory_keep::by_loop(self.run)), None, self.now);
         let now = i64::try_from(self.now).unwrap_or(i64::MAX);
         match crate::memory_keep::keep_as(self.config, proposal, record, now) {
             Ok(Keeping::Kept { .. } | Keeping::Replaced { retired: true, .. }) => did,
@@ -476,7 +477,7 @@ impl Writer<'_> {
             return Did::Failed;
         };
         let from = ProposedIn {
-            run: Some(self.run.to_owned()),
+            run: Some(crate::memory_keep::by_loop(self.run)),
             chat: None,
         };
         // One resting on words from before the owner's last curation says

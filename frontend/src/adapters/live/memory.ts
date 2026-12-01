@@ -56,7 +56,7 @@ export function loopSaid(report: LoopReport, now: number): string {
     // needed changing" (#857).
     return `${lead}Tidied ${since(last, now)}: ${did.length === 0 ? 'nothing changed' : did.join(', ')}.`;
 }
-const SAID: Readonly<Record<Exclude<KeptResult['result'], 'listed' | 'forgotten' | 'confirmed' | 'mode' | 'loop' | 'document' | 'would_save' | 'saved' | 'changed_since' | 'not_saved'>, string>> = {
+const SAID: Readonly<Record<Exclude<KeptResult['result'], 'listed' | 'forgotten' | 'confirmed' | 'mode' | 'loop' | 'document' | 'would_save' | 'saved' | 'changed_since' | 'not_saved' | 'usage'>, string>> = {
     not_found: 'That was no longer kept.',
     off: 'Hatchling keeps no memory on this install: its configuration doesn’t give it a place (HATCHLING_MEMORY_DIR).',
     failed: 'Hatchling couldn’t change your memory. Its log says why.',
@@ -105,6 +105,7 @@ function originOf(kept: Kept): string {
         case 'approval': return 'Approved by you';
         case 'not_recorded': return 'Where it came from isn’t recorded';
         case 'edit': return 'Written by you in your MEMORY file';
+        case 'loop': return 'Kept by the memory loop';
     }
 }
 /** What the Memory page says of a kept memory beyond its words. */
@@ -119,9 +120,10 @@ export function detailOf(kept: Kept): MemoryDetail {
         due: kept.due ?? false,
         replaces: kept.replaces ?? null,
         automatic: kept.kept_by === 'automatic',
-        // The memory loop's (WO-058): kept automatically by a background
-        // run. A chat's is from its chat, and no other run keeps one at once.
-        byLoop: kept.kept_by === 'automatic' && kept.from?.from === 'run',
+        // The memory loop's (WO-058): it says so since v28 (WO-062); before,
+        // kept automatically by a background run. A chat's is from its chat,
+        // and no other run keeps one at once.
+        byLoop: kept.from?.from === 'loop' || (kept.kept_by === 'automatic' && kept.from?.from === 'run'),
         merged: kept.merged ?? [],
         loopAsked: kept.loop_asked ?? null,
     };
@@ -336,6 +338,7 @@ export class LiveMemory implements MemoryDetailsPort {
             case 'saved':
             case 'changed_since':
             case 'not_saved':
+            case 'usage':
                 return UNEXPECTED;
         }
     }
