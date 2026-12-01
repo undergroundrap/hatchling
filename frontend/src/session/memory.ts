@@ -121,6 +121,41 @@ export function readable(text: string): string {
     const shown = text.replace(REFERENCE, '');
     return shown.trim() === '# Memory' ? `${shown.trimEnd()}\n\nNothing kept yet.\n` : shown;
 }
+/** One source's share of the owner's memory, as the map shows it (WO-062). */
+export interface MemorySourceShare {
+    /** Where it came from, in the page's words. */
+    readonly label: string;
+    readonly items: number;
+    /** Its share of everything kept, from 0 to 1, by count. */
+    readonly share: number;
+}
+/** One of the store's scopes, as the map lists it. */
+export interface MemoryScopeRow {
+    readonly label: string;
+    readonly items: number;
+    /** Its words' size, in the page's words. */
+    readonly size: string;
+    /** When one was last given to a run, in the page's words. */
+    readonly lastUsed: string;
+    /** When one last changed, in the page's words. */
+    readonly lastChanged: string;
+}
+/** The memory map (WO-062), as last read: not yet, couldn't be, none kept on this install, or the owner's memory measured. */
+export type MemoryUsageView = {
+    readonly kind: 'unread' | 'failed' | 'off';
+} | {
+    readonly kind: 'read';
+    readonly items: number;
+    /** Its words' size, in the page's words. */
+    readonly size: string;
+    /** By where it came from, the most first. */
+    readonly sources: readonly MemorySourceShare[];
+    readonly scopes: readonly MemoryScopeRow[];
+    /** How much of it the agent can be shown at once, and how much goes unused, in one or two sentences. */
+    readonly health: string;
+    /** The MEMORY file against its limits, in the page's words. */
+    readonly file: string;
+};
 export interface MemoryDetailsPort {
     /** The details of the kept memory `id`, when it's listed. */
     of(id: string): MemoryDetail | undefined;
@@ -154,4 +189,6 @@ export interface MemoryDetailsPort {
     newest(): string | null;
     /** Save the owner's edit of the MEMORY file, made from `version`: unconfirmed, what it would do. Only their own click asks. */
     saveDocument(text: string, version: string, confirm: boolean): Promise<MemorySave>;
+    /** The memory map (WO-062): read with the rest each time the page opens. */
+    usage(): MemoryUsageView;
 }

@@ -3,9 +3,9 @@
 // connection opens and when an approval is decided, and forgotten from the
 // Memory page. The list is the broker's, never this app's guess.
 import type { CommandResult, MemoryEntry } from '../../protocol/models.js';
-import type { MemoryDetail, MemoryDetailsPort, MemoryDocumentView, MemoryListView, MemoryLoopView, MemoryModeView, MemorySave } from '../../session/memory.js';
+import type { MemoryDetail, MemoryDetailsPort, MemoryDocumentView, MemoryListView, MemoryLoopView, MemoryModeView, MemorySave, MemoryUsageView } from '../../session/memory.js';
 import type { LiveClient } from './client.js';
-import type { Kept, KeptOp, KeptResult, LoopReport, UiEvent } from './protocol/generated.js';
+import type { Kept, KeptFrom, KeptOp, KeptResult, LoopReport, MemoryUsage, UiEvent } from './protocol/generated.js';
 const FORGOTTEN = 'Forgotten. The agent isn’t given it any more.';
 const CONFIRMED = 'Confirmed: it’s still so, as of today.';
 /** What setting the mode is answered, by what it is now. */
@@ -96,6 +96,84 @@ const KINDS: Readonly<Record<string, string>> = {
 function dayOf(secs: number): string {
     return new Date(secs * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 }
+/** Where memories came from, as the map names each source (WO-062). */
+function sourceOf(from: KeptFrom): string {
+    switch (from.from) {
+        case 'chat': return from.chat === 'local' ? 'Your chat' : 'Other chats';
+        case 'run': return 'Scheduled runs';
+        case 'loop': return 'The memory loop';
+        case 'approval': return 'Approved by you';
+        case 'edit': return 'Your MEMORY file';
+        case 'not_recorded': return 'Not recorded';
+    }
+}
+/** A size in the page's words. */
+export function sizeOf(bytes: number): string {
+    if (bytes < 1024)
+        return bytes === 1 ? '1 byte' : `${bytes} bytes`;
+    if (bytes < 1024 * 1024)
+        return `${Math.round(bytes / 1024)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+/** When something last happened, in the page's words, as of `now` (Unix seconds). */
+export function agoOf(secs: number | null | undefined, now: number): string {
+    if (secs === null || secs === undefined)
+        return 'never';
+    const days = Math.floor(Math.max(0, now - secs) / 86400);
+    if (days === 0)
+        return 'today';
+    if (days === 1)
+        return 'yesterday';
+    return days < 60 ? `${days} days ago` : dayOf(secs);
+}
+/** A share of the whole, in plain words: "all", "about half", "about a third"... */
+export function shareOf(part: number, whole: number): string {
+    if (whole <= 0 || part >= whole)
+        return 'all';
+    const share = part / whole;
+    const named: readonly (readonly [
+        number,
+        string
+    ])[] = [[3 / 4, 'about three quarters'], [2 / 3, 'about two thirds'], [1 / 2, 'about half'], [1 / 3, 'about a third'], [1 / 4, 'about a quarter'], [1 / 5, 'about a fifth']];
+    const near = named.find(([value]) => Math.abs(share - value) <= 0.04);
+    if (near)
+        return near[1];
+    return share < 0.01 ? 'less than one in a hundred' : `about ${Math.round(share * 100)} in a hundred`;
+}
+/** How much the agent can be shown, and what's unused, in one or two sentences. */
+export function healthOf(usage: MemoryUsage): string {
+    if (usage.items === 0)
+        return 'Nothing is kept yet.';
+    const shown = `Hatchling can show the agent ${shareOf(usage.shown, usage.items)} of your memory at once.`;
+    const unused = [
+        usage.never_recalled > 0 ? `${usage.never_recalled} ${usage.never_recalled === 1 ? 'memory has' : 'memories have'} never been used` : '',
+        usage.idle > 0 ? `${usage.idle} ${usage.idle === 1 ? 'hasn’t' : 'haven’t'} been used in 90 days` : '',
+    ].filter(Boolean);
+    return unused.length ? `${shown} ${unused.join(', and ')}.` : shown;
+}
+/** The memory map as the page shows it, as of `now` (Unix seconds). */
+export function usageOf(usage: MemoryUsage, now: number): MemoryUsageView {
+    const sources = new Map<string, number>();
+    for (const source of usage.sources) {
+        const label = sourceOf(source.from);
+        sources.set(label, (sources.get(label) ?? 0) + source.items);
+    }
+    return {
+        kind: 'read',
+        items: usage.items,
+        size: sizeOf(usage.bytes),
+        sources: [...sources].map(([label, items]) => ({ label, items, share: usage.items > 0 ? items / usage.items : 0 })).sort((a, b) => b.items - a.items),
+        scopes: usage.scopes.map(scope => ({
+            label: scope.scope === 'user' ? 'Yours' : scope.scope === 'project' ? 'This machine’s work' : scope.scope,
+            items: scope.items,
+            size: sizeOf(scope.bytes),
+            lastUsed: agoOf(scope.last_recalled, now),
+            lastChanged: agoOf(scope.last_changed, now),
+        })),
+        health: healthOf(usage),
+        file: `Your MEMORY file is ${sizeOf(usage.document_bytes)} of ${sizeOf(usage.document_max_bytes)}, with ${usage.document_items} of ${usage.document_max_items} memories.`,
+    };
+}
 /** Where a memory came from, as the page says it. */
 function originOf(kept: Kept): string {
     const from = kept.from ?? { from: 'not_recorded' };
@@ -141,6 +219,7 @@ export class LiveMemory implements MemoryDetailsPort {
     #mode: MemoryModeView = 'unread';
     #listed: MemoryListView = 'unread';
     #loop: MemoryLoopView = { kind: 'unread' };
+    #usage: MemoryUsageView = { kind: 'unread' };
     #document: MemoryDocumentView = { kind: 'unread' };
     #newest: string | null = null;
     readonly #now: () => number;
@@ -174,12 +253,22 @@ export class LiveMemory implements MemoryDetailsPort {
         return this.#listed;
     }
     opened(): Promise<void> {
-        return this.#ready ? this.retry() : Promise.resolve();
+        // The memory map (WO-062) is read only for the page that shows it.
+        return this.#ready ? this.retry().then(() => this.#readUsage()) : Promise.resolve();
     }
     async retry(): Promise<void> {
         await this.refresh();
         await this.#readMode();
         await this.#readLoop();
+    }
+    usage(): MemoryUsageView {
+        return this.#usage;
+    }
+    /** The memory map (WO-062): read with the rest, settled once read or not. */
+    async #readUsage(): Promise<void> {
+        const outcome = await this.#ask({ op: 'usage' });
+        this.#usage = outcome?.result === 'usage' ? usageOf(outcome.usage, this.#now()) : { kind: outcome?.result === 'off' ? 'off' : 'failed' };
+        this.#changed();
     }
     loop(): MemoryLoopView {
         return this.#loop;

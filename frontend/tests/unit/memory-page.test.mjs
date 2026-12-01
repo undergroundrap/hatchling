@@ -42,13 +42,14 @@ const ENTRY = { id: 'user/a', kind: 'memory', title: 'Sam is vegetarian.', body:
 const AUTOMATIC_INTRO = /kept at once, and the chat says so/;
 const ASK_INTRO = /kept only once you approve the words/;
 /** The page as live, its memory port saying `mode` and `listed`. */
-function page({ mode = 'automatic', listed = 'read', memory = [], loop = { kind: 'unread' }, details = {} } = {}) {
+function page({ mode = 'automatic', listed = 'read', memory = [], loop = { kind: 'unread' }, details = {}, usage = { kind: 'unread' } } = {}) {
     const asked = [];
     const toasts = [];
     const port = {
         mode: () => mode,
         listed: () => listed,
         loop: () => loop,
+        usage: () => usage,
         setLoop: (on) => { asked.push(`set_loop ${on}`); return Promise.resolve({ ok: true, message: on ? 'on' : 'off' }); },
         runLoop: () => { asked.push('run_loop'); return Promise.resolve({ ok: true, message: 'soon' }); },
         of: (id) => details[id],
@@ -179,4 +180,37 @@ test('the owner can tidy now while the loop is on, and is told what happens (#84
     // Off, there's nothing to run now: no button.
     const off = page({ loop: { kind: 'read', on: false, said: 'The memory loop is off. It hasn’t run yet.' } });
     assert.equal(buttonNamed(off.root, 'Tidy now'), undefined);
+});
+test('the memory map shows the bar by source in words, a row per scope, and how much the agent can be shown (WO-062)', () => {
+    const usage = {
+        kind: 'read', items: 9, size: '3 KB',
+        sources: [{ label: 'Other chats', items: 4, share: 4 / 9 }, { label: 'Your chat', items: 5, share: 5 / 9 }],
+        scopes: [{ label: 'Yours', items: 9, size: '3 KB', lastUsed: 'today', lastChanged: 'yesterday' }],
+        health: 'Hatchling can show the agent about a third of your memory at once.',
+        file: 'Your MEMORY file is 5 KB of 48 KB, with 9 of 500 memories.',
+    };
+    const { root } = page({ usage });
+    const map = findAll(root, element => element.getAttribute('class') === 'memory-map')[0];
+    assert.ok(map, 'shown');
+    const said = text(map);
+    assert.match(said, /Your memory, measured/);
+    assert.match(said, /about a third of your memory/);
+    assert.match(said, /Other chats: 4 memories/);
+    assert.match(said, /Your chat: 5 memories/);
+    assert.match(said, /9 memories, 3 KB, by where they came from/);
+    assert.match(said, /Yours93 KBtodayyesterday/);
+    assert.match(said, /Your MEMORY file is 5 KB of 48 KB/);
+    const parts = findAll(map, element => (element.getAttribute('class') ?? '').startsWith('memory-map-part '));
+    assert.deepEqual(parts.map(part => part.getAttribute('style')), ['width: 44.44%', 'width: 55.56%']);
+    const bar = findAll(map, element => element.getAttribute('class') === 'memory-map-bar')[0];
+    assert.equal(bar.getAttribute('aria-hidden'), 'true', 'the words beside it say it; the bar is drawn for the eye');
+    const one = page({ usage: { ...usage, items: 1, sources: [{ label: 'Your chat', items: 1, share: 1 }] } }).root;
+    assert.match(text(one), /Your chat: 1 memory/);
+    assert.match(text(one), /1 memory, 3 KB/);
+    const empty = text(page({ usage: { ...usage, items: 0, sources: [], scopes: [], health: 'Nothing is kept yet.' } }).root);
+    assert.match(empty, /Nothing is kept yet\./);
+    assert.doesNotMatch(empty, /by where they came from/);
+    assert.match(text(page({ usage: { kind: 'failed' } }).root), /couldn’t measure your memory/);
+    for (const kind of ['unread', 'off'])
+        assert.doesNotMatch(text(page({ usage: { kind } }).root), /measured|measure your memory/, kind);
 });

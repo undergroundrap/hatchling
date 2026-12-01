@@ -71,6 +71,7 @@ All must pass before the WO closes:
 ## Evidence
 
 - Slice 1, recall stats and `usage`: [wo062-recall-stats.md](../evidence/wo062-recall-stats.md).
+- Slice 2, the map on the Memory page, seen on the side install: [wo062-memory-map-page.md](../evidence/wo062-memory-map-page.md).
 
 The acceptance criteria are ticked at close.
 
