@@ -79,7 +79,10 @@ All must pass before the WO closes:
 
 ## Evidence
 
-Filled in at close.
+- Slice 1, the store and the recorder: [wo060-trace-store.md](../evidence/wo060-trace-store.md).
+- Slice 2, the owner's API, and the first real traces (the 37 × 41 loop's cause, and why slice 3 is worth doing): [wo060-runs-api.md](../evidence/wo060-runs-api.md).
+
+The acceptance criteria are ticked at close.
 
 ## Notes
 
@@ -122,5 +125,5 @@ Each defense names the attack it stops.
 
 1. **The store and the recorder.** `Store::TRACE`, `trace_store`, `run_trace`, the hook, the setting, bounds, pruning, forgetting with a new conversation, clearing with every reset, out of backups. No API yet: tests read the store directly.
 2. **The owner's API.** `manage_runs` (`list`; `trace`, a page of at most 100 calls; `call`, a body in 32 KiB parts, base64), UI v27, and the harness reading a trace from the side install.
-3. **Repeated parts kept once, measured first.** The share of real traces' bytes the system prompt and the tool definitions take decides it. If keeping them once saves little against the 8 MiB bound, the criterion is closed with that measurement instead.
+3. **Repeated parts kept once.** Measured in slice 2: the system prompt and the tool definitions are 94–97% of a real trace (about 46.8 KB of each 48 KB call), so a run reaches the 8 MiB bound at about 170 calls. Kept once, they'd take about a twentieth of the space.
 4. **The app's view**, and the 37 × 41 loop explained from a real trace.

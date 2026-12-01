@@ -145,8 +145,9 @@ fn part_of(body: &[u8], part: u32) -> RunsResult {
     let size = usize::try_from(TRACE_PART_BYTES).unwrap_or(usize::MAX);
     let parts = body.len().div_ceil(size);
     let at = usize::try_from(part).unwrap_or(usize::MAX);
+    // A part starts inside the body; the one empty body has only part 0.
     let chunk = match at.checked_mul(size).and_then(|start| body.get(start..)) {
-        Some(rest) if at < parts || (parts == 0 && at == 0) => {
+        Some(rest) if !rest.is_empty() || at == 0 => {
             rest.get(..size.min(rest.len())).unwrap_or_default()
         }
         _ => return RunsResult::NotFound,

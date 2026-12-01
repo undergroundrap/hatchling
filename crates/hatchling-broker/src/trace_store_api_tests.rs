@@ -214,6 +214,11 @@ fn a_calls_bodies_read_back_whole_in_parts() {
         unreachable!("no last part");
     };
     assert_eq!(parts, 3);
+    assert_eq!(
+        handle(&config, &key, &call(&run, 0, CallSide::Reply, 1)),
+        RunsResult::NotFound,
+        "a body ending on a part's end has no part after it"
+    );
     for past in [3, u32::MAX] {
         assert_eq!(
             handle(&config, &key, &call(&run, 0, CallSide::Request, past)),

@@ -140,6 +140,13 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// The bounds, as `docs/local-api.md` states them.
+    #[test]
+    fn its_bounds_are_32_kib_parts_and_100_calls_a_page() {
+        assert_eq!(TRACE_PART_BYTES, 32_768);
+        assert_eq!(TRACE_CALLS_PAGE, 100);
+    }
+
     #[test]
     fn a_part_fits_a_frame() {
         let part = usize::try_from(TRACE_PART_BYTES).unwrap();
