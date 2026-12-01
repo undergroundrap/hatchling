@@ -355,5 +355,209 @@ fn the_duplicates_are_the_merges_past_the_runs_cap() {
     expected.sort();
     assert_eq!(found, expected);
     assert!(duplicates(&[merge(Verdict::Apply)], &given).is_empty());
+    assert!(
+        duplicates(&[merge(Verdict::Drop(Dropped::Unfit))], &given).is_empty(),
+        "a merge dropped for another reason isn't a duplicate"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The loop proposes a card only once the memory outgrows what a run is
+/// shown, then no second while one waits; a decided card, or something else
+/// waiting, doesn't hold the next back, and what the owner kept isn't on it.
+#[test]
+fn the_loops_card_waits_alone_and_only_for_itself() {
+    let (config, dir, key) = broker("loop");
+    for at in 0..400 {
+        kept_due(&config, &format!("Their locker at the gym is number {at}."));
+    }
+    let at = now();
+    let first = propose(&config, &key, &[], at).expect("a card past the threshold");
+    assert_eq!(propose(&config, &key, &[], at), None, "one waits");
+    let card = waiting(&config, &key);
+    assert_eq!(card.len(), 1);
+    let shown: Vec<String> = card
+        .iter()
+        .flat_map(|item| item.candidates.iter().map(|c| c.memory.clone()))
+        .collect();
+    assert_eq!(shown.len(), MAX_CANDIDATES);
+    let handle = |op: &ReviewOp| crate::review_queue::handle(&config, &key, op);
+    assert!(matches!(
+        handle(&ReviewOp::Tidy {
+            item_id: first,
+            forget: vec![]
+        }),
+        ReviewResult::Decided { .. }
+    ));
+    // Something else waiting for the owner doesn't hold a card back.
+    let evidence = [String::from("memory:x")];
+    let other = crate::review_queue::Proposal {
+        proposed_by: "memory",
+        kind: ReviewKind::Guidance,
+        target: None,
+        change: "Prefer short answers",
+        why: "They said so.",
+        evidence: &evidence,
+    };
+    let at_time = Timestamp::from_second(i64::try_from(at).unwrap()).unwrap();
+    assert!(matches!(
+        crate::review_queue::propose(&config.scheduler.owners(), &key, &other, at_time).unwrap(),
+        crate::review_queue::Proposed::Queued(_)
+    ));
+    let second = propose(&config, &key, &[], at).expect("a decided card doesn't hold the next");
+    let next = waiting(&config, &key)
+        .into_iter()
+        .find(|item| item.item_id == second)
+        .unwrap();
+    assert_eq!(next.candidates.len(), MAX_CANDIDATES);
+    assert!(
+        next.candidates.iter().all(|c| !shown.contains(&c.memory)),
+        "what the owner kept isn't proposed again"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Duplicates, then what's past its check day, then the unused, the oldest
+/// first, whatever their age.
+#[test]
+fn the_card_is_in_order() {
+    let (config, dir, _key) = broker("order");
+    let dup = kept(&config, "Their cat is Pepper.");
+    let due = kept_due(&config, "They live in York.");
+    let bus = kept(&config, "They take the bus.");
+    let trains = kept(&config, "They like trains.");
+    let at = now() + IDLE_SECS + 10 * DAY;
+    let recalled: Vec<(String, MemoryItem)> = crate::memory_keep::recalled(&config, at)
+        .unwrap()
+        .into_iter()
+        .map(|(listed, mut item)| {
+            if listed == bus {
+                item.created_at_secs = now() - 400 * DAY;
+            }
+            if listed == trains {
+                item.created_at_secs = now() - 500 * DAY;
+            }
+            (listed, item)
+        })
+        .collect();
+    let chosen = candidates(
+        &recalled,
+        std::slice::from_ref(&dup),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        at,
+    );
+    let order: Vec<&str> = chosen.iter().map(|(c, _)| c.memory.as_str()).collect();
+    assert_eq!(
+        order,
+        [dup.as_str(), due.as_str(), trains.as_str(), bus.as_str()]
+    );
+    // When a run was last given one counts, not when it was kept.
+    let mut recalls = BTreeMap::new();
+    let older_id = recalled
+        .iter()
+        .find(|(listed, _)| *listed == trains)
+        .unwrap()
+        .1
+        .id
+        .as_str()
+        .to_owned();
+    recalls.insert(
+        older_id,
+        crate::memory_sealed::Recalls {
+            last_secs: now() - 300 * DAY,
+            times: 1,
+        },
+    );
+    let chosen = candidates(&recalled, &[], &recalls, &BTreeSet::new(), at);
+    let order: Vec<&str> = chosen.iter().map(|(c, _)| c.memory.as_str()).collect();
+    assert_eq!(
+        order,
+        [due.as_str(), bus.as_str(), trains.as_str(), dup.as_str()]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A memory is unused only past 90 days to the second.
+#[test]
+fn unused_is_past_ninety_days() {
+    let (config, dir, _key) = broker("idle");
+    kept(&config, "They take the bus.");
+    let (_, item) = crate::memory_keep::recalled(&config, now())
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap();
+    let kept_at = item.created_at_secs;
+    assert_eq!(why(&item, None, kept_at + IDLE_SECS), None);
+    assert_eq!(
+        why(&item, None, kept_at + IDLE_SECS + 1),
+        Some(TidyWhy::Unused { last_used: None })
+    );
+    assert_eq!(
+        why(&item, Some(kept_at + 10), kept_at + IDLE_SECS + 1),
+        None
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Long words are cut at a character's end, never inside one.
+#[test]
+fn words_are_cut_between_characters() {
+    let words = format!("a{}", "é".repeat(200));
+    assert_eq!(shown_words(&words), format!("a{}…", "é".repeat(139)));
+    let fits = "x".repeat(MAX_WORDS_BYTES);
+    assert_eq!(shown_words(&fits), fits);
+}
+
+/// The queue keeps a tidy only as a tidy with memories, and records only a
+/// choice for each of them.
+#[test]
+fn the_queue_keeps_and_records_a_tidy_only_whole() {
+    let (config, dir, key) = broker("queue");
+    let owners = config.scheduler.owners();
+    let at = Timestamp::from_second(i64::try_from(now()).unwrap()).unwrap();
+    let evidence = [String::from("memory:x")];
+    let proposal = |kind| crate::review_queue::Proposal {
+        proposed_by: "memory",
+        kind,
+        target: None,
+        change: "Forget 1 memory you may not need",
+        why: "",
+        evidence: &evidence,
+    };
+    let candidate = TidyCandidate {
+        memory: String::from("user/x"),
+        words: String::from("They take the bus."),
+        why: TidyWhy::Duplicate,
+        choice: None,
+    };
+    let detail = serde_json::json!({});
+    let refused = |kind, candidates| {
+        crate::review_queue::propose_tidy(&owners, &key, &proposal(kind), candidates, &detail, at)
+            .unwrap()
+    };
+    assert!(matches!(
+        refused(ReviewKind::Tidy, Vec::new()),
+        crate::review_queue::Proposed::Refused(_)
+    ));
+    assert!(matches!(
+        refused(ReviewKind::Guidance, vec![candidate.clone()]),
+        crate::review_queue::Proposed::Refused(_)
+    ));
+    let crate::review_queue::Proposed::Queued(id) = refused(ReviewKind::Tidy, vec![candidate])
+    else {
+        unreachable!("not queued");
+    };
+    for choices in [Vec::new(), vec![TidyChoice::Kept, TidyChoice::Kept]] {
+        assert_eq!(
+            crate::review_queue::record_tidy(&owners, &key, &id, &choices, at).unwrap(),
+            ReviewResult::BadChoice
+        );
+    }
+    assert!(matches!(
+        crate::review_queue::record_tidy(&owners, &key, &id, &[TidyChoice::Kept], at).unwrap(),
+        ReviewResult::Decided { .. }
+    ));
     let _ = std::fs::remove_dir_all(&dir);
 }
