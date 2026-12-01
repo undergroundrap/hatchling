@@ -10,6 +10,7 @@ hatchling_core::declare_environment! {
     HATCHLING_LOG_LEVEL: ("optional; default info", "Log verbosity: error, warn, info, debug or trace."),
     HATCHLING_MODEL_ENDPOINT: ("required for run", "OpenAI-compatible API base URL, reached through the broker."),
     HATCHLING_MODEL_NAME: ("required for run", "Provider's exact model identifier."),
+    HATCHLING_MODEL_PROBED: ("optional", "Broker-supplied: the model passed the capability probe within the day, so it isn't asked again (WO-061): bounded or unbounded, whether that probe carried max_tokens."),
     HATCHLING_MODEL_REASONING: ("optional; default provider-default", "Thinking mode: provider-default, disabled, or an effort: minimal, low, medium, high, xhigh or max; endpoint support required."),
     HATCHLING_MODEL_MAX_STEPS: ("optional; default 200 in a chat, else 10", "Maximum agent-loop steps: model turns in one run, the last of them an answer."),
     HATCHLING_MODEL_CONTEXT_WINDOW: ("optional", "Declared model context window in tokens."),

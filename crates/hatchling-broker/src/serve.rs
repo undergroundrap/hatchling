@@ -1017,6 +1017,7 @@ fn serve_session(
         config.scheduler.model_endpoint.as_deref(),
         config.scheduler.model_name.as_deref(),
     )
+    .thinking(config.scheduler.model_reasoning)
     .telling(crate::app_stream::stream(config))
     .tracing(
         traces(config),

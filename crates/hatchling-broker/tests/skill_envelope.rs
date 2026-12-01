@@ -137,6 +137,7 @@ fn ready_cell(socket: &Path) -> Result<hatchling_agent::Cell<hatchling_agent::Re
         model_max_steps: 10,
         model_context_window: None,
         model_reasoning: hatchling_core::ModelReasoning::ProviderDefault,
+        model_probed: None,
         run_subagent: false,
         run_chat: false,
         run_history: Vec::new(),

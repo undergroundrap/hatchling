@@ -571,6 +571,11 @@ pub struct ScheduledRun {
     /// Thinking mode for the ordinary model client; older specs retain the default.
     #[serde(default)]
     pub model_reasoning: hatchling_core::ModelReasoning,
+    /// Whether its model passed the capability probe within the day, as
+    /// the broker saw (WO-061), with whether that probe carried
+    /// `max_tokens`: its agent needn't ask again. None: it asks.
+    #[serde(default)]
+    pub model_probed: Option<bool>,
     /// The model's declared context window, in tokens, if the operator
     /// declared one.
     #[serde(default)]
@@ -711,6 +716,12 @@ impl ScheduledRun {
             env.push((
                 "HATCHLING_MODEL_REASONING",
                 self.model_reasoning.as_setting().to_owned(),
+            ));
+        }
+        if let Some(bounded) = self.model_probed {
+            env.push((
+                "HATCHLING_MODEL_PROBED",
+                String::from(if bounded { "bounded" } else { "unbounded" }),
             ));
         }
         if let Some(window) = self.model_context_window {
@@ -2672,6 +2683,7 @@ mod run_cell_tests {
             model_endpoint: Some(String::from("https://models.example.com/v1")),
             model_name: Some(String::from("m-1")),
             model_reasoning: hatchling_core::ModelReasoning::ProviderDefault,
+            model_probed: None,
             model_context_window: None,
             depth: 2,
             event: Some(hatchling_core::HookSource::ChannelMessage {
@@ -2798,6 +2810,7 @@ mod run_cell_tests {
             model_endpoint: None,
             model_name: None,
             model_reasoning: hatchling_core::ModelReasoning::ProviderDefault,
+            model_probed: None,
             model_context_window: None,
             depth: 0,
             event: None,
@@ -2862,6 +2875,7 @@ mod run_cell_tests {
             model_endpoint: None,
             model_name: None,
             model_reasoning: hatchling_core::ModelReasoning::ProviderDefault,
+            model_probed: None,
             model_context_window: None,
             depth: 0,
             event: None,
@@ -3161,6 +3175,31 @@ mod run_cell_tests {
             )]
         );
     }
+    /// A run whose model passed the probe is told so, with whether that
+    /// probe carried `max_tokens`; one whose model didn't is told nothing,
+    /// and asks (WO-061). A run kept from before reads as not told.
+    #[test]
+    fn a_run_is_told_its_model_passed_the_probe() {
+        let probed = |model_probed| {
+            ScheduledRun {
+                model_probed,
+                ..run()
+            }
+            .env()
+            .into_iter()
+            .filter(|(name, _)| *name == "HATCHLING_MODEL_PROBED")
+            .map(|(_, value)| value)
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(probed(Some(true)), ["bounded"]);
+        assert_eq!(probed(Some(false)), ["unbounded"]);
+        assert!(probed(None).is_empty());
+        let mut value = serde_json::to_value(run()).unwrap();
+        value.as_object_mut().unwrap().remove("model_probed");
+        let old: ScheduledRun = serde_json::from_value(value).unwrap();
+        assert_eq!(old.model_probed, None);
+    }
+
     /// A run's deadline reaches its agent's environment, and a run with
     /// none sets nothing (WO-051).
     #[test]

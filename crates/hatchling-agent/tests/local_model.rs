@@ -207,6 +207,7 @@ fn ready_cell_with_reasoning(
         model_max_steps: 10,
         model_context_window: None,
         model_reasoning,
+        model_probed: None,
         run_subagent: false,
         run_chat: false,
         run_history: Vec::new(),
