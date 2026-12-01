@@ -215,6 +215,11 @@ pub struct SchedulerConfig {
     /// root's sibling `<root>.usage`, in a run's session too; empty, and
     /// nothing is counted.
     pub usage: PathBuf,
+    /// Where the broker keeps what each run's model was sent and answered
+    /// (WO-060, a sealed store): the store root's sibling `<root>.trace`,
+    /// in a run's session too; empty with `HATCHLING_TRACE=off`, or with
+    /// scheduling off, and nothing is kept.
+    pub trace: PathBuf,
     /// A second model's server the operator set up
     /// (`HATCHLING_SCHEDULER_MODEL_OTHER_*`), that the owner may switch to
     /// from the app ([`crate::model_choice`]); none when there's one.
@@ -291,6 +296,7 @@ impl SchedulerConfig {
             conversation: PathBuf::new(),
             library: PathBuf::new(),
             usage: PathBuf::new(),
+            trace: PathBuf::new(),
             other_model: None,
             run_tokens: None,
         }
@@ -1173,6 +1179,9 @@ fn parse_stores(
         socket_dir,
         &[&scheduler.root, &artifacts.root],
     )?;
+    if !trace_on(get)? {
+        scheduler.trace = PathBuf::new();
+    }
     scheduler.conversation = parse_chat_store(
         "HATCHLING_CONVERSATION_DIR",
         get(env::HATCHLING_CONVERSATION_DIR.name).as_deref(),
@@ -1428,6 +1437,19 @@ fn parse_builders(
     Ok(builders)
 }
 
+/// Whether the broker keeps each run's model trace (WO-060):
+/// `HATCHLING_TRACE`, `on` (the default) or `off`.
+fn trace_on(get: &impl Fn(&str) -> Option<String>) -> Result<bool, Error> {
+    match get(env::HATCHLING_TRACE.name).as_deref().map(str::trim) {
+        None | Some("" | "on") => Ok(true),
+        Some("off") => Ok(false),
+        Some(other) => Err(Error::InvalidConfig {
+            key: "HATCHLING_TRACE",
+            reason: format!("must be on or off, not {other:?}"),
+        }),
+    }
+}
+
 /// Longest unix socket path, in bytes (`sun_path` less its NUL).
 pub const MAX_SOCKET_PATH_BYTES: usize = 107;
 
@@ -1462,8 +1484,9 @@ fn parse_scheduler(
     }
     let runs = root.with_extension("runs");
     let usage = root.with_extension("usage");
+    let trace = root.with_extension("trace");
     let owner = owner_dir_of(&root);
-    for dir in [&root, &runs, &usage, &owner] {
+    for dir in [&root, &runs, &usage, &trace, &owner] {
         if dir.starts_with(vault_root) || vault_root.starts_with(dir) {
             return Err(invalid(format!(
                 "scheduler dir {} overlaps the vault root {}: a vault grant could reach it",
@@ -1491,6 +1514,7 @@ fn parse_scheduler(
         conversation: PathBuf::new(),
         library: PathBuf::new(),
         usage,
+        trace,
         other_model: None,
         run_tokens: None,
     })
@@ -2505,6 +2529,53 @@ mod tests {
     use std::collections::HashMap;
 
     /// Builds a lookup closure over a map, so tests never touch process env.
+    /// WO-060: runs' traces sit beside the scheduler's store, on unless
+    /// `HATCHLING_TRACE=off`, and nowhere with scheduling off; any other
+    /// value is refused.
+    #[test]
+    fn the_trace_store_sits_beside_the_schedulers_unless_turned_off() {
+        let mut vars = valid_vars();
+        assert!(
+            Config::parse(lookup(&vars))
+                .unwrap()
+                .scheduler
+                .trace
+                .as_os_str()
+                .is_empty()
+        );
+        vars.insert("HATCHLING_SCHEDULER_DIR", "/srv/hatchling/schedules");
+        for on in [None, Some(""), Some("on"), Some(" on ")] {
+            match on {
+                Some(value) => vars.insert("HATCHLING_TRACE", value),
+                None => vars.remove("HATCHLING_TRACE"),
+            };
+            assert_eq!(
+                Config::parse(lookup(&vars)).unwrap().scheduler.trace,
+                PathBuf::from("/srv/hatchling/schedules.trace"),
+                "{on:?}"
+            );
+        }
+        vars.insert("HATCHLING_TRACE", "off");
+        assert!(
+            Config::parse(lookup(&vars))
+                .unwrap()
+                .scheduler
+                .trace
+                .as_os_str()
+                .is_empty()
+        );
+        for refused in ["maybe", "OFF", "true"] {
+            vars.insert("HATCHLING_TRACE", refused);
+            assert!(matches!(
+                Config::parse(lookup(&vars)),
+                Err(Error::InvalidConfig {
+                    key: "HATCHLING_TRACE",
+                    ..
+                })
+            ));
+        }
+    }
+
     fn lookup<'a>(vars: &'a HashMap<&'a str, &'a str>) -> impl Fn(&str) -> Option<String> + 'a {
         move |key| vars.get(key).map(|value| (*value).to_owned())
     }

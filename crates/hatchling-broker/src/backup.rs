@@ -154,6 +154,17 @@ fn places(config: &Config) -> Result<Vec<Place>, Error> {
     assemble(crate::sealed_stores(config, redaction.as_ref()), state)
 }
 
+/// The `places` a backup holds: all of them but the runs' traces, which
+/// are for looking into a run, not for restoring, and at up to 8 MiB a run
+/// would swell every backup (WO-060). A restore clears the traces, as it
+/// clears every place, and puts none back.
+fn backed_up(places: Vec<Place>) -> Vec<Place> {
+    places
+        .into_iter()
+        .filter(|place| place.name != hatchling_vault::Store::TRACE.label())
+        .collect()
+}
+
 /// The places of the sealed `stores` and the broker's other `state`.
 ///
 /// A store inside a state directory, as memory's and goals' are in their
@@ -203,7 +214,8 @@ fn assemble(
 /// Which level clears the sealed store `label`.
 fn part_of(label: &str) -> Part {
     match label {
-        "conversation" => Part::Conversation,
+        // Runs' traces hold what the conversation held (WO-060).
+        "conversation" | "trace" => Part::Conversation,
         "secrets" | "sites" | "profiles" | "credentials" => Part::Keys,
         _ => Part::Mind,
     }
@@ -616,7 +628,7 @@ fn make_backup(
     if to.is_none() {
         private_dir(Path::new(BACKUPS))?;
     }
-    write_backup(&places(config)?, key, ring_bytes, &path)?;
+    write_backup(&backed_up(places(config)?), key, ring_bytes, &path)?;
     if to.is_none() {
         prune(Path::new(BACKUPS))?;
     }
@@ -1303,6 +1315,76 @@ mod tests {
             .permissions()
             .mode()
             & 0o777
+    }
+
+    /// WO-060: a backup made of a broker's state holds its conversation,
+    /// and leaves its runs' traces out.
+    #[test]
+    fn a_backup_made_holds_the_conversation_and_not_the_traces() {
+        let scratch = Scratch::new("made");
+        let mut config = crate::api_auth::tests::owner_config(None);
+        config.vault.root = scratch.0.join("vault");
+        config.scheduler.conversation = scratch.0.join("conversation");
+        config.scheduler.trace = scratch.0.join("schedules.trace");
+        scratch.write("vault/secret", b"sealed");
+        scratch.write("conversation/chat", b"hello");
+        scratch.write("schedules.trace/run", b"a trace");
+        let keys = (MasterKey::generate().unwrap(), b"ring".to_vec());
+        let file = scratch.0.join("made.backup");
+        assert_eq!(make_backup(&config, &keys, Some(&file)).unwrap(), file);
+        let all = places(&config).unwrap();
+        assert!(
+            all.iter().any(|place| place.name == "trace"),
+            "the trace store is a place"
+        );
+        let by_name: BTreeMap<&str, &Place> = all
+            .iter()
+            .map(|place| (place.name.as_str(), place))
+            .collect();
+        let mut opened = fs::File::open(&file).unwrap();
+        assert_eq!(archive_keyring(&mut opened).unwrap(), b"ring");
+        let mut reader = ArchiveReader::new(opened, &keys.0, b"ring").unwrap();
+        let staging = scratch.0.join("staging");
+        fresh_staging(&staging).unwrap();
+        stage(&mut reader, &by_name, &staging).unwrap();
+        assert_eq!(
+            fs::read(staging.join("conversation/chat")).unwrap(),
+            b"hello"
+        );
+        assert!(!staging.join("trace").exists(), "the traces were left out");
+    }
+
+    /// WO-060: a backup holds every place but the runs' traces, which a
+    /// reset at any level clears, as it clears the conversation.
+    #[test]
+    fn a_backup_leaves_out_the_traces_that_every_reset_clears() {
+        let scratch = crate::api_auth::tests::scratch("backup-trace");
+        let places = assemble(
+            vec![
+                (
+                    hatchling_vault::Store::CONVERSATION,
+                    scratch.0.join("conversation"),
+                ),
+                (
+                    hatchling_vault::Store::TRACE,
+                    scratch.0.join("schedules.trace"),
+                ),
+                (hatchling_vault::Store::SPACES, scratch.0.join("spaces")),
+            ],
+            Vec::new(),
+        )
+        .unwrap();
+        let names = |places: &[Place]| {
+            places
+                .iter()
+                .map(|place| place.name.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&places), ["conversation", "trace", "spaces"]);
+        assert_eq!(names(&backed_up(places)), ["conversation", "spaces"]);
+        assert_eq!(part_of("trace"), Part::Conversation);
+        assert_eq!(part_of("conversation"), Part::Conversation);
+        assert_eq!(part_of("spaces"), Part::Mind);
     }
 
     /// Memory's and goals' sealed stores, and the conversation's: as a

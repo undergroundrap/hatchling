@@ -98,7 +98,7 @@ Each defense names the attack it stops.
 | **Someone with the disk reads the owner's conversations from the trace,** while Hatchling is off, from a backup, or from a stolen drive. | Sealed like the conversation store: `Store::TRACE` with its own key, wrapped under the vault's master key, XChaCha20 envelopes bound to store and entry name. Without the vault's key the files are noise. A test shows a known phrase from a request isn't in the raw files. |
 | **A secret ends up in the trace.** | It holds only what already left the cell for the model's server: request bodies after the agent's redaction, and replies after the egress proxy's scrub of echoed credentials. No headers are kept, so the credential the proxy swaps in at the boundary is never in it. Bodies are as the broker forwarded them, capped at 1 MiB each way by the proxy. |
 | **A run fills the disk through its trace** (a looping or injected agent making huge calls). | 8 MiB per run: a call past it is noted with its size, not kept. The store keeps the last 7 days or 200 runs, whichever is less, pruning the oldest first at each write. `HATCHLING_TRACE=off` keeps nothing. |
-| **The owner deletes a conversation, and the agent's view of it lives on in traces.** | Each trace is tagged with its conversation when its run starts, not only through the conversation's index, which lists kept exchanges only: a failed run's trace is tagged too. Starting a new conversation, or resetting conversations, removes their traces. |
+| **The owner deletes a conversation, and the agent's view of it lives on in traces.** | A new conversation forgets every trace of its chat's runs from before it, failed runs' included, since a trace names its chat and when it started. A reset at any level clears every trace, as it clears the conversation. A restore clears them and puts none back. |
 | **The local API is used to read traces by a caller that isn't the owner.** | Owner-only: `Owned::Runs`, refused `not_granted` without the owner's grants, like `manage_memory`. Every call is audited without its contents. |
 | **Export writes a trace somewhere it shouldn't.** | Export answers with the trace's bytes in pages to the owner's API client, which writes the file. The broker never writes to a path a caller names. |
 
@@ -109,7 +109,7 @@ Each defense names the attack it stops.
 - **Store:** `trace_store.rs`, over `sealed_blobs` in `Store::TRACE`.
   - A run head: cell id, chat and conversation number, start time, byte total, calls dropped for size.
   - The list of calls: position, status, start and end, and the keys of its request and reply blobs.
-  - The system prompt and the tool definitions, once per run, by digest: each call's request keeps a reference in their place.
+  - (Slice 2) the system prompt and the tool definitions, once per run, by digest: each call's request keeps a reference in their place. Slice 1 keeps each request whole, within the run's bound.
   - An index of runs (cell, conversation, start) for pruning and listing.
 - **Configuration:** `HATCHLING_TRACE` (`on` by default, or `off`), declared like `HATCHLING_OUTPUT_GATE`. The store's directory sits beside the conversation store's, made `0700`. Since `scoped_config` gives runs a disabled scheduler config, the trace's directory is carried into run sessions as `usage` is, or runs wouldn't trace.
 - **API:** `manage_runs`, owner-only, UI schema v27:
@@ -120,6 +120,6 @@ Each defense names the attack it stops.
 
 ## Slices
 
-1. **The store and the recorder.** `Store::TRACE`, `trace_store`, `run_trace`, the hook, the setting, bounds, pruning, deletion with conversations, and backup and doctor coverage through `sealed_stores`. No API yet: tests read the store directly.
-2. **The owner's API.** `manage_runs` (`list`, `trace`, `call`, paged), UI v27, and the harness reading a trace.
+1. **The store and the recorder.** `Store::TRACE`, `trace_store`, `run_trace`, the hook, the setting, bounds, pruning, forgetting with a new conversation, clearing with every reset, out of backups. No API yet: tests read the store directly.
+2. **The owner's API.** `manage_runs` (`list`, `trace`, `call`, paged), UI v27, the system prompt and tools kept once per run, and the harness reading a trace.
 3. **The app's view**, and the 37 × 41 loop explained from a real trace.

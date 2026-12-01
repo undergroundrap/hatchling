@@ -91,6 +91,9 @@ pub struct Trail {
     app: Option<Arc<crate::app_stream::AppStream>>,
     /// The step last told.
     step: Option<Step>,
+    /// The session's model calls, as forwarded, when the broker keeps
+    /// traces (WO-060), and when it started.
+    trace: Option<(crate::run_trace::Recorder, i64)>,
 }
 
 /// A step a chat run is on, as its owner's app is told it.
@@ -132,6 +135,7 @@ impl Trail {
             output_tokens: 0,
             input_tokens: 0,
             budget: None,
+            trace: None,
             app: None,
             step: None,
         }
@@ -173,6 +177,52 @@ impl Trail {
             app.step_with(tool, self.tokens(), loading);
         }
         self.step = Some(step);
+    }
+
+    /// The trail, noting its model calls for the trace store from `now`,
+    /// when `on` (WO-060).
+    #[must_use]
+    pub fn tracing(mut self, on: bool, now: i64) -> Self {
+        self.trace = on.then(|| (crate::run_trace::Recorder::default(), now));
+        self
+    }
+
+    /// Notes a forwarded `request` for the trace, with its `reply` when one
+    /// came, `started` and `ended`: a model call only, and only when the
+    /// session is traced.
+    pub fn traced(
+        &mut self,
+        request: &hatchling_egress::EgressRequest,
+        reply: Option<&hatchling_egress::EgressResponse>,
+        started: i64,
+        ended: i64,
+    ) {
+        if !crate::usage::is_model_call(&request.method, &request.path) {
+            return;
+        }
+        if let Some((recorder, _)) = &mut self.trace {
+            recorder.call(
+                &request.body,
+                reply.map(|reply| (reply.status, reply.body.as_slice())),
+                started,
+                ended,
+            );
+        }
+    }
+
+    /// The session's trace, to keep as it ends: its cell, its chat, when
+    /// it started and its calls. Taken once.
+    pub fn take_trace(
+        &mut self,
+    ) -> Option<(String, Option<String>, i64, crate::run_trace::Recorder)> {
+        self.trace.take().map(|(recorder, started)| {
+            (
+                self.cell_id.clone(),
+                self.chat_id.clone(),
+                started,
+                recorder,
+            )
+        })
     }
 
     /// The tokens the run's model has written so far: none before any.

@@ -130,6 +130,9 @@ impl Store {
     pub const MEMORY: Self = Self("memory");
     /// The owner's goals and what they tracked (WO-047).
     pub const GOALS: Self = Self("goals");
+    /// What each run's model was sent and answered, as the broker
+    /// forwarded it (WO-060).
+    pub const TRACE: Self = Self("trace");
 
     /// The store's label.
     #[must_use]
@@ -154,6 +157,7 @@ impl Store {
             Self::SKILLS,
             Self::MEMORY,
             Self::GOALS,
+            Self::TRACE,
         ]
         .into_iter()
         .find(|store| store.0 == label)

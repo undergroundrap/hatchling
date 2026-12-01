@@ -994,6 +994,13 @@ impl Ops<'_> {
                 tracing::error!(%error, "handing over stays off: the Library couldn't finish a new conversation");
             }
         }
+        // The traces of the conversation left behind go with it (WO-060).
+        if let Some(traces) = crate::trace_store::TraceStore::of(self.config, self.key) {
+            let now = Timestamp::now().as_second();
+            if let Err(error) = traces.forget_chat_before(LOCAL_CHAT, now) {
+                tracing::error!(%error, "the traces of the last conversation weren't forgotten");
+            }
+        }
         self.bus.push(
             Timestamp::now().to_string(),
             UiEventBody::ChatMessage(ChatMessage {

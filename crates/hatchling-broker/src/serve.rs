@@ -1017,7 +1017,11 @@ fn serve_session(
         config.scheduler.model_endpoint.as_deref(),
         config.scheduler.model_name.as_deref(),
     )
-    .telling(crate::app_stream::stream(config));
+    .telling(crate::app_stream::stream(config))
+    .tracing(
+        traces(config),
+        hatchling_scheduler::Timestamp::now().as_second(),
+    );
     // What the run did outside itself, as the broker serves it (WO-053):
     // held for the chat once the session ends, however it ends.
     let mut journal = crate::run_record::Journal::new(cell_id.as_str());
@@ -1259,6 +1263,12 @@ fn serve_session(
             }
         }
     });
+    keep_trace(
+        config,
+        key,
+        &mut trail,
+        hatchling_scheduler::Timestamp::now().as_second(),
+    );
     // A run's record, for the chat to keep with the exchange it answered:
     // checked against the vault first, and a string that can't be checked
     // is withheld.
@@ -1692,19 +1702,52 @@ pub(crate) fn handle_egress_op(
             }
             let forwarded = proxy.forward(peer_uid, &request);
             crate::machine::decided(cell_id.as_str(), destination, egress_verdict(&forwarded));
+            let ended = hatchling_scheduler::Timestamp::now().as_second();
             match forwarded {
                 Ok(response) => {
-                    trail.count(
-                        &request,
-                        &response,
-                        hatchling_scheduler::Timestamp::now().as_second(),
-                    );
+                    trail.traced(&request, Some(&response), now, ended);
+                    trail.count(&request, &response, ended);
                     Ok(ok_reply(response, pages))
                 }
-                Err(refusal) => Ok(refused_reply(&refusal, cell_id, &request)),
+                Err(refusal) => {
+                    trail.traced(&request, None, now, ended);
+                    Ok(refused_reply(&refusal, cell_id, &request))
+                }
             }
         }
     }
+}
+
+/// Keeps what a session's model was sent and answered, sealed for the
+/// owner, as the session ends at `now` (WO-060): its `trail`'s trace, in
+/// the store `config` gives, opened with `key`. A store that fails is
+/// logged: the run's answer stands. Whether it keeps anything: a session
+/// with tracing off, or no model call, keeps nothing.
+fn keep_trace(
+    config: &Config,
+    key: &dyn OpensStores,
+    trail: &mut crate::run_trail::Trail,
+    now: i64,
+) -> bool {
+    let Some((cell, chat, started, recorded)) = trail.take_trace() else {
+        return false;
+    };
+    let Some(traces) = crate::trace_store::TraceStore::of(config, key) else {
+        return false;
+    };
+    let any = !recorded.is_empty();
+    match traces.keep(&cell, chat.as_deref(), started, recorded, now) {
+        Ok(()) => any,
+        Err(error) => {
+            tracing::warn!(cell_id = %cell, %error, "a run's trace wasn't kept");
+            false
+        }
+    }
+}
+
+/// Whether `config`'s sessions trace their model calls (WO-060).
+fn traces(config: &Config) -> bool {
+    !config.scheduler.trace.as_os_str().is_empty()
 }
 
 /// What a session is told of a forwarded `request` that was refused or
@@ -3227,6 +3270,189 @@ mod gate_scope_tests {
         }
 
         let _ = std::fs::remove_dir_all(&usage);
+    }
+
+    /// WO-060: a session's trace is kept as it ends, its chat with it, when
+    /// the broker traces; with tracing off, no store, or no model call,
+    /// nothing is.
+    #[test]
+    fn a_sessions_trace_is_kept_as_it_ends() {
+        let dir = crate::api_auth::tests::scratch("trace-keep");
+        let mut config = crate::api_auth::tests::owner_config(None);
+        let key = MasterKey::generate().unwrap();
+        assert!(!traces(&config), "no trace path, no tracing");
+        config.scheduler.trace = dir.0.join("schedules.trace");
+        assert!(traces(&config));
+        let request = EgressRequest {
+            method: String::from("POST"),
+            destination: String::from("localhost:11434"),
+            path: String::from("/v1/chat/completions"),
+            headers: Vec::new(),
+            body: b"what the model was sent".to_vec(),
+            surrogate_b64: String::new(),
+        };
+        let reply = hatchling_egress::EgressResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: b"what it answered".to_vec(),
+        };
+        let trail = |on: bool| {
+            crate::run_trail::Trail::new(None, "session", "run-0000000000000000000000ab")
+                .in_chat(Some(String::from("local")))
+                .tracing(on, 500)
+        };
+        let mut called = trail(true);
+        called.traced(&request, Some(&reply), 501, 502);
+        assert!(keep_trace(&config, &key, &mut called, 600));
+        let store = crate::trace_store::TraceStore::of(&config, &key).unwrap();
+        let listed = store.list().unwrap();
+        assert_eq!(
+            listed
+                .iter()
+                .map(|run| (run.chat.as_deref(), run.started))
+                .collect::<Vec<_>>(),
+            [(Some("local"), 500)]
+        );
+        let run = crate::trace_store::run_name("run-0000000000000000000000ab", 500);
+        let bodies = store.bodies(&run, 0).unwrap().unwrap();
+        assert_eq!(
+            (bodies.request.as_slice(), bodies.reply.as_deref()),
+            (
+                &b"what the model was sent"[..],
+                Some(&b"what it answered"[..])
+            )
+        );
+        assert!(!keep_trace(&config, &key, &mut called, 600), "taken once");
+        let mut quiet = trail(true);
+        assert!(!keep_trace(&config, &key, &mut quiet, 600), "no model call");
+        let mut off = trail(false);
+        off.traced(&request, Some(&reply), 501, 502);
+        assert!(!keep_trace(&config, &key, &mut off, 600), "tracing off");
+        let mut storeless = trail(true);
+        storeless.traced(&request, Some(&reply), 501, 502);
+        let mut without = config.clone();
+        without.scheduler.trace = std::path::PathBuf::new();
+        assert!(!keep_trace(&without, &key, &mut storeless, 600), "no store");
+        assert_eq!(store.list().unwrap().len(), 1);
+    }
+
+    /// WO-060: a model call the relay forwards is traced with its request
+    /// and reply as forwarded; one that got no answer is traced without a
+    /// reply; other egress isn't traced; and a session that isn't traced
+    /// keeps nothing.
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "a model server, a dead port, and four calls through the relay, each traced or not"
+    )]
+    fn the_relay_traces_its_model_calls() {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let reply = br#"{"model":"m","usage":{"prompt_tokens":11,"completion_tokens":3}}"#;
+        let server = std::thread::spawn(move || {
+            for _ in 0..3 {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(10)))
+                    .unwrap();
+                let mut seen = Vec::new();
+                let mut byte = [0_u8; 1];
+                while !seen.ends_with(b"\r\n\r\n") {
+                    stream.read_exact(&mut byte).unwrap();
+                    seen.extend_from_slice(&byte);
+                }
+                let head = String::from_utf8_lossy(&seen).into_owned();
+                let length: usize = head
+                    .lines()
+                    .find_map(|line| line.strip_prefix("Content-Length: "))
+                    .map_or(0, |length| length.parse().unwrap());
+                let mut body = vec![0; length];
+                stream.read_exact(&mut body).unwrap();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+                    reply.len()
+                )
+                .unwrap();
+                stream.write_all(reply).unwrap();
+            }
+        });
+        // A port nothing listens on: a call there gets no answer.
+        let gone = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let destination = format!("localhost:{port}");
+        let nowhere = format!("localhost:{gone}");
+        let allowlist = format!("local-keyless:{destination},local-keyless:{nowhere}");
+        let proxy = Proxy::new(&allowlist, |_: &str| None::<Zeroizing<Vec<u8>>>).unwrap();
+        let egress = EgressConfig {
+            allowlist: crate::EgressAllowlist::new(&allowlist),
+            grants: vec![destination.clone(), nowhere.clone()],
+        };
+        let cell_id: CellId = "cell-trace".parse().unwrap();
+        let mut pages = crate::egress_pages::Pages::default();
+        let call = |to: &str, method: &str, path: &str| EgressOp::Egress {
+            method: String::from(method),
+            destination: to.to_owned(),
+            path: String::from(path),
+            headers: Vec::new(),
+            body_b64: encode_secret(
+                br#"{"model":"m","messages":[{"role":"user","content":"hi"}]}"#,
+            ),
+            surrogate_b64: proxy.mint_surrogate(1000, to, 60).unwrap(),
+            staged: 0,
+        };
+        let mut traced =
+            crate::run_trail::Trail::new(None, "session", "cell-trace").tracing(true, 77);
+        let mut untraced =
+            crate::run_trail::Trail::new(None, "session", "cell-trace").tracing(false, 77);
+        for (into_traced, op) in [
+            (true, call(&destination, "POST", "/v1/chat/completions")),
+            (true, call(&destination, "GET", "/v1/models")),
+            (false, call(&destination, "POST", "/v1/chat/completions")),
+            (true, call(&nowhere, "POST", "/v1/chat/completions")),
+        ] {
+            let trail = if into_traced {
+                &mut traced
+            } else {
+                &mut untraced
+            };
+            let _ =
+                handle_egress_op(&proxy, &egress, &op, &cell_id, 1000, &mut pages, trail).unwrap();
+        }
+        server.join().unwrap();
+        assert!(
+            untraced.take_trace().is_none(),
+            "an untraced session keeps nothing"
+        );
+        let (kept_cell, chat, started, recorded) = traced.take_trace().unwrap();
+        assert_eq!(
+            (kept_cell.as_str(), chat, started),
+            ("cell-trace", None, 77)
+        );
+        assert!(traced.take_trace().is_none(), "taken once");
+        let (calls, bodies) = recorded.finish();
+        assert_eq!(
+            calls.iter().map(|call| call.status).collect::<Vec<_>>(),
+            [Some(200), None],
+            "the model calls alone, the one that got no answer without a status"
+        );
+        let sent = br#"{"model":"m","messages":[{"role":"user","content":"hi"}]}"#.to_vec();
+        assert_eq!(
+            bodies
+                .first()
+                .map(|kept| (&kept.request, kept.reply.as_deref())),
+            Some((&sent, Some(&reply[..])))
+        );
+        assert_eq!(
+            bodies
+                .last()
+                .map(|kept| (&kept.request, kept.reply.is_none())),
+            Some((&sent, true))
+        );
     }
 
     /// What a cell asked egress for, and why it was refused, are logged
