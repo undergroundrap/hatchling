@@ -78,6 +78,18 @@
 .execution-details[open] summary::after { content: '−'; }
 .execution-details dl { display: grid; grid-template-columns: minmax(90px, 1fr) minmax(0, 2fr); gap: 7px 12px; margin: 12px 0; }
 .execution-details dd { margin: 0; font-variant-numeric: tabular-nums; color: var(--text); overflow-wrap: anywhere; }
+/* What the model saw (WO-060): a run's model calls, read from its trace. Quiet text, no cards. */
+.model-saw { border-top: 1px solid var(--border); margin-top: var(--space-6); padding-top: var(--space-4); }
+.model-saw > h4 { font-size: var(--text-body); font-weight: 600; margin: 0 0 var(--space-2); }
+.model-saw-turns { list-style: none; margin: var(--space-3) 0; padding: 0; display: grid; gap: var(--space-2); }
+.model-saw-turn-details > summary { cursor: pointer; min-height: 28px; font-size: var(--text-sm); }
+.model-saw-turn { padding: var(--space-2) 0 var(--space-3) var(--space-4); border-left: 1px solid var(--border); }
+.model-saw-turn h5 { font-size: var(--text-xs); font-weight: 600; color: var(--context-muted); margin: var(--space-3) 0 var(--space-1); }
+.model-saw-turn .execution-details { margin-top: var(--space-3); padding-top: var(--space-2); }
+.model-saw-from { font-size: var(--text-xs); color: var(--context-muted); margin: var(--space-2) 0 var(--space-1); }
+.model-saw-text { white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-mono); font-size: var(--text-xs); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: var(--space-2); margin: 0; max-height: 24em; overflow-y: auto; }
+.model-saw-calls { margin: 0; padding-left: var(--space-4); display: grid; gap: var(--space-2); }
+.model-saw-failed { color: var(--danger); font-size: var(--text-sm); }
 .skill-facts { display: grid; grid-template-columns: minmax(90px, 1fr) minmax(0, 2fr); gap: 7px 12px; margin: 12px 0 0; }
 .skill-facts dd { margin: 0; overflow-wrap: anywhere; }
 .skill-grants, .skill-files { display: grid; gap: var(--space-2); margin: 0; padding-left: 18px; overflow-wrap: anywhere; }

@@ -1912,3 +1912,15 @@ test('a folder the agent gave is the app\'s own notice by its name, files and si
     assert.deepEqual(adapter.agentFiles.givenIn('msg-a').map(card => card.kind === 'file' ? card.file.name : card.kind), ['report.pdf']);
     assert.deepEqual(adapter.agentFiles.givenElsewhere(), []);
 });
+test('a run\'s record can read what its model saw: its trace is found by the run\'s cell; no other record has one (WO-060)', async () => {
+    const { transport, adapter } = connected();
+    replay(transport, [sampleEvent(1, 1, { kind: 'activity', state: 'success', event: { event: 'run_summary', event_id: 's-1:summary', run_id: 's-1', ts: sampleTime(1), cell_id: 'run-a', chat: true, tools: [], model_calls: 1, model_calls_refused: 0, peak_input_tokens: 10, output_tokens: 2, context_window: 16384 } })]);
+    assert.equal(adapter.runs.has('s-1:summary'), true);
+    assert.equal(adapter.runs.has('s-2:summary'), false);
+    adapter.runs.load('s-1:summary');
+    const asked = transport.last();
+    assert.deepEqual(asked.action, { action: 'manage_runs', op: { op: 'list' } });
+    answer(transport, asked.request_id, { result: 'runs', outcome: { result: 'listed', runs: [] } });
+    await flush();
+    assert.equal(adapter.runs.current('s-1:summary').kind, 'none');
+});

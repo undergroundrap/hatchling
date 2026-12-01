@@ -30,6 +30,7 @@ import type { GoalsPort } from '../../session/goals.js';
 import type { FeedPort } from '../../session/feed.js';
 import type { IdeasPort } from '../../session/ideas.js';
 import type { ReviewPort } from '../../session/review.js';
+import type { RunsPort } from '../../session/runs.js';
 import type { MemoryDetailsPort } from '../../session/memory.js';
 import { LiveChatSession } from './session.js';
 import { LiveSchedules } from './schedules.js';
@@ -43,6 +44,7 @@ import { LiveFeed } from './feed.js';
 import { LiveIdeas } from './ideas.js';
 import { LiveMemory } from './memory.js';
 import { LiveReview } from './review.js';
+import { LiveRuns } from './runs.js';
 import { LiveCovered } from './covered.js';
 import { LiveSites } from './sites.js';
 import { LiveSkills } from './skills.js';
@@ -110,6 +112,7 @@ export class LiveAdapter implements ProtocolAdapter {
     /** What background work may not apply on its own, waiting on the Memory page: straight to the broker, never as a Command. */
     readonly review: ReviewPort;
     readonly #review: LiveReview;
+    readonly runs: RunsPort;
     /** The owner's Feed page: its prompt, its time, and what was written. */
     readonly feed: FeedPort;
     readonly #feed: LiveFeed;
@@ -160,6 +163,7 @@ export class LiveAdapter implements ProtocolAdapter {
         this.memoryDetails = this.#memory;
         this.#review = new LiveReview(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`);
         this.review = this.#review;
+        this.runs = new LiveRuns(this.#client, threadId => this.#activity.cellOf(threadId), () => this.#publish(), () => `live-command-${++this.#serial}`);
         this.#inbox = new LiveInbox(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`);
         this.inbox = this.#inbox;
         this.#agentFiles = new LiveAgentFiles(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`, { runs: { of: id => this.#chats.runOf(id), shown: () => this.#chats.runsShown() } });
