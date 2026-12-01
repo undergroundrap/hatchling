@@ -1,6 +1,6 @@
 # WO-060: The model trace: what each run's model saw and said, sealed and the owner's
 
-**Status:** IN-PROGRESS
+**Status:** CLOSED
 **Area:** `crates/hatchling-broker` (the egress relay, a trace store), `crates/hatchling-core` (local API types), `frontend/` (a run's evidence view)
 **Issue:** [#892](https://github.com/undergroundrap/hatchling/issues/892)
 **Trust boundary:** yes <!-- a new store of everything a run's model saw, and a local API op that reads it -->
@@ -55,35 +55,35 @@ The broker already relays every model request and reply (it measures their parts
 
 ## Acceptance criteria
 
-- [ ] A chat run's trace lists every model call it made, in order. Each has its request and reply as forwarded, its status, its times and its position. The calls match the run summary's `model_calls` and `thinking_off`.
-- [ ] The trace is sealed at rest: its files can't be read without the vault's key. A test shows a known phrase from a request is absent from the raw files.
-- [ ] No cell can read a trace: no session op returns one, and a cell's request for one is refused. The store's directory is the broker's alone, mode 0700.
-- [ ] The local API's `list`, `trace` and `call` work for the owner, page a call within the 64 KiB frame, and are refused without the owner's grant.
-- [ ] Bounds hold: a run past 8 MiB keeps what fits and notes what was dropped, the store drops the oldest runs past its limits, and `HATCHLING_TRACE=off` keeps nothing.
-- [ ] Deleting a conversation deletes its runs' traces.
-- [ ] What a request repeats of the one before it (the system prompt, the conversation so far, the tool definitions) is kept once, each call refers to the earlier request it shares it with, and every request reads back byte for byte.
-- [ ] The app's "What the model saw" shows a run's turns from a real trace on the side install.
-- [ ] Reproducing the 37 × 41 loop with the harness and reading its trace says why the model ran the command again, recorded in the evidence.
+- [x] A chat run's trace lists every model call it made, in order. Each has its request and reply as forwarded, its status, its times and its position. The calls match the run summary's `model_calls` and `thinking_off`. *`the_relay_traces_its_model_calls`, `a_runs_trace_matches_its_summarys_calls_and_thinking_off`; 24 real runs on the side install, each trace's calls equal to its summary's ([slice 2](../evidence/wo060-runs-api.md), [slice 4](../evidence/wo060-what-the-model-saw.md)).*
+- [x] The trace is sealed at rest: its files can't be read without the vault's key. A test shows a known phrase from a request is absent from the raw files. *`a_trace_is_sealed_at_rest` ([slice 1](../evidence/wo060-trace-store.md)).*
+- [x] No cell can read a trace: no session op returns one, and a cell's request for one is refused. The store's directory is the broker's alone, mode 0700. *No session op names the store, so a cell has none to ask with: `only_the_sessions_end_and_the_owners_api_reach_the_store`, hand-broken in slices 1 and 2. `the_stores_directory_is_the_brokers_alone` ([slice 4](../evidence/wo060-what-the-model-saw.md)).*
+- [x] The local API's `list`, `trace` and `call` work for the owner, page a call within the 64 KiB frame, and are refused without the owner's grant. *`the_runs_traces_are_the_owners_alone`, `a_part_fits_a_frame`, `a_page_of_calls_fits_a_frame` ([slice 2](../evidence/wo060-runs-api.md)).*
+- [x] Bounds hold: a run past 8 MiB keeps what fits and notes what was dropped, the store drops the oldest runs past its limits, and `HATCHLING_TRACE=off` keeps nothing. *Slice 1's bound, pruning and off tests, each hand-broken ([slice 1](../evidence/wo060-trace-store.md)).*
+- [x] Deleting a conversation deletes its runs' traces. *`a_new_conversation_forgets_its_chats_earlier_runs`; every reset clears them, `a_backup_leaves_out_the_traces_that_every_reset_clears` ([slice 1](../evidence/wo060-trace-store.md)).*
+- [x] What a request repeats of the one before it (the system prompt, the conversation so far, the tool definitions) is kept once, each call refers to the earlier request it shares it with, and every request reads back byte for byte. *`a_runs_requests_read_back_as_forwarded_from_what_each_adds`, `a_damaged_request_chain_is_refused`; 11–34% of the bytes on real traces ([slice 3](../evidence/wo060-shared-requests.md)).*
+- [x] The app's "What the model saw" shows a run's turns from a real trace on the side install. *A 37 × 41 run's four calls, read in the app ([slice 4](../evidence/wo060-what-the-model-saw.md)).*
+- [x] Reproducing the 37 × 41 loop with the harness and reading its trace says why the model ran the command again, recorded in the evidence. *It quoted its code, so Python printed nothing ([slice 2](../evidence/wo060-runs-api.md)); fixed by #901, measured over 10 runs ([slice 4](../evidence/wo060-what-the-model-saw.md)).*
 
 ## Gates
 
 All must pass before the WO closes:
 
-- [ ] `bash scripts/check.sh` green (fmt, clippy with `-D warnings`, build, tests, seed check, `cargo deny`), on the pinned toolchain (`rust-toolchain.toml`) **and** the 1.85.0 MSRV (`RUSTUP_TOOLCHAIN=1.85.0 bash scripts/check.sh`).
-- [ ] Real-cell tests ran rather than skipped: the gate run with `HATCHLING_REQUIRE_CELL=1`, on a Linux 5.11+ kernel with unprivileged user namespaces (or WSL2).
-- [ ] **Mutation, kill floor 1.0:** `scripts/mutant-run.sh --base <base commit> -- <each changed .rs file>`. Every surviving mutant is killed by a new test, or proven equivalent in writing in `.cargo/mutants.toml`.
-- [ ] `cd frontend && npm ci && npm run check`.
-- [ ] Wire types changed: `cargo run -p hatchling-dev -- protocol-schema --write`, then `cd frontend && npm run protocol:generate`, with both outputs committed.
-- [ ] **The security fix rules** (CONTRIBUTING.md#security-fixes): the attack named (a cell reading another run's trace, or a stranger reading the store's files), each defense hand-broken, and its boundary proven.
-- [ ] Docs that describe the changed behavior are updated in the same change.
+- [x] `bash scripts/check.sh` green (fmt, clippy with `-D warnings`, build, tests, seed check, `cargo deny`), on the pinned toolchain (`rust-toolchain.toml`) **and** the 1.85.0 MSRV (`RUSTUP_TOOLCHAIN=1.85.0 bash scripts/check.sh`). *CI's `gate (1.98.1)` and `gate (1.85.0)` on each slice's pull request (#900, #904, #907 and this one), and the sandbox pre-flight on both toolchains before each.*
+- [x] Real-cell tests ran rather than skipped: the gate run with `HATCHLING_REQUIRE_CELL=1`, on a Linux 5.11+ kernel with unprivileged user namespaces (or WSL2). *Each slice's sandbox gate (WSL2), recorded in its evidence.*
+- [x] **Mutation, kill floor 1.0:** `scripts/mutant-run.sh --base <base commit> -- <each changed .rs file>`. Every surviving mutant is killed by a new test, or proven equivalent in writing in `.cargo/mutants.toml`. *`cargo mutants --in-diff` on each slice's diff: 0 missed after each slice's fixes, none excluded (slices 1–3). Slice 4 changes no shipped Rust.*
+- [x] `cd frontend && npm ci && npm run check`. *Green in slices 2 and 4, and in CI.*
+- [x] Wire types changed: `cargo run -p hatchling-dev -- protocol-schema --write`, then `cd frontend && npm run protocol:generate`, with both outputs committed. *Slice 2 (UI v27).*
+- [x] **The security fix rules** (CONTRIBUTING.md#security-fixes): the attack named (a cell reading another run's trace, or a stranger reading the store's files), each defense hand-broken, and its boundary proven. *The threat model above; 13, 10 and 8 hand-breaks caught in slices 1–3.*
+- [x] Docs that describe the changed behavior are updated in the same change. *`docs/local-api.md`, `docs/storage.md`, `docs/arch/trust-boundary.md`, and `docs/model-trace.md` (reading a trace).*
 
 ## Evidence
 
 - Slice 1, the store and the recorder: [wo060-trace-store.md](../evidence/wo060-trace-store.md).
 - Slice 2, the owner's API, and the first real traces (the 37 × 41 loop's cause, and why slice 3 is worth doing): [wo060-runs-api.md](../evidence/wo060-runs-api.md).
 - Slice 3, each request kept as what it doesn't share with the one before: [wo060-shared-requests.md](../evidence/wo060-shared-requests.md).
+- Slice 4, the app's "What the model saw", seen on a real trace, and the 37 × 41 loop fixed and measured: [wo060-what-the-model-saw.md](../evidence/wo060-what-the-model-saw.md).
 
-The acceptance criteria are ticked at close.
 
 ## Notes
 

@@ -140,6 +140,8 @@ interface Trail {
     readonly startedAt: string;
     readonly lastAt: string;
     readonly chat: boolean;
+    /** The run's cell: its trace is kept by it (WO-060). */
+    readonly cell: string;
     readonly tools: readonly ToolTally[];
     /** Why uses were refused or failed, in the broker's own words (v20, #834). */
     readonly refusals: readonly ToolRefusal[];
@@ -667,6 +669,10 @@ export class ActivityBook {
     readonly #joined = new Set<Task>();
     /** Every thread, in the order each first appeared. */
     readonly #order: (Run | Calls | Harnessed | Crossings | Handed | Task | Trail)[] = [];
+    /** The cell of the run whose trail is the thread `threadId`; none for any other thread (WO-060). */
+    cellOf(threadId: string): string | undefined {
+        return this.#trails.get(threadId)?.cell;
+    }
     /**
      * Apply one event. A subagent's first ending is its ending: a later,
      * contradictory one is ignored. Events for a subagent whose spawn was not
@@ -677,7 +683,7 @@ export class ActivityBook {
             // A run's summary is written once, when its session ends: one seen
             // again in a replay changes nothing.
             if (!this.#trails.has(event.event_id))
-                this.#begin<Trail>(this.#trails, { kind: 'trail', id: event.event_id, startedAt: event.ts, lastAt: event.ts, chat: event.chat, tools: event.tools, refusals: event.refusals ?? [], modelCalls: event.model_calls, modelCallsRefused: event.model_calls_refused, peakInputTokens: event.peak_input_tokens, outputTokens: event.output_tokens });
+                this.#begin<Trail>(this.#trails, { kind: 'trail', id: event.event_id, startedAt: event.ts, lastAt: event.ts, chat: event.chat, cell: event.cell_id, tools: event.tools, refusals: event.refusals ?? [], modelCalls: event.model_calls, modelCallsRefused: event.model_calls_refused, peakInputTokens: event.peak_input_tokens, outputTokens: event.output_tokens });
             return;
         }
         if (event.event === 'harness_run') {
