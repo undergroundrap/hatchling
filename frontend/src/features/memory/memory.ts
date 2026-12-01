@@ -174,6 +174,8 @@ function appendReview(ctx: AppContext, page: HTMLElement): void {
 }
 /** The places on each waiting tidy the owner ticked to forget, kept across redraws. */
 const ticked = new Map<string, Set<number>>();
+/** The tidies with a decision on its way: their boxes and buttons wait for the answer, so a second click can't send a second decision. */
+const deciding = new Set<string>();
 /**
  * A tidy (WO-062): each memory with why it's proposed and a box to forget
  * it. Nothing is ticked at first, and nothing is forgotten until the owner
@@ -182,8 +184,16 @@ const ticked = new Map<string, Set<number>>();
 function tidyEntry(ctx: AppContext, port: ReviewPort, entry: ReviewEntry, said: (result: CommandResult) => void): HTMLElement {
     const chosen = ticked.get(entry.id) ?? new Set<number>();
     ticked.set(entry.id, chosen);
+    const busy = deciding.has(entry.id);
+    const send = (places: number[]): void => {
+        if (deciding.has(entry.id))
+            return;
+        deciding.add(entry.id);
+        ctx.render();
+        void port.tidy(entry.id, places).then((result) => { ticked.delete(entry.id); said(result); }).finally(() => { deciding.delete(entry.id); ctx.render(); });
+    };
     const rows = entry.candidates.map((candidate, place) => {
-        const box = h('input', { type: 'checkbox', checked: chosen.has(place), 'aria-label': `Forget: ${candidate.words}` });
+        const box = h('input', { type: 'checkbox', checked: chosen.has(place), disabled: busy, 'aria-label': `Forget: ${candidate.words}` });
         box.addEventListener('change', () => {
             if (box.checked)
                 chosen.add(place);
@@ -198,10 +208,10 @@ function tidyEntry(ctx: AppContext, port: ReviewPort, entry: ReviewEntry, said: 
             ctx.toast('Tick the memories to forget first, or keep them all.', true);
             return;
         }
-        ctx.dialogs.confirm(places.length === 1 ? 'Forget this memory?' : `Forget these ${places.length} memories?`, 'The agent isn’t given them from the next chat on, and the rest are kept and not proposed again. This can’t be undone.', () => { void port.tidy(entry.id, places).then(result => { ticked.delete(entry.id); said(result); }); }, { label: 'Forget', danger: true });
+        ctx.dialogs.confirm(places.length === 1 ? 'Forget this memory?' : `Forget these ${places.length} memories?`, 'The agent isn’t given them from the next chat on, and the rest are kept and not proposed again. This can’t be undone.', () => { send(places); }, { label: 'Forget', danger: true });
     };
-    const keepAll = (): void => { void port.tidy(entry.id, []).then(result => { ticked.delete(entry.id); said(result); }); };
-    return reviewEntry(entry, h('div', {}, h('ul', { class: 'memory-tidy' }, ...rows), h('div', { class: 'action-row' }, button('Forget the ticked ones', forget, { variant: 'primary' }), button('Keep them all', keepAll, { variant: 'ghost' }))));
+    const keepAll = (): void => { send([]); };
+    return reviewEntry(entry, h('div', {}, h('ul', { class: 'memory-tidy' }, ...rows), h('div', { class: 'action-row' }, button('Forget the ticked ones', forget, { variant: 'primary', disabled: busy }), button('Keep them all', keepAll, { variant: 'ghost', disabled: busy }))));
 }
 function reviewEntry(entry: ReviewEntry, footer: HTMLElement): HTMLElement {
     return h('article', { class: 'memory-entry', 'data-review-state': entry.state }, h('header', {}, h('div', {}, h('p', {}, entry.change), h('time', { class: 'tiny muted' }, entry.date)), pill(entry.kind)), entry.why ? h('p', { class: 'muted' }, entry.why) : null, footer);

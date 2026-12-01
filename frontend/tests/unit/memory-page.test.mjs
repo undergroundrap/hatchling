@@ -273,3 +273,27 @@ test('a decided tidy says what became of each memory', () => {
     assert.match(said, /Their cat is Pepper\.Kept\./);
     assert.equal(findAll(page({ review }).root, element => element.tagName === 'input' && (element.getAttribute('aria-label') ?? '').startsWith('Forget:')).length, 0);
 });
+test('while a tidy decision is on its way, the card waits: a second click sends nothing', async () => {
+    const tidied = [];
+    let answer;
+    const entry = { id: 'p', kind: 'Memories you might not need', change: 'Forget 1 memory you may not need', why: '', date: '', state: 'waiting', outcome: '', atOnce: false, candidates: [{ words: 'They take the bus.', why: 'A duplicate of another memory.', outcome: '' }] };
+    const review = {
+        current: () => ({ kind: 'read', entries: [entry] }),
+        decide: () => Promise.resolve({ ok: true, message: '' }),
+        tidy: (id, forget) => { tidied.push([id, forget]); return new Promise(resolve => { answer = resolve; }); },
+        opened: () => { },
+    };
+    const first = page({ review });
+    buttonNamed(first.root, 'Keep them all').fire('click');
+    buttonNamed(first.root, 'Keep them all').fire('click');
+    const waiting = page({ review });
+    assert.ok(buttonNamed(waiting.root, 'Keep them all').attributes.has('disabled'));
+    assert.ok(buttonNamed(waiting.root, 'Forget the ticked ones').attributes.has('disabled'));
+    assert.ok(findAll(waiting.root, element => element.tagName === 'input' && (element.getAttribute('aria-label') ?? '').startsWith('Forget:')).every(box => box.attributes.has('disabled')));
+    buttonNamed(waiting.root, 'Keep them all').fire('click');
+    assert.deepEqual(tidied, [['p', []]], 'one decision sent');
+    answer({ ok: true, message: 'Done.' });
+    await new Promise(resolve => setImmediate(resolve));
+    const after = page({ review });
+    assert.ok(!buttonNamed(after.root, 'Keep them all').attributes.has('disabled'));
+});

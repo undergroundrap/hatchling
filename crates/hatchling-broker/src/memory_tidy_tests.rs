@@ -77,10 +77,21 @@ fn waiting(config: &Config, key: &MasterKey) -> Vec<ReviewItem> {
         .collect()
 }
 
-/// A card at `at`, as the loop would propose it past the threshold.
-fn card_at(config: &Config, key: &MasterKey, duplicates: &[String], at: u64) -> Option<String> {
+/// A card at `at`, as the loop would propose it past the threshold, with
+/// `copies` the loop found, the broker's record of recalls begun now.
+fn card_at(config: &Config, key: &MasterKey, copies: &[String], at: u64) -> Option<String> {
+    crate::memory_sealed::note_recalled(
+        &config.memory.root,
+        &BTreeSet::from([String::from("record-start")]),
+        now(),
+    )
+    .unwrap();
     let recalled = crate::memory_keep::recalled(config, at).unwrap();
-    card(config, key, &recalled, (40, 10), duplicates, at).unwrap()
+    let duplicates = Duplicates {
+        copies: copies.to_vec(),
+        kept: Vec::new(),
+    };
+    card(config, key, &recalled, (40, 10), &duplicates, at).unwrap()
 }
 
 /// A card is proposed only once the memory holds more than three times what
@@ -95,7 +106,7 @@ fn a_card_waits_for_the_memory_to_outgrow_what_a_run_is_shown() {
     let (config, dir, key) = broker("small");
     kept(&config, "They live in York.");
     assert_eq!(
-        propose(&config, &key, &[], now() + 200 * DAY),
+        propose(&config, &key, &Duplicates::default(), now() + 200 * DAY),
         None,
         "a small memory is shown whole"
     );
@@ -139,7 +150,7 @@ fn the_card_lists_what_may_not_be_needed_and_waits_alone() {
     assert!(cut.words.ends_with('…') && cut.words.len() <= MAX_WORDS_BYTES + '…'.len_utf8());
     assert!(item.candidates.iter().any(|c| c.memory == york));
     // One waits: no second card while it does.
-    assert_eq!(propose(&config, &key, &[], at), None);
+    assert_eq!(propose(&config, &key, &Duplicates::default(), at), None);
     assert_eq!(waiting(&config, &key).len(), 1);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -340,25 +351,58 @@ fn the_duplicates_are_the_merges_past_the_runs_cap() {
         read_to: None,
     };
     let handle = |listed: &str| format!("memory:{}", listed.trim_start_matches("user/"));
-    let merge = |verdict| Judged {
+    let merge = |verdict, keep: &str| Judged {
         claim: LoopClaim::Merge {
             memories: vec![handle(&a), handle(&b), handle(&c)],
-            keep: handle(&a),
+            keep: handle(keep),
             cites: Vec::new(),
         },
         verdict,
         proposal: None,
     };
-    let mut found = duplicates(&[merge(Verdict::Drop(Dropped::TooMany))], &given);
-    found.sort();
+    let mut found = duplicates(&[merge(Verdict::Drop(Dropped::TooMany), &a)], &given);
+    found.copies.sort();
     let mut expected = vec![b.clone(), c.clone()];
     expected.sort();
-    assert_eq!(found, expected);
-    assert!(duplicates(&[merge(Verdict::Apply)], &given).is_empty());
-    assert!(
-        duplicates(&[merge(Verdict::Drop(Dropped::Unfit))], &given).is_empty(),
+    assert_eq!(found.copies, expected);
+    assert_eq!(
+        found.kept,
+        std::slice::from_ref(&a),
+        "the memory the merge keeps, apart"
+    );
+    assert_eq!(
+        duplicates(&[merge(Verdict::Apply, &a)], &given),
+        Duplicates::default()
+    );
+    assert_eq!(
+        duplicates(&[merge(Verdict::Drop(Dropped::Unfit), &a)], &given),
+        Duplicates::default(),
         "a merge dropped for another reason isn't a duplicate"
     );
+    // Two merges keeping different memories: neither kept one is a copy.
+    let both = duplicates(
+        &[
+            merge(Verdict::Drop(Dropped::TooMany), &a),
+            merge(Verdict::Drop(Dropped::TooMany), &b),
+        ],
+        &given,
+    );
+    assert!(both.copies.iter().all(|copy| *copy == c), "{both:?}");
+    // And the kept one is never on the card, so ticking it all keeps the fact.
+    let recalled = crate::memory_keep::recalled(&config, now()).unwrap();
+    let used = Used {
+        recalls: &BTreeMap::new(),
+        since: Some(now()),
+    };
+    let chosen = candidates(
+        &recalled,
+        &found,
+        &used,
+        &BTreeSet::new(),
+        now() + IDLE_SECS + DAY,
+    );
+    assert!(!chosen.is_empty());
+    assert!(chosen.iter().all(|(candidate, _)| candidate.memory != a));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -379,8 +423,13 @@ fn the_loops_card_waits_alone_and_only_for_itself() {
         );
     }
     let at = now();
-    let first = propose(&config, &key, &[], at).expect("a card past the threshold");
-    assert_eq!(propose(&config, &key, &[], at), None, "one waits");
+    let first =
+        propose(&config, &key, &Duplicates::default(), at).expect("a card past the threshold");
+    assert_eq!(
+        propose(&config, &key, &Duplicates::default(), at),
+        None,
+        "one waits"
+    );
     let card = waiting(&config, &key);
     assert_eq!(card.len(), 1);
     let shown: Vec<String> = card
@@ -411,7 +460,8 @@ fn the_loops_card_waits_alone_and_only_for_itself() {
         crate::review_queue::propose(&config.scheduler.owners(), &key, &other, at_time).unwrap(),
         crate::review_queue::Proposed::Queued(_)
     ));
-    let second = propose(&config, &key, &[], at).expect("a decided card doesn't hold the next");
+    let second = propose(&config, &key, &Duplicates::default(), at)
+        .expect("a decided card doesn't hold the next");
     let next = waiting(&config, &key)
         .into_iter()
         .find(|item| item.item_id == second)
@@ -447,13 +497,16 @@ fn the_card_is_in_order() {
             (listed, item)
         })
         .collect();
-    let chosen = candidates(
-        &recalled,
-        std::slice::from_ref(&pepper),
-        &BTreeMap::new(),
-        &BTreeSet::new(),
-        at,
-    );
+    // The broker's record began before any of them was kept.
+    let long_ago = Used {
+        recalls: &BTreeMap::new(),
+        since: Some(now() - 1000 * DAY),
+    };
+    let copies = Duplicates {
+        copies: vec![pepper.clone()],
+        kept: Vec::new(),
+    };
+    let chosen = candidates(&recalled, &copies, &long_ago, &BTreeSet::new(), at);
     let order: Vec<&str> = chosen.iter().map(|(c, _)| c.memory.as_str()).collect();
     assert_eq!(
         order,
@@ -476,7 +529,17 @@ fn the_card_is_in_order() {
             times: 1,
         },
     );
-    let chosen = candidates(&recalled, &[], &recalls, &BTreeSet::new(), at);
+    let used = Used {
+        recalls: &recalls,
+        since: Some(now() - 1000 * DAY),
+    };
+    let chosen = candidates(
+        &recalled,
+        &Duplicates::default(),
+        &used,
+        &BTreeSet::new(),
+        at,
+    );
     let order: Vec<&str> = chosen.iter().map(|(c, _)| c.memory.as_str()).collect();
     assert_eq!(
         order,
@@ -485,7 +548,9 @@ fn the_card_is_in_order() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A memory is unused only past 90 days to the second.
+/// A memory is unused only past 90 days to the second, counted from the
+/// later of when it was kept and when the broker's record began: never
+/// before the record began, whatever its age.
 #[test]
 fn unused_is_past_ninety_days() {
     let (config, dir, _key) = broker("idle");
@@ -496,14 +561,29 @@ fn unused_is_past_ninety_days() {
         .next()
         .unwrap();
     let kept_at = item.created_at_secs;
-    assert_eq!(why(&item, None, kept_at + IDLE_SECS), None);
+    let since = Some(kept_at);
+    assert_eq!(why(&item, None, since, kept_at + IDLE_SECS), None);
     assert_eq!(
-        why(&item, None, kept_at + IDLE_SECS + 1),
+        why(&item, None, since, kept_at + IDLE_SECS + 1),
         Some(TidyWhy::Unused { last_used: None })
     );
     assert_eq!(
-        why(&item, Some(kept_at + 10), kept_at + IDLE_SECS + 1),
+        why(&item, Some(kept_at + 10), since, kept_at + IDLE_SECS + 1),
         None
+    );
+    // No record yet: nothing is known to be unused.
+    assert_eq!(why(&item, None, None, kept_at + 1000 * DAY), None);
+    // Kept long before the record began (an upgrade): from the record.
+    let began = Some(kept_at + 50 * DAY);
+    assert_eq!(why(&item, None, began, kept_at + IDLE_SECS + 1), None);
+    assert_eq!(
+        why(&item, None, began, kept_at + 50 * DAY + IDLE_SECS + 1),
+        Some(TidyWhy::Unused { last_used: None })
+    );
+    // The record began before it was kept: from when it was kept.
+    assert_eq!(
+        why(&item, None, Some(kept_at - DAY), kept_at + IDLE_SECS + 1),
+        Some(TidyWhy::Unused { last_used: None })
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -556,15 +636,207 @@ fn the_queue_keeps_and_records_a_tidy_only_whole() {
     else {
         unreachable!("not queued");
     };
+    let exist = BTreeSet::from([String::from("user/x")]);
     for choices in [Vec::new(), vec![TidyChoice::Kept, TidyChoice::Kept]] {
         assert_eq!(
-            crate::review_queue::record_tidy(&owners, &key, &id, &choices, at).unwrap(),
+            crate::review_queue::record_tidy(&owners, &key, &id, &choices, &exist, at).unwrap(),
             ReviewResult::BadChoice
         );
     }
     assert!(matches!(
-        crate::review_queue::record_tidy(&owners, &key, &id, &[TidyChoice::Kept], at).unwrap(),
+        crate::review_queue::record_tidy(&owners, &key, &id, &[TidyChoice::Kept], &exist, at)
+            .unwrap(),
         ReviewResult::Decided { .. }
     ));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What the owner kept is recorded before the card is decided, keeps only
+/// memories that still exist, and holds at most `MAX_TIDY_KEPT`, the latest
+/// kept last.
+#[test]
+fn what_the_owner_kept_is_pruned_and_bounded() {
+    use crate::review_queue::MAX_TIDY_KEPT;
+    let (config, dir, key) = broker("kept");
+    let owners = config.scheduler.owners();
+    let at = Timestamp::from_second(i64::try_from(now()).unwrap()).unwrap();
+    let evidence = [String::from("memory:x")];
+    let proposal = crate::review_queue::Proposal {
+        proposed_by: "memory",
+        kind: ReviewKind::Tidy,
+        target: None,
+        change: "Forget 20 memories you may not need",
+        why: "",
+        evidence: &evidence,
+    };
+    let mut exist = BTreeSet::new();
+    let mut all = Vec::new();
+    for card in 0..14 {
+        let candidates: Vec<TidyCandidate> = (0..MAX_CANDIDATES)
+            .map(|at| TidyCandidate {
+                memory: format!("user/kept-{card:02}-{at:02}"),
+                words: String::from("They take the bus."),
+                why: TidyWhy::Duplicate,
+                choice: None,
+            })
+            .collect();
+        for candidate in &candidates {
+            exist.insert(candidate.memory.clone());
+            all.push(candidate.memory.clone());
+        }
+        let crate::review_queue::Proposed::Queued(id) = crate::review_queue::propose_tidy(
+            &owners,
+            &key,
+            &proposal,
+            candidates,
+            &serde_json::json!({}),
+            at,
+        )
+        .unwrap() else {
+            unreachable!("not queued");
+        };
+        assert!(matches!(
+            crate::review_queue::record_tidy(
+                &owners,
+                &key,
+                &id,
+                &[TidyChoice::Kept; MAX_CANDIDATES],
+                &exist,
+                at
+            )
+            .unwrap(),
+            ReviewResult::Decided { .. }
+        ));
+        if card == 0 {
+            // Forgotten since: dropped when the next card is decided.
+            exist.remove("user/kept-00-00");
+        }
+    }
+    let kept = crate::review_queue::tidy_kept(&owners, &key).unwrap();
+    assert_eq!(kept.len(), MAX_TIDY_KEPT);
+    assert!(!kept.contains("user/kept-00-00"), "what's gone is pruned");
+    let latest: BTreeSet<String> = all.iter().rev().take(MAX_TIDY_KEPT).cloned().collect();
+    assert_eq!(kept, latest, "the latest kept stay");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Two decisions on one card at once: one decides it, the other finds it
+/// decided, and what's forgotten is exactly what the card says.
+#[test]
+fn two_decisions_at_once_decide_once() {
+    let (config, dir, key) = broker("race");
+    for words in [
+        "They take the bus.",
+        "They like trains.",
+        "They live in York.",
+    ] {
+        kept(&config, words);
+    }
+    let at = now() + IDLE_SECS + 10 * DAY;
+    for _ in 0..5 {
+        let Some(id) = card_at(&config, &key, &[], at) else {
+            break;
+        };
+        let ops = [
+            ReviewOp::Tidy {
+                item_id: id.clone(),
+                forget: vec![0],
+            },
+            ReviewOp::Tidy {
+                item_id: id.clone(),
+                forget: vec![],
+            },
+        ];
+        let barrier = std::sync::Barrier::new(ops.len());
+        let answers: Vec<ReviewResult> = std::thread::scope(|scope| {
+            // Every racer starts before any is joined: they meet at the barrier.
+            let mut racers = Vec::new();
+            for op in &ops {
+                let (config, key, barrier) = (&config, &key, &barrier);
+                racers.push(scope.spawn(move || {
+                    barrier.wait();
+                    crate::review_queue::handle(config, key, op)
+                }));
+            }
+            let mut answers = Vec::new();
+            for racer in racers {
+                answers.push(racer.join().unwrap());
+            }
+            answers
+        });
+        let decided: Vec<&ReviewItem> = answers
+            .iter()
+            .filter_map(|answer| {
+                if let ReviewResult::Decided { item } = answer {
+                    Some(item.as_ref())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let [item] = decided.as_slice() else {
+            unreachable!("not decided once: {answers:?}");
+        };
+        let listed: BTreeSet<String> = crate::memory_keep::recalled(&config, now())
+            .unwrap()
+            .into_iter()
+            .map(|(listed, _)| listed)
+            .collect();
+        for candidate in &item.candidates {
+            assert_eq!(
+                candidate.choice == Some(TidyChoice::Forgotten),
+                !listed.contains(&candidate.memory),
+                "the card says what became of {}",
+                candidate.memory
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A card whose words escape past what one entry holds is made with fewer
+/// memories, never refused outright. Kept words can't hold control
+/// characters, which escape to six bytes each; the memories here are made
+/// so, to reach the bound.
+#[test]
+fn a_card_too_large_to_keep_is_made_smaller() {
+    let (config, dir, key) = broker("large");
+    for at in 0..MAX_CANDIDATES {
+        kept(&config, &format!("Note {at:02}."));
+    }
+    crate::memory_sealed::note_recalled(
+        &config.memory.root,
+        &BTreeSet::from([String::from("record-start")]),
+        now(),
+    )
+    .unwrap();
+    let at = now() + IDLE_SECS + 10 * DAY;
+    let odd: String = std::iter::repeat_n(char::from(1_u8), MAX_WORDS_BYTES).collect();
+    let recalled: Vec<(String, MemoryItem)> = crate::memory_keep::recalled(&config, at)
+        .unwrap()
+        .into_iter()
+        .map(|(listed, mut item)| {
+            item.content = odd.clone();
+            (listed, item)
+        })
+        .collect();
+    card(
+        &config,
+        &key,
+        &recalled,
+        (40, 10),
+        &Duplicates::default(),
+        at,
+    )
+    .unwrap()
+    .expect("a smaller card");
+    let card = waiting(&config, &key);
+    let item = card.first().unwrap();
+    assert!(!item.candidates.is_empty());
+    assert!(
+        item.candidates.len() < MAX_CANDIDATES,
+        "{}",
+        item.candidates.len()
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

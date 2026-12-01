@@ -46,6 +46,10 @@ const INDEX: &str = "review-index";
 /// proposed again.
 const TIDY_KEPT: &str = "review-tidy-kept";
 
+/// The most memories [`TIDY_KEPT`] holds, the latest kept last: their ids
+/// fit one sealed entry. Past it, the earliest kept may be proposed again.
+pub const MAX_TIDY_KEPT: usize = 256;
+
 /// The most items kept: their index, one id each, fits one sealed entry.
 pub const MAX_ITEMS: usize = 256;
 
@@ -329,14 +333,20 @@ pub fn decide(
 /// Records the owner's `choices` on the waiting tidy `id`, one for each of
 /// its memories, in order, at `now` (WO-062).
 ///
+/// What they kept joins the
+/// memories never proposed again, which keeps only those that still
+/// `exist`, and at most [`MAX_TIDY_KEPT`]; it's written before the item,
+/// so a decided card's keeps are always recorded.
+///
 /// # Errors
 ///
-/// [`Error`] on a backend failure: then nothing is recorded.
+/// [`Error`] on a backend failure: then the card isn't decided.
 pub fn record_tidy(
     scheduler: &SchedulerConfig,
     key: &dyn OpensStores,
     id: &str,
     choices: &[TidyChoice],
+    exist: &std::collections::BTreeSet<String>,
     now: Timestamp,
 ) -> Result<ReviewResult, Error> {
     let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
@@ -359,19 +369,17 @@ pub fn record_tidy(
     }
     item.state = ReviewState::Approved;
     item.decided_at = Some(now.to_string());
-    write_json(&vault, &entry(id), &item)?;
-    let kept: Vec<String> = item
-        .candidates
-        .iter()
-        .filter(|candidate| candidate.choice == Some(TidyChoice::Kept))
-        .map(|candidate| candidate.memory.clone())
-        .collect();
-    if !kept.is_empty() {
-        let mut all: std::collections::BTreeSet<String> =
-            read_json(&vault, TIDY_KEPT)?.unwrap_or_default();
-        all.extend(kept);
-        write_json(&vault, TIDY_KEPT, &all)?;
+    let mut all: Vec<String> = read_json(&vault, TIDY_KEPT)?.unwrap_or_default();
+    all.retain(|memory| exist.contains(memory));
+    for candidate in &item.candidates {
+        if candidate.choice == Some(TidyChoice::Kept) && !all.contains(&candidate.memory) {
+            all.push(candidate.memory.clone());
+        }
     }
+    let over = all.len().saturating_sub(MAX_TIDY_KEPT);
+    all.drain(..over);
+    write_json(&vault, TIDY_KEPT, &all)?;
+    write_json(&vault, &entry(id), &item)?;
     Ok(ReviewResult::Decided {
         item: Box::new(item),
     })
@@ -387,7 +395,8 @@ pub fn tidy_kept(
     scheduler: &SchedulerConfig,
     key: &dyn OpensStores,
 ) -> Result<std::collections::BTreeSet<String>, Error> {
-    Ok(read_json(&vault(scheduler, key)?, TIDY_KEPT)?.unwrap_or_default())
+    let kept: Vec<String> = read_json(&vault(scheduler, key)?, TIDY_KEPT)?.unwrap_or_default();
+    Ok(kept.into_iter().collect())
 }
 
 /// Answers the owner's `op` on their Review page.

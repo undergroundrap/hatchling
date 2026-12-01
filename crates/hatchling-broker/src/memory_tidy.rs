@@ -2,19 +2,21 @@
 //! a run can be shown, the memory loop proposes one card of memories they
 //! might forget, each kept or forgotten by them alone.
 //!
-//! - **Proposed, never done.** The loop only puts the card on the Review
-//!   page. A memory is forgotten only by the owner's choice on it, applied
+//! - **Proposed, never done.** The loop only puts the card on the Memory
+//!   page's review. A memory is forgotten only by the owner's choice on it, applied
 //!   as the Memory page's Forget is: removed, and its words refused after.
 //! - **From the broker's own record.** "Unused" is from when the broker
 //!   gave a memory to a run ([`crate::memory_sealed::Recalls`]), never what
-//!   a run said; "out of date" is a memory past its check day; a duplicate
-//!   is one the loop found and had no room left to merge.
+//!   a run said, and never older than that record; "out of date" is a
+//!   memory past its check day; a duplicate is one the loop found and had no
+//!   room left to merge, the memory it would keep left off the card.
 //! - **Only what the card named, as it was.** A memory that changed after
 //!   the card was made, or is already gone, isn't forgotten.
 //! - **One card at a time,** at most [`MAX_CANDIDATES`] memories, and one
 //!   the owner kept is never proposed again.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Mutex, PoisonError};
 
 use hatchling_core::ui::{
     KeptOp, KeptResult, ReviewKind, ReviewResult, ReviewState, TidyCandidate, TidyChoice, TidyWhy,
@@ -36,6 +38,23 @@ pub const OUTGROWN: u32 = 3;
 /// The most of a memory's words a card shows.
 const MAX_WORDS_BYTES: usize = 280;
 
+/// Held across a whole decision, so two at once can't both pass the
+/// waiting check: the second finds the card decided.
+static DECIDING: Mutex<()> = Mutex::new(());
+
+/// The duplicates a loop's run found and had no room to merge, by listed
+/// id.
+///
+/// The `copies` a card may propose, and the memories each merge would keep,
+/// which a card never does, so ticking all of it can't lose the fact.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Duplicates {
+    /// The memories merged away.
+    pub copies: Vec<String>,
+    /// The memories the merges would keep.
+    pub kept: Vec<String>,
+}
+
 /// What deciding a card needs beyond what it shows: each memory as it was
 /// when the card was made.
 #[derive(Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -56,8 +75,10 @@ fn shown_words(words: &str) -> String {
 }
 
 /// Why `item` might be forgotten at `now`, if it might: past its check day;
-/// or not given to a run in 90 days, `last_used` the last time it was.
-fn why(item: &MemoryItem, last_used: Option<u64>, now: u64) -> Option<TidyWhy> {
+/// or not given to a run in 90 days, `last_used` the last time it was. One
+/// never given counts from when it was kept, or from `since`, when the
+/// broker began its record, if later: before that, nothing is known.
+fn why(item: &MemoryItem, last_used: Option<u64>, since: Option<u64>, now: u64) -> Option<TidyWhy> {
     if let Some(check_by) = item
         .record
         .as_ref()
@@ -67,34 +88,43 @@ fn why(item: &MemoryItem, last_used: Option<u64>, now: u64) -> Option<TidyWhy> {
             return Some(TidyWhy::Due { check_by });
         }
     }
-    let since = last_used.unwrap_or(item.created_at_secs);
-    (now.saturating_sub(since) > crate::memory_usage::IDLE_SECS)
+    let unused_from = last_used.or_else(|| since.map(|since| since.max(item.created_at_secs)))?;
+    (now.saturating_sub(unused_from) > crate::memory_usage::IDLE_SECS)
         .then_some(TidyWhy::Unused { last_used })
 }
 
+/// What the broker knows of how memories were used: each one's `recalls`,
+/// and `since`, when it began recording them.
+struct Used<'a> {
+    recalls: &'a BTreeMap<String, crate::memory_sealed::Recalls>,
+    since: Option<u64>,
+}
+
 /// The memories a card would propose at `now`, from `recalled` (each by its
-/// listed id), `duplicates` the loop found, the broker's `recalls`, and
-/// leaving out what the owner `kept`: duplicates first, then those past
-/// their check day, then the longest unused, at most [`MAX_CANDIDATES`].
+/// listed id), `duplicates` the loop found, what the broker knows of their
+/// `used`, and leaving out what the owner `kept`: duplicates first, then
+/// those past their check day, then the longest unused, at most
+/// [`MAX_CANDIDATES`]. A memory a merge would keep is never on it.
 fn candidates(
     recalled: &[(String, MemoryItem)],
-    duplicates: &[String],
-    recalls: &BTreeMap<String, crate::memory_sealed::Recalls>,
+    duplicates: &Duplicates,
+    used: &Used<'_>,
     kept: &BTreeSet<String>,
     now: u64,
 ) -> Vec<(TidyCandidate, String)> {
     let mut chosen: Vec<(u8, u64, TidyCandidate, String)> = Vec::new();
     for (listed, item) in recalled {
-        if kept.contains(listed) {
+        if kept.contains(listed) || duplicates.kept.contains(listed) {
             continue;
         }
-        let last_used = recalls
+        let last_used = used
+            .recalls
             .get(item.id.as_str())
             .map(|recalls| recalls.last_secs);
-        let (rank, why) = if duplicates.contains(listed) {
+        let (rank, why) = if duplicates.copies.contains(listed) {
             (0, TidyWhy::Duplicate)
         } else {
-            match why(item, last_used, now) {
+            match why(item, last_used, used.since, now) {
                 Some(why @ TidyWhy::Due { .. }) => (1, why),
                 Some(why) => (2, why),
                 None => continue,
@@ -125,14 +155,24 @@ fn candidates(
 }
 
 /// The memories a loop's run found to be duplicates and had no room left
-/// to merge, by listed id: each merge it dropped as one too many, all but
-/// the one it would keep.
+/// to merge, by listed id.
+///
+/// Of each merge it dropped as one too many: all but the one it would keep,
+/// and that one apart. A memory one merge keeps is never a copy, even if
+/// another would merge it away.
 #[must_use]
 pub fn duplicates(
     judged: &[crate::memory_loop::Judged],
     given: &crate::memory_loop::Given,
-) -> Vec<String> {
-    let mut found = Vec::new();
+) -> Duplicates {
+    let listed = |memory: &String| {
+        memory
+            .parse::<hatchling_core::seat::Handle>()
+            .ok()
+            .and_then(|handle| given.memories.get(&handle))
+            .map(|(listed, _)| listed.clone())
+    };
+    let mut found = Duplicates::default();
     for judged in judged {
         let too_many = matches!(
             judged.verdict,
@@ -142,15 +182,13 @@ pub fn duplicates(
             (too_many, &judged.claim)
         {
             for memory in memories.iter().filter(|memory| *memory != keep) {
-                let listed = memory
-                    .parse::<hatchling_core::seat::Handle>()
-                    .ok()
-                    .and_then(|handle| given.memories.get(&handle))
-                    .map(|(listed, _)| listed.clone());
-                found.extend(listed);
+                found.copies.extend(listed(memory));
             }
+            found.kept.extend(listed(keep));
         }
     }
+    let kept = found.kept.clone();
+    found.copies.retain(|copy| !kept.contains(copy));
     found
 }
 
@@ -162,7 +200,7 @@ pub fn duplicates(
 pub fn propose(
     config: &Config,
     key: &dyn OpensStores,
-    duplicates: &[String],
+    duplicates: &Duplicates,
     now: u64,
 ) -> Option<String> {
     match proposed(config, key, duplicates, now) {
@@ -177,7 +215,7 @@ pub fn propose(
 fn proposed(
     config: &Config,
     key: &dyn OpensStores,
-    duplicates: &[String],
+    duplicates: &Duplicates,
     now: u64,
 ) -> Result<Option<String>, String> {
     let owners = config.scheduler.owners();
@@ -211,7 +249,7 @@ fn card(
     key: &dyn OpensStores,
     recalled: &[(String, MemoryItem)],
     (items, shown): (u32, u32),
-    duplicates: &[String],
+    duplicates: &Duplicates,
     now: u64,
 ) -> Result<Option<String>, String> {
     let owners = config.scheduler.owners();
@@ -221,11 +259,38 @@ fn card(
         .collect();
     let recalls = crate::memory_sealed::recalls_of(&config.memory.root, &ids)
         .map_err(|error| error.to_string())?;
+    let since = crate::memory_sealed::recording_since(&config.memory.root)
+        .map_err(|error| error.to_string())?;
     let kept = crate::review_queue::tidy_kept(&owners, key).map_err(|error| error.to_string())?;
-    let chosen = candidates(recalled, duplicates, &recalls, &kept, now);
-    if chosen.is_empty() {
-        return Ok(None);
+    let used = Used {
+        recalls: &recalls,
+        since,
+    };
+    let mut chosen = candidates(recalled, duplicates, &used, &kept, now);
+    // A card whose words escape past what one sealed entry holds is made
+    // again with one memory fewer, so one odd memory can't stop every tidy.
+    while !chosen.is_empty() {
+        match queued(config, key, (items, shown), chosen.clone(), now)? {
+            crate::review_queue::Proposed::Queued(id) => return Ok(Some(id)),
+            crate::review_queue::Proposed::Full => return Ok(None),
+            crate::review_queue::Proposed::Refused(_) => {
+                chosen.pop();
+            }
+        }
     }
+    Ok(None)
+}
+
+/// Queues the card of `chosen` at `now`, saying the memory holds `items`
+/// and a run is shown `shown`: as the queue answers.
+fn queued(
+    config: &Config,
+    key: &dyn OpensStores,
+    (items, shown): (u32, u32),
+    chosen: Vec<(TidyCandidate, String)>,
+    now: u64,
+) -> Result<crate::review_queue::Proposed, String> {
+    let owners = config.scheduler.owners();
     let (candidates, fingerprints): (Vec<_>, Vec<_>) = chosen.into_iter().unzip();
     let change = format!(
         "Forget {} {} you may not need",
@@ -256,13 +321,8 @@ fn card(
         why: &why,
         evidence: &evidence,
     };
-    match crate::review_queue::propose_tidy(&owners, key, &proposal, candidates, &detail, at)
-        .map_err(|error| error.to_string())?
-    {
-        crate::review_queue::Proposed::Queued(id) => Ok(Some(id)),
-        crate::review_queue::Proposed::Full => Ok(None),
-        crate::review_queue::Proposed::Refused(why) => Err(why.to_owned()),
-    }
+    crate::review_queue::propose_tidy(&owners, key, &proposal, candidates, &detail, at)
+        .map_err(|error| error.to_string())
 }
 
 /// Decides the waiting tidy `id` at `now`: forgets the memories at the
@@ -288,6 +348,7 @@ fn decided(
     forget: &[u32],
     now: Timestamp,
 ) -> Result<ReviewResult, String> {
+    let _deciding = DECIDING.lock().unwrap_or_else(PoisonError::into_inner);
     let owners = config.scheduler.owners();
     let items = crate::review_queue::list(&owners, key).map_err(|error| error.to_string())?;
     let Some(item) = items.into_iter().find(|item| item.item_id == id) else {
@@ -338,7 +399,8 @@ fn decided(
             TidyChoice::Changed
         });
     }
-    crate::review_queue::record_tidy(&owners, key, id, &choices, now)
+    let exists: BTreeSet<String> = current.into_keys().collect();
+    crate::review_queue::record_tidy(&owners, key, id, &choices, &exists, now)
         .map_err(|error| error.to_string())
 }
 
