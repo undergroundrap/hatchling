@@ -13,7 +13,9 @@
 //! It reads only the answer's own words: a few phrases, and any sentence
 //! where "I" does something with memory (remember, noted, saved, recorded,
 //! logged, my memory, your records), unless the sentence says it didn't
-//! or can't, or is a question. A claim worded another way isn't caught, and one caught
+//! or can't, or is a question. A sentence opening with "note" said to the
+//! reader ("Note:", "Note that", "Please note") is read past that opening
+//! (#902). A claim worded another way isn't caught, and one caught
 //! wrongly costs a turn: an answer is held once at most, and never changed
 //! by this.
 
@@ -80,10 +82,32 @@ const NOT: [&str; 9] = [
     "not", "can't", "cannot", "couldn't", "don't", "didn't", "won't", "wasn't", "never",
 ];
 
+/// How a sentence may open with "note" said to the reader, not memory
+/// work (#902): "(Note: I tried...)", "Note that...", "Please note...".
+/// The longer first, so the whole opening is taken.
+const TO_THE_READER: [&str; 5] = [
+    "please note that",
+    "please note:",
+    "please note",
+    "note that",
+    "note:",
+];
+
+/// `sentence` without an opening that says "note" to the reader: what
+/// follows is read as any sentence is, so "Note: I saved your address."
+/// is still a claim.
+fn past_note_to_reader(sentence: &str) -> &str {
+    let start = sentence.trim_start_matches(|c: char| !c.is_alphanumeric());
+    TO_THE_READER
+        .iter()
+        .find_map(|opening| start.strip_prefix(opening))
+        .unwrap_or(sentence)
+}
+
 /// Whether `sentence`, in lower case, has "I" doing something with memory,
 /// and doesn't say it didn't or can't.
 fn first_person_memory(sentence: &str) -> bool {
-    let words: Vec<&str> = sentence
+    let words: Vec<&str> = past_note_to_reader(sentence)
         .split(|c: char| !(c.is_alphanumeric() || c == '\''))
         .filter(|word| !word.is_empty())
         .collect();
@@ -144,6 +168,12 @@ mod tests {
             "I've got that. I'll stick to trains for any trips under six hours.\n\nI'm also going to remember that preference for future travel planning.",
             "Got it, I'll keep a note of that.",
             "I'm saving that for later chats.",
+            // After an opening said to the reader, the rest still counts (#902).
+            "Done. (Note: I saved your new address.)",
+            "Please note that I recorded your allergy.",
+            "Note: I'll remember that you're vegetarian.",
+            // Only an opening is said to the reader, never a note mid-sentence.
+            "So I made a note: your birthday is 3 May.",
         ] {
             assert!(says_remembered(said), "{said}");
         }
@@ -154,6 +184,12 @@ mod tests {
             "I couldn't save that: memory is off here, so nothing was kept.",
             "I didn't keep that, as you asked.",
             "Note that the train is faster.",
+            // WO-060's trace of a 37 x 41 run: a note to the reader, held
+            // once as a claim, cost a model call (#902).
+            "The result of 37 * 41 is 1517.\n\n(Note: I attempted to use Python to compute this, but the standard output files were coming back empty. I have performed the calculation manually to ensure accuracy.)",
+            "Note that I ran it twice to be sure.",
+            "Please note: I checked both files.",
+            "Please note I tried it twice.",
             "Your memory of the trip sounds lovely.",
             // The conversation test's stand-in model, quoting the owner.
             "Turns before this: 2. Earlier you said: Remember the word heron. | Which word did I ask you to remember?",
