@@ -3,7 +3,7 @@
 // Memory page, and every broker answer as a sentence.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { LiveMemory, detailOf, entryOf, loopSaid, since, titleOf } from '../../dist/app/adapters/live/memory.js';
+import { LiveMemory, agoOf, detailOf, entryOf, healthOf, loopSaid, shareOf, since, sizeOf, titleOf, usageOf } from '../../dist/app/adapters/live/memory.js';
 import { readable } from '../../dist/app/session/memory.js';
 process.env.TZ = 'UTC';
 /** A client that answers each request from a script, and records it. */
@@ -35,6 +35,9 @@ const memory = outcome => ({ kind: 'answered', result: { result: 'memory', outco
 const listed = (...items) => memory({ result: 'listed', kept: items });
 const moded = mode => memory({ result: 'mode', mode });
 const flush = () => new Promise(resolve => setImmediate(resolve));
+/** A memory map as `usage` answers (WO-062): nothing kept, unless `usage` says. */
+const measured = (usage = {}) => ({ items: 0, bytes: 0, sources: [], scopes: [], shown: 0, shown_whole: 0, never_recalled: 0, idle: 0, document_bytes: 9, document_max_bytes: 49152, document_items: 0, document_max_items: 500, ...usage });
+const used = (usage = {}) => memory({ result: 'usage', usage: measured(usage) });
 const looped = (report = {}) => memory({ result: 'loop', report: { on: true, last_run: null, merged: 0, corrected: 0, kept: 0, asked: 0, waiting: 0, ...report } });
 const surface = answers => {
     const client = new FakeClient(answers);
@@ -254,7 +257,7 @@ test('a listed memory\'s details are kept beside it, and confirming reads the li
     assert.match((await odd.live.forget('user/a')).message, /something else/);
 });
 test('whether memory is automatic is read as a page that says it opens, and set only by the owner', async () => {
-    const { client, live, changes } = surface([listed(), moded('automatic'), looped(), listed(kept('user/a', 'A')), moded('automatic'), looped(), moded('ask'), memory({ result: 'off' }), memory({ result: 'off' }), memory({ result: 'off' })]);
+    const { client, live, changes } = surface([listed(), moded('automatic'), looped(), listed(kept('user/a', 'A')), moded('automatic'), looped(), used(), moded('ask'), memory({ result: 'off' }), memory({ result: 'off' }), memory({ result: 'off' }), memory({ result: 'off' })]);
     assert.equal(live.mode(), 'unread');
     // Not connected, opening reads nothing.
     await live.opened();
@@ -267,9 +270,11 @@ test('whether memory is automatic is read as a page that says it opens, and set 
     // unchanged, isn't drawn again.
     const read = changes();
     await live.opened();
-    assert.deepEqual(client.sent.slice(3).map(action => action.op.op), ['list', 'mode', 'loop']);
+    // And the memory map (WO-062), only for the page that shows it.
+    assert.deepEqual(client.sent.slice(3).map(action => action.op.op), ['list', 'mode', 'loop', 'usage']);
     assert.deepEqual(live.entries().map(entry => entry.id), ['user/a']);
-    assert.equal(changes(), read + 2);
+    assert.equal(live.usage().kind, 'read');
+    assert.equal(changes(), read + 3);
     const drawn = changes();
     assert.deepEqual(await live.setMode(false), { ok: true, message: 'The agent asks you first now: nothing is kept until you approve its words.' });
     assert.deepEqual(client.sent.at(-1), { action: 'manage_memory', op: { op: 'set_mode', mode: 'ask' } });
@@ -279,6 +284,7 @@ test('whether memory is automatic is read as a page that says it opens, and set 
     await live.opened();
     assert.equal(live.listed(), 'off');
     assert.equal(live.mode(), 'off');
+    assert.equal(live.usage().kind, 'off');
 });
 test('setting the mode says what it is now, or why it is not set', async () => {
     const { client, live } = surface([listed(), moded('ask'), looped(), moded('automatic'), memory({ result: 'failed' }), { kind: 'answered', result: { result: 'refused', reason: 'not_granted' } }, memory({ result: 'forgotten' })]);
@@ -294,11 +300,13 @@ test('setting the mode says what it is now, or why it is not set', async () => {
     assert.equal(live.mode(), 'automatic');
 });
 test('a mode that does not read leaves what was read', async () => {
-    const { client, live } = surface([listed(), moded('ask'), looped(), listed(), memory({ result: 'failed' }), looped()]);
+    const { client, live } = surface([listed(), moded('ask'), looped(), listed(), memory({ result: 'failed' }), looped(), memory({ result: 'failed' })]);
     client.set('ready');
     await flush();
+    assert.equal(live.usage().kind, 'unread', 'not read on connecting');
     await live.opened();
-    assert.equal(client.sent.length, 6);
+    assert.equal(client.sent.length, 7);
+    assert.equal(live.usage().kind, 'failed');
     assert.equal(live.mode(), 'ask');
 });
 test('the memory loop\'s time is read from the computer\'s clock by default', async () => {
@@ -390,4 +398,54 @@ test('any save answer to another change is said as unexpected, and a memory writ
         assert.match((await live.forget('user/a')).message, /answered with something else/);
     assert.equal(detailOf(kept('user/e', 'Mine.', true, { from: { from: 'edit' } })).origin, 'Written by you in your MEMORY file');
     assert.equal(entryOf(kept('user/e', 'Mine.', true, { from: { from: 'edit' } })).date, 'Written by you, Nov 3, 2026');
+});
+test('the memory map says what is kept, where it came from, and how much the agent can be shown (WO-062)', () => {
+    const map = usageOf(measured({
+        items: 9,
+        bytes: 3 * 1024,
+        sources: [
+            { from: { from: 'chat', chat: 'local' }, items: 3, bytes: 1000 },
+            { from: { from: 'chat', chat: 'side-1' }, items: 1, bytes: 10 },
+            { from: { from: 'chat', chat: 'side-2' }, items: 3, bytes: 10 },
+            { from: { from: 'loop' }, items: 1, bytes: 10 },
+            { from: { from: 'run' }, items: 1, bytes: 10 },
+        ],
+        scopes: [
+            { scope: 'user', items: 8, bytes: 2048, last_recalled: AT - 3600, last_changed: AT - 86400 },
+            { scope: 'project', items: 1, bytes: 10, last_recalled: null, last_changed: AT - 3 * 86400 },
+            { scope: 'elsewhere', items: 0, bytes: 0 },
+        ],
+        shown: 3,
+        never_recalled: 2,
+        idle: 1,
+        document_bytes: 5 * 1024,
+        document_items: 9,
+    }), AT);
+    assert.deepEqual(map.sources, [
+        { label: 'Other chats', items: 4, share: 4 / 9 },
+        { label: 'Your chat', items: 3, share: 3 / 9 },
+        { label: 'The memory loop', items: 1, share: 1 / 9 },
+        { label: 'Scheduled runs', items: 1, share: 1 / 9 },
+    ]);
+    assert.deepEqual(map.scopes, [
+        { label: 'Yours', items: 8, size: '2 KB', lastUsed: 'today', lastChanged: 'yesterday' },
+        { label: 'This machine’s work', items: 1, size: '10 bytes', lastUsed: 'never', lastChanged: '3 days ago' },
+        { label: 'elsewhere', items: 0, size: '0 bytes', lastUsed: 'never', lastChanged: 'never' },
+    ]);
+    assert.equal(map.size, '3 KB');
+    assert.equal(map.health, 'Hatchling can show the agent about a third of your memory at once. 2 memories have never been used, and 1 hasn’t been used in 90 days.');
+    assert.equal(map.file, 'Your MEMORY file is 5 KB of 48 KB, with 9 of 500 memories.');
+    assert.deepEqual(usageOf(measured(), AT).sources, []);
+    assert.equal(usageOf(measured(), AT).health, 'Nothing is kept yet.');
+    assert.deepEqual(usageOf(measured({ items: 0, sources: [{ from: { from: 'edit' }, items: 0, bytes: 0 }] }), AT).sources, [{ label: 'Your MEMORY file', items: 0, share: 0 }]);
+});
+test('the map\'s words: sources, sizes, ages and shares', () => {
+    const named = from => usageOf(measured({ items: 1, sources: [{ from, items: 1, bytes: 1 }] }), AT).sources[0].label;
+    assert.deepEqual(['approval', 'edit', 'not_recorded'].map(from => named({ from })), ['Approved by you', 'Your MEMORY file', 'Not recorded']);
+    assert.deepEqual([sizeOf(1), sizeOf(2), sizeOf(1024), sizeOf(1536 * 1024)], ['1 byte', '2 bytes', '1 KB', '1.5 MB']);
+    assert.deepEqual([agoOf(undefined, AT), agoOf(AT + 50, AT), agoOf(AT - 59 * 86400, AT), agoOf(AT - 60 * 86400, AT)], ['never', 'today', '59 days ago', 'Sep 4, 2026']);
+    assert.deepEqual([shareOf(5, 0), shareOf(9, 9), shareOf(3, 4), shareOf(2, 3), shareOf(1, 2), shareOf(1, 4), shareOf(1, 5), shareOf(1, 1000), shareOf(7, 100)], ['all', 'all', 'about three quarters', 'about two thirds', 'about half', 'about a quarter', 'about a fifth', 'less than one in a hundred', 'about 7 in a hundred']);
+    assert.equal(healthOf(measured({ items: 4, shown: 4 })), 'Hatchling can show the agent all of your memory at once.');
+    assert.equal(healthOf(measured({ items: 4, shown: 2, never_recalled: 1, idle: 2 })), 'Hatchling can show the agent about half of your memory at once. 1 memory has never been used, and 2 haven’t been used in 90 days.');
+    assert.equal(healthOf(measured({ items: 4, shown: 1, idle: 3 })), 'Hatchling can show the agent about a quarter of your memory at once. 3 haven’t been used in 90 days.');
 });

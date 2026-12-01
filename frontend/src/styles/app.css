@@ -550,6 +550,24 @@ meter::-moz-meter-bar, progress::-moz-progress-bar { background: var(--primary);
 .memory-page > .memory-loop { margin-bottom: 22px; }
 .memory-loop-report { margin: 0; padding: 15px 0 4px; font-size: calc(14px * var(--ui-scale, 1)); line-height: 1.5; }
 .memory-loop > .action-row { padding: 8px 0 15px; border-bottom: 1px solid var(--border-strong); }
+/* The memory map (WO-062): a bar by source, each part named in the legend beside it. */
+.memory-page > .memory-map { margin-bottom: var(--space-6); padding-bottom: var(--space-4); border-bottom: 1px solid var(--border-strong); }
+.memory-map > h2 { font-size: var(--text-body); font-weight: 600; margin: var(--space-4) 0 var(--space-2); }
+.memory-map-health { margin: 0 0 var(--space-3); }
+.memory-map-bar { display: flex; height: 10px; border-radius: var(--radius-pill); overflow: hidden; background: var(--surface-control); margin: var(--space-2) 0; }
+.memory-map-part { display: block; height: 100%; }
+.memory-map-part-0 { background: var(--accent); }
+.memory-map-part-1 { background: var(--success); }
+.memory-map-part-2 { background: var(--text); }
+.memory-map-part-3 { background: var(--muted); }
+.memory-map-part-4 { background: var(--border-strong); }
+.memory-map-part-5 { background: var(--muted-on-card); }
+.memory-map-legend { list-style: none; margin: 0 0 var(--space-3); padding: 0; display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); font-size: var(--text-sm); }
+.memory-map-legend li { display: flex; align-items: center; gap: var(--space-1); }
+.memory-map-swatch { display: inline-block; width: 10px; height: 10px; border-radius: var(--radius-xs); }
+.memory-map-scopes { width: 100%; border-collapse: collapse; font-size: var(--text-sm); margin: var(--space-2) 0; }
+.memory-map-scopes th, .memory-map-scopes td { text-align: left; padding: var(--space-1) var(--space-2) var(--space-1) 0; border-bottom: 1px solid var(--border); font-weight: normal; }
+.memory-map-scopes thead th { color: var(--muted); font-size: var(--text-xs); }
 .memory-loop .button { background: var(--surface-raised); }
 .job-card { border: 1px solid var(--border); border-radius: 16px; padding: 23px; margin-bottom: 16px; }
 .job-card > header { display: flex; align-items: center; gap: 13px; }

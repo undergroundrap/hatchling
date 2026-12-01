@@ -70,6 +70,7 @@ function liveMemory(ctx: AppContext): HTMLElement {
     if (choice)
         page.append(choice);
     appendLoop(ctx, page);
+    appendMap(ctx, page);
     appendReview(ctx, page);
     const retry = (): HTMLElement => button('Try again', () => { void port?.retry(); }, { variant: 'link', id: 'memory-retry' });
     const kept = ctx.state.memory.length > 0;
@@ -113,6 +114,34 @@ function appendLoop(ctx: AppContext, page: HTMLElement): void {
     page.append(h('div', { class: 'settings-group memory-loop' }, h('p', { class: 'memory-loop-report' }, loop.said), now, toggle('Tidy memory in the background', loop.on, (on) => {
         void port.setLoop(on).then(said);
     }, 'An hour after you last chat, Hatchling merges duplicates, corrects what you’ve changed and asks about what may be out of date. Off, it does none of it.')));
+}
+/**
+ * The memory map (WO-062): how much is kept, where it came from, how much
+ * the agent can be shown at once, and the MEMORY file against its limits.
+ * The bar is split by source, each part named in words beside it, never by
+ * colour alone. Nothing until the broker has said.
+ */
+function appendMap(ctx: AppContext, page: HTMLElement): void {
+    const usage = ctx.memoryDetails?.usage();
+    if (!usage)
+        return;
+    if (usage.kind !== 'read') {
+        if (usage.kind === 'failed')
+            page.append(h('p', { class: 'notice muted' }, 'Hatchling couldn’t measure your memory just now.'));
+        return;
+    }
+    const map = h('section', { class: 'memory-map', 'aria-labelledby': 'memory-map-title' }, h('h2', { id: 'memory-map-title' }, 'Your memory, measured'), h('p', { class: 'memory-map-health' }, usage.health));
+    if (usage.items > 0) {
+        const bar = h('div', { class: 'memory-map-bar', 'aria-hidden': true });
+        usage.sources.forEach((source, place) => {
+            bar.append(h('span', { class: `memory-map-part memory-map-part-${place % 6}`, style: `width: ${(source.share * 100).toFixed(2)}%` }));
+        });
+        const legend = h('ul', { class: 'memory-map-legend' }, ...usage.sources.map((source, place) => h('li', {}, h('span', { class: `memory-map-swatch memory-map-part-${place % 6}`, 'aria-hidden': true }), `${source.label}: ${source.items} ${source.items === 1 ? 'memory' : 'memories'}`)));
+        map.append(h('p', { class: 'tiny muted' }, `${usage.items} ${usage.items === 1 ? 'memory' : 'memories'}, ${usage.size}, by where they came from:`), bar, legend);
+        map.append(h('table', { class: 'memory-map-scopes' }, h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, 'Kept for'), h('th', { scope: 'col' }, 'Memories'), h('th', { scope: 'col' }, 'Size'), h('th', { scope: 'col' }, 'Last used'), h('th', { scope: 'col' }, 'Last changed'))), h('tbody', {}, ...usage.scopes.map(scope => h('tr', {}, h('th', { scope: 'row' }, scope.label), h('td', {}, String(scope.items)), h('td', {}, scope.size), h('td', {}, scope.lastUsed), h('td', {}, scope.lastChanged))))));
+    }
+    map.append(h('p', { class: 'tiny muted' }, usage.file));
+    page.append(map);
 }
 /**
  * What background work proposed and may not apply on its own: waiting for
