@@ -2,7 +2,7 @@
 // generated from hatchling-core by `cargo run -p hatchling-dev -- protocol-schema --write`.
 // Do not edit: regenerate with `npm run protocol:generate`. `npm run protocol:check` fails on drift.
 /** The frontend protocol version this build speaks. */
-export const UI_SCHEMA_VERSION = 26;
+export const UI_SCHEMA_VERSION = 27;
 /** The broker session protocol version the schema was generated at. */
 export const SESSION_PROTOCOL_VERSION = 40;
 /** The mismatch sentence when this frontend is the newer side. */
@@ -385,7 +385,7 @@ export type ApiOutcome = 'served' | 'refused';
  * What one API call asked for: the request's kind, never its content
  * (a message's text, a file, a schedule's task).
  */
-export type ApiRequest = 'hello' | 'subscribe' | 'send_message' | 'new_conversation' | 'stop_run' | 'keep_going' | 'decide' | 'manage_schedule' | 'manage_grants' | 'invoke_skill' | 'open_artifact' | 'share_artifact' | 'attach_artifact' | 'save_file' | 'take_control' | 'return_control' | 'stop_browser' | 'browser_input' | 'keep_signed_in' | 'manage_profiles' | 'manage_sign_ins' | 'manage_goals' | 'manage_memory' | 'manage_skills' | 'list_decisions' | 'list_covered' | 'read_usage' | 'set_usage_limits' | 'read_model' | 'read_setup' | 'set_model' | 'switch_model_server' | 'read_feed' | 'manage_suggestions' | 'manage_review' | 'give_code' | 'decline_code' | 'begin_file_in' | 'file_in_part' | 'end_file_in' | 'list_inbox' | 'remove_inbox_file' | 'list_library' | 'begin_file_out' | 'file_out_part' | 'remove_library_file' | 'list_folder';
+export type ApiRequest = 'hello' | 'subscribe' | 'send_message' | 'new_conversation' | 'stop_run' | 'keep_going' | 'decide' | 'manage_schedule' | 'manage_grants' | 'invoke_skill' | 'open_artifact' | 'share_artifact' | 'attach_artifact' | 'save_file' | 'take_control' | 'return_control' | 'stop_browser' | 'browser_input' | 'keep_signed_in' | 'manage_profiles' | 'manage_sign_ins' | 'manage_goals' | 'manage_memory' | 'manage_skills' | 'list_decisions' | 'list_covered' | 'read_usage' | 'set_usage_limits' | 'read_model' | 'read_setup' | 'set_model' | 'switch_model_server' | 'read_feed' | 'manage_suggestions' | 'manage_review' | 'manage_runs' | 'give_code' | 'decline_code' | 'begin_file_in' | 'file_in_part' | 'end_file_in' | 'list_inbox' | 'remove_inbox_file' | 'list_library' | 'begin_file_out' | 'file_out_part' | 'remove_library_file' | 'list_folder';
 /**
  * A bearer token, presented in `Hello` for a token provider.
  *
@@ -889,6 +889,10 @@ export type BuildFailure = 'bad-request' | 'unknown-builder' | 'capability-denie
  * Where a build stands, as a UI shows it.
  */
 export type BuildState = 'pending' | 'completed' | 'failed';
+/**
+ * A call's request, or its reply.
+ */
+export type CallSide = 'request' | 'reply';
 /**
  * Name of a capability an agent may request from a broker.
  *
@@ -3577,6 +3581,90 @@ export type RoomText = {
     readonly total: number;
 };
 /**
+ * An operation on the owner's runs (WO-060, v27).
+ */
+export type RunsOp = {
+    readonly op: 'list';
+} | {
+    /**
+     * The first call's position on the page; the first page is 0.
+     */
+    readonly from?: number;
+    readonly op: 'trace';
+    /**
+     * The run, as listed.
+     */
+    readonly run: string;
+} | {
+    readonly op: 'call';
+    /**
+     * Which part, from 0.
+     */
+    readonly part?: number;
+    /**
+     * The call's position in it.
+     */
+    readonly position: number;
+    /**
+     * The run, as listed.
+     */
+    readonly run: string;
+    /**
+     * Its request, or its reply.
+     */
+    readonly side: CallSide;
+};
+/**
+ * The result of a [`RunsOp`].
+ */
+export type RunsResult = {
+    readonly result: 'listed';
+    /**
+     * They.
+     */
+    readonly runs: readonly (TracedRun)[];
+} | {
+    /**
+     * Its calls on this page, in order.
+     */
+    readonly calls: readonly (TracedCall)[];
+    /**
+     * The next page's `from`; none on the last page.
+     */
+    readonly next?: number | null;
+    readonly result: 'trace';
+    /**
+     * The run.
+     */
+    readonly run: TracedRun;
+} | {
+    /**
+     * The body's size, in bytes.
+     */
+    readonly bytes: number;
+    /**
+     * The part's bytes, base64.
+     */
+    readonly data: string;
+    /**
+     * Which part, from 0.
+     */
+    readonly part: number;
+    /**
+     * How many parts the body is; 0 for an empty body.
+     */
+    readonly parts: number;
+    readonly result: 'part';
+} | {
+    readonly result: 'not_found';
+} | {
+    readonly result: 'not_kept';
+} | {
+    readonly result: 'off';
+} | {
+    readonly result: 'failed';
+};
+/**
  * One capability a scheduled run may hold. The vocabulary mirrors the
  * broker's own grants, so "subset of the creator's" is an exact set
  * comparison.
@@ -5945,6 +6033,65 @@ export type ToolTally = {
  */
 export type ToolUse = 'goals_read' | 'goals_write' | 'memory_recall' | 'memory_propose' | 'memory_write' | 'schedule_read' | 'schedule_write' | 'schedule_propose' | 'hook' | 'idea_suggest' | 'web_search' | 'web_page' | 'browser' | 'message_read' | 'message_send' | 'subagent' | 'skill' | 'vault' | 'artifact' | 'space' | 'network' | 'room';
 /**
+ * One model call of a run, as the broker forwarded it.
+ */
+export type TracedCall = {
+    /**
+     * When its reply came, or the broker gave up on one.
+     */
+    readonly ended: number;
+    /**
+     * Whether its bodies were kept: a call past the run's bound, or with
+     * a body past a body's, is noted without them.
+     */
+    readonly kept: boolean;
+    /**
+     * Its place in the run, from 0.
+     */
+    readonly position: number;
+    /**
+     * The reply body's size, in bytes: 0 when none came.
+     */
+    readonly reply_bytes: number;
+    /**
+     * The request body's size, in bytes.
+     */
+    readonly request_bytes: number;
+    /**
+     * When the broker forwarded it, in Unix seconds.
+     */
+    readonly started: number;
+    /**
+     * The reply's HTTP status; none when no reply came.
+     */
+    readonly status?: number | null;
+};
+/**
+ * A run whose trace is kept.
+ */
+export type TracedRun = {
+    /**
+     * The bytes of the bodies kept.
+     */
+    readonly bytes: number;
+    /**
+     * How many model calls it made.
+     */
+    readonly calls: number;
+    /**
+     * The chat it answered in; none for background work.
+     */
+    readonly chat?: string | null;
+    /**
+     * Its name in the store: its cell and when it started.
+     */
+    readonly run: string;
+    /**
+     * When it started, in Unix seconds.
+     */
+    readonly started: number;
+};
+/**
  * A user action.
  */
 export type UiAction = {
@@ -6188,6 +6335,12 @@ export type UiAction = {
      * The operation.
      */
     readonly op: ReviewOp;
+} | {
+    readonly action: 'manage_runs';
+    /**
+     * The operation.
+     */
+    readonly op: RunsOp;
 } | {
     readonly action: 'give_code';
     /**
@@ -6527,6 +6680,12 @@ export type UiActionResult = {
      */
     readonly outcome: ReviewResult;
     readonly result: 'review';
+} | {
+    /**
+     * The result.
+     */
+    readonly outcome: RunsResult;
+    readonly result: 'runs';
 } | {
     readonly result: 'code_taken';
     /**

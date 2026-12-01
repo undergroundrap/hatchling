@@ -882,6 +882,11 @@
           "type": "string"
         },
         {
+          "const": "manage_runs",
+          "description": "[`UiAction::ManageRuns`].",
+          "type": "string"
+        },
+        {
           "const": "give_code",
           "description": "[`UiAction::GiveCode`].",
           "type": "string"
@@ -2193,6 +2198,21 @@
         {
           "const": "failed",
           "description": "Failed.",
+          "type": "string"
+        }
+      ]
+    },
+    "CallSide": {
+      "description": "A call's request, or its reply.",
+      "oneOf": [
+        {
+          "const": "request",
+          "description": "What the broker forwarded to the model's server.",
+          "type": "string"
+        },
+        {
+          "const": "reply",
+          "description": "What the model's server answered.",
           "type": "string"
         }
       ]
@@ -8574,6 +8594,241 @@
       ],
       "type": "object"
     },
+    "RunsOp": {
+      "description": "An operation on the owner's runs (WO-060, v27).",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "List the runs whose traces are kept, the newest first.",
+          "properties": {
+            "op": {
+              "const": "list",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "One run's calls, in order: a page of at most [`TRACE_CALLS_PAGE`]\nfrom the call at `from`.",
+          "properties": {
+            "from": {
+              "default": 0,
+              "description": "The first call's position on the page; the first page is 0.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "op": {
+              "const": "trace",
+              "type": "string"
+            },
+            "run": {
+              "description": "The run, as listed.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "run"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "One part of one call's request or reply, each part\n[`TRACE_PART_BYTES`] but the last.",
+          "properties": {
+            "op": {
+              "const": "call",
+              "type": "string"
+            },
+            "part": {
+              "default": 0,
+              "description": "Which part, from 0.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "position": {
+              "description": "The call's position in it.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "run": {
+              "description": "The run, as listed.",
+              "type": "string"
+            },
+            "side": {
+              "$ref": "#/$defs/CallSide",
+              "description": "Its request, or its reply."
+            }
+          },
+          "required": [
+            "op",
+            "run",
+            "position",
+            "side"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "RunsResult": {
+      "description": "The result of a [`RunsOp`].",
+      "oneOf": [
+        {
+          "description": "The runs whose traces are kept, the newest first.",
+          "properties": {
+            "result": {
+              "const": "listed",
+              "type": "string"
+            },
+            "runs": {
+              "description": "They.",
+              "items": {
+                "$ref": "#/$defs/TracedRun"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "result",
+            "runs"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A page of one run's calls.",
+          "properties": {
+            "calls": {
+              "description": "Its calls on this page, in order.",
+              "items": {
+                "$ref": "#/$defs/TracedCall"
+              },
+              "type": "array"
+            },
+            "next": {
+              "description": "The next page's `from`; none on the last page.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "result": {
+              "const": "trace",
+              "type": "string"
+            },
+            "run": {
+              "$ref": "#/$defs/TracedRun",
+              "description": "The run."
+            }
+          },
+          "required": [
+            "result",
+            "run",
+            "calls"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "One part of a call's body.",
+          "properties": {
+            "bytes": {
+              "description": "The body's size, in bytes.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "data": {
+              "description": "The part's bytes, base64.",
+              "type": "string"
+            },
+            "part": {
+              "description": "Which part, from 0.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "parts": {
+              "description": "How many parts the body is; 0 for an empty body.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "result": {
+              "const": "part",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "part",
+            "parts",
+            "bytes",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "No run of that name is kept, or it has no such call or part.",
+          "properties": {
+            "result": {
+              "const": "not_found",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The call is noted, but that body wasn't kept: it was past a bound,\nor no reply came.",
+          "properties": {
+            "result": {
+              "const": "not_kept",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "No trace is kept: tracing or scheduled work is off.",
+          "properties": {
+            "result": {
+              "const": "off",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The broker couldn't read the store; its log says why.",
+          "properties": {
+            "result": {
+              "const": "failed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "ScheduleGrant": {
       "description": "One capability a scheduled run may hold. The vocabulary mirrors the\nbroker's own grants, so \"subset of the creator's\" is an exact set\ncomparison.",
       "oneOf": [
@@ -14558,6 +14813,102 @@
         }
       ]
     },
+    "TracedCall": {
+      "description": "One model call of a run, as the broker forwarded it.",
+      "properties": {
+        "ended": {
+          "description": "When its reply came, or the broker gave up on one.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "kept": {
+          "description": "Whether its bodies were kept: a call past the run's bound, or with\na body past a body's, is noted without them.",
+          "type": "boolean"
+        },
+        "position": {
+          "description": "Its place in the run, from 0.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reply_bytes": {
+          "description": "The reply body's size, in bytes: 0 when none came.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "request_bytes": {
+          "description": "The request body's size, in bytes.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "started": {
+          "description": "When the broker forwarded it, in Unix seconds.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "status": {
+          "description": "The reply's HTTP status; none when no reply came.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "position",
+        "started",
+        "ended",
+        "request_bytes",
+        "reply_bytes",
+        "kept"
+      ],
+      "type": "object"
+    },
+    "TracedRun": {
+      "description": "A run whose trace is kept.",
+      "properties": {
+        "bytes": {
+          "description": "The bytes of the bodies kept.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "calls": {
+          "description": "How many model calls it made.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "chat": {
+          "description": "The chat it answered in; none for background work.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "run": {
+          "description": "Its name in the store: its cell and when it started.",
+          "type": "string"
+        },
+        "started": {
+          "description": "When it started, in Unix seconds.",
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "run",
+        "started",
+        "calls",
+        "bytes"
+      ],
+      "type": "object"
+    },
     "UiAction": {
       "description": "A user action.",
       "oneOf": [
@@ -15214,6 +15565,24 @@
             },
             "op": {
               "$ref": "#/$defs/ReviewOp",
+              "description": "The operation."
+            }
+          },
+          "required": [
+            "action",
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "List the runs whose model traces are kept, or read one's calls\nand their bodies (WO-060, v27): the owner's alone.",
+          "properties": {
+            "action": {
+              "const": "manage_runs",
+              "type": "string"
+            },
+            "op": {
+              "$ref": "#/$defs/RunsOp",
               "description": "The operation."
             }
           },
@@ -16104,6 +16473,24 @@
             },
             "result": {
               "const": "review",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "outcome"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A runs operation's result (WO-060).",
+          "properties": {
+            "outcome": {
+              "$ref": "#/$defs/RunsResult",
+              "description": "The result."
+            },
+            "result": {
+              "const": "runs",
               "type": "string"
             }
           },
@@ -17934,7 +18321,7 @@
       "frontend_newer": "frontend v{frontend} needs broker ≥ v{frontend}; broker is v{backend} — restart the broker to update"
     },
     "session_protocol": 40,
-    "ui_schema_version": 26
+    "ui_schema_version": 27
   },
   "x-roots": {
     "ActivityEvent": {

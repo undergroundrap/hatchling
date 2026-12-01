@@ -401,6 +401,7 @@ const REQUESTS: Readonly<Record<ApiRequest, string>> = {
     read_feed: 'Read the Feed page',
     manage_suggestions: 'Managed the Ideas page',
     manage_review: 'Managed the Review page',
+    manage_runs: 'Read what a run’s model saw',
     manage_goals: 'Managed your goals',
     manage_memory: 'Managed your memory',
     manage_skills: 'Managed your skills',

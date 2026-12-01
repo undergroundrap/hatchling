@@ -54,6 +54,7 @@ pub mod api;
 pub mod control;
 pub mod files;
 pub mod operator;
+pub mod runs;
 pub mod surfaces;
 
 pub use api::{ApiOutcome, ApiRequest, ApiToken};
@@ -62,6 +63,9 @@ pub use files::{
     FILE_IN_BYTES, FILE_IN_NAME_BYTES, FILE_IN_PART_BYTES, FOLDER_PAGE, FileIn, FileInRefusal,
     FileOffered, FileOutRefusal, FileWithheld, FolderEntry, FolderOffered, InboxFile, LibraryFile,
     LibraryFolder, LibraryRemoved, LibraryStanding,
+};
+pub use runs::{
+    CallSide, RunsOp, RunsResult, TRACE_CALLS_PAGE, TRACE_PART_BYTES, TracedCall, TracedRun,
 };
 pub use surfaces::{
     AgentState, ArtifactBody, ArtifactRefusal, ArtifactRevision, BrowserAction, BrowserFrame,
@@ -128,7 +132,9 @@ pub use surfaces::{
 /// 26: an answer written with thinking off says so (#876): a
 /// `run_summary`'s `thinking_off`, the calls the agent sent with its
 /// model's thinking turned off after one went with it on.
-pub const UI_SCHEMA_VERSION: u16 = 26;
+/// 27: the owner reads what each run's model was sent and answered
+/// (WO-060 slice 2): `manage_runs`'s `list`, `trace` and `call`.
+pub const UI_SCHEMA_VERSION: u16 = 27;
 
 /// The incompatibility sentence when the frontend is newer than the
 /// backend. `{frontend}` and `{backend}` are replaced by the versions.
@@ -2287,6 +2293,12 @@ pub enum UiAction {
         /// The operation.
         op: ReviewOp,
     },
+    /// List the runs whose model traces are kept, or read one's calls
+    /// and their bodies (WO-060, v27): the owner's alone.
+    ManageRuns {
+        /// The operation.
+        op: RunsOp,
+    },
     /// Give the one-time code a browser session's page asks for (WO-030):
     /// typed into the page by the broker, used once and not kept.
     GiveCode {
@@ -2552,6 +2564,11 @@ pub enum UiActionResult {
     Review {
         /// The result.
         outcome: ReviewResult,
+    },
+    /// A runs operation's result (WO-060).
+    Runs {
+        /// The result.
+        outcome: RunsResult,
     },
     /// The code was taken: the broker types it into the page next.
     CodeTaken {
@@ -3055,7 +3072,7 @@ mod tests {
                 &expected,
             );
         }
-        assert_eq!(UI_SCHEMA_VERSION, 26);
+        assert_eq!(UI_SCHEMA_VERSION, 27);
     }
 
     /// A batch card's items on the wire (WO-055, v15): each memory's fields
