@@ -31,7 +31,7 @@ The broker already relays every model request and reply (it measures their parts
   - the HTTP status, and when the call started and ended;
   - the run's cell id, its chat, and the call's position.
 - **Kept as forwarded:** the bodies are what already left the cell, after the agent's redaction. The trace never holds more than the model's server was sent.
-- **Repeated parts kept once:** the system prompt and the tool definitions are stored once per run, by digest, and each call refers to them.
+- **Repeated parts kept once:** what a request repeats of the one before it (the system prompt, the conversation so far, the tool definitions) is stored once, and each call refers to the earlier request it shares it with.
 - **Bounded:**
   - a run's trace is at most 8 MiB, and a call past that is noted, not kept;
   - the store keeps the last 7 days or 200 runs, whichever is less, and drops the oldest first;
@@ -61,7 +61,7 @@ The broker already relays every model request and reply (it measures their parts
 - [ ] The local API's `list`, `trace` and `call` work for the owner, page a call within the 64 KiB frame, and are refused without the owner's grant.
 - [ ] Bounds hold: a run past 8 MiB keeps what fits and notes what was dropped, the store drops the oldest runs past its limits, and `HATCHLING_TRACE=off` keeps nothing.
 - [ ] Deleting a conversation deletes its runs' traces.
-- [ ] The system prompt and tool definitions are kept once per run, and each call that used them refers to them.
+- [ ] What a request repeats of the one before it (the system prompt, the conversation so far, the tool definitions) is kept once, each call refers to the earlier request it shares it with, and every request reads back byte for byte.
 - [ ] The app's "What the model saw" shows a run's turns from a real trace on the side install.
 - [ ] Reproducing the 37 × 41 loop with the harness and reading its trace says why the model ran the command again, recorded in the evidence.
 
@@ -81,6 +81,7 @@ All must pass before the WO closes:
 
 - Slice 1, the store and the recorder: [wo060-trace-store.md](../evidence/wo060-trace-store.md).
 - Slice 2, the owner's API, and the first real traces (the 37 × 41 loop's cause, and why slice 3 is worth doing): [wo060-runs-api.md](../evidence/wo060-runs-api.md).
+- Slice 3, each request kept as what it doesn't share with the one before: [wo060-shared-requests.md](../evidence/wo060-shared-requests.md).
 
 The acceptance criteria are ticked at close.
 
@@ -89,6 +90,7 @@ The acceptance criteria are ticked at close.
 - **Why the broker, not the agent:** the agent runs in an untrusted cell, and what it says it sent is its own word. The broker forwarded the bytes, so its record is what the model actually saw, which is the point of a trace.
 - **Why sealed:** a trace holds everything the owner said to the agent and every tool result. That's the same as the conversation store and the model's server already hold, but more of it, so it's kept the same way.
 - **Order:** the store and the API first (the harness can read a trace before the app shows one), then the app's view.
+- **Why sharing, not digests (slice 3):** the work order first said the system prompt and the tool definitions, kept by digest. Slice 2's real traces showed consecutive requests share far more: the whole conversation so far as well. Keeping what each request doesn't share with the one before keeps all of it once, needs no reading of the request's JSON, and gives back the exact bytes forwarded, where a digest of re-serialized JSON wouldn't.
 - **What it unlocks:** #885 and #886 tuned from what the model actually did, #813's replays, and WO-045's harness checks on whole transcripts.
 
 ## Threat model
@@ -112,7 +114,7 @@ Each defense names the attack it stops.
 - **Store:** `trace_store.rs`, over `sealed_blobs` in `Store::TRACE`.
   - A run head: cell id, chat and conversation number, start time, byte total, calls dropped for size.
   - The list of calls: position, status, start and end, and the keys of its request and reply blobs.
-  - (Slice 3, measured first) the system prompt and the tool definitions, once per run, by digest: each call's request keeps a reference in their place. Slices 1 and 2 keep each request whole, within the run's bound.
+  - (Slice 3) each kept request as the bytes it doesn't share with the last kept request's start and end, with a reference to that request (`run_trace::Shared`), and every 16th kept whole, so rebuilding any request reads at most 16. A request read back is rebuilt byte for byte, and one that doesn't rebuild to its forwarded size is refused. Slices 1 and 2 keep each request whole.
   - An index of runs (cell, conversation, start) for pruning and listing.
 - **Configuration:** `HATCHLING_TRACE` (`on` by default, or `off`), declared like `HATCHLING_OUTPUT_GATE`. The store's directory sits beside the conversation store's, made `0700`. Since `scoped_config` gives runs a disabled scheduler config, the trace's directory is carried into run sessions as `usage` is, or runs wouldn't trace.
 - **API:** `manage_runs`, owner-only, UI schema v27:
@@ -125,5 +127,5 @@ Each defense names the attack it stops.
 
 1. **The store and the recorder.** `Store::TRACE`, `trace_store`, `run_trace`, the hook, the setting, bounds, pruning, forgetting with a new conversation, clearing with every reset, out of backups. No API yet: tests read the store directly.
 2. **The owner's API.** `manage_runs` (`list`; `trace`, a page of at most 100 calls; `call`, a body in 32 KiB parts, base64), UI v27, and the harness reading a trace from the side install.
-3. **Repeated parts kept once.** Measured in slice 2: the system prompt and the tool definitions are 94–97% of a real trace (about 46.8 KB of each 48 KB call), so a run reaches the 8 MiB bound at about 170 calls. Kept once, they'd take about a twentieth of the space.
+3. **Repeated parts kept once.** Measured in slice 2: the system prompt and the tool definitions are 94–97% of a real trace (about 46.8 KB of each 48 KB call), so a run reaches the 8 MiB bound at about 170 calls. Each request is now kept as what it doesn't share with the one before, which also keeps the repeated conversation once, byte for byte: on the same traces, 11–34% of the bytes forwarded, falling as a run grows.
 4. **The app's view**, and the 37 × 41 loop explained from a real trace.
