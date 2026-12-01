@@ -99,7 +99,7 @@ WO-002 to WO-011 come from the pre-launch review of the trust boundary: see [Kno
 | [057](workorder-057-automatic-memory.md) | Automatic memory, every memory traceable | yes | CLOSED |
 | [058](workorder-058-memory-loop.md) | The memory loop | yes | CLOSED |
 | [059](workorder-059-your-memory-as-a-file.md) | Your memory as a file | yes | CLOSED |
-| [060](workorder-060-the-model-trace.md) | The model trace: what each run's model saw and said, sealed and the owner's | yes | QUEUED |
+| [060](workorder-060-the-model-trace.md) | The model trace: what each run's model saw and said, sealed and the owner's | yes | IN-PROGRESS |
 
 ## Candidates
 
