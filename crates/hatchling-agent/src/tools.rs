@@ -1590,6 +1590,7 @@ impl Tool for RunTool<'_> {
             .ok_or_else(|| {
                 failed("'command' must be a list of strings: the program, then its arguments")
             })?;
+        let quoted = quoted_argument(&argv);
         let op = RoomOp::Run {
             argv,
             dir: optional_string(self.name(), &arguments, "dir")?,
@@ -1597,7 +1598,47 @@ impl Tool for RunTool<'_> {
             wait_secs: optional_seconds(self.name(), &arguments, "wait_seconds")?,
             limit_secs: optional_seconds(self.name(), &arguments, "limit_seconds")?,
         };
-        Ok(job_answer(self.running, crate::room::ask(self.stream, op)))
+        Ok(with_quoted_note(
+            job_answer(self.running, crate::room::ask(self.stream, op)),
+            quoted,
+        ))
+    }
+}
+
+/// The place in `argv` of the first argument after the program wrapped
+/// whole in a matching pair of quote marks, as a shell would want it
+/// (#901). No shell reads the list, so the program gets them.
+fn quoted_argument(argv: &[String]) -> Option<usize> {
+    argv.iter().enumerate().skip(1).find_map(|(at, arg)| {
+        let wrapped = ['"', '\'']
+            .into_iter()
+            .any(|mark| arg.len() >= 2 && arg.starts_with(mark) && arg.ends_with(mark));
+        wrapped.then_some(at)
+    })
+}
+
+/// What the model is told of a program that printed nothing and ended
+/// well when its argument at `at` was wrapped in quote marks.
+fn quoted_note(at: usize) -> String {
+    format!(
+        "It printed nothing. command[{at}] is wrapped in quote marks, and no shell reads the list to take them off, so the program got them as part of that argument. Give it without them, as [\"python3\", \"-c\", \"print(6 * 7)\"]."
+    )
+}
+
+/// `answer`, with [`quoted_note`] added when an argument was `quoted` and
+/// the program ended with exit 0 and printed nothing, on either stream: a
+/// program that printed, or failed, says enough itself.
+fn with_quoted_note(answer: ToolOutput, quoted: Option<usize>) -> ToolOutput {
+    match (quoted, answer) {
+        (Some(at), ToolOutput::Ok(Value::Object(mut told)))
+            if told.get("exit_code").and_then(Value::as_i64) == Some(0)
+                && told.get("stdout").and_then(Value::as_str) == Some("")
+                && told.get("stderr").and_then(Value::as_str) == Some("") =>
+        {
+            told.insert(String::from("note"), json!(quoted_note(at)));
+            ToolOutput::Ok(Value::Object(told))
+        }
+        (_, answer) => answer,
     }
 }
 
@@ -5772,6 +5813,105 @@ mod tests {
         for schema in [check.parameters_schema(), stop.parameters_schema()] {
             assert_eq!(schema.get("additionalProperties"), Some(&json!(false)));
         }
+    }
+
+    /// A program given an argument in quote marks, as a shell would want
+    /// it, that ended well and printed nothing is told why (#901): the
+    /// exact call from WO-060's trace of the 37 x 41 loop. A program that
+    /// printed, or failed, or had no quoted argument, is told as it ended.
+    #[test]
+    fn a_quoted_argument_that_printed_nothing_is_pointed_out() {
+        let (agent, serve) = room_broker(vec![
+            room_ended(0, "", ""),
+            room_ended(0, "", ""),
+            room_ended(0, "hi\n", ""),
+            room_ended(1, "", ""),
+            room_ended(0, "", "warning\n"),
+            room_ended(0, "", ""),
+        ]);
+        let run = RunTool::new(&agent, &UNTRACKED);
+        let answer_to = |command: Value| run.execute(json!({ "command": command })).unwrap();
+        let ToolOutput::Ok(told) = answer_to(json!(["python3", "-c", "\"print(37 * 41)\""])) else {
+            unreachable!("not told");
+        };
+        assert_eq!(
+            told.get("note").and_then(Value::as_str),
+            Some(quoted_note(2).as_str())
+        );
+        assert_eq!(
+            told.get("exit_code"),
+            Some(&json!(0)),
+            "the rest is as it ended"
+        );
+        let ToolOutput::Ok(told) = answer_to(json!(["sh", "-c", "'true'"])) else {
+            unreachable!("not told");
+        };
+        assert_eq!(
+            told.get("note").and_then(Value::as_str),
+            Some(quoted_note(2).as_str()),
+            "single quote marks too"
+        );
+        for (command, why) in [
+            (json!(["echo", "\"hi\""]), "it printed"),
+            (json!(["grep", "\"x\"", "f"]), "it failed"),
+            (
+                json!(["python3", "-c", "'import warnings'"]),
+                "it wrote to stderr",
+            ),
+            (
+                json!(["\"true\"", "a\"b", "\"", "'x\"", "plain"]),
+                "no argument after the program is wrapped",
+            ),
+        ] {
+            let ToolOutput::Ok(told) = answer_to(command) else {
+                unreachable!("not told");
+            };
+            assert_eq!(told.get("note"), None, "{why}");
+        }
+        assert_eq!(serve.join().unwrap().len(), 6);
+    }
+
+    #[test]
+    fn a_quoted_argument_is_found_where_it_is() {
+        let argv = |parts: &[&str]| {
+            parts
+                .iter()
+                .map(|part| (*part).to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(quoted_argument(&argv(&["a", "b", "\"c\"", "'d'"])), Some(2));
+        assert_eq!(quoted_argument(&argv(&["a", "'d'"])), Some(1));
+        assert_eq!(
+            quoted_argument(&argv(&["\"a\""])),
+            None,
+            "the program isn't an argument"
+        );
+        assert_eq!(
+            quoted_argument(&argv(&["a", "\"", "'"])),
+            None,
+            "one mark isn't a pair"
+        );
+        assert_eq!(
+            quoted_argument(&argv(&["a", "\"x'", "'x\""])),
+            None,
+            "the marks must match"
+        );
+        assert_eq!(
+            quoted_argument(&argv(&["a", "x\"", "\"x"])),
+            None,
+            "both ends"
+        );
+        assert_eq!(
+            quoted_argument(&argv(&["a", "\"\""])),
+            Some(1),
+            "an empty pair"
+        );
+        // What the model is told, word for word: which argument, why, and
+        // the right form.
+        assert_eq!(
+            quoted_note(2),
+            "It printed nothing. command[2] is wrapped in quote marks, and no shell reads the list to take them off, so the program got them as part of that argument. Give it without them, as [\"python3\", \"-c\", \"print(6 * 7)\"]."
+        );
     }
 
     /// Each tool asks the broker for what the model gave it, and gives
