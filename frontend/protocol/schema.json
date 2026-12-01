@@ -5659,6 +5659,19 @@
             "from"
           ],
           "type": "object"
+        },
+        {
+          "description": "The memory loop kept it, or the owner approved what the loop\nproposed (v28, WO-062).",
+          "properties": {
+            "from": {
+              "const": "loop",
+              "type": "string"
+            }
+          },
+          "required": [
+            "from"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -5827,6 +5840,19 @@
             "text",
             "version",
             "confirm"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "How much is kept, where it came from, and how much of it a run can\nbe shown (v28, WO-062): the memory map. The owner's alone.",
+          "properties": {
+            "op": {
+              "const": "usage",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
           ],
           "type": "object"
         }
@@ -6064,6 +6090,24 @@
             "result",
             "bullet",
             "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The memory map (v28, WO-062).",
+          "properties": {
+            "result": {
+              "const": "usage",
+              "type": "string"
+            },
+            "usage": {
+              "$ref": "#/$defs/MemoryUsage",
+              "description": "The owner's memory, measured."
+            }
+          },
+          "required": [
+            "result",
+            "usage"
           ],
           "type": "object"
         },
@@ -6761,6 +6805,100 @@
           "type": "object"
         }
       ]
+    },
+    "MemoryUsage": {
+      "description": "The owner's memory, measured (WO-062): what the memory map shows.",
+      "properties": {
+        "bytes": {
+          "description": "Their words, in bytes.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "document_bytes": {
+          "description": "The memory file's size, in bytes, and its limit.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "document_items": {
+          "description": "How many memories the memory file lists, and its limit.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "document_max_bytes": {
+          "description": "The most the memory file may be, in bytes.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "document_max_items": {
+          "description": "The most the memory file may list.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "idle": {
+          "description": "How many haven't been given to a run in the last 90 days.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "items": {
+          "description": "How many memories a run can recall.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "never_recalled": {
+          "description": "How many have never been given to a run since the broker began\nkeeping track.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "scopes": {
+          "description": "By the store's scope.",
+          "items": {
+            "$ref": "#/$defs/UsageByScope"
+          },
+          "type": "array"
+        },
+        "shown": {
+          "description": "How many a run can be shown at once, as lines of its memory index,\nasked for nothing in particular.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "shown_whole": {
+          "description": "How many of those it's given whole.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sources": {
+          "description": "By where they came from, the most first.",
+          "items": {
+            "$ref": "#/$defs/UsageBySource"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "items",
+        "bytes",
+        "sources",
+        "scopes",
+        "shown",
+        "shown_whole",
+        "never_recalled",
+        "idle",
+        "document_bytes",
+        "document_max_bytes",
+        "document_items",
+        "document_max_items"
+      ],
+      "type": "object"
     },
     "ModelServer": {
       "description": "A model's server the operator set up, and the model they set on it.",
@@ -17760,6 +17898,78 @@
         }
       ]
     },
+    "UsageByScope": {
+      "description": "The memories in one of the store's scopes.",
+      "properties": {
+        "bytes": {
+          "description": "Their words, in bytes.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "items": {
+          "description": "How many.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "last_changed": {
+          "description": "When one last changed, in Unix seconds; none if it holds none.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "last_recalled": {
+          "description": "When one was last given to a run, in Unix seconds; none if never.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "scope": {
+          "description": "The scope: `user`, the owner's own, or `project`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "scope",
+        "items",
+        "bytes"
+      ],
+      "type": "object"
+    },
+    "UsageBySource": {
+      "description": "The memories that came from one source.",
+      "properties": {
+        "bytes": {
+          "description": "Their words, in bytes.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "from": {
+          "$ref": "#/$defs/KeptFrom",
+          "description": "Where they came from."
+        },
+        "items": {
+          "description": "How many.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "from",
+        "items",
+        "bytes"
+      ],
+      "type": "object"
+    },
     "UsageDay": {
       "description": "One day's model usage.",
       "properties": {
@@ -18321,7 +18531,7 @@
       "frontend_newer": "frontend v{frontend} needs broker ≥ v{frontend}; broker is v{backend} — restart the broker to update"
     },
     "session_protocol": 40,
-    "ui_schema_version": 27
+    "ui_schema_version": 28
   },
   "x-roots": {
     "ActivityEvent": {

@@ -212,6 +212,22 @@ pub fn recall_budgeted(
             },
         )
         .map_err(|source| Error::Memory { source })?;
+    // What the run is given, noted by the broker for the memory map
+    // (WO-062): its own count, never the run's word.
+    let given: std::collections::BTreeSet<String> = recalled
+        .index
+        .iter()
+        .map(|entry| entry.id.as_str().to_owned())
+        .chain(
+            recalled
+                .items
+                .iter()
+                .map(|item| item.id.as_str().to_owned()),
+        )
+        .collect();
+    if let Err(error) = crate::memory_sealed::note_recalled(&config.root, &given, now_secs) {
+        tracing::warn!(%error, "when memories were given to a run wasn't noted");
+    }
     let corrupt = || Error::Memory {
         source: hatchling_memory::Error::Corrupt,
     };

@@ -512,3 +512,12 @@ fn a_spaces_recall_index_is_kept_apart() {
             .all(|(_, bytes)| !bytes.windows(11).any(|window| window == b"one's index"))
     );
 }
+
+/// The record of when items were given to runs is kept under a name of
+/// its own, a hash, apart from every other value the store keeps.
+#[test]
+fn the_recall_record_has_a_name_of_its_own() {
+    assert_eq!(recalls_key(), sealed_blobs::key_of(&[b"recalls"]));
+    assert_eq!(recalls_key().len(), 40);
+    assert_ne!(recalls_key(), registry_key());
+}

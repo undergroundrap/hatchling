@@ -134,7 +134,9 @@ pub use surfaces::{
 /// model's thinking turned off after one went with it on.
 /// 27: the owner reads what each run's model was sent and answered
 /// (WO-060 slice 2): `manage_runs`'s `list`, `trace` and `call`.
-pub const UI_SCHEMA_VERSION: u16 = 27;
+/// 28: the memory map (WO-062 slice 1): `manage_memory`'s `usage`,
+/// answered `usage`; a kept memory's `from` may be `loop`.
+pub const UI_SCHEMA_VERSION: u16 = 28;
 
 /// The incompatibility sentence when the frontend is newer than the
 /// backend. `{frontend}` and `{backend}` are replaced by the versions.
@@ -1531,6 +1533,69 @@ pub enum KeptOp {
         /// Whether to apply it: false asks what it would do.
         confirm: bool,
     },
+    /// How much is kept, where it came from, and how much of it a run can
+    /// be shown (v28, WO-062): the memory map. The owner's alone.
+    Usage,
+}
+
+/// The owner's memory, measured (WO-062): what the memory map shows.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct MemoryUsage {
+    /// How many memories a run can recall.
+    pub items: u32,
+    /// Their words, in bytes.
+    pub bytes: u64,
+    /// By where they came from, the most first.
+    pub sources: Vec<UsageBySource>,
+    /// By the store's scope.
+    pub scopes: Vec<UsageByScope>,
+    /// How many a run can be shown at once, as lines of its memory index,
+    /// asked for nothing in particular.
+    pub shown: u32,
+    /// How many of those it's given whole.
+    pub shown_whole: u32,
+    /// How many have never been given to a run since the broker began
+    /// keeping track.
+    pub never_recalled: u32,
+    /// How many haven't been given to a run in the last 90 days.
+    pub idle: u32,
+    /// The memory file's size, in bytes, and its limit.
+    pub document_bytes: u64,
+    /// The most the memory file may be, in bytes.
+    pub document_max_bytes: u64,
+    /// How many memories the memory file lists, and its limit.
+    pub document_items: u32,
+    /// The most the memory file may list.
+    pub document_max_items: u32,
+}
+
+/// The memories that came from one source.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UsageBySource {
+    /// Where they came from.
+    pub from: KeptFrom,
+    /// How many.
+    pub items: u32,
+    /// Their words, in bytes.
+    pub bytes: u64,
+}
+
+/// The memories in one of the store's scopes.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UsageByScope {
+    /// The scope: `user`, the owner's own, or `project`.
+    pub scope: String,
+    /// How many.
+    pub items: u32,
+    /// Their words, in bytes.
+    pub bytes: u64,
+    /// When one was last given to a run, in Unix seconds; none if never.
+    pub last_recalled: Option<u64>,
+    /// When one last changed, in Unix seconds; none if it holds none.
+    pub last_changed: Option<u64>,
 }
 
 /// Whether what the agent asks to remember is kept at once (WO-057): the
@@ -1576,6 +1641,9 @@ pub enum KeptFrom {
     NotRecorded,
     /// The owner wrote it, in their memory file (v25, WO-059).
     Edit,
+    /// The memory loop kept it, or the owner approved what the loop
+    /// proposed (v28, WO-062).
+    Loop,
 }
 
 /// One thing the agent is given from the owner's memory.
@@ -1729,6 +1797,11 @@ pub enum KeptResult {
         bullet: u32,
         /// Why, in the owner's terms: never a secret's value.
         reason: String,
+    },
+    /// The memory map (v28, WO-062).
+    Usage {
+        /// The owner's memory, measured.
+        usage: Box<MemoryUsage>,
     },
     /// Nothing kept has the id.
     NotFound,
@@ -3072,7 +3145,7 @@ mod tests {
                 &expected,
             );
         }
-        assert_eq!(UI_SCHEMA_VERSION, 27);
+        assert_eq!(UI_SCHEMA_VERSION, 28);
     }
 
     /// A batch card's items on the wire (WO-055, v15): each memory's fields

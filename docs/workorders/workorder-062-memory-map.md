@@ -1,6 +1,6 @@
 # WO-062: The memory map: what's kept, where it came from, and what a run can see
 
-**Status:** QUEUED
+**Status:** IN-PROGRESS
 **Area:** `crates/hatchling-memory` (recall stats), `crates/hatchling-broker` (`memory_ops`, `memory_keep`, `memory_sealed`, the memory loop), `crates/hatchling-core` (local API types), `frontend/` (the Memory page)
 **Issue:** [#891](https://github.com/undergroundrap/hatchling/issues/891)
 **Trust boundary:** yes <!-- a new sealed record of when each memory was given to a run, and a local API op that reads it -->
@@ -22,8 +22,8 @@ Nothing records when a memory was last given to a run, so there's no telling wha
 
 **In scope:**
 
-- **Recall stats, kept by the broker.** For each memory item, when it was last given to a run and how many times. It counts in the index, whole, or found by `memory_search` / `memory_read`. It's written by the broker in `recall_budgeted`, where every recall path passes. It's kept sealed beside the memory store, one record per scope, under the vault's key, and never given to a run (`shareable()` stays as it is).
-- **The loop as a source.** A memory the memory loop keeps or merges says so in its record from now on. Today the loop's keeps can't be told from a scheduled run's (both `run`, no `chat`). Earlier ones stay as they were.
+- **Recall stats, kept by the broker.** For each memory item, when it was last given to a run and how many times. It counts in the index, whole, or found by `memory_search` / `memory_read`. It's written by the broker in `recall_budgeted`, where every recall path passes. It's kept sealed beside the memory store in one record by item (item ids are unique across scopes), under the vault's key, and never given to a run (`shareable()` stays as it is).
+- **The loop as a source.** A memory the memory loop keeps, or that the owner approves from its card, says so from now on: its record's run is marked `loop:` (`memory_keep::LOOP_RUN`), shown as `from` `loop`. Today the loop's keeps can't be told from a scheduled run's (both `run`, no `chat`). Earlier ones stay as they were.
 - **`manage_memory`'s `usage` op** (UI schema v28), the owner's alone like the rest of `manage_memory`. It answers with:
   - **By source** (each chat, scheduled runs, the memory loop, the owner's own edits, approvals, not recorded): count and bytes.
   - **By scope** (the owner's `user` memory, the `project` namespace): count, bytes, last recalled, last changed.
@@ -70,12 +70,14 @@ All must pass before the WO closes:
 
 ## Evidence
 
-Filled in at close.
+- Slice 1, recall stats and `usage`: [wo062-recall-stats.md](../evidence/wo062-recall-stats.md).
+
+The acceptance criteria are ticked at close.
 
 ## Notes
 
 - **Why stats in the broker:** a run is a fresh cell, and what it says it read is its own word. The broker gives the items, so its count is what was actually given.
-- **Why a separate sealed record:** writing the memory item itself on every recall would rewrite sealed items constantly, and race the loop's own writes. One small record per scope keeps recall cheap and the items untouched.
+- **Why a separate sealed record:** writing the memory item itself on every recall would rewrite sealed items constantly, and race the loop's own writes. One small record keeps recall cheap and the items untouched.
 - **What it unlocks:** the tidy proposal, scoped memory measured before and after (#735), and WO-045's harness checks on recall quality.
 
 ## Threat model

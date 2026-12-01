@@ -2798,6 +2798,18 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                     "from"
                 ],
                 "type": "object"
+            },
+            {
+                "properties": {
+                    "from": {
+                        "const": "loop",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "from"
+                ],
+                "type": "object"
             }
         ]
     },
@@ -2948,6 +2960,18 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                     "text",
                     "version",
                     "confirm"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "op": {
+                        "const": "usage",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "op"
                 ],
                 "type": "object"
             }
@@ -3150,6 +3174,22 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                     "result",
                     "bullet",
                     "reason"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "result": {
+                        "const": "usage",
+                        "type": "string"
+                    },
+                    "usage": {
+                        "$ref": "#/$defs/MemoryUsage"
+                    }
+                },
+                "required": [
+                    "result",
+                    "usage"
                 ],
                 "type": "object"
             },
@@ -3490,6 +3530,77 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                 "type": "string"
             }
         ]
+    },
+    "MemoryUsage": {
+        "properties": {
+            "bytes": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "document_bytes": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "document_items": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "document_max_bytes": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "document_max_items": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "idle": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "items": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "never_recalled": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "scopes": {
+                "items": {
+                    "$ref": "#/$defs/UsageByScope"
+                },
+                "type": "array"
+            },
+            "shown": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "shown_whole": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "sources": {
+                "items": {
+                    "$ref": "#/$defs/UsageBySource"
+                },
+                "type": "array"
+            }
+        },
+        "required": [
+            "items",
+            "bytes",
+            "sources",
+            "scopes",
+            "shown",
+            "shown_whole",
+            "never_recalled",
+            "idle",
+            "document_bytes",
+            "document_max_bytes",
+            "document_items",
+            "document_max_items"
+        ],
+        "type": "object"
     },
     "ModelServer": {
         "properties": {
@@ -8984,6 +9095,62 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                 "type": "object"
             }
         ]
+    },
+    "UsageByScope": {
+        "properties": {
+            "bytes": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "items": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "last_changed": {
+                "minimum": 0,
+                "type": [
+                    "integer",
+                    "null"
+                ]
+            },
+            "last_recalled": {
+                "minimum": 0,
+                "type": [
+                    "integer",
+                    "null"
+                ]
+            },
+            "scope": {
+                "type": "string"
+            }
+        },
+        "required": [
+            "scope",
+            "items",
+            "bytes"
+        ],
+        "type": "object"
+    },
+    "UsageBySource": {
+        "properties": {
+            "bytes": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "from": {
+                "$ref": "#/$defs/KeptFrom"
+            },
+            "items": {
+                "minimum": 0,
+                "type": "integer"
+            }
+        },
+        "required": [
+            "from",
+            "items",
+            "bytes"
+        ],
+        "type": "object"
     },
     "UsageDay": {
         "properties": {

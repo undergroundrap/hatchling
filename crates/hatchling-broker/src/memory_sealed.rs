@@ -18,7 +18,7 @@
 //! listed once it's written again), never an item read half-written, or a
 //! removed item still recalled by its id. One lock serializes it all.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -88,6 +88,38 @@ fn recall_index_key(space: &Space) -> String {
 /// The registry's key.
 fn registry_key() -> String {
     sealed_blobs::key_of(&[b"spaces"])
+}
+
+/// The key of the record of when each item was given to a run (WO-062).
+fn recalls_key() -> String {
+    sealed_blobs::key_of(&[b"recalls"])
+}
+
+/// When an item was last given to a run, and how many times (WO-062):
+/// in its run's index, whole, or found by search or read. The broker's
+/// own count, sealed beside the items, and never given to a run.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Recalls {
+    /// When it last was, in Unix seconds.
+    pub last_secs: u64,
+    /// How many times.
+    pub times: u64,
+}
+
+/// The record, by item id, empty when none is kept.
+fn read_recalls(vault: &SealedVault<'_>) -> Result<BTreeMap<String, Recalls>, Failure> {
+    sealed_blobs::read(vault, &recalls_key())?.map_or_else(
+        || Ok(BTreeMap::new()),
+        |bytes| serde_json::from_slice(&bytes).map_err(|_| Failure::Corrupt),
+    )
+}
+
+fn write_recalls(
+    vault: &SealedVault<'_>,
+    recalls: &BTreeMap<String, Recalls>,
+) -> Result<(), Failure> {
+    let bytes = serde_json::to_vec(recalls).map_err(|_| Failure::Corrupt)?;
+    sealed_blobs::write(vault, &recalls_key(), &bytes)
 }
 
 /// What a backing's caller is told of a failure.
@@ -244,6 +276,65 @@ pub fn open_published(
         source: std::io::Error::other("the memory store's keys weren't handed to this process"),
     })?;
     open(root, keys)
+}
+
+/// The sealed store at the memory root `root`, under the published keys.
+fn published(root: &Path) -> Result<SealedMemory, hatchling_memory::Error> {
+    let keys = crate::held_keys::published().ok_or_else(|| hatchling_memory::Error::Io {
+        source: std::io::Error::other("the memory store's keys weren't handed to this process"),
+    })?;
+    SealedMemory::new(root, keys).map_err(|error| hatchling_memory::Error::Io {
+        source: std::io::Error::other(error.to_string()),
+    })
+}
+
+/// Notes that the items `ids` of the memory root `root` were given to a
+/// run at `now` (WO-062): each one's last time, and once more.
+///
+/// # Errors
+///
+/// When the store can't be opened, read or written.
+pub fn note_recalled(
+    root: &Path,
+    ids: &BTreeSet<String>,
+    now: u64,
+) -> Result<(), hatchling_memory::Error> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let sealed = published(root)?;
+    let _held = lock();
+    let vault = sealed.vault().map_err(told)?;
+    let mut recalls = read_recalls(&vault).map_err(told)?;
+    for id in ids {
+        let entry = recalls.entry(id.clone()).or_default();
+        entry.last_secs = entry.last_secs.max(now);
+        entry.times = entry.times.saturating_add(1);
+    }
+    write_recalls(&vault, &recalls).map_err(told)
+}
+
+/// When each item of the memory root `root` was last given to a run, and
+/// how many times, keeping only the items in `ids`: an item forgotten
+/// drops out (WO-062).
+///
+/// # Errors
+///
+/// When the store can't be opened, read or written.
+pub fn recalls_of(
+    root: &Path,
+    ids: &BTreeSet<String>,
+) -> Result<BTreeMap<String, Recalls>, hatchling_memory::Error> {
+    let sealed = published(root)?;
+    let _held = lock();
+    let vault = sealed.vault().map_err(told)?;
+    let mut recalls = read_recalls(&vault).map_err(told)?;
+    let before = recalls.len();
+    recalls.retain(|id, _| ids.contains(id));
+    if recalls.len() != before {
+        write_recalls(&vault, &recalls).map_err(told)?;
+    }
+    Ok(recalls)
 }
 
 /// What a migration did: items moved into the sealed store, and plaintext

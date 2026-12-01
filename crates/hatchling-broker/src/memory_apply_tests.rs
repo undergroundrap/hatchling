@@ -293,9 +293,10 @@ fn a_correction_or_a_keep_is_kept_by_the_loops_run_and_a_check_is_due_now() {
     for item in &new {
         let record = item.record.as_ref().unwrap();
         assert_eq!(record.kept_by, KeptBy::Automatic, "{}", item.content);
+        // Marked as the loop's, so the memory map counts it so (WO-062).
         assert_eq!(
-            (record.run.as_deref(), record.chat.as_deref()),
-            (Some(RUN), None)
+            (record.run.clone(), record.chat.as_deref()),
+            (Some(crate::memory_keep::by_loop(RUN)), None)
         );
     }
     assert!(

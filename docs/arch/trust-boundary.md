@@ -675,6 +675,15 @@ An agent that remembers the conversation can be steered into remembering somethi
 
 An earlier answer still carries the model's own words, which can echo a page, but only what the output gate let reach the owner. It carries no authority: an approval is never a turn.
 
+### When a memory was given to a run
+
+The broker records when it gives each memory to a run, and how often, for the owner's memory map ([WO-062](../workorders/workorder-062-memory-map.md), `crates/hatchling-broker/src/memory_sealed.rs`).
+
+- **The broker's own count.** Written where every recall passes (`memory_ops::recall_budgeted`: the index, whole items, a search, a read), from what it gave, never from what a run says.
+- **A cell can't read it.** No `MemoryOp` reply carries it; it's read only through the owner's `manage_memory` `usage`.
+- **Sealed** beside the items in `Store::MEMORY`, under the vault's key. Only items that still exist are kept in it.
+- **It can only keep things.** A run that searches for a memory over and over makes it look used, which can only keep it from looking idle. Nothing is forgotten from this record without the owner.
+
 ### The model trace
 
 Everything a run's model was sent and answered is kept by the broker, for the owner to read back ([WO-060](../workorders/workorder-060-the-model-trace.md), [reading a trace](../model-trace.md)). It holds as much as the conversation and every tool result, so it's kept the same way (`crates/hatchling-broker/src/trace_store.rs`).

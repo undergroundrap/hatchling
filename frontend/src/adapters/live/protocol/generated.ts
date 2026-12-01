@@ -2,7 +2,7 @@
 // generated from hatchling-core by `cargo run -p hatchling-dev -- protocol-schema --write`.
 // Do not edit: regenerate with `npm run protocol:generate`. `npm run protocol:check` fails on drift.
 /** The frontend protocol version this build speaks. */
-export const UI_SCHEMA_VERSION = 27;
+export const UI_SCHEMA_VERSION = 28;
 /** The broker session protocol version the schema was generated at. */
 export const SESSION_PROTOCOL_VERSION = 40;
 /** The mismatch sentence when this frontend is the newer side. */
@@ -2314,6 +2314,8 @@ export type KeptFrom = {
     readonly from: 'not_recorded';
 } | {
     readonly from: 'edit';
+} | {
+    readonly from: 'loop';
 };
 /**
  * An operation on what the agent is given from the owner's memory, from
@@ -2367,6 +2369,8 @@ export type KeptOp = {
      * The version of the document they edited.
      */
     readonly version: string;
+} | {
+    readonly op: 'usage';
 };
 /**
  * The result of a [`KeptOp`].
@@ -2462,6 +2466,12 @@ export type KeptResult = {
      */
     readonly reason: string;
     readonly result: 'not_saved';
+} | {
+    readonly result: 'usage';
+    /**
+     * The owner's memory, measured.
+     */
+    readonly usage: MemoryUsage;
 } | {
     readonly result: 'not_found';
 } | {
@@ -2786,6 +2796,61 @@ export type MemoryResult = {
      */
     readonly reason: string;
     readonly result: 'unasked';
+};
+/**
+ * The owner's memory, measured (WO-062): what the memory map shows.
+ */
+export type MemoryUsage = {
+    /**
+     * Their words, in bytes.
+     */
+    readonly bytes: number;
+    /**
+     * The memory file's size, in bytes, and its limit.
+     */
+    readonly document_bytes: number;
+    /**
+     * How many memories the memory file lists, and its limit.
+     */
+    readonly document_items: number;
+    /**
+     * The most the memory file may be, in bytes.
+     */
+    readonly document_max_bytes: number;
+    /**
+     * The most the memory file may list.
+     */
+    readonly document_max_items: number;
+    /**
+     * How many haven't been given to a run in the last 90 days.
+     */
+    readonly idle: number;
+    /**
+     * How many memories a run can recall.
+     */
+    readonly items: number;
+    /**
+     * How many have never been given to a run since the broker began
+     * keeping track.
+     */
+    readonly never_recalled: number;
+    /**
+     * By the store's scope.
+     */
+    readonly scopes: readonly (UsageByScope)[];
+    /**
+     * How many a run can be shown at once, as lines of its memory index,
+     * asked for nothing in particular.
+     */
+    readonly shown: number;
+    /**
+     * How many of those it's given whole.
+     */
+    readonly shown_whole: number;
+    /**
+     * By where they came from, the most first.
+     */
+    readonly sources: readonly (UsageBySource)[];
 };
 /**
  * A model's server the operator set up, and the model they set on it.
@@ -7192,6 +7257,48 @@ export type UiResponse = {
      */
     readonly result: UiActionResult;
     readonly type: 'action_result';
+};
+/**
+ * The memories in one of the store's scopes.
+ */
+export type UsageByScope = {
+    /**
+     * Their words, in bytes.
+     */
+    readonly bytes: number;
+    /**
+     * How many.
+     */
+    readonly items: number;
+    /**
+     * When one last changed, in Unix seconds; none if it holds none.
+     */
+    readonly last_changed?: number | null;
+    /**
+     * When one was last given to a run, in Unix seconds; none if never.
+     */
+    readonly last_recalled?: number | null;
+    /**
+     * The scope: `user`, the owner's own, or `project`.
+     */
+    readonly scope: string;
+};
+/**
+ * The memories that came from one source.
+ */
+export type UsageBySource = {
+    /**
+     * Their words, in bytes.
+     */
+    readonly bytes: number;
+    /**
+     * Where they came from.
+     */
+    readonly from: KeptFrom;
+    /**
+     * How many.
+     */
+    readonly items: number;
 };
 /**
  * One day's model usage.
