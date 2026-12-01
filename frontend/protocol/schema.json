@@ -6865,7 +6865,7 @@
           "type": "array"
         },
         "shown": {
-          "description": "How many a run can be shown at once, as lines of its memory index,\nasked for nothing in particular.",
+          "description": "How many a run can be shown at once, asked for nothing in\nparticular: each as a line of its memory index, given whole, or both,\ncounted once.",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"

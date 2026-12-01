@@ -2839,8 +2839,9 @@ export type MemoryUsage = {
      */
     readonly scopes: readonly (UsageByScope)[];
     /**
-     * How many a run can be shown at once, as lines of its memory index,
-     * asked for nothing in particular.
+     * How many a run can be shown at once, asked for nothing in
+     * particular: each as a line of its memory index, given whole, or both,
+     * counted once.
      */
     readonly shown: number;
     /**

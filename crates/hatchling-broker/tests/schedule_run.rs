@@ -861,7 +861,11 @@ fn memory_seat_with(
     .unwrap();
     for at in 0..due {
         let proposal = hatchling_broker::memory_proposal::Checked {
-            content: format!("Their locker at the gym is number {at}."),
+            // Long enough that few fit whole: the memory outgrows what a run is given.
+            content: format!(
+                "Their locker at the gym is number {at}. {}",
+                "They keep a spare towel, a padlock and running shoes in it. ".repeat(4)
+            ),
             kind: hatchling_memory::MemoryKind::Owner,
             why: None,
             how_to_apply: None,

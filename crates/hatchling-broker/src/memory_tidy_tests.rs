@@ -369,7 +369,14 @@ fn the_duplicates_are_the_merges_past_the_runs_cap() {
 fn the_loops_card_waits_alone_and_only_for_itself() {
     let (config, dir, key) = broker("loop");
     for at in 0..400 {
-        kept_due(&config, &format!("Their locker at the gym is number {at}."));
+        // Long enough that few fit whole: the memory outgrows what a run is given.
+        kept_due(
+            &config,
+            &format!(
+                "Their locker at the gym is number {at}. {}",
+                "They keep a spare towel, a padlock and running shoes in it. ".repeat(4)
+            ),
+        );
     }
     let at = now();
     let first = propose(&config, &key, &[], at).expect("a card past the threshold");

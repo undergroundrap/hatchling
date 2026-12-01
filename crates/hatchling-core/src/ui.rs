@@ -1623,8 +1623,9 @@ pub struct MemoryUsage {
     pub sources: Vec<UsageBySource>,
     /// By the store's scope.
     pub scopes: Vec<UsageByScope>,
-    /// How many a run can be shown at once, as lines of its memory index,
-    /// asked for nothing in particular.
+    /// How many a run can be shown at once, asked for nothing in
+    /// particular: each as a line of its memory index, given whole, or both,
+    /// counted once.
     pub shown: u32,
     /// How many of those it's given whole.
     pub shown_whole: u32,

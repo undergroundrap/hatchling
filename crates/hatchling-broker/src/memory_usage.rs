@@ -170,8 +170,10 @@ fn measure(
 }
 
 /// How many memories a run is shown at once, asked for nothing in
-/// particular, within the broker's own recall budgets: as index lines, and
-/// whole. Read from the store directly, so it isn't counted as a recall.
+/// particular, within the broker's own recall budgets: each as a line of
+/// its index, given whole, or both, counted once (#914); and how many of
+/// them are given whole. Read from the store directly, so it isn't counted
+/// as a recall.
 pub(crate) fn shown(
     store: &MemoryStore,
     principal: &MemoryPrincipal,
@@ -198,7 +200,13 @@ pub(crate) fn shown(
             },
         )
         .map_err(|error| error.to_string())?;
-    Ok((count(recalled.index.len()), count(recalled.items.len())))
+    let given: BTreeSet<&str> = recalled
+        .index
+        .iter()
+        .map(|entry| entry.id.as_str())
+        .chain(recalled.items.iter().map(|item| item.id.as_str()))
+        .collect();
+    Ok((count(given.len()), count(recalled.items.len())))
 }
 
 #[cfg(test)]

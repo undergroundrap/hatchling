@@ -139,6 +139,48 @@ fn the_map_counts_whats_kept_by_where_it_came_from() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A run is shown a memory as a line of its index, whole, or both, and the
+/// map counts each once: here more than the index has room for, all of them
+/// given whole (#914).
+#[test]
+fn what_a_run_is_shown_counts_the_memories_given_whole() {
+    let (config, dir) = broker("shown");
+    for at in 0..120 {
+        kept_as(
+            &config,
+            &format!("Their locker is number {at}."),
+            KeptRecord::automatic(None, Some(String::from("local")), now()),
+        );
+    }
+    let (principal, store) = crate::memory_keep::open(&config).unwrap();
+    let index = {
+        let recall: Tag = crate::memory_keep::RECALL_TAG.parse().unwrap();
+        let scopes = [crate::memory_ops::bind_scope("user", &principal).unwrap()];
+        let recalled = store
+            .recall_budgeted(
+                &principal,
+                &scopes,
+                &recall,
+                now(),
+                &hatchling_memory::RecallAsk {
+                    query: &[],
+                    only: None,
+                    index_bytes: usize::try_from(crate::memory_ops::MAX_INDEX_BYTES).unwrap(),
+                    full_bytes: usize::try_from(crate::memory_ops::MAX_FULL_BYTES).unwrap(),
+                },
+            )
+            .unwrap();
+        recalled.index.len()
+    };
+    assert!(
+        index < 120,
+        "the index has room for fewer than all: {index}"
+    );
+    let map = measured(&config);
+    assert_eq!((map.items, map.shown, map.shown_whole), (120, 120, 120));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// What a run is given is noted by the broker: a memory never given counts
 /// as never recalled, one given has its scope's last time; one given long
 /// ago is idle. A forgotten memory drops out of the record.
