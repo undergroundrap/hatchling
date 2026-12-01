@@ -1,6 +1,6 @@
 # WO-060: The model trace: what each run's model saw and said, sealed and the owner's
 
-**Status:** QUEUED
+**Status:** IN-PROGRESS
 **Area:** `crates/hatchling-broker` (the egress relay, a trace store), `crates/hatchling-core` (local API types), `frontend/` (a run's evidence view)
 **Issue:** [#892](https://github.com/undergroundrap/hatchling/issues/892)
 **Trust boundary:** yes <!-- a new store of everything a run's model saw, and a local API op that reads it -->
@@ -87,3 +87,39 @@ Filled in at close.
 - **Why sealed:** a trace holds everything the owner said to the agent and every tool result. That's the same as the conversation store and the model's server already hold, but more of it, so it's kept the same way.
 - **Order:** the store and the API first (the harness can read a trace before the app shows one), then the app's view.
 - **What it unlocks:** #885 and #886 tuned from what the model actually did, #813's replays, and WO-045's harness checks on whole transcripts.
+
+## Threat model
+
+Each defense names the attack it stops.
+
+| Attack | Defense |
+| --- | --- |
+| **A cell reads a trace:** its own, another run's, or the owner's whole history, to learn what it shouldn't, or to exfiltrate it through a tool. | No `SessionRequest` reaches the store: it is read only from `api_ops`, on the API and UI sockets, which are the owner's alone by peer credentials and outside the cells' socket directory. A test asserts no session op names it. The store's directory is the broker's alone, `0700`, inside the broker's Landlock rules and outside every cell's. |
+| **Someone with the disk reads the owner's conversations from the trace,** while Hatchling is off, from a backup, or from a stolen drive. | Sealed like the conversation store: `Store::TRACE` with its own key, wrapped under the vault's master key, XChaCha20 envelopes bound to store and entry name. Without the vault's key the files are noise. A test shows a known phrase from a request isn't in the raw files. |
+| **A secret ends up in the trace.** | It holds only what already left the cell for the model's server: request bodies after the agent's redaction, and replies after the egress proxy's scrub of echoed credentials. No headers are kept, so the credential the proxy swaps in at the boundary is never in it. Bodies are as the broker forwarded them, capped at 1 MiB each way by the proxy. |
+| **A run fills the disk through its trace** (a looping or injected agent making huge calls). | 8 MiB per run: a call past it is noted with its size, not kept. The store keeps the last 7 days or 200 runs, whichever is less, pruning the oldest first at each write. `HATCHLING_TRACE=off` keeps nothing. |
+| **The owner deletes a conversation, and the agent's view of it lives on in traces.** | Each trace is tagged with its conversation when its run starts, not only through the conversation's index, which lists kept exchanges only: a failed run's trace is tagged too. Starting a new conversation, or resetting conversations, removes their traces. |
+| **The local API is used to read traces by a caller that isn't the owner.** | Owner-only: `Owned::Runs`, refused `not_granted` without the owner's grants, like `manage_memory`. Every call is audited without its contents. |
+| **Export writes a trace somewhere it shouldn't.** | Export answers with the trace's bytes in pages to the owner's API client, which writes the file. The broker never writes to a path a caller names. |
+
+## Design
+
+- **Hook:** one place, `handle_egress_op` in `serve.rs`, at the match on what the proxy forwarded. It has the reassembled request body, the reply or the refusal, the status, and the time the call started (`now`) and ended. Only model calls are kept (`usage::is_model_call`: `POST` to `/chat/completions`, `/responses` or `/messages`). A call the broker refused before forwarding (a usage limit) never reached the model, so it isn't a trace entry, but it's noted as refused.
+- **Recorder:** `run_trace::Recorder`, one per session beside its `Trail`, keyed by the session's cell id (`run-<hex>`). Subagents have sessions of their own and traces of their own, linked to their parent's run by the run record.
+- **Store:** `trace_store.rs`, over `sealed_blobs` in `Store::TRACE`.
+  - A run head: cell id, chat and conversation number, start time, byte total, calls dropped for size.
+  - The list of calls: position, status, start and end, and the keys of its request and reply blobs.
+  - The system prompt and the tool definitions, once per run, by digest: each call's request keeps a reference in their place.
+  - An index of runs (cell, conversation, start) for pruning and listing.
+- **Configuration:** `HATCHLING_TRACE` (`on` by default, or `off`), declared like `HATCHLING_OUTPUT_GATE`. The store's directory sits beside the conversation store's, made `0700`. Since `scoped_config` gives runs a disabled scheduler config, the trace's directory is carried into run sessions as `usage` is, or runs wouldn't trace.
+- **API:** `manage_runs`, owner-only, UI schema v27:
+  - `list` answers the recent runs: cell, conversation, start, calls, bytes.
+  - `trace` answers one run's calls: position, status, times, sizes.
+  - `call` answers one call's request and reply, paged within the 64 KiB frame (`from`).
+- **The app** (slice 2): a run's evidence view, "What the model saw".
+
+## Slices
+
+1. **The store and the recorder.** `Store::TRACE`, `trace_store`, `run_trace`, the hook, the setting, bounds, pruning, deletion with conversations, and backup and doctor coverage through `sealed_stores`. No API yet: tests read the store directly.
+2. **The owner's API.** `manage_runs` (`list`, `trace`, `call`, paged), UI v27, and the harness reading a trace.
+3. **The app's view**, and the 37 × 41 loop explained from a real trace.
