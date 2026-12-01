@@ -210,6 +210,14 @@ impl Cell<Ready> {
             Some(budget) => provider.with_token_budget(budget),
             None => provider,
         };
+        // The broker saw this model pass within the day (WO-061): it isn't
+        // asked again, and asks as that probe did.
+        if let Some(bounded) = self.config().model_probed {
+            return Ok((
+                provider.with_bounded(bounded),
+                endpoint.destination().to_owned(),
+            ));
+        }
         provider
             .verify_capabilities()
             .map_err(|error| match error {
@@ -599,6 +607,7 @@ mod tests {
             model_max_steps: 10,
             model_context_window: None,
             model_reasoning: hatchling_core::ModelReasoning::ProviderDefault,
+            model_probed: None,
             run_subagent: false,
             run_chat: false,
             run_history: Vec::new(),

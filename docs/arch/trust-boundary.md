@@ -685,6 +685,14 @@ Everything a run's model was sent and answered is kept by the broker, for the ow
 - **Bounded, and forgotten.** At most 8 MiB a run and the last 7 days or 200 runs. A new conversation forgets its chat's earlier runs, every reset clears them, and backups leave them out. `HATCHLING_TRACE=off` keeps none.
 - **Never written where a caller says.** No op takes a path: a client reads a trace and writes its own file.
 
+### A model that passed the capability probe
+
+A run checks its model calls tools before a task. The broker remembers a model that passed, so the next runs of it are told at launch that they needn't ask again (`HATCHLING_MODEL_PROBED`, [WO-061](../workorders/workorder-061-probe-once.md), `crates/hatchling-broker/src/probe_memory.rs`).
+
+- **From what it forwarded.** A pass is noted only from the probe request the broker forwarded, matching the probe's fixed instruction and tool exactly, to the run's own model and server, and the server's reply calling the probe tool with status 200. A cell can't make one by what it sends: anything but the probe, or a reply in text or calling another tool, is no pass.
+- **It spares a check, never grants anything.** Skipping the probe lets a run skip asking; the broker checks every tool call as before. A model that stops calling tools fails its run, and that run forgets the pass.
+- **Bounded.** In the broker's memory only, for a day at most, at most 32 models.
+
 ## What the boundary does NOT cover
 
 - **The host kernel.** A kernel vulnerability is the host's

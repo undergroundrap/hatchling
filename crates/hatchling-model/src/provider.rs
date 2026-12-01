@@ -331,6 +331,15 @@ impl<T: Transport> ChatCompletionsProvider<T> {
         })
     }
 
+    /// Whether its requests carry `max_tokens`, as a probe that passed
+    /// learned (WO-061): a run told its model passed doesn't ask the probe
+    /// that would learn it again.
+    #[must_use]
+    pub fn with_bounded(self, bounded: bool) -> Self {
+        self.bounded.store(bounded, Ordering::Relaxed);
+        self
+    }
+
     /// Redacts with `redactor`: the session's secrets, which no request
     /// this provider sends will carry.
     #[must_use]
@@ -2124,6 +2133,25 @@ mod tests {
                 .next_action(&[Message::User(String::from("hi"))], &no_tools())
                 .unwrap();
             assert_eq!(max_tokens(&asking), None, "hosted task, {window:?}");
+        }
+    }
+
+    /// A run told its model passed the probe asks as that probe did
+    /// (WO-061): a local server that refused the bound is asked without
+    /// it, and one that took it with it, with no probe asked first.
+    #[test]
+    fn a_run_told_its_model_passed_asks_as_the_probe_did() {
+        let max_tokens = |provider: &ChatCompletionsProvider<Canned>| {
+            let body: Value =
+                serde_json::from_slice(&provider.transport.seen().unwrap().body).unwrap();
+            body.get("max_tokens").cloned()
+        };
+        for (bounded, expected) in [(false, None), (true, Some(json!(8192)))] {
+            let asking = local(None, Canned::ok(&text_reply("done"))).with_bounded(bounded);
+            asking
+                .next_action(&[Message::User(String::from("hi"))], &no_tools())
+                .unwrap();
+            assert_eq!(max_tokens(&asking), expected, "{bounded}");
         }
     }
 

@@ -121,3 +121,24 @@ the chat says it ran out of room, as when its window fills.
 A server that won't take `max_tokens` refuses the request (400 or 422).
 The capability probe is asked once more without it, and if the server
 takes that, no request of that run carries the bound.
+
+## The capability probe, once a day
+
+Before a task, a run checks that its model calls tools: one short
+request offering a single tool, with a call required. A model that
+answers in text can't drive the agent, so its run stops there and the
+chat says so.
+
+The broker remembers a model that passed, by its server, its name and
+its thinking setting, for a day at most (WO-061). The next runs of that
+model don't ask again, and ask with or without `max_tokens` as the probe
+that passed did. That saves a model call, about 3 seconds on a local
+model, on every run.
+
+- **The broker's own record.** A pass is noted only from the probe the
+  broker forwarded and the model's reply calling the probe tool, never
+  from anything the agent says.
+- **Asked again** after a broker restart, after a day, when you switch
+  the model, its server or its thinking setting, and after a run that
+  failed because the model didn't call tools, misused them, or said
+  nothing.

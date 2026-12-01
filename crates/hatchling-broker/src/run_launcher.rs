@@ -607,6 +607,9 @@ pub struct CellRun<'scope> {
     unheld: Option<RunEnd>,
     /// A chat run's place among those its owner can stop, while it runs.
     stoppable: Option<Stoppable>,
+    /// Its model's endpoint and name: a run that fails in a way the
+    /// capability probe exists to catch forgets the model's pass (WO-061).
+    model: Option<(String, String)>,
 }
 
 /// The hits of the chat's runs in flight, by their cells' tokens: what its
@@ -718,6 +721,7 @@ impl<'scope> CellLauncher<'scope, '_> {
         scoped: impl FnOnce(&str, SocketPath) -> Config,
     ) -> Result<CellRun<'scope>, String> {
         let token = run_token()?;
+        let model = run.model_endpoint.clone().zip(run.model_name.clone());
         let kind = if run.subagent {
             CellKind::Subagent
         } else {
@@ -813,8 +817,20 @@ impl<'scope> CellLauncher<'scope, '_> {
             followups: None,
             unheld: None,
             stoppable: None,
+            model,
         })
     }
+}
+
+/// Whether a run that exited `code` failed in a way the capability probe
+/// exists to catch: its model doesn't call tools, misused them, or said
+/// nothing (WO-061).
+fn model_failed(code: i32) -> bool {
+    use hatchling_core::run_failure::RunFailure;
+    matches!(
+        RunFailure::from_code(code),
+        Some(RunFailure::ModelIncapable | RunFailure::ToolsMisused | RunFailure::ModelSilent)
+    )
 }
 
 impl Run for CellRun<'_> {
@@ -844,6 +860,11 @@ impl Run for CellRun<'_> {
             }
             RunEnd::Exited { code, errors, .. } => {
                 self.ending = Some(hatchling_scheduler::Ending::Exited(code));
+                if model_failed(code) {
+                    if let Some((endpoint, name)) = &self.model {
+                        crate::probe_memory::forget(endpoint, name);
+                    }
+                }
                 Err(format!(
                     "the run exited {code}: {}",
                     String::from_utf8_lossy(&errors).trim()
@@ -1076,6 +1097,14 @@ fn run_token() -> Result<String, String> {
 /// turn included.
 fn scheduled_run(config: &Config, request: &RunRequest) -> ScheduledRun {
     let model = crate::model_choice::server(&config.scheduler);
+    // Whether its model passed the capability probe, as the broker saw it
+    // (WO-061): its agent needn't ask again.
+    let model_probed = crate::probe_memory::launched(
+        model.endpoint.as_deref(),
+        model.name.as_deref(),
+        model.reasoning,
+        Timestamp::now().as_second(),
+    );
     // What the run is given of the conversation, within the bounds of the
     // window it's told (#595): those its agent reads it by. The records of
     // the runs it continues (WO-053) are fitted first, to their share of
@@ -1109,6 +1138,7 @@ fn scheduled_run(config: &Config, request: &RunRequest) -> ScheduledRun {
         model_endpoint: model.endpoint,
         model_name: model.name,
         model_reasoning: model.reasoning,
+        model_probed,
         model_context_window: model.context_window,
         depth: request.depth,
         event: request.event.clone(),
@@ -1633,6 +1663,33 @@ mod tests {
             earlier: Vec::new(),
             records: Vec::new(),
         }
+    }
+
+    /// A run is told whether its model passed the capability probe, as
+    /// the broker remembers it (WO-061).
+    #[test]
+    fn a_run_is_told_whether_its_model_passed_the_probe() {
+        let _held = crate::probe_memory::TESTS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut config = config();
+        config.scheduler.model_endpoint = Some(String::from("http://localhost:11434/v1"));
+        config.scheduler.model_name = Some(String::from("told-model"));
+        assert_eq!(
+            scheduled_run(&config, &request(Vec::new())).model_probed,
+            None
+        );
+        let model = crate::probe_memory::Model::of(
+            "http://localhost:11434/v1",
+            "told-model",
+            config.scheduler.model_reasoning,
+        )
+        .unwrap();
+        crate::probe_memory::remember(&model, Timestamp::now().as_second(), false);
+        assert_eq!(
+            scheduled_run(&config, &request(Vec::new())).model_probed,
+            Some(false)
+        );
     }
 
     #[test]
@@ -2285,6 +2342,7 @@ mod tests {
             followups: None,
             unheld: None,
             stoppable: None,
+            model: None,
         }
     }
 
@@ -2311,6 +2369,7 @@ mod tests {
             model_endpoint: None,
             model_name: None,
             model_reasoning: hatchling_core::ModelReasoning::ProviderDefault,
+            model_probed: None,
             model_context_window: None,
             depth: 0,
             event: None,
@@ -2464,6 +2523,53 @@ mod tests {
             drop(run);
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    /// A run that failed in a way the capability probe exists to catch
+    /// forgets its model's pass; any other ending keeps it (WO-061).
+    #[test]
+    fn a_run_its_model_failed_forgets_the_models_pass() {
+        use hatchling_core::run_failure::RunFailure;
+        let _held = crate::probe_memory::TESTS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let endpoint = "http://localhost:11434/v1";
+        let now = Timestamp::now().as_second();
+        for (code, forgets) in [
+            (i32::from(RunFailure::ModelIncapable.code()), true),
+            (i32::from(RunFailure::ToolsMisused.code()), true),
+            (i32::from(RunFailure::ModelSilent.code()), true),
+            (i32::from(RunFailure::ModelUnavailable.code()), false),
+            (99, false),
+            (0, false),
+        ] {
+            let name = format!("failing-{code}");
+            let model = crate::probe_memory::Model::of(
+                endpoint,
+                &name,
+                hatchling_core::ModelReasoning::ProviderDefault,
+            )
+            .unwrap();
+            crate::probe_memory::remember(&model, now, true);
+            let dir = helper_dir(&format!("probe-{code}"));
+            let mut run = helper_run(Path::new("/bin/sh"), &dir, Duration::from_secs(30));
+            run.model = Some((String::from(endpoint), name));
+            run.unheld = Some(RunEnd::Exited {
+                code,
+                output: Vec::new(),
+                errors: Vec::new(),
+            });
+            let _ = run.poll();
+            assert_eq!(
+                crate::probe_memory::passed(&model, now).is_none(),
+                forgets,
+                "{code}"
+            );
+            drop(run);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        assert!(model_failed(i32::from(RunFailure::ModelSilent.code())));
+        assert!(!model_failed(i32::from(RunFailure::OutOfSteps.code())));
     }
 
     #[test]
@@ -2813,6 +2919,7 @@ echo the answer
             model_endpoint: None,
             model_name: None,
             model_reasoning: hatchling_core::ModelReasoning::ProviderDefault,
+            model_probed: None,
             model_context_window: None,
             depth: 0,
             event: None,
@@ -2852,6 +2959,7 @@ echo the answer
             model_endpoint: None,
             model_name: None,
             model_reasoning: hatchling_core::ModelReasoning::ProviderDefault,
+            model_probed: None,
             model_context_window: None,
             depth: 0,
             event: None,

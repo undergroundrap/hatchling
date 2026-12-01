@@ -452,6 +452,12 @@ impl<'scope, 'env> Subagents<'scope, 'env> {
             model_endpoint: self.config.scheduler.model_endpoint.clone(),
             model_name: crate::model_choice::in_use(&self.config.scheduler),
             model_reasoning: self.config.scheduler.model_reasoning,
+            model_probed: crate::probe_memory::launched(
+                self.config.scheduler.model_endpoint.as_deref(),
+                crate::model_choice::in_use(&self.config.scheduler).as_deref(),
+                self.config.scheduler.model_reasoning,
+                Timestamp::now().as_second(),
+            ),
             model_context_window: self.config.scheduler.model_context_window,
             depth: 0,
             event: None,

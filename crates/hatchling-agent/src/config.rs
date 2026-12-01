@@ -72,6 +72,10 @@ pub struct Config {
     pub model_name: Option<String>,
     /// Thinking mode (`HATCHLING_MODEL_REASONING`); unset leaves the provider default.
     pub model_reasoning: ModelReasoning,
+    /// Whether the broker saw the model pass the capability probe within
+    /// the day (`HATCHLING_MODEL_PROBED`), with whether that probe carried
+    /// `max_tokens`: the run doesn't ask again (WO-061). None: it asks.
+    pub model_probed: Option<bool>,
     /// Loop step budget for `run` (`HATCHLING_MODEL_MAX_STEPS`).
     pub model_max_steps: u32,
     /// The model's context window in tokens
@@ -120,6 +124,25 @@ pub struct Config {
     /// (`HATCHLING_RUN_TOKEN_BUDGET`, WO-051): the run answers before its
     /// next call would cross it.
     pub run_token_budget: Option<u64>,
+}
+
+/// Whether the broker saw the model pass the capability probe
+/// (`HATCHLING_MODEL_PROBED`, WO-061): with whether that probe carried
+/// `max_tokens`. None when unset.
+///
+/// # Errors
+///
+/// When it's set to anything but `bounded` or `unbounded`.
+fn probed(raw: Option<&str>) -> Result<Option<bool>, Error> {
+    match raw {
+        None => Ok(None),
+        Some("bounded") => Ok(Some(true)),
+        Some("unbounded") => Ok(Some(false)),
+        Some(_) => Err(Error::InvalidConfig {
+            key: "HATCHLING_MODEL_PROBED",
+            reason: String::from("expected bounded or unbounded"),
+        }),
+    }
 }
 
 impl Config {
@@ -181,6 +204,7 @@ impl Config {
                 reason: String::from(ModelReasoning::EXPECTED),
             })?,
         };
+        let model_probed = probed(get(env::HATCHLING_MODEL_PROBED.name).as_deref())?;
         let set_max_steps = get(env::HATCHLING_MODEL_MAX_STEPS.name)
             .map(|raw| {
                 raw.parse::<u32>().map_err(|_| Error::InvalidConfig {
@@ -232,6 +256,7 @@ impl Config {
             model_endpoint: get(env::HATCHLING_MODEL_ENDPOINT.name),
             model_name: get(env::HATCHLING_MODEL_NAME.name),
             model_reasoning,
+            model_probed,
             model_max_steps,
             model_context_window,
             run_subagent,
@@ -1128,6 +1153,34 @@ mod tests {
         vars.insert("HATCHLING_RUN_CHAT", "0");
         assert_eq!(Config::parse(lookup(&vars)).unwrap().model_max_steps, 7);
         assert_eq!((DEFAULT_MAX_STEPS, CHAT_MAX_STEPS), (10, 200));
+    }
+
+    /// A model the broker saw pass the capability probe isn't asked again,
+    /// and asks as that probe did; anything else is refused (WO-061).
+    #[test]
+    fn a_model_the_broker_saw_pass_is_not_probed_again() {
+        let mut vars = valid_vars();
+        assert_eq!(Config::parse(lookup(&vars)).unwrap().model_probed, None);
+        for (raw, expected) in [("bounded", true), ("unbounded", false)] {
+            vars.insert("HATCHLING_MODEL_PROBED", raw);
+            assert_eq!(
+                Config::parse(lookup(&vars)).unwrap().model_probed,
+                Some(expected)
+            );
+        }
+        for raw in ["", "yes", "1", "Bounded"] {
+            vars.insert("HATCHLING_MODEL_PROBED", raw);
+            assert!(
+                matches!(
+                    Config::parse(lookup(&vars)),
+                    Err(Error::InvalidConfig {
+                        key: "HATCHLING_MODEL_PROBED",
+                        ..
+                    })
+                ),
+                "{raw}"
+            );
+        }
     }
 
     #[test]
