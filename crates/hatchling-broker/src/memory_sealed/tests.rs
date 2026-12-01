@@ -520,4 +520,9 @@ fn the_recall_record_has_a_name_of_its_own() {
     assert_eq!(recalls_key(), sealed_blobs::key_of(&[b"recalls"]));
     assert_eq!(recalls_key().len(), 40);
     assert_ne!(recalls_key(), registry_key());
+    assert_eq!(
+        recalls_since_key(),
+        sealed_blobs::key_of(&[b"recalls-since"])
+    );
+    assert_ne!(recalls_since_key(), recalls_key());
 }

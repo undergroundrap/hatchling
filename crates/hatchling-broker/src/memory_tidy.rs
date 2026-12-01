@@ -181,7 +181,8 @@ pub fn duplicates(
         if let (true, hatchling_core::memory_loop::LoopClaim::Merge { memories, keep, .. }) =
             (too_many, &judged.claim)
         {
-            for memory in memories.iter().filter(|memory| *memory != keep) {
+            // The one it keeps is set apart below, never a copy.
+            for memory in memories {
                 found.copies.extend(listed(memory));
             }
             found.kept.extend(listed(keep));

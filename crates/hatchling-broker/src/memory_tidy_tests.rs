@@ -707,15 +707,21 @@ fn what_the_owner_kept_is_pruned_and_bounded() {
             .unwrap(),
             ReviewResult::Decided { .. }
         ));
-        if card == 0 {
+        if card == 12 {
             // Forgotten since: dropped when the next card is decided.
-            exist.remove("user/kept-00-00");
+            exist.remove("user/kept-12-00");
         }
     }
     let kept = crate::review_queue::tidy_kept(&owners, &key).unwrap();
     assert_eq!(kept.len(), MAX_TIDY_KEPT);
-    assert!(!kept.contains("user/kept-00-00"), "what's gone is pruned");
-    let latest: BTreeSet<String> = all.iter().rev().take(MAX_TIDY_KEPT).cloned().collect();
+    assert!(!kept.contains("user/kept-12-00"), "what's gone is pruned");
+    let latest: BTreeSet<String> = all
+        .iter()
+        .filter(|memory| *memory != "user/kept-12-00")
+        .rev()
+        .take(MAX_TIDY_KEPT)
+        .cloned()
+        .collect();
     assert_eq!(kept, latest, "the latest kept stay");
     let _ = std::fs::remove_dir_all(&dir);
 }

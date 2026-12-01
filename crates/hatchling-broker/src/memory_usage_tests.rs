@@ -267,9 +267,18 @@ fn the_record_counts_each_time_and_keeps_the_latest() {
         KeptRecord::automatic(None, Some(String::from("local")), now()),
     );
     let ids = BTreeSet::from([york.clone()]);
+    let since = || crate::memory_sealed::recording_since(&config.memory.root).unwrap();
+    assert_eq!(since(), None, "nothing given yet: no record");
+    crate::memory_sealed::note_recalled(&config.memory.root, &BTreeSet::new(), 500).unwrap();
+    assert_eq!(since(), None, "a run given nothing starts nothing");
     crate::memory_sealed::note_recalled(&config.memory.root, &ids, 2000).unwrap();
     crate::memory_sealed::note_recalled(&config.memory.root, &ids, 1000).unwrap();
     crate::memory_sealed::note_recalled(&config.memory.root, &BTreeSet::new(), 3000).unwrap();
+    assert_eq!(
+        since(),
+        Some(2000),
+        "the record began with the first run given something"
+    );
     let recalls = crate::memory_sealed::recalls_of(&config.memory.root, &ids).unwrap();
     assert_eq!(
         recalls.get(&york),

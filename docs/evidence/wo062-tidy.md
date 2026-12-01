@@ -41,6 +41,11 @@ The recall bench below showed that `usage.shown` counted only the lines of a run
 | A memory changed after the card was made is forgotten as it now is | Each is rechecked against the fingerprint the card was made with | `a_memory_changed_since_the_card_is_not_forgotten`. Break: a changed memory is forgotten |
 | A malformed choice forgets the wrong memory | Places must each be on the card, once, or nothing is decided; the queue records only one choice per memory | `only_what_the_owner_chose_is_forgotten`, `the_queue_keeps_and_records_a_tidy_only_whole`. Breaks: a place given twice; a place past the list |
 | The owner is asked again and again about what they kept | What they kept is recorded and left off every later card; one card waits at a time | `the_loops_card_waits_alone_and_only_for_itself`. Breaks: what the owner kept is proposed again; what's kept isn't recorded; two cards wait at once |
+| Two decisions on one card at once (a double click, two tabs) forget a memory the card then says was kept | One decision at a time, across the waiting check, the forgets and the record; the page holds the card while a decision is on its way | `two_decisions_at_once_decide_once` (two racers, five rounds); the page's `while a tidy decision is on its way`. Break: two decisions at once aren't one at a time |
+| Forgetting every memory on a card loses a fact the loop found duplicated | The memory a merge would keep is never on the card, nor a copy if another merge keeps it | `the_duplicates_are_the_merges_past_the_runs_cap`. Breaks: the memory a merge keeps is on the card; a memory one merge keeps is another's copy |
+| A memory used every day is called unused after an update, since the record is new | Unused counts from the later of when it was kept and when the broker began its record; with no record, nothing is unused | `unused_is_past_ninety_days`. Breaks: an old memory is unused before the record began; the record never begins |
+| The record of what the owner kept outgrows its entry, so deciding fails after the forgets | It keeps only memories that still exist, the latest 256, and is written before the card is decided | `what_the_owner_kept_is_pruned_and_bounded`. Breaks: what's gone stays in the kept list; the kept list is unbounded |
+| One memory whose words escape past an entry's size stops every tidy | The card is made with one memory fewer until it fits | `a_card_too_large_to_keep_is_made_smaller`. Break: a card too large is never made |
 | A cell keeps a memory off the card by recalling it | A cell can only keep a memory alive this way, never forget one; it stays on the map with its source | Slice 1's record: only the broker writes it, from what it gave |
 
 Other breaks, each caught:
@@ -55,6 +60,18 @@ Other breaks, each caught:
 - any dropped merge called a duplicate;
 - only index lines counted as shown (#914);
 - the loop's run proposing nothing. That one is caught in a real cell (`the_memory_loops_run_proposes_a_tidy_once_the_memory_outgrows_a_run`).
+
+## The edge review
+
+Before the pull request, a reviewer with fresh context read the change for edge cases. It found five, each fixed here, with its test and break in the table above:
+
+- Memories called unused for 90 days after an update, since the recall record is new in this release.
+- The record of what the owner kept never pruned, so it would outgrow its sealed entry after about 21 cards kept whole. Deciding would then fail after the memories were forgotten.
+- Two decisions at once both passing the waiting check, so a memory could be forgotten while the card said it was kept; the page didn't hold the card while one was on its way.
+- Both a duplicate and the memory it would merge into on one card.
+- One memory's escaped words making every card too large to keep, so no tidy was ever proposed.
+
+It found nothing that forgets a memory the owner left unticked.
 
 ## Recall with the record, measured
 
