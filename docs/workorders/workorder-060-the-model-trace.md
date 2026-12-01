@@ -40,7 +40,7 @@ The broker already relays every model request and reply (it measures their parts
 - **Read by the owner alone,** through a local API op on `manage_runs` (or a new action), behind the owner's grant:
   - `trace` lists a run's calls;
   - `call` gives one call's request and reply, paged within the 64 KiB frame;
-  - `export` writes a run's trace to a file the owner chooses, for the harness and for #813's replays.
+  - `list` answers the recent runs. A client that wants a run's whole trace, such as the harness or #813's replays, reads it with `trace` and `call` and writes its own file: the broker never writes to a path a caller names.
 - **Never read by a cell.** No session op reads the trace, and the store's directory is the broker's alone, like the vault's.
 - **The app:** a run's evidence view gains "What the model saw". Each turn shows what was sent new since the last turn, the reply (thinking shown apart from the answer), and the tool calls with their results.
 - **Docs:** `docs/local-api.md`, `docs/session-protocol.md` if a type changes, the trust-boundary doc's list of what the broker stores, and a short page on reading a trace.
@@ -51,14 +51,14 @@ The broker already relays every model request and reply (it measures their parts
 - Judging a trace with a model: a trace is for the owner, the harness and code checks.
 - Streaming (#872's slice 3): a streamed call is kept whole once it ends.
 - Traces of the browser or the Room's own processes: only model calls.
-- Sending a trace anywhere: export writes a local file the owner chooses.
+- Sending a trace anywhere: the broker only answers the owner's own client.
 
 ## Acceptance criteria
 
 - [ ] A chat run's trace lists every model call it made, in order. Each has its request and reply as forwarded, its status, its times and its position. The calls match the run summary's `model_calls` and `thinking_off`.
 - [ ] The trace is sealed at rest: its files can't be read without the vault's key. A test shows a known phrase from a request is absent from the raw files.
 - [ ] No cell can read a trace: no session op returns one, and a cell's request for one is refused. The store's directory is the broker's alone, mode 0700.
-- [ ] The local API's `trace`, `call` and `export` work for the owner, and are refused without the owner's grant.
+- [ ] The local API's `list`, `trace` and `call` work for the owner, page a call within the 64 KiB frame, and are refused without the owner's grant.
 - [ ] Bounds hold: a run past 8 MiB keeps what fits and notes what was dropped, the store drops the oldest runs past its limits, and `HATCHLING_TRACE=off` keeps nothing.
 - [ ] Deleting a conversation deletes its runs' traces.
 - [ ] The system prompt and tool definitions are kept once per run, and each call that used them refers to them.
