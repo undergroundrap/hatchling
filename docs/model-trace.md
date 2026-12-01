@@ -1,0 +1,46 @@
+# Reading what the model saw
+
+When a run goes wrong, the answer alone rarely says why. Hatchling keeps every model call a run made, exactly as it was sent and answered ([WO-060](workorders/workorder-060-the-model-trace.md)). You can read a run back turn by turn, and see what its model was told, what it thought, and what it did.
+
+## In the app
+
+Under an answer, **View evidence** opens the run's record. Its summary ends with **What the model saw**. **Show what the model saw** reads the run's trace, and lists its calls to the model, each closed until you open it:
+
+- **Sent:** what this call sent that the one before didn't. That's your message, the agent's instructions (closed: they're long, and the same every run), and each tool's result. The model's own earlier replies are left out, because they're the calls before it.
+- **It was offered N tools.**
+- **What it thought:** the model's thinking, kept apart from its answer and closed.
+- **It answered**, and **It asked to run**: the tool calls it made, with their arguments as written.
+
+Everything there is the model's or its tools' words, shown as plain text. Nothing in it is a link or a button, and hidden characters (a direction override, a zero-width space) are shown as their code points.
+
+### An example
+
+Asked to "use your computer to compute 37 * 41", gemma4:12b once took 11 calls. Its trace showed why:
+
+- It ran `["python3", "-c", "\"print(37 * 41)\""]`. The quote marks reached Python, which printed nothing.
+- It ran the command again and again, then worked the answer out itself.
+
+The `run` tool now points this out ([#901](https://github.com/undergroundrap/hatchling/issues/901)). A trace after the fix shows the note arriving in the tool's result, and the model fixing its command on the next call.
+
+## From a script
+
+The local API's `manage_runs` ([local API](local-api.md)) has three ops:
+
+- **`list`:** the runs kept.
+- **`trace`:** a run's calls, 100 a page.
+- **`call`:** one call's request or reply, in 32 KiB parts, base64.
+
+Read a trace with `trace` and `call`, and write it wherever you like. The broker never writes a trace to a path you name.
+
+## What's kept, and for how long
+
+- **What left, as it left:** each request the broker forwarded to the model's server, after the agent's redaction, and each reply as it came back, after the egress proxy's scrub. No headers, so no credential.
+- **Sealed** under your vault's key, at `<scheduler dir>.trace/` ([storage](storage.md)).
+- **Bounded:**
+  - at most 8 MiB a run. Each request is kept as what it doesn't share with the one before, so a long run keeps mostly what was new. A call past the bound is listed without its bodies.
+  - the last 7 days or 200 runs, whichever is less.
+- **Forgotten:**
+  - a new conversation forgets the traces of that chat's earlier runs;
+  - every reset clears them, a backup leaves them out, and a restore clears them.
+- **Yours alone:** no agent can read a trace, and only a client holding every grant you hold can.
+- **Off:** `HATCHLING_TRACE=off` keeps none. The app then says there's no trace.

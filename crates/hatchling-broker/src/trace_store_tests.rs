@@ -529,3 +529,86 @@ fn a_damaged_request_chain_is_refused() {
         );
     }
 }
+
+/// A run's trace matches its summary: a traced call for each model call it
+/// counts, and a traced request asking for thinking off for each call it
+/// counts as sent with thinking turned off (#876).
+#[test]
+fn a_runs_trace_matches_its_summarys_calls_and_thinking_off() {
+    let (config, scratch, key) = store("summary");
+    let traces = TraceStore::of(&config, &key).unwrap();
+    let now = 1000;
+    let request = |body: &str| hatchling_egress::EgressRequest {
+        method: String::from("POST"),
+        destination: String::from("localhost:11434"),
+        path: String::from("/v1/chat/completions"),
+        headers: Vec::new(),
+        body: body.as_bytes().to_vec(),
+        surrogate_b64: String::new(),
+    };
+    let reply = hatchling_egress::EgressResponse {
+        status: 200,
+        headers: Vec::new(),
+        body: br#"{"model":"m","usage":{"prompt_tokens":40,"completion_tokens":2}}"#.to_vec(),
+    };
+    let thought = r#"{"model":"m","messages":[{"role":"user","content":"hi"}]}"#;
+    let off = r#"{"model":"m","messages":[{"role":"user","content":"hi"}],"reasoning":{"enabled":false,"effort":"none"}}"#;
+    let mut trail = crate::run_trail::Trail::new(None, "session", "run-a")
+        .counting_in(&scratch.0.join("usage"))
+        .tracing(true, now);
+    for body in [thought, off, thought, off] {
+        let asked = request(body);
+        trail.traced(&asked, Some(&reply), now, now);
+        trail.count(&asked, &reply, now);
+    }
+    let Some(hatchling_core::subagent::SubagentEvent::RunSummary {
+        model_calls,
+        thinking_off,
+        ..
+    }) = trail.summary()
+    else {
+        unreachable!("no summary");
+    };
+    let (cell, chat, started, recorded) = trail.take_trace().unwrap();
+    traces
+        .keep(&cell, chat.as_deref(), started, recorded, now)
+        .unwrap();
+    let run = run_name(&cell, started);
+    let head = traces.head(&run).unwrap().unwrap();
+    assert_eq!(head.calls.len(), usize::try_from(model_calls).unwrap());
+    let asked_off = head
+        .calls
+        .iter()
+        .filter_map(|call| traces.bodies(&run, call.position).unwrap())
+        .filter(|bodies| {
+            serde_json::from_slice::<serde_json::Value>(&bodies.request)
+                .ok()
+                .and_then(|body| body.get("reasoning").cloned())
+                .is_some()
+        })
+        .count();
+    assert_eq!((thinking_off, asked_off), (2, 2));
+}
+
+/// The store's directory is the broker's alone: made `0700`, and a store
+/// another user could read is refused, never used (the vault's own check).
+#[test]
+fn the_stores_directory_is_the_brokers_alone() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (config, _scratch, key) = store("mode");
+    let traces = TraceStore::of(&config, &key).unwrap();
+    traces
+        .keep("run-a", None, 1, recorded(&[("ask", None)], 1), 1)
+        .unwrap();
+    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&config.scheduler.trace), 0o700);
+    std::fs::set_permissions(
+        &config.scheduler.trace,
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    assert!(
+        traces.list().is_err(),
+        "a store others could read isn't used"
+    );
+}

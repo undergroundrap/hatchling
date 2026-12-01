@@ -675,6 +675,16 @@ An agent that remembers the conversation can be steered into remembering somethi
 
 An earlier answer still carries the model's own words, which can echo a page, but only what the output gate let reach the owner. It carries no authority: an approval is never a turn.
 
+### The model trace
+
+Everything a run's model was sent and answered is kept by the broker, for the owner to read back ([WO-060](../workorders/workorder-060-the-model-trace.md), [reading a trace](../model-trace.md)). It holds as much as the conversation and every tool result, so it's kept the same way (`crates/hatchling-broker/src/trace_store.rs`).
+
+- **What already left.** Only request bodies the broker forwarded, after the agent's redaction, and replies after the egress proxy's scrub. No headers are kept, so the credential the proxy swaps in at the boundary never is.
+- **A cell can't read it.** No session op reaches the store. It's read only by the owner's `manage_runs`, refused to any caller holding less than every grant the owner holds. A test checks that no other module names the store.
+- **Sealed.** `Store::TRACE`, under the vault's key, bound to its store and name. Without the key its files are noise.
+- **Bounded, and forgotten.** At most 8 MiB a run and the last 7 days or 200 runs. A new conversation forgets its chat's earlier runs, every reset clears them, and backups leave them out. `HATCHLING_TRACE=off` keeps none.
+- **Never written where a caller says.** No op takes a path: a client reads a trace and writes its own file.
+
 ## What the boundary does NOT cover
 
 - **The host kernel.** A kernel vulnerability is the host's
