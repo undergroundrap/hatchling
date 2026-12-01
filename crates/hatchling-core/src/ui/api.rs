@@ -123,6 +123,8 @@ pub enum ApiRequest {
     ManageSuggestions,
     /// [`UiAction::ManageReview`].
     ManageReview,
+    /// [`UiAction::ManageRuns`].
+    ManageRuns,
     /// [`UiAction::GiveCode`].
     GiveCode,
     /// [`UiAction::DeclineCode`].
@@ -197,6 +199,7 @@ impl ApiRequest {
             UiAction::ReadFeed {} => Self::ReadFeed,
             UiAction::ManageSuggestions { .. } => Self::ManageSuggestions,
             UiAction::ManageReview { .. } => Self::ManageReview,
+            UiAction::ManageRuns { .. } => Self::ManageRuns,
             UiAction::GiveCode { .. } => Self::GiveCode,
             UiAction::DeclineCode { .. } => Self::DeclineCode,
             UiAction::BeginFileIn { .. } => Self::BeginFileIn,
@@ -437,6 +440,12 @@ mod tests {
                     op: crate::ui::ReviewOp::List,
                 }),
                 ApiRequest::ManageReview,
+            ),
+            (
+                action(UiAction::ManageRuns {
+                    op: crate::ui::RunsOp::List,
+                }),
+                ApiRequest::ManageRuns,
             ),
             (
                 action(UiAction::GiveCode {
