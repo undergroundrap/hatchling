@@ -7832,6 +7832,13 @@
     "ReviewItem": {
       "description": "What a background loop may not apply itself, waiting for the owner on\ntheir Review page (WO-054): proposed by the loop, never applied by it.",
       "properties": {
+        "candidates": {
+          "description": "A tidy's memories (v29, WO-062): each one the owner may keep or\nforget. Empty for every other kind.",
+          "items": {
+            "$ref": "#/$defs/TidyCandidate"
+          },
+          "type": "array"
+        },
         "change": {
           "description": "What would change, as the loop proposed it.",
           "type": "string"
@@ -7926,6 +7933,11 @@
           "const": "remember",
           "description": "Remember something about the owner (WO-057): asked in a conversation\nthat read from outside, or by a background run, so it's kept only if\nthe owner approves. Approved, the broker keeps it at once.",
           "type": "string"
+        },
+        {
+          "const": "tidy",
+          "description": "Memories the owner might forget, each kept or forgotten by them\n(v29, WO-062): proposed by the memory loop when the memory outgrows\nwhat a run can be shown. Only the owner's choice forgets one.",
+          "type": "string"
         }
       ]
     },
@@ -7967,6 +7979,35 @@
             "op",
             "item_id",
             "approve"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Decide a waiting tidy (v29, WO-062): forget the memories at the\nplaces `forget` names, from 0, and keep the rest.",
+          "properties": {
+            "forget": {
+              "description": "The places of the memories to forget: none keeps them all.",
+              "items": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            "item_id": {
+              "description": "It, as listed.",
+              "type": "string"
+            },
+            "op": {
+              "const": "tidy",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "item_id",
+            "forget"
           ],
           "type": "object"
         }
@@ -8042,6 +8083,19 @@
           "required": [
             "result",
             "state"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The choice doesn't fit the item (v29): a tidy decided as an\napproval, another kind as a tidy, or a place repeated or past its\nmemories. Nothing is decided.",
+          "properties": {
+            "result": {
+              "const": "bad_choice",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result"
           ],
           "type": "object"
         },
@@ -14722,6 +14776,118 @@
       ],
       "type": "object"
     },
+    "TidyCandidate": {
+      "description": "A memory a tidy proposes the owner might forget (v29, WO-062).",
+      "properties": {
+        "choice": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TidyChoice"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the owner chose, once they have."
+        },
+        "memory": {
+          "description": "The memory, by its listed id, `<scope>/<id>`.",
+          "type": "string"
+        },
+        "why": {
+          "$ref": "#/$defs/TidyWhy",
+          "description": "Why it's proposed."
+        },
+        "words": {
+          "description": "Its words, as kept, cut at a character's end past 280 bytes.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "memory",
+        "words",
+        "why"
+      ],
+      "type": "object"
+    },
+    "TidyChoice": {
+      "description": "What became of a tidy's memory, as the owner chose.",
+      "oneOf": [
+        {
+          "const": "kept",
+          "description": "Kept: not proposed again.",
+          "type": "string"
+        },
+        {
+          "const": "forgotten",
+          "description": "Forgotten.",
+          "type": "string"
+        },
+        {
+          "const": "changed",
+          "description": "Not forgotten: it changed after it was proposed, or was already\ngone.",
+          "type": "string"
+        }
+      ]
+    },
+    "TidyWhy": {
+      "description": "Why a tidy proposes a memory.",
+      "oneOf": [
+        {
+          "description": "Not given to a run in 90 days.",
+          "properties": {
+            "last_used": {
+              "description": "When it last was, Unix seconds; none if never since the broker\nbegan keeping track.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "why": {
+              "const": "unused",
+              "type": "string"
+            }
+          },
+          "required": [
+            "why"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Past the day it was to be checked again.",
+          "properties": {
+            "check_by": {
+              "description": "That day, `YYYY-MM-DD`.",
+              "type": "string"
+            },
+            "why": {
+              "const": "due",
+              "type": "string"
+            }
+          },
+          "required": [
+            "why",
+            "check_by"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A duplicate the memory loop found, past what it merges in a run.",
+          "properties": {
+            "why": {
+              "const": "duplicate",
+              "type": "string"
+            }
+          },
+          "required": [
+            "why"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "ToolGroup": {
       "description": "A tool group the operator turns on.",
       "oneOf": [
@@ -18531,7 +18697,7 @@
       "frontend_newer": "frontend v{frontend} needs broker ≥ v{frontend}; broker is v{backend} — restart the broker to update"
     },
     "session_protocol": 40,
-    "ui_schema_version": 28
+    "ui_schema_version": 29
   },
   "x-roots": {
     "ActivityEvent": {

@@ -42,7 +42,7 @@ const ENTRY = { id: 'user/a', kind: 'memory', title: 'Sam is vegetarian.', body:
 const AUTOMATIC_INTRO = /kept at once, and the chat says so/;
 const ASK_INTRO = /kept only once you approve the words/;
 /** The page as live, its memory port saying `mode` and `listed`. */
-function page({ mode = 'automatic', listed = 'read', memory = [], loop = { kind: 'unread' }, details = {}, usage = { kind: 'unread' } } = {}) {
+function page({ mode = 'automatic', listed = 'read', memory = [], loop = { kind: 'unread' }, details = {}, usage = { kind: 'unread' }, review = undefined } = {}) {
     const asked = [];
     const toasts = [];
     const port = {
@@ -62,10 +62,10 @@ function page({ mode = 'automatic', listed = 'read', memory = [], loop = { kind:
         state: { mode: 'live', memory },
         ui: { keptFilter: 'all', memoryFilter: 'memory' },
         memoryDetails: port,
-        review: undefined,
+        review,
         render: () => { },
         toast: (message, failed) => { toasts.push([message, failed]); },
-        dialogs: { confirm: () => { }, open: () => ({ close() { } }) },
+        dialogs: { confirm: (title, body, yes, options) => { asked.push(`confirm ${title} ${options?.label ?? ''}`); yes(); }, open: () => ({ close() { } }) },
         run: () => Promise.resolve({ ok: true, message: '' }),
     };
     return { root: renderMemory(ctx), asked, toasts };
@@ -213,4 +213,63 @@ test('the memory map shows the bar by source in words, a row per scope, and how 
     assert.match(text(page({ usage: { kind: 'failed' } }).root), /couldn’t measure your memory/);
     for (const kind of ['unread', 'off'])
         assert.doesNotMatch(text(page({ usage: { kind } }).root), /measured|measure your memory/, kind);
+});
+test('a tidy lists each memory with a box to forget it; only what is ticked is forgotten, after a confirm (WO-062)', async () => {
+    const tidied = [];
+    const candidates = [
+        { words: 'They take the bus.', why: 'Not used by the agent in at least 90 days.', outcome: '' },
+        { words: 'Their cat is Pepper.', why: 'A duplicate of another memory.', outcome: '' },
+    ];
+    const entry = { id: 't', kind: 'Memories you might not need', change: 'Forget 2 memories you may not need', why: 'Your memory holds 40.', date: 'Proposed Dec 1, 2026', state: 'waiting', outcome: '', atOnce: false, candidates };
+    const review = {
+        current: () => ({ kind: 'read', entries: [entry] }),
+        decide: () => Promise.resolve({ ok: true, message: '' }),
+        tidy: (id, forget) => { tidied.push([id, forget]); return Promise.resolve({ ok: true, message: 'Done.' }); },
+        opened: () => { },
+    };
+    const { root, asked, toasts } = page({ review });
+    const said = text(root);
+    assert.match(said, /Forget 2 memories you may not need/);
+    assert.match(said, /They take the bus\..*Not used by the agent/s);
+    const boxes = findAll(root, element => element.tagName === 'input' && (element.getAttribute('aria-label') ?? '').startsWith('Forget:'));
+    assert.deepEqual(boxes.map(box => box.getAttribute('aria-label')), ['Forget: They take the bus.', 'Forget: Their cat is Pepper.']);
+    assert.ok(boxes.every(box => !box.attributes.get('checked')), 'nothing ticked at first');
+    // Nothing ticked: nothing forgotten, and the owner is told what to do.
+    buttonNamed(root, 'Forget the ticked ones').fire('click');
+    assert.deepEqual(tidied, []);
+    assert.match(toasts.at(-1)[0], /Tick the memories to forget first/);
+    boxes[1].checked = true;
+    boxes[1].fire('change');
+    buttonNamed(root, 'Forget the ticked ones').fire('click');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(tidied, [['t', [1]]]);
+    assert.ok(asked.some(line => line === 'confirm Forget this memory? Forget'), 'confirmed, as a danger');
+    // Keeping them all is one click.
+    const again = page({ review });
+    buttonNamed(again.root, 'Keep them all').fire('click');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(tidied.at(-1), ['t', []]);
+    // Ticking two asks about both; unticking one drops it.
+    const both = page({ review });
+    const two = findAll(both.root, element => element.tagName === 'input' && (element.getAttribute('aria-label') ?? '').startsWith('Forget:'));
+    two[0].checked = true;
+    two[0].fire('change');
+    two[1].checked = true;
+    two[1].fire('change');
+    two[1].checked = false;
+    two[1].fire('change');
+    two[1].checked = true;
+    two[1].fire('change');
+    buttonNamed(both.root, 'Forget the ticked ones').fire('click');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(tidied.at(-1), ['t', [0, 1]]);
+    assert.ok(both.asked.some(line => line === 'confirm Forget these 2 memories? Forget'));
+});
+test('a decided tidy says what became of each memory', () => {
+    const entry = { id: 't', kind: 'Memories you might not need', change: 'Forget 2 memories you may not need', why: '', date: '', state: 'approved', outcome: '', atOnce: false, candidates: [{ words: 'They take the bus.', why: '', outcome: 'Forgotten.' }, { words: 'Their cat is Pepper.', why: '', outcome: 'Kept.' }] };
+    const review = { current: () => ({ kind: 'read', entries: [entry] }), decide: () => Promise.resolve({ ok: true, message: '' }), tidy: () => Promise.resolve({ ok: true, message: '' }), opened: () => { } };
+    const said = text(page({ review }).root);
+    assert.match(said, /They take the bus\.Forgotten\./);
+    assert.match(said, /Their cat is Pepper\.Kept\./);
+    assert.equal(findAll(page({ review }).root, element => element.tagName === 'input' && (element.getAttribute('aria-label') ?? '').startsWith('Forget:')).length, 0);
 });

@@ -172,7 +172,11 @@ fn measure(
 /// How many memories a run is shown at once, asked for nothing in
 /// particular, within the broker's own recall budgets: as index lines, and
 /// whole. Read from the store directly, so it isn't counted as a recall.
-fn shown(store: &MemoryStore, principal: &MemoryPrincipal, now: u64) -> Result<(u32, u32), String> {
+pub(crate) fn shown(
+    store: &MemoryStore,
+    principal: &MemoryPrincipal,
+    now: u64,
+) -> Result<(u32, u32), String> {
     let recall: Tag = crate::memory_keep::RECALL_TAG
         .parse()
         .map_err(|_| String::from("the recall tag is invalid"))?;

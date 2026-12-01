@@ -264,7 +264,8 @@ fn only_the_owners_map_reads_the_record() {
         }
     }
     reading.sort();
-    assert_eq!(reading, ["memory_usage.rs"]);
+    // The map, and the tidy, which shows its card to the owner alone.
+    assert_eq!(reading, ["memory_tidy.rs", "memory_usage.rs"]);
     let ops = shipped("memory_ops.rs");
     assert_eq!(ops.matches("memory_sealed::note_recalled").count(), 1);
     assert!(!ops.contains("Recalls"));

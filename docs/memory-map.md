@@ -26,3 +26,15 @@ So a large memory doesn't fill the agent's context, but it can crowd a relevant 
 - Keep long lists and documents as notes in the Library, not as memories.
 
 Hatchling never forgets a memory on its own: forgetting is always your click.
+
+## The tidy card
+
+Once your memory holds more than three times what a run is shown, the memory loop puts a card on this page after its run: **Memories you might not need**. It lists up to 20, each with why:
+
+- **A duplicate of another memory:** one the loop found but had no room to merge.
+- **Due to be checked again:** past the day it said to check it by.
+- **Not used in 90 days**, or last used on a day that long ago, by Hatchling's own record.
+
+Tick the ones to forget and choose **Forget the ticked ones**; you're asked once more. **Keep them all** keeps every one. Either way, the card is decided: what you kept isn't proposed again, and only one card waits at a time.
+
+A memory that changed, or was already forgotten, after the card was made isn't forgotten: the card says so beside it.

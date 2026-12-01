@@ -8,9 +8,9 @@
 // applies an approved one, after checking that what it would change hasn't
 // changed. A memory is the exception: the broker keeps it as it's approved.
 import type { CommandResult } from '../../protocol/models.js';
-import type { ReviewEntry, ReviewList, ReviewPort } from '../../session/review.js';
+import type { ReviewEntry, ReviewList, ReviewPort, TidyEntry } from '../../session/review.js';
 import type { LiveClient } from './client.js';
-import type { ReviewItem, ReviewKind, ReviewOp, ReviewResult } from './protocol/generated.js';
+import type { ReviewItem, ReviewKind, ReviewOp, ReviewResult, TidyCandidate } from './protocol/generated.js';
 /** Each kind of proposal, as the page names it. */
 const KINDS: Readonly<Record<ReviewKind, string>> = {
     replace: 'Would change a preference, boundary or commitment',
@@ -19,7 +19,29 @@ const KINDS: Readonly<Record<ReviewKind, string>> = {
     unresolved: 'Something it couldn’t settle on its own',
     guidance: 'New guidance for how the agent works',
     remember: 'Something to remember about you',
+    tidy: 'Memories you might not need',
 };
+/** What became of a tidy's memory, as the page says it. */
+const CHOSEN: Readonly<Record<NonNullable<TidyCandidate['choice']>, string>> = {
+    kept: 'Kept.',
+    forgotten: 'Forgotten.',
+    changed: 'Not forgotten: it changed after this was proposed, or was already gone.',
+};
+/** Why a tidy proposes a memory, as the page says it. */
+function whyOf(candidate: TidyCandidate): string {
+    switch (candidate.why.why) {
+        case 'unused': {
+            const last = candidate.why.last_used;
+            return last === undefined || last === null ? 'Not used by the agent in at least 90 days.' : `Last used ${new Date(last * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}.`;
+        }
+        case 'due': return `Due to be checked again on ${candidate.why.check_by}.`;
+        case 'duplicate': return 'A duplicate of another memory.';
+    }
+}
+/** A tidy's memory as the page shows it. */
+export function tidyOf(candidate: TidyCandidate): TidyEntry {
+    return { words: candidate.words, why: whyOf(candidate), outcome: candidate.choice ? CHOSEN[candidate.choice] : '' };
+}
 /** Where a proposal stands, said under it. */
 const OUTCOMES: Readonly<Record<ReviewItem['state'], string>> = {
     waiting: '',
@@ -34,6 +56,8 @@ const REMEMBERED = 'Approved. It’s remembered.';
 const REJECTED = 'Rejected. Nothing changes.';
 const GONE = 'That is no longer waiting for you.';
 const DECIDED = 'That was already decided.';
+const BAD_CHOICE = 'That choice doesn’t fit what’s waiting. Open Memory again to check.';
+const TIDIED = 'Done. Only what you chose was forgotten.';
 const REFUSED = 'This connection may not read or decide what waits for you.';
 const UNEXPECTED = 'Hatchling answered with something else, so nothing is confirmed. Open Memory again to check.';
 const OFF = 'Hatchling keeps nothing for you to review here: scheduled work is off.';
@@ -50,6 +74,7 @@ export function entryOf(item: ReviewItem): ReviewEntry {
         state: item.state,
         outcome: item.kind === 'remember' && item.state === 'approved' ? REMEMBERED_OUTCOME : OUTCOMES[item.state],
         atOnce: item.kind === 'remember',
+        candidates: (item.candidates ?? []).map(tidyOf),
     };
 }
 export class LiveReview implements ReviewPort {
@@ -95,8 +120,17 @@ export class LiveReview implements ReviewPort {
             return { ok: true, message: approve ? (outcome.item.kind === 'remember' ? REMEMBERED : APPROVED) : REJECTED };
         return { ok: false, message: this.#says(outcome) };
     }
+    async tidy(id: string, forget: readonly number[]): Promise<CommandResult> {
+        const outcome = await this.#ask({ op: 'tidy', item_id: id, forget: [...forget] });
+        if (typeof outcome === 'string')
+            return { ok: false, message: outcome };
+        if (outcome.result === 'decided' || outcome.result === 'not_waiting' || outcome.result === 'not_found')
+            await this.refresh();
+        return outcome.result === 'decided' ? { ok: true, message: TIDIED } : { ok: false, message: this.#says(outcome) };
+    }
     #says(outcome: ReviewResult): string {
         switch (outcome.result) {
+            case 'bad_choice': return BAD_CHOICE;
             case 'not_found': return GONE;
             case 'not_waiting': return DECIDED;
             case 'off': return OFF;

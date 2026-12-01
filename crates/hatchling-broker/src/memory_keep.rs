@@ -906,7 +906,7 @@ fn confirm(
 }
 
 /// Whether `check_by`, a `YYYY-MM-DD` day, has come by `now`.
-fn is_due(check_by: &str, now: u64) -> bool {
+pub(crate) fn is_due(check_by: &str, now: u64) -> bool {
     hatchling_memory::utc_day(now).as_str() > check_by
 }
 

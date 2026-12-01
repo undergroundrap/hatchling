@@ -3923,6 +3923,12 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
     },
     "ReviewItem": {
         "properties": {
+            "candidates": {
+                "items": {
+                    "$ref": "#/$defs/TidyCandidate"
+                },
+                "type": "array"
+            },
             "change": {
                 "type": "string"
             },
@@ -4000,6 +4006,10 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             {
                 "const": "remember",
                 "type": "string"
+            },
+            {
+                "const": "tidy",
+                "type": "string"
             }
         ]
     },
@@ -4036,6 +4046,31 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                     "op",
                     "item_id",
                     "approve"
+                ],
+                "type": "object"
+            },
+            {
+                "additionalProperties": false,
+                "properties": {
+                    "forget": {
+                        "items": {
+                            "minimum": 0,
+                            "type": "integer"
+                        },
+                        "type": "array"
+                    },
+                    "item_id": {
+                        "type": "string"
+                    },
+                    "op": {
+                        "const": "tidy",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "op",
+                    "item_id",
+                    "forget"
                 ],
                 "type": "object"
             }
@@ -4103,6 +4138,18 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                 "required": [
                     "result",
                     "state"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "result": {
+                        "const": "bad_choice",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result"
                 ],
                 "type": "object"
             },
@@ -6357,6 +6404,102 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             {
                 "const": "source_gone",
                 "type": "string"
+            }
+        ]
+    },
+    "TidyCandidate": {
+        "properties": {
+            "choice": {
+                "anyOf": [
+                    {
+                        "$ref": "#/$defs/TidyChoice"
+                    },
+                    {
+                        "type": "null"
+                    }
+                ]
+            },
+            "memory": {
+                "type": "string"
+            },
+            "why": {
+                "$ref": "#/$defs/TidyWhy"
+            },
+            "words": {
+                "type": "string"
+            }
+        },
+        "required": [
+            "memory",
+            "words",
+            "why"
+        ],
+        "type": "object"
+    },
+    "TidyChoice": {
+        "oneOf": [
+            {
+                "const": "kept",
+                "type": "string"
+            },
+            {
+                "const": "forgotten",
+                "type": "string"
+            },
+            {
+                "const": "changed",
+                "type": "string"
+            }
+        ]
+    },
+    "TidyWhy": {
+        "oneOf": [
+            {
+                "properties": {
+                    "last_used": {
+                        "minimum": 0,
+                        "type": [
+                            "integer",
+                            "null"
+                        ]
+                    },
+                    "why": {
+                        "const": "unused",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "why"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "check_by": {
+                        "type": "string"
+                    },
+                    "why": {
+                        "const": "due",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "why",
+                    "check_by"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "why": {
+                        "const": "duplicate",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "why"
+                ],
+                "type": "object"
             }
         ]
     },

@@ -3,7 +3,7 @@
 // broker answer as a sentence.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { LiveReview, entryOf } from '../../dist/app/adapters/live/review.js';
+import { LiveReview, entryOf, tidyOf } from '../../dist/app/adapters/live/review.js';
 process.env.TZ = 'UTC';
 /** A client that answers each request from a script, and records it. */
 class FakeClient {
@@ -44,11 +44,11 @@ const surface = answers => {
 test('a proposal reads as the page shows it, each kind and state in the page\'s words', () => {
     assert.deepEqual(entryOf(item('a')), {
         id: 'a', kind: 'Would change a preference, boundary or commitment', change: 'Say they prefer tea.', why: 'They said so twice.',
-        date: 'Proposed Nov 26, 2026', state: 'waiting', outcome: '', atOnce: false,
+        date: 'Proposed Nov 26, 2026', state: 'waiting', outcome: '', atOnce: false, candidates: [],
     });
     // Approving a memory keeps it at once; anything else waits for its work.
     assert.equal(entryOf(item('a', 'waiting', 'remember')).atOnce, true);
-    for (const [kind, says] of [['remove', /remove/], ['identity', /who you are/], ['unresolved', /settle/], ['guidance', /guidance/], ['remember', /remember about you/]])
+    for (const [kind, says] of [['remove', /remove/], ['identity', /who you are/], ['unresolved', /settle/], ['guidance', /guidance/], ['remember', /remember about you/], ['tidy', /might not need/]])
         assert.match(entryOf(item('a', 'waiting', kind)).kind, says);
     // A memory approved is kept as it's approved (WO-057), not applied later.
     assert.equal(entryOf(item('a', 'approved', 'remember')).outcome, 'You approved it, so it’s remembered: the agent is given it from now on.');
@@ -122,4 +122,25 @@ test('deciding sends the owner\'s choice and reads the list again, and every ans
         assert.match(result.message, says);
         assert.equal(client.sent.length, relists ? 2 : 1, JSON.stringify(reply));
     }
+});
+test('a tidy\'s memories read with why each is proposed, and what became of it (WO-062)', () => {
+    const candidate = (why, choice) => ({ memory: 'user/a', words: 'They take the bus.', why, ...(choice ? { choice } : {}) });
+    assert.deepEqual(tidyOf(candidate({ why: 'unused' })), { words: 'They take the bus.', why: 'Not used by the agent in at least 90 days.', outcome: '' });
+    assert.equal(tidyOf(candidate({ why: 'unused', last_used: 1790000000 })).why, 'Last used Sep 21, 2026.');
+    assert.equal(tidyOf(candidate({ why: 'due', check_by: '2026-01-01' })).why, 'Due to be checked again on 2026-01-01.');
+    assert.equal(tidyOf(candidate({ why: 'duplicate' })).why, 'A duplicate of another memory.');
+    assert.deepEqual(['kept', 'forgotten', 'changed'].map(choice => tidyOf(candidate({ why: 'duplicate' }, choice)).outcome), ['Kept.', 'Forgotten.', 'Not forgotten: it changed after this was proposed, or was already gone.']);
+    const tidy = { ...item('t', 'waiting', 'tidy'), candidates: [candidate({ why: 'duplicate' })] };
+    assert.equal(entryOf(tidy).candidates.length, 1);
+});
+test('a tidy sends the places to forget, reads the list again, and every answer is said (WO-062)', async () => {
+    const decided = review({ result: 'decided', item: { ...item('t', 'approved', 'tidy'), candidates: [] } });
+    const { client, live } = surface([decided, listed(), review({ result: 'bad_choice' }), review({ result: 'not_waiting', state: 'approved' }), listed(), { kind: 'unsent', detail: 'Not connected.' }]);
+    assert.deepEqual(await live.tidy('t', [0, 2]), { ok: true, message: 'Done. Only what you chose was forgotten.' });
+    assert.deepEqual(client.sent[0], { action: 'manage_review', op: { op: 'tidy', item_id: 't', forget: [0, 2] } });
+    assert.deepEqual(client.sent[1], { action: 'manage_review', op: { op: 'list' } });
+    assert.deepEqual(await live.tidy('t', []), { ok: false, message: 'That choice doesn’t fit what’s waiting. Open Memory again to check.' });
+    assert.equal(client.sent.length, 3, 'a bad choice changes nothing, so nothing is read again');
+    assert.deepEqual(await live.tidy('t', []), { ok: false, message: 'That was already decided.' });
+    assert.deepEqual(await live.tidy('t', []), { ok: false, message: 'Not connected.' });
 });

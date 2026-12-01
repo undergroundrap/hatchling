@@ -680,7 +680,7 @@ An earlier answer still carries the model's own words, which can echo a page, bu
 The broker records when it gives each memory to a run, and how often, for the owner's memory map ([WO-062](../workorders/workorder-062-memory-map.md), `crates/hatchling-broker/src/memory_sealed.rs`).
 
 - **The broker's own count.** Written where every recall passes (`memory_ops::recall_budgeted`: the index, whole items, a search, a read), from what it gave, never from what a run says.
-- **A cell can't read it.** No `MemoryOp` reply carries it; it's read only through the owner's `manage_memory` `usage`.
+- **A cell can't read it.** No `MemoryOp` reply carries it; it's read only for the owner: through `manage_memory` `usage`, and by the memory tidy, which puts its card on the owner's Memory page, where only the owner's choice forgets anything.
 - **Sealed** beside the items in `Store::MEMORY`, under the vault's key. Only items that still exist are kept in it.
 - **It can only keep things.** A run that searches for a memory over and over makes it look used, which can only keep it from looking idle. Nothing is forgotten from this record without the owner.
 
