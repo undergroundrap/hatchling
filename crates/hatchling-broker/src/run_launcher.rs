@@ -460,6 +460,8 @@ pub fn scoped_config(
         }),
         // A run's model calls are the owner's usage too.
         usage: config.scheduler.usage.clone(),
+        // And kept in its trace (WO-060).
+        trace: config.scheduler.trace.clone(),
         library: run_library(config, request),
         // Its model calls sum to no more than its kind's budget (WO-051).
         run_tokens: Some(run_tokens(request.chat)),
@@ -1557,6 +1559,7 @@ mod tests {
             scheduler: SchedulerConfig {
                 root: PathBuf::from("/srv/hatchling/schedules"),
                 usage: PathBuf::from("/srv/hatchling/schedules.usage"),
+                trace: PathBuf::from("/srv/hatchling/schedules.trace"),
                 ..SchedulerConfig::disabled()
             },
             log_level: LogLevel::Error,
@@ -2020,6 +2023,9 @@ mod tests {
         // Its model calls are counted with the owner's.
         assert_eq!(run.scheduler.usage, config.scheduler.usage);
         assert!(!run.scheduler.usage.as_os_str().is_empty());
+        // And traced in the owner's trace store (WO-060).
+        assert_eq!(run.scheduler.trace, config.scheduler.trace);
+        assert!(!run.scheduler.trace.as_os_str().is_empty());
         assert!(
             run.skills.skills_dir.as_os_str().is_empty(),
             "a run invokes no skills"

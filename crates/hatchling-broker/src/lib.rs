@@ -140,6 +140,7 @@ pub mod prompt_parts;
 pub mod review_queue;
 pub mod run_launcher;
 pub mod run_record;
+pub mod run_trace;
 pub mod run_trail;
 pub use run_launcher::{AGENT_RUN_SUBCOMMAND, CellLauncher, RunEnv, agent_run_main, scoped_config};
 pub mod redactions;
@@ -202,6 +203,7 @@ pub mod space_ops;
 pub mod spawner;
 pub mod subagent_ops;
 pub mod sweep;
+pub mod trace_store;
 pub use space_ops::{EndAdmissions, MediaMeta, SealedSpaceStore, SpaceSession, handle_space_op};
 #[cfg(test)]
 mod test_log;

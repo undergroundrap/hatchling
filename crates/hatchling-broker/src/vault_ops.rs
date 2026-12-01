@@ -75,6 +75,7 @@ pub fn sealed_stores(
         (Store::CONVERSATION, &config.scheduler.conversation),
         (Store::LIBRARY, &config.scheduler.library),
         (Store::SKILLS, &config.skills.enablements),
+        (Store::TRACE, &config.scheduler.trace),
     ] {
         if !root.as_os_str().is_empty() {
             stores.push((store, root.clone()));
