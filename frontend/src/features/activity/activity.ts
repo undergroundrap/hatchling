@@ -5,6 +5,7 @@ import { icon } from '../../components/icons.js';
 import { iconButton, markdown, menu, pill } from '../../components/ui.js';
 import { durationLabel, reportTitleAndBody, stepOutcome, timelineGroups, timeLabel } from './timeline.js';
 import type { ReadRow, ReadThread } from './timeline.js';
+import { modelSaw } from './model-saw.js';
 interface ActivityView {
     selected: string;
     navTop: number;
@@ -75,6 +76,9 @@ function reportPane(ctx: AppContext, thread: ReadThread, selected: string): HTML
         if (thread.verdict)
             report.append(h('p', { class: `finish-verdict ${thread.verdict}` }, `Finish verdict: ${thread.verdict}`));
         report.append(timing(thread.startedAt, thread.endedAt, thread.startedAt && thread.endedAt ? Date.parse(thread.endedAt) - Date.parse(thread.startedAt) : null, 'Main agent'));
+        const saw = modelSaw(ctx, thread.id);
+        if (saw)
+            report.append(saw);
     }
     else if (selected === 'started') {
         report.append(h('h3', {}, 'Started'), h('p', {}, thread.name), h('p', { class: 'muted' }, 'The task began with the recorded scope. Select a step in the timeline to read its evidence.'), timing(thread.startedAt, null, null, 'Main agent'));
@@ -114,7 +118,8 @@ export function openActivity(ctx: AppContext, id: string): void {
     const header = ref.element.querySelector<HTMLElement>('.dialog-header');
     const originalTitle = header?.querySelector('h2');
     const labelId = originalTitle?.id ?? 'activity-title';
-    let lastSnapshot = JSON.stringify(initial);
+    // A run's trace is read on request: its state redraws the record too.
+    let lastSnapshot = JSON.stringify([initial, ctx.runs?.current(id)]);
     const render = (): void => {
         const priorNav = content.querySelector<HTMLElement>('.activity-timeline');
         const priorReport = content.querySelector<HTMLElement>('.activity-report-pane');
@@ -216,7 +221,7 @@ export function openActivity(ctx: AppContext, id: string): void {
     };
     render();
     const unsubscribe = ctx.adapter.subscribe(() => {
-        const snapshot = JSON.stringify(ctx.state.threads.find((item) => item.id === id));
+        const snapshot = JSON.stringify([ctx.state.threads.find((item) => item.id === id), ctx.runs?.current(id)]);
         if (snapshot !== lastSnapshot) {
             lastSnapshot = snapshot;
             render();
