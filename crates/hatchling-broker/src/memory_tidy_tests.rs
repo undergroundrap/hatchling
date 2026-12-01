@@ -422,7 +422,7 @@ fn the_loops_card_waits_alone_and_only_for_itself() {
 #[test]
 fn the_card_is_in_order() {
     let (config, dir, _key) = broker("order");
-    let dup = kept(&config, "Their cat is Pepper.");
+    let pepper = kept(&config, "Their cat is Pepper.");
     let due = kept_due(&config, "They live in York.");
     let bus = kept(&config, "They take the bus.");
     let trains = kept(&config, "They like trains.");
@@ -442,7 +442,7 @@ fn the_card_is_in_order() {
         .collect();
     let chosen = candidates(
         &recalled,
-        std::slice::from_ref(&dup),
+        std::slice::from_ref(&pepper),
         &BTreeMap::new(),
         &BTreeSet::new(),
         at,
@@ -450,7 +450,7 @@ fn the_card_is_in_order() {
     let order: Vec<&str> = chosen.iter().map(|(c, _)| c.memory.as_str()).collect();
     assert_eq!(
         order,
-        [dup.as_str(), due.as_str(), trains.as_str(), bus.as_str()]
+        [pepper.as_str(), due.as_str(), trains.as_str(), bus.as_str()]
     );
     // When a run was last given one counts, not when it was kept.
     let mut recalls = BTreeMap::new();
@@ -473,7 +473,7 @@ fn the_card_is_in_order() {
     let order: Vec<&str> = chosen.iter().map(|(c, _)| c.memory.as_str()).collect();
     assert_eq!(
         order,
-        [due.as_str(), bus.as_str(), trains.as_str(), dup.as_str()]
+        [due.as_str(), bus.as_str(), trains.as_str(), pepper.as_str()]
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
