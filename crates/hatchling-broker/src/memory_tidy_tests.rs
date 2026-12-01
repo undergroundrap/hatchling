@@ -712,7 +712,50 @@ fn what_the_owner_kept_is_pruned_and_bounded() {
             exist.remove("user/kept-12-00");
         }
     }
+    // A memory kept again isn't listed twice; one forgotten isn't listed.
+    let again = vec![
+        TidyCandidate {
+            memory: String::from("user/kept-13-19"),
+            words: String::from("They take the bus."),
+            why: TidyWhy::Duplicate,
+            choice: None,
+        },
+        TidyCandidate {
+            memory: String::from("user/forgotten"),
+            words: String::from("They like trains."),
+            why: TidyWhy::Duplicate,
+            choice: None,
+        },
+    ];
+    exist.insert(String::from("user/forgotten"));
+    let crate::review_queue::Proposed::Queued(id) = crate::review_queue::propose_tidy(
+        &owners,
+        &key,
+        &proposal,
+        again,
+        &serde_json::json!({}),
+        at,
+    )
+    .unwrap() else {
+        unreachable!("not queued");
+    };
+    assert!(matches!(
+        crate::review_queue::record_tidy(
+            &owners,
+            &key,
+            &id,
+            &[TidyChoice::Kept, TidyChoice::Forgotten],
+            &exist,
+            at
+        )
+        .unwrap(),
+        ReviewResult::Decided { .. }
+    ));
     let kept = crate::review_queue::tidy_kept(&owners, &key).unwrap();
+    assert!(
+        !kept.contains("user/forgotten"),
+        "what's forgotten isn't kept"
+    );
     assert_eq!(kept.len(), MAX_TIDY_KEPT);
     assert!(!kept.contains("user/kept-12-00"), "what's gone is pruned");
     let latest: BTreeSet<String> = all
