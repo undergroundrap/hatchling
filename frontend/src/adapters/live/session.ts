@@ -107,6 +107,7 @@ export class LiveChatSession implements ChatSessionPort {
             case 'feed':
             case 'suggestions':
             case 'review':
+            case 'runs':
             case 'goals':
             case 'memory':
             case 'skills':

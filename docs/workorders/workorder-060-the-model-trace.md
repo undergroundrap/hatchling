@@ -79,7 +79,10 @@ All must pass before the WO closes:
 
 ## Evidence
 
-Filled in at close.
+- Slice 1, the store and the recorder: [wo060-trace-store.md](../evidence/wo060-trace-store.md).
+- Slice 2, the owner's API, and the first real traces (the 37 × 41 loop's cause, and why slice 3 is worth doing): [wo060-runs-api.md](../evidence/wo060-runs-api.md).
+
+The acceptance criteria are ticked at close.
 
 ## Notes
 
@@ -109,17 +112,18 @@ Each defense names the attack it stops.
 - **Store:** `trace_store.rs`, over `sealed_blobs` in `Store::TRACE`.
   - A run head: cell id, chat and conversation number, start time, byte total, calls dropped for size.
   - The list of calls: position, status, start and end, and the keys of its request and reply blobs.
-  - (Slice 2) the system prompt and the tool definitions, once per run, by digest: each call's request keeps a reference in their place. Slice 1 keeps each request whole, within the run's bound.
+  - (Slice 3, measured first) the system prompt and the tool definitions, once per run, by digest: each call's request keeps a reference in their place. Slices 1 and 2 keep each request whole, within the run's bound.
   - An index of runs (cell, conversation, start) for pruning and listing.
 - **Configuration:** `HATCHLING_TRACE` (`on` by default, or `off`), declared like `HATCHLING_OUTPUT_GATE`. The store's directory sits beside the conversation store's, made `0700`. Since `scoped_config` gives runs a disabled scheduler config, the trace's directory is carried into run sessions as `usage` is, or runs wouldn't trace.
 - **API:** `manage_runs`, owner-only, UI schema v27:
-  - `list` answers the recent runs: cell, conversation, start, calls, bytes.
-  - `trace` answers one run's calls: position, status, times, sizes.
-  - `call` answers one call's request and reply, paged within the 64 KiB frame (`from`).
-- **The app** (slice 2): a run's evidence view, "What the model saw".
+  - `list` answers the recent runs, the newest first: name (cell and start), chat, start, calls, bytes kept.
+  - `trace` answers a page of one run's calls (`from`, at most 100): position, status, times, sizes, kept.
+  - `call` answers one part of a call's request or reply (`side`, `part`), 32 KiB before base64, within the 64 KiB frame.
+- **The app** (slice 4): a run's evidence view, "What the model saw".
 
 ## Slices
 
 1. **The store and the recorder.** `Store::TRACE`, `trace_store`, `run_trace`, the hook, the setting, bounds, pruning, forgetting with a new conversation, clearing with every reset, out of backups. No API yet: tests read the store directly.
-2. **The owner's API.** `manage_runs` (`list`, `trace`, `call`, paged), UI v27, the system prompt and tools kept once per run, and the harness reading a trace.
-3. **The app's view**, and the 37 × 41 loop explained from a real trace.
+2. **The owner's API.** `manage_runs` (`list`; `trace`, a page of at most 100 calls; `call`, a body in 32 KiB parts, base64), UI v27, and the harness reading a trace from the side install.
+3. **Repeated parts kept once.** Measured in slice 2: the system prompt and the tool definitions are 94–97% of a real trace (about 46.8 KB of each 48 KB call), so a run reaches the 8 MiB bound at about 170 calls. Kept once, they'd take about a twentieth of the space.
+4. **The app's view**, and the 37 × 41 loop explained from a real trace.

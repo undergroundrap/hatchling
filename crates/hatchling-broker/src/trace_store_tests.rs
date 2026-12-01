@@ -51,6 +51,8 @@ fn a_run_is_kept_whole_and_read_back() {
             run: run.clone(),
             chat: Some(String::from("local")),
             started: 1000,
+            calls: 2,
+            bytes: 24,
         }],
         "a run with no model call isn't kept"
     );
@@ -356,11 +358,22 @@ fn only_the_sessions_end_and_the_owners_api_reach_the_store() {
         let near = after.get(..400).unwrap_or(after);
         assert!(!near.contains(read), "the session's end calls {read}");
     }
-    // The API forgets a conversation's traces; reading them is slice 2's
-    // owner-only action.
+    // The API forgets a conversation's traces, and reads them only for
+    // the owner: in `owned`, past its refusal of anyone else.
     let api = shipped("api_ops.rs");
-    assert_eq!(api.matches("trace_store::").count(), 1);
+    assert_eq!(api.matches("trace_store::").count(), 2);
     assert!(api.contains(".forget_chat_before(LOCAL_CHAT"));
+    assert!(api.contains("UiAction::ManageRuns { op } => self.owned(owns, Owned::Runs(op)),"));
+    let owned = api
+        .split("fn owned(&self, owner: bool, what: Owned<'_>)")
+        .nth(1)
+        .unwrap_or_default();
+    let refusal = owned.find("if !owner {").unwrap();
+    let reads = owned.find("crate::trace_store::handle(").unwrap();
+    assert!(
+        refusal < reads,
+        "the owner's runs are read past the refusal"
+    );
 }
 
 /// The store's bounds, as the work order and the docs state them.

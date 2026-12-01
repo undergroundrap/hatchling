@@ -42,8 +42,8 @@ use hatchling_core::ui::{
     ActionRefusal, AgentState, ApiOutcome, ApiRequest, ChatAuthor, ChatMessage, ControlRefusal,
     Decision, FILE_IN_PART_BYTES, FOLDER_PAGE, FileIn, FileInRefusal, FileOutRefusal, FolderEntry,
     GoalOp, GrantOp, Handoff, InboxFile, KeptOp, LibraryFile, LibraryFolder, LibraryStanding,
-    ProfileOp, ProfileResult, ReviewOp, RoomDiskView, SetupState, SignInOp, SkillsOp, StoppedView,
-    SuggestionOp, UiAction, UiActionResult, UiEventBody, VaultProtection,
+    ProfileOp, ProfileResult, ReviewOp, RoomDiskView, RunsOp, SetupState, SignInOp, SkillsOp,
+    StoppedView, SuggestionOp, UiAction, UiActionResult, UiEventBody, VaultProtection,
 };
 use hatchling_scheduler::{Creator, Timestamp};
 use hatchling_vault::OpensStores;
@@ -84,6 +84,8 @@ enum Owned<'a> {
     Review(&'a ReviewOp),
     /// The skills they enable (WO-046).
     Skills(&'a SkillsOp),
+    /// What each of their runs' model was sent and answered (WO-060).
+    Runs(&'a RunsOp),
 }
 
 /// The one chat the API offers: the local channel's conversation.
@@ -347,6 +349,7 @@ impl<'a> Ops<'a> {
             UiAction::ReadFeed {} => self.owned(owns, Owned::Feed),
             UiAction::ManageSuggestions { op } => self.owned(owns, Owned::Suggestions(op)),
             UiAction::ManageReview { op } => self.owned(owns, Owned::Review(op)),
+            UiAction::ManageRuns { op } => self.owned(owns, Owned::Runs(op)),
             UiAction::Decide {
                 confirmation_id,
                 revision,
@@ -480,6 +483,9 @@ impl<'a> Ops<'a> {
             },
             Owned::Review(op) => UiActionResult::Review {
                 outcome: crate::review_queue::handle(self.config, self.key, op),
+            },
+            Owned::Runs(op) => UiActionResult::Runs {
+                outcome: crate::trace_store::handle(self.config, self.key, op),
             },
             Owned::Feed => UiActionResult::Feed {
                 posts: if self.config.scheduler.enabled() {
@@ -3724,6 +3730,79 @@ mod tests {
             .is_err()
         );
         assert_eq!(crate::feed_page::list(&page).len(), 1);
+    }
+
+    /// What a run's model was sent and answered is the owner's alone
+    /// (WO-060): a caller holding less than every grant the owner holds is
+    /// refused, whatever it asks, and the owner reads the run back.
+    #[test]
+    fn the_runs_traces_are_the_owners_alone() {
+        let dir = scratch("runs-traces");
+        let mut config = owner_config(Some(&dir.0.join("schedules").to_string_lossy()));
+        config.scheduler.trace = dir.0.join("schedules.trace");
+        let key = MasterKey::generate().unwrap();
+        let mut recorded = crate::run_trace::Recorder::default();
+        recorded.call(b"what is 37 x 41", Some((200, b"1517")), 1000, 1001);
+        crate::trace_store::TraceStore::of(&config, &key)
+            .unwrap()
+            .keep("run-a", Some(LOCAL_CHAT), 1000, recorded, 1000)
+            .unwrap();
+        let skills = Skills::load(&SkillConfig::disabled()).unwrap();
+        let ops = Ops::new(&config, &key, &skills, None, Arc::new(Bus::starting_at(1)));
+        let held: Vec<ScheduleGrant> = ops.owner_grants().into_iter().collect();
+        let owner = caller(&held);
+        let mut replies = Replies::default();
+        let run = crate::trace_store::run_name("run-a", 1000);
+        let ops_asked = [
+            RunsOp::List,
+            RunsOp::Trace {
+                run: run.clone(),
+                from: 0,
+            },
+            RunsOp::Call {
+                run,
+                position: 0,
+                side: hatchling_core::ui::CallSide::Request,
+                part: 0,
+            },
+        ];
+        for partial in [caller(held.get(..1).unwrap_or_default()), caller(&[])] {
+            for op in &ops_asked {
+                let action = UiAction::ManageRuns { op: op.clone() };
+                assert_eq!(
+                    ops.handle(&partial, &action, &mut replies),
+                    not_granted(),
+                    "{op:?}"
+                );
+            }
+        }
+        let (listed, served) = ops.handle(
+            &owner,
+            &UiAction::ManageRuns { op: RunsOp::List },
+            &mut replies,
+        );
+        assert_eq!(served, ApiOutcome::Served);
+        assert!(
+            matches!(&listed, UiActionResult::Runs { outcome: hatchling_core::ui::RunsResult::Listed { runs } } if runs.len() == 1),
+            "{listed:?}"
+        );
+        let asked = UiAction::ManageRuns {
+            op: ops_asked.last().unwrap().clone(),
+        };
+        assert_eq!(
+            ops.handle(&owner, &asked, &mut replies),
+            (
+                UiActionResult::Runs {
+                    outcome: hatchling_core::ui::RunsResult::Part {
+                        part: 0,
+                        parts: 1,
+                        bytes: 15,
+                        data: String::from("d2hhdCBpcyAzNyB4IDQx"),
+                    }
+                },
+                ApiOutcome::Served
+            )
+        );
     }
 
     /// The Ideas page is the owner's too: only they manage it, and only

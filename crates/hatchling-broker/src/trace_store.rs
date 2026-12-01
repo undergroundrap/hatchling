@@ -10,7 +10,7 @@
 //!   of bodies, and the store the last [`MAX_RUNS`] runs from the last
 //!   [`MAX_AGE_SECS`], the oldest pruned first, each time one is kept.
 //! - **The owner's alone:** read only through the local API's owner-only
-//!   action (WO-060 slice 2); no session op reaches it.
+//!   `manage_runs` ([`handle`]); no session op reaches it.
 //! - **Forgotten with its conversation:** a new conversation forgets the
 //!   traces of its chat's runs from before it ([`TraceStore::forget_chat_before`]).
 //! - **Not in backups:** a trace is for looking into a run, not for
@@ -18,6 +18,10 @@
 
 use std::path::Path;
 
+use base64::Engine as _;
+use hatchling_core::ui::{
+    CallSide, RunsOp, RunsResult, TRACE_CALLS_PAGE, TRACE_PART_BYTES, TracedCall, TracedRun,
+};
 use hatchling_vault::{OpensStores, SealedVault, Store};
 use serde::{Deserialize, Serialize};
 
@@ -39,6 +43,12 @@ pub struct Listed {
     pub chat: Option<String>,
     /// When it started, in Unix seconds.
     pub started: i64,
+    /// How many model calls it made.
+    #[serde(default)]
+    pub calls: u32,
+    /// The bytes of the bodies kept.
+    #[serde(default)]
+    pub bytes: u64,
 }
 
 /// A run's head: what it is, and its calls.
@@ -94,6 +104,73 @@ fn body_key(run: &str, position: u32, side: &[u8]) -> String {
 #[must_use]
 pub fn run_name(cell: &str, started: i64) -> String {
     format!("{cell}@{started}")
+}
+
+/// The bytes of the bodies kept of `calls`.
+fn kept_bytes(calls: &[Call]) -> u64 {
+    calls
+        .iter()
+        .filter(|call| call.kept)
+        .map(|call| call.request_bytes.saturating_add(call.reply_bytes))
+        .fold(0, u64::saturating_add)
+}
+
+/// A kept run, as the owner is shown it.
+fn traced_run(listed: Listed) -> TracedRun {
+    TracedRun {
+        run: listed.run,
+        chat: listed.chat,
+        started: listed.started,
+        calls: listed.calls,
+        bytes: listed.bytes,
+    }
+}
+
+/// A call, as the owner is shown it.
+const fn traced_call(call: &Call) -> TracedCall {
+    TracedCall {
+        position: call.position,
+        started: call.started,
+        ended: call.ended,
+        status: call.status,
+        request_bytes: call.request_bytes,
+        reply_bytes: call.reply_bytes,
+        kept: call.kept,
+    }
+}
+
+/// Part `part` of `body`, each part [`TRACE_PART_BYTES`] but the last.
+/// An empty body is one empty part 0, of 0.
+fn part_of(body: &[u8], part: u32) -> RunsResult {
+    let size = usize::try_from(TRACE_PART_BYTES).unwrap_or(usize::MAX);
+    let parts = body.len().div_ceil(size);
+    let at = usize::try_from(part).unwrap_or(usize::MAX);
+    // A part starts inside the body; the one empty body has only part 0.
+    let chunk = match at.checked_mul(size).and_then(|start| body.get(start..)) {
+        Some(rest) if !rest.is_empty() || at == 0 => {
+            rest.get(..size.min(rest.len())).unwrap_or_default()
+        }
+        _ => return RunsResult::NotFound,
+    };
+    RunsResult::Part {
+        part,
+        parts: u32::try_from(parts).unwrap_or(u32::MAX),
+        bytes: u64::try_from(body.len()).unwrap_or(u64::MAX),
+        data: base64::engine::general_purpose::STANDARD.encode(chunk),
+    }
+}
+
+/// Answers the owner's `op` on their runs (WO-060) from the store
+/// `config` gives the broker, opened with `keys`. Only the owner's
+/// `manage_runs` calls it.
+pub fn handle(config: &crate::Config, keys: &dyn OpensStores, op: &RunsOp) -> RunsResult {
+    let Some(traces) = TraceStore::of(config, keys) else {
+        return RunsResult::Off;
+    };
+    traces.answer(op).unwrap_or_else(|error| {
+        tracing::warn!(%error, "the owner's runs couldn't be read");
+        RunsResult::Failed
+    })
 }
 
 fn failed(what: &str, error: &sealed_blobs::Failure) -> String {
@@ -152,6 +229,10 @@ impl<'k> TraceStore<'k> {
         let vault = self.vault()?;
         let run = run_name(cell, started);
         let (calls, bodies) = recorded.finish();
+        let (count, kept) = (
+            u32::try_from(calls.len()).unwrap_or(u32::MAX),
+            kept_bytes(&calls),
+        );
         for Bodies {
             position,
             request,
@@ -181,6 +262,8 @@ impl<'k> TraceStore<'k> {
             run,
             chat: chat.map(str::to_owned),
             started,
+            calls: count,
+            bytes: kept,
         });
         index.runs.sort_by_key(|listed| listed.started);
         Self::prune(&vault, &mut index, now);
@@ -284,6 +367,64 @@ impl<'k> TraceStore<'k> {
         }))
     }
 
+    /// The answer to the owner's `op`.
+    fn answer(&self, op: &RunsOp) -> Result<RunsResult, String> {
+        match op {
+            RunsOp::List => Ok(RunsResult::Listed {
+                runs: self.list()?.into_iter().rev().map(traced_run).collect(),
+            }),
+            RunsOp::Trace { run, from } => {
+                let Some(head) = self.head(run)? else {
+                    return Ok(RunsResult::NotFound);
+                };
+                let start = usize::try_from(*from).unwrap_or(usize::MAX);
+                let page = usize::try_from(TRACE_CALLS_PAGE).unwrap_or(usize::MAX);
+                let calls: Vec<_> = head
+                    .calls
+                    .iter()
+                    .skip(start)
+                    .take(page)
+                    .map(traced_call)
+                    .collect();
+                let end = start.saturating_add(calls.len());
+                let next = if end < head.calls.len() {
+                    u32::try_from(end).ok()
+                } else {
+                    None
+                };
+                Ok(RunsResult::Trace {
+                    run: TracedRun {
+                        run: run.clone(),
+                        chat: head.chat,
+                        started: head.started,
+                        calls: u32::try_from(head.calls.len()).unwrap_or(u32::MAX),
+                        bytes: kept_bytes(&head.calls),
+                    },
+                    calls,
+                    next,
+                })
+            }
+            RunsOp::Call {
+                run,
+                position,
+                side,
+                part,
+            } => {
+                let Some(head) = self.head(run)? else {
+                    return Ok(RunsResult::NotFound);
+                };
+                if !head.calls.iter().any(|call| call.position == *position) {
+                    return Ok(RunsResult::NotFound);
+                }
+                let body = self.bodies(run, *position)?.and_then(|bodies| match side {
+                    CallSide::Request => Some(bodies.request),
+                    CallSide::Reply => bodies.reply,
+                });
+                Ok(body.map_or(RunsResult::NotKept, |body| part_of(&body, *part)))
+            }
+        }
+    }
+
     /// Forgets the traces of `chat`'s runs that started before `before`,
     /// as a new conversation in that chat leaves them behind: their heads,
     /// bodies and listing. Background runs, and other chats', stay.
@@ -309,3 +450,7 @@ impl<'k> TraceStore<'k> {
 #[cfg(test)]
 #[path = "trace_store_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "trace_store_api_tests.rs"]
+mod api_tests;

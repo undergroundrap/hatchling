@@ -647,6 +647,10 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                 "type": "string"
             },
             {
+                "const": "manage_runs",
+                "type": "string"
+            },
+            {
                 "const": "give_code",
                 "type": "string"
             },
@@ -1100,6 +1104,18 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             },
             {
                 "const": "unknown-kind",
+                "type": "string"
+            }
+        ]
+    },
+    "CallSide": {
+        "oneOf": [
+            {
+                "const": "request",
+                "type": "string"
+            },
+            {
+                "const": "reply",
                 "type": "string"
             }
         ]
@@ -4121,6 +4137,206 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
         ],
         "type": "object"
     },
+    "RunsOp": {
+        "oneOf": [
+            {
+                "additionalProperties": false,
+                "properties": {
+                    "op": {
+                        "const": "list",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "op"
+                ],
+                "type": "object"
+            },
+            {
+                "additionalProperties": false,
+                "properties": {
+                    "from": {
+                        "minimum": 0,
+                        "type": "integer"
+                    },
+                    "op": {
+                        "const": "trace",
+                        "type": "string"
+                    },
+                    "run": {
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "op",
+                    "run"
+                ],
+                "type": "object"
+            },
+            {
+                "additionalProperties": false,
+                "properties": {
+                    "op": {
+                        "const": "call",
+                        "type": "string"
+                    },
+                    "part": {
+                        "minimum": 0,
+                        "type": "integer"
+                    },
+                    "position": {
+                        "minimum": 0,
+                        "type": "integer"
+                    },
+                    "run": {
+                        "type": "string"
+                    },
+                    "side": {
+                        "$ref": "#/$defs/CallSide"
+                    }
+                },
+                "required": [
+                    "op",
+                    "run",
+                    "position",
+                    "side"
+                ],
+                "type": "object"
+            }
+        ]
+    },
+    "RunsResult": {
+        "oneOf": [
+            {
+                "properties": {
+                    "result": {
+                        "const": "listed",
+                        "type": "string"
+                    },
+                    "runs": {
+                        "items": {
+                            "$ref": "#/$defs/TracedRun"
+                        },
+                        "type": "array"
+                    }
+                },
+                "required": [
+                    "result",
+                    "runs"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "calls": {
+                        "items": {
+                            "$ref": "#/$defs/TracedCall"
+                        },
+                        "type": "array"
+                    },
+                    "next": {
+                        "minimum": 0,
+                        "type": [
+                            "integer",
+                            "null"
+                        ]
+                    },
+                    "result": {
+                        "const": "trace",
+                        "type": "string"
+                    },
+                    "run": {
+                        "$ref": "#/$defs/TracedRun"
+                    }
+                },
+                "required": [
+                    "result",
+                    "run",
+                    "calls"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "bytes": {
+                        "minimum": 0,
+                        "type": "integer"
+                    },
+                    "data": {
+                        "type": "string"
+                    },
+                    "part": {
+                        "minimum": 0,
+                        "type": "integer"
+                    },
+                    "parts": {
+                        "minimum": 0,
+                        "type": "integer"
+                    },
+                    "result": {
+                        "const": "part",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result",
+                    "part",
+                    "parts",
+                    "bytes",
+                    "data"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "result": {
+                        "const": "not_found",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "result": {
+                        "const": "not_kept",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "result": {
+                        "const": "off",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "result": {
+                        "const": "failed",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result"
+                ],
+                "type": "object"
+            }
+        ]
+    },
     "ScheduleGrant": {
         "oneOf": [
             {
@@ -6215,6 +6431,79 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             }
         ]
     },
+    "TracedCall": {
+        "properties": {
+            "ended": {
+                "type": "integer"
+            },
+            "kept": {
+                "type": "boolean"
+            },
+            "position": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "reply_bytes": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "request_bytes": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "started": {
+                "type": "integer"
+            },
+            "status": {
+                "maximum": 65535,
+                "minimum": 0,
+                "type": [
+                    "integer",
+                    "null"
+                ]
+            }
+        },
+        "required": [
+            "position",
+            "started",
+            "ended",
+            "request_bytes",
+            "reply_bytes",
+            "kept"
+        ],
+        "type": "object"
+    },
+    "TracedRun": {
+        "properties": {
+            "bytes": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "calls": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "chat": {
+                "type": [
+                    "string",
+                    "null"
+                ]
+            },
+            "run": {
+                "type": "string"
+            },
+            "started": {
+                "type": "integer"
+            }
+        },
+        "required": [
+            "run",
+            "started",
+            "calls",
+            "bytes"
+        ],
+        "type": "object"
+    },
     "UiAction": {
         "oneOf": [
             {
@@ -6790,6 +7079,22 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                     },
                     "op": {
                         "$ref": "#/$defs/ReviewOp"
+                    }
+                },
+                "required": [
+                    "action",
+                    "op"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "action": {
+                        "const": "manage_runs",
+                        "type": "string"
+                    },
+                    "op": {
+                        "$ref": "#/$defs/RunsOp"
                     }
                 },
                 "required": [
@@ -7566,6 +7871,22 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                     },
                     "result": {
                         "const": "review",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result",
+                    "outcome"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "outcome": {
+                        "$ref": "#/$defs/RunsResult"
+                    },
+                    "result": {
+                        "const": "runs",
                         "type": "string"
                     }
                 },
