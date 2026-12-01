@@ -1665,6 +1665,33 @@ mod tests {
         }
     }
 
+    /// A run is told whether its model passed the capability probe, as
+    /// the broker remembers it (WO-061).
+    #[test]
+    fn a_run_is_told_whether_its_model_passed_the_probe() {
+        let _held = crate::probe_memory::TESTS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut config = config();
+        config.scheduler.model_endpoint = Some(String::from("http://localhost:11434/v1"));
+        config.scheduler.model_name = Some(String::from("told-model"));
+        assert_eq!(
+            scheduled_run(&config, &request(Vec::new())).model_probed,
+            None
+        );
+        let model = crate::probe_memory::Model::of(
+            "http://localhost:11434/v1",
+            "told-model",
+            config.scheduler.model_reasoning,
+        )
+        .unwrap();
+        crate::probe_memory::remember(&model, Timestamp::now().as_second(), false);
+        assert_eq!(
+            scheduled_run(&config, &request(Vec::new())).model_probed,
+            Some(false)
+        );
+    }
+
     #[test]
     fn a_run_cell_is_told_what_its_request_is_a_chat_turn_included() {
         let config = config();

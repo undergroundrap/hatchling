@@ -196,6 +196,16 @@ fn ready_cell_with_reasoning(
     broker: &FixtureBroker,
     model_reasoning: hatchling_core::ModelReasoning,
 ) -> Cell<Ready> {
+    ready_cell_with(broker, model_reasoning, None)
+}
+
+/// A ready cell, its model asked with `model_reasoning`, told by the broker
+/// whether its model passed the probe (`model_probed`, WO-061).
+fn ready_cell_with(
+    broker: &FixtureBroker,
+    model_reasoning: hatchling_core::ModelReasoning,
+    model_probed: Option<bool>,
+) -> Cell<Ready> {
     let uid = rustix::process::getuid().as_raw();
     let config = Config {
         cell_id: "cell-local".parse().unwrap(),
@@ -207,7 +217,7 @@ fn ready_cell_with_reasoning(
         model_max_steps: 10,
         model_context_window: None,
         model_reasoning,
-        model_probed: None,
+        model_probed,
         run_subagent: false,
         run_chat: false,
         run_history: Vec::new(),
@@ -893,6 +903,58 @@ fn a_model_misusing_tools_or_failing_midway_is_named() {
         .unwrap_err();
     assert!(matches!(error, Error::ModelCutOff(_)), "got {error:?}");
     assert_eq!(error.run_failure(), Some(RunFailure::OutOfRoom));
+}
+
+/// A run told its model passed the probe doesn't ask it again: its first
+/// request is the task, with `max_tokens` as the probe that passed carried
+/// it (WO-061). A run told nothing asks first.
+#[test]
+fn a_run_told_its_model_passed_asks_no_probe() {
+    for (probed, bounded) in [(Some(true), true), (Some(false), false)] {
+        let server = LocalServer::start(vec![text_reply("no probe")]);
+        let broker = local_broker("probed", server.port);
+        let cell = ready_cell_with(
+            &broker,
+            hatchling_core::ModelReasoning::ProviderDefault,
+            probed,
+        );
+        let result = cell
+            .run_task(
+                hatchling_agent::PromptKind::Worker,
+                String::from("hello"),
+                local_provider(server.port),
+                2,
+            )
+            .unwrap();
+        assert_eq!(result.answer, "no probe");
+        let seen = server.seen();
+        assert_eq!(seen.len(), 1, "{probed:?}");
+        let first = seen.first().unwrap();
+        assert!(!is_probe(first), "{probed:?}");
+        assert_eq!(
+            first.body.get("max_tokens").is_some(),
+            bounded,
+            "{probed:?}"
+        );
+    }
+    let server = LocalServer::start(vec![probe_reply(), text_reply("asked")]);
+    let broker = local_broker("unprobed", server.port);
+    let cell = ready_cell_with(
+        &broker,
+        hatchling_core::ModelReasoning::ProviderDefault,
+        None,
+    );
+    cell.run_task(
+        hatchling_agent::PromptKind::Worker,
+        String::from("hello"),
+        local_provider(server.port),
+        2,
+    )
+    .unwrap();
+    assert!(
+        is_probe(server.seen().first().unwrap()),
+        "told nothing, it asks"
+    );
 }
 
 #[test]

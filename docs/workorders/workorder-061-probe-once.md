@@ -1,6 +1,6 @@
 # WO-061: Check that a model calls tools once, not before every run
 
-**Status:** QUEUED
+**Status:** CLOSED
 **Area:** `crates/hatchling-broker` (the egress relay, run launch), `crates/hatchling-agent` and `crates/hatchling-model` (the capability probe)
 **Issue:** [#903](https://github.com/undergroundrap/hatchling/issues/903)
 **Trust boundary:** yes <!-- the broker tells a cell something at launch, from what it forwarded -->
@@ -35,26 +35,26 @@ WO-060's traces put a number on it ([evidence](../evidence/wo060-runs-api.md)). 
 
 ## Acceptance criteria
 
-- [ ] The first run of a model on a server probes it; the next runs of the same model, server and thinking setting don't, as their traces show.
-- [ ] A pass is noted only from a probe the broker forwarded and the model's own reply calling the probe tool: a cell can't make a pass by what it sends, by a reply it fakes, or by a probe that a model answered in text.
-- [ ] Switching the model or its server probes again, and so does a run after one that failed because the model doesn't call tools, misused them, or said nothing.
-- [ ] A pass lasts at most 24 hours, and none outlives the broker.
-- [ ] A server that refused `max_tokens` on the probe is still asked without it by a run that skipped the probe.
-- [ ] Measured on the side install with traces: the probe's time saved per run, recorded in the evidence.
+- [x] The first run of a model on a server probes it; the next runs of the same model, server and thinking setting don't, as their traces show. *On the side install, only the first of 10 traced runs began with the probe ([evidence](../evidence/wo061-probe-once.md)); `a_run_told_its_model_passed_asks_no_probe`.*
+- [x] A pass is noted only from a probe the broker forwarded and the model's own reply calling the probe tool: a cell can't make a pass by what it sends, by a reply it fakes, or by a probe that a model answered in text. *`nothing_but_the_probe_answered_by_its_tool_is_a_pass` and its 11 cases; 7 hand-breaks.*
+- [x] Switching the model or its server probes again, and so does a run after one that failed because the model doesn't call tools, misused them, or said nothing. *Keyed by server, model and thinking setting (`a_probe_its_model_passed_is_noted_with_its_bound`); `a_run_its_model_failed_forgets_the_models_pass`, `a_failure_forgets_its_models_passes_and_a_launch_is_told`.*
+- [x] A pass lasts at most 24 hours, and none outlives the broker. *`a_pass_lasts_a_day`; kept in a process-wide map, never on disk.*
+- [x] A server that refused `max_tokens` on the probe is still asked without it by a run that skipped the probe. *`a_run_told_its_model_passed_asks_as_the_probe_did`, `a_run_told_its_model_passed_asks_no_probe` (unbounded).*
+- [x] Measured on the side install with traces: the probe's time saved per run, recorded in the evidence. *Median 5.7 s to 3.2 s for a one-sentence question, 6.2 s to 3.0 s for 37 × 41 ([evidence](../evidence/wo061-probe-once.md)).*
 
 ## Gates
 
 All must pass before the WO closes:
 
-- [ ] `bash scripts/check.sh` green (fmt, clippy with `-D warnings`, build, tests, seed check, `cargo deny`), on the pinned toolchain (`rust-toolchain.toml`) **and** the 1.85.0 MSRV (`RUSTUP_TOOLCHAIN=1.85.0 bash scripts/check.sh`).
-- [ ] Real-cell tests ran rather than skipped: the gate run with `HATCHLING_REQUIRE_CELL=1`, on a Linux 5.11+ kernel with unprivileged user namespaces (or WSL2).
-- [ ] **Mutation, kill floor 1.0:** `scripts/mutant-run.sh --base <base commit> -- <each changed .rs file>`. Every surviving mutant is killed by a new test, or proven equivalent in writing in `.cargo/mutants.toml`.
-- [ ] **The security fix rules** (CONTRIBUTING.md#security-fixes): the attack named (a cell skipping the probe for a model that can't call tools), each defense hand-broken, and its boundary proven.
-- [ ] Docs that describe the changed behavior are updated in the same change.
+- [x] `bash scripts/check.sh` green (fmt, clippy with `-D warnings`, build, tests, seed check, `cargo deny`), on the pinned toolchain (`rust-toolchain.toml`) **and** the 1.85.0 MSRV (`RUSTUP_TOOLCHAIN=1.85.0 bash scripts/check.sh`). *The sandbox pre-flight on both toolchains, and CI's `gate (1.98.1)` and `gate (1.85.0)` on this pull request.*
+- [x] Real-cell tests ran rather than skipped: the gate run with `HATCHLING_REQUIRE_CELL=1`, on a Linux 5.11+ kernel with unprivileged user namespaces (or WSL2). *The sandbox gate, WSL2.*
+- [x] **Mutation, kill floor 1.0:** `scripts/mutant-run.sh --base <base commit> -- <each changed .rs file>`. Every surviving mutant is killed by a new test, or proven equivalent in writing in `.cargo/mutants.toml`. *`cargo mutants --in-diff`: 83 mutants, 0 missed, none excluded.*
+- [x] **The security fix rules** (CONTRIBUTING.md#security-fixes): the attack named (a cell skipping the probe for a model that can't call tools), each defense hand-broken, and its boundary proven. *The threat model above; 13 hand-breaks caught.*
+- [x] Docs that describe the changed behavior are updated in the same change. *`docs/model-thinking.md` (the capability probe, once a day), `docs/arch/trust-boundary.md`.*
 
 ## Evidence
 
-Filled in at close.
+[wo061-probe-once.md](../evidence/wo061-probe-once.md).
 
 ## Notes
 
