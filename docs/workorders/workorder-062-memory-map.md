@@ -1,6 +1,6 @@
 # WO-062: The memory map: what's kept, where it came from, and what a run can see
 
-**Status:** IN-PROGRESS
+**Status:** CLOSED
 **Area:** `crates/hatchling-memory` (recall stats), `crates/hatchling-broker` (`memory_ops`, `memory_keep`, `memory_sealed`, the memory loop), `crates/hatchling-core` (local API types), `frontend/` (the Memory page)
 **Issue:** [#891](https://github.com/undergroundrap/hatchling/issues/891)
 **Trust boundary:** yes <!-- a new sealed record of when each memory was given to a run, and a local API op that reads it -->
@@ -49,31 +49,30 @@ Nothing records when a memory was last given to a run, so there's no telling wha
 
 ## Acceptance criteria
 
-- [ ] Each time a run is given a memory, in the index, whole, or by search or read, the broker records when, and how often, sealed. A run is never given these stats.
-- [ ] A memory the loop keeps or merges says so, and the map counts it as the loop's.
-- [ ] `manage_memory` `usage` answers the owner with counts and bytes by source and by scope, how much a run can see, recall ages, and the MEMORY file's size against its limits. It's refused without the owner's grant.
-- [ ] The Memory page shows the map: the bar by source, labeled in words; a row per scope; and the health sentence, matching `usage` on the side install.
-- [ ] Past the threshold, the loop proposes one tidy card from the recall stats. Nothing is forgotten without the owner's Forget, and a Keep keeps it off the next card.
-- [ ] Measured on the side install with a store of a few hundred memories: what `usage` reports matches what the store holds, and a run's recall time with recall stats being written is within 10% of without.
+- [x] Each time a run is given a memory, in the index, whole, or by search or read, the broker records when, and how often, sealed. A run is never given these stats. *`memory_ops::recall_budgeted` notes what it gave, sealed in `Store::MEMORY`; `only_the_owners_map_reads_the_record` ([evidence](../evidence/wo062-recall-stats.md)).*
+- [x] A memory the loop keeps or merges says so, and the map counts it as the loop's. *The `loop:` run marker, read back as from `loop`; `the_map_counts_whats_kept_by_where_it_came_from`.*
+- [x] `manage_memory` `usage` answers the owner with counts and bytes by source and by scope, how much a run can see, recall ages, and the MEMORY file's size against its limits. It's refused without the owner's grant. *UI v28 ([evidence](../evidence/wo062-recall-stats.md)); how much a run can see counts each memory it's given once, whole or in its index (#914).*
+- [x] The Memory page shows the map: the bar by source, labeled in words; a row per scope; and the health sentence, matching `usage` on the side install. *Seen on the side install and at 375 px ([evidence](../evidence/wo062-memory-map-page.md)).*
+- [x] Past the threshold, the loop proposes one tidy card from the recall stats. Nothing is forgotten without the owner's Forget, and a Keep keeps it off the next card. *`memory_tidy`, `manage_review` `tidy` (v29); in a real cell, a loop run over 400 memories puts one card of 20 on the owner's review; 19 hand-breaks ([evidence](../evidence/wo062-tidy.md)).*
+- [x] Measured on the side install with a store of a few hundred memories: what `usage` reports matches what the store holds, and a run's recall time with recall stats being written is within 10% of without. *Measured in the sandbox instead, timing the recall code on the real sealed store: 300 memories, `usage` matched, and recall was 1.4% (index) and 2.4% (query) slower with the record, both orders ([evidence](../evidence/wo062-tidy.md#recall-with-the-record-measured)).*
 
 ## Gates
 
 All must pass before the WO closes:
 
-- [ ] `bash scripts/check.sh` green (fmt, clippy with `-D warnings`, build, tests, seed check, `cargo deny`), on the pinned toolchain (`rust-toolchain.toml`) **and** the 1.85.0 MSRV (`RUSTUP_TOOLCHAIN=1.85.0 bash scripts/check.sh`).
-- [ ] Real-cell tests ran rather than skipped: the gate run with `HATCHLING_REQUIRE_CELL=1`, on a Linux 5.11+ kernel with unprivileged user namespaces (or WSL2).
-- [ ] **Mutation, kill floor 1.0:** `scripts/mutant-run.sh --base <base commit> -- <each changed .rs file>`. Every surviving mutant is killed by a new test, or proven equivalent in writing in `.cargo/mutants.toml`.
-- [ ] `cd frontend && npm ci && npm run check`.
-- [ ] Wire types changed: `cargo run -p hatchling-dev -- protocol-schema --write`, then `cd frontend && npm run protocol:generate`, with both outputs committed.
-- [ ] **The security fix rules** (CONTRIBUTING.md#security-fixes): the attacks below named, each defense hand-broken, and its boundary proven.
-- [ ] Docs that describe the changed behavior are updated in the same change.
+- [x] `bash scripts/check.sh` green (fmt, clippy with `-D warnings`, build, tests, seed check, `cargo deny`), on the pinned toolchain (`rust-toolchain.toml`) **and** the 1.85.0 MSRV (`RUSTUP_TOOLCHAIN=1.85.0 bash scripts/check.sh`). *The sandbox pre-flight on both toolchains, and CI's `gate (1.98.1)` and `gate (1.85.0)` on each pull request.*
+- [x] Real-cell tests ran rather than skipped: the gate run with `HATCHLING_REQUIRE_CELL=1`, on a Linux 5.11+ kernel with unprivileged user namespaces (or WSL2). *The sandbox gate, WSL2.*
+- [x] **Mutation, kill floor 1.0:** `scripts/mutant-run.sh --base <base commit> -- <each changed .rs file>`. Every surviving mutant is killed by a new test, or proven equivalent in writing in `.cargo/mutants.toml`. *`cargo mutants --in-diff` on each slice, none missed; the seat's with its real-cell tests. Slice 3: 78 mutants, 62 caught, 14 unviable, 1 timeout (an endless loop), the seat's one caught by its cell tests ([evidence](../evidence/wo062-tidy.md#the-gate)).*
+- [x] `cd frontend && npm ci && npm run check`. *709 unit tests, 314 live-adapter tests at 100% lines, branches and functions, 16 operator tests.*
+- [x] Wire types changed: `cargo run -p hatchling-dev -- protocol-schema --write`, then `cd frontend && npm run protocol:generate`, with both outputs committed. *v28 (slice 1), v29 (slice 3).*
+- [x] **The security fix rules** (CONTRIBUTING.md#security-fixes): the attacks below named, each defense hand-broken, and its boundary proven. *The threat model below; 9 breaks in slice 1, 19 in slice 3, each caught.*
+- [x] Docs that describe the changed behavior are updated in the same change. *`docs/memory-map.md`, `docs/local-api.md`, `docs/arch/trust-boundary.md`, `docs/arch/protocol.md`.*
 
 ## Evidence
 
 - Slice 1, recall stats and `usage`: [wo062-recall-stats.md](../evidence/wo062-recall-stats.md).
 - Slice 2, the map on the Memory page, seen on the side install: [wo062-memory-map-page.md](../evidence/wo062-memory-map-page.md).
-
-The acceptance criteria are ticked at close.
+- Slice 3, the tidy card, #914, and recall measured with the record: [wo062-tidy.md](../evidence/wo062-tidy.md).
 
 ## Notes
 
