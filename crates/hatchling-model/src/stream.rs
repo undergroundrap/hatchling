@@ -26,10 +26,7 @@ const ERROR_SAID: usize = 300;
 /// or a comment line, never with `{`.
 #[must_use]
 pub fn is_stream(body: &[u8]) -> bool {
-    let start = body
-        .iter()
-        .position(|byte| !byte.is_ascii_whitespace())
-        .map_or(&[][..], |at| &body[at..]);
+    let start = body.trim_ascii_start();
     [&b"data:"[..], b":", b"event:", b"id:", b"retry:"]
         .iter()
         .any(|field| start.starts_with(field))
@@ -226,7 +223,10 @@ impl Reply {
             }
             None => return Err(bad("a streamed reply has too many tool calls")),
         };
-        let (_, call) = &mut self.calls[place];
+        let (_, call) = self
+            .calls
+            .get_mut(place)
+            .ok_or_else(|| bad("a streamed reply lost its place"))?;
         if let Some(id) = id {
             call.id.get_or_insert_with(|| id.to_owned());
         }

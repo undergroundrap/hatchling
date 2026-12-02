@@ -2114,15 +2114,12 @@ mod tests {
         // that (#926).
         for status in [400, 401, 402, 403, 404, 422, 429, 499, 600] {
             let written = matches!(status, 400 | 422);
-            let refused = if written {
-                Script::of(&[Err(status), Err(status), Ok(SAID)])
-            } else {
-                Script::of(&[Err(status), Ok(SAID)])
-            };
+            // A status that isn't asked again never reaches the second.
+            let refused = Script::of(&[Err(status), Err(status), Ok(SAID)]);
             let said = ask(&scripted(&refused));
             let named = |reason: &String| reason.contains(&status.to_string());
             assert!(
-                if matches!(status, 400 | 422) {
+                if written {
                     matches!(&said, Err(LoopError::RequestRefused(reason)) if named(reason))
                 } else if matches!(status, 401..=403) {
                     matches!(&said, Err(LoopError::KeyRefused(reason)) if named(reason))
@@ -2606,10 +2603,10 @@ mod tests {
 
     /// `events` as a server streams them, ended by `[DONE]`.
     fn streamed(events: &[Value]) -> String {
-        let mut body = String::new();
-        for event in events {
-            body.push_str(&format!("data: {event}\n\n"));
-        }
+        let body: String = events
+            .iter()
+            .map(|event| format!("data: {event}\n\n"))
+            .collect();
         body + "data: [DONE]\n\n"
     }
 
@@ -2621,16 +2618,13 @@ mod tests {
         let provider = scripted(&script);
         provider.verify_capabilities().unwrap();
         ask(&provider).unwrap();
-        let bodies = script.bodies.lock().unwrap();
+        let bodies = script.bodies.lock().unwrap().clone();
+        let (probe, task) = (bodies.first().unwrap(), bodies.get(1).unwrap());
+        assert_eq!(probe.get("stream"), None, "the probe asked for a stream");
+        assert_eq!(probe.get("stream_options"), None);
+        assert_eq!(task.get("stream"), Some(&json!(true)));
         assert_eq!(
-            bodies[0].get("stream"),
-            None,
-            "the probe asked for a stream"
-        );
-        assert_eq!(bodies[0].get("stream_options"), None);
-        assert_eq!(bodies[1].get("stream"), Some(&json!(true)));
-        assert_eq!(
-            bodies[1].get("stream_options"),
+            task.get("stream_options"),
             Some(&json!({"include_usage": true}))
         );
     }
@@ -2656,9 +2650,11 @@ mod tests {
         assert_eq!(provider.spent(), 9, "the stream's usage was counted");
         match ask(&provider).unwrap() {
             ModelAction::ToolCalls(calls) => {
-                assert_eq!(calls.len(), 1);
-                assert_eq!(calls[0].name, "read");
-                assert_eq!(calls[0].arguments, json!({"path": "a"}));
+                let [call] = calls.as_slice() else {
+                    panic!("{calls:?}")
+                };
+                assert_eq!(call.name, "read");
+                assert_eq!(call.arguments, json!({"path": "a"}));
             }
             other => panic!("{other:?}"),
         }
