@@ -327,6 +327,7 @@ body.has-artifact-dock .page { width: 100%; margin-inline: auto; }
     color: var(--muted-on-card);
 }
 
+.model-group .model-thinking,
 .model-group .model-switch {
     margin-top: 14px;
     padding-top: 14px;
@@ -336,6 +337,16 @@ body.has-artifact-dock .page { width: 100%; margin-inline: auto; }
 .model-foot .feed-prompt-actions {
     flex: none;
     margin: 0;
+}
+
+/* The thinking note is long: it keeps a readable width, and its way back
+   goes under it when the two don't fit side by side (WO-063). */
+.model-thinking .model-foot {
+    flex-wrap: wrap;
+}
+
+.model-thinking .model-hint {
+    flex: 1 1 240px;
 }
 
 @media (max-width: 520px) {

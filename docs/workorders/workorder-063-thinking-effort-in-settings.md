@@ -1,6 +1,6 @@
 # WO-063: Thinking effort, chosen in Settings
 
-**Status:** IN-PROGRESS
+**Status:** CLOSED
 **Area:** `crates/hatchling-broker` (`model_choice`, the run launch, `api_ops`), `crates/hatchling-core` (local API types), `frontend/` (Settings, the model picker)
 **Issue:** [#877](https://github.com/undergroundrap/hatchling/issues/877)
 **Trust boundary:** yes <!-- a local API action that changes what every run sends to the model's server -->
@@ -36,11 +36,11 @@ Every request then carries it as `reasoning.effort`. But only the operator can s
 
 ## Acceptance criteria
 
-- [ ] The owner chooses an effort for the model in use in Settings. The next run's requests carry it as `reasoning.effort` (or off), as its trace shows (WO-060). Choosing none goes back to the operator's.
-- [ ] A choice is kept for its server and model. Switching model or server uses that one's own choice, or the operator's. Each change takes effect from the next run, with no restart.
-- [ ] Only the owner can choose: `set_model_reasoning` from anything else is refused `not_granted`, and nothing a cell sends can change it. A kept file that isn't a valid choice is ignored, said in the broker's log, and the operator's setting is used.
-- [ ] A model that refuses the chosen effort ends the run saying which setting to change; the chat says so in plain words.
-- [ ] Measured on the side install with a hosted model through OpenRouter:
+- [x] The owner chooses an effort for the model in use in Settings. The next run's requests carry it as `reasoning.effort` (or off), as its trace shows (WO-060). Choosing none goes back to the operator's. *Every measured run's trace carried the effort chosen ([evidence](../evidence/wo063-thinking-effort.md)); `a_run_thinks_as_the_owner_chose`; the Settings control's tests.*
+- [x] A choice is kept for its server and model. Switching model or server uses that one's own choice, or the operator's. Each change takes effect from the next run, with no restart. *`the_owner_chooses_how_hard_each_model_thinks`, `a_subagent_calls_the_model_in_use_as_the_owner_chose`; on the side install each choice took effect at the next run.*
+- [x] Only the owner can choose: `set_model_reasoning` from anything else is refused `not_granted`, and nothing a cell sends can change it. A kept file that isn't a valid choice is ignored, said in the broker's log, and the operator's setting is used. *`only_the_owner_chooses_how_hard_the_model_thinks`; the corrupt-file case in `the_owner_chooses_how_hard_each_model_thinks`; hand-break "anyone may choose".*
+- [x] A model that refuses the chosen effort ends the run saying which setting to change; the chat says so in plain words. *Live: GLM 5.4 refused off, and the chat said which setting to change ([evidence](../evidence/wo063-thinking-effort.md)); `a_server_that_refuses_the_request_is_said_as_refusing_it`, `a_task_request_refused_mid_run_is_said_as_refused`.*
+- [x] Measured on the side install with a hosted model through OpenRouter (*DeepSeek V4.1 Flash, low and high, five runs each, in both orders: median thinking tokens 70 and 96; GLM 5.4 off, refused with the message ([evidence](../evidence/wo063-thinking-effort.md))*):
   - two levels, one task, five runs each;
   - the trace's thinking tokens and the time, for each;
   - and off on a model that refuses it, showing the message.
@@ -49,18 +49,18 @@ Every request then carries it as `reasoning.effort`. But only the operator can s
 
 All must pass before the WO closes:
 
-- [ ] `bash scripts/check.sh` green (fmt, clippy with `-D warnings`, build, tests, seed check, `cargo deny`), on the pinned toolchain (`rust-toolchain.toml`) **and** the 1.85.0 MSRV (`RUSTUP_TOOLCHAIN=1.85.0 bash scripts/check.sh`).
-- [ ] Real-cell tests ran rather than skipped: the gate run with `HATCHLING_REQUIRE_CELL=1`, on a Linux 5.11+ kernel with unprivileged user namespaces (or WSL2).
-- [ ] **Mutation, kill floor 1.0:** `scripts/mutant-run.sh --base <base commit> -- <each changed .rs file>`. Every surviving mutant is killed by a new test, or proven equivalent in writing in `.cargo/mutants.toml`.
-- [ ] `cd frontend && npm ci && npm run check`.
-- [ ] Wire types changed: `cargo run -p hatchling-dev -- protocol-schema --write`, then `cd frontend && npm run protocol:generate`, with both outputs committed.
-- [ ] **The security fix rules** (CONTRIBUTING.md#security-fixes): the attacks below named, each defense hand-broken, and its boundary proven.
-- [ ] Docs that describe the changed behavior are updated in the same change.
-- [ ] Before each pull request, a fresh-context review of its diff for edge cases, and the gated tree equal to the pull request's (#917's lesson).
+- [x] `bash scripts/check.sh` green (fmt, clippy with `-D warnings`, build, tests, seed check, `cargo deny`), on the pinned toolchain (`rust-toolchain.toml`) **and** the 1.85.0 MSRV (`RUSTUP_TOOLCHAIN=1.85.0 bash scripts/check.sh`). *The sandbox pre-flight on both toolchains, and CI's `gate (1.98.1)` and `gate (1.85.0)` on each pull request.*
+- [x] Real-cell tests ran rather than skipped: the gate run with `HATCHLING_REQUIRE_CELL=1`, on a Linux 5.11+ kernel with unprivileged user namespaces (or WSL2). *The sandbox gates, WSL2.*
+- [x] **Mutation, kill floor 1.0:** `scripts/mutant-run.sh --base <base commit> -- <each changed .rs file>`. Every surviving mutant is killed by a new test, or proven equivalent in writing in `.cargo/mutants.toml`. *`cargo mutants --in-diff` on #924 and #925, none surviving; the agent's run with its integration tests. Slice 2 changed no Rust.*
+- [x] `cd frontend && npm ci && npm run check`. *716 unit tests, 316 live-adapter tests at 100%.*
+- [x] Wire types changed: `cargo run -p hatchling-dev -- protocol-schema --write`, then `cd frontend && npm run protocol:generate`, with both outputs committed. *v30, in #924.*
+- [x] **The security fix rules** (CONTRIBUTING.md#security-fixes): the attacks below named, each defense hand-broken, and its boundary proven. *The threat model below; 9 hand-breaks in #924 and 7 in #925, each caught.*
+- [x] Docs that describe the changed behavior are updated in the same change. *`docs/local-api.md`, `docs/model-thinking.md`, `docs/arch/protocol.md`.*
+- [x] Before each pull request, a fresh-context review of its diff for edge cases, and the gated tree equal to the pull request's (#917's lesson). *Each review's findings, and each pull request's gated tree, in the evidence.*
 
 ## Evidence
 
-Filled in at close.
+[wo063-thinking-effort.md](../evidence/wo063-thinking-effort.md).
 
 ## Notes
 
