@@ -102,7 +102,7 @@ WO-002 to WO-011 come from the pre-launch review of the trust boundary: see [Kno
 | [060](workorder-060-the-model-trace.md) | The model trace: what each run's model saw and said, sealed and the owner's | yes | CLOSED |
 | [061](workorder-061-probe-once.md) | Check that a model calls tools once, not before every run | yes | CLOSED |
 | [062](workorder-062-memory-map.md) | The memory map: what's kept, where it came from, and what a run can see | yes | CLOSED |
-| [063](workorder-063-thinking-effort-in-settings.md) | Thinking effort, chosen in Settings | yes | IN-PROGRESS |
+| [063](workorder-063-thinking-effort-in-settings.md) | Thinking effort, chosen in Settings | yes | CLOSED |
 
 ## Candidates
 
