@@ -862,6 +862,11 @@
           "type": "string"
         },
         {
+          "const": "set_model_reasoning",
+          "description": "[`UiAction::SetModelReasoning`].",
+          "type": "string"
+        },
+        {
           "const": "switch_model_server",
           "description": "[`UiAction::SwitchModelServer`].",
           "type": "string"
@@ -6900,6 +6905,51 @@
       ],
       "type": "object"
     },
+    "ModelReasoning": {
+      "description": "Thinking behavior requested from an OpenAI-compatible endpoint.",
+      "oneOf": [
+        {
+          "const": "provider-default",
+          "description": "Leave the request unchanged and let the provider choose.",
+          "type": "string"
+        },
+        {
+          "const": "disabled",
+          "description": "Send `reasoning: {\"enabled\": false, \"effort\": \"none\"}`; an endpoint\nmay refuse it.",
+          "type": "string"
+        },
+        {
+          "const": "minimal",
+          "description": "Send `reasoning: {\"effort\": \"minimal\"}` (#877): the least thinking\nthe model does at all. The levels below ask for more, in order. A\nprovider maps one it doesn't take to the nearest it does; some local\nmodels think the same at every level.",
+          "type": "string"
+        },
+        {
+          "const": "low",
+          "description": "Send `reasoning: {\"effort\": \"low\"}` (#877).",
+          "type": "string"
+        },
+        {
+          "const": "medium",
+          "description": "Send `reasoning: {\"effort\": \"medium\"}` (#877).",
+          "type": "string"
+        },
+        {
+          "const": "high",
+          "description": "Send `reasoning: {\"effort\": \"high\"}` (#877).",
+          "type": "string"
+        },
+        {
+          "const": "xhigh",
+          "description": "Send `reasoning: {\"effort\": \"xhigh\"}` (#877).",
+          "type": "string"
+        },
+        {
+          "const": "max",
+          "description": "Send `reasoning: {\"effort\": \"max\"}` (#877): the most the provider\noffers.",
+          "type": "string"
+        }
+      ]
+    },
     "ModelServer": {
       "description": "A model's server the operator set up, and the model they set on it.",
       "properties": {
@@ -6973,6 +7023,21 @@
             }
           ],
           "description": "The other server the operator set up, that the owner may switch\nto: none when there's one. With [`ModelState::switched`], the\noperator's first."
+        },
+        "reasoning_chosen": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelReasoning"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How hard the owner chose the model in use to think, in the app\n(WO-063), used over the operator's; none when they haven't."
+        },
+        "reasoning_configured": {
+          "$ref": "#/$defs/ModelReasoning",
+          "description": "How hard the operator set the server in use to think (#877): what\nruns send unless the owner chose otherwise. Left out when it's the\nprovider's default."
         },
         "size": {
           "description": "All the model in use takes, in bytes, when it's loaded and its\nserver says.",
@@ -15812,6 +15877,30 @@
           "type": "object"
         },
         {
+          "description": "Choose how hard the model in use thinks, from the next run on,\nanswered with the model as it then stands: the owner's alone\n(WO-063). The choice is kept for this server and model.",
+          "properties": {
+            "action": {
+              "const": "set_model_reasoning",
+              "type": "string"
+            },
+            "reasoning": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ModelReasoning"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The effort; none goes back to the one the operator set."
+            }
+          },
+          "required": [
+            "action"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Switch to the other model's server the operator set up, or back to\ntheir first, from the next run on, answered with the model as it\nthen stands: the owner's alone. Where the owner's words go changes,\nso the app asks them first.",
           "properties": {
             "action": {
@@ -18697,7 +18786,7 @@
       "frontend_newer": "frontend v{frontend} needs broker ≥ v{frontend}; broker is v{backend} — restart the broker to update"
     },
     "session_protocol": 40,
-    "ui_schema_version": 29
+    "ui_schema_version": 30
   },
   "x-roots": {
     "ActivityEvent": {

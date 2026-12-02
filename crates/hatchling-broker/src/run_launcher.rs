@@ -2002,6 +2002,38 @@ mod tests {
         assert!(watch_broker(Some(parent.into())).is_ok());
     }
 
+    /// How hard the owner chose the model to think reaches a run through
+    /// the launch itself (WO-063): its session's settings, and what its
+    /// agent is told. None, and it's the operator's again.
+    #[test]
+    fn a_run_thinks_as_the_owner_chose() {
+        use hatchling_core::ModelReasoning::{Disabled, High};
+        let dir =
+            std::env::temp_dir().join(format!("hatchling-run-reasoning-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut config = config();
+        config.scheduler.root = dir.join("schedules");
+        config.scheduler.model_endpoint = Some(String::from("http://localhost:11434/v1"));
+        config.scheduler.model_name = Some(String::from("owner-chooses"));
+        config.scheduler.model_reasoning = Disabled;
+        assert!(config.scheduler.enabled());
+        crate::model_choice::set_reasoning(&config.scheduler, Some(High)).unwrap();
+        let run = scoped_config(&config, &request(Vec::new()), "run-chosen", run_socket());
+        assert_eq!(run.scheduler.model_reasoning, High);
+        assert_eq!(
+            scheduled_run(&config, &request(Vec::new())).model_reasoning,
+            High
+        );
+        crate::model_choice::set_reasoning(&config.scheduler, None).unwrap();
+        let run = scoped_config(&config, &request(Vec::new()), "run-operator", run_socket());
+        assert_eq!(run.scheduler.model_reasoning, Disabled);
+        assert_eq!(
+            scheduled_run(&config, &request(Vec::new())).model_reasoning,
+            Disabled
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_run_session_holds_exactly_its_grants_and_nothing_else() {
         let mut config = config();

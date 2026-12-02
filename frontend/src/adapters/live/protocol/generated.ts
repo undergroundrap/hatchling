@@ -2,7 +2,7 @@
 // generated from hatchling-core by `cargo run -p hatchling-dev -- protocol-schema --write`.
 // Do not edit: regenerate with `npm run protocol:generate`. `npm run protocol:check` fails on drift.
 /** The frontend protocol version this build speaks. */
-export const UI_SCHEMA_VERSION = 29;
+export const UI_SCHEMA_VERSION = 30;
 /** The broker session protocol version the schema was generated at. */
 export const SESSION_PROTOCOL_VERSION = 40;
 /** The mismatch sentence when this frontend is the newer side. */
@@ -385,7 +385,7 @@ export type ApiOutcome = 'served' | 'refused';
  * What one API call asked for: the request's kind, never its content
  * (a message's text, a file, a schedule's task).
  */
-export type ApiRequest = 'hello' | 'subscribe' | 'send_message' | 'new_conversation' | 'stop_run' | 'keep_going' | 'decide' | 'manage_schedule' | 'manage_grants' | 'invoke_skill' | 'open_artifact' | 'share_artifact' | 'attach_artifact' | 'save_file' | 'take_control' | 'return_control' | 'stop_browser' | 'browser_input' | 'keep_signed_in' | 'manage_profiles' | 'manage_sign_ins' | 'manage_goals' | 'manage_memory' | 'manage_skills' | 'list_decisions' | 'list_covered' | 'read_usage' | 'set_usage_limits' | 'read_model' | 'read_setup' | 'set_model' | 'switch_model_server' | 'read_feed' | 'manage_suggestions' | 'manage_review' | 'manage_runs' | 'give_code' | 'decline_code' | 'begin_file_in' | 'file_in_part' | 'end_file_in' | 'list_inbox' | 'remove_inbox_file' | 'list_library' | 'begin_file_out' | 'file_out_part' | 'remove_library_file' | 'list_folder';
+export type ApiRequest = 'hello' | 'subscribe' | 'send_message' | 'new_conversation' | 'stop_run' | 'keep_going' | 'decide' | 'manage_schedule' | 'manage_grants' | 'invoke_skill' | 'open_artifact' | 'share_artifact' | 'attach_artifact' | 'save_file' | 'take_control' | 'return_control' | 'stop_browser' | 'browser_input' | 'keep_signed_in' | 'manage_profiles' | 'manage_sign_ins' | 'manage_goals' | 'manage_memory' | 'manage_skills' | 'list_decisions' | 'list_covered' | 'read_usage' | 'set_usage_limits' | 'read_model' | 'read_setup' | 'set_model' | 'set_model_reasoning' | 'switch_model_server' | 'read_feed' | 'manage_suggestions' | 'manage_review' | 'manage_runs' | 'give_code' | 'decline_code' | 'begin_file_in' | 'file_in_part' | 'end_file_in' | 'list_inbox' | 'remove_inbox_file' | 'list_library' | 'begin_file_out' | 'file_out_part' | 'remove_library_file' | 'list_folder';
 /**
  * A bearer token, presented in `Hello` for a token provider.
  *
@@ -2854,6 +2854,10 @@ export type MemoryUsage = {
     readonly sources: readonly (UsageBySource)[];
 };
 /**
+ * Thinking behavior requested from an OpenAI-compatible endpoint.
+ */
+export type ModelReasoning = 'provider-default' | 'disabled' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+/**
  * A model's server the operator set up, and the model they set on it.
  */
 export type ModelServer = {
@@ -2900,6 +2904,17 @@ export type ModelState = {
      * operator's first.
      */
     readonly other?: ModelServer | null;
+    /**
+     * How hard the owner chose the model in use to think, in the app
+     * (WO-063), used over the operator's; none when they haven't.
+     */
+    readonly reasoning_chosen?: ModelReasoning | null;
+    /**
+     * How hard the operator set the server in use to think (#877): what
+     * runs send unless the owner chose otherwise. Left out when it's the
+     * provider's default.
+     */
+    readonly reasoning_configured?: ModelReasoning;
     /**
      * All the model in use takes, in bytes, when it's loaded and its
      * server says.
@@ -6442,6 +6457,12 @@ export type UiAction = {
      * the operator set.
      */
     readonly name?: string | null;
+} | {
+    readonly action: 'set_model_reasoning';
+    /**
+     * The effort; none goes back to the one the operator set.
+     */
+    readonly reasoning?: ModelReasoning | null;
 } | {
     readonly action: 'switch_model_server';
     /**

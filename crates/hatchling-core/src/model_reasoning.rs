@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 /// Thinking behavior requested from an OpenAI-compatible endpoint.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
 pub enum ModelReasoning {
     /// Leave the request unchanged and let the provider choose.

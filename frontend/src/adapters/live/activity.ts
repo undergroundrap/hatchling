@@ -399,6 +399,7 @@ const REQUESTS: Readonly<Record<ApiRequest, string>> = {
     read_model: 'Read the model',
     read_setup: 'Read what’s set up',
     set_model: 'Chose the model',
+    set_model_reasoning: 'Chose how hard the model thinks',
     switch_model_server: 'Switched the model server',
     read_feed: 'Read the Feed page',
     manage_suggestions: 'Managed the Ideas page',

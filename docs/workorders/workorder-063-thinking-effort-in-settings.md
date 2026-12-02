@@ -1,6 +1,6 @@
 # WO-063: Thinking effort, chosen in Settings
 
-**Status:** QUEUED
+**Status:** IN-PROGRESS
 **Area:** `crates/hatchling-broker` (`model_choice`, the run launch, `api_ops`), `crates/hatchling-core` (local API types), `frontend/` (Settings, the model picker)
 **Issue:** [#877](https://github.com/undergroundrap/hatchling/issues/877)
 **Trust boundary:** yes <!-- a local API action that changes what every run sends to the model's server -->

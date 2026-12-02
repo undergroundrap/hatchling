@@ -115,6 +115,8 @@ pub enum ApiRequest {
     ReadSetup,
     /// [`UiAction::SetModel`].
     SetModel,
+    /// [`UiAction::SetModelReasoning`].
+    SetModelReasoning,
     /// [`UiAction::SwitchModelServer`].
     SwitchModelServer,
     /// [`UiAction::ReadFeed`].
@@ -195,6 +197,7 @@ impl ApiRequest {
             UiAction::ReadModel {} => Self::ReadModel,
             UiAction::ReadSetup {} => Self::ReadSetup,
             UiAction::SetModel { .. } => Self::SetModel,
+            UiAction::SetModelReasoning { .. } => Self::SetModelReasoning,
             UiAction::SwitchModelServer { .. } => Self::SwitchModelServer,
             UiAction::ReadFeed {} => Self::ReadFeed,
             UiAction::ManageSuggestions { .. } => Self::ManageSuggestions,
@@ -423,6 +426,10 @@ mod tests {
             (
                 action(UiAction::SetModel { name: None }),
                 ApiRequest::SetModel,
+            ),
+            (
+                action(UiAction::SetModelReasoning { reasoning: None }),
+                ApiRequest::SetModelReasoning,
             ),
             (
                 action(UiAction::SwitchModelServer { other: true }),

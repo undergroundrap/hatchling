@@ -631,6 +631,10 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                 "type": "string"
             },
             {
+                "const": "set_model_reasoning",
+                "type": "string"
+            },
+            {
                 "const": "switch_model_server",
                 "type": "string"
             },
@@ -3602,6 +3606,42 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
         ],
         "type": "object"
     },
+    "ModelReasoning": {
+        "oneOf": [
+            {
+                "const": "provider-default",
+                "type": "string"
+            },
+            {
+                "const": "disabled",
+                "type": "string"
+            },
+            {
+                "const": "minimal",
+                "type": "string"
+            },
+            {
+                "const": "low",
+                "type": "string"
+            },
+            {
+                "const": "medium",
+                "type": "string"
+            },
+            {
+                "const": "high",
+                "type": "string"
+            },
+            {
+                "const": "xhigh",
+                "type": "string"
+            },
+            {
+                "const": "max",
+                "type": "string"
+            }
+        ]
+    },
     "ModelServer": {
         "properties": {
             "endpoint": {
@@ -3664,6 +3704,19 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                         "type": "null"
                     }
                 ]
+            },
+            "reasoning_chosen": {
+                "anyOf": [
+                    {
+                        "$ref": "#/$defs/ModelReasoning"
+                    },
+                    {
+                        "type": "null"
+                    }
+                ]
+            },
+            "reasoning_configured": {
+                "$ref": "#/$defs/ModelReasoning"
             },
             "size": {
                 "minimum": 0,
@@ -7273,6 +7326,28 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                         "type": [
                             "string",
                             "null"
+                        ]
+                    }
+                },
+                "required": [
+                    "action"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "action": {
+                        "const": "set_model_reasoning",
+                        "type": "string"
+                    },
+                    "reasoning": {
+                        "anyOf": [
+                            {
+                                "$ref": "#/$defs/ModelReasoning"
+                            },
+                            {
+                                "type": "null"
+                            }
                         ]
                     }
                 },
