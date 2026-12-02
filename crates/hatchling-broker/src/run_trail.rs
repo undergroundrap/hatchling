@@ -2075,7 +2075,7 @@ mod tests {
         let kept = |at: usize| bodies.get(at).unwrap().reply.as_deref().unwrap();
         let first: serde_json::Value = serde_json::from_slice(kept(0)).unwrap();
         assert_eq!(first, hatchling_model::stream::assemble(streamed).unwrap());
-        assert_eq!(first["choices"][0]["message"]["content"], "hi");
+        assert_eq!(first.pointer("/choices/0/message/content").unwrap(), "hi");
         assert_eq!(
             calls.first().unwrap().reply_bytes,
             u64::try_from(kept(0).len()).unwrap()

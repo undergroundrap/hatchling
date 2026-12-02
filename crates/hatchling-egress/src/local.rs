@@ -889,7 +889,7 @@ pub(crate) mod tests {
                 "{framing}"
             );
         }
-        assert!(MAX_RESPONSE_BYTES < MAX_STREAM_RESPONSE_BYTES);
+        const { assert!(MAX_RESPONSE_BYTES < MAX_STREAM_RESPONSE_BYTES) };
         assert_eq!(MAX_STREAM_RESPONSE_BYTES, 6_553_600, "6.25 MiB");
     }
 

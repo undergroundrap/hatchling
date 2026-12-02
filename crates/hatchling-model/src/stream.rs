@@ -327,6 +327,14 @@ mod tests {
         body.into_bytes()
     }
 
+    /// The first choice's field at `path`, in a reply put back together.
+    fn first(reply: &Value, path: &str) -> Value {
+        reply
+            .pointer(&format!("/choices/0/{path}"))
+            .cloned()
+            .unwrap_or_default()
+    }
+
     fn delta(delta: &Value) -> Value {
         json!({"id": "c1", "model": "m", "choices": [{"index": 0, "delta": delta, "finish_reason": null}]})
     }
@@ -386,16 +394,19 @@ mod tests {
             json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}),
         ]);
         let reply = assemble(&body).unwrap();
-        let message = &reply["choices"][0]["message"];
         assert_eq!(
-            message["tool_calls"],
+            first(&reply, "message/tool_calls"),
             json!([
                 {"id": "call_a", "type": "function", "function": {"name": "read", "arguments": "{\"path\":\"a.txt\"}"}},
                 {"id": "call_b", "type": "function", "function": {"name": "list", "arguments": "{}"}},
             ])
         );
-        assert_eq!(message["content"], Value::Null, "no text said");
-        assert_eq!(reply["choices"][0]["finish_reason"], "tool_calls");
+        assert_eq!(
+            first(&reply, "message/content"),
+            Value::Null,
+            "no text said"
+        );
+        assert_eq!(first(&reply, "finish_reason"), "tool_calls");
     }
 
     /// Ollama sends `reasoning_content`'s other name, comments and CRLF
@@ -404,10 +415,9 @@ mod tests {
     fn what_servers_differ_in_reads_the_same() {
         let body = b": keep-alive\r\n\r\ndata: {\"choices\":[{\"delta\":{\"reasoning_content\":\"hm\"}}]}\r\n\r\nevent: message\r\ndata: {\"choices\":[{\"delta\":\r\ndata: {\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\r\n\r\ndata: [DONE]\r\n\r\n";
         let reply = assemble(body).unwrap();
-        let message = &reply["choices"][0]["message"];
-        assert_eq!(message["reasoning_content"], "hm");
-        assert_eq!(message["content"], "ok");
-        assert_eq!(reply["choices"][0]["finish_reason"], "stop");
+        assert_eq!(first(&reply, "message/reasoning_content"), "hm");
+        assert_eq!(first(&reply, "message/content"), "ok");
+        assert_eq!(first(&reply, "finish_reason"), "stop");
         assert!(reply.get("usage").is_none(), "no usage sent, none made up");
     }
 
@@ -420,21 +430,22 @@ mod tests {
             json!({"choices": [{"index": 1, "delta": {"content": "other"}}, {"index": 0, "delta": {"content": "first"}}]}),
         ]);
         body.extend_from_slice(b"data: {\"choices\":[{\"delta\":{\"content\":\" after\"}}]}\n\n");
-        assert_eq!(
-            assemble(&body).unwrap()["choices"][0]["message"]["content"],
-            "first"
-        );
+        assert_eq!(first(&assemble(&body).unwrap(), "message/content"), "first");
         let cut = b"data: {\"choices\":[{\"delta\":{\"content\":\"so far\"},\"finish_reason\":\"length\"}]}";
         let reply = assemble(cut).unwrap();
-        assert_eq!(reply["choices"][0]["message"]["content"], "so far");
-        assert_eq!(reply["choices"][0]["finish_reason"], "length");
+        assert_eq!(first(&reply, "message/content"), "so far");
+        assert_eq!(first(&reply, "finish_reason"), "length");
     }
 
     #[test]
     fn a_stream_that_isnt_one_is_a_bad_response() {
-        let error = |body: &[u8]| match assemble(body) {
-            Err(Error::BadResponse { reason }) => reason,
-            other => panic!("{other:?}"),
+        // Any other result reads as no reason, which every check below fails.
+        let error = |body: &[u8]| {
+            if let Err(Error::BadResponse { reason }) = assemble(body) {
+                reason
+            } else {
+                String::new()
+            }
         };
         assert!(error(b"data: {not json\n\n").contains("not JSON"));
         assert!(error(b"data: [1]\n\n").contains("not a JSON object"));
@@ -449,7 +460,7 @@ mod tests {
         };
         let most = u64::try_from(MAX_STREAMED_TOOL_CALLS).unwrap();
         assert_eq!(
-            assemble(&calls(most)).unwrap()["choices"][0]["message"]["tool_calls"]
+            first(&assemble(&calls(most)).unwrap(), "message/tool_calls")
                 .as_array()
                 .map(Vec::len),
             Some(MAX_STREAMED_TOOL_CALLS)
@@ -467,10 +478,7 @@ mod tests {
         assert!(plain.contains("rate limited"), "{plain}");
         // An `error` that is null is no error.
         let body = sent(&[json!({"error": null, "choices": [{"delta": {"content": "fine"}}]})]);
-        assert_eq!(
-            assemble(&body).unwrap()["choices"][0]["message"]["content"],
-            "fine"
-        );
+        assert_eq!(first(&assemble(&body).unwrap(), "message/content"), "fine");
     }
 
     /// A call's index is a name, not a place: one server starts at 1 and
@@ -494,7 +502,7 @@ mod tests {
             json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}),
         ]);
         assert_eq!(
-            assemble(&body).unwrap()["choices"][0]["message"]["tool_calls"],
+            first(&assemble(&body).unwrap(), "message/tool_calls"),
             json!([
                 {"id": "a", "type": "function", "function": {"name": "read", "arguments": "{\"path\":1}"}},
                 {"id": "b", "type": "function", "function": {"name": "list", "arguments": "{}"}},
@@ -511,7 +519,7 @@ mod tests {
             delta(&json!({"tool_calls": [{"id": "a", "function": {"arguments": ""}}]})),
         ]);
         assert_eq!(
-            assemble(&unnumbered).unwrap()["choices"][0]["message"]["tool_calls"],
+            first(&assemble(&unnumbered).unwrap(), "message/tool_calls"),
             json!([
                 {"id": "a", "type": "function", "function": {"name": "read", "arguments": "{}"}},
                 {"id": "b", "type": "function", "function": {"name": "list", "arguments": "{}"}},
