@@ -1913,8 +1913,9 @@ pub fn cryptsetup_version(disk: &RoomDisk) -> Result<String, String> {
 
 /// `hatchling-broker room-disk close`: the room disk closed, now, as root,
 /// with the service's settings alone. What stopping the service runs
-/// (`ExecStopPost`). Nothing open is nothing to do. A disk in use is
-/// waited for, for at most [`CLOSE_WAIT`] (#930).
+/// (`ExecStopPost`). Nothing open is nothing to do.
+///
+/// A disk in use is waited for, for at most [`CLOSE_WAIT`] (#930).
 #[must_use]
 pub fn close_main(program: &str) -> std::process::ExitCode {
     use std::io::Write as _;
