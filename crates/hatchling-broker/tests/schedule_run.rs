@@ -816,6 +816,23 @@ type SeatRun = (
 /// own: how each run ended, and what the launcher and the last run say of
 /// themselves. `stop` asks each to stop as it starts.
 fn memory_seat(name: &str, owner: &str, stop: bool, runs: usize) -> (Vec<SeatRun>, [String; 2]) {
+    let (ended, told, _) = memory_seat_with(name, owner, stop, runs, 0);
+    (ended, told)
+}
+
+/// [`memory_seat`], the memory first holding `due` memories of the owner's,
+/// each past its check day: also what then waits for the owner's review.
+fn memory_seat_with(
+    name: &str,
+    owner: &str,
+    stop: bool,
+    runs: usize,
+    due: usize,
+) -> (
+    Vec<SeatRun>,
+    [String; 2],
+    Vec<hatchling_core::ui::ReviewItem>,
+) {
     use hatchling_broker::memory_seat::MemoryLauncher;
     use hatchling_scheduler::background::{Launcher as _, Run as _};
     let base = base(name);
@@ -835,6 +852,36 @@ fn memory_seat(name: &str, owner: &str, stop: bool, runs: usize) -> (Vec<SeatRun
         }],
     };
     assert!(store.keep_if(|| true, &said, None, None).unwrap());
+    let now = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs(),
+    )
+    .unwrap();
+    for at in 0..due {
+        let proposal = hatchling_broker::memory_proposal::Checked {
+            // Long enough that few fit whole: the memory outgrows what a run is given.
+            content: format!(
+                "Their locker at the gym is number {at}. {}",
+                "They keep a spare towel, a padlock and running shoes in it. ".repeat(4)
+            ),
+            kind: hatchling_memory::MemoryKind::Owner,
+            why: None,
+            how_to_apply: None,
+            check_by: Some(String::from("2000-01-01")),
+            absence: false,
+            supersedes: None,
+        };
+        hatchling_broker::memory_keep::keep(
+            &config,
+            &proposal,
+            None,
+            &hatchling_broker::memory_keep::ProposedIn::default(),
+            now,
+        )
+        .unwrap();
+    }
     let seats = std::thread::scope(|scope| {
         let launcher = MemoryLauncher::new(
             CellLauncher::new(scope, &config, &key, env(&config, RUN_DEADLINE)),
@@ -863,7 +910,8 @@ fn memory_seat(name: &str, owner: &str, stop: bool, runs: usize) -> (Vec<SeatRun
         (ended, [format!("{launcher:?}"), last])
     });
     assert!(run_dirs(&config.scheduler.run_root()).is_empty());
-    seats
+    let review = hatchling_broker::review_queue::list(&config.scheduler.owners(), &key).unwrap();
+    (seats.0, seats.1, review)
 }
 
 /// WO-058, in a real cell: the memory loop's seat is launched with its
@@ -909,6 +957,41 @@ fn the_memory_loops_seat_runs_in_its_cell_and_what_it_finds_is_applied() {
     assert!(
         run.starts_with("MemoryRun") && run.contains("stopped: false"),
         "{run}"
+    );
+}
+
+/// WO-062, in a real cell: once the memory holds more than a run is shown,
+/// the loop's run puts one card of memories the owner might forget on their
+/// review, here those past their check day, as many as a card holds. It
+/// forgets nothing itself.
+#[test]
+fn the_memory_loops_run_proposes_a_tidy_once_the_memory_outgrows_a_run() {
+    use hatchling_core::ui::{ReviewKind, ReviewState, TidyWhy};
+    use hatchling_scheduler::background::Outcome;
+    if !guard_cell_available().unwrap() {
+        return;
+    }
+    let (ended, _, review) =
+        memory_seat_with("memory-tidy", "My dog is called Rook.", false, 1, 400);
+    assert_eq!(ended.first().map(|run| run.0), Some(Outcome::Done));
+    let tidies: Vec<_> = review
+        .iter()
+        .filter(|item| item.kind == ReviewKind::Tidy)
+        .collect();
+    let [tidy] = tidies.as_slice() else {
+        unreachable!("not one tidy: {review:?}");
+    };
+    assert_eq!(tidy.state, ReviewState::Waiting);
+    assert_eq!(
+        tidy.candidates.len(),
+        hatchling_broker::memory_tidy::MAX_CANDIDATES
+    );
+    assert!(
+        tidy.candidates
+            .iter()
+            .all(|candidate| matches!(candidate.why, TidyWhy::Due { .. })
+                && candidate.choice.is_none()
+                && candidate.words.starts_with("Their locker at the gym"))
     );
 }
 

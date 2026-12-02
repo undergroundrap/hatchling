@@ -4,7 +4,7 @@ import { icon } from '../../components/icons.js';
 import { button, emptyState, field, markdown, menu, pill, tabs, textareaField, toggle } from '../../components/ui.js';
 import type { CommandResult } from '../../protocol/models.js';
 import type { MemoryModeView } from '../../session/memory.js';
-import type { ReviewEntry } from '../../session/review.js';
+import type { ReviewEntry, ReviewPort } from '../../session/review.js';
 const filters: readonly {
     id: UiState['memoryFilter'];
     label: string;
@@ -161,14 +161,57 @@ function appendReview(ctx: AppContext, page: HTMLElement): void {
     const decided = list.entries.filter((entry) => entry.state !== 'waiting');
     if (waiting.length)
         page.append(h('h2', { class: 'idea-section-title' }, 'Waiting for you'), h('p', { class: 'muted' }, 'Hatchling may not apply these on its own. Nothing changes until you approve one.'));
-    for (const entry of waiting)
+    for (const entry of waiting.filter(entry => entry.candidates.length > 0))
+        page.append(tidyEntry(ctx, port, entry, said));
+    for (const entry of waiting.filter(entry => entry.candidates.length === 0))
         page.append(reviewEntry(entry, h('div', { class: 'action-row' }, button('Approve', () => ctx.dialogs.confirm(entry.atOnce ? 'Remember this?' : 'Approve this change?', entry.atOnce ? 'It’s kept at once, and the agent is given it from your next message on.' : 'Hatchling applies it the next time that work runs, once it has checked that nothing it would change has changed since.', () => { void port.decide(entry.id, true).then(said); }, { label: 'Approve' }), { variant: 'primary' }), button('Reject', () => { void port.decide(entry.id, false).then(said); }, { variant: 'ghost' }))));
     if (decided.length)
         page.append(h('h2', { class: 'idea-section-title' }, 'Decided'));
     for (const entry of decided)
-        page.append(reviewEntry(entry, h('p', { class: 'outcome-copy' }, entry.outcome)));
+        page.append(reviewEntry(entry, entry.candidates.length ? h('ul', { class: 'memory-tidy' }, ...entry.candidates.map(candidate => h('li', {}, h('p', {}, candidate.words), h('p', { class: 'tiny muted' }, candidate.outcome)))) : h('p', { class: 'outcome-copy' }, entry.outcome)));
     if (list.entries.length)
         page.append(h('h2', { class: 'idea-section-title' }, 'Kept'));
+}
+/** The places on each waiting tidy the owner ticked to forget, kept across redraws. */
+const ticked = new Map<string, Set<number>>();
+/** The tidies with a decision on its way: their boxes and buttons wait for the answer, so a second click can't send a second decision. */
+const deciding = new Set<string>();
+/**
+ * A tidy (WO-062): each memory with why it's proposed and a box to forget
+ * it. Nothing is ticked at first, and nothing is forgotten until the owner
+ * confirms; keeping them all is one click.
+ */
+function tidyEntry(ctx: AppContext, port: ReviewPort, entry: ReviewEntry, said: (result: CommandResult) => void): HTMLElement {
+    const chosen = ticked.get(entry.id) ?? new Set<number>();
+    ticked.set(entry.id, chosen);
+    const busy = deciding.has(entry.id);
+    const send = (places: number[]): void => {
+        if (deciding.has(entry.id))
+            return;
+        deciding.add(entry.id);
+        ctx.render();
+        void port.tidy(entry.id, places).then((result) => { ticked.delete(entry.id); said(result); }).finally(() => { deciding.delete(entry.id); ctx.render(); });
+    };
+    const rows = entry.candidates.map((candidate, place) => {
+        const box = h('input', { type: 'checkbox', checked: chosen.has(place), disabled: busy, 'aria-label': `Forget: ${candidate.words}` });
+        box.addEventListener('change', () => {
+            if (box.checked)
+                chosen.add(place);
+            else
+                chosen.delete(place);
+        });
+        return h('li', {}, h('label', { class: 'memory-tidy-choice' }, box, h('span', {}, 'Forget')), h('div', {}, h('p', {}, candidate.words), h('p', { class: 'tiny muted' }, candidate.why)));
+    });
+    const forget = (): void => {
+        const places = [...chosen].sort((a, b) => a - b);
+        if (!places.length) {
+            ctx.toast('Tick the memories to forget first, or keep them all.', true);
+            return;
+        }
+        ctx.dialogs.confirm(places.length === 1 ? 'Forget this memory?' : `Forget these ${places.length} memories?`, 'The agent isn’t given them from the next chat on, and the rest are kept and not proposed again. This can’t be undone.', () => { send(places); }, { label: 'Forget', danger: true });
+    };
+    const keepAll = (): void => { send([]); };
+    return reviewEntry(entry, h('div', {}, h('ul', { class: 'memory-tidy' }, ...rows), h('div', { class: 'action-row' }, button('Forget the ticked ones', forget, { variant: 'primary', disabled: busy }), button('Keep them all', keepAll, { variant: 'ghost', disabled: busy }))));
 }
 function reviewEntry(entry: ReviewEntry, footer: HTMLElement): HTMLElement {
     return h('article', { class: 'memory-entry', 'data-review-state': entry.state }, h('header', {}, h('div', {}, h('p', {}, entry.change), h('time', { class: 'tiny muted' }, entry.date)), pill(entry.kind)), entry.why ? h('p', { class: 'muted' }, entry.why) : null, footer);

@@ -397,6 +397,14 @@ impl MemoryRun<'_, '_> {
             repaired,
             "the memory loop ran"
         );
+        // Past what a run can be shown, a card of memories the owner might
+        // forget (WO-062): proposed, never applied.
+        crate::memory_tidy::propose(
+            self.config,
+            self.key,
+            &crate::memory_tidy::duplicates(judged, &self.given),
+            now,
+        );
         self.tally = Some(Tally::of(judged));
         self.applied = Some(applied);
     }

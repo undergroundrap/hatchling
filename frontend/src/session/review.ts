@@ -19,6 +19,17 @@ export interface ReviewEntry {
     readonly outcome: string;
     /** Whether approving it applies it at once, as a memory to keep does, rather than when its work next runs. */
     readonly atOnce: boolean;
+    /** A tidy's memories (WO-062), each kept or forgotten by the owner: empty for any other kind. */
+    readonly candidates: readonly TidyEntry[];
+}
+/** One memory a tidy proposes the owner might forget, as the page shows it. */
+export interface TidyEntry {
+    /** Its words, as kept. */
+    readonly words: string;
+    /** Why it's proposed, in the page's words. */
+    readonly why: string;
+    /** What became of it, once decided, in the page's words: empty until then. */
+    readonly outcome: string;
 }
 /** The list as last read: not yet, couldn't be, or what the broker keeps, the newest first. */
 export type ReviewList = {
@@ -34,6 +45,8 @@ export interface ReviewPort {
     current(): ReviewList;
     /** Approve the waiting proposal `id`, or reject it. */
     decide(id: string, approve: boolean): Promise<CommandResult>;
+    /** Decide the waiting tidy `id` (WO-062): forget the memories at the places in `forget`, keep the rest. */
+    tidy(id: string, forget: readonly number[]): Promise<CommandResult>;
     /** The owner opened the Memory page: read it again, since loops propose without the app being told. */
     opened(): void;
 }

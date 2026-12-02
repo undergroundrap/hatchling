@@ -136,7 +136,10 @@ pub use surfaces::{
 /// (WO-060 slice 2): `manage_runs`'s `list`, `trace` and `call`.
 /// 28: the memory map (WO-062 slice 1): `manage_memory`'s `usage`,
 /// answered `usage`; a kept memory's `from` may be `loop`.
-pub const UI_SCHEMA_VERSION: u16 = 28;
+/// 29: the memory tidy (WO-062 slice 3): a review item of kind `tidy`
+/// with its `candidates`, `manage_review`'s `tidy`, answered `decided` or
+/// `bad_choice`.
+pub const UI_SCHEMA_VERSION: u16 = 29;
 
 /// The incompatibility sentence when the frontend is newer than the
 /// backend. `{frontend}` and `{backend}` are replaced by the versions.
@@ -817,6 +820,60 @@ pub struct ReviewItem {
     /// When the owner decided, RFC 3339, once they have.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decided_at: Option<String>,
+    /// A tidy's memories (v29, WO-062): each one the owner may keep or
+    /// forget. Empty for every other kind.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub candidates: Vec<TidyCandidate>,
+}
+
+/// A memory a tidy proposes the owner might forget (v29, WO-062).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct TidyCandidate {
+    /// The memory, by its listed id, `<scope>/<id>`.
+    pub memory: String,
+    /// Its words, as kept, cut at a character's end past 280 bytes.
+    pub words: String,
+    /// Why it's proposed.
+    pub why: TidyWhy,
+    /// What the owner chose, once they have.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choice: Option<TidyChoice>,
+}
+
+/// Why a tidy proposes a memory.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(tag = "why", rename_all = "snake_case")]
+pub enum TidyWhy {
+    /// Not given to a run in 90 days.
+    Unused {
+        /// When it last was, Unix seconds; none if never since the broker
+        /// began keeping track.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        last_used: Option<u64>,
+    },
+    /// Past the day it was to be checked again.
+    Due {
+        /// That day, `YYYY-MM-DD`.
+        check_by: String,
+    },
+    /// A duplicate the memory loop found, past what it merges in a run.
+    Duplicate,
+}
+
+/// What became of a tidy's memory, as the owner chose.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum TidyChoice {
+    /// Kept: not proposed again.
+    Kept,
+    /// Forgotten.
+    Forgotten,
+    /// Not forgotten: it changed after it was proposed, or was already
+    /// gone.
+    Changed,
 }
 
 /// What kind of change a review item is: each one a loop may not make
@@ -839,6 +896,10 @@ pub enum ReviewKind {
     /// that read from outside, or by a background run, so it's kept only if
     /// the owner approves. Approved, the broker keeps it at once.
     Remember,
+    /// Memories the owner might forget, each kept or forgotten by them
+    /// (v29, WO-062): proposed by the memory loop when the memory outgrows
+    /// what a run can be shown. Only the owner's choice forgets one.
+    Tidy,
 }
 
 /// Where a review item stands.
@@ -872,6 +933,14 @@ pub enum ReviewOp {
         /// Approve, or reject.
         approve: bool,
     },
+    /// Decide a waiting tidy (v29, WO-062): forget the memories at the
+    /// places `forget` names, from 0, and keep the rest.
+    Tidy {
+        /// It, as listed.
+        item_id: String,
+        /// The places of the memories to forget: none keeps them all.
+        forget: Vec<u32>,
+    },
 }
 
 /// The result of a [`ReviewOp`].
@@ -896,6 +965,10 @@ pub enum ReviewResult {
         /// Where it stands.
         state: ReviewState,
     },
+    /// The choice doesn't fit the item (v29): a tidy decided as an
+    /// approval, another kind as a tidy, or a place repeated or past its
+    /// memories. Nothing is decided.
+    BadChoice,
     /// The broker keeps no Review page: scheduled work is off.
     Off,
     /// The broker couldn't read or change the page; its log says why.
@@ -1550,8 +1623,9 @@ pub struct MemoryUsage {
     pub sources: Vec<UsageBySource>,
     /// By the store's scope.
     pub scopes: Vec<UsageByScope>,
-    /// How many a run can be shown at once, as lines of its memory index,
-    /// asked for nothing in particular.
+    /// How many a run can be shown at once, asked for nothing in
+    /// particular: each as a line of its memory index, given whole, or both,
+    /// counted once.
     pub shown: u32,
     /// How many of those it's given whole.
     pub shown_whole: u32,
@@ -3145,7 +3219,7 @@ mod tests {
                 &expected,
             );
         }
-        assert_eq!(UI_SCHEMA_VERSION, 28);
+        assert_eq!(UI_SCHEMA_VERSION, 29);
     }
 
     /// A batch card's items on the wire (WO-055, v15): each memory's fields

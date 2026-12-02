@@ -30,7 +30,9 @@
 
 use std::sync::{Mutex, PoisonError};
 
-use hatchling_core::ui::{ReviewItem, ReviewKind, ReviewOp, ReviewResult, ReviewState};
+use hatchling_core::ui::{
+    ReviewItem, ReviewKind, ReviewOp, ReviewResult, ReviewState, TidyCandidate, TidyChoice,
+};
 use hatchling_scheduler::Timestamp;
 use hatchling_vault::{OpensStores, SealedVault};
 
@@ -39,6 +41,14 @@ use crate::{Config, Error, SchedulerConfig};
 
 /// The index of the items, oldest first.
 const INDEX: &str = "review-index";
+
+/// The memories the owner kept from a tidy, by listed id (WO-062): never
+/// proposed again.
+const TIDY_KEPT: &str = "review-tidy-kept";
+
+/// The most memories [`TIDY_KEPT`] holds, the latest kept last: their ids
+/// fit one sealed entry. Past it, the earliest kept may be proposed again.
+pub const MAX_TIDY_KEPT: usize = 256;
 
 /// The most items kept: their index, one id each, fits one sealed entry.
 pub const MAX_ITEMS: usize = 256;
@@ -160,6 +170,38 @@ pub fn propose_with(
     detail: Option<&serde_json::Value>,
     now: Timestamp,
 ) -> Result<Proposed, Error> {
+    propose_item(scheduler, key, proposal, Vec::new(), detail, now)
+}
+
+/// A tidy (WO-062): `proposal` of kind [`ReviewKind::Tidy`], its
+/// `candidates` for the owner to keep or forget each, and `detail`, what
+/// applying it needs.
+///
+/// # Errors
+///
+/// As [`propose_with`].
+pub fn propose_tidy(
+    scheduler: &SchedulerConfig,
+    key: &dyn OpensStores,
+    proposal: &Proposal<'_>,
+    candidates: Vec<TidyCandidate>,
+    detail: &serde_json::Value,
+    now: Timestamp,
+) -> Result<Proposed, Error> {
+    if proposal.kind != ReviewKind::Tidy || candidates.is_empty() {
+        return Ok(Proposed::Refused("a tidy proposes memories, as a tidy"));
+    }
+    propose_item(scheduler, key, proposal, candidates, Some(detail), now)
+}
+
+fn propose_item(
+    scheduler: &SchedulerConfig,
+    key: &dyn OpensStores,
+    proposal: &Proposal<'_>,
+    candidates: Vec<TidyCandidate>,
+    detail: Option<&serde_json::Value>,
+    now: Timestamp,
+) -> Result<Proposed, Error> {
     if let Some(why) = refusal(proposal) {
         return Ok(Proposed::Refused(why));
     }
@@ -200,6 +242,7 @@ pub fn propose_with(
         proposed_at: now.to_string(),
         state: ReviewState::Waiting,
         decided_at: None,
+        candidates,
     };
     // Within its bounds, its text may still be escaped past what one
     // sealed entry holds: refused, never failed on.
@@ -271,6 +314,10 @@ pub fn decide(
     if item.state != ReviewState::Waiting {
         return Ok(ReviewResult::NotWaiting { state: item.state });
     }
+    // A tidy is decided memory by memory ([`record_tidy`]), never at once.
+    if item.kind == ReviewKind::Tidy {
+        return Ok(ReviewResult::BadChoice);
+    }
     item.state = if approve {
         ReviewState::Approved
     } else {
@@ -281,6 +328,75 @@ pub fn decide(
     Ok(ReviewResult::Decided {
         item: Box::new(item),
     })
+}
+
+/// Records the owner's `choices` on the waiting tidy `id`, one for each of
+/// its memories, in order, at `now` (WO-062).
+///
+/// What they kept joins the
+/// memories never proposed again, which keeps only those that still
+/// `exist`, and at most [`MAX_TIDY_KEPT`]; it's written before the item,
+/// so a decided card's keeps are always recorded.
+///
+/// # Errors
+///
+/// [`Error`] on a backend failure: then the card isn't decided.
+pub fn record_tidy(
+    scheduler: &SchedulerConfig,
+    key: &dyn OpensStores,
+    id: &str,
+    choices: &[TidyChoice],
+    exist: &std::collections::BTreeSet<String>,
+    now: Timestamp,
+) -> Result<ReviewResult, Error> {
+    let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+    let vault = vault(scheduler, key)?;
+    let index: Vec<String> = read_json(&vault, INDEX)?.unwrap_or_default();
+    if !index.iter().any(|kept| kept == id) {
+        return Ok(ReviewResult::NotFound);
+    }
+    let Some(mut item) = read_json::<ReviewItem>(&vault, &entry(id))? else {
+        return Ok(ReviewResult::NotFound);
+    };
+    if item.state != ReviewState::Waiting {
+        return Ok(ReviewResult::NotWaiting { state: item.state });
+    }
+    if item.kind != ReviewKind::Tidy || item.candidates.len() != choices.len() {
+        return Ok(ReviewResult::BadChoice);
+    }
+    for (candidate, choice) in item.candidates.iter_mut().zip(choices) {
+        candidate.choice = Some(*choice);
+    }
+    item.state = ReviewState::Approved;
+    item.decided_at = Some(now.to_string());
+    let mut all: Vec<String> = read_json(&vault, TIDY_KEPT)?.unwrap_or_default();
+    all.retain(|memory| exist.contains(memory));
+    for candidate in &item.candidates {
+        if candidate.choice == Some(TidyChoice::Kept) && !all.contains(&candidate.memory) {
+            all.push(candidate.memory.clone());
+        }
+    }
+    let over = all.len().saturating_sub(MAX_TIDY_KEPT);
+    all.drain(..over);
+    write_json(&vault, TIDY_KEPT, &all)?;
+    write_json(&vault, &entry(id), &item)?;
+    Ok(ReviewResult::Decided {
+        item: Box::new(item),
+    })
+}
+
+/// The memories the owner kept from a tidy, by listed id: never proposed
+/// again (WO-062).
+///
+/// # Errors
+///
+/// [`Error`] on a backend failure.
+pub fn tidy_kept(
+    scheduler: &SchedulerConfig,
+    key: &dyn OpensStores,
+) -> Result<std::collections::BTreeSet<String>, Error> {
+    let kept: Vec<String> = read_json(&vault(scheduler, key)?, TIDY_KEPT)?.unwrap_or_default();
+    Ok(kept.into_iter().collect())
 }
 
 /// Answers the owner's `op` on their Review page.
@@ -302,6 +418,15 @@ pub fn handle(config: &Config, key: &dyn OpensStores, op: &ReviewOp) -> ReviewRe
                 }
             })
         }
+        // A tidy forgets only what the owner chose, each as the Memory
+        // page's Forget does (WO-062).
+        ReviewOp::Tidy { item_id, forget } => Ok(crate::memory_tidy::decide(
+            config,
+            key,
+            item_id,
+            forget,
+            Timestamp::now(),
+        )),
     };
     done.unwrap_or_else(|error| {
         tracing::warn!(%error, "the Review page couldn't be read or changed");

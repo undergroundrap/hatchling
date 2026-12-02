@@ -568,6 +568,11 @@ meter::-moz-meter-bar, progress::-moz-progress-bar { background: var(--primary);
 .memory-map-scopes { width: 100%; border-collapse: collapse; font-size: var(--text-sm); margin: var(--space-2) 0; }
 .memory-map-scopes th, .memory-map-scopes td { text-align: left; padding: var(--space-1) var(--space-2) var(--space-1) 0; border-bottom: 1px solid var(--border); font-weight: normal; }
 .memory-map-scopes thead th { color: var(--muted); font-size: var(--text-xs); }
+/* A memory tidy (WO-062): each memory with a box to forget it. */
+.memory-tidy { list-style: none; margin: var(--space-2) 0; padding: 0; display: grid; gap: var(--space-2); }
+.memory-tidy li { display: flex; gap: var(--space-3); align-items: flex-start; padding: var(--space-2) 0; border-bottom: 1px solid var(--border); }
+.memory-tidy li p { margin: 0; overflow-wrap: anywhere; }
+.memory-tidy-choice { display: flex; align-items: center; gap: var(--space-1); font-size: var(--text-sm); flex: none; }
 .memory-loop .button { background: var(--surface-raised); }
 .job-card { border: 1px solid var(--border); border-radius: 16px; padding: 23px; margin-bottom: 16px; }
 .job-card > header { display: flex; align-items: center; gap: 13px; }

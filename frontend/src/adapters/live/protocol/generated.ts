@@ -2,7 +2,7 @@
 // generated from hatchling-core by `cargo run -p hatchling-dev -- protocol-schema --write`.
 // Do not edit: regenerate with `npm run protocol:generate`. `npm run protocol:check` fails on drift.
 /** The frontend protocol version this build speaks. */
-export const UI_SCHEMA_VERSION = 28;
+export const UI_SCHEMA_VERSION = 29;
 /** The broker session protocol version the schema was generated at. */
 export const SESSION_PROTOCOL_VERSION = 40;
 /** The mismatch sentence when this frontend is the newer side. */
@@ -2839,8 +2839,9 @@ export type MemoryUsage = {
      */
     readonly scopes: readonly (UsageByScope)[];
     /**
-     * How many a run can be shown at once, as lines of its memory index,
-     * asked for nothing in particular.
+     * How many a run can be shown at once, asked for nothing in
+     * particular: each as a line of its memory index, given whole, or both,
+     * counted once.
      */
     readonly shown: number;
     /**
@@ -3265,6 +3266,11 @@ export type QueryResult = {
  */
 export type ReviewItem = {
     /**
+     * A tidy's memories (v29, WO-062): each one the owner may keep or
+     * forget. Empty for every other kind.
+     */
+    readonly candidates?: readonly (TidyCandidate)[];
+    /**
      * What would change, as the loop proposed it.
      */
     readonly change: string;
@@ -3310,7 +3316,7 @@ export type ReviewItem = {
  * What kind of change a review item is: each one a loop may not make
  * on its own (WO-054).
  */
-export type ReviewKind = 'replace' | 'remove' | 'identity' | 'unresolved' | 'guidance' | 'remember';
+export type ReviewKind = 'replace' | 'remove' | 'identity' | 'unresolved' | 'guidance' | 'remember' | 'tidy';
 /**
  * An operation on the owner's Review page (WO-054).
  */
@@ -3326,6 +3332,16 @@ export type ReviewOp = {
      */
     readonly item_id: string;
     readonly op: 'decide';
+} | {
+    /**
+     * The places of the memories to forget: none keeps them all.
+     */
+    readonly forget: readonly (number)[];
+    /**
+     * It, as listed.
+     */
+    readonly item_id: string;
+    readonly op: 'tidy';
 };
 /**
  * The result of a [`ReviewOp`].
@@ -3350,6 +3366,8 @@ export type ReviewResult = {
      * Where it stands.
      */
     readonly state: ReviewState;
+} | {
+    readonly result: 'bad_choice';
 } | {
     readonly result: 'off';
 } | {
@@ -6048,6 +6066,50 @@ export type SyncItem = {
      * Who wrote it, as the broker named them.
      */
     readonly writer: string;
+};
+/**
+ * A memory a tidy proposes the owner might forget (v29, WO-062).
+ */
+export type TidyCandidate = {
+    /**
+     * What the owner chose, once they have.
+     */
+    readonly choice?: TidyChoice | null;
+    /**
+     * The memory, by its listed id, `<scope>/<id>`.
+     */
+    readonly memory: string;
+    /**
+     * Why it's proposed.
+     */
+    readonly why: TidyWhy;
+    /**
+     * Its words, as kept, cut at a character's end past 280 bytes.
+     */
+    readonly words: string;
+};
+/**
+ * What became of a tidy's memory, as the owner chose.
+ */
+export type TidyChoice = 'kept' | 'forgotten' | 'changed';
+/**
+ * Why a tidy proposes a memory.
+ */
+export type TidyWhy = {
+    /**
+     * When it last was, Unix seconds; none if never since the broker
+     * began keeping track.
+     */
+    readonly last_used?: number | null;
+    readonly why: 'unused';
+} | {
+    /**
+     * That day, `YYYY-MM-DD`.
+     */
+    readonly check_by: string;
+    readonly why: 'due';
+} | {
+    readonly why: 'duplicate';
 };
 /**
  * A tool group the operator turns on.

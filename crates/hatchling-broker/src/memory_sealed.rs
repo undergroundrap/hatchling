@@ -95,6 +95,12 @@ fn recalls_key() -> String {
     sealed_blobs::key_of(&[b"recalls"])
 }
 
+/// The key of when the record of recalls began: before it, nothing is
+/// known of whether an item was given to a run.
+fn recalls_since_key() -> String {
+    sealed_blobs::key_of(&[b"recalls-since"])
+}
+
 /// When an item was last given to a run, and how many times (WO-062):
 /// in its run's index, whole, or found by search or read. The broker's
 /// own count, sealed beside the items, and never given to a run.
@@ -305,6 +311,13 @@ pub fn note_recalled(
     let sealed = published(root)?;
     let _held = lock();
     let vault = sealed.vault().map_err(told)?;
+    if sealed_blobs::read(&vault, &recalls_since_key())
+        .map_err(told)?
+        .is_none()
+    {
+        let since = serde_json::to_vec(&now).map_err(|_| told(Failure::Corrupt))?;
+        sealed_blobs::write(&vault, &recalls_since_key(), &since).map_err(told)?;
+    }
     let mut recalls = read_recalls(&vault).map_err(told)?;
     for id in ids {
         let entry = recalls.entry(id.clone()).or_default();
@@ -312,6 +325,24 @@ pub fn note_recalled(
         entry.times = entry.times.saturating_add(1);
     }
     write_recalls(&vault, &recalls).map_err(told)
+}
+
+/// When the memory root `root` began recording what runs are given, in Unix
+/// seconds: none before any run was given anything.
+///
+/// An item with no record can't be said to have gone unused for longer than this (WO-062).
+///
+/// # Errors
+///
+/// When the store can't be opened or read.
+pub fn recording_since(root: &Path) -> Result<Option<u64>, hatchling_memory::Error> {
+    let sealed = published(root)?;
+    let _held = lock();
+    let vault = sealed.vault().map_err(told)?;
+    sealed_blobs::read(&vault, &recalls_since_key())
+        .map_err(told)?
+        .map(|bytes| serde_json::from_slice(&bytes).map_err(|_| told(Failure::Corrupt)))
+        .transpose()
 }
 
 /// When each item of the memory root `root` was last given to a run, and
