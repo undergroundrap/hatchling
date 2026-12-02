@@ -4,8 +4,8 @@
 import type { LiveClient } from './client.js';
 import type { ActionRefusal, ModelState as WireModel } from './protocol/generated.js';
 import type { CommandResult } from '../../protocol/models.js';
-import type { ModelPort, ModelState, ModelView } from '../../session/model.js';
-import { whereShort } from '../../session/model.js';
+import type { ModelPort, ModelState, ModelView, Reasoning } from '../../session/model.js';
+import { THINKING, whereShort } from '../../session/model.js';
 const REFUSED = 'This connection may not read the model.';
 const UNEXPECTED = 'Hatchling answered with something else.';
 /** Why a choice wasn't kept, by the broker's refusal. */
@@ -22,6 +22,13 @@ const NOT_SWITCHED: Readonly<Record<ActionRefusal, string>> = {
     not_granted: 'This connection may not switch the model.',
     not_connected: 'Not connected.',
 };
+/** Why a thinking choice wasn't kept, by the broker's refusal (WO-063). */
+const NOT_THOUGHT: Readonly<Record<ActionRefusal, string>> = {
+    bad_request: 'Hatchling didn’t take that setting.',
+    unavailable: 'Hatchling couldn’t keep your choice. It keeps one only when scheduling is on and a model is set; its log says if a write failed.',
+    not_granted: 'This connection may not choose how hard the model thinks.',
+    not_connected: 'Not connected.',
+};
 /** The broker's word, in the app's. */
 export function modelOf(model: WireModel): ModelView {
     return {
@@ -34,6 +41,8 @@ export function modelOf(model: WireModel): ModelView {
         onCpu: model.on_cpu ?? null,
         other: model.other ? { endpoint: model.other.endpoint ?? null, name: model.other.name ?? null } : null,
         switched: model.switched ?? false,
+        reasoningConfigured: model.reasoning_configured ?? 'provider-default',
+        reasoningChosen: model.reasoning_chosen ?? null,
     };
 }
 export class LiveModel implements ModelPort {
@@ -86,6 +95,20 @@ export class LiveModel implements ModelPort {
         this.#state = { kind: 'read', model };
         this.#changed();
         return { ok: true, message: `Hatchling uses ${model.configured ?? 'the other model'}, ${whereShort(model.endpoint)}, from your next message.` };
+    }
+    async chooseReasoning(reasoning: Reasoning | null): Promise<CommandResult> {
+        const reply = await this.#client.request(this.#nextId(), { action: 'set_model_reasoning', ...(reasoning === null ? {} : { reasoning }) });
+        if (reply.kind !== 'answered')
+            return { ok: false, message: reply.detail };
+        if (reply.result.result === 'refused')
+            return { ok: false, message: NOT_THOUGHT[reply.result.reason] };
+        if (reply.result.result !== 'model')
+            return { ok: false, message: UNEXPECTED };
+        const model = modelOf(reply.result.model);
+        this.#state = { kind: 'read', model };
+        this.#changed();
+        const name = model.chosen ?? model.configured ?? 'The model';
+        return { ok: true, message: reasoning === null ? `Back to Hatchling’s setting, ${THINKING[model.reasoningConfigured]}, from your next message.` : `${name} thinks at ${THINKING[reasoning]} from your next message.` };
     }
     /** Read it each time the connection opens. */
     #watch(): void {

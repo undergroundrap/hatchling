@@ -7,8 +7,8 @@
 import type { AppContext } from '../../app/context.js';
 import { h, valueOf } from '../../components/dom.js';
 import { button, field, selectField } from '../../components/ui.js';
-import { hostOf, onThisMachine, whereShort } from '../../session/model.js';
-import type { ModelPort, ModelServerView, ModelView } from '../../session/model.js';
+import { hostOf, onThisMachine, REASONING, THINKING, whereShort } from '../../session/model.js';
+import type { ModelPort, ModelServerView, ModelView, Reasoning } from '../../session/model.js';
 /** The model runs call: the owner's choice, else the installed one. */
 export function inUse(model: ModelView): string | null {
     return model.chosen ?? model.configured;
@@ -39,6 +39,48 @@ export function whereLine(model: ModelView): string {
     if (model.endpoint === null)
         return 'No server is set for it.';
     return onThisMachine(model.endpoint) ? 'It answers on this machine: your words stay here.' : `It answers at ${hostOf(model.endpoint)}: your words go to its provider.`;
+}
+/** How hard the model in use thinks, and whose setting that is, in a sentence (WO-063). */
+export function thinkingLine(model: ModelView): string {
+    const set = THINKING[model.reasoningConfigured];
+    if (model.reasoningChosen === null)
+        return `It thinks as Hatchling is set up: ${set}.`;
+    return `You chose ${THINKING[model.reasoningChosen]} for this model; Hatchling is set up with ${set}.`;
+}
+/** What a level costs, and what may not heed it. */
+export const THINKING_NOTE = 'On a hosted model, a level is a share of each answer’s output: higher thinks more, takes longer and costs more. Some models refuse off, and the chat says so. A model on this machine may heed only off.';
+/** Each setting as the picker offers it. */
+export function thinkingLabel(reasoning: Reasoning): string {
+    const words = THINKING[reasoning];
+    return `${words.charAt(0).toUpperCase()}${words.slice(1)}`;
+}
+/** The setting `value` names, if it names one. */
+export function reasoningOf(value: string): Reasoning | null {
+    return REASONING.find(reasoning => reasoning === value) ?? null;
+}
+/** How hard the model in use thinks, and the owner's choice of it, for this model alone. */
+function thinking(ctx: AppContext, port: ModelPort, model: ModelView, refresh: () => void): HTMLElement {
+    const current = model.reasoningChosen ?? model.reasoningConfigured;
+    const select = selectField('How hard it thinks', 'reasoning', REASONING.map(reasoning => ({ value: reasoning, label: thinkingLabel(reasoning) })), current);
+    const form = h('form', { class: 'model-choice', 'aria-label': 'Choose how hard the model thinks' }, select, h('button', { class: 'button primary', type: 'submit' }, 'Think this way'));
+    const said = (result: {
+        ok: boolean;
+        message: string;
+    }): void => {
+        ctx.toast(result.message, !result.ok);
+        refresh();
+    };
+    form.addEventListener('submit', (event) => {
+        event.preventDefault();
+        const reasoning = reasoningOf(valueOf(form, 'reasoning'));
+        if (reasoning === null) {
+            ctx.toast('Choose how hard the model thinks.', true);
+            return;
+        }
+        void port.chooseReasoning(reasoning === model.reasoningConfigured ? null : reasoning).then(said);
+    });
+    const back = model.reasoningChosen === null ? [] : [button('Back to Hatchling’s setting', () => { void port.chooseReasoning(null).then(said); }, { variant: 'link' })];
+    return h('div', { class: 'stack model-thinking' }, h('p', { class: 'model-facts' }, thinkingLine(model)), form, h('div', { class: 'model-foot' }, h('p', { class: 'model-hint' }, THINKING_NOTE), ...back));
 }
 /** What switching to `other` asks the owner first: a title, and what changes. */
 export function switchAsk(other: ModelServerView): {
@@ -109,6 +151,7 @@ export function liveModel(ctx: AppContext, refresh: () => void): HTMLElement {
                 });
             }, { variant: 'link' }));
         group.append(h('div', { class: 'model-foot' }, hint, actions));
+        group.append(thinking(ctx, port, model, refresh));
         if (model.other !== null)
             group.append(otherServer(ctx, port, model.other, model.switched, refresh));
     }
