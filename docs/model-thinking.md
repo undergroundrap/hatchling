@@ -45,8 +45,6 @@ changed it (2026-11-30). Check yours before relying on a level.
 
 **A server that won't take something in a request refuses it** (400 or 422), and Hatchling doesn't send it again without it: the run ends, and the chat says the server refused the request (WO-063). Most often that's how hard the model was asked to think (Claude, for one, refuses `disabled`), so it says to choose Default for the model in Settings, or change `HATCHLING_SCHEDULER_MODEL_REASONING` (`HATCHLING_SCHEDULER_MODEL_OTHER_REASONING` for the second server). Other refusals happen too, such as a prompt past the server's real window: the server's reply is in the run's trace, under What the model saw, while traces are kept ([reading a trace](model-trace.md)), and `sudo hatchling-broker doctor` checks the setup.
 
-**A server that turns the key away** (401, 402 or 403: a wrong key, no credit, or a spending limit) ends the run too, and the chat says so, with where to give Hatchling a new key ([hosted models](hosted-models.md)). Neither the key nor the account in the server's reply is shown (#926).
-
 An effort you chose is never turned off by Hatchling: the fallback below
 applies only to `provider-default`. A reply that is all thinking is then
 asked again as you set it, and if every try is, the chat says the model
