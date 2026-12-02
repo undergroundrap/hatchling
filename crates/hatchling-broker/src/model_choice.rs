@@ -46,6 +46,18 @@ pub const MODEL_FILE: &str = "model.json";
 /// other server: its endpoint. None, and the operator's first one is used.
 pub const SERVER_FILE: &str = "server.json";
 
+/// The file in the owner directory that holds how hard the owner chose
+/// each model to think (WO-063), by server and model.
+pub const REASONING_FILE: &str = "reasoning.json";
+
+/// The most models a thinking choice is kept for: the earliest chosen go
+/// first.
+pub const MAX_REASONING_CHOICES: usize = 16;
+
+/// The largest thinking choices file read: [`MAX_REASONING_CHOICES`] of
+/// them, each a server, a model's name and an effort.
+const MAX_REASONING_BYTES: u64 = 16 * 1024;
+
 /// The longest name kept: far past any model's id.
 pub const MAX_NAME: usize = 200;
 
@@ -66,6 +78,23 @@ static WRITES: Mutex<()> = Mutex::new(());
 #[serde(deny_unknown_fields)]
 struct Kept {
     name: String,
+}
+
+/// How hard the owner chose models to think, as it's kept: the latest
+/// chosen last.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KeptReasoning {
+    chosen: Vec<ReasoningChoice>,
+}
+
+/// How hard the owner chose one model on one server to think.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReasoningChoice {
+    endpoint: String,
+    model: String,
+    reasoning: hatchling_core::ModelReasoning,
 }
 
 /// The server the owner switched to, as it's kept.
@@ -99,6 +128,16 @@ pub fn destination(endpoint: &str) -> Option<String> {
 /// What `file` in `owner_dir` keeps, read whole: none when it isn't
 /// there, or doesn't read (logged as `what`).
 fn kept<T: serde::de::DeserializeOwned>(owner_dir: &Path, file: &str, what: &str) -> Option<T> {
+    kept_within(owner_dir, file, what, MAX_FILE_BYTES)
+}
+
+/// [`kept`], from a file of at most `max` bytes.
+fn kept_within<T: serde::de::DeserializeOwned>(
+    owner_dir: &Path,
+    file: &str,
+    what: &str,
+    max: u64,
+) -> Option<T> {
     let file = match std::fs::File::open(owner_dir.join(file)) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
@@ -108,8 +147,8 @@ fn kept<T: serde::de::DeserializeOwned>(owner_dir: &Path, file: &str, what: &str
         }
     };
     let mut text = Vec::new();
-    let read = file.take(MAX_FILE_BYTES + 1).read_to_end(&mut text);
-    let whole = u64::try_from(text.len()).is_ok_and(|len| len <= MAX_FILE_BYTES);
+    let read = file.take(max + 1).read_to_end(&mut text);
+    let whole = u64::try_from(text.len()).is_ok_and(|len| len <= max);
     match serde_json::from_slice::<T>(&text) {
         Ok(kept) if read.is_ok() && whole => Some(kept),
         _ => {
@@ -130,6 +169,28 @@ pub fn chosen(owner_dir: &Path) -> Option<String> {
         tracing::error!("the chosen model doesn't read: the configured one is used");
         None
     }
+}
+
+/// How hard the owner chose the model `model` on the server at `endpoint`
+/// to think, kept in `owner_dir` (WO-063): none when they haven't, or it
+/// doesn't read (logged).
+#[must_use]
+pub fn reasoning_chosen(
+    owner_dir: &Path,
+    endpoint: &str,
+    model: &str,
+) -> Option<hatchling_core::ModelReasoning> {
+    let kept = kept_within::<KeptReasoning>(
+        owner_dir,
+        REASONING_FILE,
+        "the chosen thinking effort",
+        MAX_REASONING_BYTES,
+    )?;
+    kept.chosen
+        .into_iter()
+        .rev()
+        .find(|choice| choice.endpoint == endpoint && choice.model == model)
+        .map(|choice| choice.reasoning)
 }
 
 /// The other server, when the owner switched to it: the one `other` is,
@@ -164,7 +225,7 @@ pub struct Server {
 pub fn server(scheduler: &SchedulerConfig) -> Server {
     let owner = scheduler.enabled().then(|| scheduler.owner_dir());
     let chosen = owner.as_deref().and_then(chosen);
-    match owner
+    let mut server = match owner
         .as_deref()
         .and_then(|dir| switched(dir, scheduler.other_model.as_ref()))
     {
@@ -182,7 +243,19 @@ pub fn server(scheduler: &SchedulerConfig) -> Server {
             context_window: scheduler.model_context_window,
             other: false,
         },
+    };
+    // How hard the owner chose this model to think, over the operator's
+    // (WO-063): every run reaches its model through here.
+    if let (Some(dir), Some(endpoint), Some(name)) = (
+        owner.as_deref(),
+        server.endpoint.as_deref(),
+        server.name.as_deref(),
+    ) {
+        if let Some(reasoning) = reasoning_chosen(dir, endpoint, name) {
+            server.reasoning = reasoning;
+        }
     }
+    server
 }
 
 /// The model runs call: the owner's choice, when scheduling keeps one,
@@ -239,6 +312,8 @@ pub enum NotSet {
     Invalid,
     /// The server lists its models, and this isn't one of them.
     NotOnServer,
+    /// There's no model in use to choose for: no server or model is set.
+    NoModel,
     /// It couldn't be written.
     Io(std::io::Error),
 }
@@ -290,6 +365,75 @@ pub fn set(
                 name: name.to_owned(),
             })?)?;
         std::fs::rename(&next, dir.join(MODEL_FILE))
+    };
+    write().map_err(NotSet::Io)
+}
+
+/// Keeps `reasoning` as how hard the model in use thinks, from the next
+/// run on, or forgets the choice with `None`, going back to the operator's
+/// (WO-063).
+///
+/// It's kept for the server and model in use ([`server`]), never
+/// any other: the owner names only the effort. At most
+/// [`MAX_REASONING_CHOICES`] are kept, the earliest chosen going first.
+///
+/// # Errors
+///
+/// [`NotSet`] says why not.
+pub fn set_reasoning(
+    scheduler: &SchedulerConfig,
+    reasoning: Option<hatchling_core::ModelReasoning>,
+) -> Result<(), NotSet> {
+    if !scheduler.enabled() {
+        return Err(NotSet::Off);
+    }
+    // The model in use as it is while nothing else is written: a switch
+    // of model or server can't land between reading it and keeping this.
+    let _held = WRITES.lock().unwrap_or_else(PoisonError::into_inner);
+    let in_use = server(scheduler);
+    let (Some(endpoint), Some(model)) = (in_use.endpoint, in_use.name) else {
+        return Err(NotSet::NoModel);
+    };
+    let dir = scheduler.owner_dir();
+    let mut kept = kept_within::<KeptReasoning>(
+        &dir,
+        REASONING_FILE,
+        "the chosen thinking effort",
+        MAX_REASONING_BYTES,
+    )
+    .unwrap_or_default();
+    kept.chosen
+        .retain(|choice| choice.endpoint != endpoint || choice.model != model);
+    if let Some(reasoning) = reasoning {
+        kept.chosen.push(ReasoningChoice {
+            endpoint,
+            model,
+            reasoning,
+        });
+    }
+    let over = kept.chosen.len().saturating_sub(MAX_REASONING_CHOICES);
+    kept.chosen.drain(..over);
+    // Within what's read back, or every choice would be lost: the earliest
+    // go first, and one too long to keep alone isn't kept.
+    let mut bytes = serde_json::to_vec(&kept).map_err(|error| NotSet::Io(error.into()))?;
+    while u64::try_from(bytes.len()).map_or(true, |len| len > MAX_REASONING_BYTES) {
+        if kept.chosen.len() <= 1 {
+            return Err(NotSet::Invalid);
+        }
+        kept.chosen.remove(0);
+        bytes = serde_json::to_vec(&kept).map_err(|error| NotSet::Io(error.into()))?;
+    }
+    let write = || -> std::io::Result<()> {
+        DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
+        let next = dir.join(format!("{REASONING_FILE}.next"));
+        OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&next)?
+            .write_all(&bytes)?;
+        std::fs::rename(&next, dir.join(REASONING_FILE))
     };
     write().map_err(NotSet::Io)
 }
@@ -415,6 +559,21 @@ pub fn state(scheduler: &SchedulerConfig, available: Option<Vec<String>>) -> Mod
             .map(|loaded| loaded.on_cpu()),
         other: switch_to.filter(|_| scheduler.enabled()),
         switched: server.other,
+        // The operator's, for the server in use, and the owner's for the
+        // model in use (WO-063).
+        reasoning_configured: if server.other {
+            scheduler
+                .other_model
+                .as_ref()
+                .map_or(scheduler.model_reasoning, |other| other.reasoning)
+        } else {
+            scheduler.model_reasoning
+        },
+        reasoning_chosen: scheduler
+            .enabled()
+            .then(|| scheduler.owner_dir())
+            .zip(server.endpoint.as_deref().zip(server.name.as_deref()))
+            .and_then(|(dir, (endpoint, name))| reasoning_chosen(&dir, endpoint, name)),
     }
 }
 
@@ -447,6 +606,162 @@ mod tests {
             reasoning: hatchling_core::ModelReasoning::ProviderDefault,
             context_window: Some(65536),
         }
+    }
+
+    /// How hard the owner chose a model to think is used for that model
+    /// on that server alone, over the operator's, from the next run; none
+    /// goes back to the operator's; at most [`MAX_REASONING_CHOICES`] are
+    /// kept, the latest; a file that doesn't read is the operator's
+    /// (WO-063).
+    #[test]
+    fn the_owner_chooses_how_hard_each_model_thinks() {
+        use hatchling_core::ModelReasoning::{Disabled, High, Low, ProviderDefault};
+        let dir = scratch("reasoning");
+        let mut config = scheduler(&dir);
+        config.model_reasoning = Disabled;
+        assert!(matches!(
+            set_reasoning(&SchedulerConfig::disabled(), Some(High)),
+            Err(NotSet::Off)
+        ));
+        let nameless = SchedulerConfig {
+            model_name: None,
+            ..config.clone()
+        };
+        assert!(matches!(
+            set_reasoning(&nameless, Some(High)),
+            Err(NotSet::NoModel)
+        ));
+        let serverless = SchedulerConfig {
+            model_endpoint: None,
+            ..config.clone()
+        };
+        assert!(matches!(
+            set_reasoning(&serverless, Some(High)),
+            Err(NotSet::NoModel)
+        ));
+        assert_eq!(server(&config).reasoning, Disabled);
+        set_reasoning(&config, Some(High)).unwrap();
+        assert_eq!(server(&config).reasoning, High);
+        let now = state(&config, None);
+        assert_eq!(
+            (now.reasoning_configured, now.reasoning_chosen),
+            (Disabled, Some(High))
+        );
+        // Another model on the same server: the operator's, then its own.
+        set(&config, Some("big"), None).unwrap();
+        assert_eq!(server(&config).reasoning, Disabled);
+        assert_eq!(state(&config, None).reasoning_chosen, None);
+        set_reasoning(&config, Some(Low)).unwrap();
+        assert_eq!(server(&config).reasoning, Low);
+        set(&config, None, None).unwrap();
+        assert_eq!(server(&config).reasoning, High, "each model keeps its own");
+        // The other server: its operator's, then its own.
+        config.other_model = Some(local());
+        switch(&config, true, &|_| true).unwrap();
+        let switched = state(&config, None);
+        assert_eq!(
+            (switched.reasoning_configured, switched.reasoning_chosen),
+            (ProviderDefault, None)
+        );
+        set_reasoning(&config, Some(Low)).unwrap();
+        assert_eq!(server(&config).reasoning, Low);
+        switch(&config, false, &|_| true).unwrap();
+        assert_eq!(server(&config).reasoning, High);
+        // Chosen again, it's kept once; none goes back to the operator's.
+        let count = || {
+            kept_within::<KeptReasoning>(
+                &config.owner_dir(),
+                REASONING_FILE,
+                "",
+                MAX_REASONING_BYTES,
+            )
+            .map_or(0, |kept| kept.chosen.len())
+        };
+        let before = count();
+        set_reasoning(&config, Some(Low)).unwrap();
+        set_reasoning(&config, Some(High)).unwrap();
+        assert_eq!(count(), before);
+        set_reasoning(&config, None).unwrap();
+        assert_eq!(server(&config).reasoning, Disabled);
+        assert_eq!(count(), before - 1);
+        // At most the latest MAX_REASONING_CHOICES.
+        for at in 0..MAX_REASONING_CHOICES + 2 {
+            set(&config, Some(&format!("m{at:02}")), None).unwrap();
+            set_reasoning(&config, Some(High)).unwrap();
+        }
+        let kept: KeptReasoning =
+            kept_within(&config.owner_dir(), REASONING_FILE, "", MAX_REASONING_BYTES).unwrap();
+        assert_eq!(kept.chosen.len(), MAX_REASONING_CHOICES);
+        let first = MAX_REASONING_CHOICES + 2 - MAX_REASONING_CHOICES;
+        assert_eq!(
+            kept.chosen.first().map(|choice| choice.model.clone()),
+            Some(format!("m{first:02}"))
+        );
+        assert_eq!(server(&config).reasoning, High);
+        // A file that doesn't read: the operator's.
+        std::fs::write(
+            config.owner_dir().join(REASONING_FILE),
+            br#"{"chosen":[{"endpoint":1}]}"#,
+        )
+        .unwrap();
+        assert_eq!(server(&config).reasoning, Disabled);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The choices file stays within what's read back, whatever the
+    /// operator's endpoint: the earliest go first, the latest is kept, and
+    /// one too long to keep alone isn't (WO-063).
+    #[test]
+    fn the_choices_stay_within_what_is_read_back() {
+        use hatchling_core::ModelReasoning::High;
+        let dir = scratch("reasoning-size");
+        let mut config = scheduler(&dir);
+        config.model_endpoint = Some(format!("https://{}.example/v1", "a".repeat(1500)));
+        for at in 0..MAX_REASONING_CHOICES {
+            set(&config, Some(&format!("m{at:02}")), None).unwrap();
+            set_reasoning(&config, Some(High)).unwrap();
+            assert_eq!(server(&config).reasoning, High, "the latest is read back");
+        }
+        let bytes = std::fs::metadata(config.owner_dir().join(REASONING_FILE))
+            .unwrap()
+            .len();
+        assert!(bytes <= MAX_REASONING_BYTES, "{bytes}");
+        let kept: KeptReasoning =
+            kept_within(&config.owner_dir(), REASONING_FILE, "", MAX_REASONING_BYTES).unwrap();
+        assert!(kept.chosen.len() < MAX_REASONING_CHOICES);
+        // A file exactly at the cap reads back, so it's kept.
+        let base = serde_json::to_vec(&KeptReasoning {
+            chosen: vec![ReasoningChoice {
+                endpoint: String::new(),
+                model: String::from("qwen3.5:9b"),
+                reasoning: High,
+            }],
+        })
+        .unwrap()
+        .len();
+        let edge_dir = scratch("reasoning-edge");
+        let edge = SchedulerConfig {
+            model_endpoint: Some("e".repeat(usize::try_from(MAX_REASONING_BYTES).unwrap() - base)),
+            ..scheduler(&edge_dir)
+        };
+        set_reasoning(&edge, Some(High)).unwrap();
+        assert_eq!(
+            std::fs::metadata(edge.owner_dir().join(REASONING_FILE))
+                .unwrap()
+                .len(),
+            MAX_REASONING_BYTES
+        );
+        assert_eq!(server(&edge).reasoning, High);
+        let _ = std::fs::remove_dir_all(&edge_dir);
+        let huge = SchedulerConfig {
+            model_endpoint: Some(format!("https://{}.example/v1", "b".repeat(20_000))),
+            ..config
+        };
+        assert!(matches!(
+            set_reasoning(&huge, Some(High)),
+            Err(NotSet::Invalid)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The owner switches between the operator's two servers, and only
@@ -785,6 +1100,8 @@ mod tests {
                 on_cpu: None,
                 other: None,
                 switched: false,
+                reasoning_configured: hatchling_core::ModelReasoning::ProviderDefault,
+                reasoning_chosen: None,
             }
         );
         let _ = std::fs::remove_dir_all(&dir);

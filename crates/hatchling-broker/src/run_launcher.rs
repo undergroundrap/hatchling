@@ -1092,19 +1092,29 @@ fn run_token() -> Result<String, String> {
     Ok(token.chars().take(RUN_TOKEN_LEN).collect())
 }
 
-/// The run cell's part of `request`, under the scheduler's model
-/// settings in `config`: what its agent is told about the run, a chat
-/// turn included.
-fn scheduled_run(config: &Config, request: &RunRequest) -> ScheduledRun {
-    let model = crate::model_choice::server(&config.scheduler);
-    // Whether its model passed the capability probe, as the broker saw it
-    // (WO-061): its agent needn't ask again.
-    let model_probed = crate::probe_memory::launched(
+/// The model a run started now calls, under `scheduler`, and whether it
+/// passed the capability probe as the broker saw it (WO-061), so its agent
+/// needn't ask again. Every run's model comes from here, a subagent's too:
+/// its server, its name and how hard it thinks, as the owner chose (WO-063,
+/// #921).
+pub(crate) fn run_model(
+    scheduler: &SchedulerConfig,
+) -> (crate::model_choice::Server, Option<bool>) {
+    let model = crate::model_choice::server(scheduler);
+    let probed = crate::probe_memory::launched(
         model.endpoint.as_deref(),
         model.name.as_deref(),
         model.reasoning,
         Timestamp::now().as_second(),
     );
+    (model, probed)
+}
+
+/// The run cell's part of `request`, under the scheduler's model
+/// settings in `config`: what its agent is told about the run, a chat
+/// turn included.
+fn scheduled_run(config: &Config, request: &RunRequest) -> ScheduledRun {
+    let (model, model_probed) = run_model(&config.scheduler);
     // What the run is given of the conversation, within the bounds of the
     // window it's told (#595): those its agent reads it by. The records of
     // the runs it continues (WO-053) are fitted first, to their share of
@@ -2000,6 +2010,38 @@ mod tests {
         assert!(watch_broker(Some(broker_pid().into())).is_err());
         let parent = std::os::unix::process::parent_id().to_string();
         assert!(watch_broker(Some(parent.into())).is_ok());
+    }
+
+    /// How hard the owner chose the model to think reaches a run through
+    /// the launch itself (WO-063): its session's settings, and what its
+    /// agent is told. None, and it's the operator's again.
+    #[test]
+    fn a_run_thinks_as_the_owner_chose() {
+        use hatchling_core::ModelReasoning::{Disabled, High};
+        let dir =
+            std::env::temp_dir().join(format!("hatchling-run-reasoning-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut config = config();
+        config.scheduler.root = dir.join("schedules");
+        config.scheduler.model_endpoint = Some(String::from("http://localhost:11434/v1"));
+        config.scheduler.model_name = Some(String::from("owner-chooses"));
+        config.scheduler.model_reasoning = Disabled;
+        assert!(config.scheduler.enabled());
+        crate::model_choice::set_reasoning(&config.scheduler, Some(High)).unwrap();
+        let run = scoped_config(&config, &request(Vec::new()), "run-chosen", run_socket());
+        assert_eq!(run.scheduler.model_reasoning, High);
+        assert_eq!(
+            scheduled_run(&config, &request(Vec::new())).model_reasoning,
+            High
+        );
+        crate::model_choice::set_reasoning(&config.scheduler, None).unwrap();
+        let run = scoped_config(&config, &request(Vec::new()), "run-operator", run_socket());
+        assert_eq!(run.scheduler.model_reasoning, Disabled);
+        assert_eq!(
+            scheduled_run(&config, &request(Vec::new())).model_reasoning,
+            Disabled
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

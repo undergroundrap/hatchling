@@ -169,7 +169,9 @@ pub fn child_config(
     };
     let mut child = scoped_config(parent, &request, token, socket);
     child.scheduler = SchedulerConfig {
-        model_reasoning: parent.scheduler.model_reasoning,
+        // How hard its model thinks: as its parent's run was told, or, in a
+        // session where scheduling is on, as the owner chose (WO-063).
+        model_reasoning: crate::model_choice::server(&parent.scheduler).reasoning,
         model_context_window: None,
         subagent_depth: parent.scheduler.subagent_depth.saturating_add(1),
         // A child's model calls are the owner's usage too.
@@ -445,42 +447,7 @@ impl<'scope, 'env> Subagents<'scope, 'env> {
         };
         self.ledger.spend(budget)?;
         let depth = self.config.scheduler.subagent_depth.saturating_add(1);
-        let run = ScheduledRun {
-            task: task.to_owned(),
-            missed: false,
-            due: Timestamp::now().as_second(),
-            model_endpoint: self.config.scheduler.model_endpoint.clone(),
-            model_name: crate::model_choice::in_use(&self.config.scheduler),
-            model_reasoning: self.config.scheduler.model_reasoning,
-            model_probed: crate::probe_memory::launched(
-                self.config.scheduler.model_endpoint.as_deref(),
-                crate::model_choice::in_use(&self.config.scheduler).as_deref(),
-                self.config.scheduler.model_reasoning,
-                Timestamp::now().as_second(),
-            ),
-            model_context_window: self.config.scheduler.model_context_window,
-            depth: 0,
-            event: None,
-            max_steps: Some(budget),
-            deadline: None,
-            // Told the budget its session is held to, so that its last
-            // turn says where it got to (WO-051).
-            token_budget: Some(crate::run_launcher::RUN_TOKENS),
-            subagent: true,
-            chat: false,
-            history: Vec::new(),
-            earlier: Vec::new(),
-            records: Vec::new(),
-            builders: BTreeMap::new(),
-            // A subagent has no person there: it gets no computer.
-            tools: Some(crate::run_launcher::run_tools(
-                self.config,
-                capabilities,
-                false,
-            )),
-            now: hatchling_scheduler::clock::machine_stamp(Timestamp::now()),
-            seat: None,
-        };
+        let run = child_run(self.config, task, budget, capabilities);
         let config = self.config;
         let started = launcher.launch_cell("subagent", run, self.hit.clone(), |token, socket| {
             child_config(config, capabilities, token, socket)
@@ -618,6 +585,46 @@ impl Drop for Subagents<'_, '_> {
     }
 }
 
+/// A subagent's run under `config`, the session that asks for it: its
+/// `task`, its step `budget` and its `capabilities`. Its model is the one
+/// any run started now calls (`run_launcher::run_model`): the server in
+/// use, its model, and how hard the owner chose it to think (WO-063, #921).
+fn child_run(
+    config: &Config,
+    task: &str,
+    budget: u32,
+    capabilities: &[ScheduleGrant],
+) -> ScheduledRun {
+    let (model, model_probed) = crate::run_launcher::run_model(&config.scheduler);
+    ScheduledRun {
+        task: task.to_owned(),
+        missed: false,
+        due: Timestamp::now().as_second(),
+        model_endpoint: model.endpoint,
+        model_name: model.name,
+        model_reasoning: model.reasoning,
+        model_probed,
+        model_context_window: model.context_window,
+        depth: 0,
+        event: None,
+        max_steps: Some(budget),
+        deadline: None,
+        // Told the budget its session is held to, so that its last
+        // turn says where it got to (WO-051).
+        token_budget: Some(crate::run_launcher::RUN_TOKENS),
+        subagent: true,
+        chat: false,
+        history: Vec::new(),
+        earlier: Vec::new(),
+        records: Vec::new(),
+        builders: BTreeMap::new(),
+        // A subagent has no person there: it gets no computer.
+        tools: Some(crate::run_launcher::run_tools(config, capabilities, false)),
+        now: hatchling_scheduler::clock::machine_stamp(Timestamp::now()),
+        seat: None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -749,6 +756,53 @@ mod tests {
             check_spawn(&child, "", &[vault("other")]),
             Err(SubagentRefusal::TooDeep)
         );
+    }
+
+    /// A subagent calls the model any run started now calls (#921,
+    /// WO-063): after a switch, the other server with its own model and
+    /// window, thinking as the owner chose; and its session says so too.
+    #[test]
+    fn a_subagent_calls_the_model_in_use_as_the_owner_chose() {
+        use hatchling_core::ModelReasoning::{Disabled, High, ProviderDefault};
+        let dir =
+            std::env::temp_dir().join(format!("hatchling-subagent-model-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut parent = config();
+        parent.scheduler.root = dir.join("schedules");
+        parent.scheduler.model_endpoint = Some(String::from("https://models.example/v1"));
+        parent.scheduler.model_name = Some(String::from("first-model"));
+        parent.scheduler.model_reasoning = Disabled;
+        parent.scheduler.model_context_window = Some(16384);
+        parent.scheduler.other_model = Some(crate::config::OtherModel {
+            endpoint: String::from("http://localhost:11434/v1"),
+            name: String::from("other-model"),
+            reasoning: ProviderDefault,
+            context_window: Some(65536),
+        });
+        assert!(parent.scheduler.enabled());
+        crate::model_choice::switch(&parent.scheduler, true, &|_| true).unwrap();
+        crate::model_choice::set_reasoning(&parent.scheduler, Some(High)).unwrap();
+        let run = child_run(&parent, "t", 3, &[]);
+        assert_eq!(
+            (
+                run.model_endpoint.as_deref(),
+                run.model_name.as_deref(),
+                run.model_reasoning,
+                run.model_context_window
+            ),
+            (
+                Some("http://localhost:11434/v1"),
+                Some("other-model"),
+                High,
+                Some(65536)
+            )
+        );
+        assert!(run.subagent);
+        assert_eq!(run.max_steps, Some(3));
+        let socket: SocketPath = "/tmp/hatchling-child/broker.sock".parse().unwrap();
+        let child = child_config(&parent, &[], "run-model", socket);
+        assert_eq!(child.scheduler.model_reasoning, High);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

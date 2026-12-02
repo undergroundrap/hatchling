@@ -1,6 +1,6 @@
 # WO-063: Thinking effort, chosen in Settings
 
-**Status:** QUEUED
+**Status:** IN-PROGRESS
 **Area:** `crates/hatchling-broker` (`model_choice`, the run launch, `api_ops`), `crates/hatchling-core` (local API types), `frontend/` (Settings, the model picker)
 **Issue:** [#877](https://github.com/undergroundrap/hatchling/issues/877)
 **Trust boundary:** yes <!-- a local API action that changes what every run sends to the model's server -->
@@ -79,5 +79,5 @@ Filled in at close.
 
 ## Slices
 
-1. **The broker and the wire:** `set_model_reasoning`, the kept choice, `ModelState`'s fields (v30), every run sending it, the refusal said. Tested through the production launch for each kind of run.
+1. **The broker and the wire,** in two pull requests: the choice and every run sending it, then the refusal said plainly. In order: `set_model_reasoning`, the kept choice, `ModelState`'s fields (v30), every run sending it, the refusal said. Tested through the production launch for each kind of run.
 2. **The Settings control:** the picker, its words, and the side-install measurement.

@@ -322,24 +322,15 @@ impl<'a> Ops<'a> {
                 }
                 self.set_limits(limits)
             }
-            UiAction::ReadModel {} => {
-                if !owns {
-                    return refused(ActionRefusal::NotGranted);
-                }
-                self.read_model()
-            }
             UiAction::ReadSetup {} => read_setup(owns, || Running::here(self.config, self.key)),
-            UiAction::SetModel { name } => {
+            UiAction::ReadModel {}
+            | UiAction::SetModel { .. }
+            | UiAction::SetModelReasoning { .. }
+            | UiAction::SwitchModelServer { .. } => {
                 if !owns {
                     return refused(ActionRefusal::NotGranted);
                 }
-                self.set_model(name.as_deref())
-            }
-            UiAction::SwitchModelServer { other } => {
-                if !owns {
-                    return refused(ActionRefusal::NotGranted);
-                }
-                self.switch_model_server(*other)
+                self.model(action)
             }
             UiAction::ManageGoals { op } => self.owned(owns, Owned::Goals(op)),
             UiAction::ManageMemory { op } => self.owned(owns, Owned::Memory(op)),
@@ -528,6 +519,21 @@ impl<'a> Ops<'a> {
             .and_then(crate::model_choice::available)
     }
 
+    /// The owner's `action` on the model: read it, choose it, choose how
+    /// hard it thinks, or switch its server.
+    fn model(&self, action: &UiAction) -> (UiActionResult, ApiOutcome) {
+        if let UiAction::SetModel { name } = action {
+            return self.set_model(name.as_deref());
+        }
+        if let UiAction::SetModelReasoning { reasoning } = action {
+            return self.set_model_reasoning(*reasoning);
+        }
+        if let UiAction::SwitchModelServer { other } = action {
+            return self.switch_model_server(*other);
+        }
+        self.read_model()
+    }
+
     /// The model Hatchling uses, and the models its server has.
     fn read_model(&self) -> (UiActionResult, ApiOutcome) {
         let model = crate::model_choice::state(&self.config.scheduler, self.models_listed());
@@ -548,9 +554,38 @@ impl<'a> Ops<'a> {
             Err(NotSet::Invalid | NotSet::NotOnServer | NotSet::NoOther) => {
                 refused(ActionRefusal::BadRequest)
             }
-            Err(NotSet::Off | NotSet::NotGranted) => refused(ActionRefusal::Unavailable),
+            Err(NotSet::Off | NotSet::NotGranted | NotSet::NoModel) => {
+                refused(ActionRefusal::Unavailable)
+            }
             Err(NotSet::Io(error)) => {
                 tracing::warn!(error = %error, "the chosen model couldn't be kept");
+                refused(ActionRefusal::Unavailable)
+            }
+        }
+    }
+
+    /// Chooses how hard the model in use thinks, or the operator's again
+    /// with none (WO-063), answered with the model as it then stands.
+    fn set_model_reasoning(
+        &self,
+        reasoning: Option<hatchling_core::ModelReasoning>,
+    ) -> (UiActionResult, ApiOutcome) {
+        use crate::model_choice::NotSet;
+        let refused = |reason| (UiActionResult::Refused { reason }, ApiOutcome::Refused);
+        match crate::model_choice::set_reasoning(&self.config.scheduler, reasoning) {
+            Ok(()) => {
+                tracing::info!(
+                    reasoning = reasoning.map(hatchling_core::ModelReasoning::as_setting),
+                    "the owner chose how hard the model thinks"
+                );
+                self.read_model()
+            }
+            Err(NotSet::NoModel | NotSet::Off) => refused(ActionRefusal::Unavailable),
+            Err(NotSet::Invalid | NotSet::NotOnServer | NotSet::NoOther | NotSet::NotGranted) => {
+                refused(ActionRefusal::BadRequest)
+            }
+            Err(NotSet::Io(error)) => {
+                tracing::warn!(error = %error, "the chosen thinking effort couldn't be kept");
                 refused(ActionRefusal::Unavailable)
             }
         }
@@ -578,7 +613,7 @@ impl<'a> Ops<'a> {
             Err(NotSet::NoOther | NotSet::Invalid | NotSet::NotOnServer) => {
                 refused(ActionRefusal::BadRequest)
             }
-            Err(NotSet::Off) => refused(ActionRefusal::Unavailable),
+            Err(NotSet::Off | NotSet::NoModel) => refused(ActionRefusal::Unavailable),
             Err(NotSet::NotGranted) => {
                 tracing::warn!(
                     other,
@@ -3330,6 +3365,69 @@ mod tests {
                 ApiOutcome::Refused
             )
         );
+    }
+
+    /// Only the owner chooses how hard the model thinks (WO-063): answered
+    /// with the model as it then stands; none goes back to the operator's;
+    /// with scheduling off there's nowhere to keep it.
+    #[test]
+    fn only_the_owner_chooses_how_hard_the_model_thinks() {
+        use hatchling_core::ModelReasoning::{Disabled, High};
+        let dir =
+            std::env::temp_dir().join(format!("hatchling-api-reasoning-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let root = dir.join("schedules");
+        let mut config = owner_config(root.to_str());
+        config.scheduler.model_endpoint = Some(String::from("https://models.example/v1"));
+        config.scheduler.model_name = Some(String::from("qwen3.5:9b"));
+        config.scheduler.model_reasoning = Disabled;
+        let key = MasterKey::generate().unwrap();
+        let skills = Skills::load(&SkillConfig::disabled()).unwrap();
+        let ops = Ops::new(&config, &key, &skills, None, Arc::new(Bus::starting_at(1)));
+        let held: Vec<ScheduleGrant> = ops.owner_grants().into_iter().collect();
+        let owner = caller(&held);
+        let partial = caller(held.get(..1).unwrap_or_default());
+        let mut replies = Replies::default();
+        let choose = |reasoning| UiAction::SetModelReasoning { reasoning };
+        assert_eq!(
+            ops.handle(&partial, &choose(Some(High)), &mut replies),
+            (
+                UiActionResult::Refused {
+                    reason: ActionRefusal::NotGranted
+                },
+                ApiOutcome::Refused
+            )
+        );
+        let model = |action: &UiAction| {
+            let mut replies = Replies::default();
+            match ops.handle(&owner, action, &mut replies) {
+                (UiActionResult::Model { model }, ApiOutcome::Served) => {
+                    (model.reasoning_configured, model.reasoning_chosen)
+                }
+                other => unreachable!("{other:?}"),
+            }
+        };
+        assert_eq!(model(&choose(Some(High))), (Disabled, Some(High)));
+        assert_eq!(
+            crate::model_choice::server(&config.scheduler).reasoning,
+            High,
+            "every run from the next on"
+        );
+        assert_eq!(model(&choose(None)), (Disabled, None));
+        let off = owner_config(None);
+        let off_ops = Ops::new(&off, &key, &skills, None, Arc::new(Bus::starting_at(1)));
+        let off_held: Vec<ScheduleGrant> = off_ops.owner_grants().into_iter().collect();
+        let mut off_replies = Replies::default();
+        assert_eq!(
+            off_ops.handle(&caller(&off_held), &choose(Some(High)), &mut off_replies),
+            (
+                UiActionResult::Refused {
+                    reason: ActionRefusal::Unavailable
+                },
+                ApiOutcome::Refused
+            )
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Only the owner reads and chooses the model; a choice is answered

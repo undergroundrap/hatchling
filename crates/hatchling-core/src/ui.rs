@@ -136,10 +136,12 @@ pub use surfaces::{
 /// (WO-060 slice 2): `manage_runs`'s `list`, `trace` and `call`.
 /// 28: the memory map (WO-062 slice 1): `manage_memory`'s `usage`,
 /// answered `usage`; a kept memory's `from` may be `loop`.
+/// 30: thinking effort chosen in the app (WO-063): `set_model_reasoning`,
+/// and a model's `reasoning_configured` and `reasoning_chosen`.
 /// 29: the memory tidy (WO-062 slice 3): a review item of kind `tidy`
 /// with its `candidates`, `manage_review`'s `tidy`, answered `decided` or
 /// `bad_choice`.
-pub const UI_SCHEMA_VERSION: u16 = 29;
+pub const UI_SCHEMA_VERSION: u16 = 30;
 
 /// The incompatibility sentence when the frontend is newer than the
 /// backend. `{frontend}` and `{backend}` are replaced by the versions.
@@ -1266,6 +1268,22 @@ pub struct ModelState {
     /// endpoint and the configured model above are its.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub switched: bool,
+    /// How hard the operator set the server in use to think (#877): what
+    /// runs send unless the owner chose otherwise. Left out when it's the
+    /// provider's default.
+    #[serde(default, skip_serializing_if = "provider_default")]
+    pub reasoning_configured: crate::ModelReasoning,
+    /// How hard the owner chose the model in use to think, in the app
+    /// (WO-063), used over the operator's; none when they haven't.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_chosen: Option<crate::ModelReasoning>,
+}
+
+/// Whether `reasoning` is the provider's default: what a model's wire form
+/// leaves out.
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde passes a reference
+fn provider_default(reasoning: &crate::ModelReasoning) -> bool {
+    *reasoning == crate::ModelReasoning::ProviderDefault
 }
 
 /// A model's server the operator set up, and the model they set on it.
@@ -2417,6 +2435,14 @@ pub enum UiAction {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
     },
+    /// Choose how hard the model in use thinks, from the next run on,
+    /// answered with the model as it then stands: the owner's alone
+    /// (WO-063). The choice is kept for this server and model.
+    SetModelReasoning {
+        /// The effort; none goes back to the one the operator set.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reasoning: Option<crate::ModelReasoning>,
+    },
     /// Switch to the other model's server the operator set up, or back to
     /// their first, from the next run on, answered with the model as it
     /// then stands: the owner's alone. Where the owner's words go changes,
@@ -3219,7 +3245,7 @@ mod tests {
                 &expected,
             );
         }
-        assert_eq!(UI_SCHEMA_VERSION, 29);
+        assert_eq!(UI_SCHEMA_VERSION, 30);
     }
 
     /// A batch card's items on the wire (WO-055, v15): each memory's fields
@@ -4873,6 +4899,16 @@ mod tests {
             &json!({"action": "set_model"}),
         );
         pinned(
+            &UiAction::SetModelReasoning {
+                reasoning: Some(crate::ModelReasoning::High),
+            },
+            &json!({"action": "set_model_reasoning", "reasoning": "high"}),
+        );
+        pinned(
+            &UiAction::SetModelReasoning { reasoning: None },
+            &json!({"action": "set_model_reasoning"}),
+        );
+        pinned(
             &UiActionResult::Model {
                 model: ModelState {
                     endpoint: Some(s("http://localhost:11434/v1")),
@@ -4884,6 +4920,8 @@ mod tests {
                     on_cpu: Some(0),
                     other: None,
                     switched: false,
+                    reasoning_configured: crate::ModelReasoning::Disabled,
+                    reasoning_chosen: Some(crate::ModelReasoning::High),
                 },
             },
             &json!({"result": "model", "model": {
@@ -4894,6 +4932,8 @@ mod tests {
                 "window": 32768,
                 "size": 6_600_000_000_u64,
                 "on_cpu": 0,
+                "reasoning_configured": "disabled",
+                "reasoning_chosen": "high",
             }}),
         );
         pinned(
