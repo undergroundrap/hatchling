@@ -23,7 +23,26 @@ export interface ModelView {
     readonly other: ModelServerView | null;
     /** Whether the owner switched to the operator's other server. */
     readonly switched: boolean;
+    /** How hard the operator set the server in use to think (#877). */
+    readonly reasoningConfigured: Reasoning;
+    /** How hard the owner chose the model in use to think, used over the operator's (WO-063): none when they haven't. */
+    readonly reasoningChosen: Reasoning | null;
 }
+/** How hard a model is asked to think: its server's default, off, or a level, least first. */
+export type Reasoning = 'provider-default' | 'disabled' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+/** Every setting, in the order the owner is offered them. */
+export const REASONING: readonly Reasoning[] = ['provider-default', 'disabled', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+/** Each setting in the owner's words. */
+export const THINKING: Readonly<Record<Reasoning, string>> = {
+    'provider-default': 'the model’s default',
+    disabled: 'off',
+    minimal: 'minimal',
+    low: 'low',
+    medium: 'medium',
+    high: 'high',
+    xhigh: 'extra high',
+    max: 'the most',
+};
 /** A model's server the operator set up, and the model on it. */
 export interface ModelServerView {
     readonly endpoint: string | null;
@@ -47,6 +66,8 @@ export interface ModelPort {
     choose(name: string | null): Promise<CommandResult>;
     /** Switch to the other server the operator set up, or back to the first. */
     switchServer(other: boolean): Promise<CommandResult>;
+    /** Ask the model in use to think as `reasoning` says from the next run on; null goes back to the operator's setting (WO-063). */
+    chooseReasoning(reasoning: Reasoning | null): Promise<CommandResult>;
 }
 /** Whether `endpoint` is a server on this machine: the owner's words stay here. */
 export function onThisMachine(endpoint: string | null): boolean {

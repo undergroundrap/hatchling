@@ -40,8 +40,10 @@ const surface = answers => {
     return { client, live, changes: () => changes };
 };
 test('the broker\'s word reads in the app\'s, each part absent as none', () => {
-    assert.deepEqual(modelOf({ ...WIRE, chosen: 'gemma4:12b' }), { endpoint: 'http://localhost:11434/v1', configured: 'qwen3.5:9b', chosen: 'gemma4:12b', available: ['gemma4:12b', 'qwen3.5:9b'], window: 32768, size: 6600000000, onCpu: 0, other: null, switched: false });
-    assert.deepEqual(modelOf({}), { endpoint: null, configured: null, chosen: null, available: null, window: null, size: null, onCpu: null, other: null, switched: false });
+    assert.deepEqual(modelOf({ ...WIRE, chosen: 'gemma4:12b' }), { endpoint: 'http://localhost:11434/v1', configured: 'qwen3.5:9b', chosen: 'gemma4:12b', available: ['gemma4:12b', 'qwen3.5:9b'], window: 32768, size: 6600000000, onCpu: 0, other: null, switched: false, reasoningConfigured: 'provider-default', reasoningChosen: null });
+    assert.deepEqual(modelOf({}), { endpoint: null, configured: null, chosen: null, available: null, window: null, size: null, onCpu: null, other: null, switched: false, reasoningConfigured: 'provider-default', reasoningChosen: null });
+    const thinking = modelOf({ reasoning_configured: 'disabled', reasoning_chosen: 'high' });
+    assert.deepEqual([thinking.reasoningConfigured, thinking.reasoningChosen], ['disabled', 'high']);
     assert.deepEqual(modelOf({ other: { endpoint: 'https://openrouter.ai/api/v1', name: 'n' }, switched: true }).other, { endpoint: 'https://openrouter.ai/api/v1', name: 'n' });
     assert.equal(modelOf({ switched: true }).switched, true);
     assert.deepEqual(modelOf({ other: {} }).other, { endpoint: null, name: null });
@@ -142,4 +144,28 @@ test("a server on this machine is localhost's, in plain HTTP", () => {
     assert.equal(hostOf('https://openrouter.ai/api/v1'), 'openrouter.ai');
     assert.equal(hostOf('not a url'), 'not a url');
     assert.equal(whereShort(null), 'on its server');
+});
+test('how hard the model thinks is chosen for it, answered with the model as it stands; none goes back to the setting (WO-063)', async () => {
+    const { client, live, changes } = surface([
+        model({ ...WIRE, chosen: 'gemma4:12b', reasoning_chosen: 'high' }),
+        model({ ...WIRE, reasoning_configured: 'disabled' }),
+        model({ reasoning_chosen: 'low' }),
+    ]);
+    assert.deepEqual(await live.chooseReasoning('high'), { ok: true, message: 'gemma4:12b thinks at high from your next message.' });
+    assert.equal(live.current().model.reasoningChosen, 'high');
+    assert.deepEqual(await live.chooseReasoning(null), { ok: true, message: 'Back to Hatchling’s setting, off, from your next message.' });
+    assert.deepEqual(await live.chooseReasoning('low'), { ok: true, message: 'The model thinks at low from your next message.' });
+    assert.deepEqual(client.sent, [{ action: 'set_model_reasoning', reasoning: 'high' }, { action: 'set_model_reasoning' }, { action: 'set_model_reasoning', reasoning: 'low' }]);
+    assert.equal(changes(), 3);
+});
+test('a thinking choice not kept says why, and changes nothing', async () => {
+    const { live, changes } = surface([refused('bad_request'), refused('unavailable'), refused('not_granted'), refused('not_connected'), { kind: 'failed', detail: 'Not connected.' }, { kind: 'answered', result: { result: 'usage', usage: {} } }]);
+    assert.deepEqual(await live.chooseReasoning('max'), { ok: false, message: 'Hatchling couldn’t keep a choice for this model: its server’s address and name are too long to keep.' });
+    assert.match((await live.chooseReasoning('max')).message, /scheduling is on and a model is set/);
+    assert.equal((await live.chooseReasoning('max')).message, 'This connection may not choose how hard the model thinks.');
+    assert.equal((await live.chooseReasoning('max')).message, 'Not connected.');
+    assert.deepEqual(await live.chooseReasoning(null), { ok: false, message: 'Not connected.' });
+    assert.deepEqual(await live.chooseReasoning('max'), { ok: false, message: 'Hatchling answered with something else.' });
+    assert.deepEqual(live.current(), { kind: 'unread' });
+    assert.equal(changes(), 0);
 });
