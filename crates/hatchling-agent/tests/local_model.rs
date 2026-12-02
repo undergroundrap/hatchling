@@ -748,6 +748,30 @@ fn a_server_that_refuses_the_request_is_said_as_refusing_it() {
     assert!(seen.iter().all(is_probe));
 }
 
+/// A server that passes the probe and then refuses a task's request as
+/// written is said as refusing it too (WO-063), not as a failed model:
+/// it isn't sent again.
+#[test]
+fn a_task_request_refused_mid_run_is_said_as_refused() {
+    let server = LocalServer::start(vec![probe_reply(), refused_reply()]);
+    let broker = local_broker("local-refused-task", server.port);
+    let cell = ready_cell(&broker);
+    let error = cell
+        .run_task(
+            hatchling_agent::PromptKind::Worker,
+            String::from("do the task"),
+            local_provider(server.port),
+            5,
+        )
+        .unwrap_err();
+    assert!(matches!(error, Error::RequestRefused(_)), "{error:?}");
+    assert_eq!(error.run_failure(), Some(RunFailure::RequestRefused));
+    let seen = server.seen();
+    assert_eq!(seen.len(), 2, "the probe, then the task's one request");
+    assert!(is_probe(seen.first().unwrap()));
+    assert!(!is_probe(seen.get(1).unwrap()));
+}
+
 #[test]
 fn the_handshake_is_rerun_every_session() {
     // The first session's model calls tools; then a model that does not
