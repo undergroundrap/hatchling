@@ -59,7 +59,7 @@ use zeroize::Zeroizing;
 use crate::Error;
 use crate::config::VaultConfig;
 use crate::environment as env;
-use crate::vault_keyring::{Devices, KeyringConfig, SecurityKeys};
+use crate::vault_keyring::{Devices, KeyringConfig};
 
 /// The subcommand that unlocks a waiting vault.
 pub const UNLOCK_SUBCOMMAND: &str = "unlock";
@@ -269,7 +269,12 @@ fn unlock_over(
         let message = crate::vault_keyring::touch_said(touch).to_owned();
         let _ = tell(&saying, &ToOperator::Say { message });
     }));
-    unlock_relayed(stream, vault, keyring, &mut SecurityKeys::new(bus))
+    unlock_relayed(
+        stream,
+        vault,
+        keyring,
+        &mut crate::vault_keyring::keys_here(bus),
+    )
 }
 
 /// The vault's own unlock, as at a terminal, with `devices`, each of its

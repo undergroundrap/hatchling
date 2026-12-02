@@ -246,7 +246,8 @@ pub fn run_change_pin(
     config: &KeyringConfig,
     stores: &[(Store, PathBuf)],
 ) -> Result<(), Error> {
-    let mut asking = |prompt: &str| ring::terminal_answer(prompt, false);
+    // A backup code typed at any of these never shows (#916).
+    let mut asking = |prompt: &str| ring::terminal_answer_to(prompt);
     let mut secret = |prompt: &str| ring::terminal_answer(prompt, true);
     let mut devices = ring::platform_keys(Box::new(|| None));
     let mut wait = || false;
@@ -1167,7 +1168,8 @@ pub(crate) fn run_setup(
 ) -> Result<(), Error> {
     let socket = crate::unlock_relay::socket_path(vault);
     around(service, config.keyring.as_deref(), || {
-        let mut asking = |prompt: &str| ring::terminal_answer(prompt, false);
+        // A backup code typed at any of these never shows (#916).
+        let mut asking = |prompt: &str| ring::terminal_answer_to(prompt);
         let mut secret = |prompt: &str| ring::terminal_answer(prompt, true);
         let touches = Rc::new(Cell::new(0));
         let counted = Rc::clone(&touches);

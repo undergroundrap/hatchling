@@ -1,0 +1,1 @@
+- **A backup code typed during key setup or lost-key recovery no longer shows** ([#916](https://github.com/undergroundrap/hatchling/issues/916)). `vault-keyring setup` and the lost-key flow showed every answer as it was typed, a backup code too, though the prompt said nothing shows. Now they hide it, as `unlock` always has.

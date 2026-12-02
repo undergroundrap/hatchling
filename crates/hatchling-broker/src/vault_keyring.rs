@@ -389,9 +389,17 @@ pub(crate) fn terminal_operator() -> (
 }
 
 /// Whether `prompt` asks for a backup code, or anything else secret that
-/// someone might type at it: none of those show as they're typed.
+/// someone might type at it: none of those show as they're typed. WSL's
+/// first prompt with no key attached asks only for `code`, but someone
+/// used to being asked for a code there may type one (#894).
 pub(crate) fn asks_for_a_code(prompt: &str) -> bool {
-    prompt.contains("type a backup code")
+    prompt.contains("type a backup code") || prompt == OPEN_NOT_ATTACHED
+}
+
+/// The operator's answer to `prompt` at a terminal, hidden as they type
+/// when it may be a code ([`asks_for_a_code`]).
+pub(crate) fn terminal_answer_to(prompt: &str) -> Result<Zeroizing<String>, Error> {
+    terminal_answer(prompt, asks_for_a_code(prompt))
 }
 
 /// [`unlock`], asking with `ask` for what the vault's tier needs: a
@@ -973,7 +981,14 @@ pub(crate) fn platform_keys_noticing(
         }
         Err(_) => hatchling_fido2::linux::Hidraw::new(pin),
     };
-    SecurityKeys::new(bus.noticing(notice)).through_wsl(crate::doctor::under_wsl())
+    keys_here(bus.noticing(notice))
+}
+
+/// The keys `bus` reaches on this machine: through WSL when this is WSL
+/// (#894). Every way a start reaches keys, at a terminal or relayed by
+/// `unlock`, takes them from here.
+pub(crate) fn keys_here<B: Bus>(bus: B) -> SecurityKeys<B> {
+    SecurityKeys::new(bus).through_wsl(crate::doctor::under_wsl())
 }
 
 /// What to say of a touch, as it happens.
@@ -1113,8 +1128,8 @@ const OPEN_NO_KEY: &str = "No security key found. If yours is plugged in, seat i
 /// What a start says in WSL with no key to open the vault (#894): a key
 /// plugged into Windows is seen only once it's attached, and every restart
 /// of WSL takes that away. The step to take comes first; a backup code,
-/// used up, only once the owner says they have no key. Nothing is typed
-/// here but `code`, so it's shown as typed.
+/// used up, only once the owner says they have no key. Only `code` is
+/// asked for here, but it's hidden as it's typed all the same.
 const OPEN_NOT_ATTACHED: &str = "No security key is attached to WSL. A key plugged into Windows has to be attached again each time WSL restarts: in Windows PowerShell, run `usbipd list`, find your key (a YubiKey is VID 1050), run `usbipd attach --wsl --busid <BUSID>` with its BUSID, then run this again. Press Enter to stop, or type code if you have no key with you:";
 
 /// What it asks once the owner in WSL says they have no key with them.
@@ -3964,6 +3979,7 @@ pub(crate) mod tests {
         assert!(!SecurityKeys::new(tray()).under_wsl());
         assert!(SecurityKeys::new(tray()).through_wsl(true).under_wsl());
         assert!(!NoKeys.under_wsl());
+        assert_eq!(keys_here(tray()).under_wsl(), crate::doctor::under_wsl());
         assert_eq!(
             platform_keys(Box::new(|| None)).under_wsl(),
             crate::doctor::under_wsl()
@@ -3986,8 +4002,9 @@ pub(crate) mod tests {
         ] {
             assert!(asks_for_a_code(prompt), "{prompt}");
         }
-        // Only the word `code` is typed at WSL's first prompt: it shows.
-        assert!(!asks_for_a_code(OPEN_NOT_ATTACHED));
+        // WSL's first prompt asks only for `code`, but a code typed there
+        // out of habit doesn't show either.
+        assert!(asks_for_a_code(OPEN_NOT_ATTACHED));
         assert!(!asks_for_a_code("Add a second now? Type yes or no:"));
     }
 
