@@ -1092,19 +1092,29 @@ fn run_token() -> Result<String, String> {
     Ok(token.chars().take(RUN_TOKEN_LEN).collect())
 }
 
-/// The run cell's part of `request`, under the scheduler's model
-/// settings in `config`: what its agent is told about the run, a chat
-/// turn included.
-fn scheduled_run(config: &Config, request: &RunRequest) -> ScheduledRun {
-    let model = crate::model_choice::server(&config.scheduler);
-    // Whether its model passed the capability probe, as the broker saw it
-    // (WO-061): its agent needn't ask again.
-    let model_probed = crate::probe_memory::launched(
+/// The model a run started now calls, under `scheduler`, and whether it
+/// passed the capability probe as the broker saw it (WO-061), so its agent
+/// needn't ask again. Every run's model comes from here, a subagent's too:
+/// its server, its name and how hard it thinks, as the owner chose (WO-063,
+/// #921).
+pub(crate) fn run_model(
+    scheduler: &SchedulerConfig,
+) -> (crate::model_choice::Server, Option<bool>) {
+    let model = crate::model_choice::server(scheduler);
+    let probed = crate::probe_memory::launched(
         model.endpoint.as_deref(),
         model.name.as_deref(),
         model.reasoning,
         Timestamp::now().as_second(),
     );
+    (model, probed)
+}
+
+/// The run cell's part of `request`, under the scheduler's model
+/// settings in `config`: what its agent is told about the run, a chat
+/// turn included.
+fn scheduled_run(config: &Config, request: &RunRequest) -> ScheduledRun {
+    let (model, model_probed) = run_model(&config.scheduler);
     // What the run is given of the conversation, within the bounds of the
     // window it's told (#595): those its agent reads it by. The records of
     // the runs it continues (WO-053) are fitted first, to their share of

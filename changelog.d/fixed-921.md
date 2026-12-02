@@ -1,0 +1,1 @@
+- **A subagent calls the model in use** ([#921](https://github.com/undergroundrap/hatchling/issues/921)). After the owner switched to the operator's other model server, a subagent started from the main session was sent to the first server with the other server's model name. Now it calls the same server, model and window as any run started then, and thinks as the owner chose.

@@ -387,12 +387,14 @@ pub fn set_reasoning(
     if !scheduler.enabled() {
         return Err(NotSet::Off);
     }
+    // The model in use as it is while nothing else is written: a switch
+    // of model or server can't land between reading it and keeping this.
+    let _held = WRITES.lock().unwrap_or_else(PoisonError::into_inner);
     let in_use = server(scheduler);
     let (Some(endpoint), Some(model)) = (in_use.endpoint, in_use.name) else {
         return Err(NotSet::NoModel);
     };
     let dir = scheduler.owner_dir();
-    let _held = WRITES.lock().unwrap_or_else(PoisonError::into_inner);
     let mut kept = kept_within::<KeptReasoning>(
         &dir,
         REASONING_FILE,
@@ -411,6 +413,16 @@ pub fn set_reasoning(
     }
     let over = kept.chosen.len().saturating_sub(MAX_REASONING_CHOICES);
     kept.chosen.drain(..over);
+    // Within what's read back, or every choice would be lost: the earliest
+    // go first, and one too long to keep alone isn't kept.
+    let mut bytes = serde_json::to_vec(&kept).map_err(|error| NotSet::Io(error.into()))?;
+    while u64::try_from(bytes.len()).map_or(true, |len| len > MAX_REASONING_BYTES) {
+        if kept.chosen.len() <= 1 {
+            return Err(NotSet::Invalid);
+        }
+        kept.chosen.remove(0);
+        bytes = serde_json::to_vec(&kept).map_err(|error| NotSet::Io(error.into()))?;
+    }
     let write = || -> std::io::Result<()> {
         DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
         let next = dir.join(format!("{REASONING_FILE}.next"));
@@ -420,7 +432,7 @@ pub fn set_reasoning(
             .truncate(true)
             .mode(0o600)
             .open(&next)?
-            .write_all(&serde_json::to_vec(&kept)?)?;
+            .write_all(&bytes)?;
         std::fs::rename(&next, dir.join(REASONING_FILE))
     };
     write().map_err(NotSet::Io)
@@ -693,6 +705,38 @@ mod tests {
         )
         .unwrap();
         assert_eq!(server(&config).reasoning, Disabled);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The choices file stays within what's read back, whatever the
+    /// operator's endpoint: the earliest go first, the latest is kept, and
+    /// one too long to keep alone isn't (WO-063).
+    #[test]
+    fn the_choices_stay_within_what_is_read_back() {
+        use hatchling_core::ModelReasoning::High;
+        let dir = scratch("reasoning-size");
+        let mut config = scheduler(&dir);
+        config.model_endpoint = Some(format!("https://{}.example/v1", "a".repeat(1500)));
+        for at in 0..MAX_REASONING_CHOICES {
+            set(&config, Some(&format!("m{at:02}")), None).unwrap();
+            set_reasoning(&config, Some(High)).unwrap();
+            assert_eq!(server(&config).reasoning, High, "the latest is read back");
+        }
+        let bytes = std::fs::metadata(config.owner_dir().join(REASONING_FILE))
+            .unwrap()
+            .len();
+        assert!(bytes <= MAX_REASONING_BYTES, "{bytes}");
+        let kept: KeptReasoning =
+            kept_within(&config.owner_dir(), REASONING_FILE, "", MAX_REASONING_BYTES).unwrap();
+        assert!(kept.chosen.len() < MAX_REASONING_CHOICES);
+        let huge = SchedulerConfig {
+            model_endpoint: Some(format!("https://{}.example/v1", "b".repeat(20_000))),
+            ..config
+        };
+        assert!(matches!(
+            set_reasoning(&huge, Some(High)),
+            Err(NotSet::Invalid)
+        ));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

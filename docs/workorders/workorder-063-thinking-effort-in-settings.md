@@ -79,5 +79,5 @@ Filled in at close.
 
 ## Slices
 
-1. **The broker and the wire:** `set_model_reasoning`, the kept choice, `ModelState`'s fields (v30), every run sending it, the refusal said. Tested through the production launch for each kind of run.
+1. **The broker and the wire,** in two pull requests: the choice and every run sending it, then the refusal said plainly. In order: `set_model_reasoning`, the kept choice, `ModelState`'s fields (v30), every run sending it, the refusal said. Tested through the production launch for each kind of run.
 2. **The Settings control:** the picker, its words, and the side-install measurement.

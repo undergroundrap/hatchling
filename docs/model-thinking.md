@@ -28,7 +28,7 @@ task. Hatchling does not replay provider-specific reasoning history.
 
 ## Choosing how hard the model thinks
 
-The owner can choose it too, without a file or a restart (WO-063): the local API's `set_model_reasoning`, and Settings beside the model. A choice is kept for the server and model it was made for, and used over the operator's setting for that model alone, from the next run on. Choosing none goes back to the operator's.
+The owner can choose it too, without a file or a restart (WO-063): the local API's `set_model_reasoning` (a control in Settings, beside the model, comes next). A choice is kept for the server and model it was made for, and used over the operator's setting for that model alone, from the next run on. Choosing none goes back to the operator's.
 
 An effort asks the model to think more or less (#877): every request, the
 capability probe's too, carries `"reasoning":{"effort":"<level>"}`.
