@@ -312,8 +312,12 @@ impl Machine {
 
 /// Whether this runs in WSL: its kernel says Microsoft.
 pub(crate) fn under_wsl() -> bool {
-    std::fs::read_to_string("/proc/sys/kernel/osrelease")
-        .is_ok_and(|release| release.to_ascii_lowercase().contains("microsoft"))
+    std::fs::read_to_string("/proc/sys/kernel/osrelease").is_ok_and(|release| wsl_kernel(&release))
+}
+
+/// Whether the kernel `release` is WSL's, Microsoft's own.
+pub(crate) fn wsl_kernel(release: &str) -> bool {
+    release.to_ascii_lowercase().contains("microsoft")
 }
 
 /// `HATCHLING_CELL_CGROUP` in a unit's `Environment=`, which is where the

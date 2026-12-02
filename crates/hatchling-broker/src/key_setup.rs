@@ -247,7 +247,7 @@ pub fn run_change_pin(
     stores: &[(Store, PathBuf)],
 ) -> Result<(), Error> {
     // A backup code typed at any of these never shows (#916).
-    let mut asking = |prompt: &str| ring::terminal_answer_to(prompt);
+    let mut asking = |prompt: &str| ring::terminal_answer(prompt, ring::asks_for_a_code(prompt));
     let mut secret = |prompt: &str| ring::terminal_answer(prompt, true);
     let mut devices = ring::platform_keys(Box::new(|| None));
     let mut wait = || false;
@@ -1169,7 +1169,8 @@ pub(crate) fn run_setup(
     let socket = crate::unlock_relay::socket_path(vault);
     around(service, config.keyring.as_deref(), || {
         // A backup code typed at any of these never shows (#916).
-        let mut asking = |prompt: &str| ring::terminal_answer_to(prompt);
+        let mut asking =
+            |prompt: &str| ring::terminal_answer(prompt, ring::asks_for_a_code(prompt));
         let mut secret = |prompt: &str| ring::terminal_answer(prompt, true);
         let touches = Rc::new(Cell::new(0));
         let counted = Rc::clone(&touches);
@@ -1184,8 +1185,7 @@ pub(crate) fn run_setup(
             true
         };
         let mut out = std::io::stderr();
-        let wsl = std::fs::read_to_string("/proc/sys/kernel/osrelease")
-            .is_ok_and(|release| release.to_ascii_lowercase().contains("microsoft"));
+        let wsl = crate::doctor::under_wsl();
         let guide = if is_lost_key(action) { lost_key } else { run };
         let done = guide(&mut Setup {
             vault,

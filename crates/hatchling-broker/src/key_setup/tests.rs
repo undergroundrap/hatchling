@@ -1650,3 +1650,23 @@ fn the_codes_marker_is_never_made_through_a_link() {
     assert_eq!(std::fs::read(&target).unwrap(), b"untouched");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// `change-pin` at a terminal with no key plugged in says so before it
+/// asks anything (#916 touched how it asks).
+#[test]
+fn change_pin_at_a_terminal_wants_a_key_before_it_asks() {
+    if !crate::vault_keyring::platform_keys(Box::new(|| None))
+        .every_key()
+        .is_empty()
+    {
+        // A key is plugged in here: it would ask at this terminal.
+        return;
+    }
+    let (_scratch, vault, config) = adopted("change-pin-terminal");
+    let mut broker = crate::api_auth::tests::owner_config(None);
+    broker.vault = vault;
+    assert!(matches!(
+        run_change_pin(&broker, &config, &[]),
+        Err(Error::Usage { reason }) if reason.starts_with("plug in the key to change")
+    ));
+}

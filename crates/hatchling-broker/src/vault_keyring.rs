@@ -396,12 +396,6 @@ pub(crate) fn asks_for_a_code(prompt: &str) -> bool {
     prompt.contains("type a backup code") || prompt == OPEN_NOT_ATTACHED
 }
 
-/// The operator's answer to `prompt` at a terminal, hidden as they type
-/// when it may be a code ([`asks_for_a_code`]).
-pub(crate) fn terminal_answer_to(prompt: &str) -> Result<Zeroizing<String>, Error> {
-    terminal_answer(prompt, asks_for_a_code(prompt))
-}
-
 /// [`unlock`], asking with `ask` for what the vault's tier needs: a
 /// current code at the TOTP tier, an enrolled key from `devices` or a
 /// backup code at the hardware-key tier, and nothing otherwise.
@@ -3984,6 +3978,12 @@ pub(crate) mod tests {
             platform_keys(Box::new(|| None)).under_wsl(),
             crate::doctor::under_wsl()
         );
+        assert!(crate::doctor::wsl_kernel(
+            "6.6.87.2-microsoft-standard-WSL2"
+        ));
+        assert!(crate::doctor::wsl_kernel("4.4.0-19041-Microsoft"));
+        assert!(!crate::doctor::wsl_kernel("6.8.0-1017-azure"));
+        assert!(!crate::doctor::wsl_kernel("6.11.0-generic"));
         let kernel = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
         assert_eq!(
             crate::doctor::under_wsl(),
