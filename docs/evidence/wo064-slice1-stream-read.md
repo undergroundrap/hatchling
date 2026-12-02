@@ -55,6 +55,31 @@ A fresh-context review of the diff before the gate found these. Each is fixed, o
 
 A second read of the fixes confirmed them, and found six existing tests that expected one request where a bounded call now makes two: a 400 or 422 to a request asking for a stream is asked again without it. Each still pins a refusal said as a refusal; each now has its server refuse twice, and says the first request asked for the stream and the second didn't. It also found a tool call whose later part drops its index but keeps its id; that part now joins the call it began.
 
+## The gate
+
+In the sandbox (WSL2, real cells), on tree `21f82693`. The only change after it is this section.
+
+- **Pre-flight:** fmt; clippy with `-D warnings` on 1.98.1 and the 1.85.0 MSRV, every target; and the model, egress, broker and agent model tests.
+  - It took four rounds to go green, all on lints the workspace denies; no test failed in any of them.
+  - The code changes they made: `is_stream` trims with `trim_ascii_start`, and a tool call is found with `get_mut`.
+  - The rest are in tests: replies are read by JSON pointer, not by index, and there's no `panic!`.
+- **Workspace tests:** 5,036 passed, 0 failed. `hatchling-dev audit` passed.
+- **Hand-breaks, all 13 caught:**
+  - an event stream answering a `GET` gets the stream bound;
+  - any answer to a `POST` gets it;
+  - a forward never counts as posted, plain or https;
+  - a search gets the stream bound;
+  - the authority link holds a stream to 1 MiB;
+  - a stream without usage counts no output, or no input;
+  - an unbounded call asks for a stream;
+  - a stream cut off on its way is a finished answer;
+  - the trace keeps a stream as it came;
+  - a refused stream is asked again with the stream;
+  - the probe asks for a stream.
+- **Mutants on the diff:**
+  - model and egress: 82 tested, 73 caught, 9 unviable, 0 missed, 0 timeouts;
+  - the broker's library: 20 tested, 18 caught, 2 unviable, 0 missed, 0 timeouts.
+
 ## Known side effect
 
 A server that answers 400 or 422 for another reason first gets the request again without `stream`, and the agent stops asking that server for a stream for the rest of its run. A refusal for the other reason then still comes, as before. The run is unchanged but for the stream it no longer gets. A refusal of the request that turned thinking off is the exception: it's taken as thinking-off's, as before, and the stream stays on.
