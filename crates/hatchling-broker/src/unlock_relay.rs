@@ -59,7 +59,7 @@ use zeroize::Zeroizing;
 use crate::Error;
 use crate::config::VaultConfig;
 use crate::environment as env;
-use crate::vault_keyring::{Devices, KeyringConfig, SecurityKeys};
+use crate::vault_keyring::{Devices, KeyringConfig};
 
 /// The subcommand that unlocks a waiting vault.
 pub const UNLOCK_SUBCOMMAND: &str = "unlock";
@@ -269,7 +269,12 @@ fn unlock_over(
         let message = crate::vault_keyring::touch_said(touch).to_owned();
         let _ = tell(&saying, &ToOperator::Say { message });
     }));
-    unlock_relayed(stream, vault, keyring, &mut SecurityKeys::new(bus))
+    unlock_relayed(
+        stream,
+        vault,
+        keyring,
+        &mut crate::vault_keyring::keys_here(bus),
+    )
 }
 
 /// The vault's own unlock, as at a terminal, with `devices`, each of its
@@ -468,10 +473,7 @@ pub fn unlock_main(program: &str, vault: &VaultConfig) -> ExitCode {
     let _ = writeln!(
         stderr,
         "Unlocking Hatchling's vault. {}",
-        match keys.len() {
-            0 => NO_KEY_PLUGGED,
-            _ => "It'll say when to touch your key.",
-        }
+        first_said(keys.len(), crate::doctor::under_wsl())
     );
     drop(stderr);
     let service = service_running();
@@ -626,7 +628,22 @@ fn last_word(stream: &UnixStream) -> Option<String> {
 /// tell what opens the vault (the keyring is the keeper's to read), so it
 /// names each thing that might be asked for: a vault an authenticator app
 /// protects has no key to plug in.
-const NO_KEY_PLUGGED: &str = "No security key is plugged in, so it asks for a code: your authenticator app's, or a backup code. To use a security key, plug it in and run this again (in WSL, attach it with usbipd first).";
+const NO_KEY_PLUGGED: &str = "No security key is plugged in, so it asks for a code: your authenticator app's, or a backup code. To use a security key, plug it in and run this again.";
+
+/// What `unlock` says first, with `keys` security keys open to it, in WSL
+/// if `wsl`.
+const fn first_said(keys: usize, wsl: bool) -> &'static str {
+    match keys {
+        0 if wsl => NO_KEY_ATTACHED,
+        0 => NO_KEY_PLUGGED,
+        _ => "It'll say when to touch your key.",
+    }
+}
+
+/// [`NO_KEY_PLUGGED`] in WSL (#894), where a key plugged into Windows is
+/// seen only once it's attached, and a restart of WSL takes that away.
+/// What's asked next says how to attach it; no code is offered first.
+const NO_KEY_ATTACHED: &str = "No security key is attached to WSL. If a key opens your vault, it says next how to attach it. If your authenticator app does, type its code when asked.";
 
 #[cfg(test)]
 mod tests;

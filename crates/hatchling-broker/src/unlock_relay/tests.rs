@@ -20,6 +20,24 @@ fn with_no_key_plugged_in_unlock_names_what_else_opens_the_vault() {
     );
 }
 
+/// In WSL with no key attached (#894), `unlock` says so, and offers no
+/// code first: what's asked next says how to attach it.
+#[test]
+fn in_wsl_unlock_says_the_key_isnt_attached() {
+    assert!(NO_KEY_ATTACHED.starts_with("No security key is attached to WSL."));
+    assert!(NO_KEY_ATTACHED.contains("says next how to attach it"));
+    assert!(!NO_KEY_ATTACHED.contains("backup code"));
+    assert!(
+        !NO_KEY_PLUGGED.contains("WSL"),
+        "outside WSL, nothing of it"
+    );
+    assert_eq!(first_said(0, true), NO_KEY_ATTACHED);
+    assert_eq!(first_said(0, false), NO_KEY_PLUGGED);
+    for wsl in [true, false] {
+        assert_eq!(first_said(1, wsl), "It'll say when to touch your key.");
+    }
+}
+
 /// Where nothing waits to be unlocked, `unlock` fails, whoever runs it:
 /// another user is told it's root's, and root that nothing is waiting.
 #[test]

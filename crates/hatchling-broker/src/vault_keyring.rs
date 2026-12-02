@@ -389,9 +389,11 @@ pub(crate) fn terminal_operator() -> (
 }
 
 /// Whether `prompt` asks for a backup code, or anything else secret that
-/// someone might type at it: none of those show as they're typed.
+/// someone might type at it: none of those show as they're typed. WSL's
+/// first prompt with no key attached asks only for `code`, but someone
+/// used to being asked for a code there may type one (#894).
 pub(crate) fn asks_for_a_code(prompt: &str) -> bool {
-    prompt.contains("type a backup code")
+    prompt.contains("type a backup code") || prompt == OPEN_NOT_ATTACHED
 }
 
 /// [`unlock`], asking with `ask` for what the vault's tier needs: a
@@ -847,6 +849,13 @@ pub trait Devices {
     fn unreachable(&self) -> String {
         String::from(NONE_PLUGGED)
     }
+
+    /// Whether keys reach this machine through WSL, where a key plugged
+    /// into Windows is seen only once it's attached, again after every
+    /// restart of WSL (#894).
+    fn under_wsl(&self) -> bool {
+        false
+    }
 }
 
 /// What [`Devices::unreachable`] says when nothing is plugged in.
@@ -873,6 +882,7 @@ pub struct SecurityKeys<B: Bus> {
     bus: B,
     keys: Vec<B::Key>,
     why: String,
+    wsl: bool,
 }
 
 impl<B: Bus> SecurityKeys<B> {
@@ -882,7 +892,15 @@ impl<B: Bus> SecurityKeys<B> {
             bus,
             keys: Vec::new(),
             why: String::from(NONE_PLUGGED),
+            wsl: false,
         }
+    }
+
+    /// These keys, reached through WSL when `wsl` (#894).
+    #[must_use]
+    pub const fn through_wsl(mut self, wsl: bool) -> Self {
+        self.wsl = wsl;
+        self
     }
 
     /// Looks at what is plugged in now, letting go of what it had first:
@@ -926,6 +944,10 @@ impl<B: Bus> Devices for SecurityKeys<B> {
     fn unreachable(&self) -> String {
         self.why.clone()
     }
+
+    fn under_wsl(&self) -> bool {
+        self.wsl
+    }
 }
 
 /// The platform's security keys: `hidraw` (the broker builds on Linux
@@ -953,7 +975,14 @@ pub(crate) fn platform_keys_noticing(
         }
         Err(_) => hatchling_fido2::linux::Hidraw::new(pin),
     };
-    SecurityKeys::new(bus.noticing(notice))
+    keys_here(bus.noticing(notice))
+}
+
+/// The keys `bus` reaches on this machine: through WSL when this is WSL
+/// (#894). Every way a start reaches keys, at a terminal or relayed by
+/// `unlock`, takes them from here.
+pub(crate) fn keys_here<B: Bus>(bus: B) -> SecurityKeys<B> {
+    SecurityKeys::new(bus).through_wsl(crate::doctor::under_wsl())
 }
 
 /// What to say of a touch, as it happens.
@@ -1088,7 +1117,18 @@ fn authorize(
 }
 
 /// What a start says with no key to open the vault.
-const OPEN_NO_KEY: &str = "No security key found. If yours is plugged in, seat it again or try another port (in WSL, attach it), and run this again. Or type a backup code (it is used up), or nothing to stop:";
+const OPEN_NO_KEY: &str = "No security key found. If yours is plugged in, seat it again or try another port, and run this again. Or type a backup code (it is used up), or nothing to stop:";
+
+/// What a start says in WSL with no key to open the vault (#894): a key
+/// plugged into Windows is seen only once it's attached, and every restart
+/// of WSL takes that away. The step to take comes first; a backup code,
+/// used up, only once the owner says they have no key. Only `code` is
+/// asked for here, but it's hidden as it's typed all the same.
+const OPEN_NOT_ATTACHED: &str = "No security key is attached to WSL. A key plugged into Windows has to be attached again each time WSL restarts: in Windows PowerShell, run `usbipd list`, find your key (a YubiKey is VID 1050), run `usbipd attach --wsl --busid <BUSID>` with its BUSID, then run this again. Press Enter to stop, or type code if you have no key with you:";
+
+/// What it asks once the owner in WSL says they have no key with them.
+const OPEN_BACKUP_CODE: &str =
+    "Then type a backup code (it is used up, and nothing shows as you type), or nothing to stop:";
 
 /// What it says when the keys plugged in aren't registered here.
 const OPEN_NOT_REGISTERED: &str = "That security key isn't registered with this vault. Plug in one that is and run this again, or type a backup code (it is used up, and nothing shows as you type), or nothing to stop:";
@@ -1115,6 +1155,12 @@ pub(crate) fn opening(
     let why = devices.unreachable();
     let code = if plugged_in {
         ask(OPEN_NOT_REGISTERED)?
+    } else if (why == NONE_PLUGGED || why.is_empty()) && devices.under_wsl() {
+        if ask(OPEN_NOT_ATTACHED)?.trim().eq_ignore_ascii_case("code") {
+            ask(OPEN_BACKUP_CODE)?
+        } else {
+            return Err(stopped());
+        }
     } else if why == NONE_PLUGGED || why.is_empty() {
         ask(OPEN_NO_KEY)?
     } else {
@@ -2974,12 +3020,17 @@ pub(crate) mod tests {
     struct Desk {
         keys: Vec<hatchling_vault::virtual_key::VirtualAuthenticator>,
         plugged: Rc<std::cell::Cell<Option<usize>>>,
+        wsl: bool,
     }
 
     impl Devices for Desk {
         fn plugged_in(&mut self) -> Option<&mut dyn Authenticator> {
             let key: &mut dyn Authenticator = self.keys.get_mut(self.plugged.get()?)?;
             Some(key)
+        }
+
+        fn under_wsl(&self) -> bool {
+            self.wsl
         }
     }
 
@@ -3040,6 +3091,7 @@ pub(crate) mod tests {
         let desk = Desk {
             keys,
             plugged: Rc::new(std::cell::Cell::new(Some(0))),
+            wsl: false,
         };
         (scratch, vault, config, codes, desk)
     }
@@ -3854,12 +3906,105 @@ pub(crate) mod tests {
         assert!(!said.contains("No security key found"), "{said}");
     }
 
+    /// In WSL with no key attached (#894), a start says how to attach it
+    /// first, the exact command; a backup code, used up, is asked for only
+    /// once the owner says `code`. Anything else stops, spending nothing,
+    /// and an attached key is used with nothing asked.
+    #[test]
+    fn in_wsl_a_start_says_to_attach_the_key_before_any_code() {
+        let (_scratch, vault, config, codes, mut desk) = desk_vault("start-wsl", 2);
+        desk.wsl = true;
+        desk.plugged.set(None);
+        let left = codes_left(&config);
+        for said in ["", "yes", "123456"] {
+            let mut asked = Vec::new();
+            assert!(matches!(
+                super::unlock_asking(&vault, &config, &mut answers(&[said], &mut asked), &mut desk),
+                Err(Error::Usage { reason }) if reason.contains("stopped")
+            ));
+            assert_eq!(asked, [OPEN_NOT_ATTACHED], "{said:?}");
+        }
+        assert_eq!(codes_left(&config), left, "nothing spent");
+        assert!(OPEN_NOT_ATTACHED.contains("usbipd attach --wsl --busid <BUSID>"));
+        assert!(
+            OPEN_NOT_ATTACHED.contains("usbipd list") && OPEN_NOT_ATTACHED.contains("VID 1050")
+        );
+        assert!(
+            !OPEN_NOT_ATTACHED.contains("backup code"),
+            "no code offered first"
+        );
+        let mut asked = Vec::new();
+        assert!(matches!(
+            super::unlock_asking(&vault, &config, &mut answers(&[" Code ", ""], &mut asked), &mut desk),
+            Err(Error::Usage { reason }) if reason.contains("stopped")
+        ));
+        assert_eq!(asked, [OPEN_NOT_ATTACHED, OPEN_BACKUP_CODE]);
+        let mut asked = Vec::new();
+        let code = codes.first().unwrap().as_str();
+        let master = super::unlock_asking(
+            &vault,
+            &config,
+            &mut answers(&["code", code], &mut asked),
+            &mut desk,
+        )
+        .unwrap();
+        assert!(reads_the_secret(&vault, &master));
+        assert_eq!(asked, [OPEN_NOT_ATTACHED, OPEN_BACKUP_CODE]);
+        assert_eq!(codes_left(&config), left - 1);
+        // Attached: the key opens it, and nothing is asked.
+        desk.plugged.set(Some(0));
+        let mut asked = Vec::new();
+        let master =
+            super::unlock_asking(&vault, &config, &mut answers(&[], &mut asked), &mut desk)
+                .unwrap();
+        assert!(reads_the_secret(&vault, &master));
+        assert!(asked.is_empty(), "{asked:?}");
+    }
+
+    /// The platform's keys are reached through WSL only when its kernel is
+    /// Microsoft's; other keys never are unless told.
+    #[test]
+    fn keys_are_through_wsl_as_the_kernel_says() {
+        let tray = || Tray {
+            keys: Vec::new(),
+            plugged: Rc::default(),
+            fail: None,
+        };
+        assert!(!SecurityKeys::new(tray()).under_wsl());
+        assert!(SecurityKeys::new(tray()).through_wsl(true).under_wsl());
+        assert!(!NoKeys.under_wsl());
+        assert_eq!(keys_here(tray()).under_wsl(), crate::doctor::under_wsl());
+        assert_eq!(
+            platform_keys(Box::new(|| None)).under_wsl(),
+            crate::doctor::under_wsl()
+        );
+        assert!(crate::doctor::wsl_kernel(
+            "6.6.87.2-microsoft-standard-WSL2"
+        ));
+        assert!(crate::doctor::wsl_kernel("4.4.0-19041-Microsoft"));
+        assert!(!crate::doctor::wsl_kernel("6.8.0-1017-azure"));
+        assert!(!crate::doctor::wsl_kernel("6.11.0-generic"));
+        let kernel = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
+        assert_eq!(
+            crate::doctor::under_wsl(),
+            kernel.to_ascii_lowercase().contains("microsoft")
+        );
+    }
+
     /// Every prompt a backup code is typed at is hidden, and only those.
     #[test]
     fn a_backup_code_never_shows() {
-        for prompt in [AUTHORIZE_CODE_PROMPT, OPEN_NO_KEY, OPEN_NOT_REGISTERED] {
+        for prompt in [
+            AUTHORIZE_CODE_PROMPT,
+            OPEN_NO_KEY,
+            OPEN_NOT_REGISTERED,
+            OPEN_BACKUP_CODE,
+        ] {
             assert!(asks_for_a_code(prompt), "{prompt}");
         }
+        // WSL's first prompt asks only for `code`, but a code typed there
+        // out of habit doesn't show either.
+        assert!(asks_for_a_code(OPEN_NOT_ATTACHED));
         assert!(!asks_for_a_code("Add a second now? Type yes or no:"));
     }
 
@@ -4142,6 +4287,7 @@ pub(crate) mod tests {
         let mut stranger = Desk {
             keys: vec![hatchling_vault::virtual_key::VirtualAuthenticator::new()],
             plugged: Rc::new(std::cell::Cell::new(Some(0))),
+            wsl: false,
         };
         let mut asked = Vec::new();
         let foreign = use_file_tier(

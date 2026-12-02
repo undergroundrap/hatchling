@@ -110,6 +110,8 @@ sudo hatchling-broker unlock
 
 Type the key's PIN, and touch it when it flashes. Any registered key will do, and it doesn't matter if both are plugged in. A wrong PIN says how many tries are left, and Hatchling keeps waiting: run it again. With no key at hand, it asks for a backup code. If another program has the key, it waits a moment, then says so.
 
+**In WSL, a key that isn't attached comes first.** Every restart of WSL takes the attachment away, even with the key still plugged in. So with no key attached, `unlock` says how to attach it: run `usbipd list` in Windows PowerShell, find your key (a YubiKey is `VID 1050`), and run `usbipd attach --wsl --busid <busid>`. Then run `unlock` again. Press Enter to stop. It asks for a backup code only if you type `code` because you have no key with you, since a code is used up when you type it. Nothing you type at either prompt shows.
+
 **A key that's gone quiet is mentioned.** If you have two keys and one hasn't opened the vault in 90 days, `unlock` and `vault-keyring status` say so. Use that key for your next unlock: a spare you never try might turn out lost or broken on the day you need it. If you'd rather not be told, for instance because you leave one key plugged in and keep the other somewhere safe:
 
 ```bash
