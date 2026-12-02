@@ -43,7 +43,7 @@ A local model may not heed the levels at all. `gemma4:12b` on Ollama 0.40.13
 thought about as much at `low` as at `high`, and only `none`, thinking off,
 changed it (2026-11-30). Check yours before relying on a level.
 
-**A server that won't take a setting refuses the request** (400 or 422), and Hatchling doesn't send it again without the setting: the run ends, and the chat says the server refused the request and to set how hard the model thinks back to Default, in Settings or with `HATCHLING_SCHEDULER_MODEL_REASONING` (WO-063). Claude, for one, refuses `disabled`. The server's own words are in the broker's log.
+**A server that won't take something in a request refuses it** (400 or 422), and Hatchling doesn't send it again without it: the run ends, and the chat says the server refused the request (WO-063). Most often that's how hard the model was asked to think (Claude, for one, refuses `disabled`), so it says to choose Default for the model in Settings, or change `HATCHLING_SCHEDULER_MODEL_REASONING` (`HATCHLING_SCHEDULER_MODEL_OTHER_REASONING` for the second server). Other refusals happen too, such as a prompt past the server's real window: the server's reply is in the run's trace, under What the model saw, while traces are kept ([reading a trace](model-trace.md)), and `sudo hatchling-broker doctor` checks the setup.
 
 An effort you chose is never turned off by Hatchling: the fallback below
 applies only to `provider-default`. A reply that is all thinking is then

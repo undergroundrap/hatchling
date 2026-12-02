@@ -226,7 +226,9 @@ impl Cell<Ready> {
                 }
                 // Its server refused the probe as it was written, even
                 // without the output bound: a setting it doesn't take.
-                hatchling_model::Error::Transport(TransportError::HttpStatus(400 | 422)) => {
+                hatchling_model::Error::Transport(TransportError::HttpStatus(status))
+                    if hatchling_model::refused_as_written(status) =>
+                {
                     Error::RequestRefused(error.to_string())
                 }
                 hatchling_model::Error::InvalidEndpoint { .. }

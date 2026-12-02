@@ -156,8 +156,9 @@ pub fn answer_tokens(window: Option<u32>) -> u32 {
 
 /// Whether an endpoint's HTTP `status` refuses a request as written,
 /// for a field it doesn't take: what a server that won't take
-/// `max_tokens` answers.
-const fn refused_as_written(status: u16) -> bool {
+/// `max_tokens`, or a thinking setting, answers (WO-063).
+#[must_use]
+pub const fn refused_as_written(status: u16) -> bool {
     matches!(status, 400 | 422)
 }
 
@@ -2048,6 +2049,16 @@ mod tests {
                 "{status}: {said:?}"
             );
             assert_eq!(sent(&refused), 1, "{status}");
+        }
+    }
+
+    /// A request refused as written is a 400 or a 422, and nothing else
+    /// (WO-063): what the agent and the loop both say as a refusal.
+    #[test]
+    fn only_400_and_422_refuse_a_request_as_written() {
+        assert!(refused_as_written(400) && refused_as_written(422));
+        for status in [200, 401, 404, 413, 429, 500, 503] {
+            assert!(!refused_as_written(status), "{status}");
         }
     }
 
