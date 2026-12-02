@@ -154,6 +154,16 @@ pub fn answer_tokens(window: Option<u32>) -> u32 {
         .min(MAX_ANSWER_TOKENS)
 }
 
+/// Whether an endpoint's HTTP `status` turns the key it was sent away:
+/// wrong (401), out of credit (402), or over a limit (403) (#926).
+///
+/// Only the model's server answers so: the broker's own refusals never
+/// reach a request as a status.
+#[must_use]
+pub const fn refused_key(status: u16) -> bool {
+    matches!(status, 401..=403)
+}
+
 /// Whether an endpoint's HTTP `status` refuses a request as written,
 /// for a field it doesn't take: what a server that won't take
 /// `max_tokens`, or a thinking setting, answers (WO-063).
@@ -843,6 +853,11 @@ impl<T: Transport> Model for ChatCompletionsProvider<T> {
                     if refused_as_written(status) =>
                 {
                     LoopError::RequestRefused(error.reason())
+                }
+                // Its server didn't take the key: said as that, not as a
+                // model that can't be reached (#926).
+                Error::Transport(TransportError::HttpStatus(status)) if refused_key(status) => {
+                    LoopError::KeyRefused(error.reason())
                 }
                 Error::InvalidEndpoint { .. }
                 | Error::EmptyModelName
@@ -1904,10 +1919,16 @@ mod tests {
                 Err(LoopError::RequestRefused(reason)) if reason.contains(&status.to_string())
             ));
         }
-        let gone = Script::of(&[Err(401)]);
+        let gone = Script::of(&[Err(404)]);
         assert!(matches!(
             ask(&scripted(&gone)),
-            Err(LoopError::ModelFailed(reason)) if reason.contains("401")
+            Err(LoopError::ModelFailed(reason)) if reason.contains("404")
+        ));
+        // A key turned away is said as that (#926).
+        let unpaid = Script::of(&[Err(402)]);
+        assert!(matches!(
+            ask(&scripted(&unpaid)),
+            Err(LoopError::KeyRefused(reason)) if reason.contains("402")
         ));
         // So is one that comes a turn after thinking was turned off.
         let later = Script::of(&[Ok(THOUGHT), Ok(SAID), Err(404)]);
@@ -2035,20 +2056,32 @@ mod tests {
         assert!(ask(&scripted(&strays)).is_ok());
         assert_eq!(sent(&strays), ATTEMPTS);
         // A refusal, or a status that is neither, isn't asked again. One
-        // as written, 400 or 422, is said as that (WO-063).
-        for status in [400, 401, 404, 422, 429, 499, 600] {
+        // as written, 400 or 422, is said as that (WO-063); a key turned
+        // away, 401 to 403, as that (#926).
+        for status in [400, 401, 402, 403, 404, 422, 429, 499, 600] {
             let refused = Script::of(&[Err(status), Ok(SAID)]);
             let said = ask(&scripted(&refused));
             let named = |reason: &String| reason.contains(&status.to_string());
             assert!(
                 if matches!(status, 400 | 422) {
                     matches!(&said, Err(LoopError::RequestRefused(reason)) if named(reason))
+                } else if matches!(status, 401..=403) {
+                    matches!(&said, Err(LoopError::KeyRefused(reason)) if named(reason))
                 } else {
                     matches!(&said, Err(LoopError::ModelFailed(reason)) if named(reason))
                 },
                 "{status}: {said:?}"
             );
             assert_eq!(sent(&refused), 1, "{status}");
+        }
+    }
+
+    /// A key turned away is a 401, 402 or 403, and nothing else (#926).
+    #[test]
+    fn only_401_to_403_refuse_the_key() {
+        assert!(refused_key(401) && refused_key(402) && refused_key(403));
+        for status in [200, 400, 404, 422, 429, 500] {
+            assert!(!refused_key(status), "{status}");
         }
     }
 

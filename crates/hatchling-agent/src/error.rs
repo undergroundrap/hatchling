@@ -547,6 +547,12 @@ pub enum Error {
     #[error("the model's server refused the request: {0}")]
     RequestRefused(String),
 
+    /// The model's server didn't take the key (HTTP 401, 402 or 403), at
+    /// the capability probe or mid-run: wrong, out of credit, or over a
+    /// limit (#926).
+    #[error("the model's server refused the key: {0}")]
+    KeyRefused(String),
+
     /// The model's reply was cut off at its limit, mid-run: its context
     /// window is too small for the task, or its thinking filled it. Or no
     /// request of the run's would fit the window, so none was sent
@@ -581,6 +587,8 @@ impl Error {
             Some(RunFailure::ModelUnavailable)
         } else if let Self::RequestRefused(_) = self {
             Some(RunFailure::RequestRefused)
+        } else if let Self::KeyRefused(_) = self {
+            Some(RunFailure::KeyRefused)
         } else if let Self::ModelIncapable(_) = self {
             Some(RunFailure::ModelIncapable)
         } else if let Self::ModelSilent(_) = self {
@@ -657,6 +665,10 @@ mod tests {
             (
                 Error::RequestRefused(String::new()),
                 Some(RunFailure::RequestRefused),
+            ),
+            (
+                Error::KeyRefused(String::new()),
+                Some(RunFailure::KeyRefused),
             ),
             (
                 Error::ModelIncapable(String::new()),

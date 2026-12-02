@@ -231,6 +231,12 @@ impl Cell<Ready> {
                 {
                     Error::RequestRefused(error.to_string())
                 }
+                // Its server turned the key away (#926).
+                hatchling_model::Error::Transport(TransportError::HttpStatus(status))
+                    if hatchling_model::refused_key(status) =>
+                {
+                    Error::KeyRefused(error.to_string())
+                }
                 hatchling_model::Error::InvalidEndpoint { .. }
                 | hatchling_model::Error::EmptyModelName
                 | hatchling_model::Error::Transport(_)
@@ -328,6 +334,7 @@ fn loop_error(error: &hatchling_loop::Error) -> Error {
         }
         hatchling_loop::Error::ModelFailed(_) => Error::ModelFailed(error.to_string()),
         hatchling_loop::Error::RequestRefused(_) => Error::RequestRefused(error.to_string()),
+        hatchling_loop::Error::KeyRefused(_) => Error::KeyRefused(error.to_string()),
         hatchling_loop::Error::ModelCutOff(_) | hatchling_loop::Error::OutOfRoom => {
             Error::ModelCutOff(error.to_string())
         }

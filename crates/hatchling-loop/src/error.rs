@@ -44,6 +44,12 @@ pub enum Error {
     #[error("model refused the request: {0}")]
     RequestRefused(String),
 
+    /// The model's server didn't take the key it was sent (HTTP 401, 402 or
+    /// 403): wrong, out of credit, or over a spending limit (#926). It
+    /// isn't sent again: the person decides.
+    #[error("model refused the key: {0}")]
+    KeyRefused(String),
+
     /// The model's reply was cut off at its limit: out of output tokens
     /// or context window. The loop cannot continue without a whole
     /// next action.

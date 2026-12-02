@@ -115,6 +115,8 @@ sudo hatchling-broker secret add --for openrouter.ai:443
 sudo systemctl restart hatchling
 ```
 
+**When the server turns the request away** (HTTP 401, 402 or 403), the run ends and the chat says so (#926). The key may be wrong, out of credit, or over a spending limit you set with the provider, or the provider refused the request itself, for its region or its content. The server's reply, in the run's trace under What the model saw, says which; the chat never shows the key, or the account in the reply. If it's the key, give Hatchling a new one with `--replace`, as above. A server on this machine gets no key from Hatchling (a `local-keyless:` destination), so one that asks for a key needs its own check turned off.
+
 For another compatible provider, replace the base URL, model and destination
 together, and give `secret add --for` the new destination. OpenRouter is an example, not a runtime
 dependency. See its [model page](https://openrouter.ai/nvidia/nemotron-3-ultra-550b-a55b:free)

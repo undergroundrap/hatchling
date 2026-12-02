@@ -163,6 +163,13 @@ fn text_reply(text: &str) -> String {
     json!({"choices": [{"message": {"role": "assistant", "content": text}}]}).to_string()
 }
 
+/// The model's server answering `status`, with `reason`, and no body to use.
+fn status_reply(status: u16, reason: &str) -> String {
+    format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}"
+    )
+}
+
 /// The model's server refusing a request as it was written.
 fn refused_reply() -> String {
     String::from(
@@ -772,11 +779,10 @@ fn a_task_request_refused_mid_run_is_said_as_refused() {
     assert!(!is_probe(seen.get(1).unwrap()));
 }
 
-/// A probe answered with a status that isn't a refusal as written, as a
-/// key the server won't take (401), is said as a model that can't be
-/// used, not as a refused setting.
+/// A probe whose key the server won't take (401) is said as a refused
+/// key (#926), not as a refused setting or a model that can't be reached.
 #[test]
-fn a_probe_turned_away_otherwise_is_not_said_as_refused() {
+fn a_probe_whose_key_is_turned_away_is_said_as_a_refused_key() {
     let server = LocalServer::start(vec![String::from(
         "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}",
     )]);
@@ -790,8 +796,51 @@ fn a_probe_turned_away_otherwise_is_not_said_as_refused() {
             5,
         )
         .unwrap_err();
+    assert!(matches!(error, Error::KeyRefused(_)), "{error:?}");
+    assert_eq!(error.run_failure(), Some(RunFailure::KeyRefused));
+}
+
+/// A probe answered 404, a model the server doesn't have, is a model that
+/// can't be used: neither a refused key nor a refused setting.
+#[test]
+fn a_probe_for_a_model_that_is_gone_is_not_said_as_refused() {
+    let server = LocalServer::start(vec![status_reply(404, "Not Found")]);
+    let broker = local_broker("local-gone", server.port);
+    let cell = ready_cell(&broker);
+    let error = cell
+        .run_task(
+            hatchling_agent::PromptKind::Worker,
+            String::from("do the task"),
+            local_provider(server.port),
+            5,
+        )
+        .unwrap_err();
     assert!(matches!(error, Error::ModelRefused(_)), "{error:?}");
     assert_eq!(error.run_failure(), Some(RunFailure::ModelUnavailable));
+}
+
+/// A key turned away mid-run (403, a spending limit reached) is said as
+/// a refused key too, and isn't sent again (#926).
+#[test]
+fn a_key_turned_away_mid_run_is_said_as_refused() {
+    let server = LocalServer::start(vec![probe_reply(), status_reply(403, "Forbidden")]);
+    let broker = local_broker("local-key-mid-run", server.port);
+    let cell = ready_cell(&broker);
+    let error = cell
+        .run_task(
+            hatchling_agent::PromptKind::Worker,
+            String::from("do the task"),
+            local_provider(server.port),
+            5,
+        )
+        .unwrap_err();
+    assert!(matches!(error, Error::KeyRefused(_)), "{error:?}");
+    assert_eq!(error.run_failure(), Some(RunFailure::KeyRefused));
+    assert_eq!(
+        server.seen().len(),
+        2,
+        "the probe, then the task's one request"
+    );
 }
 
 #[test]
