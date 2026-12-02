@@ -1,6 +1,6 @@
 # WO-064: A model call's progress, shown as it streams
 
-**Status:** QUEUED
+**Status:** IN-PROGRESS
 **Area:** `crates/hatchling-model` (the provider), `crates/hatchling-egress` (the proxy's reply reader), `crates/hatchling-broker` (`egress_authority`, `egress_path`, `serve`, `run_trail`, `usage`), `crates/hatchling-core` (UI event types), `frontend/` (the chat's working line, the trace viewer)
 **Issue:** [#872](https://github.com/undergroundrap/hatchling/issues/872), slice 3
 **Trust boundary:** yes <!-- the egress authority reads the model server's reply as it arrives and tells the broker how far it has got -->
