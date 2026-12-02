@@ -199,4 +199,14 @@ exclude_re = [
     # by column: the ioctl's `< 0` in the same function is not equivalent
     # (its success is 0) and stays in.
     'hatchling-sys/src/net\.rs:\d+:12: replace < with <= in loopback_up',
+    # `close_waiting`: `Instant::now() < until` -> `<=`. They differ only
+    # when a fresh reading of the monotonic clock equals `until` to the
+    # nanosecond, after a failed close that ran a claim, a program or a
+    # stat in between: one more try at that instant, then the deadline
+    # passes on the next reading. Whether the wait ends a try sooner or
+    # later at the deadline's exact nanosecond isn't observable. The
+    # deadline itself is pinned by `the_stop_steps_close_waits_for_a_claim_to_be_let_go`
+    # (a held claim refused after the wait, not before, and not forever),
+    # and `< with >` is caught there. Pinned to `<=` alone.
+    'hatchling-broker/src/room_disk\.rs:\d+:\d+: replace < with <= in close_waiting',
 ]

@@ -163,26 +163,48 @@ fn room_operations_share_the_kernel_claim() {
     assert!(hatchling_sys::claim_dir(&bench.root).is_some());
 }
 
+/// `close_waiting(disk, wait, pause)` in a thread of its own, failing the
+/// test past `most`: a close that never stops retrying is a failure here,
+/// not a hang.
+fn close_within(
+    disk: &RoomDisk,
+    wait: Duration,
+    pause: Duration,
+    most: Duration,
+) -> Result<(), String> {
+    let disk = disk.clone();
+    let (answer, answered) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = answer.send(close_waiting(&disk, wait, pause));
+    });
+    answered
+        .recv_timeout(most)
+        .expect("the close was still trying past its wait")
+}
+
 /// The service's stop step closes the disk once a claim a process that's
 /// ending held is let go (#930), and one that isn't let go is said with
-/// who holds it, after the wait and not forever.
+/// who holds it, by id and name, after the wait and not forever.
 #[test]
 fn the_stop_steps_close_waits_for_a_claim_to_be_let_go() {
     let bench = Bench::new("close-waits");
     bench.run(RoomDiskOp::Create).unwrap();
     bench.forget_runs();
     let claim = bench.disk.claim_operation().unwrap().unwrap();
-    let held = format!("held by process {}", std::process::id());
-    let reason = close_waiting(&bench.disk, Duration::ZERO, Duration::ZERO).unwrap_err();
+    let name = std::fs::read_to_string("/proc/self/comm").unwrap();
+    let held = format!("held by process {} ({})", std::process::id(), name.trim());
+    let most = Duration::from_secs(20);
+    let reason = close_within(&bench.disk, Duration::ZERO, Duration::ZERO, most).unwrap_err();
     assert!(
         reason.starts_with(IN_USE) && reason.contains(&held),
         "{reason}"
     );
     let started = Instant::now();
-    let reason = close_waiting(
+    let reason = close_within(
         &bench.disk,
         Duration::from_millis(300),
         Duration::from_millis(20),
+        most,
     )
     .unwrap_err();
     assert!(reason.contains(&held), "{reason}");
@@ -195,10 +217,11 @@ fn the_stop_steps_close_waits_for_a_claim_to_be_let_go() {
         std::thread::sleep(Duration::from_millis(300));
         drop(claim);
     });
-    close_waiting(
+    close_within(
         &bench.disk,
         Duration::from_secs(10),
         Duration::from_millis(20),
+        most,
     )
     .unwrap();
     letting_go.join().unwrap();
@@ -224,10 +247,12 @@ fn the_stop_steps_close_waits_for_a_mapping_in_use_and_no_more() {
         std::thread::sleep(Duration::from_millis(300));
         std::fs::remove_file(kept).unwrap();
     });
-    close_waiting(
+    let most = Duration::from_secs(20);
+    close_within(
         &bench.disk,
         Duration::from_secs(10),
         Duration::from_millis(20),
+        most,
     )
     .unwrap();
     letting_go.join().unwrap();
@@ -235,10 +260,11 @@ fn the_stop_steps_close_waits_for_a_mapping_in_use_and_no_more() {
     bench.list_own_mapping();
     bench.switch("fail-close", true);
     let started = Instant::now();
-    let reason = close_waiting(
+    let reason = close_within(
         &bench.disk,
         Duration::from_secs(10),
         Duration::from_millis(20),
+        most,
     )
     .unwrap_err();
     assert!(reason.contains("the stand-in fails close"), "{reason}");
