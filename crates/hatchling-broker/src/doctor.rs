@@ -305,10 +305,15 @@ impl Machine {
             keys: hatchling_fido2::linux::Hidraw::new(Box::new(|| None))
                 .nodes()
                 .unwrap_or_default(),
-            wsl: std::fs::read_to_string("/proc/sys/kernel/osrelease")
-                .is_ok_and(|release| release.to_ascii_lowercase().contains("microsoft")),
+            wsl: under_wsl(),
         }
     }
+}
+
+/// Whether this runs in WSL: its kernel says Microsoft.
+pub(crate) fn under_wsl() -> bool {
+    std::fs::read_to_string("/proc/sys/kernel/osrelease")
+        .is_ok_and(|release| release.to_ascii_lowercase().contains("microsoft"))
 }
 
 /// `HATCHLING_CELL_CGROUP` in a unit's `Environment=`, which is where the
@@ -620,8 +625,7 @@ struct WslSeal {
 impl WslSeal {
     fn here() -> Self {
         Self {
-            wsl: std::fs::read_to_string("/proc/sys/kernel/osrelease")
-                .is_ok_and(|release| release.to_ascii_lowercase().contains("microsoft")),
+            wsl: under_wsl(),
             drives: Path::new("/mnt/c/Windows").exists(),
             interop: std::fs::read_to_string("/proc/sys/fs/binfmt_misc/WSLInterop")
                 .is_ok_and(|said| interop_enabled(&said)),
