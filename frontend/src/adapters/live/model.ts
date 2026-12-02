@@ -24,7 +24,7 @@ const NOT_SWITCHED: Readonly<Record<ActionRefusal, string>> = {
 };
 /** Why a thinking choice wasn't kept, by the broker's refusal (WO-063). */
 const NOT_THOUGHT: Readonly<Record<ActionRefusal, string>> = {
-    bad_request: 'Hatchling didn’t take that setting.',
+    bad_request: 'Hatchling couldn’t keep a choice for this model: its server’s address and name are too long to keep.',
     unavailable: 'Hatchling couldn’t keep your choice. It keeps one only when scheduling is on and a model is set; its log says if a write failed.',
     not_granted: 'This connection may not choose how hard the model thinks.',
     not_connected: 'Not connected.',

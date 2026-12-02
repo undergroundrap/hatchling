@@ -160,7 +160,7 @@ test('how hard the model thinks is chosen for it, answered with the model as it 
 });
 test('a thinking choice not kept says why, and changes nothing', async () => {
     const { live, changes } = surface([refused('bad_request'), refused('unavailable'), refused('not_granted'), refused('not_connected'), { kind: 'failed', detail: 'Not connected.' }, { kind: 'answered', result: { result: 'usage', usage: {} } }]);
-    assert.deepEqual(await live.chooseReasoning('max'), { ok: false, message: 'Hatchling didn’t take that setting.' });
+    assert.deepEqual(await live.chooseReasoning('max'), { ok: false, message: 'Hatchling couldn’t keep a choice for this model: its server’s address and name are too long to keep.' });
     assert.match((await live.chooseReasoning('max')).message, /scheduling is on and a model is set/);
     assert.equal((await live.chooseReasoning('max')).message, 'This connection may not choose how hard the model thinks.');
     assert.equal((await live.chooseReasoning('max')).message, 'Not connected.');

@@ -48,9 +48,11 @@ export function thinkingLine(model: ModelView): string {
     return `You chose ${THINKING[model.reasoningChosen]} for this model; Hatchling is set up with ${set}.`;
 }
 /** What a level costs, and what may not heed it. */
-export const THINKING_NOTE = 'On a hosted model, a level is a share of each answer’s output: higher thinks more, takes longer and costs more. Some models refuse off, and the chat says so. A model on this machine may heed only off.';
-/** Each setting as the picker offers it. */
+export const THINKING_NOTE = 'Through OpenRouter, a level is a share of each answer’s output limit: higher thinks more, takes longer and costs more. A server that won’t take a setting refuses the request, and the chat says so. A model Ollama serves may heed only off.';
+/** Each setting as the picker offers it: the default as the chat names it. */
 export function thinkingLabel(reasoning: Reasoning): string {
+    if (reasoning === 'provider-default')
+        return 'Default (the model decides)';
     const words = THINKING[reasoning];
     return `${words.charAt(0).toUpperCase()}${words.slice(1)}`;
 }
@@ -77,9 +79,13 @@ function thinking(ctx: AppContext, port: ModelPort, model: ModelView, refresh: (
             ctx.toast('Choose how hard the model thinks.', true);
             return;
         }
+        if (reasoning === current) {
+            ctx.toast('It already thinks that way.', false);
+            return;
+        }
         void port.chooseReasoning(reasoning === model.reasoningConfigured ? null : reasoning).then(said);
     });
-    const back = model.reasoningChosen === null ? [] : [button('Back to Hatchling’s setting', () => { void port.chooseReasoning(null).then(said); }, { variant: 'link' })];
+    const back = model.reasoningChosen === null ? [] : [h('div', { class: 'feed-prompt-actions' }, button('Back to Hatchling’s setting', () => { void port.chooseReasoning(null).then(said); }, { variant: 'link' }))];
     return h('div', { class: 'stack model-thinking' }, h('p', { class: 'model-facts' }, thinkingLine(model)), form, h('div', { class: 'model-foot' }, h('p', { class: 'model-hint' }, THINKING_NOTE), ...back));
 }
 /** What switching to `other` asks the owner first: a title, and what changes. */
@@ -151,7 +157,10 @@ export function liveModel(ctx: AppContext, refresh: () => void): HTMLElement {
                 });
             }, { variant: 'link' }));
         group.append(h('div', { class: 'model-foot' }, hint, actions));
-        group.append(thinking(ctx, port, model, refresh));
+        // How hard it thinks is chosen for a model on a server: with none set,
+        // there's nothing to choose it for.
+        if (model.endpoint !== null && inUse(model) !== null)
+            group.append(thinking(ctx, port, model, refresh));
         if (model.other !== null)
             group.append(otherServer(ctx, port, model.other, model.switched, refresh));
     }

@@ -327,6 +327,7 @@ body.has-artifact-dock .page { width: 100%; margin-inline: auto; }
     color: var(--muted-on-card);
 }
 
+.model-group .model-thinking,
 .model-group .model-switch {
     margin-top: 14px;
     padding-top: 14px;

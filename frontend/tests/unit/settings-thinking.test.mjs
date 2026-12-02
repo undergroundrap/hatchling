@@ -26,7 +26,7 @@ class FakeElement extends FakeNode {
 let picked = '';
 globalThis.Node = FakeNode;
 globalThis.FormData = class {
-    get() { return picked; }
+    get(name) { return name === 'reasoning' ? picked : ''; }
 };
 globalThis.requestAnimationFrame = () => 0;
 globalThis.document = { createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), querySelectorAll: () => [], activeElement: null, body: null, getElementById: () => null };
@@ -53,23 +53,26 @@ function section(model) {
         chooseReasoning: (reasoning) => { sent.push(reasoning); return Promise.resolve({ ok: true, message: 'Done.' }); },
     };
     const ctx = { model: port, toast: (message, failed) => { toasts.push([message, failed]); }, dialogs: { confirm: () => { } } };
-    return { root: liveModel(ctx, () => { }), sent, toasts };
+    let redrawn = 0;
+    return { root: liveModel(ctx, () => { redrawn++; }), sent, toasts, redrawn: () => redrawn };
 }
 const thinkingForm = root => findAll(root, element => element.tagName === 'form' && element.getAttribute('aria-label') === 'Choose how hard the model thinks')[0];
 const backButton = root => findAll(root, element => element.tagName === 'button' && text(element) === 'Back to Hatchling’s setting');
 test('the setting is said in words, whose it is, and what a level costs', () => {
     assert.equal(thinkingLine(MODEL), 'It thinks as Hatchling is set up: off.');
     assert.equal(thinkingLine({ ...MODEL, reasoningChosen: 'xhigh' }), 'You chose extra high for this model; Hatchling is set up with off.');
-    assert.equal(thinkingLabel('provider-default'), 'The model’s default');
+    assert.equal(thinkingLabel('provider-default'), 'Default (the model decides)');
+    assert.equal(thinkingLabel('xhigh'), 'Extra high');
     assert.equal(thinkingLabel('max'), 'The most');
     assert.equal(reasoningOf('high'), 'high');
     assert.equal(reasoningOf('loud'), null);
     assert.equal(reasoningOf(''), null);
     assert.match(THINKING_NOTE, /costs more/);
-    assert.match(THINKING_NOTE, /refuse off/);
+    assert.match(THINKING_NOTE, /output limit/);
+    assert.match(THINKING_NOTE, /refuses the request, and the chat says so/);
 });
 test('the control offers every setting, the one in use chosen, and each choice sends its own', async () => {
-    const { root, sent, toasts } = section({ ...MODEL, reasoningChosen: 'high' });
+    const { root, sent, toasts, redrawn } = section({ ...MODEL, reasoningChosen: 'high' });
     assert.match(text(root), /You chose high for this model/);
     const form = thinkingForm(root);
     const options = findAll(form, element => element.tagName === 'option');
@@ -82,11 +85,16 @@ test('the control offers every setting, the one in use chosen, and each choice s
     form.fire('submit');
     picked = 'nonsense';
     form.fire('submit');
+    // The setting in use already: nothing is sent.
+    picked = 'high';
+    form.fire('submit');
     backButton(root)[0].fire('click');
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(sent, ['max', null, null]);
     assert.ok(toasts.some(([message, failed]) => message === 'Choose how hard the model thinks.' && failed));
     assert.ok(toasts.some(([message, failed]) => message === 'Done.' && !failed));
+    assert.ok(toasts.some(([message, failed]) => message === 'It already thinks that way.' && !failed));
+    assert.equal(redrawn(), 3, 'Settings is drawn again after each answer');
 });
 test('with no choice of the owner\'s, there is nothing to go back from', () => {
     const { root } = section(MODEL);
@@ -94,4 +102,10 @@ test('with no choice of the owner\'s, there is nothing to go back from', () => {
     assert.equal(backButton(root).length, 0);
     const selected = findAll(thinkingForm(root), element => element.tagName === 'option' && element.getAttribute('selected') !== null);
     assert.deepEqual(selected.map(option => option.getAttribute('value')), ['disabled']);
+});
+test('with no model or server set there is nothing to choose for', () => {
+    for (const model of [{ ...MODEL, endpoint: null }, { ...MODEL, configured: null, chosen: null }]) {
+        const { root } = section(model);
+        assert.equal(thinkingForm(root), undefined);
+    }
 });
