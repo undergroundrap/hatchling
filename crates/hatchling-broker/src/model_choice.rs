@@ -729,6 +729,30 @@ mod tests {
         let kept: KeptReasoning =
             kept_within(&config.owner_dir(), REASONING_FILE, "", MAX_REASONING_BYTES).unwrap();
         assert!(kept.chosen.len() < MAX_REASONING_CHOICES);
+        // A file exactly at the cap reads back, so it's kept.
+        let base = serde_json::to_vec(&KeptReasoning {
+            chosen: vec![ReasoningChoice {
+                endpoint: String::new(),
+                model: String::from("qwen3.5:9b"),
+                reasoning: High,
+            }],
+        })
+        .unwrap()
+        .len();
+        let edge_dir = scratch("reasoning-edge");
+        let edge = SchedulerConfig {
+            model_endpoint: Some("e".repeat(usize::try_from(MAX_REASONING_BYTES).unwrap() - base)),
+            ..scheduler(&edge_dir)
+        };
+        set_reasoning(&edge, Some(High)).unwrap();
+        assert_eq!(
+            std::fs::metadata(edge.owner_dir().join(REASONING_FILE))
+                .unwrap()
+                .len(),
+            MAX_REASONING_BYTES
+        );
+        assert_eq!(server(&edge).reasoning, High);
+        let _ = std::fs::remove_dir_all(&edge_dir);
         let huge = SchedulerConfig {
             model_endpoint: Some(format!("https://{}.example/v1", "b".repeat(20_000))),
             ..config
