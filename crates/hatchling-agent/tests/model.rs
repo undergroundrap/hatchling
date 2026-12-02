@@ -447,8 +447,16 @@ fn unbounded(local: &Run, cloud: &Run) -> Vec<Value> {
                     .as_object_mut()
                     .and_then(|fields| fields.remove(field))
             };
-            assert_eq!(take("max_tokens"), Some(json!(8192)), "a local request's bound");
-            assert_eq!(take("stream"), Some(json!(true)), "a local request's stream");
+            assert_eq!(
+                take("max_tokens"),
+                Some(json!(8192)),
+                "a local request's bound"
+            );
+            assert_eq!(
+                take("stream"),
+                Some(json!(true)),
+                "a local request's stream"
+            );
             assert_eq!(
                 take("stream_options"),
                 Some(json!({"include_usage": true})),

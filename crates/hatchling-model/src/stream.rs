@@ -130,7 +130,9 @@ impl Reply {
                 .and_then(Value::as_str)
                 .map_or_else(|| error.to_string(), str::to_owned);
             let said: String = said.chars().take(ERROR_SAID).collect();
-            return Err(bad(format!("the provider sent an error mid-stream: {said}")));
+            return Err(bad(format!(
+                "the provider sent an error mid-stream: {said}"
+            )));
         }
         self.chunks += 1;
         for (field, kept) in [
@@ -149,9 +151,9 @@ impl Reply {
             .get("choices")
             .and_then(Value::as_array)
             .and_then(|choices| {
-                choices.iter().find(|choice| {
-                    choice.get("index").and_then(Value::as_u64).unwrap_or(0) == 0
-                })
+                choices
+                    .iter()
+                    .find(|choice| choice.get("index").and_then(Value::as_u64).unwrap_or(0) == 0)
             });
         if let Some(choice) = first {
             self.choice(choice)?;
@@ -161,7 +163,10 @@ impl Reply {
 
     /// Takes the first choice's part of one chunk.
     fn choice(&mut self, choice: &Value) -> Result<(), Error> {
-        if let Some(finish) = choice.get("finish_reason").filter(|reason| !reason.is_null()) {
+        if let Some(finish) = choice
+            .get("finish_reason")
+            .filter(|reason| !reason.is_null())
+        {
             self.finish = Some(finish.clone());
         }
         let Some(delta) = choice.get("delta") else {
@@ -368,8 +373,12 @@ mod tests {
     #[test]
     fn tool_calls_are_joined_by_index() {
         let body = sent(&[
-            delta(json!({"tool_calls": [{"index": 0, "id": "call_a", "type": "function", "function": {"name": "read", "arguments": ""}}]})),
-            delta(json!({"tool_calls": [{"index": 1, "id": "call_b", "function": {"name": "list", "arguments": "{}"}}]})),
+            delta(
+                json!({"tool_calls": [{"index": 0, "id": "call_a", "type": "function", "function": {"name": "read", "arguments": ""}}]}),
+            ),
+            delta(
+                json!({"tool_calls": [{"index": 1, "id": "call_b", "function": {"name": "list", "arguments": "{}"}}]}),
+            ),
             delta(json!({"tool_calls": [{"index": 0, "function": {"arguments": "{\"path\":"}}]})),
             delta(json!({"tool_calls": [{"index": 0, "function": {"arguments": "\"a.txt\"}"}}]})),
             json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}),
@@ -409,7 +418,10 @@ mod tests {
             json!({"choices": [{"index": 1, "delta": {"content": "other"}}, {"index": 0, "delta": {"content": "first"}}]}),
         ]);
         body.extend_from_slice(b"data: {\"choices\":[{\"delta\":{\"content\":\" after\"}}]}\n\n");
-        assert_eq!(assemble(&body).unwrap()["choices"][0]["message"]["content"], "first");
+        assert_eq!(
+            assemble(&body).unwrap()["choices"][0]["message"]["content"],
+            "first"
+        );
         let cut = b"data: {\"choices\":[{\"delta\":{\"content\":\"so far\"},\"finish_reason\":\"length\"}]}";
         let reply = assemble(cut).unwrap();
         assert_eq!(reply["choices"][0]["message"]["content"], "so far");
@@ -453,7 +465,10 @@ mod tests {
         assert!(plain.contains("rate limited"), "{plain}");
         // An `error` that is null is no error.
         let body = sent(&[json!({"error": null, "choices": [{"delta": {"content": "fine"}}]})]);
-        assert_eq!(assemble(&body).unwrap()["choices"][0]["message"]["content"], "fine");
+        assert_eq!(
+            assemble(&body).unwrap()["choices"][0]["message"]["content"],
+            "fine"
+        );
     }
 
     /// A call's index is a name, not a place: one server starts at 1 and
@@ -462,9 +477,15 @@ mod tests {
     #[test]
     fn tool_calls_are_told_apart_however_a_server_numbers_them() {
         let body = sent(&[
-            delta(json!({"tool_calls": [{"index": 1, "id": "", "function": {"name": "", "arguments": ""}}]})),
-            delta(json!({"tool_calls": [{"index": 1, "id": "a", "function": {"name": "read", "arguments": "{\"pa"}}]})),
-            delta(json!({"tool_calls": [{"index": 3, "id": "b", "function": {"name": "list", "arguments": "{}"}}]})),
+            delta(
+                json!({"tool_calls": [{"index": 1, "id": "", "function": {"name": "", "arguments": ""}}]}),
+            ),
+            delta(
+                json!({"tool_calls": [{"index": 1, "id": "a", "function": {"name": "read", "arguments": "{\"pa"}}]}),
+            ),
+            delta(
+                json!({"tool_calls": [{"index": 3, "id": "b", "function": {"name": "list", "arguments": "{}"}}]}),
+            ),
             delta(json!({"tool_calls": [{"index": 1, "function": {"arguments": "th\""}}]})),
             // Its index dropped, its id kept: the same call still.
             delta(json!({"tool_calls": [{"id": "a", "function": {"arguments": ":1}"}}]})),
@@ -478,9 +499,13 @@ mod tests {
             ])
         );
         let unnumbered = sent(&[
-            delta(json!({"tool_calls": [{"id": "a", "function": {"name": "read", "arguments": "{"}}]})),
+            delta(
+                json!({"tool_calls": [{"id": "a", "function": {"name": "read", "arguments": "{"}}]}),
+            ),
             delta(json!({"tool_calls": [{"function": {"arguments": "}"}}]})),
-            delta(json!({"tool_calls": [{"id": "b", "function": {"name": "list", "arguments": "{}"}}]})),
+            delta(
+                json!({"tool_calls": [{"id": "b", "function": {"name": "list", "arguments": "{}"}}]}),
+            ),
             delta(json!({"tool_calls": [{"id": "a", "function": {"arguments": ""}}]})),
         ]);
         assert_eq!(

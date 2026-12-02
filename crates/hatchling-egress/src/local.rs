@@ -838,8 +838,8 @@ pub(crate) mod tests {
     #[test]
     fn a_streamed_model_reply_is_bounded_at_its_own_limit() {
         let framed = |kind: &str, framing: &str, len: usize, posted: bool| {
-            let mut raw = format!("HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\n{framing}\r\n")
-                .into_bytes();
+            let mut raw =
+                format!("HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\n{framing}\r\n").into_bytes();
             if framing.starts_with("Transfer-Encoding") {
                 raw.extend_from_slice(format!("{len:x}\r\n").as_bytes());
                 raw.resize(raw.len() + len, b'a');
@@ -856,7 +856,11 @@ pub(crate) mod tests {
             String::from("Transfer-Encoding: chunked\r\n"),
             String::new(),
         ] {
-            assert_eq!(framed(stream, &framing, exact, true).unwrap(), exact, "{framing}");
+            assert_eq!(
+                framed(stream, &framing, exact, true).unwrap(),
+                exact,
+                "{framing}"
+            );
             assert_eq!(
                 framed("Text/Event-Stream ; charset=utf-8", &framing, exact, true).unwrap(),
                 exact,
@@ -878,7 +882,10 @@ pub(crate) mod tests {
             String::new(),
         ] {
             assert!(
-                matches!(framed(stream, &framing, over, true), Err(Error::ResponseTooLarge)),
+                matches!(
+                    framed(stream, &framing, over, true),
+                    Err(Error::ResponseTooLarge)
+                ),
                 "{framing}"
             );
         }

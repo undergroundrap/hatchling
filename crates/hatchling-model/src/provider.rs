@@ -2622,7 +2622,11 @@ mod tests {
         provider.verify_capabilities().unwrap();
         ask(&provider).unwrap();
         let bodies = script.bodies.lock().unwrap();
-        assert_eq!(bodies[0].get("stream"), None, "the probe asked for a stream");
+        assert_eq!(
+            bodies[0].get("stream"),
+            None,
+            "the probe asked for a stream"
+        );
         assert_eq!(bodies[0].get("stream_options"), None);
         assert_eq!(bodies[1].get("stream"), Some(&json!(true)));
         assert_eq!(
@@ -2661,7 +2665,9 @@ mod tests {
         assert_eq!(provider.spent(), 14);
         // One cut off while still thinking is asked again, as a whole
         // reply that ran on is.
-        let ran_on = streamed(&[json!({"choices": [{"delta": {"reasoning": "still"}, "finish_reason": "length"}]})]);
+        let ran_on = streamed(&[
+            json!({"choices": [{"delta": {"reasoning": "still"}, "finish_reason": "length"}]}),
+        ]);
         let script = Script::of(&[Ok(&ran_on), Ok(&text_reply("ok"))]);
         let provider = scripted(&script);
         assert!(matches!(ask(&provider).unwrap(), ModelAction::Text(said) if said == "ok"));
@@ -2676,11 +2682,19 @@ mod tests {
     /// request that didn't ask is the refusal.
     #[test]
     fn a_server_that_refuses_a_stream_is_asked_without_one() {
-        let script = Script::of(&[Err(400), Ok(&text_reply("one")), Ok(&text_reply("two")), Err(422)]);
+        let script = Script::of(&[
+            Err(400),
+            Ok(&text_reply("one")),
+            Ok(&text_reply("two")),
+            Err(422),
+        ]);
         let provider = scripted(&script);
         assert!(matches!(ask(&provider).unwrap(), ModelAction::Text(said) if said == "one"));
         assert!(matches!(ask(&provider).unwrap(), ModelAction::Text(said) if said == "two"));
-        assert!(ask(&provider).is_err(), "a refusal without a stream is the refusal");
+        assert!(
+            ask(&provider).is_err(),
+            "a refusal without a stream is the refusal"
+        );
         let streams: Vec<bool> = script
             .bodies
             .lock()
@@ -2713,13 +2727,20 @@ mod tests {
             .unwrap();
         let sent: Value = serde_json::from_slice(&hosted.transport.seen().unwrap().body).unwrap();
         assert_eq!(sent.get("max_tokens"), None, "hosted: unbounded");
-        assert_eq!((sent.get("stream"), sent.get("stream_options")), (None, None));
+        assert_eq!(
+            (sent.get("stream"), sent.get("stream_options")),
+            (None, None)
+        );
         let script = Script::of(&[Ok(&text_reply("done"))]);
         ask(&scripted(&script).with_bounded(false)).unwrap();
         assert_eq!(asked_streams(&script), [false]);
         // A local server that refuses the bound at the probe is asked for
         // no stream after it.
-        let script = Script::of(&[Err(400), Ok(&probe_reply(PROBE_TOOL)), Ok(&text_reply("ok"))]);
+        let script = Script::of(&[
+            Err(400),
+            Ok(&probe_reply(PROBE_TOOL)),
+            Ok(&text_reply("ok")),
+        ]);
         let provider = scripted(&script);
         provider.verify_capabilities().unwrap();
         ask(&provider).unwrap();
