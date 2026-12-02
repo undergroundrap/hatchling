@@ -145,7 +145,8 @@ pub(crate) fn forward(
     cut: &crate::Cut,
 ) -> Result<EgressResponse> {
     let bytes = crate::local::request_bytes(request, credential)?;
-    send_or_cut(tls, pinned, &request.destination, &bytes, cut)
+    let posted = request.method == "POST";
+    send_or_cut(tls, pinned, &request.destination, &bytes, posted, cut)
 }
 
 /// Sends the framed request `bytes` over HTTPS to one of `pinned`, the
@@ -160,10 +161,19 @@ pub(crate) fn send(
     destination: &str,
     bytes: &[u8],
 ) -> Result<EgressResponse> {
-    send_or_cut(tls, pinned, destination, bytes, &crate::Cut::default())
+    send_or_cut(
+        tls,
+        pinned,
+        destination,
+        bytes,
+        false,
+        &crate::Cut::default(),
+    )
 }
 
-/// As [`send`], with its connection held for `cut` before a byte is sent.
+/// As [`send`], with its connection held for `cut` before a byte is sent:
+/// the answer to a `POST` when `posted`, which may be a streamed model
+/// reply.
 ///
 /// # Errors
 ///
@@ -173,6 +183,7 @@ fn send_or_cut(
     pinned: &[SocketAddr],
     destination: &str,
     bytes: &[u8],
+    posted: bool,
     cut: &crate::Cut,
 ) -> Result<EgressResponse> {
     let host = destination
@@ -194,7 +205,7 @@ fn send_or_cut(
             tracing::warn!(%error, %destination, "egress TLS request failed");
             Error::UpstreamFailed
         })?;
-    crate::local::read_response(crate::local::within(stream, FORWARD_TIME))
+    crate::local::read_response(crate::local::within(stream, FORWARD_TIME), posted)
 }
 
 /// Connects to the first pinned address that answers, then checks that
@@ -662,6 +673,41 @@ pub(crate) mod tests {
         let destination = format!("localhost:{}", addr.port());
         assert!(matches!(
             forward(&trusting(&pki), &[addr], &get(&destination), None),
+            Err(Error::ResponseTooLarge)
+        ));
+    }
+
+    /// A streamed reply past [`MAX_RESPONSE_BYTES`] is read when it
+    /// answers a `POST`, a model call, and refused when it answers a
+    /// `GET`, or a search's [`send`] (WO-064).
+    #[test]
+    fn a_long_stream_is_read_only_for_a_post() {
+        let pki = pki("localhost");
+        let len = MAX_RESPONSE_BYTES + 1;
+        let mut answer = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {len}\r\n\r\n"
+        )
+        .into_bytes();
+        answer.extend(std::iter::repeat_n(b'x', len));
+        let (addr, _) = serve(&pki, answer.clone(), Ending::Notify);
+        let destination = format!("localhost:{}", addr.port());
+        let post = EgressRequest {
+            method: String::from("POST"),
+            ..get(&destination)
+        };
+        let reply = forward(&trusting(&pki), &[addr], &post, None).unwrap();
+        assert_eq!(reply.body.len(), len);
+        let (addr, _) = serve(&pki, answer.clone(), Ending::Notify);
+        let destination = format!("localhost:{}", addr.port());
+        assert!(matches!(
+            forward(&trusting(&pki), &[addr], &get(&destination), None),
+            Err(Error::ResponseTooLarge)
+        ));
+        let (addr, _) = serve(&pki, answer, Ending::Notify);
+        let destination = format!("localhost:{}", addr.port());
+        let bytes = crate::local::request_bytes(&post, None).unwrap();
+        assert!(matches!(
+            send(&trusting(&pki), &[addr], &destination, &bytes),
             Err(Error::ResponseTooLarge)
         ));
     }

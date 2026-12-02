@@ -54,7 +54,7 @@ Showing the thinking itself as it's written would be a later work order, if it's
 - **The chat shows it.**
   - The broker turns each count into the run's step, as `tokens` with a new `estimated` flag (UI protocol v31). The frontend counts that step's tokens without adding them twice: the call's real tokens replace the estimate when it ends.
   - `waitingSince` moves to the last step with a new count. So the minute notice says the model has sent nothing for a minute, not that one call is long.
-- **The trace keeps the stream as it came.** The viewer (`replyOf`) puts the events back together, so a streamed reply reads as a non-streamed one does.
+- **The trace keeps the stream put back together.** The broker keeps a streamed reply as the one JSON reply it makes, so the viewer (`replyOf`) reads it as it reads a reply sent whole. A stream that won't go back together is kept as it came. *Amended in slice 1:* the plan was to keep the stream as it came, but the measurement below puts a streamed reply at about 50 times the bytes, so a run's 8 MiB would hold about 11 calls.
 
 **Not in scope:**
 - **Words shown as they're written,** to the owner or the cell.
@@ -68,6 +68,8 @@ Slice 1 starts by measuring, on the side install, with gemma4:12b on Ollama and 
 1. **Bytes per output token, streamed and not.** A streamed reply repeats the envelope in every event, about 100 to 300 bytes. Then 8,192 tokens could be 1 to 2.5 MiB, past the proxy's 1 MiB cap and the trace's 1 MiB per body. From the measurement, the cap on a `text/event-stream` reply is set to the bound's tokens times the measured bytes per token, times 2. It's at most 8 MiB, and that's said in `docs/`. A hosted call has no bound (#875 applies it to local servers only). So its cap is the same number, and a reply past it ends as cut off, as one past 1 MiB does today.
 2. **Whether Ollama and OpenRouter send usage in a stream** with `include_usage`. If one doesn't, the event count stands in, as above.
 3. **Whether a long unstreamed hosted call outlives the proxy's 30 s read timeout** (`https::IO_TIMEOUT`) when the server sends nothing while it thinks. If it does, streaming also fixes a failure, and the evidence says so.
+
+**Measured in slice 1** on gemma4:12b (Ollama, 4 calls each way): 176 to 199 bytes a token streamed, 2.1 to 3.8 sent whole, and usage sent in the stream's last event. So the cap on a streamed model reply is 16,384 × 200 × 2 bytes, 6.25 MiB (`MAX_STREAM_RESPONSE_BYTES`). It applies to an event stream that answers a `POST`, through the proxy and the authority link; every other answer keeps 1 MiB. The hosted model's measurement needs the demo distro, which is stopped, and comes with slice 2's. The record is [wo064-slice1-stream-read.md](../evidence/wo064-slice1-stream-read.md).
 
 ## Acceptance criteria
 

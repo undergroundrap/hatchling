@@ -194,6 +194,8 @@ impl Trail {
     /// Notes a forwarded `request` for the trace, with its `reply` when one
     /// came, `started` and `ended`: a model call only, and only when the
     /// session is traced.
+    ///
+    /// A streamed reply is kept put back together (WO-064).
     pub fn traced(
         &mut self,
         request: &hatchling_egress::EgressRequest,
@@ -205,9 +207,21 @@ impl Trail {
             return;
         }
         if let Some((recorder, _)) = &mut self.trace {
+            // A streamed reply is kept put back together, as the one JSON
+            // reply it makes, about a fiftieth of its bytes; one that won't
+            // go back together is kept as it came (WO-064).
+            let whole = reply
+                .filter(|reply| hatchling_model::stream::is_stream(&reply.body))
+                .and_then(|reply| hatchling_model::stream::assemble(&reply.body).ok())
+                .and_then(|whole| serde_json::to_vec(&whole).ok());
             recorder.call(
                 &request.body,
-                reply.map(|reply| (reply.status, reply.body.as_slice())),
+                reply.map(|reply| {
+                    (
+                        reply.status,
+                        whole.as_deref().unwrap_or(reply.body.as_slice()),
+                    )
+                }),
                 started,
                 ended,
             );
@@ -2029,5 +2043,40 @@ mod tests {
             unreachable!("a run's summary");
         };
         assert_eq!(model_calls_refused, 2, "each refusal noted");
+    }
+
+    /// A streamed reply is traced put back together, as the reply it
+    /// makes; one that won't go back together, or a reply sent whole, as
+    /// it came (WO-064).
+    #[test]
+    fn a_streamed_reply_is_traced_put_back_together() {
+        let request = hatchling_egress::EgressRequest {
+            method: String::from("POST"),
+            destination: String::from("localhost:11434"),
+            path: String::from("/v1/chat/completions"),
+            headers: Vec::new(),
+            body: b"asked".to_vec(),
+            surrogate_b64: String::new(),
+        };
+        let reply = |body: &[u8]| hatchling_egress::EgressResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: body.to_vec(),
+        };
+        let streamed: &[u8] = b"data: {\"id\":\"c\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+        let broken: &[u8] = b"data: {broken\n\n";
+        let whole: &[u8] = b"{\"whole\":1}";
+        let mut trail = Trail::new(None, "run", "cell").tracing(true, 500);
+        for body in [streamed, broken, whole] {
+            trail.traced(&request, Some(&reply(body)), 501, 502);
+        }
+        let (_, _, _, recorder) = trail.take_trace().unwrap();
+        let (calls, bodies) = recorder.finish();
+        let kept = |at: usize| bodies[at].reply.as_deref().unwrap();
+        let first: serde_json::Value = serde_json::from_slice(kept(0)).unwrap();
+        assert_eq!(first, hatchling_model::stream::assemble(streamed).unwrap());
+        assert_eq!(first["choices"][0]["message"]["content"], "hi");
+        assert_eq!(calls[0].reply_bytes, u64::try_from(kept(0).len()).unwrap());
+        assert_eq!((kept(1), kept(2)), (broken, whole));
     }
 }

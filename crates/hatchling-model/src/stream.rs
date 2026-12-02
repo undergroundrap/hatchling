@@ -1,0 +1,487 @@
+//! A chat-completions reply sent as server-sent events (WO-064), put back
+//! together into the one JSON reply the same request would have had
+//! unstreamed.
+//!
+//! A streamed reply is a run of `data:` events, each a chunk with a
+//! `delta` of the message, ended by `data: [DONE]`. Put back together:
+//! the text and the thinking joined in order, each tool call's arguments
+//! joined by its index, the last finish reason, and the usage the last
+//! chunk carries. Everything that reads a reply (the provider's parse,
+//! the broker's usage count and its trace) reads that one JSON reply, so
+//! none of them changes with streaming.
+
+use serde_json::{Map, Value, json};
+
+use crate::Error;
+
+/// The most tool calls one streamed reply may carry: an index past it is
+/// a malformed stream, not an allocation the server chooses.
+pub const MAX_STREAMED_TOOL_CALLS: usize = 64;
+
+/// How much of a provider's error, sent mid-stream, is said.
+const ERROR_SAID: usize = 300;
+
+/// Whether `body` is a reply sent as server-sent events rather than one
+/// JSON object: it starts, past any blank space, with an event's field
+/// or a comment line, never with `{`.
+#[must_use]
+pub fn is_stream(body: &[u8]) -> bool {
+    let start = body
+        .iter()
+        .position(|byte| !byte.is_ascii_whitespace())
+        .map_or(&[][..], |at| &body[at..]);
+    [&b"data:"[..], b":", b"event:", b"id:", b"retry:"]
+        .iter()
+        .any(|field| start.starts_with(field))
+}
+
+/// The JSON reply the stream `body` makes, put back together.
+///
+/// # Errors
+///
+/// [`Error::BadResponse`] when the stream isn't one: an event that isn't
+/// JSON, a chunk that isn't an object, more than
+/// [`MAX_STREAMED_TOOL_CALLS`] tool calls, no chunk at all, an end with
+/// neither `[DONE]` nor a finish reason, or an error the provider sent
+/// mid-stream, said in part.
+pub fn assemble(body: &[u8]) -> Result<Value, Error> {
+    let text = String::from_utf8_lossy(body);
+    let mut reply = Reply::default();
+    let mut data: Vec<&str> = Vec::new();
+    for line in text.split('\n') {
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        if line.is_empty() {
+            if !data.is_empty() && reply.event(&data.join("\n"))? {
+                return reply.finish();
+            }
+            data.clear();
+        } else if let Some(value) = line.strip_prefix("data:") {
+            data.push(value.strip_prefix(' ').unwrap_or(value));
+        }
+        // A comment (`:`), `event:`, `id:` and `retry:` say nothing of
+        // the reply.
+    }
+    if !data.is_empty() {
+        reply.event(&data.join("\n"))?;
+    }
+    reply.finish()
+}
+
+/// A streamed reply as far as it has come.
+#[derive(Default)]
+struct Reply {
+    chunks: usize,
+    id: Option<Value>,
+    model: Option<Value>,
+    created: Option<Value>,
+    role: Option<String>,
+    content: Option<String>,
+    /// Thinking, under the field its server sent it in.
+    thinking: Vec<(String, String)>,
+    calls: Vec<(Key, Call)>,
+    finish: Option<Value>,
+    usage: Option<Value>,
+    /// Whether it said `[DONE]`.
+    done: bool,
+}
+
+/// Which tool call a streamed part belongs to.
+#[derive(Clone, PartialEq, Eq)]
+enum Key {
+    /// The index its server gave it.
+    Index(u64),
+    /// No index: the id it came with.
+    Id(String),
+    /// Neither, and no call before it: its place in its chunk.
+    Place(usize),
+}
+
+/// One tool call, as far as it has come.
+#[derive(Default)]
+struct Call {
+    id: Option<String>,
+    kind: Option<String>,
+    name: Option<String>,
+    arguments: String,
+}
+
+/// Why a stream isn't one.
+fn bad(reason: impl Into<String>) -> Error {
+    Error::BadResponse {
+        reason: reason.into(),
+    }
+}
+
+impl Reply {
+    /// Takes one event's `data`: true once the stream says it's done.
+    fn event(&mut self, data: &str) -> Result<bool, Error> {
+        if data.trim() == "[DONE]" {
+            self.done = true;
+            return Ok(true);
+        }
+        let chunk: Value = serde_json::from_str(data)
+            .map_err(|error| bad(format!("a stream event is not JSON: {error}")))?;
+        let chunk = chunk
+            .as_object()
+            .ok_or_else(|| bad("a stream event is not a JSON object"))?;
+        if let Some(error) = chunk.get("error").filter(|error| !error.is_null()) {
+            let said = error
+                .get("message")
+                .and_then(Value::as_str)
+                .map_or_else(|| error.to_string(), str::to_owned);
+            let said: String = said.chars().take(ERROR_SAID).collect();
+            return Err(bad(format!("the provider sent an error mid-stream: {said}")));
+        }
+        self.chunks += 1;
+        for (field, kept) in [
+            ("id", &mut self.id),
+            ("model", &mut self.model),
+            ("created", &mut self.created),
+        ] {
+            if kept.is_none() {
+                *kept = chunk.get(field).filter(|value| !value.is_null()).cloned();
+            }
+        }
+        if let Some(usage) = chunk.get("usage").filter(|usage| usage.is_object()) {
+            self.usage = Some(usage.clone());
+        }
+        let first = chunk
+            .get("choices")
+            .and_then(Value::as_array)
+            .and_then(|choices| {
+                choices.iter().find(|choice| {
+                    choice.get("index").and_then(Value::as_u64).unwrap_or(0) == 0
+                })
+            });
+        if let Some(choice) = first {
+            self.choice(choice)?;
+        }
+        Ok(false)
+    }
+
+    /// Takes the first choice's part of one chunk.
+    fn choice(&mut self, choice: &Value) -> Result<(), Error> {
+        if let Some(finish) = choice.get("finish_reason").filter(|reason| !reason.is_null()) {
+            self.finish = Some(finish.clone());
+        }
+        let Some(delta) = choice.get("delta") else {
+            return Ok(());
+        };
+        if let Some(role) = delta.get("role").and_then(Value::as_str) {
+            self.role.get_or_insert_with(|| role.to_owned());
+        }
+        if let Some(text) = delta.get("content").and_then(Value::as_str) {
+            self.content.get_or_insert_with(String::new).push_str(text);
+        }
+        for field in crate::provider::THINKING_FIELDS {
+            if let Some(text) = delta.get(field).and_then(Value::as_str) {
+                match self.thinking.iter_mut().find(|(name, _)| name == field) {
+                    Some((_, kept)) => kept.push_str(text),
+                    None => self.thinking.push((field.to_owned(), text.to_owned())),
+                }
+            }
+        }
+        if let Some(calls) = delta.get("tool_calls").and_then(Value::as_array) {
+            for (at, part) in calls.iter().enumerate() {
+                self.call(at, part)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Takes part of a tool call, the `at`-th in its chunk.
+    ///
+    /// Its `index` says which call it is, whatever number a server starts
+    /// from; without one, a new `id` starts a call, and a part with
+    /// neither goes on the last. Calls keep the order they first came in,
+    /// at most [`MAX_STREAMED_TOOL_CALLS`].
+    fn call(&mut self, at: usize, part: &Value) -> Result<(), Error> {
+        let id = part
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty());
+        let key = match (part.get("index").and_then(Value::as_u64), id) {
+            (Some(index), _) => Key::Index(index),
+            (None, Some(id)) => Key::Id(id.to_owned()),
+            (None, None) => self
+                .calls
+                .last()
+                .map_or(Key::Place(at), |(key, _)| key.clone()),
+        };
+        let place = match self.calls.iter().position(|(kept, _)| *kept == key) {
+            Some(place) => place,
+            None if self.calls.len() < MAX_STREAMED_TOOL_CALLS => {
+                self.calls.push((key, Call::default()));
+                self.calls.len() - 1
+            }
+            None => return Err(bad("a streamed reply has too many tool calls")),
+        };
+        let (_, call) = &mut self.calls[place];
+        if let Some(id) = id {
+            call.id.get_or_insert_with(|| id.to_owned());
+        }
+        if let Some(kind) = part.get("type").and_then(Value::as_str) {
+            call.kind.get_or_insert_with(|| kind.to_owned());
+        }
+        if let Some(function) = part.get("function") {
+            if let Some(name) = function
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|name| !name.is_empty())
+            {
+                call.name.get_or_insert_with(|| name.to_owned());
+            }
+            if let Some(arguments) = function.get("arguments").and_then(Value::as_str) {
+                call.arguments.push_str(arguments);
+            }
+        }
+        Ok(())
+    }
+
+    /// The JSON reply the stream made.
+    fn finish(self) -> Result<Value, Error> {
+        if self.chunks == 0 {
+            return Err(bad("the stream had no chunks"));
+        }
+        // A stream that stops with neither said was cut off on its way:
+        // half an answer isn't taken for the whole.
+        if !self.done && self.finish.is_none() {
+            return Err(bad("the stream ended before the reply did"));
+        }
+        let mut message = Map::new();
+        message.insert(
+            String::from("role"),
+            Value::from(self.role.unwrap_or_else(|| String::from("assistant"))),
+        );
+        message.insert(
+            String::from("content"),
+            self.content.map_or(Value::Null, Value::from),
+        );
+        for (field, text) in self.thinking {
+            message.insert(field, Value::from(text));
+        }
+        if !self.calls.is_empty() {
+            let calls: Vec<Value> = self
+                .calls
+                .into_iter()
+                .map(|(_, call)| {
+                    json!({
+                        "id": call.id,
+                        "type": call.kind.unwrap_or_else(|| String::from("function")),
+                        "function": {"name": call.name, "arguments": call.arguments},
+                    })
+                })
+                .collect();
+            message.insert(String::from("tool_calls"), Value::Array(calls));
+        }
+        let mut reply = Map::new();
+        for (field, value) in [
+            ("id", self.id),
+            ("model", self.model),
+            ("created", self.created),
+        ] {
+            if let Some(value) = value {
+                reply.insert(String::from(field), value);
+            }
+        }
+        reply.insert(String::from("object"), Value::from("chat.completion"));
+        reply.insert(
+            String::from("choices"),
+            json!([{
+                "index": 0,
+                "message": Value::Object(message),
+                "finish_reason": self.finish.unwrap_or(Value::Null),
+            }]),
+        );
+        if let Some(usage) = self.usage {
+            reply.insert(String::from("usage"), usage);
+        }
+        Ok(Value::Object(reply))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `events` as a server sends them: each a `data:` line and a blank
+    /// line, then `[DONE]`.
+    fn sent(events: &[Value]) -> Vec<u8> {
+        let mut body = String::new();
+        for event in events {
+            body.push_str(&format!("data: {event}\n\n"));
+        }
+        body.push_str("data: [DONE]\n\n");
+        body.into_bytes()
+    }
+
+    fn delta(delta: Value) -> Value {
+        json!({"id": "c1", "model": "m", "choices": [{"index": 0, "delta": delta, "finish_reason": null}]})
+    }
+
+    #[test]
+    fn a_stream_is_told_from_one_json_reply() {
+        for stream in [
+            &b"data: {}"[..],
+            b"\n\ndata: {}",
+            b": OPENROUTER PROCESSING\n\n",
+            b"event: x",
+            b"id: 7\n",
+            b"retry: 3000\n",
+        ] {
+            assert!(is_stream(stream), "{}", String::from_utf8_lossy(stream));
+        }
+        for whole in [&b"{\"choices\":[]}"[..], b"  {}", b"", b"[]", b"dat"] {
+            assert!(!is_stream(whole), "{}", String::from_utf8_lossy(whole));
+        }
+    }
+
+    #[test]
+    fn text_and_thinking_are_joined_in_order_with_the_last_usage() {
+        let body = sent(&[
+            delta(json!({"role": "assistant", "content": ""})),
+            delta(json!({"reasoning": "Let me "})),
+            delta(json!({"reasoning": "think."})),
+            delta(json!({"content": "Hello"})),
+            delta(json!({"content": ", world"})),
+            json!({"id": "c1", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}),
+            json!({"id": "c1", "choices": [], "usage": {"prompt_tokens": 9, "completion_tokens": 7}}),
+        ]);
+        let reply = assemble(&body).unwrap();
+        assert_eq!(
+            reply,
+            json!({
+                "id": "c1", "model": "m", "object": "chat.completion",
+                "choices": [{"index": 0, "finish_reason": "stop", "message": {
+                    "role": "assistant", "content": "Hello, world", "reasoning": "Let me think.",
+                }}],
+                "usage": {"prompt_tokens": 9, "completion_tokens": 7},
+            })
+        );
+    }
+
+    #[test]
+    fn tool_calls_are_joined_by_index() {
+        let body = sent(&[
+            delta(json!({"tool_calls": [{"index": 0, "id": "call_a", "type": "function", "function": {"name": "read", "arguments": ""}}]})),
+            delta(json!({"tool_calls": [{"index": 1, "id": "call_b", "function": {"name": "list", "arguments": "{}"}}]})),
+            delta(json!({"tool_calls": [{"index": 0, "function": {"arguments": "{\"path\":"}}]})),
+            delta(json!({"tool_calls": [{"index": 0, "function": {"arguments": "\"a.txt\"}"}}]})),
+            json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}),
+        ]);
+        let reply = assemble(&body).unwrap();
+        let message = &reply["choices"][0]["message"];
+        assert_eq!(
+            message["tool_calls"],
+            json!([
+                {"id": "call_a", "type": "function", "function": {"name": "read", "arguments": "{\"path\":\"a.txt\"}"}},
+                {"id": "call_b", "type": "function", "function": {"name": "list", "arguments": "{}"}},
+            ])
+        );
+        assert_eq!(message["content"], Value::Null, "no text said");
+        assert_eq!(reply["choices"][0]["finish_reason"], "tool_calls");
+    }
+
+    /// Ollama sends `reasoning_content`'s other name, comments and CRLF
+    /// line ends are ignored, and one event may span `data:` lines.
+    #[test]
+    fn what_servers_differ_in_reads_the_same() {
+        let body = b": keep-alive\r\n\r\ndata: {\"choices\":[{\"delta\":{\"reasoning_content\":\"hm\"}}]}\r\n\r\nevent: message\r\ndata: {\"choices\":[{\"delta\":\r\ndata: {\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\r\n\r\ndata: [DONE]\r\n\r\n";
+        let reply = assemble(body).unwrap();
+        let message = &reply["choices"][0]["message"];
+        assert_eq!(message["reasoning_content"], "hm");
+        assert_eq!(message["content"], "ok");
+        assert_eq!(reply["choices"][0]["finish_reason"], "stop");
+        assert!(reply.get("usage").is_none(), "no usage sent, none made up");
+    }
+
+    /// A choice other than the first, and anything after `[DONE]`, are
+    /// left out; a stream that said why it finished but not `[DONE]`
+    /// keeps what came.
+    #[test]
+    fn only_the_first_choice_up_to_done_is_the_reply() {
+        let mut body = sent(&[
+            json!({"choices": [{"index": 1, "delta": {"content": "other"}}, {"index": 0, "delta": {"content": "first"}}]}),
+        ]);
+        body.extend_from_slice(b"data: {\"choices\":[{\"delta\":{\"content\":\" after\"}}]}\n\n");
+        assert_eq!(assemble(&body).unwrap()["choices"][0]["message"]["content"], "first");
+        let cut = b"data: {\"choices\":[{\"delta\":{\"content\":\"so far\"},\"finish_reason\":\"length\"}]}";
+        let reply = assemble(cut).unwrap();
+        assert_eq!(reply["choices"][0]["message"]["content"], "so far");
+        assert_eq!(reply["choices"][0]["finish_reason"], "length");
+    }
+
+    #[test]
+    fn a_stream_that_isnt_one_is_a_bad_response() {
+        let error = |body: &[u8]| match assemble(body) {
+            Err(Error::BadResponse { reason }) => reason,
+            other => panic!("{other:?}"),
+        };
+        assert!(error(b"data: {not json\n\n").contains("not JSON"));
+        assert!(error(b"data: [1]\n\n").contains("not a JSON object"));
+        assert!(error(b": only a comment\n\n").contains("no chunks"));
+        assert!(error(b"data: [DONE]\n\n").contains("no chunks"));
+        // At most 64 tool calls, whatever their indexes.
+        let calls = |count: u64| {
+            let parts: Vec<Value> = (0..count)
+                .map(|at| json!({"index": at * 1000, "id": format!("c{at}"), "function": {"name": "f", "arguments": "{}"}}))
+                .collect();
+            sent(&[delta(json!({"tool_calls": parts}))])
+        };
+        let most = u64::try_from(MAX_STREAMED_TOOL_CALLS).unwrap();
+        assert_eq!(
+            assemble(&calls(most)).unwrap()["choices"][0]["message"]["tool_calls"]
+                .as_array()
+                .map(Vec::len),
+            Some(MAX_STREAMED_TOOL_CALLS)
+        );
+        assert!(error(&calls(most + 1)).contains("too many tool calls"));
+        // One that stops with neither [DONE] nor a finish reason was cut
+        // off on its way.
+        let cut = b"data: {\"choices\":[{\"delta\":{\"content\":\"half an ans\"}}]}\n\n";
+        assert!(error(cut).contains("ended before the reply did"));
+        let long = "x".repeat(1000);
+        let said = error(format!("data: {}\n\n", json!({"error": {"message": long}})).as_bytes());
+        assert!(said.contains("error mid-stream"), "{said}");
+        assert!(said.len() < 400, "said in part: {}", said.len());
+        let plain = error(b"data: {\"error\":\"rate limited\"}\n\n");
+        assert!(plain.contains("rate limited"), "{plain}");
+        // An `error` that is null is no error.
+        let body = sent(&[json!({"error": null, "choices": [{"delta": {"content": "fine"}}]})]);
+        assert_eq!(assemble(&body).unwrap()["choices"][0]["message"]["content"], "fine");
+    }
+
+    /// A call's index is a name, not a place: one server starts at 1 and
+    /// skips. Without an index, a new id starts a call and a part with
+    /// neither goes on the last; an empty id or name is no id or name.
+    #[test]
+    fn tool_calls_are_told_apart_however_a_server_numbers_them() {
+        let body = sent(&[
+            delta(json!({"tool_calls": [{"index": 1, "id": "", "function": {"name": "", "arguments": ""}}]})),
+            delta(json!({"tool_calls": [{"index": 1, "id": "a", "function": {"name": "read", "arguments": "{\"pa"}}]})),
+            delta(json!({"tool_calls": [{"index": 3, "id": "b", "function": {"name": "list", "arguments": "{}"}}]})),
+            delta(json!({"tool_calls": [{"index": 1, "function": {"arguments": "th\":1}"}}]})),
+            json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}),
+        ]);
+        assert_eq!(
+            assemble(&body).unwrap()["choices"][0]["message"]["tool_calls"],
+            json!([
+                {"id": "a", "type": "function", "function": {"name": "read", "arguments": "{\"path\":1}"}},
+                {"id": "b", "type": "function", "function": {"name": "list", "arguments": "{}"}},
+            ])
+        );
+        let unnumbered = sent(&[
+            delta(json!({"tool_calls": [{"id": "a", "function": {"name": "read", "arguments": "{"}}]})),
+            delta(json!({"tool_calls": [{"function": {"arguments": "}"}}]})),
+            delta(json!({"tool_calls": [{"id": "b", "function": {"name": "list", "arguments": "{}"}}]})),
+            delta(json!({"tool_calls": [{"id": "a", "function": {"arguments": ""}}]})),
+        ]);
+        assert_eq!(
+            assemble(&unnumbered).unwrap()["choices"][0]["message"]["tool_calls"],
+            json!([
+                {"id": "a", "type": "function", "function": {"name": "read", "arguments": "{}"}},
+                {"id": "b", "type": "function", "function": {"name": "list", "arguments": "{}"}},
+            ])
+        );
+    }
+}

@@ -24,7 +24,7 @@ use std::time::Duration;
 use zeroize::Zeroizing;
 
 use crate::allowlist::is_pinned_loopback;
-use crate::proxy::{EgressRequest, EgressResponse, MAX_RESPONSE_BYTES};
+use crate::proxy::{EgressRequest, EgressResponse, MAX_RESPONSE_BYTES, MAX_STREAM_RESPONSE_BYTES};
 use crate::{Error, Result};
 
 /// How long the proxy waits to connect to a local endpoint.
@@ -121,7 +121,7 @@ pub(crate) fn forward(
     stream
         .write_all(&bytes)
         .map_err(|_| Error::UpstreamFailed)?;
-    read_response(within(stream, FORWARD_TIME))
+    read_response(within(stream, FORWARD_TIME), request.method == "POST")
 }
 
 /// Connects to the first pinned address that answers, then verifies
@@ -257,8 +257,9 @@ enum Framing {
     ToClose,
 }
 
-/// Reads one response under its bounds.
-pub(crate) fn read_response(reader: impl Read) -> Result<EgressResponse> {
+/// Reads one response under its bounds: the answer to a `POST` when
+/// `posted`, which may be a streamed model reply ([`body_limit`]).
+pub(crate) fn read_response(reader: impl Read, posted: bool) -> Result<EgressResponse> {
     let mut reader = BufReader::new(reader);
     let status_line = read_line(&mut reader)?;
     let status = parse_status(&status_line)?;
@@ -282,16 +283,35 @@ pub(crate) fn read_response(reader: impl Read) -> Result<EgressResponse> {
         tracing::warn!("the upstream sent a compressed response, which can't be scrubbed");
         return Err(Error::UpstreamFailed);
     }
+    let limit = body_limit(&headers, posted);
     let body = match framing(&headers)? {
-        Framing::Length(length) => read_length(&mut reader, length)?,
-        Framing::Chunked => read_chunked(&mut reader)?,
-        Framing::ToClose => read_to_close(&mut reader)?,
+        Framing::Length(length) => read_length(&mut reader, length, limit)?,
+        Framing::Chunked => read_chunked(&mut reader, limit)?,
+        Framing::ToClose => read_to_close(&mut reader, limit)?,
     };
     Ok(EgressResponse {
         status,
         headers,
         body,
     })
+}
+
+/// The most a response's body may be: [`MAX_STREAM_RESPONSE_BYTES`] for an
+/// event stream that answers a `POST`, a streamed model reply (WO-064);
+/// [`MAX_RESPONSE_BYTES`] for anything else.
+fn body_limit(headers: &[(String, String)], posted: bool) -> usize {
+    let streamed = headers.iter().any(|(name, value)| {
+        name.eq_ignore_ascii_case("content-type")
+            && value
+                .split(';')
+                .next()
+                .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("text/event-stream"))
+    });
+    if posted && streamed {
+        MAX_STREAM_RESPONSE_BYTES
+    } else {
+        MAX_RESPONSE_BYTES
+    }
 }
 
 /// Reads one CRLF-terminated line of at most [`MAX_LINE_BYTES`],
@@ -360,9 +380,9 @@ fn framing(headers: &[(String, String)]) -> Result<Framing> {
     }
 }
 
-/// A length-delimited body, refused before reading if over the bound.
-fn read_length(reader: &mut impl Read, length: usize) -> Result<Vec<u8>> {
-    if length > MAX_RESPONSE_BYTES {
+/// A length-delimited body, refused before reading if over `limit`.
+fn read_length(reader: &mut impl Read, length: usize, limit: usize) -> Result<Vec<u8>> {
+    if length > limit {
         return Err(Error::ResponseTooLarge);
     }
     let mut body = vec![0; length];
@@ -373,8 +393,9 @@ fn read_length(reader: &mut impl Read, length: usize) -> Result<Vec<u8>> {
 }
 
 /// A chunked body: size lines in hex, each chunk followed by CRLF, a
-/// zero-size chunk, then trailer lines up to an empty one.
-fn read_chunked(reader: &mut impl BufRead) -> Result<Vec<u8>> {
+/// zero-size chunk, then trailer lines up to an empty one. Refused past
+/// `limit`.
+fn read_chunked(reader: &mut impl BufRead, limit: usize) -> Result<Vec<u8>> {
     let mut body = Vec::new();
     loop {
         let line = read_line(reader)?;
@@ -389,7 +410,7 @@ fn read_chunked(reader: &mut impl BufRead) -> Result<Vec<u8>> {
         if body
             .len()
             .checked_add(size)
-            .is_none_or(|total| total > MAX_RESPONSE_BYTES)
+            .is_none_or(|total| total > limit)
         {
             return Err(Error::ResponseTooLarge);
         }
@@ -415,15 +436,16 @@ fn read_chunked(reader: &mut impl BufRead) -> Result<Vec<u8>> {
     }
 }
 
-/// A body that runs until the server closes the connection.
-fn read_to_close(reader: &mut impl Read) -> Result<Vec<u8>> {
+/// A body that runs until the server closes the connection, refused past
+/// `limit`.
+fn read_to_close(reader: &mut impl Read, limit: usize) -> Result<Vec<u8>> {
     let mut body = Vec::new();
-    let limit = u64::try_from(MAX_RESPONSE_BYTES + 1).map_err(|_| Error::UpstreamFailed)?;
+    let most = u64::try_from(limit + 1).map_err(|_| Error::UpstreamFailed)?;
     reader
-        .take(limit)
+        .take(most)
         .read_to_end(&mut body)
         .map_err(|_| Error::UpstreamFailed)?;
-    if body.len() > MAX_RESPONSE_BYTES {
+    if body.len() > limit {
         return Err(Error::ResponseTooLarge);
     }
     Ok(body)
@@ -529,7 +551,7 @@ pub(crate) mod tests {
     }
 
     fn response(raw: &[u8]) -> Result<EgressResponse> {
-        read_response(raw)
+        read_response(raw, false)
     }
 
     fn body_of(raw: &[u8]) -> Vec<u8> {
@@ -809,6 +831,61 @@ pub(crate) mod tests {
         assert!(too_large(&to_close(MAX_RESPONSE_BYTES + 1)));
     }
 
+    /// An event stream that answers a `POST`, a streamed model reply, is
+    /// bounded at [`MAX_STREAM_RESPONSE_BYTES`] whichever way it's framed;
+    /// any other answer, an event stream to a `GET` among them, stays at
+    /// [`MAX_RESPONSE_BYTES`] (WO-064).
+    #[test]
+    fn a_streamed_model_reply_is_bounded_at_its_own_limit() {
+        let framed = |kind: &str, framing: &str, len: usize, posted: bool| {
+            let mut raw = format!("HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\n{framing}\r\n")
+                .into_bytes();
+            if framing.starts_with("Transfer-Encoding") {
+                raw.extend_from_slice(format!("{len:x}\r\n").as_bytes());
+                raw.resize(raw.len() + len, b'a');
+                raw.extend_from_slice(b"\r\n0\r\n\r\n");
+            } else {
+                raw.resize(raw.len() + len, b'a');
+            }
+            read_response(raw.as_slice(), posted).map(|reply| reply.body.len())
+        };
+        let stream = "text/event-stream";
+        let exact = MAX_STREAM_RESPONSE_BYTES;
+        for framing in [
+            format!("Content-Length: {exact}\r\n"),
+            String::from("Transfer-Encoding: chunked\r\n"),
+            String::new(),
+        ] {
+            assert_eq!(framed(stream, &framing, exact, true).unwrap(), exact, "{framing}");
+            assert_eq!(
+                framed("Text/Event-Stream ; charset=utf-8", &framing, exact, true).unwrap(),
+                exact,
+                "{framing}"
+            );
+            assert!(matches!(
+                framed(stream, &framing, MAX_RESPONSE_BYTES + 1, false),
+                Err(Error::ResponseTooLarge)
+            ));
+            assert!(matches!(
+                framed("application/json", &framing, MAX_RESPONSE_BYTES + 1, true),
+                Err(Error::ResponseTooLarge)
+            ));
+        }
+        let over = exact + 1;
+        for framing in [
+            format!("Content-Length: {over}\r\n"),
+            String::from("Transfer-Encoding: chunked\r\n"),
+            String::new(),
+        ] {
+            assert!(
+                matches!(framed(stream, &framing, over, true), Err(Error::ResponseTooLarge)),
+                "{framing}"
+            );
+        }
+        assert!(MAX_RESPONSE_BYTES < MAX_STREAM_RESPONSE_BYTES);
+        assert_eq!(MAX_STREAM_RESPONSE_BYTES, 6_553_600, "6.25 MiB");
+    }
+
     #[test]
     fn framing_is_read_from_the_headers() {
         let headers = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
@@ -893,6 +970,31 @@ pub(crate) mod tests {
         );
     }
 
+    /// A streamed reply past [`MAX_RESPONSE_BYTES`] is read when it
+    /// answers a `POST`, a model call, and refused when it answers a
+    /// `GET` (WO-064).
+    #[test]
+    fn a_forward_reads_a_long_stream_only_for_a_post() {
+        let len = MAX_RESPONSE_BYTES + 1;
+        let mut raw = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {len}\r\n\r\n"
+        )
+        .into_bytes();
+        raw.resize(raw.len() + len, b'a');
+        let raw: &'static [u8] = Vec::leak(raw);
+        let (live, server) = serve_once(raw);
+        let reply = forward(&[live], &request("POST", &[], b"{}"), None).unwrap();
+        assert_eq!(reply.body.len(), len);
+        server.join().unwrap();
+        let (live, server) = serve_once(raw);
+        assert!(matches!(
+            forward(&[live], &request("GET", &[], b""), None),
+            Err(Error::ResponseTooLarge)
+        ));
+        // It may find its client gone while it writes.
+        let _ = server.join();
+    }
+
     #[test]
     fn forward_refuses_before_connecting_and_fails_when_nothing_answers() {
         let dead = [dead_addr()];
@@ -969,7 +1071,7 @@ pub(crate) mod tests {
         let started = std::time::Instant::now();
         let trickle = Trickle(b"HTTP/1.1 200 OK\r\nX-A: b\r\n".iter().cycle());
         assert!(matches!(
-            read_response(within(trickle, Duration::from_millis(300))),
+            read_response(within(trickle, Duration::from_millis(300)), false),
             Err(Error::UpstreamFailed)
         ));
         let took = started.elapsed();
@@ -977,11 +1079,11 @@ pub(crate) mod tests {
         // In its time, an answer is read whole.
         let whole =
             std::io::Cursor::new(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_vec());
-        let reply = read_response(within(whole, Duration::from_secs(5))).unwrap();
+        let reply = read_response(within(whole, Duration::from_secs(5)), false).unwrap();
         assert_eq!((reply.status, reply.body.as_slice()), (200, &b"ok"[..]));
         // A time already past reads nothing.
         let none = std::io::Cursor::new(b"HTTP/1.1 200 OK\r\n\r\n".to_vec());
-        assert!(read_response(within(none, Duration::ZERO)).is_err());
+        assert!(read_response(within(none, Duration::ZERO), false).is_err());
     }
 
     /// `is_field_value`, called directly: no control character but tab.

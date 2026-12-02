@@ -6,6 +6,27 @@ agent checks that capability before asking its task. The agent currently sends
 `model`, `messages` and `tools`, plus `reasoning` when thinking is turned off
 ([model thinking mode](model-thinking.md)); it does not send `response_format`.
 
+**Streaming (WO-064).** A call that carries `max_tokens`, which today is a
+call to a server on this machine, asks for its reply as a stream
+(`"stream": true`, with `stream_options: {"include_usage": true}`), and the
+agent puts it back together before reading it. A hosted call carries no
+`max_tokens`, so it isn't streamed yet: it's sent whole, as before.
+
+- A server that won't take a request asking for a stream (HTTP 400 or 422) is
+  asked again without one, and isn't asked for one again while the agent runs.
+  A server that ignores `stream` and answers whole is read as before.
+- A streamed reply repeats its envelope in every event, about 200 bytes a
+  token against 2 to 4 sent whole. So the egress proxy holds an event stream
+  that answers a `POST` to 6.25 MiB: the most a bounded call may write (16,384
+  tokens) at that rate, twice over. Any other answer stays within 1 MiB. A
+  reply past its bound fails the call, as one past 1 MiB always has.
+- A stream that ends with neither `[DONE]` nor a finish reason was cut off on
+  its way, and is a bad reply, not a short answer.
+- Its usage is read from the stream's last event. A stream that leaves a count
+  out is counted from what was sent: its request at a token for every three
+  bytes, and its events, about a token each. Leaving usage out doesn't step
+  around your usage limits.
+
 Follow the README's build/install and root configuration steps, or
 [install it as a service](install.md). The endpoint is the API base URL, before
 `/chat/completions`; allowlist entries and grants use exactly `host:port`.

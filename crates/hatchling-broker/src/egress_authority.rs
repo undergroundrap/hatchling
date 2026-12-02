@@ -76,7 +76,7 @@ use hatchling_core::{SecretName, fits_one_frame};
 use hatchling_egress::search::{Hit, SearchError};
 use hatchling_egress::web::WebUrl;
 use hatchling_egress::{
-    EgressRequest, EgressResponse, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, Proxy, TlsClient,
+    EgressRequest, EgressResponse, MAX_REQUEST_BYTES, MAX_STREAM_RESPONSE_BYTES, Proxy, TlsClient,
 };
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
@@ -678,7 +678,9 @@ impl EgressPath for EgressLink {
                 } => Some(Ok(EgressResponse {
                     status,
                     headers,
-                    body: read_parts(stream, parts, MAX_RESPONSE_BYTES)?,
+                    // The authority bounded it already: a streamed model
+                    // reply's bound, any other answer's (WO-064).
+                    body: read_parts(stream, parts, MAX_STREAM_RESPONSE_BYTES)?,
                 })),
                 Reply::Denied { refusal } => Some(Err(refusal)),
                 Reply::Results { .. }
@@ -1559,6 +1561,53 @@ mod tests {
             "the credential came back"
         );
         assert_eq!(*asked.lock().unwrap(), ["egress"]);
+        drop(link);
+        drop(authority);
+        served.join().unwrap();
+    }
+
+    /// A streamed model reply past the 1 MiB other answers are held to
+    /// comes back through the authority whole, the credential it echoes
+    /// scrubbed (WO-064).
+    #[test]
+    fn a_long_streamed_reply_comes_through_the_authority_scrubbed() {
+        let event = b"data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n";
+        let mut answer_body = Vec::new();
+        while answer_body.len() <= hatchling_egress::MAX_RESPONSE_BYTES {
+            answer_body.extend_from_slice(event);
+        }
+        answer_body.extend_from_slice(b"data: {\"echo\":\"Bearer cred-zq-7\"}\n\ndata: [DONE]\n\n");
+        let mut reply = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n",
+            answer_body.len()
+        )
+        .into_bytes();
+        reply.extend_from_slice(&answer_body);
+        let (port, upstream) = upstream(reply);
+        let destination = format!("localhost:{port}");
+        let config = egressing(&format!("local:{destination}"), &[&destination]);
+        let (shared, _asked) =
+            shared_with(config, &[("egress", b"cred-zq-7")], None, FETCH_DEADLINE);
+        let (authority, served) = serving(shared);
+        let link = authority.connect().unwrap().egress().unwrap();
+        let surrogate_b64 = link.mint(1000, &destination, 60).unwrap();
+        let request = EgressRequest {
+            method: String::from("POST"),
+            destination,
+            path: String::from("/v1/chat/completions"),
+            headers: Vec::new(),
+            body: b"{}".to_vec(),
+            surrogate_b64,
+        };
+        let answer = link.forward(1000, &request).unwrap();
+        upstream.join().unwrap();
+        assert_eq!(answer.status, 200);
+        assert_eq!(answer.body.len(), answer_body.len());
+        assert!(answer.body.ends_with(b"data: [DONE]\n\n"));
+        assert!(
+            !String::from_utf8_lossy(&answer.body).contains("cred-zq-7"),
+            "the credential came back"
+        );
         drop(link);
         drop(authority);
         served.join().unwrap();

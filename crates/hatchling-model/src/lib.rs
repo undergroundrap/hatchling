@@ -35,6 +35,7 @@ pub mod endpoint;
 pub mod error;
 pub mod provider;
 pub mod redact;
+pub mod stream;
 pub mod transport;
 
 pub use endpoint::{Endpoint, LOCAL_HOST};
