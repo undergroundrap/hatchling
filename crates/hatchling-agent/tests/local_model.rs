@@ -79,7 +79,10 @@ impl LocalServer {
                     return;
                 };
                 record.lock().unwrap().push(request);
-                let framed = if index % 2 == 1 {
+                // A reply that brings its own status line is sent as it is.
+                let framed = if reply.starts_with("HTTP/1.1 ") {
+                    reply
+                } else if index % 2 == 1 {
                     let (first, second) = reply.split_at(reply.len() / 2);
                     format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{first}\r\n{:x}\r\n{second}\r\n0\r\n\r\n",
@@ -158,6 +161,13 @@ fn tool_call_reply(name: &str, arguments: &Value) -> String {
 
 fn text_reply(text: &str) -> String {
     json!({"choices": [{"message": {"role": "assistant", "content": text}}]}).to_string()
+}
+
+/// The model's server refusing a request as it was written.
+fn refused_reply() -> String {
+    String::from(
+        "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}",
+    )
 }
 
 fn probe_reply() -> String {
@@ -712,6 +722,29 @@ fn a_model_that_does_not_call_tools_is_refused_before_the_task() {
         hatchling_model::ATTEMPTS,
         "probes only: the task never started"
     );
+    assert!(seen.iter().all(is_probe));
+}
+
+/// A server that refuses the probe as written, even without its output
+/// bound, is said as refusing the request, not as one that can't be
+/// reached (WO-063): the task never starts.
+#[test]
+fn a_server_that_refuses_the_request_is_said_as_refusing_it() {
+    let server = LocalServer::start(vec![refused_reply(), refused_reply()]);
+    let broker = local_broker("local-refused", server.port);
+    let cell = ready_cell(&broker);
+    let error = cell
+        .run_task(
+            hatchling_agent::PromptKind::Worker,
+            String::from("do the task"),
+            local_provider(server.port),
+            5,
+        )
+        .unwrap_err();
+    assert!(matches!(error, Error::RequestRefused(_)), "{error:?}");
+    assert_eq!(error.run_failure(), Some(RunFailure::RequestRefused));
+    let seen = server.seen();
+    assert_eq!(seen.len(), 2, "the probe, then again without its bound");
     assert!(seen.iter().all(is_probe));
 }
 

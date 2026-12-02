@@ -37,6 +37,13 @@ pub enum Error {
     #[error("model failed: {0}")]
     ModelFailed(String),
 
+    /// The model's server refused the request as it was written (HTTP 400
+    /// or 422): it doesn't take something it was sent, such as how hard
+    /// the model was asked to think (WO-063). It isn't sent again without
+    /// it: the person decides.
+    #[error("model refused the request: {0}")]
+    RequestRefused(String),
+
     /// The model's reply was cut off at its limit: out of output tokens
     /// or context window. The loop cannot continue without a whole
     /// next action.

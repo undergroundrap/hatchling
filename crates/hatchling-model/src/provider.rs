@@ -836,6 +836,13 @@ impl<T: Transport> Model for ChatCompletionsProvider<T> {
                 Error::CutOff => LoopError::ModelCutOff(error.reason()),
                 Error::EmptyReply => LoopError::ModelSilent(error.reason()),
                 Error::ThoughtOnly => LoopError::ModelThoughtOnly(error.reason()),
+                // Its server won't take the request as it was written:
+                // said as that, not as a model that can't be reached.
+                Error::Transport(TransportError::HttpStatus(status))
+                    if refused_as_written(status) =>
+                {
+                    LoopError::RequestRefused(error.reason())
+                }
                 Error::InvalidEndpoint { .. }
                 | Error::EmptyModelName
                 | Error::Transport(_)
@@ -1886,12 +1893,20 @@ mod tests {
         // is a stray, asked again as it was.
         assert!(ask(&provider).is_ok());
         assert_eq!(transport.thinking_off(), [false, true, false, false, false]);
-        // A status that comes when nothing was turned off is the
-        // transport's failure, as before.
-        let refused = Script::of(&[Err(400)]);
+        // A status that comes when nothing was turned off is the server
+        // refusing the request as written (WO-063), 400 or 422, said as
+        // that and not sent again; any other is the transport's failure.
+        for status in [400, 422] {
+            let refused = Script::of(&[Err(status)]);
+            assert!(matches!(
+                ask(&scripted(&refused)),
+                Err(LoopError::RequestRefused(reason)) if reason.contains(&status.to_string())
+            ));
+        }
+        let gone = Script::of(&[Err(401)]);
         assert!(matches!(
-            ask(&scripted(&refused)),
-            Err(LoopError::ModelFailed(reason)) if reason.contains("400")
+            ask(&scripted(&gone)),
+            Err(LoopError::ModelFailed(reason)) if reason.contains("401")
         ));
         // So is one that comes a turn after thinking was turned off.
         let later = Script::of(&[Ok(THOUGHT), Ok(SAID), Err(404)]);
@@ -1934,11 +1949,13 @@ mod tests {
         let provider = scripted(&transport).with_reasoning(ModelReasoning::Disabled);
         assert!(ask(&provider).is_ok());
         assert_eq!(transport.thinking_off(), [true, true, true]);
+        // A server that won't take it off refuses the request as written,
+        // said as that (WO-063): it isn't sent again with thinking on.
         let refused = Script::of(&[Ok(THOUGHT), Err(400)]);
         let provider = scripted(&refused).with_reasoning(ModelReasoning::Disabled);
         assert!(matches!(
             ask(&provider),
-            Err(LoopError::ModelFailed(reason)) if reason.contains("400")
+            Err(LoopError::RequestRefused(reason)) if reason.contains("400")
         ));
         assert_eq!(refused.thinking_off(), [true, true]);
     }
@@ -2016,10 +2033,20 @@ mod tests {
         let strays = Script::of(&[Ok(EMPTY), Err(500), Ok(SAID)]);
         assert!(ask(&scripted(&strays)).is_ok());
         assert_eq!(sent(&strays), ATTEMPTS);
-        // A refusal, or a status that is neither, isn't asked again.
-        for status in [400, 401, 404, 429, 499, 600] {
+        // A refusal, or a status that is neither, isn't asked again. One
+        // as written, 400 or 422, is said as that (WO-063).
+        for status in [400, 401, 404, 422, 429, 499, 600] {
             let refused = Script::of(&[Err(status), Ok(SAID)]);
-            assert!(failed_with(&refused, status), "{status}");
+            let said = ask(&scripted(&refused));
+            let named = |reason: &String| reason.contains(&status.to_string());
+            assert!(
+                if matches!(status, 400 | 422) {
+                    matches!(&said, Err(LoopError::RequestRefused(reason)) if named(reason))
+                } else {
+                    matches!(&said, Err(LoopError::ModelFailed(reason)) if named(reason))
+                },
+                "{status}: {said:?}"
+            );
             assert_eq!(sent(&refused), 1, "{status}");
         }
     }
@@ -2191,12 +2218,12 @@ mod tests {
             Err(Error::Transport(TransportError::HttpStatus(400)))
         ));
         assert_eq!(bounds(&late), [true, true, true]);
-        // A task's refusal is the failure, as before: the probe is where
-        // the bound is tried.
+        // A task's refusal is the failure, said as a refused request
+        // (WO-063): the probe is where the bound is tried.
         let task = Script::of(&[Err(400), Ok(SAID)]);
         assert!(matches!(
             ask(&scripted(&task)),
-            Err(LoopError::ModelFailed(reason)) if reason.contains("400")
+            Err(LoopError::RequestRefused(reason)) if reason.contains("400")
         ));
         assert_eq!(bounds(&task), [true]);
     }

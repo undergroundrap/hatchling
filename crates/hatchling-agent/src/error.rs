@@ -541,6 +541,12 @@ pub enum Error {
     #[error("agent loop failed: {0}")]
     ModelFailed(String),
 
+    /// The model's server refused a request as it was written (HTTP 400 or
+    /// 422), at the capability probe or mid-run: a setting it doesn't take,
+    /// such as how hard the model was asked to think (WO-063).
+    #[error("the model's server refused the request: {0}")]
+    RequestRefused(String),
+
     /// The model's reply was cut off at its limit, mid-run: its context
     /// window is too small for the task, or its thinking filled it. Or no
     /// request of the run's would fit the window, so none was sent
@@ -573,6 +579,8 @@ impl Error {
         use hatchling_core::run_failure::RunFailure;
         if let Self::ModelRefused(_) | Self::ModelFailed(_) = self {
             Some(RunFailure::ModelUnavailable)
+        } else if let Self::RequestRefused(_) = self {
+            Some(RunFailure::RequestRefused)
         } else if let Self::ModelIncapable(_) = self {
             Some(RunFailure::ModelIncapable)
         } else if let Self::ModelSilent(_) = self {
@@ -645,6 +653,10 @@ mod tests {
             (
                 Error::ModelFailed(String::new()),
                 Some(RunFailure::ModelUnavailable),
+            ),
+            (
+                Error::RequestRefused(String::new()),
+                Some(RunFailure::RequestRefused),
             ),
             (
                 Error::ModelIncapable(String::new()),

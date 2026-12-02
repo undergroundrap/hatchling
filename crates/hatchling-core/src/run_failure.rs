@@ -11,6 +11,10 @@ pub enum RunFailure {
     /// The model couldn't be reached, or answered with something that
     /// isn't a model's reply.
     ModelUnavailable,
+    /// The model's server refused a request as it was written (HTTP 400
+    /// or 422): a setting it doesn't take, such as how hard the model was
+    /// asked to think (WO-063). The server is there.
+    RequestRefused,
     /// The model doesn't call tools: it answered the capability probe
     /// without its tool call, every time. Nothing the task asked for ran.
     ModelIncapable,
@@ -39,8 +43,9 @@ pub enum RunFailure {
 
 impl RunFailure {
     /// Every failure, in order.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::ModelUnavailable,
+        Self::RequestRefused,
         Self::ModelIncapable,
         Self::ModelSilent,
         Self::ModelThoughtOnly,
@@ -58,6 +63,9 @@ impl RunFailure {
         match self {
             // EX_UNAVAILABLE
             Self::ModelUnavailable => 69,
+            // EX_NOUSER, unused by the agent: its server won't take the
+            // request as it was written.
+            Self::RequestRefused => 67,
             // EX_NOINPUT: the probe got no tool call from it.
             Self::ModelIncapable => 66,
             // EX_DATAERR: its reply held nothing to use.

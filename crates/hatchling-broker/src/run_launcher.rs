@@ -824,12 +824,18 @@ impl<'scope> CellLauncher<'scope, '_> {
 
 /// Whether a run that exited `code` failed in a way the capability probe
 /// exists to catch: its model doesn't call tools, misused them, or said
-/// nothing (WO-061).
+/// nothing (WO-061); or its server refused a request as it was written,
+/// as a thinking setting it doesn't take (WO-063).
 fn model_failed(code: i32) -> bool {
     use hatchling_core::run_failure::RunFailure;
     matches!(
         RunFailure::from_code(code),
-        Some(RunFailure::ModelIncapable | RunFailure::ToolsMisused | RunFailure::ModelSilent)
+        Some(
+            RunFailure::ModelIncapable
+                | RunFailure::ToolsMisused
+                | RunFailure::ModelSilent
+                | RunFailure::RequestRefused
+        )
     )
 }
 
@@ -2611,7 +2617,11 @@ mod tests {
             let _ = std::fs::remove_dir_all(&dir);
         }
         assert!(model_failed(i32::from(RunFailure::ModelSilent.code())));
+        assert!(model_failed(i32::from(RunFailure::RequestRefused.code())));
         assert!(!model_failed(i32::from(RunFailure::OutOfSteps.code())));
+        assert!(!model_failed(i32::from(
+            RunFailure::ModelUnavailable.code()
+        )));
     }
 
     #[test]
