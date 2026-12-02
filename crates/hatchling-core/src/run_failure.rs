@@ -15,6 +15,10 @@ pub enum RunFailure {
     /// or 422): a setting it doesn't take, such as how hard the model was
     /// asked to think (WO-063). The server is there.
     RequestRefused,
+    /// The model's server didn't take the key (HTTP 401, 402 or 403):
+    /// wrong, out of credit, or over a spending limit (#926). The server
+    /// is there.
+    KeyRefused,
     /// The model doesn't call tools: it answered the capability probe
     /// without its tool call, every time. Nothing the task asked for ran.
     ModelIncapable,
@@ -43,9 +47,10 @@ pub enum RunFailure {
 
 impl RunFailure {
     /// Every failure, in order.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::ModelUnavailable,
         Self::RequestRefused,
+        Self::KeyRefused,
         Self::ModelIncapable,
         Self::ModelSilent,
         Self::ModelThoughtOnly,
@@ -66,6 +71,8 @@ impl RunFailure {
             // EX_NOUSER, unused by the agent: its server won't take the
             // request as it was written.
             Self::RequestRefused => 67,
+            // EX_NOHOST, unused by the agent: its server won't take the key.
+            Self::KeyRefused => 68,
             // EX_NOINPUT: the probe got no tool call from it.
             Self::ModelIncapable => 66,
             // EX_DATAERR: its reply held nothing to use.
