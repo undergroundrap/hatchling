@@ -772,6 +772,28 @@ fn a_task_request_refused_mid_run_is_said_as_refused() {
     assert!(!is_probe(seen.get(1).unwrap()));
 }
 
+/// A probe answered with a status that isn't a refusal as written, as a
+/// key the server won't take (401), is said as a model that can't be
+/// used, not as a refused setting.
+#[test]
+fn a_probe_turned_away_otherwise_is_not_said_as_refused() {
+    let server = LocalServer::start(vec![String::from(
+        "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}",
+    )]);
+    let broker = local_broker("local-unauthorized", server.port);
+    let cell = ready_cell(&broker);
+    let error = cell
+        .run_task(
+            hatchling_agent::PromptKind::Worker,
+            String::from("do the task"),
+            local_provider(server.port),
+            5,
+        )
+        .unwrap_err();
+    assert!(matches!(error, Error::ModelRefused(_)), "{error:?}");
+    assert_eq!(error.run_failure(), Some(RunFailure::ModelUnavailable));
+}
+
 #[test]
 fn the_handshake_is_rerun_every_session() {
     // The first session's model calls tools; then a model that does not
