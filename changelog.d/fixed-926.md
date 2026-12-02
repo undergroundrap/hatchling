@@ -1,0 +1,3 @@
+- **A hosted model's server that turns the key away says so** ([#926](https://github.com/undergroundrap/hatchling/issues/926)). When the model's server didn't take the key (HTTP 401, 402 or 403: a wrong key, no credit, or a spending limit), the chat said Hatchling couldn't get an answer from its model and to check it was running. Now it says the server didn't take the key, names the likely reasons, and points to `docs/hosted-models.md` for giving Hatchling a new one. It never shows the key, or the account in the server's reply.
+
+  **Breaking for hatchling-loop, hatchling-agent and hatchling-core:** `hatchling_loop::Error::KeyRefused`, `hatchling_agent::Error::KeyRefused` and `RunFailure::KeyRefused` (exit status 68) are new variants; `RunFailure::ALL` has eleven.

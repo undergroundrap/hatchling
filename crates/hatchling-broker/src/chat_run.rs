@@ -111,6 +111,9 @@ pub fn chat_failed(ending: Option<hatchling_scheduler::Ending>, model: Option<&s
             Some(RunFailure::RequestRefused) => format!(
                 "The model's server{named} refused Hatchling's request as it was sent: it doesn't take something in it. Most often that's how hard the model was asked to think: choose Default for it in Settings, beside the model, or change HATCHLING_SCHEDULER_MODEL_REASONING (HATCHLING_SCHEDULER_MODEL_OTHER_REASONING for the second server). Otherwise its server's reply is in this run's activity, under What the model saw, while traces are kept, and `sudo hatchling-broker doctor` checks the setup."
             ),
+            Some(RunFailure::KeyRefused) => format!(
+                "The model's server{named} didn't take Hatchling's key: it may be wrong, out of credit, or over a spending limit set with the provider. Check the key on the provider's site; docs/hosted-models.md says how to give Hatchling a new one (`hatchling-broker secret add --for <server> --replace`). Its server's reply is in this run's activity, under What the model saw, while traces are kept."
+            ),
             Some(RunFailure::ModelIncapable) => format!(
                 "The model{named} doesn't call tools, and Hatchling's agent works by calling them, so it stopped before anything ran. Switch to a model that calls tools; docs/install.md (\"Choosing a model\") lists some."
             ),
@@ -2768,6 +2771,30 @@ mod tests {
                 && told.contains("didn't say where it got to")
                 && told.contains("Ask it to go on"),
             "{told}"
+        );
+    }
+
+    /// A key its server turned away is said as that, with where to change
+    /// it, never the key or the account it belongs to (#926).
+    #[test]
+    fn a_refused_key_says_where_to_change_it() {
+        use hatchling_core::run_failure::RunFailure;
+        use hatchling_scheduler::Ending;
+        let exited = |failure: RunFailure| Some(Ending::Exited(failure.code().into()));
+        let refused = chat_failed(exited(RunFailure::KeyRefused), Some("deepseek-x"));
+        assert!(
+            refused.starts_with("The model's server (deepseek-x) didn't take Hatchling's key")
+                && refused.contains("out of credit")
+                && refused.contains("spending limit")
+                && refused.contains("--replace")
+                && refused.contains("What the model saw")
+                && !refused.contains("running and reachable"),
+            "{refused}"
+        );
+        let unnamed = chat_failed(exited(RunFailure::KeyRefused), None);
+        assert!(
+            unnamed.starts_with("The model's server didn't take"),
+            "{unnamed}"
         );
     }
 
