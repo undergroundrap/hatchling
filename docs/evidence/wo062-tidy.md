@@ -56,7 +56,6 @@ Other breaks, each caught:
 - what was used lately proposed;
 - a check day ignored;
 - long words not cut;
-- the memory a merge keeps proposed;
 - any dropped merge called a duplicate;
 - only index lines counted as shown (#914);
 - the loop's run proposing nothing. That one is caught in a real cell (`the_memory_loops_run_proposes_a_tidy_once_the_memory_outgrows_a_run`).
@@ -93,18 +92,27 @@ This was measured in the sandbox, not on the side install as the criterion says.
 
 ## The gate
 
-In the sandbox (WSL2, `HATCHLING_REQUIRE_CELL=1`), on this branch's tree:
+In the sandbox (WSL2, `HATCHLING_REQUIRE_CELL=1`), on this branch's tree after the edge review's fixes:
 
 - **Pre-flight**, on 1.98.1 and the 1.85.0 MSRV: fmt, clippy with `-D warnings`, and the core, memory, broker and agent tests, with the run cell tests.
-- **The whole workspace's tests:** 4,996 passed, 0 failed. `hatchling-dev audit`: all checks passed.
-- **Hand-breaks: all 19 caught**, the 18 above in the broker's tests and the seat's in a real cell.
-- **Mutation** on the changed lines (`cargo mutants --in-diff`, `hatchling-broker` and `hatchling-core`, lib tests): 78 mutants, 62 caught, 14 unviable, 1 timeout, 1 missed.
+- **The whole workspace's tests:** 4,999 passed, 0 failed. `hatchling-dev audit`: all checks passed.
+- **Hand-breaks: all 26 caught**, 25 in the broker's tests and the seat's in a real cell.
+  - **The lock across a decision** is caught by a race, so it was measured apart. As first written, the race test ran out of cards after a round or two and caught the break in one of two gate runs.
+  - Now it keeps new memories each round, for 20 rounds of four decisions. Without the lock, it failed 5 runs in 5, each with a card saying "kept" for a memory that had been forgotten. With the lock, it passed 3 in 3.
+- **Mutation** on the changed lines (`cargo mutants --in-diff`, `hatchling-broker` and `hatchling-core`, lib tests): 86 mutants, 69 caught, 15 unviable, 1 timeout, 1 missed.
   - **The timeout:** `-=` to `/=` in `shown_words` divides by one, so the loop never ends. The test hangs rather than passing.
   - **The missed one,** `MemoryRun::done` with `()`, runs only in a real cell. Rerun with the broker's run cell tests (`--lib --test schedule_run`, as WO-058's were), it's caught. Applied by hand, it fails 4 of them.
-- **The first pass found gaps**, closed before this one: 4 breaks and 11 mutants nothing caught.
-  - One card at a time, and the order: `the_loops_card_waits_alone_and_only_for_itself`, `the_card_is_in_order`.
-  - Words cut mid-character: `words_are_cut_between_characters`.
-  - The 90-day edge: `unused_is_past_ninety_days`.
-  - Other dropped merges: in `the_duplicates_are_the_merges_past_the_runs_cap`.
-  - The queue's guards: `the_queue_keeps_and_records_a_tidy_only_whole`.
-- **The frontend:** `npm run check` green: typecheck, lint, the design check, the protocol and seam checks, format, 709 unit tests, 314 live-adapter tests at 100% lines, branches and functions, and 16 operator tests. `live-review.test.mjs` covers the tidy's wire; `memory-page.test.mjs` covers ticking, the confirm, Keep them all, and a decided card.
+- **Earlier passes found gaps,** each closed before the last:
+  - **The first:** 4 breaks and 11 mutants nothing caught.
+    - One card at a time, and the order: `the_loops_card_waits_alone_and_only_for_itself`, `the_card_is_in_order`.
+    - Words cut mid-character: `words_are_cut_between_characters`.
+    - The 90-day edge: `unused_is_past_ninety_days`.
+    - Other dropped merges: in `the_duplicates_are_the_merges_past_the_runs_cap`.
+    - The queue's guards: `the_queue_keeps_and_records_a_tidy_only_whole`.
+  - **After the review's fixes:** 2 breaks and 5 mutants.
+    - When the record began, and its key: in `the_record_counts_each_time_and_keeps_the_latest`, `the_recall_record_has_a_name_of_its_own`.
+    - Pruning a recent memory, and a memory kept again or forgotten: in `what_the_owner_kept_is_pruned_and_bounded`.
+    - A filter that keeping the merge's memory apart had made redundant: removed.
+- **The frontend:** `npm run check` green: typecheck, lint, the design check, the protocol and seam checks, format, 710 unit tests, 314 live-adapter tests at 100% lines, branches and functions, and 16 operator tests.
+  - `live-review.test.mjs` covers the tidy's wire.
+  - `memory-page.test.mjs` covers ticking, the confirm, Keep them all, a decided card, and a card held while its decision is on its way.

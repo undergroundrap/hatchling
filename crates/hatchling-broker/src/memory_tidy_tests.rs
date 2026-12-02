@@ -754,33 +754,24 @@ fn what_the_owner_kept_is_pruned_and_bounded() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Two decisions on one card at once: one decides it, the other finds it
-/// decided, and what's forgotten is exactly what the card says.
+/// Decisions on one card at once: one decides it, the others find it
+/// decided, and what's forgotten is exactly what the card says. Twenty
+/// rounds of four, since a race shows only when they overlap.
 #[test]
 fn two_decisions_at_once_decide_once() {
     let (config, dir, key) = broker("race");
-    for words in [
-        "They take the bus.",
-        "They like trains.",
-        "They live in York.",
-    ] {
-        kept(&config, words);
-    }
     let at = now() + IDLE_SECS + 10 * DAY;
-    for _ in 0..5 {
-        let Some(id) = card_at(&config, &key, &[], at) else {
-            break;
+    for round in 0..20 {
+        // Fresh memories each round, so there's always a card to race on.
+        for words in ["take the bus", "like trains", "live in York"] {
+            kept(&config, &format!("In round {round} they {words}."));
+        }
+        let id = card_at(&config, &key, &[], at).expect("a card each round");
+        let tidy = |forget: Vec<u32>| ReviewOp::Tidy {
+            item_id: id.clone(),
+            forget,
         };
-        let ops = [
-            ReviewOp::Tidy {
-                item_id: id.clone(),
-                forget: vec![0],
-            },
-            ReviewOp::Tidy {
-                item_id: id.clone(),
-                forget: vec![],
-            },
-        ];
+        let ops = [tidy(vec![0]), tidy(vec![]), tidy(vec![0, 1]), tidy(vec![])];
         let barrier = std::sync::Barrier::new(ops.len());
         let answers: Vec<ReviewResult> = std::thread::scope(|scope| {
             // Every racer starts before any is joined: they meet at the barrier.
