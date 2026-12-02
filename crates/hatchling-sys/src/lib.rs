@@ -61,7 +61,7 @@ pub use fds::{
     stdio_kind, take_stdin, wait_readable, wait_readable_for, write_whole_to_pipe,
 };
 pub use idmap::IdMap;
-pub use lock::{HeldLock, claim_dir, hold_dir, in_use, try_lock};
+pub use lock::{HeldLock, claim_dir, flock_holders, hold_dir, in_use, try_lock};
 pub use locked_mount::{
     Space, is_mount_point, mount_locked_down, share_below, space, unmount_strict, unshare_below,
     verify_locked_down,

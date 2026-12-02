@@ -123,6 +123,63 @@ pub fn in_use(path: &Path) -> bool {
     claim_dir(path).is_none()
 }
 
+/// The processes that hold a `flock` on the file or directory at `path`,
+/// a symlink not followed: none when no one does, or it can't be told.
+///
+/// Each is a process with the lock on a file it has open, as the kernel
+/// says in `/proc/<pid>/fdinfo`. That's every holder, a child that kept
+/// the file across a `fork` too, where the kernel's table of locks names
+/// only the process that took it, which may have ended. For saying who is
+/// in the way, never for deciding: a holder can let go, or a new one take
+/// it, the moment after it's read.
+#[must_use]
+pub fn flock_holders(path: &Path) -> Vec<u32> {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return Vec::new();
+    };
+    let file = lock_file_key(meta.dev(), meta.ino());
+    let Ok(processes) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    let mut holders: Vec<u32> = processes
+        .filter_map(Result::ok)
+        .filter_map(|process| {
+            let pid: u32 = process.file_name().to_str()?.parse().ok()?;
+            let open = std::fs::read_dir(process.path().join("fdinfo")).ok()?;
+            open.filter_map(Result::ok)
+                .any(|fd| {
+                    std::fs::read_to_string(fd.path()).is_ok_and(|info| {
+                        info.lines()
+                            .filter_map(|line| line.strip_prefix("lock:"))
+                            .any(|lock| is_flock_on(lock, &file))
+                    })
+                })
+                .then_some(pid)
+        })
+        .collect();
+    holders.sort_unstable();
+    holders
+}
+
+/// How the kernel writes the file `dev`, `ino` in a lock's line: the
+/// device's major and minor in hex, then the inode.
+fn lock_file_key(dev: u64, ino: u64) -> String {
+    format!(
+        "{:02x}:{:02x}:{ino}",
+        rustix::fs::major(dev),
+        rustix::fs::minor(dev)
+    )
+}
+
+/// Whether `lock`, a line as the kernel writes one (`1: FLOCK  ADVISORY
+/// WRITE 7192 08:01:1234 0 EOF`), is a `flock` held on `file`. One
+/// waiting for it (`1: -> FLOCK ...`) isn't, nor is a lock of another
+/// kind.
+fn is_flock_on(lock: &str, file: &str) -> bool {
+    let fields: Vec<&str> = lock.split_whitespace().collect();
+    matches!(fields.as_slice(), [_, "FLOCK", _, _, _, at, ..] if *at == file)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -158,6 +215,88 @@ mod tests {
                 ..
             })
         ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The kernel's table names who holds a directory's claim, and no one
+    /// once it's let go (#930).
+    #[test]
+    fn the_holder_of_a_claim_is_named_until_it_lets_go() {
+        let dir = std::env::temp_dir().join(format!("hatchling-holders-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("root")).unwrap();
+        let root = dir.join("root");
+        assert!(flock_holders(&root).is_empty(), "no one holds it");
+        let claimed = claim_dir(&root).unwrap();
+        assert_eq!(flock_holders(&root), vec![std::process::id()]);
+        assert!(flock_holders(&dir).is_empty(), "only the directory held");
+        drop(claimed);
+        assert!(flock_holders(&root).is_empty(), "let go");
+        assert!(flock_holders(&dir.join("missing")).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Only a `flock` on that file is held: not one waiting for it, a
+    /// lock of another kind, or the same inode on another device.
+    #[test]
+    fn only_a_flock_on_that_file_is_held() {
+        let file = lock_file_key(rustix::fs::makedev(8, 1), 1234);
+        assert_eq!(file, "08:01:1234");
+        assert_eq!(
+            lock_file_key(rustix::fs::makedev(0xfd, 0x1a), 1234),
+            "fd:1a:1234",
+            "the device in hex"
+        );
+        for held in [
+            "1: FLOCK  ADVISORY  WRITE 7192 08:01:1234 0 EOF",
+            "\t5: FLOCK  ADVISORY  READ 7192 08:01:1234 0 EOF",
+        ] {
+            assert!(is_flock_on(held, &file), "{held}");
+        }
+        for not in [
+            "1: -> FLOCK  ADVISORY  WRITE 7300 08:01:1234 0 EOF",
+            "2: POSIX  ADVISORY  WRITE 7400 08:01:1234 0 EOF",
+            "2: OFDLCK  ADVISORY  WRITE -1 08:01:1234 0 EOF",
+            "3: FLOCK  ADVISORY  READ 7500 08:02:1234 0 EOF",
+            "4: FLOCK  ADVISORY  WRITE 7600 08:01:12345 0 EOF",
+            "",
+        ] {
+            assert!(!is_flock_on(not, &file), "{not}");
+        }
+    }
+
+    /// A lock another process holds is named by that process, and by a
+    /// child that kept it across a fork, not only by the one that took
+    /// it: `flock(1)` takes it and runs `sleep` holding it.
+    #[test]
+    fn every_process_holding_a_lock_is_named() {
+        let dir = std::env::temp_dir().join(format!("hatchling-held-by-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut taker = std::process::Command::new("flock")
+            .arg("-x")
+            .arg(&dir)
+            .args(["sleep", "30"])
+            .spawn()
+            .expect("flock(1), from util-linux");
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let holders = loop {
+            let holders = flock_holders(&dir);
+            if holders.len() >= 2 || std::time::Instant::now() > until {
+                break holders;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        for pid in holders.iter().filter(|pid| **pid != std::process::id()) {
+            if let Some(pid) = rustix::process::Pid::from_raw(i32::try_from(*pid).unwrap()) {
+                let _ = rustix::process::kill_process(pid, rustix::process::Signal::Kill);
+            }
+        }
+        let _ = taker.kill();
+        let _ = taker.wait();
+        assert!(holders.contains(&taker.id()), "{holders:?}");
+        assert_eq!(holders.len(), 2, "flock and its sleep: {holders:?}");
+        assert!(!holders.contains(&std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

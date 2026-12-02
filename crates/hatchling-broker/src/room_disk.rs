@@ -366,9 +366,12 @@ impl RoomDisk {
         }
         hatchling_sys::trusted_dir_chain_from(&self.top, parent, &self.trusted)
             .map_err(|error| format!("the room directory can't be trusted: {error}"))?;
-        hatchling_sys::claim_dir(parent)
-            .map(Some)
-            .ok_or_else(|| format!("{IN_USE}; stop Hatchling and retry maintenance"))
+        hatchling_sys::claim_dir(parent).map(Some).ok_or_else(|| {
+            format!(
+                "{IN_USE}{}; stop Hatchling and retry maintenance",
+                held_by(parent)
+            )
+        })
     }
 
     /// Why `program` can't be run as root, if it can't: it must be a
@@ -1317,7 +1320,7 @@ fn unmount_refusal(error: &hatchling_sys::Error) -> String {
             if source.kind() == std::io::ErrorKind::ResourceBusy
     );
     if busy {
-        String::from("the room disk is busy: something has a file open in it")
+        String::from(BUSY)
     } else {
         format!("the room disk can't be unmounted: {error}")
     }
@@ -1710,6 +1713,68 @@ pub fn close(disk: &RoomDisk) -> Result<(), String> {
     closed
 }
 
+/// How long `room-disk close` waits for the disk's claim. The service's
+/// stop step runs it once the broker's own process has ended, while the
+/// rest of the service may still be ending, a child that held the claim
+/// for a Room operation among them (#930).
+const CLOSE_WAIT: Duration = Duration::from_secs(10);
+
+/// How often a close waiting for the claim tries again.
+const CLOSE_PAUSE: Duration = Duration::from_millis(100);
+
+/// [`close`], tried again every `pause` while it's refused for something
+/// that can pass ([`worth_waiting`]), for at most `wait`: a process
+/// that's ending lets go of the disk by then. One still in use after it
+/// is said as [`close`] says it, with who holds its claim.
+///
+/// # Errors
+///
+/// As [`close`].
+fn close_waiting(disk: &RoomDisk, wait: Duration, pause: Duration) -> Result<(), String> {
+    let until = std::time::Instant::now() + wait;
+    loop {
+        match close(disk) {
+            Err(reason) if worth_waiting(&reason) && std::time::Instant::now() < until => {
+                std::thread::sleep(pause);
+            }
+            done => return done,
+        }
+    }
+}
+
+/// Whether a close refused for `reason` may go through once the rest of
+/// the service has ended: the disk's claim held, a file open on it, or
+/// its mapping still in use. Not a refusal that waiting can't change.
+fn worth_waiting(reason: &str) -> bool {
+    reason.starts_with(IN_USE)
+        || reason.starts_with(BUSY)
+        || reason.contains("still mapped after it was closed")
+        || reason.contains("is still in use")
+}
+
+/// Who holds the claim on `parent`, said after [`IN_USE`]: each process
+/// by its id and name, or nothing when it can't be told.
+fn held_by(parent: &Path) -> String {
+    let holders: Vec<String> = hatchling_sys::flock_holders(parent)
+        .into_iter()
+        .map(|pid| {
+            let name: String = std::fs::read_to_string(format!("/proc/{pid}/comm"))
+                .map(|name| name.trim().chars().filter(|c| !c.is_control()).collect())
+                .unwrap_or_default();
+            if name.is_empty() {
+                format!("process {pid}")
+            } else {
+                format!("process {pid} ({name})")
+            }
+        })
+        .collect();
+    if holders.is_empty() {
+        String::new()
+    } else {
+        format!(" (held by {})", holders.join(", "))
+    }
+}
+
 /// Closes the room disk and wipes it, one op at a time with the spawner's.
 ///
 /// # Errors
@@ -1848,14 +1913,15 @@ pub fn cryptsetup_version(disk: &RoomDisk) -> Result<String, String> {
 
 /// `hatchling-broker room-disk close`: the room disk closed, now, as root,
 /// with the service's settings alone. What stopping the service runs
-/// (`ExecStopPost`). Nothing open is nothing to do.
+/// (`ExecStopPost`). Nothing open is nothing to do. A disk in use is
+/// waited for, for at most [`CLOSE_WAIT`] (#930).
 #[must_use]
 pub fn close_main(program: &str) -> std::process::ExitCode {
     use std::io::Write as _;
     let said = if hatchling_sys::euid() == 0 {
         here()
             .map_err(|error| error.to_string())
-            .and_then(|disk| close(&disk))
+            .and_then(|disk| close_waiting(&disk, CLOSE_WAIT, CLOSE_PAUSE))
     } else {
         Err(String::from(
             "run it with sudo: only root closes the room disk",
@@ -1962,6 +2028,10 @@ const NO_SPAWNER: &str = "no spawner keeps one";
 /// A Room that is running has it for as long as it runs, and so has
 /// maintenance. Nothing is wrong with a disk refused this way.
 pub const IN_USE: &str = "the room disk is in use by another process";
+
+/// What a close is refused as while something has a file open on the
+/// room disk.
+const BUSY: &str = "the room disk is busy: something has a file open in it";
 
 /// The spawner's refusal of every room disk op where it keeps none: not
 /// root, or no vault keeper.

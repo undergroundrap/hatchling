@@ -22,8 +22,14 @@ RestartSec=5s
 KillMode=control-group
 # The agent's room disk is closed whenever the service stops, however it
 # stopped: a stopped or locked Hatchling holds none open. A close that
-# fails is in the journal, and the next start closes it before anything.
+# fails is in the journal, with who held the disk, and the next start
+# closes it before anything.
 ExecStopPost=-/usr/local/bin/hatchling-broker room-disk close
+# Run it only once every process of the service has ended, not as soon
+# as the broker's own has (#930): one still ending can hold the disk.
+# systemd before 250 doesn't know this setting and says so in its log;
+# there the close itself waits up to 10 seconds for them.
+ExitType=cgroup
 
 [Install]
 WantedBy=multi-user.target

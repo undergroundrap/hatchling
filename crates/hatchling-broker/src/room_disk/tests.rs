@@ -163,6 +163,108 @@ fn room_operations_share_the_kernel_claim() {
     assert!(hatchling_sys::claim_dir(&bench.root).is_some());
 }
 
+/// The service's stop step closes the disk once a claim a process that's
+/// ending held is let go (#930), and one that isn't let go is said with
+/// who holds it, after the wait and not forever.
+#[test]
+fn the_stop_steps_close_waits_for_a_claim_to_be_let_go() {
+    let bench = Bench::new("close-waits");
+    bench.run(RoomDiskOp::Create).unwrap();
+    bench.forget_runs();
+    let claim = bench.disk.claim_operation().unwrap().unwrap();
+    let held = format!("held by process {}", std::process::id());
+    let reason = close_waiting(&bench.disk, Duration::ZERO, Duration::ZERO).unwrap_err();
+    assert!(
+        reason.starts_with(IN_USE) && reason.contains(&held),
+        "{reason}"
+    );
+    let started = Instant::now();
+    let reason = close_waiting(
+        &bench.disk,
+        Duration::from_millis(300),
+        Duration::from_millis(20),
+    )
+    .unwrap_err();
+    assert!(reason.contains(&held), "{reason}");
+    let waited = started.elapsed();
+    assert!(
+        waited >= Duration::from_millis(300) && waited < Duration::from_secs(5),
+        "waited {waited:?}"
+    );
+    let letting_go = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        drop(claim);
+    });
+    close_waiting(
+        &bench.disk,
+        Duration::from_secs(10),
+        Duration::from_millis(20),
+    )
+    .unwrap();
+    letting_go.join().unwrap();
+    assert_eq!(status(&bench.disk).unwrap().state, RoomDiskState::Closed);
+    assert!(
+        hatchling_sys::claim_dir(&bench.root).is_some(),
+        "let go after"
+    );
+    assert!(CLOSE_WAIT >= Duration::from_secs(5) && CLOSE_PAUSE <= Duration::from_millis(250));
+}
+
+/// Once the claim is free, a mapping the ending service still has in use
+/// is waited for too (#930); a failure waiting can't change is said at
+/// once.
+#[test]
+fn the_stop_steps_close_waits_for_a_mapping_in_use_and_no_more() {
+    let bench = Bench::new("close-waits-mapped");
+    bench.run(RoomDiskOp::Create).unwrap();
+    bench.list_own_mapping();
+    bench.switch("keep-mapped", true);
+    let kept = bench.root.join("keep-mapped");
+    let letting_go = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        std::fs::remove_file(kept).unwrap();
+    });
+    close_waiting(
+        &bench.disk,
+        Duration::from_secs(10),
+        Duration::from_millis(20),
+    )
+    .unwrap();
+    letting_go.join().unwrap();
+    assert_eq!(status(&bench.disk).unwrap().state, RoomDiskState::Closed);
+    bench.list_own_mapping();
+    bench.switch("fail-close", true);
+    let started = Instant::now();
+    let reason = close_waiting(
+        &bench.disk,
+        Duration::from_secs(10),
+        Duration::from_millis(20),
+    )
+    .unwrap_err();
+    assert!(reason.contains("the stand-in fails close"), "{reason}");
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "a close that can't pass was waited for: {:?}",
+        started.elapsed()
+    );
+    bench.switch("fail-close", false);
+    for passes in [
+        format!("{IN_USE} (held by process 1); stop Hatchling and retry maintenance"),
+        String::from(BUSY),
+        String::from("hatchling-room-x is still mapped after it was closed"),
+        String::from("cryptsetup close: Device hatchling-room-x is still in use."),
+    ] {
+        assert!(worth_waiting(&passes), "{passes}");
+    }
+    for stays in [
+        "the stand-in fails close",
+        "the room directory can't be trusted: it isn't root's",
+        "the room disk can't be unmounted: invalid argument",
+    ] {
+        assert!(!worth_waiting(stays), "{stays}");
+    }
+}
+
 #[test]
 fn a_room_operation_claim_refuses_an_untrusted_parent() {
     let mut bench = Bench::new("operation-parent");
