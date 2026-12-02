@@ -270,13 +270,18 @@ mod tests {
     /// it: `flock(1)` takes it and runs `sleep` holding it.
     #[test]
     fn every_process_holding_a_lock_is_named() {
+        use std::os::unix::process::CommandExt as _;
         let dir = std::env::temp_dir().join(format!("hatchling-held-by-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
+        // In a process group of its own: only that group is ever killed,
+        // never a pid `flock_holders` named. Broken, it could name any
+        // process holding a lock, the test runner among them.
         let mut taker = std::process::Command::new("flock")
             .arg("-x")
             .arg(&dir)
             .args(["sleep", "30"])
+            .process_group(0)
             .spawn()
             .expect("flock(1), from util-linux");
         let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -287,12 +292,9 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         };
-        for pid in holders.iter().filter(|pid| **pid != std::process::id()) {
-            if let Some(pid) = rustix::process::Pid::from_raw(i32::try_from(*pid).unwrap()) {
-                let _ = rustix::process::kill_process(pid, rustix::process::Signal::Kill);
-            }
-        }
-        let _ = taker.kill();
+        // flock and its sleep, and nothing else.
+        let group = rustix::process::Pid::from_raw(i32::try_from(taker.id()).unwrap()).unwrap();
+        let _ = rustix::process::kill_process_group(group, rustix::process::Signal::Kill);
         let _ = taker.wait();
         assert!(holders.contains(&taker.id()), "{holders:?}");
         assert_eq!(holders.len(), 2, "flock and its sleep: {holders:?}");
