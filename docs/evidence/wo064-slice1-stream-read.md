@@ -1,6 +1,6 @@
 # WO-064 slice 1: the stream read whole
 
-[WO-064](../workorders/workorder-064-a-calls-progress-as-it-streams.md), slice 1. The agent asks for each reply as a stream and puts it back together; the usage count, the trace and the egress proxy's bound read one.
+[WO-064](../workorders/workorder-064-a-calls-progress-as-it-streams.md), slice 1. A call that carries `max_tokens` asks for its reply as a stream, and the agent puts it back together; the usage count, the trace and the egress proxy's bound read one.
 
 ## The measurement
 
@@ -52,6 +52,8 @@ A fresh-context review of the diff before the gate found these. Each is fixed, o
 7. **Left: a stream sent without `text/event-stream`** is held to 1 MiB, about 5,000 tokens streamed. Ollama, llama.cpp and vLLM send the type.
 8. **Left: a server that answers 5xx to a request asking for a stream** is asked again with the stream, then fails; it isn't asked without one. No server known to do this.
 9. **Left, as the scrub already leaves it: a credential echoed across several stream events** passes the scrub, which runs on the bytes as they came, and is joined again when the stream is put back together. An echo is a server's error body, sent whole; a split one is new with streaming, and slice 2's scrub as the bytes pass is where it can be closed.
+
+A second read of the fixes confirmed them, and found six existing tests that expected one request where a bounded call now makes two: a 400 or 422 to a request asking for a stream is asked again without it. Each still pins a refusal said as a refusal; each now has its server refuse twice, and says the first request asked for the stream and the second didn't. It also found a tool call whose later part drops its index but keeps its id; that part now joins the call it began.
 
 ## Known side effect
 

@@ -202,7 +202,12 @@ impl Reply {
             .filter(|id| !id.is_empty());
         let key = match (part.get("index").and_then(Value::as_u64), id) {
             (Some(index), _) => Key::Index(index),
-            (None, Some(id)) => Key::Id(id.to_owned()),
+            // The call that id began, however it was keyed then.
+            (None, Some(id)) => self
+                .calls
+                .iter()
+                .find(|(_, call)| call.id.as_deref() == Some(id))
+                .map_or_else(|| Key::Id(id.to_owned()), |(key, _)| key.clone()),
             (None, None) => self
                 .calls
                 .last()
@@ -460,7 +465,9 @@ mod tests {
             delta(json!({"tool_calls": [{"index": 1, "id": "", "function": {"name": "", "arguments": ""}}]})),
             delta(json!({"tool_calls": [{"index": 1, "id": "a", "function": {"name": "read", "arguments": "{\"pa"}}]})),
             delta(json!({"tool_calls": [{"index": 3, "id": "b", "function": {"name": "list", "arguments": "{}"}}]})),
-            delta(json!({"tool_calls": [{"index": 1, "function": {"arguments": "th\":1}"}}]})),
+            delta(json!({"tool_calls": [{"index": 1, "function": {"arguments": "th\""}}]})),
+            // Its index dropped, its id kept: the same call still.
+            delta(json!({"tool_calls": [{"id": "a", "function": {"arguments": ":1}"}}]})),
             json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}),
         ]);
         assert_eq!(

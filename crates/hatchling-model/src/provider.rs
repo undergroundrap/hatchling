@@ -1961,10 +1961,11 @@ mod tests {
         assert!(ask(&provider).is_ok());
         assert_eq!(transport.thinking_off(), [false, true, false, false, false]);
         // A status that comes when nothing was turned off is the server
-        // refusing the request as written (WO-063), 400 or 422, said as
-        // that and not sent again; any other is the transport's failure.
+        // refusing the request as written (WO-063), 400 or 422: asked once
+        // more without the stream it asked for (WO-064), and refused
+        // again, said as that; any other is the transport's failure.
         for status in [400, 422] {
-            let refused = Script::of(&[Err(status)]);
+            let refused = Script::of(&[Err(status), Err(status)]);
             assert!(matches!(
                 ask(&scripted(&refused)),
                 Err(LoopError::RequestRefused(reason)) if reason.contains(&status.to_string())
@@ -2023,14 +2024,15 @@ mod tests {
         assert!(ask(&provider).is_ok());
         assert_eq!(transport.thinking_off(), [true, true, true]);
         // A server that won't take it off refuses the request as written,
-        // said as that (WO-063): it isn't sent again with thinking on.
-        let refused = Script::of(&[Ok(THOUGHT), Err(400)]);
+        // said as that (WO-063): asked once more without the stream
+        // (WO-064), it isn't sent again with thinking on.
+        let refused = Script::of(&[Ok(THOUGHT), Err(400), Err(400)]);
         let provider = scripted(&refused).with_reasoning(ModelReasoning::Disabled);
         assert!(matches!(
             ask(&provider),
             Err(LoopError::RequestRefused(reason)) if reason.contains("400")
         ));
-        assert_eq!(refused.thinking_off(), [true, true]);
+        assert_eq!(refused.thinking_off(), [true, true, true]);
     }
 
     /// An effort the operator chose goes on every request, the probe's
@@ -2107,10 +2109,16 @@ mod tests {
         assert!(ask(&scripted(&strays)).is_ok());
         assert_eq!(sent(&strays), ATTEMPTS);
         // A refusal, or a status that is neither, isn't asked again. One
-        // as written, 400 or 422, is said as that (WO-063); a key turned
-        // away, 401 to 403, as that (#926).
+        // as written, 400 or 422, is said as that (WO-063), once asked
+        // without the stream (WO-064); a key turned away, 401 to 403, as
+        // that (#926).
         for status in [400, 401, 402, 403, 404, 422, 429, 499, 600] {
-            let refused = Script::of(&[Err(status), Ok(SAID)]);
+            let written = matches!(status, 400 | 422);
+            let refused = if written {
+                Script::of(&[Err(status), Err(status), Ok(SAID)])
+            } else {
+                Script::of(&[Err(status), Ok(SAID)])
+            };
             let said = ask(&scripted(&refused));
             let named = |reason: &String| reason.contains(&status.to_string());
             assert!(
@@ -2123,7 +2131,7 @@ mod tests {
                 },
                 "{status}: {said:?}"
             );
-            assert_eq!(sent(&refused), 1, "{status}");
+            assert_eq!(sent(&refused), if written { 2 } else { 1 }, "{status}");
         }
     }
 
@@ -2314,13 +2322,14 @@ mod tests {
         ));
         assert_eq!(bounds(&late), [true, true, true]);
         // A task's refusal is the failure, said as a refused request
-        // (WO-063): the probe is where the bound is tried.
-        let task = Script::of(&[Err(400), Ok(SAID)]);
+        // (WO-063): the probe is where the bound is tried. Only the
+        // stream is let go, once (WO-064); the bound stays.
+        let task = Script::of(&[Err(400), Err(400), Ok(SAID)]);
         assert!(matches!(
             ask(&scripted(&task)),
             Err(LoopError::RequestRefused(reason)) if reason.contains("400")
         ));
-        assert_eq!(bounds(&task), [true]);
+        assert_eq!(bounds(&task), [true, true]);
     }
 
     /// A reply cut off at the bound while the model was still thinking,
