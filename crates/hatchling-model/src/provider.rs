@@ -2128,7 +2128,7 @@ mod tests {
                 },
                 "{status}: {said:?}"
             );
-            assert_eq!(sent(&refused), if written { 2 } else { 1 }, "{status}");
+            assert_eq!(sent(&refused), 1 + usize::from(written), "{status}");
         }
     }
 
@@ -2603,10 +2603,12 @@ mod tests {
 
     /// `events` as a server streams them, ended by `[DONE]`.
     fn streamed(events: &[Value]) -> String {
-        let body: String = events
-            .iter()
-            .map(|event| format!("data: {event}\n\n"))
-            .collect();
+        let mut body = String::new();
+        for event in events {
+            body.push_str("data: ");
+            body.push_str(&event.to_string());
+            body.push_str("\n\n");
+        }
         body + "data: [DONE]\n\n"
     }
 
@@ -2648,16 +2650,15 @@ mod tests {
         let provider = scripted(&script);
         assert!(matches!(ask(&provider).unwrap(), ModelAction::Text(said) if said == "done"));
         assert_eq!(provider.spent(), 9, "the stream's usage was counted");
-        match ask(&provider).unwrap() {
-            ModelAction::ToolCalls(calls) => {
-                let [call] = calls.as_slice() else {
-                    panic!("{calls:?}")
-                };
-                assert_eq!(call.name, "read");
-                assert_eq!(call.arguments, json!({"path": "a"}));
-            }
-            other => panic!("{other:?}"),
+        let calls = match ask(&provider).unwrap() {
+            ModelAction::ToolCalls(calls) => Some(calls),
+            ModelAction::Text(_) => None,
         }
+        .expect("tool calls");
+        assert_eq!(calls.len(), 1);
+        let call = calls.first().expect("one tool call");
+        assert_eq!(call.name, "read");
+        assert_eq!(call.arguments, json!({"path": "a"}));
         assert_eq!(provider.spent(), 14);
         // One cut off while still thinking is asked again, as a whole
         // reply that ran on is.

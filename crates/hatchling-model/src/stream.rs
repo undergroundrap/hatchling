@@ -319,13 +319,15 @@ mod tests {
     fn sent(events: &[Value]) -> Vec<u8> {
         let mut body = String::new();
         for event in events {
-            body.push_str(&format!("data: {event}\n\n"));
+            body.push_str("data: ");
+            body.push_str(&event.to_string());
+            body.push_str("\n\n");
         }
         body.push_str("data: [DONE]\n\n");
         body.into_bytes()
     }
 
-    fn delta(delta: Value) -> Value {
+    fn delta(delta: &Value) -> Value {
         json!({"id": "c1", "model": "m", "choices": [{"index": 0, "delta": delta, "finish_reason": null}]})
     }
 
@@ -349,11 +351,11 @@ mod tests {
     #[test]
     fn text_and_thinking_are_joined_in_order_with_the_last_usage() {
         let body = sent(&[
-            delta(json!({"role": "assistant", "content": ""})),
-            delta(json!({"reasoning": "Let me "})),
-            delta(json!({"reasoning": "think."})),
-            delta(json!({"content": "Hello"})),
-            delta(json!({"content": ", world"})),
+            delta(&json!({"role": "assistant", "content": ""})),
+            delta(&json!({"reasoning": "Let me "})),
+            delta(&json!({"reasoning": "think."})),
+            delta(&json!({"content": "Hello"})),
+            delta(&json!({"content": ", world"})),
             json!({"id": "c1", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}),
             json!({"id": "c1", "choices": [], "usage": {"prompt_tokens": 9, "completion_tokens": 7}}),
         ]);
@@ -374,13 +376,13 @@ mod tests {
     fn tool_calls_are_joined_by_index() {
         let body = sent(&[
             delta(
-                json!({"tool_calls": [{"index": 0, "id": "call_a", "type": "function", "function": {"name": "read", "arguments": ""}}]}),
+                &json!({"tool_calls": [{"index": 0, "id": "call_a", "type": "function", "function": {"name": "read", "arguments": ""}}]}),
             ),
             delta(
-                json!({"tool_calls": [{"index": 1, "id": "call_b", "function": {"name": "list", "arguments": "{}"}}]}),
+                &json!({"tool_calls": [{"index": 1, "id": "call_b", "function": {"name": "list", "arguments": "{}"}}]}),
             ),
-            delta(json!({"tool_calls": [{"index": 0, "function": {"arguments": "{\"path\":"}}]})),
-            delta(json!({"tool_calls": [{"index": 0, "function": {"arguments": "\"a.txt\"}"}}]})),
+            delta(&json!({"tool_calls": [{"index": 0, "function": {"arguments": "{\"path\":"}}]})),
+            delta(&json!({"tool_calls": [{"index": 0, "function": {"arguments": "\"a.txt\"}"}}]})),
             json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}),
         ]);
         let reply = assemble(&body).unwrap();
@@ -443,7 +445,7 @@ mod tests {
             let parts: Vec<Value> = (0..count)
                 .map(|at| json!({"index": at * 1000, "id": format!("c{at}"), "function": {"name": "f", "arguments": "{}"}}))
                 .collect();
-            sent(&[delta(json!({"tool_calls": parts}))])
+            sent(&[delta(&json!({"tool_calls": parts}))])
         };
         let most = u64::try_from(MAX_STREAMED_TOOL_CALLS).unwrap();
         assert_eq!(
@@ -478,17 +480,17 @@ mod tests {
     fn tool_calls_are_told_apart_however_a_server_numbers_them() {
         let body = sent(&[
             delta(
-                json!({"tool_calls": [{"index": 1, "id": "", "function": {"name": "", "arguments": ""}}]}),
+                &json!({"tool_calls": [{"index": 1, "id": "", "function": {"name": "", "arguments": ""}}]}),
             ),
             delta(
-                json!({"tool_calls": [{"index": 1, "id": "a", "function": {"name": "read", "arguments": "{\"pa"}}]}),
+                &json!({"tool_calls": [{"index": 1, "id": "a", "function": {"name": "read", "arguments": "{\"pa"}}]}),
             ),
             delta(
-                json!({"tool_calls": [{"index": 3, "id": "b", "function": {"name": "list", "arguments": "{}"}}]}),
+                &json!({"tool_calls": [{"index": 3, "id": "b", "function": {"name": "list", "arguments": "{}"}}]}),
             ),
-            delta(json!({"tool_calls": [{"index": 1, "function": {"arguments": "th\""}}]})),
+            delta(&json!({"tool_calls": [{"index": 1, "function": {"arguments": "th\""}}]})),
             // Its index dropped, its id kept: the same call still.
-            delta(json!({"tool_calls": [{"id": "a", "function": {"arguments": ":1}"}}]})),
+            delta(&json!({"tool_calls": [{"id": "a", "function": {"arguments": ":1}"}}]})),
             json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}),
         ]);
         assert_eq!(
@@ -500,13 +502,13 @@ mod tests {
         );
         let unnumbered = sent(&[
             delta(
-                json!({"tool_calls": [{"id": "a", "function": {"name": "read", "arguments": "{"}}]}),
+                &json!({"tool_calls": [{"id": "a", "function": {"name": "read", "arguments": "{"}}]}),
             ),
-            delta(json!({"tool_calls": [{"function": {"arguments": "}"}}]})),
+            delta(&json!({"tool_calls": [{"function": {"arguments": "}"}}]})),
             delta(
-                json!({"tool_calls": [{"id": "b", "function": {"name": "list", "arguments": "{}"}}]}),
+                &json!({"tool_calls": [{"id": "b", "function": {"name": "list", "arguments": "{}"}}]}),
             ),
-            delta(json!({"tool_calls": [{"id": "a", "function": {"arguments": ""}}]})),
+            delta(&json!({"tool_calls": [{"id": "a", "function": {"arguments": ""}}]})),
         ]);
         assert_eq!(
             assemble(&unnumbered).unwrap()["choices"][0]["message"]["tool_calls"],
