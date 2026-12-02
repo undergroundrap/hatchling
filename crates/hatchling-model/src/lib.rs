@@ -41,6 +41,7 @@ pub use endpoint::{Endpoint, LOCAL_HOST};
 pub use error::Error;
 pub use provider::{
     ATTEMPTS, ChatCompletionsProvider, MIN_CONTEXT_WINDOW, ProviderConfig, check_context_window,
+    refused_as_written,
 };
 pub use redact::{REDACTED, Redactor};
 pub use transport::{Transport, TransportError};

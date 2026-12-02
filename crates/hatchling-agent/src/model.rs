@@ -224,6 +224,13 @@ impl Cell<Ready> {
                 hatchling_model::Error::Incapable { .. } => {
                     Error::ModelIncapable(error.to_string())
                 }
+                // Its server refused the probe as it was written, even
+                // without the output bound: a setting it doesn't take.
+                hatchling_model::Error::Transport(TransportError::HttpStatus(status))
+                    if hatchling_model::refused_as_written(status) =>
+                {
+                    Error::RequestRefused(error.to_string())
+                }
                 hatchling_model::Error::InvalidEndpoint { .. }
                 | hatchling_model::Error::EmptyModelName
                 | hatchling_model::Error::Transport(_)
@@ -320,6 +327,7 @@ fn loop_error(error: &hatchling_loop::Error) -> Error {
             Error::LoopBudgetExhausted { steps: *steps }
         }
         hatchling_loop::Error::ModelFailed(_) => Error::ModelFailed(error.to_string()),
+        hatchling_loop::Error::RequestRefused(_) => Error::RequestRefused(error.to_string()),
         hatchling_loop::Error::ModelCutOff(_) | hatchling_loop::Error::OutOfRoom => {
             Error::ModelCutOff(error.to_string())
         }

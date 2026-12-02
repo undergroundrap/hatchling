@@ -79,7 +79,10 @@ impl LocalServer {
                     return;
                 };
                 record.lock().unwrap().push(request);
-                let framed = if index % 2 == 1 {
+                // A reply that brings its own status line is sent as it is.
+                let framed = if reply.starts_with("HTTP/1.1 ") {
+                    reply
+                } else if index % 2 == 1 {
                     let (first, second) = reply.split_at(reply.len() / 2);
                     format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{first}\r\n{:x}\r\n{second}\r\n0\r\n\r\n",
@@ -158,6 +161,13 @@ fn tool_call_reply(name: &str, arguments: &Value) -> String {
 
 fn text_reply(text: &str) -> String {
     json!({"choices": [{"message": {"role": "assistant", "content": text}}]}).to_string()
+}
+
+/// The model's server refusing a request as it was written.
+fn refused_reply() -> String {
+    String::from(
+        "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}",
+    )
 }
 
 fn probe_reply() -> String {
@@ -713,6 +723,75 @@ fn a_model_that_does_not_call_tools_is_refused_before_the_task() {
         "probes only: the task never started"
     );
     assert!(seen.iter().all(is_probe));
+}
+
+/// A server that refuses the probe as written, even without its output
+/// bound, is said as refusing the request, not as one that can't be
+/// reached (WO-063): the task never starts.
+#[test]
+fn a_server_that_refuses_the_request_is_said_as_refusing_it() {
+    let server = LocalServer::start(vec![refused_reply(), refused_reply()]);
+    let broker = local_broker("local-refused", server.port);
+    let cell = ready_cell(&broker);
+    let error = cell
+        .run_task(
+            hatchling_agent::PromptKind::Worker,
+            String::from("do the task"),
+            local_provider(server.port),
+            5,
+        )
+        .unwrap_err();
+    assert!(matches!(error, Error::RequestRefused(_)), "{error:?}");
+    assert_eq!(error.run_failure(), Some(RunFailure::RequestRefused));
+    let seen = server.seen();
+    assert_eq!(seen.len(), 2, "the probe, then again without its bound");
+    assert!(seen.iter().all(is_probe));
+}
+
+/// A server that passes the probe and then refuses a task's request as
+/// written is said as refusing it too (WO-063), not as a failed model:
+/// it isn't sent again.
+#[test]
+fn a_task_request_refused_mid_run_is_said_as_refused() {
+    let server = LocalServer::start(vec![probe_reply(), refused_reply()]);
+    let broker = local_broker("local-refused-task", server.port);
+    let cell = ready_cell(&broker);
+    let error = cell
+        .run_task(
+            hatchling_agent::PromptKind::Worker,
+            String::from("do the task"),
+            local_provider(server.port),
+            5,
+        )
+        .unwrap_err();
+    assert!(matches!(error, Error::RequestRefused(_)), "{error:?}");
+    assert_eq!(error.run_failure(), Some(RunFailure::RequestRefused));
+    let seen = server.seen();
+    assert_eq!(seen.len(), 2, "the probe, then the task's one request");
+    assert!(is_probe(seen.first().unwrap()));
+    assert!(!is_probe(seen.get(1).unwrap()));
+}
+
+/// A probe answered with a status that isn't a refusal as written, as a
+/// key the server won't take (401), is said as a model that can't be
+/// used, not as a refused setting.
+#[test]
+fn a_probe_turned_away_otherwise_is_not_said_as_refused() {
+    let server = LocalServer::start(vec![String::from(
+        "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}",
+    )]);
+    let broker = local_broker("local-unauthorized", server.port);
+    let cell = ready_cell(&broker);
+    let error = cell
+        .run_task(
+            hatchling_agent::PromptKind::Worker,
+            String::from("do the task"),
+            local_provider(server.port),
+            5,
+        )
+        .unwrap_err();
+    assert!(matches!(error, Error::ModelRefused(_)), "{error:?}");
+    assert_eq!(error.run_failure(), Some(RunFailure::ModelUnavailable));
 }
 
 #[test]

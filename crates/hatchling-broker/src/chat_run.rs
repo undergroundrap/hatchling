@@ -108,6 +108,9 @@ pub fn chat_failed(ending: Option<hatchling_scheduler::Ending>, model: Option<&s
             Some(RunFailure::ModelUnavailable) => format!(
                 "Hatchling couldn't get an answer from its model{named}. Check that it is running and reachable; `sudo hatchling-broker doctor` tests it."
             ),
+            Some(RunFailure::RequestRefused) => format!(
+                "The model's server{named} refused Hatchling's request as it was sent: it doesn't take something in it. Most often that's how hard the model was asked to think: choose Default for it in Settings, beside the model, or change HATCHLING_SCHEDULER_MODEL_REASONING (HATCHLING_SCHEDULER_MODEL_OTHER_REASONING for the second server). Otherwise its server's reply is in this run's activity, under What the model saw, while traces are kept, and `sudo hatchling-broker doctor` checks the setup."
+            ),
             Some(RunFailure::ModelIncapable) => format!(
                 "The model{named} doesn't call tools, and Hatchling's agent works by calling them, so it stopped before anything ran. Switch to a model that calls tools; docs/install.md (\"Choosing a model\") lists some."
             ),
@@ -2765,6 +2768,32 @@ mod tests {
                 && told.contains("didn't say where it got to")
                 && told.contains("Ask it to go on"),
             "{told}"
+        );
+    }
+
+    /// A request its server refused as written is said as that: the
+    /// server is there, and the setting to change is named (WO-063).
+    #[test]
+    fn a_refused_request_names_the_setting_to_change() {
+        use hatchling_core::run_failure::RunFailure;
+        use hatchling_scheduler::Ending;
+        let exited = |failure: RunFailure| Some(Ending::Exited(failure.code().into()));
+        let refused = chat_failed(exited(RunFailure::RequestRefused), Some("gpt-x"));
+        assert!(
+            refused.starts_with("The model's server (gpt-x) refused")
+                && refused.contains("choose Default for it in Settings")
+                && refused.contains("HATCHLING_SCHEDULER_MODEL_REASONING")
+                && refused.contains("HATCHLING_SCHEDULER_MODEL_OTHER_REASONING")
+                && refused.contains("What the model saw")
+                && refused.contains("doctor")
+                && !refused.contains("running and reachable")
+                && !refused.contains("broker's log"),
+            "{refused}"
+        );
+        let unnamed = chat_failed(exited(RunFailure::RequestRefused), None);
+        assert!(
+            unnamed.starts_with("The model's server refused"),
+            "{unnamed}"
         );
     }
 
