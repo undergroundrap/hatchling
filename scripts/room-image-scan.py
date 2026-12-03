@@ -11,8 +11,16 @@ critical and high ones listed. It exits 1 if
     advisories were never read;
   - a Debian package, wheel or Node that the image's SBOM lists wasn't
     found by the scan, at the same version, so it was never checked;
-  - a critical vulnerability has a fix out: the image should be rebuilt
-    from a newer snapshot, or the pin moved, before a release.
+  - a critical vulnerability in a package the SBOM lists has a fix out:
+    the image should be rebuilt from a newer snapshot, or the pin moved,
+    before a release.
+
+A finding's severity is the higher of its source's and NVD's. Debian's
+tracker never says critical, so going by its rating alone, no Debian
+package could ever stop a release. A Python package the SBOM doesn't list
+is Debian's own (python3-lxml's files, say), which its Debian package's
+advisories decide: Debian backports fixes without changing the upstream
+version, so it is listed, never refused.
 
 Everything else is listed for the release's security checklist (item 8).
 """
@@ -25,6 +33,8 @@ from pathlib import Path
 DEBIAN = "13"
 SEVERITIES = ["Critical", "High", "Medium", "Low", "Negligible", "Unknown"]
 LISTED = {"Critical", "High"}
+# What the scan calls a kind of package, where the SBOM says it otherwise.
+KINDS = {"python": "pypi"}
 
 
 def key(kind, name, version):
@@ -60,6 +70,24 @@ def scanned(catalog):
     return found
 
 
+def rating(match):
+    """The higher of the finding's own severity and NVD's, and whether
+    NVD's is the one taken."""
+    own = match["vulnerability"].get("severity", "Unknown")
+    nvd = [related.get("severity", "Unknown") for related in match.get("relatedVulnerabilities", [])
+           if related.get("namespace", "").startswith("nvd")]
+    known = [s for s in [own, *nvd] if s in SEVERITIES[:-1]]
+    if not known:
+        return "Unknown", False
+    best = min(known, key=SEVERITIES.index)
+    return best, best != own
+
+
+def listed_in(match, ours_):
+    artifact = match["artifact"]
+    return key(KINDS.get(artifact.get("type"), artifact.get("type")), artifact["name"], artifact["version"]) in ours_
+
+
 def judge(scan, catalog, sbom):
     """The report's lines, and whether the image may be released."""
     lines, ok = ["## The Room image's known vulnerabilities", ""], True
@@ -71,7 +99,8 @@ def judge(scan, catalog, sbom):
                   f" not Debian {DEBIAN}, so Debian's advisories weren't read.", ""]
         ok = False
 
-    missing = sorted(set(ours(sbom)) - scanned(catalog))
+    ours_ = set(ours(sbom))
+    missing = sorted(ours_ - scanned(catalog))
     if missing:
         lines += ["**Refused:** the scan didn't find these, at these versions, so it never checked them:", ""]
         lines += [f"- {kind} `{name}` {version}" for kind, name, version in missing]
@@ -79,10 +108,9 @@ def judge(scan, catalog, sbom):
         ok = False
 
     matches = scan.get("matches", [])
-    counts = Counter((m["vulnerability"].get("severity", "Unknown"),
-                      m["vulnerability"].get("fix", {}).get("state", "unknown")) for m in matches)
+    counts = Counter((rating(m)[0], m["vulnerability"].get("fix", {}).get("state", "unknown")) for m in matches)
     states = sorted({state for _, state in counts})
-    lines += [f"{len(matches)} findings in {len(set(ours(sbom)))} packages the image lists.", ""]
+    lines += [f"{len(matches)} findings. The scan found each of the {len(ours_)} packages the image's SBOM lists.", ""]
     if matches:
         lines += ["| Severity | " + " | ".join(states) + " |", "|---|" + "---|" * len(states)]
         for severity in SEVERITIES:
@@ -91,18 +119,21 @@ def judge(scan, catalog, sbom):
         lines += [""]
 
     blocking = 0
-    listed = [m for m in matches if m["vulnerability"].get("severity") in LISTED]
+    listed = [m for m in matches if rating(m)[0] in LISTED]
     if listed:
         lines += ["| Severity | Package | Version | Vulnerability | Fix |", "|---|---|---|---|---|"]
-    for match in sorted(listed, key=lambda m: (m["vulnerability"]["severity"] != "Critical",
+    for match in sorted(listed, key=lambda m: (rating(m)[0] != "Critical",
                                                m["artifact"]["name"], m["vulnerability"]["id"])):
         vulnerability, artifact = match["vulnerability"], match["artifact"]
+        rated, by_nvd = rating(match)
         fix = vulnerability.get("fix", {})
         fixed = fix.get("state") == "fixed"
-        if fixed and vulnerability["severity"] == "Critical":
+        ours_listed = listed_in(match, ours_)
+        if fixed and rated == "Critical" and ours_listed:
             blocking += 1
         fix_text = ", ".join(fix.get("versions", [])) if fixed else fix.get("state", "unknown")
-        lines += [f"| {vulnerability['severity']} | {artifact['name']} | {artifact['version']}"
+        package = artifact["name"] if ours_listed else f"{artifact['name']} (Debian's, not in the SBOM)"
+        lines += [f"| {rated}{' (NVD)' if by_nvd else ''} | {package} | {artifact['version']}"
                   f" | {vulnerability['id']} | {fix_text} |"]
     if listed:
         lines += [""]
