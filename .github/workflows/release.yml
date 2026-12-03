@@ -271,7 +271,7 @@ jobs:
           for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
             a="builds/build-$target-a"; b="builds/build-$target-b"
             diff <(cd "$a" && ls) <(cd "$b" && ls) || { echo "$target: the builds hold different files"; status=1; }
-            [ "$(ls "$a" | grep -c -- "-$target\$")" = 5 ] || { echo "$target: not 5 programs"; status=1; }
+            programs=("$a"/*-"$target"); [ "${#programs[@]}" = 5 ] || { echo "$target: not 5 programs"; status=1; }
             for file in "$a"/*-"$target"; do
               name=$(basename "$file")
               if cmp -s "$file" "$b/$name"; then

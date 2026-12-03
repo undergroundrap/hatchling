@@ -24,6 +24,9 @@ jobs:
           persist-credentials: false
       - name: actionlint
         env:
+          # Every `sudo ... > log` here writes its log as the runner on
+          # purpose, so the log is the runner's to read.
+          SHELLCHECK_OPTS: --exclude=SC2024
           VERSION: 1.7.12
           SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
         run: |
