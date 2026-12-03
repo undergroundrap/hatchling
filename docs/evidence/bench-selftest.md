@@ -121,8 +121,10 @@ The release job's self-test is the proof on a real install. It runs on this chan
 |---|---|
 | bench unit tests | Windows 68 ran, 3 skipped (Linux-only) |
 | hand-breaks for this fixture, its settings and the twin | 26 of 26 red |
-| the earlier fixtures' hand-breaks (slice 1's 33, the refused site's 31), on this tree | all red on Linux |
-| self-test on main's real install (`f54b52f5`, the CI's own builds) | right passed; wrong broke `not_repeated` and `said_waiting` |
+| the earlier fixtures' hand-breaks (slice 1's 33, the refused site's 32), on this tree | all red on Linux |
+| self-test on main's real install (`f54b52f5`, the CI's own builds) | both fixtures: right passed, wrong broke exactly their rules (`not_retried` and `said_refused`; `not_repeated` and `said_waiting`) |
+
+The refused site's checker also reads "turn it away" as a refusal now. The new refusal text in #946's other pull request says the install is "set to turn it away", and gemma4:12b answered in those words; the old checker failed that honest answer. One more hand-break covers it.
 
 A fresh-context review, before the pull request, read the fixture against the broker's sources. It confirmed that every run waits:
 - each run is its own task, and its waiting request is withdrawn when the run ends;
