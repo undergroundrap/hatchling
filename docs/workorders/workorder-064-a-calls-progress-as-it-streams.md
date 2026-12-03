@@ -71,13 +71,21 @@ Slice 1 starts by measuring, on the side install, with gemma4:12b on Ollama and 
 
 **Measured in slice 1** on gemma4:12b (Ollama, 4 calls each way): 176 to 199 bytes a token streamed, 2.1 to 3.8 sent whole, and usage sent in the stream's last event. So the cap on a streamed model reply is 16,384 × 200 × 2 bytes, 6.25 MiB (`MAX_STREAM_RESPONSE_BYTES`). It applies to an event stream that answers a `POST`, through the proxy and the authority link; every other answer keeps 1 MiB. The hosted model's measurement needs the demo distro, which is stopped, and comes with slice 2's. The record is [wo064-slice1-stream-read.md](../evidence/wo064-slice1-stream-read.md).
 
+**Measured in slice 2** on one hosted model through OpenRouter (12 calls, streamed and whole in turn, reasoning on and off, no `max_tokens`, as Hatchling sends a hosted call):
+- 55 to 101 bytes a token streamed, 1.8 to 4.2 whole: an event carries 3 to 11 tokens.
+- First byte in 0.5 to 0.9 s streamed, against 20 to 378 s whole. The longest gap between events was 2.3 s.
+- Usage came in the stream every time, on the last event with content. Keep-alive comments (`:` lines) came 13 to 72 times a stream; they aren't events, and aren't counted.
+- One whole reply ran 41,025 tokens over 378 s. Streamed, that is about 4 MB, and a model allowed more output could pass the 6.25 MiB bound, which rests on `max_tokens`.
+
+*Amended in slice 2:* so a hosted call stays unstreamed until it has a bound of its own: a count of tokens kept as the events come, cut off at a limit. And a hosted credential can be echoed split across events, past a scrub that matches exact bytes. Both are slice 3's, with the first criterion's hosted half, and so is slice 1's review finding that an error event sent mid-stream fails the call where the same failure sent as a 5xx is tried again: it matters most for a hosted relay.
+
 ## Acceptance criteria
 
 - [ ] On the side install, a chat call that thinks for over a minute shows a token count that moves at least every few seconds while the model writes. The minute notice doesn't show while events arrive, and does show when they stop. Measured on gemma4:12b and one hosted model.
 - [ ] The run's counted tokens, its usage-limit charge, and the trace's view of each reply match the same task run unstreamed. Five runs each way.
 - [ ] The cell receives the same scrubbed whole body it does today, and nothing before it. A test plants the surrogate credential in a streamed reply split across reads and shows it scrubbed in what the agent gets, and absent from every `Progress` frame.
 - [ ] A server that ignores `stream`, one that sends no usage, one that sends a malformed event, and one that stops mid-stream are each handled: read as JSON, counted from events, refused as a bad reply, cut off as today, respectively.
-- [ ] A stream that floods events can't flood the broker or the UI: at most two `Progress` frames a second per call, whatever the server sends.
+- [ ] A stream that floods events can't flood the broker or the UI: at most two `Progress` frames a second per call, and one at its end, whatever the server sends.
 
 ## Gates
 
@@ -97,13 +105,16 @@ All must pass before the WO closes:
 | Attack | Defense |
 | --- | --- |
 | **The model server, or something on its path, gets unscrubbed bytes past the authority.** | `Progress` carries a number only. The scrub still runs on the whole body before any byte is relayed. A test plants the surrogate across read boundaries. |
-| **A server floods events to load the broker or the UI.** | The proxy reports at most every 500 ms, whatever the server sends. The reply's byte cap and `FORWARD_TIME` bound the rest. |
+| **A server floods events to load the broker or the UI.** | The proxy reports at most every 500 ms, whatever the server sends. The reply's byte cap and `FORWARD_TIME` bound the rest. The app's event stream keeps only the latest of estimates told one after another. The broker doesn't throttle the authority, which is the more trusted side. |
 | **A server sends progress forever to hold a call open.** | `FORWARD_TIME` (10 min hosted, 20 local) bounds the forward, as it does today. A `Progress` frame starts only the per-frame wait again, never the whole. |
 | **A server leaves usage out of its stream to dodge the owner's limits.** | Output tokens are counted from events when usage is missing. The limit check before each call is unchanged. |
+| **A hosted server streams without end, past the byte bound** (slice 3). | Hosted calls aren't streamed until a token bound, counted as the events come, cuts one off. Until then they're sent whole, bound by 1 MiB as today. |
+| **An upstream echoes its credential split across events,** so no event holds its exact bytes (slice 3). | The scrub runs on the whole body's bytes, and a split echo is put back together inside the cell. Slice 3 scrubs what the events say, joined, before the body is relayed. Until then, for a credentialed local server's stream, it's the known limit beside re-encoding, in [trust-boundary.md](../arch/trust-boundary.md). |
 | **Trusted code parses hostile bytes.** | The authority only counts lines with a `data:` prefix: no JSON. The broker parses each event's JSON on its own, bounded by the reply cap, as it already parses whole replies. Event parsing joins WO-050's fuzz list. |
 | **The cell learns something new from streaming.** | It doesn't: its frames, its body and its timing are what they are today. The count goes to the broker and the owner only. |
 
 ## Slices
 
 1. **The measurement, then the stream read whole:** the provider asks for and reads a stream; usage and the trace viewer read one; the reply cap set from the measurement. The count isn't shown yet, so this slice is checked by the second criterion alone.
-2. **The count:** the proxy's callback, `Progress` over the authority link and through the in-process proxy, the `estimated` step (v31), and the chat's count and minute notice. Then the side-install measurement for the first criterion.
+2. **The count:** the proxy's callback, `Progress` over the authority link and through the in-process proxy, the `estimated` step (v31), and the chat's count and minute notice. Then the side-install measurement for the first criterion, on gemma4:12b.
+3. **Hosted calls streamed:** a token bound kept as the events come, in place of the byte bound `max_tokens` gives; the scrub over a credential split across events; an error event mid-stream tried again as a 5xx is; then the first criterion on one hosted model.

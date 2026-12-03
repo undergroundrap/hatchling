@@ -2,7 +2,7 @@
 // generated from hatchling-core by `cargo run -p hatchling-dev -- protocol-schema --write`.
 // Do not edit: regenerate with `npm run protocol:generate`. `npm run protocol:check` fails on drift.
 /** The frontend protocol version this build speaks. */
-export const UI_SCHEMA_VERSION = 30;
+export const UI_SCHEMA_VERSION = 31;
 /** The broker session protocol version the schema was generated at. */
 export const SESSION_PROTOCOL_VERSION = 40;
 /** The mismatch sentence when this frontend is the newer side. */
@@ -7154,6 +7154,15 @@ export type UiEventBody = {
      */
     readonly state: AgentState;
 } | {
+    /**
+     * Whether `tokens` is an estimate (v31, WO-064): what the run's
+     * model had written before this call, and the call's own as its
+     * streamed reply's events so far, a number the egress proxy counted
+     * and nothing of what they say. The call's real count replaces it
+     * when it ends, and a call that counts nothing takes it back. Each
+     * estimate is told at most twice a second.
+     */
+    readonly estimated?: boolean;
     readonly kind: 'agent_step';
     /**
      * The model the run waits for, while its server on this machine

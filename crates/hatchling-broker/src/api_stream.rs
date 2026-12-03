@@ -72,9 +72,20 @@ impl Bus {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Adds an event with `body` at `ts`, and returns its number.
+    /// Adds an event with `body` at `ts`, and returns its number. An
+    /// estimate of a streamed reply's tokens takes the place of one held
+    /// just before it (WO-064): a long stream, told twice a second, keeps
+    /// one event, not thousands pushing older ones out.
     pub fn push(&self, ts: String, body: UiEventBody) -> u64 {
         let mut state = self.state();
+        if is_estimate(&body)
+            && state
+                .events
+                .back()
+                .is_some_and(|last| is_estimate(&last.body))
+        {
+            state.events.pop_back();
+        }
         let seq = state.next;
         state.next = seq.saturating_add(1);
         state.events.push_back(UiEvent { seq, ts, body });
@@ -115,6 +126,17 @@ impl Bus {
         drop(self.arrived.wait_timeout_while(self.state(), wait, waiting));
         self.after(seq)
     }
+}
+
+/// Whether `body` is an estimate of a streamed reply's tokens (WO-064).
+const fn is_estimate(body: &UiEventBody) -> bool {
+    matches!(
+        body,
+        UiEventBody::AgentStep {
+            estimated: true,
+            ..
+        }
+    )
 }
 
 /// Follows the activity log: each complete line read since the last
@@ -272,6 +294,45 @@ mod tests {
         let held = bus.after(None);
         assert_eq!(held.len(), MAX_RETAINED);
         assert_eq!(held.first().map(|event| event.seq), Some(2));
+    }
+
+    /// A streamed reply's estimates keep one place on the bus: each takes
+    /// the place of the one just before it, never another event's
+    /// (WO-064). So a long stream pushes nothing older out.
+    #[test]
+    fn an_estimate_takes_the_place_of_the_one_before_it() {
+        let step = |tokens, estimated| UiEventBody::AgentStep {
+            tool: None,
+            tokens: Some(tokens),
+            loading: None,
+            estimated,
+        };
+        let bus = Bus::starting_at(1);
+        bus.push(String::new(), chat("asked"));
+        for tokens in 0..=u64::try_from(MAX_RETAINED).unwrap() {
+            bus.push(String::new(), step(tokens, true));
+        }
+        let held = bus.after(None);
+        assert_eq!(seqs(&held), [1, 4098], "the question is still held");
+        assert!(matches!(
+            held.last().map(|event| &event.body),
+            Some(UiEventBody::AgentStep {
+                tokens: Some(4096),
+                estimated: true,
+                ..
+            })
+        ));
+        // A step that is no estimate is kept, and so is the next estimate.
+        bus.push(String::new(), step(4100, false));
+        bus.push(String::new(), step(4105, true));
+        bus.push(String::new(), chat("answered"));
+        bus.push(String::new(), step(5, true));
+        assert_eq!(seqs(&bus.after(None)), [1, 4098, 4099, 4100, 4101, 4102]);
+        assert_eq!(
+            seqs(&bus.after(Some(4097))),
+            [4098, 4099, 4100, 4101, 4102],
+            "a mark on one taken back misses nothing"
+        );
     }
 
     #[test]

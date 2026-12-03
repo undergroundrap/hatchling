@@ -1578,6 +1578,33 @@ pub(crate) fn destination_to_secret_name(destination: &str) -> String {
     format!("egress-{sanitized}")
 }
 
+/// Forwards `request` through `proxy`, a chat's model call when
+/// `model_call`: its step is told first, and its streamed reply's events
+/// so far are the chat's estimate of what its model has written, as they
+/// come (WO-064).
+fn forward_told(
+    proxy: &dyn EgressPath,
+    peer_uid: u32,
+    request: &EgressRequest,
+    model_call: bool,
+    trail: &mut crate::run_trail::Trail,
+) -> Result<hatchling_egress::EgressResponse, Refusal> {
+    if model_call {
+        trail.starting(None);
+    }
+    let trail = &*trail;
+    let forwarded = proxy.forward_watched(peer_uid, request, &|events| {
+        if model_call {
+            trail.writing(events);
+        }
+    });
+    // A call that failed is counted by nobody: its estimate is taken back.
+    if forwarded.is_err() {
+        trail.settle();
+    }
+    forwarded
+}
+
 /// Authorizes and executes one egress op, producing the reply.
 ///
 /// The grant check fires before the proxy is touched: an op for a
@@ -1698,10 +1725,8 @@ pub(crate) fn handle_egress_op(
                 crate::machine::decided(cell_id.as_str(), destination, EgressVerdict::OverLimit);
                 return Ok(EgressResult::Denied);
             }
-            if crate::usage::is_model_call(method, path) {
-                trail.starting(None);
-            }
-            let forwarded = proxy.forward(peer_uid, &request);
+            let model_call = crate::usage::is_model_call(method, path);
+            let forwarded = forward_told(proxy, peer_uid, &request, model_call, trail);
             crate::machine::decided(cell_id.as_str(), destination, egress_verdict(&forwarded));
             let ended = hatchling_scheduler::Timestamp::now().as_second();
             match forwarded {
@@ -3477,10 +3502,11 @@ mod gate_scope_tests {
                 Err(Refusal::failed("no surrogate\nFORGED by the reason"))
             }
 
-            fn forward(
+            fn forward_watched(
                 &self,
                 _: u32,
                 _: &EgressRequest,
+                _: &dyn Fn(u64),
             ) -> Result<hatchling_egress::EgressResponse, Refusal> {
                 Err(Refusal::failed("gone"))
             }
@@ -3491,10 +3517,11 @@ mod gate_scope_tests {
                 Ok(String::from("s"))
             }
 
-            fn forward(
+            fn forward_watched(
                 &self,
                 _: u32,
                 _: &EgressRequest,
+                _: &dyn Fn(u64),
             ) -> Result<hatchling_egress::EgressResponse, Refusal> {
                 Err(Refusal::no_answer())
             }
@@ -3573,10 +3600,11 @@ mod gate_scope_tests {
                 Ok(String::from("s"))
             }
 
-            fn forward(
+            fn forward_watched(
                 &self,
                 _: u32,
                 _: &EgressRequest,
+                _: &dyn Fn(u64),
             ) -> Result<hatchling_egress::EgressResponse, Refusal> {
                 Err(Refusal::no_answer())
             }
@@ -3635,11 +3663,14 @@ mod gate_scope_tests {
                 Ok(String::from("s"))
             }
 
-            fn forward(
+            /// Says its answer has got four events in, then fails.
+            fn forward_watched(
                 &self,
                 _: u32,
                 _: &EgressRequest,
+                progress: &dyn Fn(u64),
             ) -> Result<hatchling_egress::EgressResponse, Refusal> {
+                progress(4);
                 Err(Refusal::failed("nothing listens"))
             }
         }
@@ -3650,8 +3681,32 @@ mod gate_scope_tests {
             bus.after(None)
                 .into_iter()
                 .filter_map(|event| {
-                    if let hatchling_core::ui::UiEventBody::AgentStep { tool, .. } = event.body {
-                        Some(tool)
+                    if let hatchling_core::ui::UiEventBody::AgentStep {
+                        tool,
+                        tokens,
+                        estimated: false,
+                        ..
+                    } = event.body
+                    {
+                        Some((tool, tokens))
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>()
+        };
+        // What it said of its answer as it came, told as an estimate.
+        let estimated = || {
+            bus.after(None)
+                .into_iter()
+                .filter_map(|event| {
+                    if let hatchling_core::ui::UiEventBody::AgentStep {
+                        tokens,
+                        estimated: true,
+                        ..
+                    } = event.body
+                    {
+                        tokens
                     } else {
                         None
                     }
@@ -3692,11 +3747,17 @@ mod gate_scope_tests {
         };
         assert_eq!(ask("GET", "/v1/models"), EgressResult::EgressError);
         assert_eq!(told(), [], "a listing isn't a model call");
+        assert!(estimated().is_empty(), "nor is what it says as it comes");
         assert_eq!(
             ask("POST", "/v1/chat/completions"),
             EgressResult::EgressError
         );
-        assert_eq!(told(), [None], "the model, told though its call failed");
+        assert_eq!(estimated(), [4], "how far its reply had got (WO-064)");
+        assert_eq!(
+            told(),
+            [(None, None), (None, Some(0))],
+            "the model, told though its call failed; then, nothing counted, the estimate taken back"
+        );
     }
 
     /// At a usage limit the owner set, a model call is refused before it

@@ -241,6 +241,21 @@ test('what a working run model has written is kept from its steps, for the main 
     assert.equal(live.written('main'), 2140);
     assert.equal(live.written('side-1'), null);
 });
+test("a streamed reply's estimates move the count and the wait, and the call's real count replaces them, never added to (WO-064)", () => {
+    const { live } = surface([]);
+    live.observeStep({ kind: 'agent_step', tool: null, tokens: 40 }, '2026-11-30T18:00:00Z');
+    live.observeStep({ kind: 'agent_step', tool: null }, '2026-11-30T18:00:05Z');
+    live.observeStep({ kind: 'agent_step', tool: null, tokens: 52, estimated: true }, '2026-11-30T18:00:30Z');
+    assert.deepEqual([live.written('main'), live.waitingSince('main')], [52, '2026-11-30T18:00:30Z'], 'the run so far, from its last event');
+    live.observeStep({ kind: 'agent_step', tool: null, tokens: 97, estimated: true }, '2026-11-30T18:01:20Z');
+    assert.deepEqual([live.written('main'), live.waitingSince('main')], [97, '2026-11-30T18:01:20Z'], 'a minute and more after the call began, the model is not quiet');
+    live.observeStep({ kind: 'agent_step', tool: null, tokens: 91 }, '2026-11-30T18:01:21Z');
+    assert.equal(live.written('main'), 91, "the call's real count, in the estimate's place");
+    live.observeStep({ kind: 'agent_step', tool: null, tokens: 12, estimated: true }, '2026-11-30T18:02:00Z');
+    live.observeStep({ kind: 'agent_step', tool: null, tokens: 0 }, '2026-11-30T18:02:01Z');
+    assert.equal(live.written('main'), null, 'a count taken back to none shows nothing');
+    assert.equal(live.written('side-1'), null, "the main chat's alone");
+});
 test("a run waits on its model from the broker's time of the model's step, not while loading, after a tool, or once it answers (#872)", async () => {
     const { live } = surface([usage(REPORT)]);
     assert.equal(live.waitingSince('main'), null, 'none before any step');

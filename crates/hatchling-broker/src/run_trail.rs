@@ -94,6 +94,9 @@ pub struct Trail {
     app: Option<Arc<crate::app_stream::AppStream>>,
     /// The step last told.
     step: Option<Step>,
+    /// Whether an estimate of the call in flight was told and not yet
+    /// replaced by a count ([`Self::writing`], [`Self::settle`]).
+    estimated: std::cell::Cell<bool>,
     /// The session's model calls, as forwarded, when the broker keeps
     /// traces (WO-060), and when it started.
     trace: Option<(crate::run_trace::Recorder, i64)>,
@@ -137,6 +140,7 @@ impl Trail {
             peak_parts: None,
             chat_id: None,
             output_tokens: 0,
+            estimated: std::cell::Cell::new(false),
             input_tokens: 0,
             budget: None,
             trace: None,
@@ -241,6 +245,33 @@ impl Trail {
                 recorder,
             )
         })
+    }
+
+    /// Tells a chat's app what its model has written so far while a
+    /// streamed reply comes, as an estimate: the run's count before this
+    /// call and `events`, the call's events so far, a token each, about
+    /// what a model on this machine streams. The call's real count
+    /// replaces it when it ends ([`Self::count`]) (WO-064).
+    pub fn writing(&self, events: u64) {
+        if self.chat {
+            if let Some(app) = &self.app {
+                if app.estimate(self.output_tokens.saturating_add(events)) {
+                    self.estimated.set(true);
+                }
+            }
+        }
+    }
+
+    /// Takes back an estimate told of a call that won't be counted (it
+    /// failed, or wasn't answered with success): the app is told the
+    /// run's count as it was, so no number for a call that counted
+    /// nothing stays on show.
+    pub fn settle(&self) {
+        if self.estimated.replace(false) {
+            if let Some(app) = &self.app {
+                app.step_with(None, Some(self.output_tokens), None);
+            }
+        }
     }
 
     /// The tokens the run's model has written so far: none before any.
@@ -410,10 +441,19 @@ impl Trail {
             // model's step, so the step told is the model's.
             if self.chat {
                 if let Some(app) = &self.app {
-                    app.step_with(None, self.tokens(), None);
+                    // An estimate told is replaced even by a count of none.
+                    let tokens = if self.estimated.replace(false) {
+                        Some(self.output_tokens)
+                    } else {
+                        self.tokens()
+                    };
+                    app.step_with(None, tokens, None);
                 }
             }
         }
+        // An answer that counted nothing (not a success, or no reply a
+        // count reads) takes back an estimate told of it.
+        self.settle();
     }
 
     /// What the session spent on its model so far (WO-053).
@@ -1145,7 +1185,8 @@ mod tests {
         alone.starting(Some(ToolUse::Room));
     }
 
-    /// Each step told, with the tokens and the model being loaded it says.
+    /// Each step told, with the tokens and the model being loaded it says:
+    /// an estimate isn't one.
     fn progress_told(
         bus: &crate::api_stream::Bus,
     ) -> Vec<(Option<ToolUse>, Option<u64>, Option<String>)> {
@@ -1156,6 +1197,7 @@ mod tests {
                     tool,
                     tokens,
                     loading,
+                    estimated: false,
                 } = event.body
                 {
                     Some((tool, tokens, loading))
@@ -1245,6 +1287,141 @@ mod tests {
         background.starting(None);
         background.count(&request, &reply, now);
         assert_eq!(progress_told(&bus), []);
+        let _ = std::fs::remove_dir_all(&usage);
+    }
+
+    /// The tokens of each estimate told, and only of those: each is the
+    /// model's step, and says no model is loading.
+    fn estimates_told(bus: &crate::api_stream::Bus) -> Vec<u64> {
+        bus.after(None)
+            .into_iter()
+            .filter_map(|event| {
+                if let hatchling_core::ui::UiEventBody::AgentStep {
+                    tool: None,
+                    tokens,
+                    loading: None,
+                    estimated: true,
+                } = event.body
+                {
+                    tokens
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    /// While a chat run's model streams its reply, its app is told an
+    /// estimate as the events come: the run's tokens before the call and
+    /// the call's events so far. The call's own count, when it ends, is
+    /// told as before, and the next call's estimate starts from it. A run
+    /// that isn't answering the owner tells nothing (WO-064).
+    #[test]
+    fn a_streamed_reply_is_told_as_an_estimate_as_it_comes() {
+        let usage =
+            std::env::temp_dir().join(format!("hatchling-trail-estimate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&usage);
+        let request = hatchling_egress::EgressRequest {
+            method: s("POST"),
+            destination: s("localhost:11434"),
+            path: s("/v1/chat/completions"),
+            headers: Vec::new(),
+            body: Vec::new(),
+            surrogate_b64: String::new(),
+        };
+        let reply = hatchling_egress::EgressResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: br#"{"model":"m","usage":{"prompt_tokens":40,"completion_tokens":7}}"#.to_vec(),
+        };
+        let now = hatchling_scheduler::Timestamp::now().as_second();
+        let (app, bus) = attached();
+        let mut trail = Trail::new(None, "run", "cell")
+            .of_chat(true)
+            .telling(app)
+            .counting_in(&usage);
+        trail.starting(None);
+        trail.writing(3);
+        trail.writing(6);
+        trail.count(&request, &reply, now);
+        trail.writing(2);
+        // The bus holds the latest of estimates told one after another.
+        assert_eq!(estimates_told(&bus), [6, 9]);
+        assert_eq!(
+            progress_told(&bus),
+            [(None, None, None), (None, Some(7), None)]
+        );
+        let (app, bus) = attached();
+        let background = Trail::new(None, "run", "cell").telling(app);
+        background.writing(5);
+        assert!(estimates_told(&bus).is_empty());
+        let _ = std::fs::remove_dir_all(&usage);
+    }
+
+    /// An estimate of a call that counted nothing is taken back: the app
+    /// is told the run's count as it was. A call counted, or no estimate,
+    /// takes nothing back (WO-064).
+    #[test]
+    fn an_estimate_of_a_call_that_counted_nothing_is_taken_back() {
+        let usage =
+            std::env::temp_dir().join(format!("hatchling-trail-settle-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&usage);
+        let request = hatchling_egress::EgressRequest {
+            method: s("POST"),
+            destination: s("localhost:11434"),
+            path: s("/v1/chat/completions"),
+            headers: Vec::new(),
+            body: Vec::new(),
+            surrogate_b64: String::new(),
+        };
+        let answer = |status| hatchling_egress::EgressResponse {
+            status,
+            headers: Vec::new(),
+            body: br#"{"model":"m","usage":{"prompt_tokens":40,"completion_tokens":7}}"#.to_vec(),
+        };
+        let now = hatchling_scheduler::Timestamp::now().as_second();
+        let (app, bus) = attached();
+        let mut trail = Trail::new(None, "run", "cell")
+            .of_chat(true)
+            .telling(app)
+            .counting_in(&usage);
+        trail.settle();
+        assert!(
+            progress_told(&bus).is_empty(),
+            "no estimate, nothing to take back"
+        );
+        trail.writing(3);
+        trail.count(&request, &answer(200), now);
+        trail.settle();
+        trail.writing(20);
+        trail.count(&request, &answer(500), now);
+        trail.writing(4);
+        trail.settle();
+        assert_eq!(estimates_told(&bus), [3, 27, 11]);
+        assert_eq!(
+            progress_told(&bus),
+            [
+                (None, Some(7), None),
+                (None, Some(7), None),
+                (None, Some(7), None)
+            ],
+            "counted once; then a 500 and a failure each take theirs back, once"
+        );
+        // A count of none still replaces an estimate told before it.
+        let (app, bus) = attached();
+        let mut first = Trail::new(None, "run", "cell")
+            .of_chat(true)
+            .telling(app)
+            .counting_in(&usage);
+        first.writing(2);
+        let none = hatchling_egress::EgressResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: br#"{"model":"m","usage":{"prompt_tokens":40,"completion_tokens":0}}"#.to_vec(),
+        };
+        first.count(&request, &none, now);
+        first.settle();
+        assert_eq!(progress_told(&bus), [(None, Some(0), None)]);
         let _ = std::fs::remove_dir_all(&usage);
     }
 

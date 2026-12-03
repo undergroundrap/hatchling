@@ -8886,6 +8886,9 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             },
             {
                 "properties": {
+                    "estimated": {
+                        "type": "boolean"
+                    },
                     "kind": {
                         "const": "agent_step",
                         "type": "string"

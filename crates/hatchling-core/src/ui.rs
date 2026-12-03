@@ -141,7 +141,10 @@ pub use surfaces::{
 /// 29: the memory tidy (WO-062 slice 3): a review item of kind `tidy`
 /// with its `candidates`, `manage_review`'s `tidy`, answered `decided` or
 /// `bad_choice`.
-pub const UI_SCHEMA_VERSION: u16 = 30;
+/// 31: a model's progress as it streams (WO-064): an `agent_step`'s
+/// `estimated`, its `tokens` counted from the streamed reply's events so
+/// far, which the reply's own count replaces when it ends.
+pub const UI_SCHEMA_VERSION: u16 = 31;
 
 /// The incompatibility sentence when the frontend is newer than the
 /// backend. `{frontend}` and `{backend}` are replaced by the versions.
@@ -318,6 +321,14 @@ pub enum UiEventBody {
         /// server's own list of what it has loaded.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         loading: Option<String>,
+        /// Whether `tokens` is an estimate (v31, WO-064): what the run's
+        /// model had written before this call, and the call's own as its
+        /// streamed reply's events so far, a number the egress proxy counted
+        /// and nothing of what they say. The call's real count replaces it
+        /// when it ends, and a call that counts nothing takes it back. Each
+        /// estimate is told at most twice a second.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        estimated: bool,
     },
     /// The run answering the owner took more of their messages into it
     /// (v24): the oldest `count` of those sent since the one it was
@@ -3245,7 +3256,7 @@ mod tests {
                 &expected,
             );
         }
-        assert_eq!(UI_SCHEMA_VERSION, 30);
+        assert_eq!(UI_SCHEMA_VERSION, 31);
     }
 
     /// A batch card's items on the wire (WO-055, v15): each memory's fields
@@ -5275,8 +5286,20 @@ mod tests {
                 tool: None,
                 tokens: Some(2100),
                 loading: Some(s("gemma4:12b")),
+                estimated: false,
             },
             &json!({"kind": "agent_step", "tool": null, "tokens": 2100, "loading": "gemma4:12b"}),
+        );
+        // v31 (WO-064): an estimate says so; a count that isn't one says
+        // nothing, as before.
+        pinned(
+            &UiEventBody::AgentStep {
+                tool: None,
+                tokens: Some(2140),
+                loading: None,
+                estimated: true,
+            },
+            &json!({"kind": "agent_step", "tool": null, "tokens": 2140, "estimated": true}),
         );
         let older: UiEventBody =
             serde_json::from_value(json!({"kind": "agent_step", "tool": null})).unwrap();
@@ -5286,6 +5309,7 @@ mod tests {
                 tool: None,
                 tokens: None,
                 loading: None,
+                estimated: false,
             }
         );
         assert_eq!(
