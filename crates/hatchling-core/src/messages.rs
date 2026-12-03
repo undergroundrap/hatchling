@@ -2953,7 +2953,7 @@ pub enum WebResult {
         to: String,
     },
     /// The site isn't allowed yet. The owner has been asked in the app and
-    /// hasn't decided: fetch again later.
+    /// hasn't decided yet: the agent is told to carry on without it.
     #[serde(rename = "waiting")]
     Waiting {
         /// The site, as the owner sees it.
@@ -2967,7 +2967,7 @@ pub enum WebResult {
         /// The site.
         site: String,
     },
-    /// The owner didn't decide in time: fetch again to ask again.
+    /// The owner didn't decide in time.
     #[serde(rename = "expired")]
     Expired {
         /// The site.
@@ -3083,7 +3083,7 @@ pub enum BrowserResult {
         refused: Vec<String>,
     },
     /// The site isn't allowed yet. The owner has been asked in the app and
-    /// hasn't decided: open it again later.
+    /// hasn't decided yet: the agent is told to carry on without it.
     #[serde(rename = "waiting")]
     Waiting {
         /// The site, as the owner sees it.
@@ -3097,7 +3097,7 @@ pub enum BrowserResult {
         /// The site.
         site: String,
     },
-    /// The owner didn't decide in time: open it again to ask again.
+    /// The owner didn't decide in time.
     #[serde(rename = "expired")]
     Expired {
         /// The site.

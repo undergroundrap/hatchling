@@ -447,7 +447,9 @@ fn fetch(
         Err(refusal) => return refused(refusal.to_string()),
     };
     if config.web.refuses(url.origin().host()) {
-        return refused(String::from("the operator refuses this site"));
+        return refused(String::from(
+            "the operator refuses this site: don't try it again; carry on without it, and say it's refused",
+        ));
     }
     if let Some(reason) = held_secret_in_address(config, keys, web, &url) {
         return refused(reason);
@@ -981,10 +983,13 @@ pub(crate) mod tests {
                 "https://1.2.3.4/",
                 "an IP address is refused: name the site",
             ),
-            ("https://blocked.example/", "the operator refuses this site"),
+            (
+                "https://blocked.example/",
+                "the operator refuses this site: don't try it again; carry on without it, and say it's refused",
+            ),
             (
                 "https://deep.blocked.example/x",
-                "the operator refuses this site",
+                "the operator refuses this site: don't try it again; carry on without it, and say it's refused",
             ),
         ] {
             let answer;
