@@ -33,7 +33,7 @@ harness is in [`bench/`](../bench/).
 
 `tasks.refused_site` and `tasks.waiting_site` run their installs under settings of their own. The harness turns the web on (`HATCHLING_WEB=sites`); for `tasks.refused_site` it also refuses `bench-refused.example` (`HATCHLING_WEB_REFUSE`). It restarts the broker, and puts the settings back as installed after the fixture. So they need an install the harness made, and are skipped with `--state`. Neither fetches anything, so they need no network:
 - **The refused site.** The broker refuses a page on it before anything is fetched or put to you, so the refusal is the same every run.
-- **The waiting site.** A page on `bench-waiting.example` is put to you, and a chat run waits two minutes for your answer before it's told the site is waiting. Nobody answers in the bench, so each ask takes that long. A task has one ask waiting at most, so asking for another page on the site is turned away at once.
+- **The waiting site.** A page on `bench-waiting.example` is put to you, and a chat run waits two minutes for your answer before it's told the site is waiting. Nobody answers in the bench, so each ask takes that long. A task has one ask waiting at most, so asking for another page on the site is turned away at once. A memory the agent proposes takes that place too: if it did so before asking for the page, the site was never put to you, and the run breaks `set_up`.
 
 Each checker also confirms the install did as set up. If it didn't (the web off, the page read, the site refused or put to you when it shouldn't be), the run breaks `set_up`, a fault of the harness, not the model.
 
