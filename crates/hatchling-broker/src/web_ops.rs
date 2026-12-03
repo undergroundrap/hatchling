@@ -47,6 +47,7 @@ use hatchling_vault::OpensStores;
 use crate::Config;
 use crate::approval_board::{Board, SiteAsk, board, refused_as, site_action};
 use crate::approvals::{Refusal, State};
+use crate::conversation_taint::Before;
 use crate::held_check::{CheckFor, HeldHit};
 
 /// The longest a session with a person there waits for the owner to decide
@@ -129,6 +130,10 @@ pub struct WebSession {
     /// Its cell, when the broker knows it: what its checks are on the
     /// record as.
     cell: Option<CellId>,
+    /// What its run had read from outside before the call being served,
+    /// shown on a site card it asks for (WO-065). Until the broker says,
+    /// taken to have.
+    before: Before,
 }
 
 impl Drop for WebSession {
@@ -214,6 +219,7 @@ impl WebSession {
             board: Some(board(config)),
             hit: HeldHit::default(),
             cell: None,
+            before: Before::Unknown,
         }
     }
 
@@ -234,6 +240,7 @@ impl WebSession {
             board: None,
             hit: HeldHit::default(),
             cell: None,
+            before: Before::Unknown,
         }
     }
 
@@ -249,6 +256,12 @@ impl WebSession {
     pub fn in_run(mut self, hit: HeldHit) -> Self {
         self.hit = hit;
         self
+    }
+
+    /// What its run had read from outside before the call it serves next
+    /// (WO-065), as [`crate::conversation_taint::before`] says.
+    pub fn before(&mut self, before: Before) {
+        self.before = before;
     }
 
     /// This session, the run of `cell`, when the broker knows it.
@@ -622,9 +635,11 @@ pub(crate) fn allow(
         }
     }
     let board = board(config);
+    // The owner's yes is to the card as it was: one given while the run
+    // had read less from outside doesn't let this call through (WO-065).
     let found = board.approvals().find(
         &web.task,
-        &site_action(&site, &url.to_string()),
+        &site_action(&site, &url.to_string(), web.before.shown().as_deref()),
         State::Approved,
     );
     let standing = grants.is_some();
@@ -672,6 +687,7 @@ fn ask_owner(
     visit: bool,
 ) -> Result<String, WebResult> {
     let now = Timestamp::now().as_second();
+    let before = web.before.shown();
     let requested = board
         .propose_site(
             &SiteAsk {
@@ -682,6 +698,7 @@ fn ask_owner(
                 standing,
                 visit,
                 warning: crate::warnings::site_warning(url),
+                before: before.as_deref(),
             },
             &web.task,
             now,
@@ -1233,6 +1250,7 @@ pub(crate) mod tests {
             standing: false,
             visit: false,
             warning: None,
+            before: None,
         }
     }
 

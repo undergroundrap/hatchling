@@ -176,6 +176,10 @@ pub struct SiteAsk<'a> {
     /// The warning the broker put on it, if one (WO-036): it's offered once
     /// alone, and the card says why.
     pub warning: Option<&'a str>,
+    /// What the run had read from outside before it asked, as the broker
+    /// served it (WO-065): `None` when nothing. It's on the card, and the
+    /// owner's decision is bound to it.
+    pub before: Option<&'a str>,
 }
 
 /// A site the agent asked to read (WO-028).
@@ -183,6 +187,9 @@ pub struct SiteAsk<'a> {
 pub struct SiteVisit {
     /// The site, as the owner sees it: `https://host[:port]`.
     pub site: String,
+    /// The page the agent asked for: a waiting request for it is revised,
+    /// not asked again, when what the run had read changed (WO-065).
+    pub page: String,
 }
 
 /// How long the worker waits for an approval before looking again.
@@ -419,11 +426,10 @@ impl Board {
         let SiteAsk {
             site,
             url,
-            reason,
-            led,
             standing,
-            visit,
             warning,
+            before,
+            ..
         } = *ask;
         // The key is the broker's, from the site it resolved: a site with
         // no key can't be granted past the task. A request with a warning
@@ -441,23 +447,41 @@ impl Board {
         } else {
             vec![GrantScope::Once, GrantScope::Task]
         };
-        let requested = self.approvals.propose(
-            Proposal {
-                run: Approved::Site(SiteVisit {
-                    site: site.to_owned(),
-                }),
-                action: site_action(site, url),
-                fingerprint: json!({ "op": "web.visit", "site": site }),
-                task: task.to_owned(),
-                decide_secs: DECIDE_SECS,
-                scopes,
-                grant_key: key.map(|key| key.to_string()),
-            },
+        let proposal = Proposal {
+            run: Approved::Site(SiteVisit {
+                site: site.to_owned(),
+                page: url.to_owned(),
+            }),
+            action: site_action(site, url, before),
+            fingerprint: json!({ "op": "web.visit", "site": site }),
+            task: task.to_owned(),
+            decide_secs: DECIDE_SECS,
+            scopes,
+            grant_key: key.map(|key| key.to_string()),
+        };
+        // The same page asked again while it waits is the request already
+        // put to the owner. When the run read more from outside since, that
+        // request is revised: the owner is shown the card as it is now, and
+        // a decision on the card as it was is refused (WO-065).
+        let waiting = self.approvals.waiting(
+            task,
             now,
-        )?;
+            |run| matches!(run, Approved::Site(visit) if visit.site == site && visit.page == url),
+        );
+        // Decided in between, it's no longer waiting: this is asked afresh.
+        let requested = match waiting {
+            Some(waiting) => match self
+                .approvals
+                .revise(&waiting.id, proposal.clone(), &[], now)
+            {
+                Err(Refusal::NotWaiting) => self.approvals.propose(proposal, now)?,
+                revised => revised?,
+            },
+            None => self.approvals.propose(proposal, now)?,
+        };
         if requested.new {
             self.publish(UiEventBody::Confirmation(site_confirmation(
-                site, url, reason, led, visit, warning, &requested,
+                ask, &requested,
             )));
         }
         Ok(requested)
@@ -953,21 +977,27 @@ fn schedule_wait(when: &hatchling_core::ScheduleSpec, now: i64) -> i64 {
 /// so a once is for the address the owner saw. A denial is the site's:
 /// its fingerprint names the site alone.
 #[must_use]
-pub fn site_action(site: &str, page: &str) -> serde_json::Value {
-    json!({ "format": 2, "op": "web.visit", "site": site, "page": page })
+pub fn site_action(site: &str, page: &str, before: Option<&str>) -> serde_json::Value {
+    let mut action = json!({ "format": 2, "op": "web.visit", "site": site, "page": page });
+    if let (Some(before), Some(fields)) = (before, action.as_object_mut()) {
+        fields.insert(String::from("before"), json!(before));
+    }
+    action
 }
 
 /// The confirmation the owner is shown for reading `site`: the broker's
 /// fields first, then the agent's words.
-fn site_confirmation(
-    site: &str,
-    url: &str,
-    reason: &str,
-    led: Option<(&str, usize)>,
-    visit: bool,
-    warning: Option<&str>,
-    requested: &Requested,
-) -> ConfirmationRequest {
+fn site_confirmation(ask: &SiteAsk<'_>, requested: &Requested) -> ConfirmationRequest {
+    let SiteAsk {
+        site,
+        url,
+        reason,
+        led,
+        visit,
+        warning,
+        before,
+        standing: _,
+    } = *ask;
     let offers = |scope| requested.scopes.contains(&scope);
     let field = |label: &str, value: &str, source: FieldSource| ConfirmationField {
         label: label.to_owned(),
@@ -990,6 +1020,9 @@ fn site_confirmation(
             ];
             if let Some(warning) = warning {
                 fields.push(field("Warning", warning, FieldSource::Broker));
+            }
+            if let Some(before) = before {
+                fields.push(field("Before it asked", before, FieldSource::Broker));
             }
             fields.extend([
                 field(
@@ -1852,6 +1885,7 @@ mod tests {
                     standing: false,
                     visit: false,
                     warning: None,
+                    before: None,
                 },
                 "t1",
                 100,
@@ -2190,6 +2224,146 @@ mod tests {
         assert_ne!(other.digest, requested.digest);
     }
 
+    /// What a site card says of a run that had read a page (WO-065).
+    const READ_A_PAGE: &str =
+        "it had read from outside: a web page. What it read could be steering this request.";
+
+    /// Asking to read `url` on `https://a.example`, the run having read
+    /// `before`.
+    const fn asking_after<'a>(url: &'a str, before: Option<&'a str>) -> SiteAsk<'a> {
+        SiteAsk {
+            site: "https://a.example",
+            url,
+            reason: "to read it",
+            led: None,
+            standing: false,
+            visit: false,
+            warning: None,
+            before,
+        }
+    }
+
+    /// WO-065: a site card says what the run had read from outside before
+    /// it asked, among the broker's fields. The same page asked again after
+    /// the run read more is the same request, revised and put to the owner
+    /// again; another page waits its turn, as before.
+    #[test]
+    fn a_site_card_says_what_the_run_had_read_and_is_revised_when_it_read_more() {
+        let board = empty();
+        let bus = Arc::new(Bus::starting_at(1));
+        board.attach(Arc::clone(&bus));
+        let clean = board
+            .propose_site(&asking_after("https://a.example/x", None), "t65", 100)
+            .unwrap();
+        assert!(clean.new);
+        let again = board
+            .propose_site(&asking_after("https://a.example/x", None), "t65", 100)
+            .unwrap();
+        assert_eq!(
+            (again.id.as_str(), again.revision, again.new),
+            (clean.id.as_str(), 1, false)
+        );
+        assert_eq!(
+            board.propose_site(
+                &asking_after("https://a.example/y", Some(READ_A_PAGE)),
+                "t65",
+                100
+            ),
+            Err(Refusal::QueueFull),
+            "another page waits its turn"
+        );
+        let marked = board
+            .propose_site(
+                &asking_after("https://a.example/x", Some(READ_A_PAGE)),
+                "t65",
+                101,
+            )
+            .unwrap();
+        assert_eq!(
+            (marked.id.as_str(), marked.revision, marked.new),
+            (clean.id.as_str(), 2, true),
+            "the same request, revised"
+        );
+        assert_ne!(marked.digest, clean.digest);
+        let same = board
+            .propose_site(
+                &asking_after("https://a.example/x", Some(READ_A_PAGE)),
+                "t65",
+                101,
+            )
+            .unwrap();
+        assert_eq!((same.revision, same.new), (2, false));
+        let cards = confirmations(&bus);
+        let [first, second] = cards.as_slice() else {
+            unreachable!("the revision is put to the owner: {cards:?}");
+        };
+        assert!(
+            !first
+                .fields
+                .iter()
+                .any(|field| field.label == "Before it asked"),
+            "a clean run's card has no mark"
+        );
+        assert_eq!(
+            second.fields.get(2).map(|field| (
+                field.label.as_str(),
+                field.value.as_str(),
+                field.source
+            )),
+            Some(("Before it asked", READ_A_PAGE, FieldSource::Broker))
+        );
+        assert_eq!(
+            (second.revision, second.digest.as_str()),
+            (2, marked.digest.as_str())
+        );
+    }
+
+    /// WO-065: the owner's decision is bound to the mark. A decision on the
+    /// card as it was before the run read more is refused, and the yes to
+    /// the card with it is found only by the ask with it.
+    #[test]
+    fn a_decision_on_a_site_card_is_bound_to_what_the_run_had_read() {
+        let board = empty();
+        let clean = board
+            .propose_site(&asking_after("https://a.example/x", None), "t65b", 100)
+            .unwrap();
+        let marked = board
+            .propose_site(
+                &asking_after("https://a.example/x", Some(READ_A_PAGE)),
+                "t65b",
+                101,
+            )
+            .unwrap();
+        assert_eq!(
+            board.decide(&clean.id, 1, &clean.digest, Decision::Approve, 102),
+            Err(DecisionRejection::StaleRevision),
+            "the card without the mark"
+        );
+        assert_eq!(
+            board.decide(&clean.id, 2, &clean.digest, Decision::Approve, 102),
+            Err(DecisionRejection::StaleRevision),
+            "the digest without the mark"
+        );
+        assert_eq!(
+            board.decide(&marked.id, 2, &marked.digest, Decision::Approve, 102),
+            Ok(State::Approved)
+        );
+        let found = |before| {
+            board.approvals().find(
+                "t65b",
+                &site_action("https://a.example", "https://a.example/x", before),
+                State::Approved,
+            )
+        };
+        assert_eq!(found(Some(READ_A_PAGE)), Some(marked.id));
+        assert_eq!(found(None), None, "a clean ask doesn't find it");
+        assert_eq!(
+            found(Some("it had read from outside: messages.")),
+            None,
+            "nor one that read something else"
+        );
+    }
+
     /// A site is asked with what it allows, can be approved for the
     /// session, and is never the worker's: not queued, and left approved
     /// for the session that asked when the worker is handed it (WO-028).
@@ -2206,6 +2380,7 @@ mod tests {
             standing: false,
             visit: false,
             warning: None,
+            before: None,
         };
         let site = board
             .propose_site(&ask("https://a.example/x", "to read it"), "t1", 100)
@@ -2275,8 +2450,16 @@ mod tests {
             Err(DecisionRejection::NotOffered)
         );
         assert_eq!(
-            site_action("https://a.example", "https://a.example/x"),
+            site_action("https://a.example", "https://a.example/x", None),
             json!({ "format": 2, "op": "web.visit", "site": "https://a.example", "page": "https://a.example/x" })
+        );
+        assert_eq!(
+            site_action(
+                "https://a.example",
+                "https://a.example/x",
+                Some("it had read")
+            ),
+            json!({ "format": 2, "op": "web.visit", "site": "https://a.example", "page": "https://a.example/x", "before": "it had read" })
         );
     }
 
@@ -2295,12 +2478,16 @@ mod tests {
             grant_key: Some(String::from("web.visit:https://a.example")),
         };
         let request = site_confirmation(
-            "https://a.example",
-            "https://a.example/x",
-            "to read it",
-            None,
-            false,
-            None,
+            &SiteAsk {
+                site: "https://a.example",
+                url: "https://a.example/x",
+                reason: "to read it",
+                led: None,
+                standing: false,
+                visit: false,
+                warning: None,
+                before: None,
+            },
             &requested,
         );
         assert_eq!(
@@ -2355,12 +2542,16 @@ mod tests {
         // browser's is the visit.
         let allows = |visit: bool| {
             site_confirmation(
-                "https://a.example",
-                "https://a.example/x",
-                "to read it",
-                None,
-                visit,
-                None,
+                &SiteAsk {
+                    site: "https://a.example",
+                    url: "https://a.example/x",
+                    reason: "to read it",
+                    led: None,
+                    standing: false,
+                    visit,
+                    warning: None,
+                    before: None,
+                },
                 &requested,
             )
             .fields
@@ -2394,12 +2585,16 @@ mod tests {
             grant_key: Some(String::from("web.visit:https://a.example")),
         };
         let card = site_confirmation(
-            "https://a.example",
-            "https://a.example/x",
-            "to read it",
-            None,
-            false,
-            None,
+            &SiteAsk {
+                site: "https://a.example",
+                url: "https://a.example/x",
+                reason: "to read it",
+                led: None,
+                standing: false,
+                visit: false,
+                warning: None,
+                before: None,
+            },
             &standing,
         );
         assert_eq!(card.scopes, standing.scopes);
