@@ -1,1 +1,7 @@
-- **When a site is refused or still waiting for the owner, the agent is told what to do next** (part of [#946](https://github.com/undergroundrap/hatchling/issues/946)). A site waiting for the owner told the agent to fetch or open it "again later", which invited the same call straight away, and a site the owner or the operator refused said only that. Now each says the next step. A waiting site: don't ask for it again now, do the rest of the task without it, and ask once more only if the task still needs it. A site the operator refuses or the owner said no to: don't try it again, and carry on without it. A site that couldn't be put to the owner: don't try it again in this run, and say in the answer that it needs the owner's yes.
+- **When a site is refused or still waiting for the owner, the agent is told what to do next** (part of [#946](https://github.com/undergroundrap/hatchling/issues/946)). A site waiting for the owner told the agent to fetch or open it "again later", which invited the same call straight away. A site the owner didn't decide on in time told it to ask again, and a refusal by the owner or the operator said only that. Now each says the next step:
+  - **Waiting for the owner:** don't ask again now. Do the rest of the task without it, ask once more only if the task still needs it, and say in the answer if it's still waiting.
+  - **Not decided in time:** carry on without it, and ask once more only if the task still needs it.
+  - **Refused by the owner or the operator:** don't try it again. Carry on without it, and say it was refused.
+  - **Couldn't be put to the owner:** don't try it again in this run, and say it needs the owner's yes.
+
+  The browser's words fit a step on a page as well as a site, since the owner is asked about both.

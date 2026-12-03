@@ -1522,9 +1522,7 @@ fn open(
         Err(refusal) => return refused(&refusal.to_string()),
     };
     if config.web.refuses(url.origin().host()) {
-        return refused(
-            "the operator refuses this site: don't try it again; carry on without it, and say it's refused",
-        );
+        return refused(crate::web_ops::OPERATOR_REFUSES);
     }
     if let Some(reason) = crate::web_ops::held_secret_in_address(config, keys, web, &url) {
         return refused(&reason);
@@ -1761,9 +1759,7 @@ fn allow_site(
         );
     };
     if config.web.refuses(url.origin().host()) {
-        return refused(
-            "the operator refuses this site: don't try it again; carry on without it, and say it's refused",
-        );
+        return refused(crate::web_ops::OPERATOR_REFUSES);
     }
     let yes = match crate::web_ops::allow(config, keys, web, &url, reason, true) {
         Ok(yes) => yes,
@@ -4689,7 +4685,7 @@ mod tests {
             (
                 allow("blocked.example:443"),
                 refused(
-                    "the operator refuses this site: don't try it again; carry on without it, and say it's refused",
+                    "the operator refuses this site. Don't try it again: carry on without it, and say it's refused",
                 ),
             ),
             (
@@ -5388,7 +5384,7 @@ mod tests {
             ),
             (
                 open("https://blocked.example/"),
-                "the operator refuses this site: don't try it again; carry on without it, and say it's refused",
+                "the operator refuses this site. Don't try it again: carry on without it, and say it's refused",
             ),
             (
                 BrowserOp::Open {

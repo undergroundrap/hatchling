@@ -64,6 +64,11 @@ pub const MAX_REASON_CHARS: usize = 500;
 pub const MAX_REDIRECTS: usize = 5;
 
 /// How often a waiting session looks at the owner's decision.
+/// What the model is told of a site the operator refuses, by the web and
+/// the browser alike.
+pub(crate) const OPERATOR_REFUSES: &str =
+    "the operator refuses this site. Don't try it again: carry on without it, and say it's refused";
+
 const POLL: Duration = Duration::from_millis(200);
 
 /// The vault secret holding the search provider's key. The egress
@@ -447,9 +452,7 @@ fn fetch(
         Err(refusal) => return refused(refusal.to_string()),
     };
     if config.web.refuses(url.origin().host()) {
-        return refused(String::from(
-            "the operator refuses this site: don't try it again; carry on without it, and say it's refused",
-        ));
+        return refused(String::from(OPERATOR_REFUSES));
     }
     if let Some(reason) = held_secret_in_address(config, keys, web, &url) {
         return refused(reason);
@@ -985,11 +988,11 @@ pub(crate) mod tests {
             ),
             (
                 "https://blocked.example/",
-                "the operator refuses this site: don't try it again; carry on without it, and say it's refused",
+                "the operator refuses this site. Don't try it again: carry on without it, and say it's refused",
             ),
             (
                 "https://deep.blocked.example/x",
-                "the operator refuses this site: don't try it again; carry on without it, and say it's refused",
+                "the operator refuses this site. Don't try it again: carry on without it, and say it's refused",
             ),
         ] {
             let answer;
