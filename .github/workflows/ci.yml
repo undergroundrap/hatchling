@@ -526,7 +526,7 @@ jobs:
           rm -rf "$RUNNER_TEMP/release-older"
           cp -R "$RUNNER_TEMP/release" "$RUNNER_TEMP/release-older"
           printf '#!/bin/sh\necho "hatchling-broker 0.0.1"\n' > "$RUNNER_TEMP/release-older/hatchling-broker-x86_64-unknown-linux-gnu"
-          (cd "$RUNNER_TEMP/release-older" && for file in *; do [ "$file" = SHA256SUMS ] || sha256sum -- "$file"; done > SHA256SUMS)
+          (cd "$RUNNER_TEMP/release-older" && sums=$(for file in *; do [ "$file" = SHA256SUMS ] || sha256sum -- "$file"; done) && printf '%s\n' "$sums" > SHA256SUMS)
           if sudo sh "$RUNNER_TEMP/release-installer/scripts/install.sh" --from "$RUNNER_TEMP/release-older" --unverified --keep-model < /dev/null > "$RUNNER_TEMP/install-older.log" 2>&1; then exit 1; fi
           cat "$RUNNER_TEMP/install-older.log"
           grep -q "these files are Hatchling 0.0.1, older than" "$RUNNER_TEMP/install-older.log"
@@ -546,7 +546,7 @@ jobs:
             rm -rf "$1"
             cp -R "$RUNNER_TEMP/release" "$1"
             cp "$RUNNER_TEMP/room-image/$image".* "$1/"
-            (cd "$1" && for file in *; do [ "$file" = SHA256SUMS ] || sha256sum -- "$file"; done > SHA256SUMS)
+            (cd "$1" && sums=$(for file in *; do [ "$file" = SHA256SUMS ] || sha256sum -- "$file"; done) && printf '%s\n' "$sums" > SHA256SUMS)
           }
           mkdir "$RUNNER_TEMP/room-image"
           head -c 4194304 /dev/urandom > "$RUNNER_TEMP/room-image/$image.squashfs"
