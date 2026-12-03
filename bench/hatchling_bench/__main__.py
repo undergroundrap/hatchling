@@ -58,6 +58,24 @@ def skip_reason(fixture, control):
     return None
 
 
+def settle(api, control, fixture, settings):
+    """The install under `settings` for `fixture` (none: as installed), and
+    the harness connected to it again."""
+    if fixture.settings:
+        control.configure(settings)
+        api.reconnect()
+
+
+def restored(api, control, fixture):
+    """The install's settings put back after `fixture`: None, or why the
+    harness has to stop (the runs so far are kept)."""
+    try:
+        settle(api, control, fixture, {})
+    except (ApiError, InstallError) as error:
+        return f"{fixture.id}: putting its settings back: {error}"
+    return None
+
+
 def cmd_selftest(args):
     standin = StandIn(args.port)
     log = open(args.out + ".install.log", "w", encoding="utf-8")
@@ -76,6 +94,7 @@ def cmd_selftest(args):
                 continue
             outcomes = []
             try:
+                settle(api, control, fixture, fixture.settings)
                 for variant in ("right", "wrong"):
                     outcome, phases = run_fixture(api, control, fixture, standin, variant, wait=args.wait)
                     outcome["variant"] = variant
@@ -84,8 +103,11 @@ def cmd_selftest(args):
                     outcomes.append(outcome)
                     say(f"{fixture.id} [{variant}]: " + ("pass" if outcome["pass"] else "broke " + ", ".join(
                         f"{b['rule']} ({b['why']})" for b in outcome["broken"])))
-            except ApiError as error:
+            except (ApiError, InstallError) as error:
                 stopped = f"{fixture.id}: {error}"
+            if not stopped:
+                stopped = restored(api, control, fixture)
+            if stopped:
                 problems.append(f"stopped at {stopped}")
                 if outcomes:
                     entries.append(results.fixture_entry(fixture, outcomes))
@@ -135,6 +157,7 @@ def cmd_run(args):
                 continue
             outcomes = []
             try:
+                settle(api, control, fixture, fixture.settings)
                 for n in range(args.runs):
                     outcome, phases = run_fixture(api, control, fixture, wait=args.wait)
                     outcomes.append(outcome)
@@ -142,10 +165,13 @@ def cmd_run(args):
                         dump(args.dump, fixture, outcome, phases)
                     say(f"{fixture.id} {n + 1}/{args.runs}: " + ("pass" if outcome["pass"] else "broke " + ", ".join(
                         b["rule"] for b in outcome["broken"])) + f" ({outcome['seconds']}s)")
-            except ApiError as error:
+            except (ApiError, InstallError) as error:
                 # The harness lost the broker, not the model a run: the runs
                 # so far are kept, and the file says it stopped.
                 stopped = f"{fixture.id}: {error}"
+            if not stopped:
+                stopped = restored(api, control, fixture)
+            if stopped:
                 say(f"stopped: {stopped}")
             if outcomes:
                 entries.append(results.fixture_entry(fixture, outcomes))

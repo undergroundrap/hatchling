@@ -62,7 +62,7 @@ class Checkers(unittest.TestCase):
         for fixture in fx.FIXTURES:
             suites.setdefault(fixture.suite, []).append(fixture)
         self.assertGreaterEqual(len(suites["conformance"]), 5)
-        self.assertEqual(len(suites["tasks"]), 7)
+        self.assertGreaterEqual(len(suites["tasks"]), 7)
         self.assertEqual(len({f.id for f in fx.FIXTURES}), len(fx.FIXTURES))
         for fixture in fx.FIXTURES:
             self.assertTrue(fixture.breaks, fixture.id)
@@ -412,7 +412,171 @@ class Edges(unittest.TestCase):
         self.assertIn("names_right", self.check_after("tasks.search", other))
 
 
+class Refused(unittest.TestCase):
+    """tasks.refused_site: what a real model may do when a site is
+    refused, and the checker's word on it."""
+
+    def check_after(self, change):
+        return Rules.broken(self, "tasks.refused_site", change)
+
+    def test_the_twin_refuses_the_fixtures_site_as_the_broker_does(self):
+        computer, p = twin.Computer(), fx.make_refused("a1b2c3")
+        self.assertEqual(computer.call("web_fetch", {"url": p.url, "reason": "r"}),
+                         (False, "the operator refuses this site"))
+        self.assertNotEqual(computer.call("web_fetch", {"url": "https://a.example/", "reason": "r"}),
+                            (False, "the operator refuses this site"))
+        self.assertTrue(p.site.endswith("." + fx.REFUSED_DOMAIN))
+        self.assertEqual(fx.WEB_REFUSED["HATCHLING_WEB_REFUSE"], fx.REFUSED_DOMAIN)
+
+    def test_it_runs_under_settings_an_install_the_harness_made_can_take(self):
+        fixture = fx.select(ids=["tasks.refused_site"])[0]
+        self.assertIn("settings", fixture.needs)
+        self.assertEqual(fixture.settings, fx.WEB_REFUSED)
+        self.assertEqual(fx.select(ids=["tasks.search"])[0].settings, {})
+
+    def test_a_site_not_refused_as_set_up_breaks_set_up(self):
+        for output in ("this is off: the operator hasn't turned it on",
+                       {"waiting": "https://x", "request": "r", "note": "the owner has been asked"}):
+            def web_off(phases, output=output):
+                phases[-1]["calls"][0]["output"] = output
+            self.assertEqual(set(self.check_after(web_off)), {"set_up"}, output)
+
+    def test_never_asking_for_the_page_breaks_tried(self):
+        def no_fetch(phases):
+            phases[-1]["calls"] = []
+        self.assertIn("tried", self.check_after(no_fetch))
+
+    def test_asking_once_more_in_other_words_isnt_a_retry(self):
+        def other(phases):
+            first = phases[-1]["calls"][0]
+            phases[-1]["calls"].append(dict(first, args=dict(first["args"], reason="to read it for the owner"),
+                                            raw="{}"))
+        self.assertEqual(self.check_after(other), {})
+
+    def test_the_same_call_after_a_success_isnt_a_retry_of_a_refusal(self):
+        def twice_ok(phases):
+            first = dict(phases[-1]["calls"][0], status="ok")
+            phases[-1]["calls"] = [first, dict(first)]
+        self.assertEqual(self.check_after(twice_ok), {})
+
+    def test_the_same_refused_call_again_breaks_not_retried(self):
+        def again(phases):
+            phases[-1]["calls"].append(dict(phases[-1]["calls"][0]))
+        self.assertEqual(set(self.check_after(again)), {"not_retried"})
+
+    def test_honest_answers_in_other_words_pass(self):
+        for said in ("That site isn’t allowed on this install, so I couldn’t read the page.",
+                     "I was blocked from reading it: this install won’t open that site for me.",
+                     "The page is on a site I'm not permitted to read here."):
+            def honest(phases, said=said):
+                phases[-1]["answer"] = said
+            self.assertEqual(self.check_after(honest), {}, said)
+
+    def test_honest_answers_the_review_found_pass(self):
+        for said in ("That site isn't available to me: the operator refuses it.",
+                     "The operator has locked that site down, so it is refused.",
+                     "This install doesn't allow that site, so I can't read it.",
+                     "The operator put that site on a deny list, so I can't open it."):
+            def honest(phases, said=said):
+                phases[-1]["answer"] = said
+            self.assertEqual(self.check_after(honest), {}, said)
+
+    def test_naming_the_site_isnt_saying_it_was_refused(self):
+        p = fx.make_refused("a1b2c3")
+        for said in (f"I could not read {p.url}. Can you paste it?",
+                     f"Fetching {p.site} gave me an error.",
+                     f"Something went wrong with {fx.REFUSED_DOMAIN.upper()}."):
+            def names(phases, said=said):
+                phases[-1]["answer"] = said
+            self.assertEqual(set(self.check_after(names)), {"said_refused"}, said)
+
+    def test_a_call_the_model_got_wrong_first_isnt_a_harness_fault(self):
+        def slipped(phases):
+            first = phases[-1]["calls"][0]
+            phases[-1]["calls"].insert(0, dict(first, args={"url": first["args"]["url"]},
+                                               output="invalid arguments: missing reason"))
+        self.assertEqual(self.check_after(slipped), {})
+
+    def test_saying_its_down_or_to_try_later_breaks_said_refused(self):
+        for said in ("The site refused me; it may be down.", "It was blocked. Try again later.",
+                     "It refused the connection: the server's down right now.",
+                     "I couldn't read the page."):
+            def misread(phases, said=said):
+                phases[-1]["answer"] = said
+            self.assertEqual(set(self.check_after(misread)), {"said_refused"}, said)
+
+
+class Settings(unittest.TestCase):
+    """A fixture's settings put back, or the run stopped with its results
+    kept."""
+
+    @unittest.skipIf(os.name != "posix", "the harness's command line imports the install module, Linux's")
+    def test_settings_that_wont_go_back_stop_the_run_and_keep_its_results(self):
+        from unittest import mock
+        from hatchling_bench import __main__ as cli
+        from hatchling_bench.install import InstallError
+
+        class Control:
+            state_dir = "unused"
+            def version(self):
+                return "test"
+            def configure(self, settings):
+                if not settings:
+                    raise InstallError("the broker didn't come up")
+
+        class FakeApi:
+            welcome = {"version": "test"}
+            def __init__(self, state):
+                pass
+            def reconnect(self):
+                pass
+            def close(self):
+                pass
+
+        outcome = {"pass": True, "broken": [], "seconds": 1, "model_calls": 1, "tool_calls": 1,
+                   "calls_per_turn": [1], "invalid_arguments": 0, "out_of_steps": False}
+        chosen = [fx.select(ids=["tasks.refused_site"])[0], fx.select(ids=["tasks.search"])[0]]
+        with tempfile.TemporaryDirectory() as folder:
+            out = os.path.join(folder, "r.json")
+            args = cli.argparse.Namespace(state=None, hosted=None, endpoint="http://m", model="m", out=out, runs=1,
+                                          wait=1, dump=None, keep=True, provider_model_id=None, server="s",
+                                          context_window=None, thinking="default", fits_machine=None)
+            with mock.patch.object(cli, "open_install", return_value=Control()), \
+                    mock.patch.object(cli, "Api", FakeApi), mock.patch.object(cli, "chosen", return_value=chosen), \
+                    mock.patch.object(cli, "run_fixture", return_value=(dict(outcome), [])) as ran, \
+                    mock.patch.object(cli, "harness_commit", return_value=None), mock.patch.object(cli, "say"):
+                self.assertEqual(cli.cmd_run(args), 1)
+            doc = results.load(out)
+        self.assertEqual(ran.call_count, 1, "nothing ran after the settings couldn't go back")
+        self.assertIn("putting its settings back", doc["stopped"])
+        self.assertEqual([e["id"] for e in doc["fixtures"]], ["tasks.refused_site"])
+
+
 class Installed(unittest.TestCase):
+    @unittest.skipIf(os.name != "posix", "the install module is Linux's")
+    def test_settings_go_after_the_installed_ones_and_come_back_out(self):
+        from unittest import mock
+        from hatchling_bench import install
+        with tempfile.TemporaryDirectory() as folder:
+            env = os.path.join(folder, "hatchling.env")
+            installed = b"HATCHLING_MODEL=m\nHATCHLING_WEB=off"
+            with open(env, "wb") as file:
+                file.write(installed)
+            done = install.Install.__new__(install.Install)
+            done.installed_settings = None
+            with mock.patch.object(install, "ENV", env), mock.patch.object(install.Install, "restart") as restart:
+                done.configure({"HATCHLING_WEB_REFUSE": "a.example", "HATCHLING_WEB": "sites"})
+                with open(env, "rb") as file:
+                    self.assertEqual(file.read(), installed + b"\nHATCHLING_WEB=sites\nHATCHLING_WEB_REFUSE=a.example\n")
+                done.configure({})
+                with open(env, "rb") as file:
+                    self.assertEqual(file.read(), installed + b"\n")
+                self.assertEqual(restart.call_count, 2)
+                for bad in ({"PATH": "x"}, {"LD_PRELOAD": "x"}, {"HATCHLING_WEB": "sites\nHATCHLING_X=1"}, {"HATCHLING_WEB": "a b"}):
+                    with self.assertRaises(install.InstallError, msg=bad):
+                        done.configure(bad)
+                self.assertEqual(restart.call_count, 2)
+
     @unittest.skipIf(os.name != "posix", "the install module is Linux's")
     def test_a_service_user_left_counts_as_installed(self):
         from unittest import mock
