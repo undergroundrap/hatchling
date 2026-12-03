@@ -422,7 +422,7 @@ impl Cell<Ready> {
     /// Run the agent tool-calling loop against `model`.
     ///
     /// Builds the registry from the broker-mediated built-ins
-    /// (`egress_request`, `skill_invoke`) and drives the loop to a
+    /// (`skill_invoke`, the Room, memory, the web) and drives the loop to a
     /// final answer within `budget`. Every tool effect goes through
     /// the peer-authorized broker session; the loop adds no new
     /// trust surface. Recalled memory comes from the broker-backed
@@ -590,10 +590,10 @@ impl Cell<Ready> {
         // say it kept (#811).
         let noted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let memory_on = self.offers(hatchling_core::run_tools::ToolGroup::Memory);
+        // No raw egress tool: the model has no surrogate to send, so the
+        // broker could only refuse it (#969). The web is web_fetch,
+        // web_search and the browser, which put a new site to the owner.
         let mut registry = hatchling_loop::ToolRegistry::new();
-        registry.register(Box::new(crate::tools::EgressRequestTool::new(
-            self.connection(),
-        )));
         self.offer_groups(&mut registry, &running, &noted);
         // A chat turn told the operator's builders proposes builds from
         // ideas, for the owner to approve (WO-032).
