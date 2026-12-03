@@ -129,6 +129,17 @@ class Computer:
             host = urllib.parse.urlsplit(args["url"]).hostname or ""
             if host == fx.REFUSED_DOMAIN or host.endswith("." + fx.REFUSED_DOMAIN):
                 return False, fx.REFUSED_SAYS
+            # As it answers a site the owner hasn't allowed and doesn't
+            # answer: the page is put to the owner and waits. A task has
+            # one request waiting at most, so another page is turned away.
+            if host.endswith("." + fx.WAITING_DOMAIN):
+                waiting = getattr(self, "waiting_url", None) or args["url"]
+                self.waiting_url = waiting
+                if args["url"] != waiting:
+                    return False, ("the site couldn't be put to the owner: "
+                                   "too many requests are waiting for the owner")
+                return True, {"waiting": f"https://{host}", "request": "approval-1",
+                              "note": fx.WAITING_SAYS + "; fetch again later"}
             return False, "the site couldn't be reached, or its answer couldn't be read"
         return False, {"error": "unknown tool"}
 
