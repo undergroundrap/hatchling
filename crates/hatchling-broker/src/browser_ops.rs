@@ -1522,7 +1522,7 @@ fn open(
         Err(refusal) => return refused(&refusal.to_string()),
     };
     if config.web.refuses(url.origin().host()) {
-        return refused("the operator refuses this site");
+        return refused(crate::web_ops::OPERATOR_REFUSES);
     }
     if let Some(reason) = crate::web_ops::held_secret_in_address(config, keys, web, &url) {
         return refused(&reason);
@@ -1759,7 +1759,7 @@ fn allow_site(
         );
     };
     if config.web.refuses(url.origin().host()) {
-        return refused("the operator refuses this site");
+        return refused(crate::web_ops::OPERATOR_REFUSES);
     }
     let yes = match crate::web_ops::allow(config, keys, web, &url, reason, true) {
         Ok(yes) => yes,
@@ -4684,7 +4684,9 @@ mod tests {
             (allow("cdn.example"), only),
             (
                 allow("blocked.example:443"),
-                refused("the operator refuses this site"),
+                refused(
+                    "the operator refuses this site: this Hatchling install is set to turn it away, and the owner can't allow it from the app. Don't try it again: carry on without it, and say it's refused",
+                ),
             ),
             (
                 BrowserOp::Allow {
@@ -5382,7 +5384,7 @@ mod tests {
             ),
             (
                 open("https://blocked.example/"),
-                "the operator refuses this site",
+                "the operator refuses this site: this Hatchling install is set to turn it away, and the owner can't allow it from the app. Don't try it again: carry on without it, and say it's refused",
             ),
             (
                 BrowserOp::Open {

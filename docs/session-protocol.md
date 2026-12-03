@@ -189,7 +189,7 @@ A page read through the broker, from a site the owner allows (WO-028).
     `WebHit { title, url, snippet }`, the provider's words;
   - `Redirect { to }`: a redirect to another site, not followed;
   - `Waiting { site, request }`: the owner has been asked and hasn't
-    decided; fetch again later;
+    decided yet, and the agent is told to carry on without it;
   - `Denied { site }`, `Expired { site }`: the owner said no, or didn't
     decide in time;
   - `Unasked { reason }`: the site couldn't be put to the owner

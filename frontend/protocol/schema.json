@@ -1813,7 +1813,7 @@
           "type": "object"
         },
         {
-          "description": "The site isn't allowed yet. The owner has been asked in the app and\nhasn't decided: open it again later.",
+          "description": "The site isn't allowed yet. The owner has been asked in the app and\nhasn't decided yet: the agent is told to carry on without it.",
           "properties": {
             "request": {
               "description": "The approval request.",
@@ -1854,7 +1854,7 @@
           "type": "object"
         },
         {
-          "description": "The owner didn't decide in time: open it again to ask again.",
+          "description": "The owner didn't decide in time.",
           "properties": {
             "result": {
               "const": "expired",
@@ -18636,7 +18636,7 @@
           "type": "object"
         },
         {
-          "description": "The site isn't allowed yet. The owner has been asked in the app and\nhasn't decided: fetch again later.",
+          "description": "The site isn't allowed yet. The owner has been asked in the app and\nhasn't decided yet: the agent is told to carry on without it.",
           "properties": {
             "request": {
               "description": "The approval request.",
@@ -18677,7 +18677,7 @@
           "type": "object"
         },
         {
-          "description": "The owner didn't decide in time: fetch again to ask again.",
+          "description": "The owner didn't decide in time.",
           "properties": {
             "result": {
               "const": "expired",
