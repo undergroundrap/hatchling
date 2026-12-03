@@ -1833,7 +1833,7 @@ fn typed_secret(
 
 /// What the agent is told when the page changed while the owner decided
 /// on an act there: the yes was for the page as it was.
-const CHANGED_SINCE: &str = "the page changed while the owner decided, so nothing was done: look at the page again, and ask again";
+const CHANGED_SINCE: &str = "the page changed while the owner decided, so nothing was done. Look at the page again, and ask for it once more only if it still needs doing: the owner is then shown the page as it is now";
 
 /// A field of the broker's own words.
 fn broker_field(label: &str, value: &str) -> ConfirmationField {
@@ -1935,7 +1935,7 @@ fn owner_approves(
         requested.id
     };
     let Some((_, claim)) = board.approvals().claim(&id) else {
-        return Some(refused("the owner's approval was already used: ask again"));
+        return Some(refused(crate::web_ops::APPROVAL_GONE));
     };
     claim.succeeded();
     None
@@ -2974,6 +2974,17 @@ mod tests {
     /// it's looked at again just before, and when the element by that
     /// number is another, or the page is, nothing is done. On the page as
     /// it was, the act is made.
+    /// What the agent is told when the page changed while the owner
+    /// decided: nothing was done, and one more ask shows the owner the
+    /// page as it is now (#972).
+    #[test]
+    fn what_the_agent_is_told_when_the_page_changed() {
+        assert_eq!(
+            CHANGED_SINCE,
+            "the page changed while the owner decided, so nothing was done. Look at the page again, and ask for it once more only if it still needs doing: the owner is then shown the page as it is now"
+        );
+    }
+
     #[test]
     fn an_act_allowed_is_made_only_on_the_page_the_owner_was_shown() {
         let (config, scratch, keys, _profile) =

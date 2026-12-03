@@ -63,11 +63,20 @@ pub const MAX_REASON_CHARS: usize = 500;
 /// The most redirects on one site a read follows.
 pub const MAX_REDIRECTS: usize = 5;
 
-/// How often a waiting session looks at the owner's decision.
+/// What the model is told when the owner's yes, or their request, was
+/// used by another call or withdrawn before this call could use it
+/// (#972). Another call of the task's, the same as this one, may have
+/// claimed it and gone ahead, or the owner revoked it. Neither is put to
+/// the owner again: one more try could repeat a step another call made,
+/// or ask the owner straight after they took their yes back. The web and
+/// the browser alike, for a site or a step on a page.
+pub(crate) const APPROVAL_GONE: &str = "the owner's yes for this was used by another call, or withdrawn, before this call could use it, so it didn't go ahead. Don't try it again in this run: carry on without it, and say so";
+
 /// What the model is told of a site the operator refuses, by the web and
 /// the browser alike.
 pub(crate) const OPERATOR_REFUSES: &str = "the operator refuses this site: this Hatchling install is set to turn it away, and the owner can't allow it from the app. Don't try it again: carry on without it, and say it's refused";
 
+/// How often a waiting session looks at the owner's decision.
 const POLL: Duration = Duration::from_millis(200);
 
 /// The vault secret holding the search provider's key. The egress
@@ -631,9 +640,7 @@ pub(crate) fn allow(
     // approval, unless the owner gave it after.
     let seen = web.revokes_taken(config);
     let Some((_, claim)) = board.approvals().claim(&id) else {
-        return Err(refused(String::from(
-            "the site's approval was already used: fetch again to ask again",
-        )));
+        return Err(refused(String::from(APPROVAL_GONE)));
     };
     claim.succeeded();
     match decision {
@@ -736,9 +743,7 @@ pub(crate) fn decided(
                 | State::OutcomeUnknown
                 | State::Withdrawn,
             ) => {
-                return Err(refused(String::from(
-                    "the site's approval is no longer open: fetch again to ask again",
-                )));
+                return Err(refused(String::from(APPROVAL_GONE)));
             }
         }
     }
@@ -1265,10 +1270,19 @@ pub(crate) mod tests {
                 site: site.to_owned()
             })
         );
-        assert!(matches!(
+        // A request that is gone, or already used, isn't put to the owner
+        // again (#972).
+        let closed = || {
+            Err(WebResult::Refused {
+                reason: String::from(
+                    "the owner's yes for this was used by another call, or withdrawn, before this call could use it, so it didn't go ahead. Don't try it again in this run: carry on without it, and say so",
+                ),
+            })
+        };
+        assert_eq!(
             decided(&board, "approval-none", site, Duration::from_secs(5)),
-            Err(WebResult::Refused { .. })
-        ));
+            closed()
+        );
         let board = crate::approval_board::board(&web_config("approved"));
         let yes = board
             .propose_site(&asking(site, "https://a.example/"), "t", 0)
@@ -1279,10 +1293,7 @@ pub(crate) mod tests {
         assert_eq!(decided(&board, &yes.id, site, Duration::ZERO), Ok(()));
         let (_, claim) = board.approvals().claim(&yes.id).unwrap();
         claim.succeeded();
-        assert!(matches!(
-            decided(&board, &yes.id, site, Duration::ZERO),
-            Err(WebResult::Refused { .. })
-        ));
+        assert_eq!(decided(&board, &yes.id, site, Duration::ZERO), closed());
     }
 
     /// A redirect on the site is followed, up to the bound; one to another
