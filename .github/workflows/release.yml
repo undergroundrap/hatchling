@@ -50,6 +50,8 @@ on:
       - scripts/release-*.sh
       - scripts/room-image*
       - scripts/room-installer-proof.sh
+      # The evaluation harness, whose self-test installs this release.
+      - bench/**
       - crates/hatchling-browser/**
       - crates/hatchling-room/**
       - crates/hatchling-core/**
@@ -434,6 +436,88 @@ jobs:
           path: builds/room-build-a/
           if-no-files-found: error
           compression-level: 0
+
+  bench:
+    # WO-045: the evaluation harness proves its own checkers against this
+    # release, installed as a person installs it (install.sh, systemd, the
+    # verified Room image) on a throwaway runner. A scripted stand-in model
+    # does each fixture right, which must pass, and makes each fixture's
+    # mistake, which must break exactly that fixture's rules. No model key
+    # and no real model: those runs are by hand (docs/bench.md).
+    name: evaluation harness self-test
+    needs: [build, ui, room-image-verified]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        # actions/checkout v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: The harness's own tests
+        run: python3 -m unittest discover -s bench/tests -v
+
+      - name: Download the x86_64 build
+        # actions/download-artifact v8.0.2
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: build-x86_64-unknown-linux-gnu-a
+          path: downloads/build
+
+      - name: Download the app's build
+        # actions/download-artifact v8.0.2
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ui-a
+          path: downloads/ui
+
+      - name: Download the verified room system image
+        # actions/download-artifact v8.0.2
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: room-image-verified
+          path: downloads/room-image
+
+      - name: Lay the builds out as a release
+        run: |
+          release="$RUNNER_TEMP/release"
+          mkdir -p "$release"
+          cp downloads/build/* downloads/ui/* "$release/"
+          for suffix in squashfs verity root-hash contents.txt sbom.json; do
+            cp "downloads/room-image/room-system-x86_64.$suffix" "$release/"
+          done
+          scripts/release-installer.sh "$release" v0.0.0-bench
+          (cd "$release" && sha256sum -- * > SHA256SUMS)
+          chmod 755 "$release"
+
+      - name: Install the Room's tools
+        timeout-minutes: 10
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends cryptsetup-bin
+
+      - name: Self-test against a throwaway install
+        working-directory: bench
+        run: |
+          mkdir -p "$RUNNER_TEMP/bench"
+          sudo timeout 1800 python3 -m hatchling_bench selftest --release "$RUNNER_TEMP/release" \
+            --out "$RUNNER_TEMP/bench/selftest.json"
+
+      - name: The broker's log
+        if: failure()
+        run: |
+          sudo journalctl -u hatchling.service --no-pager | tail -150
+          cat "$RUNNER_TEMP/bench/selftest.json.install.log" || true
+
+      - name: Keep the self-test's results
+        if: ${{ !cancelled() }}
+        # actions/upload-artifact v7.0.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bench-selftest
+          path: ${{ runner.temp }}/bench/
+          if-no-files-found: warn
 
   # The image's third-party programs (Debian's packages, Node, the Python
   # wheels) against known vulnerabilities (#958). Grype reads the unpacked

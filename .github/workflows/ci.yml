@@ -315,6 +315,12 @@ jobs:
       - name: install.sh checks who built the release when gh can (attested, not, or unchecked)
         run: python3 -m unittest discover -s scripts -p 'test_provenance.py' -v
 
+      # The evaluation harness's checkers against their right and wrong
+      # stand-in scripts, offline (WO-045). The release workflow's bench
+      # job runs the same scripts against a real install.
+      - name: The evaluation harness's own tests
+        run: python3 -m unittest discover -s bench/tests -v
+
       - name: Install Rust
         uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
         with:
