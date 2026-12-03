@@ -1,0 +1,5 @@
+# ubuntu-26.04 is a runner GitHub hosts, newer than the list actionlint
+# 1.7.12 knows. Listed here so the lint doesn't take it for a typo.
+self-hosted-runner:
+  labels:
+    - ubuntu-26.04
