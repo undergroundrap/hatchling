@@ -173,6 +173,17 @@ sudo systemctl restart hatchling
 
 **When the server turns the request away** (HTTP 401, 402 or 403), the run ends and the chat says so (#926). The key may be wrong, out of credit, or over a spending limit you set with the provider, or the provider refused the request itself, for its region or its content. The server's reply, in the run's trace under What the model saw, says which; the chat never shows the key, or the account in the reply. If it's the key, give Hatchling a new one with `--replace`, as above. A server on this machine gets no key from Hatchling (a `local-keyless:` destination), so one that asks for a key needs its own check turned off.
 
+**OpenRouter lists the calls as Hatchling's** (#974). Each model call to
+`openrouter.ai` carries two headers that name the app it comes from, as
+OpenRouter's [app attribution](https://openrouter.ai/docs/app-attribution)
+asks: `HTTP-Referer: https://github.com/undergroundrap/hatchling` and
+`X-OpenRouter-Title: Hatchling`. Your OpenRouter activity then shows Hatchling
+instead of an unknown app. The app is public there: it has an app page, and a
+place in OpenRouter's rankings with the total usage of every install. The
+values are the same for every install, and say nothing of you, your install or
+the task. A model call to another provider, or to a server on this machine,
+carries neither, and nor does anything else the agent fetches from OpenRouter.
+
 For another compatible provider, replace the base URL, model and destination
 together, and give `secret add --for` the new destination. OpenRouter is an example, not a runtime
 dependency. See its [model page](https://openrouter.ai/nvidia/nemotron-3-ultra-550b-a55b:free)
