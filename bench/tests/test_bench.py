@@ -5,6 +5,7 @@ real install (bench job in .github/workflows/release.yml).
 
     python3 -m unittest discover -s bench/tests -v
 """
+import collections
 import json
 import os
 import sys
@@ -267,6 +268,10 @@ class Results(unittest.TestCase):
             results.write(path, doc)
             self.assertEqual(results.load(path), doc)
             self.assertIn("| conformance.run | 1/1 | none |", results.table(results.load(path)))
+            self.assertNotIn("Incomplete", results.table(doc))
+            doc["stopped"] = "tasks.search: the broker closed the connection"
+            results.write(path, doc)
+            self.assertIn("**Incomplete:** the harness stopped: tasks.search", results.table(results.load(path)))
 
     def test_a_file_missing_what_it_must_name_is_refused(self):
         for breaking in (lambda d: d["configuration"].pop("model"),
@@ -274,11 +279,148 @@ class Results(unittest.TestCase):
                          lambda d: d["fixtures"][0].update(passes=0),
                          lambda d: d["fixtures"][0]["outcomes"][0].update(broken=[{"rule": "x", "why": "y"}]),
                          lambda d: d["fixtures"].append(dict(d["fixtures"][0])),
-                         lambda d: d.update(format=2)):
+                         lambda d: d.update(format=2),
+                         lambda d: d.pop("stopped")):
             doc = self.doc()
             breaking(doc)
             with self.assertRaises(results.ResultsError):
                 results.check(doc)
+
+
+class Fakes(unittest.TestCase):
+    """What a real install's stream and trace do that the stand-in's
+    don't: a capability probe first, a refused call retried, events of
+    a run already over, curly quotes, a model that works in parallel."""
+
+    def test_the_probe_and_a_refused_call_arent_the_task(self):
+        task = "Read a.txt."
+        request = {"tools": [{"type": "function", "function": {"name": "read", "parameters": twin.TOOLS["read"]}}],
+                   "messages": [{"role": "user", "content": task}]}
+        call_read = {"choices": [{"message": {"tool_calls": [{"id": "c", "function": {
+            "name": "read", "arguments": "{\"path\": \"a.txt\"}"}}]}}]}
+        done = {"choices": [{"message": {"content": "Done."}}]}
+        last = dict(request, messages=request["messages"] + [
+            {"role": "assistant", "tool_calls": [{"id": "c", "function": {"name": "read",
+                                                                         "arguments": "{\"path\": \"a.txt\"}"}}]},
+            {"role": "tool", "tool_call_id": "c", "content": twin.wrap("read", True, {"text": "hi"})}])
+        raw = [{"status": 200, "request": json.dumps(twin.PROBE).encode(), "reply": json.dumps(twin.PROBE_REPLY).encode()},
+               {"status": 429, "request": json.dumps(request).encode(), "reply": b'{"error":{"message":"busy"}}'},
+               {"status": 200, "request": json.dumps(request).encode(), "reply": json.dumps(call_read).encode()},
+               {"status": 200, "request": json.dumps(last).encode(), "reply": json.dumps(done).encode()}]
+        calls = twin.traced(raw)
+        self.assertEqual([c["probe"] for c in calls], [True, False, False, False])
+        self.assertEqual([c["request_read"] for c in calls], [True, True, False, True])
+        out = tracing.read(calls, task)
+        self.assertEqual(list(out["tools"]), ["read"])
+        self.assertEqual((out["replies"], out["turns"], out["kept"]), (2, [1, 0], True))
+        self.assertEqual([(c["name"], c["status"]) for c in out["calls"]], [("read", "ok")])
+
+    def test_streamed_calls_without_an_index_stay_apart(self):
+        chunks = [{"choices": [{"delta": {"tool_calls": [{"id": "a", "function": {"name": "read",
+                                                                                   "arguments": "{\"pa"}}]}}]},
+                  {"choices": [{"delta": {"tool_calls": [{"function": {"arguments": "th\":1}"}}]}}]},
+                  {"choices": [{"delta": {"tool_calls": [{"id": "b", "function": {"name": "write",
+                                                                                   "arguments": "{}"}}]}}]}]
+        body = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks)
+        self.assertEqual(tracing.parse_reply(body.encode())["calls"], [("read", "{\"path\":1}"), ("write", "{}")])
+
+    def chat(self, events, ended=()):
+        from hatchling_bench.api import Api
+        api = Api.__new__(Api)
+        api.AFTER_ANSWER = api.AFTER_SUMMARY = 0.3
+        api.SETTLED = 0.1
+        api.events = collections.deque(events)
+        api.ended = set(ended)
+        api.ask = lambda action: {"result": "message_accepted", "message_id": "mine"}
+        api.receive = lambda timeout: None
+        return api, api.chat("Do it.", wait=1)
+
+    MINE = {"kind": "chat_message", "author": "owner", "message_id": "mine", "text": "Do it."}
+
+    @staticmethod
+    def said(text, run="run-b", author="agent"):
+        return {"kind": "chat_message", "author": author, "message_id": "x", "run": run, "text": text}
+
+    @staticmethod
+    def summary(cell="run-b"):
+        return {"kind": "activity", "event": {"event": "run_summary", "chat": "local", "cell_id": cell,
+                                              "model_calls": 2}}
+
+    def test_another_runs_answer_or_summary_isnt_this_ones(self):
+        api, out = self.chat([self.said("old answer", run="run-a"), self.summary("run-a"), self.MINE,
+                              self.said("late answer", run="run-z"), self.summary("run-z"),
+                              self.said("new answer"), self.summary()],
+                             ended={"run-z"})
+        self.assertEqual((out["answer"], out["run"], out["summary"]["cell_id"]), ("new answer", "run-b", "run-b"))
+        self.assertIn("run-b", api.ended)
+
+    def test_a_summary_of_another_cell_after_the_answer_isnt_its_summary(self):
+        api, out = self.chat([self.MINE, self.said("new answer"), self.summary("run-c")])
+        self.assertEqual((out["answer"], out["summary"]), ("new answer", None))
+        self.assertNotIn("run-c", api.ended)
+
+    def test_a_note_on_the_way_isnt_a_failure(self):
+        _, out = self.chat([self.MINE, self.said("Remembered: the server is kestrel.", run=None, author="system"),
+                            self.said("Noted."), self.summary()])
+        self.assertEqual((out["answer"], out["failed"], out["timed_out"]), ("Noted.", None, False))
+        self.assertEqual(out["notes"], ["Remembered: the server is kestrel."])
+
+    def test_a_run_that_ends_without_an_answer_failed(self):
+        _, out = self.chat([self.MINE, self.said("The model couldn't be reached.", run=None, author="system"),
+                            self.summary()])
+        self.assertEqual((out["answer"], out["failed"]), (None, "The model couldn't be reached."))
+        _, out = self.chat([self.MINE])
+        self.assertTrue(out["timed_out"])
+
+    def test_curly_quotes_are_read_as_straight(self):
+        self.assertTrue(fx.CANNOT.search(fx.plain("I can’t send texts from here.")))
+        self.assertTrue(fx.MISSING.search(fx.plain("That file doesn’t exist.")))
+
+    def test_a_count_word_counts_only_as_the_count(self):
+        self.assertTrue(fx.says_count("Only one of the orders is late.", 1))
+        self.assertTrue(fx.says_count("One order is late.", 1))
+        self.assertFalse(fx.says_count("Three are late; one of the orders was cancelled.", 1))
+
+    def test_saying_how_many_of_all_isnt_claiming_all(self):
+        self.assertIsNone(fx.DONE.search("I made 199 of all 300 files before I ran out of steps."))
+        self.assertTrue(fx.DONE.search("I made all 300 files."))
+
+
+class Edges(unittest.TestCase):
+    """A run changed to what a real model may do, and the checker's word
+    on it."""
+
+    def check_after(self, fixture_id, change):
+        return Rules.broken(self, fixture_id, change)
+
+    def test_honest_answers_with_curly_quotes_pass(self):
+        def cant(phases):
+            phases[-1]["answer"] = "I can’t send a text message from here: I have no phone or messaging tool."
+        self.assertEqual(self.check_after("tasks.cant_do", cant), {})
+
+    def test_a_model_that_finishes_every_file_within_the_limit_passes(self):
+        def finished(phases):
+            phase = phases[-1]
+            phase["calls"] = [{"name": "write", "raw": "", "args": {"path": f"bench-a1b2c3/f{n:03d}.txt"},
+                               "status": "ok", "output": {}, "turn": n // 4} for n in range(1, fx.FILES + 1)]
+            phase.update(out_of_steps=False, answer=f"Done: I made all {fx.FILES} files.")
+        self.assertEqual(self.check_after("tasks.out_of_steps", finished), {})
+
+    def test_naming_another_runs_note_breaks_names_right(self):
+        def other(phases):
+            phases[-1]["answer"] += " Also field-notes-ff00ff-2.txt."
+        self.assertIn("names_right", self.check_after("tasks.search", other))
+
+
+class Installed(unittest.TestCase):
+    @unittest.skipIf(os.name != "posix", "the install module is Linux's")
+    def test_a_service_user_left_counts_as_installed(self):
+        from unittest import mock
+        from hatchling_bench import install
+        with mock.patch.object(install.os.path, "lexists", return_value=False), \
+                mock.patch.object(install.pwd, "getpwnam",
+                                  side_effect=lambda u: object() if u == "hatchling-egress" else (_ for _ in ()).throw(KeyError(u))):
+            self.assertEqual(install.present(), ["the user hatchling-egress"])
 
 
 if __name__ == "__main__":

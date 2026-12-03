@@ -34,7 +34,7 @@ def now():
 def new(configuration, hatchling, harness_commit, runs, mode, saw):
     return {"format": FORMAT, "kind": "hatchling-bench", "mode": mode, "date": now(),
             "configuration": configuration, "hatchling": hatchling, "harness_commit": harness_commit,
-            "runs_per_fixture": runs, "fixtures_seen_by": saw, "fixtures": []}
+            "runs_per_fixture": runs, "fixtures_seen_by": saw, "stopped": None, "fixtures": []}
 
 
 def fixture_entry(fixture, outcomes, skipped=None):
@@ -65,7 +65,7 @@ def check(doc):
         raise ResultsError(f"format {doc.get('format')!r}, not {FORMAT}")
     _need("results", doc, {"mode": str, "date": str, "configuration": dict, "hatchling": dict,
                            "harness_commit": (str, type(None)), "runs_per_fixture": int,
-                           "fixtures_seen_by": str, "fixtures": list})
+                           "fixtures_seen_by": str, "stopped": (str, type(None)), "fixtures": list})
     if doc["mode"] not in ("models", "selftest"):
         raise ResultsError(f"mode {doc['mode']!r}")
     _need("configuration", doc["configuration"], CONFIGURATION)
@@ -110,4 +110,6 @@ def table(doc):
                 broken[rule["rule"]] = broken.get(rule["rule"], 0) + 1
         why = ", ".join(f"{rule} ×{n}" for rule, n in sorted(broken.items())) or "none"
         lines.append(f"| {entry['id']} | {entry['passes']}/{entry['runs']} | {why} |")
+    if doc.get("stopped"):
+        lines += ["", f"**Incomplete:** the harness stopped: {doc['stopped']}. Scores above are of the runs before it."]
     return "\n".join(lines) + "\n"

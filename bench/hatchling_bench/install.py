@@ -2,9 +2,11 @@
 run, and removed with everything it kept.
 
 Only on a machine that is itself throwaway (a CI runner, a scratch VM or
-WSL distro): the harness refuses to start where Hatchling is already
-installed, and removing its own install deletes the data that install
-kept. It never touches an install it didn't make.
+WSL distro): the harness refuses to start where any part of Hatchling is
+already installed, and removing its own install deletes the data that
+install kept. It never installs over, or removes, an install it didn't
+make. (`--state` points it at one it didn't make, to drive as it is; see
+docs/bench.md.)
 """
 import os
 import pwd
@@ -34,8 +36,16 @@ class InstallError(Exception):
 
 
 def present():
-    """What of a Hatchling install is on this machine already."""
-    return [path for path in INSTALLED if os.path.lexists(path)]
+    """What of a Hatchling install is on this machine already: anything
+    `Install.remove` would delete, its service users included."""
+    found = [path for path in INSTALLED if os.path.lexists(path)]
+    for user in USERS:
+        try:
+            pwd.getpwnam(user)
+        except KeyError:
+            continue
+        found.append(f"the user {user}")
+    return found
 
 
 def run(argv, **kw):
@@ -72,6 +82,19 @@ class Install:
         if not os.path.exists(installer):
             raise InstallError(f"{installer} isn't there: lay the release out as a release is")
         self.unpacked = tempfile.mkdtemp(prefix="hatchling-bench-installer-")
+        # Nothing was here (checked above), so whatever a failed install
+        # leaves is the harness's own, and goes.
+        try:
+            self._install(installer, model_endpoint, model, hosted, verified, ollama_context)
+        except BaseException as error:
+            try:
+                self.remove()
+            except InstallError as left:
+                raise InstallError(f"{error}; and removing it: {left}") from error
+            raise
+
+    def _install(self, installer, model_endpoint, model, hosted, verified, ollama_context):
+        log = self.log
         with tarfile.open(installer) as tar:
             tar.extractall(self.unpacked, filter="data")
         argv = ["sh", os.path.join(self.unpacked, "scripts", "install.sh"), "--from", self.release]
@@ -85,7 +108,8 @@ class Install:
             argv += ["--ollama-context", str(ollama_context)]
         # A hosted model's key is typed into the installer's own prompt, by
         # the person at the terminal, and goes into this install's vault.
-        done = run(argv, stdout=log, stderr=subprocess.STDOUT if log else None)
+        # The prompt and its echo are on stderr, so that stays the terminal's.
+        done = run(argv, stdout=log, stderr=None if hosted or not log else subprocess.STDOUT)
         if done.returncode != 0:
             raise InstallError(f"install.sh exited {done.returncode}" + (f": see {log.name}" if log else ""))
         self.wait_ready()

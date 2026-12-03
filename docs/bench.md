@@ -63,7 +63,7 @@ sudo python3 -m hatchling_bench run --release ~/hatchling-release --out ~/result
 - **To debug**, use these options:
   - `--fixture <id>` runs one fixture.
   - `--keep` leaves the install in place after.
-  - `--state <dir>` points the harness at an install it didn't make. Nothing is installed or removed then, and the restart fixture is skipped.
+  - `--state <dir>` points the harness at an install it didn't make. Nothing is installed or removed then, and the restart fixture is skipped. The fixtures still use that install as an owner would: each starts a new conversation on its local chat, and they put files in its inbox and workspace and propose memories. Point it only at a side install made for testing, never at one whose data you keep.
 
 ## Reading a result
 

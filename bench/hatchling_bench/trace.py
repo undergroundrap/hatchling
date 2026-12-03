@@ -27,6 +27,13 @@ def parse_json(body):
         return None
 
 
+def is_probe(body):
+    """Whether a request is the agent's capability probe: the one request
+    that requires a tool call (hatchling-model's `probe_body`)."""
+    request = parse_json(body) if body is not None else None
+    return isinstance(request, dict) and request.get("tool_choice") == "required"
+
+
 def parse_reply(body):
     """A reply's text, its tool calls as (name, arguments as written), and
     its usage; from one JSON body or a stream of chunks. None when the
@@ -56,7 +63,12 @@ def parse_reply(body):
             if delta.get("content"):
                 text.append(delta["content"])
             for call in delta.get("tool_calls") or []:
-                slot = calls.setdefault(call.get("index", 0), {"name": "", "arguments": ""})
+                # A server that leaves out `index` starts each call with
+                # its id, and continues it without one.
+                index = call.get("index")
+                if index is None:
+                    index = len(calls) if call.get("id") or not calls else max(calls)
+                slot = calls.setdefault(index, {"name": "", "arguments": ""})
                 function = call.get("function") or {}
                 slot["name"] += function.get("name") or ""
                 slot["arguments"] += function.get("arguments") or ""
@@ -101,14 +113,25 @@ def read(calls, task):
     out = {"tools": {}, "calls": [], "turns": [], "replies": 0, "kept": True}
     requests = []
     for call in calls:
+        # The capability probe the agent sends before a task (when the
+        # broker hasn't seen the model pass it lately) isn't the task.
+        if call.get("probe"):
+            continue
         request = parse_json(call.get("request")) if call.get("request") is not None else None
-        reply = parse_reply(call.get("reply"))
-        if reply is None or (request is None and call.get("request_read", True)):
+        if request is None and call.get("request_read", True) and call.get("kept", True):
             out["kept"] = False
         requests.append(request)
-        if reply is not None:
-            out["replies"] += 1
-            out["turns"].append(len(reply["calls"]))
+        # A refusal or a server error (a 429 the agent waited out, say),
+        # or no reply at all: nothing the model said.
+        status = call.get("status", 200)
+        if status is None or not 200 <= status < 300:
+            continue
+        reply = parse_reply(call.get("reply"))
+        if reply is None:
+            out["kept"] = False
+            continue
+        out["replies"] += 1
+        out["turns"].append(len(reply["calls"]))
     first = next((r for r in requests if isinstance(r, dict)), None)
     if first:
         for tool in first.get("tools") or []:

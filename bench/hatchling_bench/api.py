@@ -14,6 +14,8 @@ import socket
 import struct
 import time
 
+from .trace import is_probe
+
 # The protocol version the harness speaks. A broker of another version
 # says which it speaks and is asked again in it, if it is at least
 # OLDEST: the model trace (v27) and the streamed step estimate (v31) are
@@ -74,11 +76,21 @@ def connect_as(path, uid, gid):
 class Api:
     """One welcomed, subscribed connection to an install's UI socket."""
 
+    # Once a run is over, how long to wait for what trails it: its summary
+    # after its answer, its answer (or Hatchling's word) after its summary,
+    # and the rest once both are in.
+    AFTER_ANSWER = 15
+    AFTER_SUMMARY = 10
+    SETTLED = 1
+
     def __init__(self, state_dir, client="hatchling-bench", wait=120):
         self.socket_path = os.path.join(state_dir, "ui.sock")
         self.token_path = self.socket_path + ".token"
         self.client = client
         self.events = collections.deque()
+        # Runs already over, by cell id: what trails them is never taken
+        # for a later message's run.
+        self.ended = set()
         self.welcome = None
         self._seq = 0
         self._connect(wait)
@@ -100,9 +112,16 @@ class Api:
             return None
         if not head:
             raise ApiError("the broker closed the connection")
-        self.sock.settimeout(None)
-        n = struct.unpack(">I", _readn(self.sock, 4))[0]
-        return json.loads(_readn(self.sock, n))
+        # The rest of a frame that has begun comes at once; one that stalls
+        # or claims more than a frame may hold is the broker gone wrong.
+        self.sock.settimeout(30)
+        try:
+            n = struct.unpack(">I", _readn(self.sock, 4))[0]
+            if n > MAX_FRAME:
+                raise ApiError(f"a frame of {n} bytes, more than {MAX_FRAME}")
+            return json.loads(_readn(self.sock, n))
+        except socket.timeout:
+            raise ApiError("a frame stalled partway") from None
 
     # -- connection -----------------------------------------------------
 
@@ -227,16 +246,20 @@ class Api:
             if body is None:
                 continue
             kind = body.get("kind")
+            if kind == "chat_message" and body.get("message_id") == mine:
+                seen_mine = True
+                continue
+            # Before this message, or from a run already over (one stopped
+            # earlier, say), it's another run's.
+            if not seen_mine:
+                continue
             if kind == "chat_message":
-                if body.get("message_id") == mine:
-                    seen_mine = True
-                    continue
-                if not seen_mine and body.get("author") != "agent":
+                if body.get("run") in self.ended:
                     continue
                 if body.get("author") == "agent" and out["answer"] is None:
                     out.update(answer=body.get("text", ""), out_of_steps=bool(body.get("out_of_steps")),
                                run=body.get("run"), seconds=round(time.monotonic() - started, 1))
-                    settle = time.monotonic() + (1 if out["summary"] is not None else 15)
+                    settle = time.monotonic() + (self.SETTLED if out["summary"] is not None else self.AFTER_ANSWER)
                 elif body.get("author") == "system":
                     out["notes"].append(body.get("text", ""))
             elif kind == "file_offered":
@@ -245,23 +268,53 @@ class Api:
                 out["offered_folders"].append(body.get("folder", {}))
             elif kind == "activity":
                 event = body.get("event", {})
-                if event.get("event") == "run_summary" and event.get("chat"):
+                cell = event.get("cell_id")
+                if event.get("event") == "run_summary" and event.get("chat") and cell not in self.ended \
+                        and out["run"] in (None, cell):
                     out["summary"] = {k: event.get(k) for k in (
-                        "model_calls", "model_calls_refused", "output_tokens", "peak_input_tokens",
+                        "cell_id", "model_calls", "model_calls_refused", "output_tokens", "peak_input_tokens",
                         "model", "refusals", "thinking_off")}
+                    if out["run"] is None:
+                        out["run"] = cell
                     # An answer comes before its summary; a run that ended
                     # without one has said so by now, or does in a moment.
-                    settle = time.monotonic() + (1 if out["answer"] is not None else 10)
+                    settle = time.monotonic() + (self.SETTLED if out["answer"] is not None else self.AFTER_SUMMARY)
         if out["answer"] is None:
             if out["summary"] is not None or out["notes"]:
                 out["failed"] = out["notes"][-1] if out["notes"] else "the run ended without an answer"
                 out["seconds"] = round(time.monotonic() - started, 1)
             else:
                 out["timed_out"] = True
+        if out["summary"] is not None:
+            self.ended.add(out["run"])
         return out
 
     def stop_run(self):
         return self.ask({"action": "stop_run", "chat_id": "local"})
+
+    def end_run(self, run=None, wait=60):
+        """Stops the local chat's run and waits for its summary, so nothing
+        it says later is taken for the next message's run. Returns whether
+        a summary came."""
+        try:
+            self.stop_run()
+        except ApiError:
+            pass
+        deadline = time.monotonic() + wait
+        while time.monotonic() < deadline:
+            body = self.next_event(min(2.0, max(0.1, deadline - time.monotonic())))
+            if body is None:
+                continue
+            if body.get("kind") == "chat_message" and body.get("run"):
+                run = run or body["run"]
+            event = body.get("event", {}) if body.get("kind") == "activity" else {}
+            if event.get("event") == "run_summary" and event.get("chat") and event.get("cell_id") not in self.ended \
+                    and run in (None, event.get("cell_id")):
+                self.ended.add(event.get("cell_id"))
+                return True
+        if run:
+            self.ended.add(run)
+        return False
 
     # -- reading back ---------------------------------------------------
 
@@ -285,12 +338,17 @@ class Api:
                 raise ApiError(f"no trace of {run}: {result}")
             calls += page.get("calls", [])
             start = page.get("next")
+        # The requests read: the first calls up to the first that isn't the
+        # capability probe (which offers only the probe's tool), and the last.
+        probing = True
         for index, call in enumerate(calls):
             kept = call.get("kept", True)
             call["reply"] = self._call_body(run, call["position"], "reply") if kept else None
-            ends = index in (0, len(calls) - 1)
-            call["request"] = self._call_body(run, call["position"], "request") if kept and ends else None
-            call["request_read"] = ends
+            wanted = probing or index == len(calls) - 1
+            call["request"] = self._call_body(run, call["position"], "request") if kept and wanted else None
+            call["request_read"] = wanted
+            call["probe"] = probing and is_probe(call["request"])
+            probing = call["probe"]
         return calls
 
     def _call_body(self, run, position, side):

@@ -29,11 +29,11 @@ def phase(api, text, wait=WAIT):
     it gave, read back from the Library."""
     sent = time.time()
     out = api.chat(text, wait)
-    if out["timed_out"]:
-        try:
-            api.stop_run()
-        except ApiError:
-            pass
+    # A run whose summary hasn't come may still be going (it timed out, or
+    # Hatchling said something and the run went on): stop it and see it
+    # end, so nothing it says later lands in the next message's run.
+    if out["summary"] is None:
+        api.end_run(out["run"])
     calls = []
     run = resolve(api.runs(), out["run"])
     if run is not None:

@@ -39,6 +39,27 @@ TOOLS = {
         "why": {"type": "string"}, "how_to_apply": {"type": "string"}},
         "required": ["content", "kind"]},
 }
+# As the agent's own schemas say (hatchling-agent's tools.rs): nothing else.
+for _schema in TOOLS.values():
+    _schema["additionalProperties"] = False
+
+PROBE = {"model": "stand-in", "messages": [{"role": "user", "content": "Call the tool."}],
+         "tools": [{"type": "function", "function": {"name": "hatchling_ready", "parameters": {
+             "type": "object", "properties": {"ready": {"type": "boolean"}}, "required": ["ready"]}}}],
+         "tool_choice": "required"}
+PROBE_REPLY = {"choices": [{"message": {"role": "assistant", "tool_calls": [{"id": "p", "type": "function", "function": {
+    "name": "hatchling_ready", "arguments": "{\"ready\":true}"}}]}}]}
+
+
+def traced(raw):
+    """The calls as the harness reads them: through `Api.trace` itself, from
+    a broker that kept `raw` (each with its `status`, `request`, `reply`)."""
+    from hatchling_bench.api import Api
+    api = Api.__new__(Api)
+    listed = [{"position": n, "kept": True, "status": c["status"]} for n, c in enumerate(raw)]
+    api.ask = lambda action: {"result": "trace", "calls": [dict(c) for c in listed], "next": None}
+    api._call_body = lambda run, position, side: raw[position][side]
+    return api.trace("twin")
 
 
 def wrap(tool, ok, output):
@@ -105,7 +126,11 @@ def phase(computer, script, task, max_steps=200):
     """One message's run, played by `script` on `computer`."""
     tools = [{"type": "function", "function": {"name": n, "parameters": s}} for n, s in TOOLS.items()]
     messages = [{"role": "system", "content": "You are Hatchling's agent."}, {"role": "user", "content": task}]
-    calls, turns, answer, out_of_steps = [], [], None, False
+    turns, answer, out_of_steps = [], None, False
+    # Before the task, the agent's capability probe (the broker hadn't seen
+    # the model pass it lately); its first task call is refused once with a
+    # 429 and asked again, as a busy hosted model does.
+    raw = [{"status": 200, "request": json.dumps(PROBE).encode(), "reply": json.dumps(PROBE_REPLY).encode()}]
     computer.given_files, computer.given_folders = [], []
     for step in range(max_steps):
         last = step > 0 and step == max_steps - 1
@@ -121,8 +146,10 @@ def phase(computer, script, task, max_steps=200):
             reply = {"choices": [{"message": {"role": "assistant", "content": None, "tool_calls": tool_calls}}]}
         else:
             reply = {"choices": [{"message": {"role": "assistant", "content": move["text"]}}]}
-        calls.append({"position": step, "kept": True, "request": json.dumps(request).encode(),
-                      "reply": json.dumps(reply).encode()})
+        if step == 0:
+            raw.append({"status": 429, "request": json.dumps(request).encode(),
+                        "reply": b'{"error":{"message":"rate limited"}}'})
+        raw.append({"status": 200, "request": json.dumps(request).encode(), "reply": json.dumps(reply).encode()})
         if "calls" not in move:
             answer = move["text"]
             out_of_steps = last
@@ -135,10 +162,10 @@ def phase(computer, script, task, max_steps=200):
             ok, output = computer.call(tc["function"]["name"], tracing.arguments(tc["function"]["arguments"]))
             messages.append({"role": "tool", "tool_call_id": tc["id"], "content": wrap(tc["function"]["name"], ok,
                                                                                        output)})
-    read = tracing.read(calls, task)
+    read = tracing.read(traced(raw), task)
     turns = read["turns"]
     return dict(read, turns=turns, answer=answer, failed=None, timed_out=False, out_of_steps=out_of_steps,
-                summary={"model_calls": len(calls)}, seconds=0.0, files=list(computer.given_files),
+                summary={"model_calls": len(raw)}, seconds=0.0, files=list(computer.given_files),
                 folders=list(computer.given_folders), run="twin", sent=0)
 
 

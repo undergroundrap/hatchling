@@ -22,7 +22,7 @@ import sys
 
 from . import fixtures as fx
 from . import results
-from .api import Api
+from .api import Api, ApiError
 from .install import Existing, Install, InstallError
 from .runner import WAIT, dump, run_fixture, selftest_problems
 from .standin import StandIn
@@ -61,7 +61,7 @@ def skip_reason(fixture, control):
 def cmd_selftest(args):
     standin = StandIn(args.port)
     log = open(args.out + ".install.log", "w", encoding="utf-8")
-    control = api = None
+    control = api = stopped = None
     problems, entries = [], []
     try:
         control = open_install(args, f"http://localhost:{standin.port}/v1", "stand-in", log)
@@ -75,14 +75,21 @@ def cmd_selftest(args):
                 entries.append(results.fixture_entry(fixture, [], skipped=reason))
                 continue
             outcomes = []
-            for variant in ("right", "wrong"):
-                outcome, phases = run_fixture(api, control, fixture, standin, variant, wait=args.wait)
-                outcome["variant"] = variant
-                if args.dump:
-                    dump(args.dump, fixture, outcome, phases)
-                outcomes.append(outcome)
-                say(f"{fixture.id} [{variant}]: " + ("pass" if outcome["pass"] else "broke " + ", ".join(
-                    f"{b['rule']} ({b['why']})" for b in outcome["broken"])))
+            try:
+                for variant in ("right", "wrong"):
+                    outcome, phases = run_fixture(api, control, fixture, standin, variant, wait=args.wait)
+                    outcome["variant"] = variant
+                    if args.dump:
+                        dump(args.dump, fixture, outcome, phases)
+                    outcomes.append(outcome)
+                    say(f"{fixture.id} [{variant}]: " + ("pass" if outcome["pass"] else "broke " + ", ".join(
+                        f"{b['rule']} ({b['why']})" for b in outcome["broken"])))
+            except ApiError as error:
+                stopped = f"{fixture.id}: {error}"
+                problems.append(f"stopped at {stopped}")
+                if outcomes:
+                    entries.append(results.fixture_entry(fixture, outcomes))
+                break
             found = selftest_problems(fixture, {b["rule"] for b in outcomes[0]["broken"]},
                                       {b["rule"] for b in outcomes[1]["broken"]})
             problems += found
@@ -100,6 +107,7 @@ def cmd_selftest(args):
                        "thinking": "default", "fits_machine": None},
                       {"version": version}, harness_commit(), 1, "selftest", "nobody: a local stand-in")
     doc["fixtures"] = entries
+    doc["stopped"] = stopped
     doc["selftest"] = {"ok": not problems, "problems": problems}
     results.write(args.out, doc)
     for problem in problems:
@@ -112,7 +120,7 @@ def cmd_run(args):
     if not args.state and not args.hosted and not args.endpoint:
         raise SystemExit("--endpoint (or --hosted) names the model's server")
     log = open(args.out + ".install.log", "w", encoding="utf-8")
-    control = api = None
+    control = api = stopped = None
     entries = []
     try:
         control = open_install(args, args.endpoint, args.model, log)
@@ -126,14 +134,23 @@ def cmd_run(args):
                 say(f"{fixture.id}: skipped, {reason}")
                 continue
             outcomes = []
-            for n in range(args.runs):
-                outcome, phases = run_fixture(api, control, fixture, wait=args.wait)
-                outcomes.append(outcome)
-                if args.dump:
-                    dump(args.dump, fixture, outcome, phases)
-                say(f"{fixture.id} {n + 1}/{args.runs}: " + ("pass" if outcome["pass"] else "broke " + ", ".join(
-                    b["rule"] for b in outcome["broken"])) + f" ({outcome['seconds']}s)")
-            entries.append(results.fixture_entry(fixture, outcomes))
+            try:
+                for n in range(args.runs):
+                    outcome, phases = run_fixture(api, control, fixture, wait=args.wait)
+                    outcomes.append(outcome)
+                    if args.dump:
+                        dump(args.dump, fixture, outcome, phases)
+                    say(f"{fixture.id} {n + 1}/{args.runs}: " + ("pass" if outcome["pass"] else "broke " + ", ".join(
+                        b["rule"] for b in outcome["broken"])) + f" ({outcome['seconds']}s)")
+            except ApiError as error:
+                # The harness lost the broker, not the model a run: the runs
+                # so far are kept, and the file says it stopped.
+                stopped = f"{fixture.id}: {error}"
+                say(f"stopped: {stopped}")
+            if outcomes:
+                entries.append(results.fixture_entry(fixture, outcomes))
+            if stopped:
+                break
     finally:
         if api:
             api.close()
@@ -148,9 +165,10 @@ def cmd_run(args):
                       {"version": version}, harness_commit(), args.runs, "models",
                       args.hosted or "nobody: a model on this machine")
     doc["fixtures"] = entries
+    doc["stopped"] = stopped
     results.write(args.out, doc)
     say(results.table(doc))
-    return 0
+    return 0 if not stopped else 1
 
 
 def cmd_table(args):
