@@ -13,10 +13,11 @@
 //!
 //! Needs no user namespace — fork + seccomp + exec only — so it runs
 //! on every Linux worker, including ones where the cell boundary
-//! tests skip. The first test expects exit 1 (the agent starts, then
-//! fails cleanly to connect); the second drives a full HELLO/WELCOME
-//! over a real socket and expects exit 0. 128+31 = 159 means SIGSYS,
-//! i.e. the profile is missing a syscall.
+//! tests skip. The startup test expects exit 1 (the agent starts, then
+//! fails cleanly to connect); the handshake test drives a full
+//! HELLO/WELCOME over a real socket and expects exit 0; the `mremap`
+//! test grows a mapped block under the filter and expects exit 0.
+//! 128+31 = 159 means SIGSYS, i.e. the profile is missing a syscall.
 
 use std::os::unix::net::UnixListener;
 use std::os::unix::process::CommandExt as _;
@@ -108,8 +109,10 @@ fn agent_survives_startup_under_its_seccomp_profile() {
     );
 }
 
-/// A block bigger than glibc's largest mmap threshold (32 MiB on 64-bit):
-/// whatever the threshold has risen to, glibc maps it on its own.
+/// A block bigger than glibc's largest mmap threshold (32 MiB on 64-bit),
+/// so glibc maps it on its own unless its heap's top already holds that
+/// much, which nothing in this test process makes it. The test was seen
+/// failing with 159 with `mremap` taken out of the agent's profile.
 const MAPPED_BLOCK: usize = 40 << 20;
 
 #[test]

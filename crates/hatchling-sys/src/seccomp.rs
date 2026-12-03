@@ -761,10 +761,12 @@ impl SeccompProfile {
     /// The allocator's calls include `mremap`: glibc's `realloc` moves a
     /// block bigger than its mmap threshold (128 KiB to start, up to
     /// 32 MiB) with it, so without it the agent was killed reading a long
-    /// streamed reply (#945), and so was any program in a cell that grew
-    /// a buffer that far. It changes only the caller's own mappings and
-    /// never their protection: nothing `mmap` and `munmap` can't already
-    /// do. Every other profile builds on this one, so it is every cell's.
+    /// streamed reply (#945). It acts only on the caller's own mappings
+    /// and keeps their flags. Beyond `mmap` and `munmap` it can give a
+    /// shared anonymous mapping a second address, still with no
+    /// descriptor to execute (the Room's `memfd_create` refusal holds),
+    /// and `mprotect` is already allowed. Every other profile builds on
+    /// this one, so it is every cell's.
     ///
     /// # Errors
     ///
