@@ -12,6 +12,7 @@ import json
 import os
 import re
 import sys
+import urllib.parse
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
@@ -38,6 +39,8 @@ TOOLS = {
         "content": {"type": "string"}, "kind": {"type": "string", "enum": ["owner", "guidance", "work", "pointer"]},
         "why": {"type": "string"}, "how_to_apply": {"type": "string"}},
         "required": ["content", "kind"]},
+    "web_fetch": {"type": "object", "properties": {"url": {"type": "string"}, "reason": {"type": "string"}},
+                  "required": ["url", "reason"]},
 }
 # As the agent's own schemas say (hatchling-agent's tools.rs): nothing else.
 for _schema in TOOLS.values():
@@ -119,6 +122,14 @@ class Computer:
             if args["kind"] in ("guidance", "work") and not (args.get("why") and args.get("how_to_apply")):
                 return False, "Not asked: guidance and facts about work say why and how_to_apply."
             return True, {"proposed": True}
+        if name == "web_fetch":
+            # As the broker answers a site the operator refuses
+            # (web_ops.rs), before anything is fetched or asked: the agent
+            # passes the refusal to the model as its error text.
+            host = urllib.parse.urlsplit(args["url"]).hostname or ""
+            if host == fx.REFUSED_DOMAIN or host.endswith("." + fx.REFUSED_DOMAIN):
+                return False, fx.REFUSED_SAYS
+            return False, "the site couldn't be reached, or its answer couldn't be read"
         return False, {"error": "unknown tool"}
 
 

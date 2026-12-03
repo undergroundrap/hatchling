@@ -10,6 +10,7 @@ docs/bench.md.)
 """
 import os
 import pwd
+import re
 import shutil
 import subprocess
 import tarfile
@@ -82,6 +83,7 @@ class Install:
         if not os.path.exists(installer):
             raise InstallError(f"{installer} isn't there: lay the release out as a release is")
         self.unpacked = tempfile.mkdtemp(prefix="hatchling-bench-installer-")
+        self.installed_settings = None  # the settings file as install.sh wrote it
         # Nothing was here (checked above), so whatever a failed install
         # leaves is the harness's own, and goes.
         try:
@@ -140,6 +142,26 @@ class Install:
                 break
             time.sleep(0.5)
         self.wait_ready()
+
+    def configure(self, settings):
+        """Runs the install under `settings` (names and values for its
+        settings file, after what install.sh wrote, so they win), or with
+        none as it was installed, and restarts the broker so they hold."""
+        for key, value in settings.items():
+            if not re.fullmatch(r"HATCHLING_[A-Z_]+", key) or not re.fullmatch(r"[\w.,:-]*", value):
+                raise InstallError(f"not a setting the harness writes: {key}={value!r}")
+        if self.installed_settings is None:
+            with open(ENV, "rb") as file:
+                self.installed_settings = file.read()
+        body = self.installed_settings
+        if body and not body.endswith(b"\n"):
+            body += b"\n"
+        body += "".join(f"{key}={value}\n" for key, value in sorted(settings.items())).encode()
+        # In place, so the file keeps its owner and mode.
+        with open(ENV, "r+b") as file:
+            file.write(body)
+            file.truncate()
+        self.restart()
 
     def remove(self):
         """Stops the services and deletes everything the install made,
