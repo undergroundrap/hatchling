@@ -171,8 +171,8 @@ fn provider_drives_loop_with_real_tool_through_broker() {
 
     let transport = Scripted::new(vec![
         &tool_call_reply(
-            "egress_request",
-            &json!({"surrogate": "bogus", "method": "GET", "destination": "evil.example:443", "path": "/"}),
+            "skill_invoke",
+            &json!({"skill": "ghost@1.0.0", "capability": "run", "input": ""}),
         ),
         &text_reply("refused"),
     ]);
@@ -217,7 +217,7 @@ fn provider_drives_loop_with_real_tool_through_broker() {
         .and_then(Value::as_str)
         .expect("tool result must have string content");
     assert!(
-        content.starts_with("<tool_result tool=\"egress_request\" status=\"error\">"),
+        content.starts_with("<tool_result tool=\"skill_invoke\" status=\"error\">"),
         "{content}"
     );
 }
@@ -388,8 +388,8 @@ fn cloud_and_local_providers_rail_identically() {
     // A call the broker refuses, fed back as an error, then an answer.
     let script = [
         tool_call_reply(
-            "egress_request",
-            &json!({"surrogate": "bogus", "method": "GET", "destination": "evil.example:443", "path": "/"}),
+            "skill_invoke",
+            &json!({"skill": "ghost@1.0.0", "capability": "run", "input": ""}),
         ),
         text_reply("done"),
     ];

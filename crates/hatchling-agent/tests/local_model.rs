@@ -321,8 +321,8 @@ fn a_task_runs_end_to_end_against_a_local_endpoint() {
     let server = LocalServer::start(vec![
         probe_reply(),
         tool_call_reply(
-            "egress_request",
-            &json!({"surrogate": "bogus", "method": "GET", "destination": "evil.example:443", "path": "/"}),
+            "skill_invoke",
+            &json!({"skill": "ghost@1.0.0", "capability": "run", "input": ""}),
         ),
         text_reply("refused"),
     ]);
@@ -376,7 +376,7 @@ fn a_task_runs_end_to_end_against_a_local_endpoint() {
         .unwrap();
     let refusal = tool_message.get("content").and_then(Value::as_str).unwrap();
     assert!(
-        refusal.starts_with("<tool_result tool=\"egress_request\" status=\"error\">"),
+        refusal.starts_with("<tool_result tool=\"skill_invoke\" status=\"error\">"),
         "{refusal}"
     );
     let tools = seen
@@ -389,7 +389,8 @@ fn a_task_runs_end_to_end_against_a_local_endpoint() {
         .iter()
         .filter_map(|tool| tool.pointer("/function/name").and_then(Value::as_str))
         .collect::<Vec<_>>();
-    assert!(tools.contains(&"egress_request"), "{tools:?}");
+    assert!(!tools.contains(&"egress_request"), "{tools:?}");
+    assert!(tools.contains(&"skill_invoke"), "{tools:?}");
     assert!(!tools.contains(&"vault_fetch"), "{tools:?}");
 }
 
@@ -397,8 +398,8 @@ fn a_task_runs_end_to_end_against_a_local_endpoint() {
 fn the_budget_holds_against_a_local_endpoint() {
     let fetch = || {
         tool_call_reply(
-            "egress_request",
-            &json!({"surrogate": "bogus", "method": "GET", "destination": "evil.example:443", "path": "/"}),
+            "skill_invoke",
+            &json!({"skill": "ghost@1.0.0", "capability": "run", "input": ""}),
         )
     };
     let server = LocalServer::start(vec![probe_reply(), fetch(), fetch(), fetch(), fetch()]);
@@ -435,8 +436,8 @@ fn the_budget_holds_against_a_local_endpoint() {
 fn the_binary_says_by_its_status_whether_its_steps_ran_out_as_it_answered() {
     let fetch = || {
         tool_call_reply(
-            "egress_request",
-            &json!({"surrogate": "bogus", "method": "GET", "destination": "evil.example:443", "path": "/"}),
+            "skill_invoke",
+            &json!({"skill": "ghost@1.0.0", "capability": "run", "input": ""}),
         )
     };
     let run = |name: &str, steps: &str, said: &str| {
@@ -546,8 +547,8 @@ fn run_against(
 fn a_run_whose_context_fills_answers_or_sends_nothing() {
     let counted = |tokens: u64| {
         let mut reply: Value = serde_json::from_str(&tool_call_reply(
-            "egress_request",
-            &json!({"surrogate": "bogus", "method": "GET", "destination": "evil.example:443", "path": "/"}),
+            "skill_invoke",
+            &json!({"skill": "ghost@1.0.0", "capability": "run", "input": ""}),
         ))
         .unwrap();
         if let Some(fields) = reply.as_object_mut() {
@@ -630,8 +631,8 @@ fn a_run_near_its_deadline_answers_with_no_tools() {
 #[test]
 fn a_run_at_its_token_budget_answers_with_no_tools() {
     let mut first: Value = serde_json::from_str(&tool_call_reply(
-        "egress_request",
-        &json!({"surrogate": "bogus", "method": "GET", "destination": "evil.example:443", "path": "/"}),
+        "skill_invoke",
+        &json!({"skill": "ghost@1.0.0", "capability": "run", "input": ""}),
     ))
     .unwrap();
     if let Some(fields) = first.as_object_mut() {
@@ -673,8 +674,8 @@ fn a_run_at_its_token_budget_answers_with_no_tools() {
 fn the_broker_refuses_a_call_past_the_runs_budget() {
     let counted = |tokens: u64| {
         let mut reply: Value = serde_json::from_str(&tool_call_reply(
-            "egress_request",
-            &json!({"surrogate": "bogus", "method": "GET", "destination": "evil.example:443", "path": "/"}),
+            "skill_invoke",
+            &json!({"skill": "ghost@1.0.0", "capability": "run", "input": ""}),
         ))
         .unwrap();
         if let Some(fields) = reply.as_object_mut() {
