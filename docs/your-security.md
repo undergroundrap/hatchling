@@ -84,7 +84,7 @@ The agent's replies to a channel, such as a chat app you connected, are checked 
 
 **The kernel, and hands on the machine.** A bug in the operating system's kernel can get out of every cell. Hatchling doesn't try to stand up to someone who has the machine itself while the vault is unlocked, and it stays unlocked until you lock it or it restarts.
 
-**What a hosted model sees.** If you choose a hosted model, what you say and what the agent reads goes to that company. A model on your own machine keeps it here. Whichever model you use, a search goes to the search provider, and what a coding tool is given goes to its vendor.
+**What a hosted model sees.** If you choose a hosted model, what you say and what the agent reads goes to that company. OpenRouter is also told the calls come from Hatchling, by two headers that are the same for every install ([Using a hosted model](hosted-models.md)). A model on your own machine keeps it here. Whichever model you use, a search goes to the search provider, and what a coding tool is given goes to its vendor.
 
 **What isn't sealed.** Memory items, goals and what you tracked are sealed where they live. The agent's session records and context log, feed posts, decisions, ideas, run records, coding tools' temporary files, the usage and activity logs, your secrets' names and the Keeper's log aren't, on any install. Anyone who can read the disk can read them. A backup of them is sealed, and opens with what opens your vault: with authenticator codes, that's inside the backup. Your decisions are kept at all only where the scheduler is set up; `doctor` says when they aren't.
 

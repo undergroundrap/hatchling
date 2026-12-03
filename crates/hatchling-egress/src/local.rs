@@ -706,6 +706,28 @@ pub(crate) mod tests {
         );
     }
 
+    /// The headers a model call to `OpenRouter` names the app by (#974)
+    /// reach the wire as the agent wrote them. A hosted call is framed
+    /// here too ([`crate::https`]).
+    #[test]
+    fn the_app_headers_reach_the_wire_unchanged() {
+        let app = [
+            (
+                "http-referer",
+                "https://github.com/undergroundrap/hatchling",
+            ),
+            ("x-openrouter-title", "Hatchling"),
+        ];
+        let mut call = request("POST", &app, b"{}");
+        call.destination = String::from("openrouter.ai:443");
+        let bytes = request_bytes(&call, Some(b"key")).unwrap();
+        assert!(
+            String::from_utf8(bytes.to_vec()).unwrap().ends_with(
+                "Authorization: Bearer key\r\nhttp-referer: https://github.com/undergroundrap/hatchling\r\nx-openrouter-title: Hatchling\r\n\r\n{}"
+            )
+        );
+    }
+
     #[test]
     fn nothing_can_smuggle_a_line_into_the_request() {
         for path in ["/v1 x", "/v1\r\nX: y", "/v1\n", "/v1\0", "/v1\t"] {
