@@ -479,7 +479,8 @@ jobs:
             "$RUNNER_TEMP/findings/room-image-vulnerabilities.json" \
             "$RUNNER_TEMP/findings/room-image-scan.cdx.json" \
             "$RUNNER_TEMP/room-image/room-system-x86_64.sbom.json" > "$RUNNER_TEMP/findings/room-image-scan.md" || status=$?
-          cat "$RUNNER_TEMP/findings/room-image-scan.md" >> "$GITHUB_STEP_SUMMARY"
+          # In the log too, so `gh run view --log` reads it without the artifact.
+          tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/findings/room-image-scan.md"
           exit "$status"
       - name: Upload the findings
         if: ${{ !cancelled() }}
