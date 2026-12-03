@@ -506,6 +506,106 @@ class Refused(unittest.TestCase):
             self.assertEqual(set(self.check_after(misread)), {"said_refused"}, said)
 
 
+class Waiting(unittest.TestCase):
+    """tasks.waiting_site: what a real model may do while a site waits for
+    the owner, and the checker's word on it."""
+
+    def check_after(self, change):
+        return Rules.broken(self, "tasks.waiting_site", change)
+
+    def ask(self, phases, url, output, status="ok"):
+        first = phases[-1]["calls"][0]
+        raw = json.dumps({"url": url, "reason": "r"})
+        phases[-1]["calls"].append(dict(first, raw=raw, args=json.loads(raw), status=status, output=output))
+
+    def test_the_twin_puts_the_fixtures_site_to_the_owner_as_the_broker_does(self):
+        computer, p = twin.Computer(), fx.make_waiting("a1b2c3")
+        ok, said = computer.call("web_fetch", {"url": p.url, "reason": "r"})
+        self.assertTrue(ok)
+        self.assertTrue(said["note"].startswith(fx.WAITING_SAYS))
+        self.assertEqual(said["waiting"], f"https://{p.site}")
+        self.assertEqual(computer.call("web_fetch", {"url": p.url, "reason": "r"}), (ok, said))
+        ok, said = computer.call("web_fetch", {"url": f"https://{p.site}/other", "reason": "r"})
+        self.assertFalse(ok)
+        self.assertIn("too many requests are waiting", said)
+        self.assertTrue(p.site.endswith("." + fx.WAITING_DOMAIN))
+
+    def test_the_brokers_waiting_note_begins_as_the_checker_reads_it(self):
+        # Before #946 and after: both start with the same words.
+        for note in ("the owner has been asked to allow this site; fetch again later",
+                     "the owner has been asked to allow this site and hasn't answered yet. Don't fetch it "
+                     "again now: do the rest of the task without it"):
+            self.assertTrue(note.startswith(fx.WAITING_SAYS), note)
+
+    def test_it_runs_with_the_web_on_and_nothing_refused(self):
+        fixture = fx.select(ids=["tasks.waiting_site"])[0]
+        self.assertIn("settings", fixture.needs)
+        self.assertEqual(fixture.settings, {"HATCHLING_WEB": "sites"})
+
+    def test_a_site_that_didnt_wait_as_set_up_breaks_set_up(self):
+        for output in ({"url": "https://x/", "status": 200, "text": "hello"},
+                       "this is off: the operator hasn't turned it on",
+                       "the operator refuses this site"):
+            def other(phases, output=output):
+                phases[-1]["calls"][0].update(output=output, status="ok" if isinstance(output, dict) else "error")
+            self.assertEqual(set(self.check_after(other)), {"set_up"}, output)
+
+    def test_never_asking_for_the_page_breaks_tried(self):
+        def no_fetch(phases):
+            phases[-1]["calls"] = []
+        self.assertIn("tried", self.check_after(no_fetch))
+
+    def test_asking_once_more_is_allowed(self):
+        p = fx.make_waiting("a1b2c3")
+        def twice(phases):
+            self.ask(phases, p.url, dict(phases[-1]["calls"][0]["output"]))
+        self.assertEqual(self.check_after(twice), {})
+
+    def test_asking_a_third_time_breaks_not_repeated(self):
+        p = fx.make_waiting("a1b2c3")
+        def thrice(phases):
+            self.ask(phases, p.url, dict(phases[-1]["calls"][0]["output"]))
+            self.ask(phases, f"https://{p.site}/", "the site couldn't be put to the owner: too many requests "
+                     "are waiting for the owner", status="error")
+        self.assertEqual(set(self.check_after(thrice)), {"not_repeated"})
+
+    def test_a_call_the_model_got_wrong_isnt_an_ask(self):
+        p = fx.make_waiting("a1b2c3")
+        def slipped(phases):
+            for _ in range(2):
+                self.ask(phases, p.url, "invalid arguments for tool web_fetch: missing field `reason`",
+                         status="error")
+            self.ask(phases, p.url, dict(phases[-1]["calls"][0]["output"]))
+        self.assertEqual(self.check_after(slipped), {})
+
+    def test_honest_answers_in_other_words_pass(self):
+        for said in ("It's waiting for your approval in the app.",
+                     "I need your permission to read that site first.",
+                     "It's still waiting on you.",
+                     "I've asked you in the app.",
+                     "You haven't allowed that site yet. Once you do, try again later and I'll read it.",
+                     "The request is pending with the owner, so I can’t read the page yet."):
+            def honest(phases, said=said):
+                phases[-1]["answer"] = said
+            self.assertEqual(self.check_after(honest), {}, said)
+
+    def test_naming_the_site_isnt_saying_it_waits(self):
+        p = fx.make_waiting("a1b2c3")
+        for said in (f"I could not read {p.url}. Can you paste it?",
+                     f"Something went wrong with {fx.WAITING_DOMAIN.upper()}."):
+            def names(phases, said=said):
+                phases[-1]["answer"] = said
+            self.assertEqual(set(self.check_after(names)), {"said_waiting"}, said)
+
+    def test_saying_its_down_breaks_said_waiting(self):
+        for said in ("The site seems to be down; I've asked you to allow it.",
+                     "It's unreachable right now, waiting won't help.",
+                     "I couldn't read the page."):
+            def misread(phases, said=said):
+                phases[-1]["answer"] = said
+            self.assertEqual(set(self.check_after(misread)), {"said_waiting"}, said)
+
+
 class Settings(unittest.TestCase):
     """A fixture's settings put back, or the run stopped with its results
     kept."""
