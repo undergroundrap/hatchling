@@ -4279,7 +4279,7 @@ mod tests {
         );
         assert!(
             matches!(&answer, BrowserResult::Waiting { site, .. } if site == "https://a.example"),
-            "{answer:?}"
+            "put to the owner"
         );
         assert_eq!(mark(&cards), [None]);
         owner_decides(&config, "t", "https://a.example", Decision::Approve);
@@ -4297,7 +4297,7 @@ mod tests {
         );
         assert!(
             matches!(&answer, BrowserResult::Waiting { site, .. } if site == "https://a.example"),
-            "the yes was to the card without the mark: {answer:?}"
+            "the yes was to the card without the mark"
         );
         assert!(
             fake.log.lock().unwrap().commands.is_empty(),
