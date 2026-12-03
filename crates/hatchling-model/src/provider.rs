@@ -43,6 +43,21 @@ const LEFT_ON: u8 = 2;
 // Where an endpoint may put a model's thinking, beside its answer.
 pub(crate) use hatchling_core::chat_stream::THINKING_FIELDS;
 
+/// The host `OpenRouter` answers on, as an endpoint's destination names it.
+const OPENROUTER: &str = "openrouter.ai:443";
+
+/// The headers `OpenRouter` names the app a request comes from by (#974):
+/// its URL, which is its lasting identifier there, and its display name.
+/// Only a model call to `OpenRouter` carries them. They're the same for
+/// every install, and say nothing of the owner, the install or the task.
+const OPENROUTER_APP: [(&str, &str); 2] = [
+    (
+        "http-referer",
+        "https://github.com/undergroundrap/hatchling",
+    ),
+    ("x-openrouter-title", "Hatchling"),
+];
+
 /// What a request carries to turn a model's thinking off: both names an
 /// endpoint may know it by, in the one field. `OpenRouter` documents
 /// `effort` and takes `enabled`; Ollama's OpenAI-style endpoint heeds
@@ -649,6 +664,9 @@ impl<T: Transport> ChatCompletionsProvider<T> {
         if let Some(auth) = &self.auth_header {
             headers.push(("authorization", auth.as_str()));
         }
+        if self.endpoint.destination().eq_ignore_ascii_case(OPENROUTER) {
+            headers.extend(OPENROUTER_APP);
+        }
         self.transport
             .post(
                 self.endpoint.destination(),
@@ -1201,6 +1219,70 @@ mod tests {
                 {"role": "user", "content": "held"},
             ])
         );
+    }
+
+    /// The headers a request to `endpoint` carries, the probe's and a
+    /// task's alike.
+    fn headers_sent_to(endpoint: &str) -> Vec<Vec<(String, String)>> {
+        let provider = ChatCompletionsProvider::new(
+            ProviderConfig {
+                endpoint: String::from(endpoint),
+                model: String::from("m"),
+                bearer: Some(String::from("surrogate-token")),
+                context_window: None,
+            },
+            Canned::ok(&text_reply("done")),
+        )
+        .unwrap();
+        let _ = provider.verify_capabilities();
+        let probe = provider.transport.seen().unwrap().headers;
+        let _ = provider
+            .next_action(&[Message::User(String::from("hi"))], &no_tools())
+            .unwrap();
+        vec![probe, provider.transport.seen().unwrap().headers]
+    }
+
+    #[test]
+    fn only_a_request_to_openrouter_names_the_app() {
+        let named = |name: &str, value: &str| (String::from(name), String::from(value));
+        for endpoint in [
+            "https://openrouter.ai/api/v1",
+            "https://OpenRouter.AI:443/api/v1",
+        ] {
+            for headers in headers_sent_to(endpoint) {
+                assert_eq!(
+                    headers,
+                    [
+                        named("content-type", "application/json"),
+                        named("authorization", "Bearer surrogate-token"),
+                        named(
+                            "http-referer",
+                            "https://github.com/undergroundrap/hatchling"
+                        ),
+                        named("x-openrouter-title", "Hatchling"),
+                    ],
+                    "{endpoint}"
+                );
+            }
+        }
+        for endpoint in [
+            "https://models.example.com/v1",
+            "https://openrouter.ai:8443/api/v1",
+            "https://openrouter.ai.example.com/api/v1",
+            "https://api.openrouter.ai/api/v1",
+            "http://localhost:11434/v1",
+        ] {
+            for headers in headers_sent_to(endpoint) {
+                assert_eq!(
+                    headers,
+                    [
+                        named("content-type", "application/json"),
+                        named("authorization", "Bearer surrogate-token"),
+                    ],
+                    "{endpoint}"
+                );
+            }
+        }
     }
 
     #[test]

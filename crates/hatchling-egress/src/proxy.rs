@@ -1081,6 +1081,29 @@ mod tests {
             surrogate_b64: String::from("unused"),
         };
         assert!(validate_request(&request).is_ok());
+        // The headers a model call to OpenRouter names the app by (#974).
+        let app = EgressRequest {
+            method: String::from("POST"),
+            destination: String::from("openrouter.ai:443"),
+            path: String::from("/api/v1/chat/completions"),
+            headers: vec![
+                (
+                    String::from("content-type"),
+                    String::from("application/json"),
+                ),
+                (
+                    String::from("http-referer"),
+                    String::from("https://github.com/undergroundrap/hatchling"),
+                ),
+                (
+                    String::from("x-openrouter-title"),
+                    String::from("Hatchling"),
+                ),
+            ],
+            body: b"{}".to_vec(),
+            surrogate_b64: String::from("unused"),
+        };
+        assert!(validate_request(&app).is_ok());
     }
 
     /// #681: a path that a server would decode or resolve into another is
