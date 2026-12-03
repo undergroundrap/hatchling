@@ -13,10 +13,11 @@
 //!
 //! Needs no user namespace — fork + seccomp + exec only — so it runs
 //! on every Linux worker, including ones where the cell boundary
-//! tests skip. The first test expects exit 1 (the agent starts, then
-//! fails cleanly to connect); the second drives a full HELLO/WELCOME
-//! over a real socket and expects exit 0. 128+31 = 159 means SIGSYS,
-//! i.e. the profile is missing a syscall.
+//! tests skip. The startup test expects exit 1 (the agent starts, then
+//! fails cleanly to connect); the handshake test drives a full
+//! HELLO/WELCOME over a real socket and expects exit 0; the `mremap`
+//! test grows a mapped block under the filter and expects exit 0.
+//! 128+31 = 159 means SIGSYS, i.e. the profile is missing a syscall.
 
 use std::os::unix::net::UnixListener;
 use std::os::unix::process::CommandExt as _;
@@ -105,6 +106,52 @@ fn agent_survives_startup_under_its_seccomp_profile() {
         "agent under its seccomp profile exited {code}, expected 1 (clean connect failure): \
          159 = SIGSYS, the profile is missing a startup syscall; \
          99/98/97/96 = test harness failure"
+    );
+}
+
+/// A block bigger than glibc's largest mmap threshold (32 MiB on 64-bit),
+/// so glibc maps it on its own unless its heap's top already holds that
+/// much, which nothing in this test process makes it. The test was seen
+/// failing with 159 with `mremap` taken out of the agent's profile.
+const MAPPED_BLOCK: usize = 40 << 20;
+
+#[test]
+fn a_buffer_grown_past_the_mmap_threshold_survives_the_agents_filter() {
+    // #945: glibc's `realloc` moves a mapped block with `mremap`, and the
+    // agent was killed (159) growing the buffer of a long streamed model
+    // reply. Here the child grows one mapped block to twice its size under
+    // the agent's own filter. The test process's allocator is the agent's
+    // (the system one, glibc's), and the fork leaves it usable in the child.
+    let child = match fork().expect("fork for the mremap test") {
+        ForkResult::Parent { child } => child,
+        ForkResult::Child => {
+            if set_no_new_privs().is_err() {
+                exit_child(99);
+            }
+            let Ok(profile) = SeccompProfile::agent() else {
+                exit_child(98);
+            };
+            if install(&profile).is_err() {
+                exit_child(97);
+            }
+            let mut buffer = vec![1_u8; MAPPED_BLOCK];
+            buffer.reserve_exact(MAPPED_BLOCK);
+            buffer.resize(2 * MAPPED_BLOCK, 2);
+            let buffer = std::hint::black_box(buffer);
+            let grown = buffer.len() == 2 * MAPPED_BLOCK && buffer.last() == Some(&2);
+            exit_child(if grown { 0 } else { 95 });
+        }
+    };
+    let status = child
+        .wait_deadline(Duration::from_secs(60))
+        .expect("bounded wait for the mremap test");
+    let code = child_exit_code(status);
+    // 0 grown; 159 SIGSYS, the filter refused `mremap`; 95 the buffer
+    // came out wrong; 99/98/97 harness failure.
+    assert!(
+        code == 0,
+        "growing a mapped block under the agent's filter exited {code}, expected 0: \
+         159 = SIGSYS, the profile is missing mremap"
     );
 }
 
