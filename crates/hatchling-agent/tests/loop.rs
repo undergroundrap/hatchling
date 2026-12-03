@@ -114,7 +114,7 @@ fn a_model_has_no_tool_that_reads_a_secret() {
 }
 
 #[test]
-fn loop_egress_denied_destination_feeds_back() {
+fn loop_a_refused_call_feeds_back() {
     let broker = FixtureBroker::spawn(
         "loop-egress",
         BrokerBehavior::Egress {
@@ -127,12 +127,11 @@ fn loop_egress_denied_destination_feeds_back() {
 
     let model = FakeModel::new(vec![
         ModelAction::ToolCalls(vec![ToolCall {
-            name: String::from("egress_request"),
+            name: String::from("skill_invoke"),
             arguments: json!({
-                "surrogate": "bogus",
-                "method": "GET",
-                "destination": "evil.example:443",
-                "path": "/",
+                "skill": "ghost@1.0.0",
+                "capability": "run",
+                "input": "",
             }),
         }]),
         ModelAction::Text(String::from("denied as expected")),
@@ -141,21 +140,21 @@ fn loop_egress_denied_destination_feeds_back() {
         .run_loop(
             hatchling_agent::PromptKind::Chat,
             &model,
-            String::from("fetch evil"),
+            String::from("run a skill it has no copy of"),
             LoopBudget { max_steps: 10 },
         )
         .unwrap();
     assert_eq!(result.answer, "denied as expected");
 
-    // The denied destination fed back as a tool error; the loop
+    // The broker's refusal fed back as a tool error; the loop
     // continued to the model's final answer.
     let seen = model.seen_histories();
     assert_eq!(seen.len(), 2);
     let turn2 = seen.get(1).expect("model should have a second turn");
     let results = tool_results(turn2, 2).expect("expected ToolUse at index 2");
     assert!(
-        matches!(results.first(), Some(ToolOutput::Err(_))),
-        "denied destination must feed back as an error, got {results:?}"
+        matches!(results.first(), Some(ToolOutput::Err(reason)) if reason.contains("is not registered")),
+        "the broker's refusal must feed back as an error, got {results:?}"
     );
 }
 
