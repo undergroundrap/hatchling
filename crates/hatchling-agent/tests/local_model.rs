@@ -756,11 +756,12 @@ fn a_server_that_refuses_the_request_is_said_as_refusing_it() {
 }
 
 /// A server that passes the probe and then refuses a task's request as
-/// written is said as refusing it too (WO-063), not as a failed model:
-/// it isn't sent again.
+/// written is said as refusing it too (WO-063), not as a failed model.
+/// It's asked once more, without the stream the request asked for
+/// (WO-064), and refusing that too, isn't asked again.
 #[test]
 fn a_task_request_refused_mid_run_is_said_as_refused() {
-    let server = LocalServer::start(vec![probe_reply(), refused_reply()]);
+    let server = LocalServer::start(vec![probe_reply(), refused_reply(), refused_reply()]);
     let broker = local_broker("local-refused-task", server.port);
     let cell = ready_cell(&broker);
     let error = cell
@@ -774,9 +775,11 @@ fn a_task_request_refused_mid_run_is_said_as_refused() {
     assert!(matches!(error, Error::RequestRefused(_)), "{error:?}");
     assert_eq!(error.run_failure(), Some(RunFailure::RequestRefused));
     let seen = server.seen();
-    assert_eq!(seen.len(), 2, "the probe, then the task's one request");
+    assert_eq!(seen.len(), 3, "the probe, then the task's request, twice");
     assert!(is_probe(seen.first().unwrap()));
-    assert!(!is_probe(seen.get(1).unwrap()));
+    let streams: Vec<Option<&Value>> = seen.iter().map(|seen| seen.body.get("stream")).collect();
+    assert_eq!(streams, [None, Some(&json!(true)), None]);
+    assert!(!is_probe(seen.get(1).unwrap()) && !is_probe(seen.get(2).unwrap()));
 }
 
 /// A probe whose key the server won't take (401) is said as a refused

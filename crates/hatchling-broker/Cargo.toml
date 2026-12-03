@@ -47,6 +47,9 @@ hatchling-goals.workspace = true
 hatchling-scheduler.workspace = true
 # A background loop's seat is handed its prompt by the broker (WO-058).
 hatchling-prompt.workspace = true
+# A streamed model reply is put back together to count its usage and keep
+# it in the trace, as the agent's provider puts it back together (WO-064).
+hatchling-model.workspace = true
 # The broker owns the only path to the network: every egress request is
 # mediated through the peer-authorized session with surrogate validation
 # and allowlist checking.
@@ -114,7 +117,6 @@ ed25519-dalek = "2"
 # The envelope proof drives a real agent loop through the real
 # provider, and checks its request against the real envelope.
 hatchling-loop = { path = "../hatchling-loop" }
-hatchling-model = { path = "../hatchling-model" }
 hatchling-prompt = { path = "../hatchling-prompt" }
 # The delivery test builds a research run's report through the
 # artifact pipeline.

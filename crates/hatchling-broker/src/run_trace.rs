@@ -25,9 +25,15 @@ use serde::{Deserialize, Serialize};
 /// aren't kept.
 pub const MAX_RUN_BYTES: usize = 8 << 20;
 
-/// The most one body may be and be kept: the egress proxy's own bound on a
-/// request and a reply ([`hatchling_egress::MAX_REQUEST_BYTES`]),
-/// which no forwarded body passes; and well within one sealed value.
+/// The most one body may be and be kept.
+///
+/// It's the egress proxy's own bound on a request and a reply
+/// ([`hatchling_egress::MAX_REQUEST_BYTES`]), which no forwarded body
+/// passes; and well within one sealed value.
+///
+/// A streamed model reply may pass it as it came, but it's kept put back
+/// together, a fiftieth of that (WO-064, the run trail's `traced`); one
+/// past it that won't go back together is noted without its bodies.
 pub const MAX_BODY_BYTES: usize = 1 << 20;
 
 /// Every how many kept requests one is kept whole: a request is rebuilt

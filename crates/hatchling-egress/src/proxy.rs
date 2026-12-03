@@ -20,7 +20,8 @@
 //!    credential: the destination is denied, never sent a bare
 //!    `Bearer`.
 //! 4. **Bounded forwarding.** The request is forwarded; the response
-//!    is capped at [`MAX_RESPONSE_BYTES`]. An upstream that returns
+//!    is capped at [`MAX_RESPONSE_BYTES`], or a streamed model reply
+//!    at [`MAX_STREAM_RESPONSE_BYTES`]. An upstream that returns
 //!    more is cut off — the proxy never OOMs on a malicious upstream.
 //!    A **local model endpoint** is forwarded in plain HTTP to
 //!    its pinned loopback addresses only, each connection's peer
@@ -41,6 +42,17 @@ use crate::{Error, Result};
 /// Maximum upstream response body in bytes. Responses larger than this
 /// are rejected — the proxy never buffers an unbounded upstream.
 pub const MAX_RESPONSE_BYTES: usize = 1024 * 1024; // 1 MiB
+
+/// Maximum body of a streamed model reply, in bytes: an answer to a
+/// `POST` whose `content-type` is `text/event-stream` (WO-064). Every
+/// other answer keeps [`MAX_RESPONSE_BYTES`].
+///
+/// A stream repeats its envelope in every event: measured at about 200
+/// bytes a token on gemma4:12b, against 2 to 4 for the same reply sent
+/// whole. This is the most a call bounded by `max_tokens` may write,
+/// 16,384 tokens, at that rate, twice over: 6.25 MiB. The agent asks for a
+/// stream only on a bounded call.
+pub const MAX_STREAM_RESPONSE_BYTES: usize = 16_384 * 200 * 2;
 
 /// Maximum request body in bytes. The agent cannot use the proxy to
 /// exfiltrate unbounded data upstream.
@@ -78,7 +90,8 @@ pub struct EgressResponse {
     pub status: u16,
     /// Response headers.
     pub headers: Vec<(String, String)>,
-    /// Response body, capped at [`MAX_RESPONSE_BYTES`].
+    /// Response body, capped at [`MAX_RESPONSE_BYTES`], or a streamed
+    /// model reply at [`MAX_STREAM_RESPONSE_BYTES`].
     pub body: Vec<u8>,
 }
 

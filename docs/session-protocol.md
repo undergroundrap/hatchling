@@ -151,7 +151,8 @@ defaulted.
 A message must fit one frame, so an egress body larger than about
 48 KiB (once base64-encoded) moved neither way. v13 carries it in parts
 of `EGRESS_PART_BYTES` (32 KiB), within the egress proxy's bounds
-(1 MiB each way):
+(1 MiB each way, or 6.25 MiB for a streamed model reply, an event stream
+answering a `POST`):
 
 - **A request:** `EgressOp::Stage { part_b64 }` adds a part to the
   session's stage; the broker answers `EgressResult::Staged { held }`.

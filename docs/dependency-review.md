@@ -282,7 +282,10 @@ layer: transport-agnostic OpenAI-compatible chat-completions client
 validation, deterministic synthesized tool-call ids, and fail-closed
 response parsing. The crate never opens a socket; the agent
 implements `Transport` over the broker-mediated egress path, where
-the proxy swaps the surrogate for the real credential.
+the proxy swaps the surrogate for the real credential. The broker
+depends on it for its `stream` module alone: a streamed reply is put
+back together to count its usage and keep it in the trace (WO-064). It
+brings the broker nothing that touches keys or the network.
 
 ## hatchling-channel
 

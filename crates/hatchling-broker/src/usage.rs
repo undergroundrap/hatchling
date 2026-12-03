@@ -11,6 +11,11 @@
 //! - **The counts are the server's.** The agent never sees a reply
 //!   before the broker has read it, so it can't change what's counted.
 //!   A reply that reports no usage is counted as a call, as unreported.
+//! - **A streamed reply** is read as the reply it makes put back together
+//!   (WO-064), its usage from its last event. One that leaves a count
+//!   out is counted from what was sent instead: its request's bytes, at
+//!   a token for every three, and its events, about a token each. So
+//!   leaving usage out of a stream doesn't step around a limit.
 //! - **One file per day,** `YYYY-MM-DD.jsonl` by UTC, written a line at
 //!   a time. When a day's first line is written, files older than
 //!   [`KEEP_DAYS`] are removed.
@@ -25,8 +30,8 @@
 //! reached, every model call is refused until the day or the month turns,
 //! or the owner raises it. A call is checked before it goes, and its
 //! tokens are known only from its answer, so the call that crosses a limit
-//! finishes; the next one is refused. Calls whose server reports no usage
-//! count nothing toward a limit.
+//! finishes; the next one is refused. Calls sent whole whose server
+//! reports no usage count nothing toward a limit.
 
 use std::collections::BTreeMap;
 use std::fs::{DirBuilder, OpenOptions};
@@ -35,6 +40,7 @@ use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
+use hatchling_core::conversation::BYTES_PER_TOKEN;
 use hatchling_core::ui::{UsageDay, UsageLimits, UsageModel, UsageReport, UsageSpent};
 use hatchling_egress::{EgressRequest, EgressResponse};
 use hatchling_scheduler::{day_and_month_start, recent_dates};
@@ -95,7 +101,13 @@ pub fn count(
     if !(200..=299).contains(&response.status) {
         return None;
     }
-    let call = read_reply(&request.method, &request.path, &response.body, at)?;
+    let call = read_reply(
+        &request.method,
+        &request.path,
+        request.body.len(),
+        &response.body,
+        at,
+    )?;
     if !dir.as_os_str().is_empty() {
         if let Err(error) = append(dir, &call) {
             tracing::warn!(error = %error, "a model call's usage couldn't be counted");
@@ -112,13 +124,20 @@ pub fn is_model_call(method: &str, path: &str) -> bool {
     method == "POST" && COUNTED_ENDPOINTS.iter().any(|end| path.ends_with(end))
 }
 
-/// The call a reply to `method` `path` reports, at `at`; `None` when it
-/// isn't a model call.
-fn read_reply(method: &str, path: &str, body: &[u8], at: i64) -> Option<Call> {
+/// The call a reply `body` to `method` `path`, whose request was `asked`
+/// bytes, reports, at `at`; `None` when it isn't a model call.
+fn read_reply(method: &str, path: &str, asked: usize, body: &[u8], at: i64) -> Option<Call> {
     if !is_model_call(method, path) {
         return None;
     }
-    let reply: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+    // A streamed reply is read as the reply it makes put back together
+    // (WO-064): its last chunk carries the usage.
+    let streamed = hatchling_model::stream::is_stream(body);
+    let reply: Value = if streamed {
+        hatchling_model::stream::assemble(body).unwrap_or(Value::Null)
+    } else {
+        serde_json::from_slice(body).unwrap_or(Value::Null)
+    };
     let model = reply
         .get("model")
         .and_then(Value::as_str)
@@ -136,14 +155,45 @@ fn read_reply(method: &str, path: &str, body: &[u8], at: i64) -> Option<Call> {
         model,
         // Anthropic counts cached prompt tokens apart; the others count
         // them in.
+        // A stream that leaves a count out, or won't go back together, is
+        // counted from what was sent: its request at a token for every
+        // [`BYTES_PER_TOKEN`] bytes, more than JSON's tokens, and its
+        // events, about a token each. A server, or a cell asking for a
+        // stream without usage, can't step around the owner's limits or a
+        // run's budget by leaving them out.
         input: tokens(&[
             "prompt_tokens",
             "input_tokens",
             "cache_read_input_tokens",
             "cache_creation_input_tokens",
-        ]),
-        output: tokens(&["completion_tokens", "output_tokens"]),
+        ])
+        .or_else(|| streamed.then(|| estimated(asked))),
+        output: tokens(&["completion_tokens", "output_tokens"])
+            .or_else(|| streamed.then(|| events(body))),
     })
+}
+
+/// The tokens a request of `bytes` is counted as when its server doesn't
+/// say: one for every [`BYTES_PER_TOKEN`] bytes, rounded up.
+fn estimated(bytes: usize) -> u64 {
+    u64::try_from(bytes.div_ceil(BYTES_PER_TOKEN)).unwrap_or(u64::MAX)
+}
+
+/// How many `data:` lines a streamed reply's `body` carries, `[DONE]`
+/// aside: one an event, or more for an event written on several.
+///
+/// An event carries a token or a little more: on gemma4:12b, 3,201 events
+/// for 4,058 tokens (WO-064's measurement).
+fn events(body: &[u8]) -> u64 {
+    let count = body
+        .split(|byte| *byte == b'\n')
+        .map(<[u8]>::trim_ascii)
+        .filter(|line| {
+            line.strip_prefix(b"data:")
+                .is_some_and(|data| data.trim_ascii() != b"[DONE]")
+        })
+        .count();
+    u64::try_from(count).unwrap_or(u64::MAX)
 }
 
 /// `model`, bounded, without control characters.
@@ -609,7 +659,7 @@ mod tests {
 
     #[test]
     fn each_vendors_counts_are_read() {
-        let read = |body: &str| read_reply("POST", "/v1/chat/completions", body.as_bytes(), NOW);
+        let read = |body: &str| read_reply("POST", "/v1/chat/completions", 0, body.as_bytes(), NOW);
         let call = read(OLLAMA).unwrap();
         assert_eq!(
             (call.model.as_str(), call.input, call.output, call.at),
@@ -632,6 +682,67 @@ mod tests {
         assert_eq!(huge.input, Some(u64::MAX));
     }
 
+    /// A streamed reply (WO-064) is counted from its last chunk's usage,
+    /// as the reply it makes. One that leaves a count out, or won't go
+    /// back together, is counted from what was sent: its request's bytes
+    /// and its events. Neither a server nor a cell steps around the
+    /// owner's limits by leaving them out.
+    #[test]
+    fn a_streamed_replys_counts_are_read() {
+        let asked = 3001;
+        let read =
+            |body: &str| read_reply("POST", "/v1/chat/completions", asked, body.as_bytes(), NOW);
+        let streamed = concat!(
+            "data: {\"model\":\"gemma4:12b\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}\n\n",
+            ": a comment\n\n",
+            "data: {\"model\":\"gemma4:12b\",\"choices\":[],\"usage\":{\"prompt_tokens\":900,\"completion_tokens\":40}}\n\n",
+            "data: [DONE]\n\n",
+        );
+        let call = read(streamed).unwrap();
+        assert_eq!(
+            (call.model.as_str(), call.input, call.output),
+            ("gemma4:12b", Some(900), Some(40))
+        );
+        let broken = read("data: {\"model\":\"m\",\"usage\":{\"prompt_tokens\":1}\n\n").unwrap();
+        assert_eq!(
+            (broken.model.as_str(), broken.input, broken.output),
+            (UNNAMED, Some(1001), Some(1)),
+            "3,001 bytes asked, at 3 a token, rounded up"
+        );
+        // No usage: each event but [DONE] is a token, however it's spaced.
+        let silent = concat!(
+            "data: {\"model\":\"m\",\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n",
+            "data:{\"choices\":[{\"delta\":{\"content\":\"b\"}}]}\r\n\r\n",
+            "  data: {\"choices\":[{\"delta\":{\"content\":\"c\"}}]}\n\n",
+            ": data: a comment\n\n",
+            "event: x\n\n",
+            "data:  [DONE] \n\n",
+        );
+        let call = read(silent).unwrap();
+        assert_eq!(
+            (call.model.as_str(), call.input, call.output),
+            ("m", Some(1001), Some(3))
+        );
+        // Usage that leaves one count out has it filled in the same way.
+        let half = read(concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n",
+            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":7}}\n\n",
+            "data: [DONE]\n\n",
+        ))
+        .unwrap();
+        assert_eq!((half.input, half.output), (Some(7), Some(2)));
+        let half = read(concat!(
+            "data: {\"choices\":[],\"usage\":{\"completion_tokens\":5}}\n\n",
+            "data: [DONE]\n\n",
+        ))
+        .unwrap();
+        assert_eq!((half.input, half.output), (Some(1001), Some(5)));
+        assert_eq!((estimated(0), estimated(3), estimated(4)), (0, 1, 2));
+        // A reply sent whole is never counted by its request or its lines.
+        let whole = read("{\"model\":\"m\"}\ndata: x\n").unwrap();
+        assert_eq!((whole.input, whole.output), (None, None));
+    }
+
     #[test]
     fn only_a_model_call_is_a_call() {
         for (method, path) in [
@@ -640,7 +751,7 @@ mod tests {
             ("POST", "/v1/messages"),
         ] {
             assert!(
-                read_reply(method, path, OLLAMA.as_bytes(), NOW).is_some(),
+                read_reply(method, path, 0, OLLAMA.as_bytes(), NOW).is_some(),
                 "{path}"
             );
         }
@@ -651,7 +762,7 @@ mod tests {
             ("POST", "/v1/models"),
         ] {
             assert_eq!(
-                read_reply(method, path, OLLAMA.as_bytes(), NOW),
+                read_reply(method, path, 0, OLLAMA.as_bytes(), NOW),
                 None,
                 "{method} {path}"
             );
@@ -661,7 +772,7 @@ mod tests {
     #[test]
     fn a_models_name_is_the_servers_bounded() {
         let read =
-            |body: &str| read_reply("POST", "/chat/completions", body.as_bytes(), NOW).unwrap();
+            |body: &str| read_reply("POST", "/chat/completions", 0, body.as_bytes(), NOW).unwrap();
         assert_eq!(read("not json").model, UNNAMED);
         assert_eq!(read(r#"{"model":42}"#).model, UNNAMED);
         assert_eq!(read(r#"{"model":"  \u0007 "}"#).model, UNNAMED);
@@ -786,7 +897,7 @@ mod tests {
         assert!(
             append(
                 &dir.join("usage"),
-                &read_reply("POST", "/chat/completions", OLLAMA.as_bytes(), NOW).unwrap()
+                &read_reply("POST", "/chat/completions", 0, OLLAMA.as_bytes(), NOW).unwrap()
             )
             .is_err()
         );
