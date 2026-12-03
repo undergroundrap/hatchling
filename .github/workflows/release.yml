@@ -490,6 +490,7 @@ jobs:
           chmod 755 "$release"
 
       - name: Install the Room's tools
+        timeout-minutes: 10
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends cryptsetup-bin
