@@ -66,8 +66,7 @@ pub const MAX_REDIRECTS: usize = 5;
 /// How often a waiting session looks at the owner's decision.
 /// What the model is told of a site the operator refuses, by the web and
 /// the browser alike.
-pub(crate) const OPERATOR_REFUSES: &str =
-    "the operator refuses this site. Don't try it again: carry on without it, and say it's refused";
+pub(crate) const OPERATOR_REFUSES: &str = "the operator refuses this site: this Hatchling install is set to turn it away, and the owner can't allow it from the app. Don't try it again: carry on without it, and say it's refused";
 
 const POLL: Duration = Duration::from_millis(200);
 
@@ -988,11 +987,11 @@ pub(crate) mod tests {
             ),
             (
                 "https://blocked.example/",
-                "the operator refuses this site. Don't try it again: carry on without it, and say it's refused",
+                "the operator refuses this site: this Hatchling install is set to turn it away, and the owner can't allow it from the app. Don't try it again: carry on without it, and say it's refused",
             ),
             (
                 "https://deep.blocked.example/x",
-                "the operator refuses this site. Don't try it again: carry on without it, and say it's refused",
+                "the operator refuses this site: this Hatchling install is set to turn it away, and the owner can't allow it from the app. Don't try it again: carry on without it, and say it's refused",
             ),
         ] {
             let answer;

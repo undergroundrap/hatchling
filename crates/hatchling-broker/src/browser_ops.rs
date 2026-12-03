@@ -4685,7 +4685,7 @@ mod tests {
             (
                 allow("blocked.example:443"),
                 refused(
-                    "the operator refuses this site. Don't try it again: carry on without it, and say it's refused",
+                    "the operator refuses this site: this Hatchling install is set to turn it away, and the owner can't allow it from the app. Don't try it again: carry on without it, and say it's refused",
                 ),
             ),
             (
@@ -5384,7 +5384,7 @@ mod tests {
             ),
             (
                 open("https://blocked.example/"),
-                "the operator refuses this site. Don't try it again: carry on without it, and say it's refused",
+                "the operator refuses this site: this Hatchling install is set to turn it away, and the owner can't allow it from the app. Don't try it again: carry on without it, and say it's refused",
             ),
             (
                 BrowserOp::Open {
