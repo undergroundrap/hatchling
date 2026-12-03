@@ -1,0 +1,342 @@
+"""The local API, as the app drives it: the UI socket, its token, the owner.
+
+The harness never reaches into the broker. Everything it does to an
+install, and everything it reads back, goes through the socket the app's
+host uses (docs/local-api.md), with the token the broker mints at each
+start. Reading the token takes root; the connection is made as the owner,
+whom the broker admits by the kernel's peer credentials, and handed back.
+"""
+import base64
+import collections
+import json
+import os
+import socket
+import struct
+import time
+
+# The protocol version the harness speaks. A broker of another version
+# says which it speaks and is asked again in it, if it is at least
+# OLDEST: the model trace (v27) and the streamed step estimate (v31) are
+# what the checkers read.
+SCHEMA_VERSION = 31
+OLDEST = 27
+MAX_FRAME = 64 * 1024
+
+
+class ApiError(Exception):
+    """The broker refused, closed, or never answered."""
+
+
+def _readn(sock, n):
+    data = b""
+    while len(data) < n:
+        chunk = sock.recv(n - len(data))
+        if not chunk:
+            raise ApiError("the broker closed the connection")
+        data += chunk
+    return data
+
+
+def connect_as(path, uid, gid):
+    """A Unix socket connected to `path` by a child running as `uid`.
+
+    The kernel records the peer's credentials when it connects, so the
+    broker admits the owner, and this process, root, keeps the socket."""
+    if os.geteuid() != uid:
+        parent, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+        pid = os.fork()
+        if pid == 0:
+            try:
+                parent.close()
+                os.setgroups([])
+                os.setgid(gid)
+                os.setuid(uid)
+                sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                sock.connect(path)
+                socket.send_fds(child, [b"x"], [sock.fileno()])
+                os._exit(0)
+            except BaseException:  # noqa: BLE001 - the parent says what failed
+                os._exit(1)
+        child.close()
+        try:
+            _, fds, _, _ = socket.recv_fds(parent, 1, 1)
+        finally:
+            parent.close()
+            _, status = os.waitpid(pid, 0)
+        if status != 0 or not fds:
+            raise ApiError(f"couldn't connect to {path} as uid {uid}")
+        return socket.socket(fileno=fds[0])
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.connect(path)
+    return sock
+
+
+class Api:
+    """One welcomed, subscribed connection to an install's UI socket."""
+
+    def __init__(self, state_dir, client="hatchling-bench", wait=120):
+        self.socket_path = os.path.join(state_dir, "ui.sock")
+        self.token_path = self.socket_path + ".token"
+        self.client = client
+        self.events = collections.deque()
+        self.welcome = None
+        self._seq = 0
+        self._connect(wait)
+
+    # -- framing --------------------------------------------------------
+
+    def send(self, obj):
+        body = json.dumps(obj).encode()
+        if len(body) > MAX_FRAME:
+            raise ApiError(f"frame of {len(body)} bytes is past the API's {MAX_FRAME}")
+        self.sock.sendall(struct.pack(">I", len(body)) + body)
+
+    def receive(self, timeout):
+        """The next frame, or None when none comes within `timeout`."""
+        self.sock.settimeout(timeout)
+        try:
+            head = self.sock.recv(4, socket.MSG_PEEK)
+        except socket.timeout:
+            return None
+        if not head:
+            raise ApiError("the broker closed the connection")
+        self.sock.settimeout(None)
+        n = struct.unpack(">I", _readn(self.sock, 4))[0]
+        return json.loads(_readn(self.sock, n))
+
+    # -- connection -----------------------------------------------------
+
+    def _connect(self, wait):
+        deadline = time.monotonic() + wait
+        while True:
+            try:
+                info = os.stat(self.socket_path)
+                with open(self.token_path, encoding="utf-8") as file:
+                    token = file.read().strip()
+                version = SCHEMA_VERSION
+                for _ in range(2):
+                    self.sock = connect_as(self.socket_path, info.st_uid, info.st_gid)
+                    self.send({"type": "hello", "schema_version": version, "client": self.client,
+                               "token": token})
+                    answer = self.receive(30)
+                    if answer and answer.get("type") == "welcome":
+                        break
+                    self.sock.close()
+                    backend = (answer or {}).get("backend")
+                    if not (answer and answer.get("type") == "incompatible" and isinstance(backend, int)
+                            and OLDEST <= backend != version):
+                        raise ApiError(f"the broker didn't welcome the harness: {answer}")
+                    version = backend
+                else:
+                    raise ApiError("the broker didn't welcome the harness")
+                del token
+                self.welcome = answer
+                self.send({"type": "subscribe", "after_seq": None})
+                # What the stream replays from before now isn't this run's.
+                while self.receive(1.0) is not None:
+                    pass
+                return
+            except (FileNotFoundError, ConnectionRefusedError, PermissionError, ApiError):
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(1)
+
+    def reconnect(self, wait=180):
+        """A new connection, after the broker restarted (a new token)."""
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+        self.events.clear()
+        self._connect(wait)
+
+    def close(self):
+        self.sock.close()
+
+    # -- actions and events --------------------------------------------
+
+    def ask(self, action, timeout=60):
+        """Sends one action and returns its result; events seen meanwhile
+        are kept, in order, for `next_event`."""
+        self._seq += 1
+        request_id = f"bench-{self._seq}"
+        self.send({"type": "action", "request_id": request_id, "action": action})
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            frame = self.receive(max(0.1, deadline - time.monotonic()))
+            if frame is None:
+                break
+            if frame.get("type") == "action_result" and frame.get("request_id") == request_id:
+                return frame["result"]
+            if frame.get("type") == "event":
+                self.events.append(frame.get("body", {}))
+        raise ApiError(f"no answer to {action.get('action')} within {timeout}s")
+
+    def next_event(self, timeout):
+        if self.events:
+            return self.events.popleft()
+        frame = self.receive(timeout)
+        while frame is not None and frame.get("type") != "event":
+            frame = self.receive(timeout)
+        return frame.get("body", {}) if frame else None
+
+    # -- what a fixture does -------------------------------------------
+
+    def new_conversation(self):
+        result = self.ask({"action": "new_conversation", "chat_id": "local", "idea": None})
+        if result.get("result") != "conversation_started":
+            raise ApiError(f"new conversation refused: {result}")
+
+    def put_file(self, name, data):
+        """Hands the agent a file, into its Room's inbox; the inbox's name
+        for it (`placed_as`)."""
+        begun = self.ask({"action": "begin_file_in", "chat_id": "local", "name": name, "bytes": len(data)})
+        if begun.get("result") != "file_in_begun":
+            raise ApiError(f"file refused: {begun}")
+        step = begun["part_bytes"]
+        for seq, start in enumerate(range(0, len(data), step)):
+            taken = self.ask({"action": "file_in_part", "upload_id": begun["upload_id"], "seq": seq,
+                              "data": base64.b64encode(data[start:start + step]).decode()})
+            if taken.get("result") != "file_in_part_taken":
+                raise ApiError(f"part refused: {taken}")
+        placed = self.ask({"action": "end_file_in", "upload_id": begun["upload_id"]})
+        if placed.get("result") != "file_in_placed":
+            raise ApiError(f"file not placed: {placed}")
+        return placed["file"]["placed_as"]
+
+    def chat(self, text, wait):
+        """Sends `text` on the local chat and follows its run to its end.
+
+        Returns what the stream said: the answer, or, when the run ended
+        without one, Hatchling's own last word as `failed`; whether it
+        stopped at a limit; its run; its summary; the files and folders it
+        gave; the system's notes on the way (a memory kept, say); and how
+        long it took."""
+        started = time.monotonic()
+        accepted = self.ask({"action": "send_message", "chat_id": "local", "text": text})
+        if accepted.get("result") != "message_accepted":
+            raise ApiError(f"message refused: {accepted}")
+        mine = accepted.get("message_id")
+        out = {"answer": None, "failed": None, "out_of_steps": False, "run": None, "summary": None,
+               "offered_files": [], "offered_folders": [], "notes": [], "seconds": None, "timed_out": False}
+        seen_mine = False
+        deadline = started + wait
+        settle = None  # once the run is over, how long to wait for what trails it
+        while time.monotonic() < (settle or deadline):
+            body = self.next_event(min(2.0, max(0.1, (settle or deadline) - time.monotonic())))
+            if body is None:
+                continue
+            kind = body.get("kind")
+            if kind == "chat_message":
+                if body.get("message_id") == mine:
+                    seen_mine = True
+                    continue
+                if not seen_mine and body.get("author") != "agent":
+                    continue
+                if body.get("author") == "agent" and out["answer"] is None:
+                    out.update(answer=body.get("text", ""), out_of_steps=bool(body.get("out_of_steps")),
+                               run=body.get("run"), seconds=round(time.monotonic() - started, 1))
+                    settle = time.monotonic() + (1 if out["summary"] is not None else 15)
+                elif body.get("author") == "system":
+                    out["notes"].append(body.get("text", ""))
+            elif kind == "file_offered":
+                out["offered_files"].append(body.get("file", {}))
+            elif kind == "folder_offered":
+                out["offered_folders"].append(body.get("folder", {}))
+            elif kind == "activity":
+                event = body.get("event", {})
+                if event.get("event") == "run_summary" and event.get("chat"):
+                    out["summary"] = {k: event.get(k) for k in (
+                        "model_calls", "model_calls_refused", "output_tokens", "peak_input_tokens",
+                        "model", "refusals", "thinking_off")}
+                    # An answer comes before its summary; a run that ended
+                    # without one has said so by now, or does in a moment.
+                    settle = time.monotonic() + (1 if out["answer"] is not None else 10)
+        if out["answer"] is None:
+            if out["summary"] is not None or out["notes"]:
+                out["failed"] = out["notes"][-1] if out["notes"] else "the run ended without an answer"
+                out["seconds"] = round(time.monotonic() - started, 1)
+            else:
+                out["timed_out"] = True
+        return out
+
+    def stop_run(self):
+        return self.ask({"action": "stop_run", "chat_id": "local"})
+
+    # -- reading back ---------------------------------------------------
+
+    def runs(self):
+        result = self.ask({"action": "manage_runs", "op": {"op": "list"}})
+        outcome = result.get("outcome", result)
+        if outcome.get("result") != "listed":
+            raise ApiError(f"runs not listed: {result}")
+        return outcome["runs"]
+
+    def trace(self, run):
+        """Each model call of `run`: its place, status, its reply body, and
+        the request bodies of its first call (the tools offered) and last
+        (the whole exchange), as the broker forwarded them; None where not
+        kept or not read."""
+        calls, start = [], 0
+        while start is not None:
+            result = self.ask({"action": "manage_runs", "op": {"op": "trace", "run": run, "from": start}})
+            page = result.get("outcome", result)
+            if page.get("result") != "trace":
+                raise ApiError(f"no trace of {run}: {result}")
+            calls += page.get("calls", [])
+            start = page.get("next")
+        for index, call in enumerate(calls):
+            kept = call.get("kept", True)
+            call["reply"] = self._call_body(run, call["position"], "reply") if kept else None
+            ends = index in (0, len(calls) - 1)
+            call["request"] = self._call_body(run, call["position"], "request") if kept and ends else None
+            call["request_read"] = ends
+        return calls
+
+    def _call_body(self, run, position, side):
+        body, part, parts = b"", 0, 1
+        while part < parts:
+            result = self.ask({"action": "manage_runs", "op": {"op": "call", "run": run, "position": position,
+                                                               "side": side, "part": part}})
+            got = result.get("outcome", result)
+            if got.get("result") != "part":
+                return None
+            body += base64.b64decode(got["data"])
+            parts = got.get("parts", 0)
+            part += 1
+        return body
+
+    def library(self):
+        result = self.ask({"action": "list_library"})
+        if result.get("result") != "library":
+            raise ApiError(f"library not listed: {result}")
+        return result
+
+    def folder_entries(self, folder_id):
+        """A Library folder's files, each its `path`, `bytes` and `sha256`."""
+        entries, start = [], 0
+        while True:
+            result = self.ask({"action": "list_folder", "id": folder_id, "from": start})
+            if result.get("result") != "folder":
+                raise ApiError(f"folder not listed: {result}")
+            entries += result.get("entries", [])
+            start = result.get("from", start) + len(result.get("entries", []))
+            if not result.get("entries") or start >= result.get("total", 0):
+                return entries
+
+    def download(self, item_id, file=None):
+        """A Library file's bytes, or a folder's file at place `file`,
+        checked against the Library's hash."""
+        action = {"action": "begin_file_out", "id": item_id}
+        if file is not None:
+            action["file"] = file
+        begun = self.ask(action)
+        if begun.get("result") not in ("file_out_begun", "folder_file_out_begun"):
+            raise ApiError(f"download refused: {begun}")
+        data = b""
+        for seq in range(begun["parts"]):
+            part = self.ask({"action": "file_out_part", "download_id": begun["download_id"], "seq": seq})
+            if part.get("result") != "file_out_part_read":
+                raise ApiError(f"part not read: {part}")
+            data += base64.b64decode(part["data"])
+        return begun, data

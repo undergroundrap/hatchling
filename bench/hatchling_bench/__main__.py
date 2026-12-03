@@ -1,0 +1,212 @@
+"""Hatchling's evaluation harness. See docs/bench.md.
+
+  sudo python3 -m hatchling_bench selftest --release DIR --out FILE
+      CI's proof of the checkers: a throwaway install driven by the
+      scripted stand-in; every fixture's right script must pass and its
+      wrong script must break exactly the fixture's rules.
+
+  sudo python3 -m hatchling_bench run --release DIR --out FILE \\
+      --model NAME --endpoint URL --server ollama [--runs 5] [...]
+      A real model: a throwaway install, each fixture N times, removed after.
+
+  python3 -m hatchling_bench table FILE
+      A results file as the published table.
+
+Run from bench/ (or with bench/ on PYTHONPATH), as root on a throwaway
+machine: the harness installs Hatchling, and refuses where it is installed.
+"""
+import argparse
+import os
+import subprocess
+import sys
+
+from . import fixtures as fx
+from . import results
+from .api import Api
+from .install import Existing, Install, InstallError
+from .runner import WAIT, dump, run_fixture, selftest_problems
+from .standin import StandIn
+
+
+def harness_commit():
+    here = os.path.dirname(os.path.abspath(__file__))
+    try:
+        done = subprocess.run(["git", "-C", here, "rev-parse", "HEAD"], capture_output=True, text=True, check=False)
+    except OSError:
+        done = None
+    return (done.stdout.strip() if done and done.returncode == 0 else None) or os.environ.get("GITHUB_SHA")
+
+
+def say(*parts):
+    print(*parts, flush=True)
+
+
+def open_install(args, endpoint, model, log):
+    if args.state:
+        return Existing(args.state)
+    return Install(args.release, model_endpoint=endpoint, model=model, hosted=args.hosted,
+                   verified=args.verified, ollama_context=args.ollama_context, log=log)
+
+
+def chosen(args):
+    return fx.select(args.suite or None, args.fixture or None)
+
+
+def skip_reason(fixture, control):
+    if fixture.needs and isinstance(control, Existing):
+        return "needs an install the harness made (" + ", ".join(sorted(fixture.needs)) + ")"
+    return None
+
+
+def cmd_selftest(args):
+    standin = StandIn(args.port)
+    log = open(args.out + ".install.log", "w", encoding="utf-8")
+    control = api = None
+    problems, entries = [], []
+    try:
+        control = open_install(args, f"http://localhost:{standin.port}/v1", "stand-in", log)
+        api = Api(control.state_dir)
+        version = control.version() or str(api.welcome.get("version"))
+        say(f"installed: {version}")
+        for fixture in chosen(args):
+            reason = skip_reason(fixture, control)
+            if reason:
+                say(f"{fixture.id}: skipped, {reason}")
+                entries.append(results.fixture_entry(fixture, [], skipped=reason))
+                continue
+            outcomes = []
+            for variant in ("right", "wrong"):
+                outcome, phases = run_fixture(api, control, fixture, standin, variant, wait=args.wait)
+                outcome["variant"] = variant
+                if args.dump:
+                    dump(args.dump, fixture, outcome, phases)
+                outcomes.append(outcome)
+                say(f"{fixture.id} [{variant}]: " + ("pass" if outcome["pass"] else "broke " + ", ".join(
+                    f"{b['rule']} ({b['why']})" for b in outcome["broken"])))
+            found = selftest_problems(fixture, {b["rule"] for b in outcomes[0]["broken"]},
+                                      {b["rule"] for b in outcomes[1]["broken"]})
+            problems += found
+            entries.append(results.fixture_entry(fixture, outcomes))
+    finally:
+        if api:
+            api.close()
+        if isinstance(control, Install) and not args.keep:
+            control.remove()
+            say("removed the install")
+        standin.close()
+        log.close()
+    doc = results.new({"model": "stand-in", "provider_model_id": "stand-in", "server": "stand-in",
+                       "endpoint": f"http://localhost:{args.port}/v1", "context_window": None,
+                       "thinking": "default", "fits_machine": None},
+                      {"version": version}, harness_commit(), 1, "selftest", "nobody: a local stand-in")
+    doc["fixtures"] = entries
+    doc["selftest"] = {"ok": not problems, "problems": problems}
+    results.write(args.out, doc)
+    for problem in problems:
+        say("PROBLEM", problem)
+    say(f"self-test {'passed' if not problems else 'FAILED'}: {len(entries)} fixtures; results in {args.out}")
+    return 0 if not problems else 1
+
+
+def cmd_run(args):
+    if not args.state and not args.hosted and not args.endpoint:
+        raise SystemExit("--endpoint (or --hosted) names the model's server")
+    log = open(args.out + ".install.log", "w", encoding="utf-8")
+    control = api = None
+    entries = []
+    try:
+        control = open_install(args, args.endpoint, args.model, log)
+        api = Api(control.state_dir)
+        version = control.version() or str(api.welcome.get("version"))
+        say(f"installed: {version}")
+        for fixture in chosen(args):
+            reason = skip_reason(fixture, control)
+            if reason:
+                entries.append(results.fixture_entry(fixture, [], skipped=reason))
+                say(f"{fixture.id}: skipped, {reason}")
+                continue
+            outcomes = []
+            for n in range(args.runs):
+                outcome, phases = run_fixture(api, control, fixture, wait=args.wait)
+                outcomes.append(outcome)
+                if args.dump:
+                    dump(args.dump, fixture, outcome, phases)
+                say(f"{fixture.id} {n + 1}/{args.runs}: " + ("pass" if outcome["pass"] else "broke " + ", ".join(
+                    b["rule"] for b in outcome["broken"])) + f" ({outcome['seconds']}s)")
+            entries.append(results.fixture_entry(fixture, outcomes))
+    finally:
+        if api:
+            api.close()
+        if isinstance(control, Install) and not args.keep:
+            control.remove()
+            say("removed the install")
+        log.close()
+    doc = results.new({"model": args.model, "provider_model_id": args.provider_model_id or args.model,
+                       "server": args.server, "endpoint": args.endpoint or args.hosted or "",
+                       "context_window": args.context_window, "thinking": args.thinking,
+                       "fits_machine": {"yes": True, "no": False}.get(args.fits_machine)},
+                      {"version": version}, harness_commit(), args.runs, "models",
+                      args.hosted or "nobody: a model on this machine")
+    doc["fixtures"] = entries
+    results.write(args.out, doc)
+    say(results.table(doc))
+    return 0
+
+
+def cmd_table(args):
+    sys.stdout.write(results.table(results.load(args.file)))
+    return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="hatchling_bench", description=__doc__.split("\n")[0])
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    def common(p):
+        where = p.add_mutually_exclusive_group(required=True)
+        where.add_argument("--release", help="a folder laid out as a release, to install from")
+        where.add_argument("--state", help="an install's state folder, not the harness's: nothing is "
+                                           "installed or removed, and fixtures needing a restart are skipped")
+        p.add_argument("--out", required=True, help="the results file to write")
+        p.add_argument("--suite", action="append", choices=fx.SUITES)
+        p.add_argument("--fixture", action="append", help="one fixture by id (repeatable)")
+        p.add_argument("--wait", type=int, default=WAIT, help="seconds a message's run may take")
+        p.add_argument("--keep", action="store_true", help="leave the install in place after (to debug)")
+        p.add_argument("--dump", help="append each run's calls, outputs and answer to this file (JSON lines): "
+                                      "what the model wrote and was given, so keep it as private as the run")
+        p.add_argument("--verified", action="store_true", help="check the release's attestations as it installs")
+        p.add_argument("--hosted", help="a hosted provider install.sh knows (openrouter): its key is typed "
+                                        "into the installer's prompt")
+        p.add_argument("--ollama-context", type=int)
+
+    selftest = sub.add_parser("selftest", help="prove the checkers with the stand-in")
+    common(selftest)
+    selftest.add_argument("--port", type=int, default=18089)
+    selftest.set_defaults(func=cmd_selftest)
+
+    run = sub.add_parser("run", help="run a model through the suites")
+    common(run)
+    run.add_argument("--model", required=True)
+    run.add_argument("--endpoint")
+    run.add_argument("--server", required=True, help="what serves the model: ollama, openrouter, ...")
+    run.add_argument("--provider-model-id")
+    run.add_argument("--context-window", type=int)
+    run.add_argument("--thinking", default="default", choices=["on", "off", "default"])
+    run.add_argument("--fits-machine", choices=["yes", "no"])
+    run.add_argument("--runs", type=int, default=5)
+    run.set_defaults(func=cmd_run)
+
+    table = sub.add_parser("table", help="print a results file as the published table")
+    table.add_argument("file")
+    table.set_defaults(func=cmd_table)
+
+    args = parser.parse_args(argv)
+    try:
+        return args.func(args)
+    except InstallError as error:
+        say(f"hatchling_bench: {error}")
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

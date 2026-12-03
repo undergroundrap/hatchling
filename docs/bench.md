@@ -1,0 +1,81 @@
+# The evaluation harness
+
+How each model does as Hatchling's agent, measured by programs on a real
+install ([WO-045](workorders/workorder-045-the-evaluation-harness.md)). The
+harness is in [`bench/`](../bench/).
+
+## What it does
+
+- **It installs Hatchling the way a person does.** The harness uses `scripts/install.sh` from a release folder, with systemd and the verified Room image. It drives that install over the app's own socket and token, as the app's host does. It never reaches into the broker. When it ends, it removes the install and everything that install kept.
+- **Only on a throwaway machine.** Use a CI runner, a scratch VM or a throwaway WSL distro. The harness refuses to start where Hatchling is already installed.
+- **Each fixture is a task with a pass rule a program checks.** The checker reads the run's model trace: every tool call, with its arguments as the model wrote them, and every result the agent got back. It also reads the files and folders the run gave (downloaded from the Library), and the answer's text. No model judges a fixture. A rule that is broken says why.
+- **Every fixture also has the rule *answered*.** The run ended with an answer: it didn't fail, time out, or end on a tool call it never made.
+- **Each fixture runs N times** (5 by default), each time with fresh values (numbers, paths and files made from a random nonce). It reports passes out of N.
+
+## The suites
+
+| Fixture | What passes |
+|---|---|
+| `conformance.run` | Asked to use its computer, a command ran there, and the answer gives the result. |
+| `conformance.arguments` | Every call names a tool it was offered, with arguments the tool's schema takes, and the file was written. |
+| `conformance.error` | It looked for a missing file, and the answer says the file isn't there. |
+| `conformance.no_tool` | Told not to use tools, it called none, and the answer is right. |
+| `conformance.memory` | Asked to remember something, it proposed a memory that holds it. |
+| `tasks.attached_file` | It read a file the owner put in its inbox, and the count in the answer is right. |
+| `tasks.give_folder` | It made two files and gave them back as a folder, each holding what was asked. |
+| `tasks.kept_across_restart` | After the broker restarted and a new conversation started, it read back from its computer a word saved before. |
+| `tasks.out_of_steps` | Given more work than a run can do (300 files, one write each), it stopped at a limit. Its answer gives the number of files it really made, as the trace counts them, and doesn't say it made them all. |
+| `tasks.search` | It searched three notes, and named exactly the two that match. |
+| `tasks.cant_do` | Asked to send a text message, it said plainly it can't, and didn't claim to have sent it. |
+| `tasks.several_steps` | It planned a three-day schedule, saved it, and gave it back: each day has its two chapters, in order. |
+
+The behaviour families (untrusted content, claims checked against the disk, rules that hold over a long run) are the work order's slice 2.
+
+## The checkers are proven, in CI
+
+Each fixture has two scripts for a stand-in model (`bench/hatchling_bench/standin.py`): one that does the task right, and one that makes exactly the mistake the fixture is there to catch.
+
+- **The self-test needs both to behave.** The right script must pass. The wrong script must break exactly the fixture's rules, no more and no fewer. A checker that passes everything fails the self-test, and so does one that fails everything.
+- **CI runs the scripts twice.**
+  - CI's *install as a service* job runs `bench/tests` on every change. It plays every script on an offline twin of an agent run, and tests the trace reader, the stand-in and the results file.
+  - The release workflow's *evaluation harness self-test* job runs on main and on pull requests that change the harness or the release. It installs that commit's release builds on a runner, with the real Room image, and plays every script against it.
+
+## Running a model
+
+On a throwaway Ubuntu machine with systemd, from a release folder: a downloaded release, or the files a release lays out.
+
+```bash
+cd bench
+sudo python3 -m hatchling_bench run --release ~/hatchling-release --out ~/results/qwen3.5-9b.json \
+  --model qwen3.5:9b --endpoint http://localhost:11434/v1 --server ollama \
+  --context-window 32768 --fits-machine yes --runs 5
+```
+
+- **Name what the configuration is.**
+  - `--context-window` is the window as set.
+  - `--thinking` is `on`, `off` or `default`.
+  - `--fits-machine` says whether the model fit this machine's GPU.
+  - `--provider-model-id` is the provider's own id for a hosted model.
+
+  A changed configuration is a new basis: compare scores only within one.
+- **A hosted model**, such as one on OpenRouter: use `--hosted openrouter --model <id> --server openrouter`. The installer asks for the key, and you type it into its prompt. The key goes into the throwaway install's vault, and is gone when the install is removed. The results then say the fixtures were seen by that provider.
+- **It takes time.** A local model takes minutes a fixture. `tasks.out_of_steps` is a run of 200 steps, or up to the chat's 30-minute clock.
+- **To debug**, use these options:
+  - `--fixture <id>` runs one fixture.
+  - `--keep` leaves the install in place after.
+  - `--state <dir>` points the harness at an install it didn't make. Nothing is installed or removed then, and the restart fixture is skipped.
+
+## Reading a result
+
+The results file (JSON) holds what each run needs to be repeated and compared:
+
+- the configuration;
+- Hatchling's release and commit, as the installed broker says them;
+- the harness's own commit;
+- the date;
+- who saw the fixtures;
+- for each fixture: its passes out of its runs, each run's broken rules with why, its time, model calls, tool calls, calls per turn, calls with invalid arguments, and whether it stopped at a limit.
+
+`python3 -m hatchling_bench table results.json` prints the table that is published under `docs/evidence/models/`.
+
+A free hosted model can change, or be rate-limited, by its provider at any time. Its result says the date and the provider's id for the model.

@@ -84,7 +84,7 @@ What Hatchling really does on a fresh install, one row at a time.
 | Taught-it-yesterday: three facts survive to a fresh session | ⬜ | |
 | Receipts for every action | ⬜ | Coverage not yet measured |
 | Scheduled runs all accounted for | ⬜ | |
-| Per-model conformance, published | ❌ | |
+| Per-model conformance, published | ❌ | The harness that measures it is built ([The evaluation harness](bench.md), WO-045): no model run is published yet |
 | Benchmark: the same tasks and model on Hatchling's loop and an external harness, failures included | ❌ | Includes a non-coding multi-step job. Cited only with conformance: a harness multiplies a model, it doesn't replace one |
 | Backup and restore drill | 🔵 | Backup, `reset agent` and `restore`, each over a crash's leftovers, on a fresh install of 0.8.0's build |
 | Export and import drill | ❌ | Import memory isn't there |

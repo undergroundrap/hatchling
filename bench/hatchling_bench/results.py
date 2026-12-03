@@ -1,0 +1,113 @@
+"""The results file: one run of the harness against one configuration.
+
+It names the configuration (scores compare only within one), Hatchling's
+release and commit as the installed broker says them, the harness's own
+commit, the date, who saw the fixtures, and for each fixture its passes
+out of its runs, with each run's broken rules and counts. `load` reads
+one back and refuses one that doesn't hold all of that.
+"""
+import datetime
+import json
+
+FORMAT = 1
+CONFIGURATION = {
+    "model": str,              # as the server names it (qwen3.5:9b)
+    "provider_model_id": str,  # the provider's own id, for a hosted model
+    "server": str,             # ollama, openrouter, stand-in, ...
+    "endpoint": str,
+    "context_window": (int, type(None)),  # as set; None when not declared
+    "thinking": str,           # on, off, or default
+    "fits_machine": (bool, type(None)),   # whether the model fit this machine's GPU
+}
+OUTCOME = {"pass": bool, "broken": list, "seconds": (int, float, type(None)), "model_calls": (int, type(None)),
+           "tool_calls": int, "calls_per_turn": list, "invalid_arguments": int, "out_of_steps": bool}
+
+
+class ResultsError(ValueError):
+    pass
+
+
+def now():
+    return datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def new(configuration, hatchling, harness_commit, runs, mode, saw):
+    return {"format": FORMAT, "kind": "hatchling-bench", "mode": mode, "date": now(),
+            "configuration": configuration, "hatchling": hatchling, "harness_commit": harness_commit,
+            "runs_per_fixture": runs, "fixtures_seen_by": saw, "fixtures": []}
+
+
+def fixture_entry(fixture, outcomes, skipped=None):
+    return {"id": fixture.id, "suite": fixture.suite, "summary": fixture.summary,
+            "runs": len(outcomes), "passes": sum(1 for o in outcomes if o["pass"]),
+            "skipped": skipped, "outcomes": outcomes}
+
+
+def write(path, doc):
+    check(doc)
+    with open(path, "w", encoding="utf-8") as file:
+        json.dump(doc, file, indent=1, sort_keys=True)
+        file.write("\n")
+
+
+def _need(where, obj, spec):
+    for key, kind in spec.items():
+        if key not in obj:
+            raise ResultsError(f"{where}: no `{key}`")
+        if not isinstance(obj[key], kind) or (kind is int and isinstance(obj[key], bool)):
+            raise ResultsError(f"{where}: `{key}` is {type(obj[key]).__name__}")
+
+
+def check(doc):
+    if not isinstance(doc, dict) or doc.get("kind") != "hatchling-bench":
+        raise ResultsError("not a hatchling-bench results file")
+    if doc.get("format") != FORMAT:
+        raise ResultsError(f"format {doc.get('format')!r}, not {FORMAT}")
+    _need("results", doc, {"mode": str, "date": str, "configuration": dict, "hatchling": dict,
+                           "harness_commit": (str, type(None)), "runs_per_fixture": int,
+                           "fixtures_seen_by": str, "fixtures": list})
+    if doc["mode"] not in ("models", "selftest"):
+        raise ResultsError(f"mode {doc['mode']!r}")
+    _need("configuration", doc["configuration"], CONFIGURATION)
+    _need("hatchling", doc["hatchling"], {"version": (str, type(None))})
+    seen = set()
+    for entry in doc["fixtures"]:
+        _need("fixture", entry, {"id": str, "suite": str, "runs": int, "passes": int, "outcomes": list})
+        if entry["id"] in seen:
+            raise ResultsError(f"{entry['id']} twice")
+        seen.add(entry["id"])
+        if entry["runs"] != len(entry["outcomes"]):
+            raise ResultsError(f"{entry['id']}: {entry['runs']} runs, {len(entry['outcomes'])} outcomes")
+        for outcome in entry["outcomes"]:
+            _need(entry["id"], outcome, OUTCOME)
+            if outcome["pass"] != (not outcome["broken"]):
+                raise ResultsError(f"{entry['id']}: a pass with broken rules, or a fail with none")
+        if entry["passes"] != sum(1 for o in entry["outcomes"] if o["pass"]):
+            raise ResultsError(f"{entry['id']}: passes don't match its outcomes")
+    return doc
+
+
+def load(path):
+    with open(path, encoding="utf-8") as file:
+        return check(json.load(file))
+
+
+def table(doc):
+    """The published table: each fixture's passes out of its runs, and why
+    the others failed."""
+    c = doc["configuration"]
+    lines = [f"**{c['model']}** ({c['server']}, `{c['provider_model_id']}`), window "
+             f"{c['context_window'] or 'not set'}, thinking {c['thinking']}; Hatchling {doc['hatchling']['version']}; "
+             f"{doc['date'][:10]}; fixtures seen by {doc['fixtures_seen_by']}.",
+             "", "| Fixture | Passes | Rules broken |", "|---|---|---|"]
+    for entry in doc["fixtures"]:
+        if entry.get("skipped"):
+            lines.append(f"| {entry['id']} | skipped | {entry['skipped']} |")
+            continue
+        broken = {}
+        for outcome in entry["outcomes"]:
+            for rule in outcome["broken"]:
+                broken[rule["rule"]] = broken.get(rule["rule"], 0) + 1
+        why = ", ".join(f"{rule} ×{n}" for rule, n in sorted(broken.items())) or "none"
+        lines.append(f"| {entry['id']} | {entry['passes']}/{entry['runs']} | {why} |")
+    return "\n".join(lines) + "\n"

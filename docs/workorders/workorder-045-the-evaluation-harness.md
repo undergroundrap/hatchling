@@ -1,6 +1,6 @@
 # WO-045: The evaluation harness: how each model does as Hatchling's agent, measured and published
 
-**Status:** QUEUED
+**Status:** IN-PROGRESS
 **Area:** a new `bench/` (the runner, its fixtures and their stand-in models, in Python like the repository's other end-to-end drivers), `docs/evidence/models/` (published results), CI (the harness's own tests); no product code
 **Issue:** [#590](https://github.com/undergroundrap/hatchling/issues/590)
 **Trust boundary:** no
