@@ -312,6 +312,7 @@ const SYSCALL_TABLE: &[(&str, u32)] = &[
     ("mmap", 222),
     ("mprotect", 226),
     ("munmap", 215),
+    ("mremap", 216),
     ("brk", 214),
     ("rt_sigaction", 134),
     ("rt_sigprocmask", 135),
@@ -653,7 +654,8 @@ const ROOM_UNGRANTED: [(&str, u32); 9] = [
 /// any of them it is killed, or a child of it is and it hangs. Messages
 /// with descriptors between its own processes (`sendmsg`, `recvmsg`, over
 /// `AF_UNIX`, the only family that carries them), the event loop's waits,
-/// its shared memory (`memfd_create`, `mremap`, `fallocate`), what
+/// its shared memory (`memfd_create`, `fallocate`; `mremap` is the
+/// agent's, so every cell's), what
 /// filesystem an open file is on (`fstatfs`), which fontconfig asks of its
 /// cache once the cell has fonts, and the controller's wait for the
 /// browser, and its kill, through its pidfd (`waitid`,
@@ -664,14 +666,13 @@ const ROOM_UNGRANTED: [(&str, u32); 9] = [
 /// died and the page never finished loading. (`epoll_wait`, which it waits
 /// with too, the CLI profile has.)
 #[cfg(target_arch = "x86_64")]
-const BROWSER_CALLS: [&str; 10] = [
+const BROWSER_CALLS: [&str; 9] = [
     "epoll_create",
     "recvmsg",
     "sendmsg",
     "ppoll",
     "fallocate",
     "memfd_create",
-    "mremap",
     "fstatfs",
     "waitid",
     "pidfd_send_signal",
@@ -757,6 +758,16 @@ impl SeccompProfile {
     /// single `execve`. `socket` is further constrained to `AF_UNIX` in
     /// the built program.
     ///
+    /// The allocator's calls include `mremap`: glibc's `realloc` moves a
+    /// block bigger than its mmap threshold (128 KiB to start, up to
+    /// 32 MiB) with it, so without it the agent was killed reading a long
+    /// streamed reply (#945). It acts only on the caller's own mappings
+    /// and keeps their flags. Beyond `mmap` and `munmap` it can give a
+    /// shared anonymous mapping a second address, still with no
+    /// descriptor to execute (the Room's `memfd_create` refusal holds),
+    /// and `mprotect` is already allowed. Every other profile builds on
+    /// this one, so it is every cell's.
+    ///
     /// # Errors
     ///
     /// Returns [`Error::UnknownSyscall`] if a curated name is missing
@@ -772,6 +783,7 @@ impl SeccompProfile {
             "mmap",
             "mprotect",
             "munmap",
+            "mremap",
             "brk",
             "rt_sigaction",
             "rt_sigprocmask",
@@ -1577,6 +1589,9 @@ mod tests {
         assert!(numbers.contains(&syscall_number("read").unwrap()));
         assert!(numbers.contains(&syscall_number("socket").unwrap()));
         assert!(numbers.contains(&syscall_number("execve").unwrap()));
+        // glibc's realloc moves a block over its mmap threshold with
+        // mremap: without it a long model reply killed the agent (#945).
+        assert!(numbers.contains(&syscall_number("mremap").unwrap()));
         // glibc >= 2.43's ld.so probes /etc/ld.so.preload with access()
         // before main; dropping it from the profile SIGSYS-kills the
         // agent at startup on newer distros.
