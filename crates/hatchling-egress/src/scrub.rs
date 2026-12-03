@@ -697,6 +697,24 @@ mod tests {
         assert!(!echoed_in_reply(b"{\"a\":\"{sk-real\"}", KEY));
     }
 
+    /// The secret said more than once is still said: in two strings, in a
+    /// key and its value, in two fields.
+    #[test]
+    fn a_secret_said_twice_is_said() {
+        assert!(echoed_in_reply(
+            b"[\"sk-real-key-123\",\"sk-real-key-123\"]",
+            KEY
+        ));
+        assert!(echoed_in_reply(
+            b"{\"sk-real-key-123\":\"sk-real-key-123\"}",
+            KEY
+        ));
+        assert!(echoed_in_reply(
+            b"{\"a\":\"sk-real-key-123\",\"b\":\"sk-real-key-123\"}",
+            KEY
+        ));
+    }
+
     /// A stream that fails on an error the provider sends mid-stream says
     /// that error's words, decoded, as the agent's failure reason would:
     /// its message, or the whole error when it has no message.
