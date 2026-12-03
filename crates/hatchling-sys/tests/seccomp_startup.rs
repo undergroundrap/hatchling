@@ -108,6 +108,50 @@ fn agent_survives_startup_under_its_seccomp_profile() {
     );
 }
 
+/// A block bigger than glibc's largest mmap threshold (32 MiB on 64-bit):
+/// whatever the threshold has risen to, glibc maps it on its own.
+const MAPPED_BLOCK: usize = 40 << 20;
+
+#[test]
+fn a_buffer_grown_past_the_mmap_threshold_survives_the_agents_filter() {
+    // #945: glibc's `realloc` moves a mapped block with `mremap`, and the
+    // agent was killed (159) growing the buffer of a long streamed model
+    // reply. Here the child grows one mapped block to twice its size under
+    // the agent's own filter. The test process's allocator is the agent's
+    // (the system one, glibc's), and the fork leaves it usable in the child.
+    let child = match fork().expect("fork for the mremap test") {
+        ForkResult::Parent { child } => child,
+        ForkResult::Child => {
+            if set_no_new_privs().is_err() {
+                exit_child(99);
+            }
+            let Ok(profile) = SeccompProfile::agent() else {
+                exit_child(98);
+            };
+            if install(&profile).is_err() {
+                exit_child(97);
+            }
+            let mut buffer = vec![1_u8; MAPPED_BLOCK];
+            buffer.reserve_exact(MAPPED_BLOCK);
+            buffer.resize(2 * MAPPED_BLOCK, 2);
+            let buffer = std::hint::black_box(buffer);
+            let grown = buffer.len() == 2 * MAPPED_BLOCK && buffer.last() == Some(&2);
+            exit_child(if grown { 0 } else { 95 });
+        }
+    };
+    let status = child
+        .wait_deadline(Duration::from_secs(60))
+        .expect("bounded wait for the mremap test");
+    let code = child_exit_code(status);
+    // 0 grown; 159 SIGSYS, the filter refused `mremap`; 95 the buffer
+    // came out wrong; 99/98/97 harness failure.
+    assert!(
+        code == 0,
+        "growing a mapped block under the agent's filter exited {code}, expected 0: \
+         159 = SIGSYS, the profile is missing mremap"
+    );
+}
+
 /// The test broker's socket under `/tmp`, removed when the test ends,
 /// pass or fail. The forked child never drops it: it execs or
 /// exits without unwinding.
