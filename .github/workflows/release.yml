@@ -10,7 +10,9 @@ name: release
 #     builds are byte-identical: what hatchling-host serves;
 #   - a CycloneDX SBOM per program and target, and SHA256SUMS;
 #   - the x86_64 room system image, built twice with its verity tree,
-#     contents manifest and SBOM, and verified in a kernel mount;
+#     contents manifest and SBOM, and verified in a kernel mount, then
+#     scanned for known vulnerabilities: a critical one with a fix out
+#     stops the release;
 #   - the installer (scripts/install.sh and packaging/) and
 #     get-hatchling.sh, pinned to the tag, so a person installs with curl
 #     alone (scripts/release-installer.sh; CI's service job installs with
@@ -430,6 +432,63 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+  # The image's third-party programs (Debian's packages, Node, the Python
+  # wheels) against known vulnerabilities (#958). Grype reads the unpacked
+  # image itself, not its SBOM: its dpkg database, the wheels' metadata,
+  # Node's binary. room-image-scan.py refuses a scan that missed Debian or
+  # any package the SBOM lists, and a critical vulnerability with a fix
+  # out; it lists the rest for the release's security checklist (item 8).
+  room-image-scan:
+    name: room image vulnerabilities
+    needs: room-image-verified
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: The scan's judge's tests
+        run: python3 -m unittest discover -s scripts -p 'test_room_image_scan.py' -v
+      - name: Download the verified image
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: room-image-verified
+          path: ${{ runner.temp }}/room-image
+      - name: Install the scanner
+        env:
+          VERSION: 0.122.1
+          SHA256: f1ba7e2917ee1395618de20a98da0aa7c0fb1788927797651047c50502a37538
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends squashfs-tools
+          archive="grype_${VERSION}_linux_amd64.tar.gz"
+          curl -fsSLo "$RUNNER_TEMP/$archive" "https://github.com/anchore/grype/releases/download/v${VERSION}/${archive}"
+          echo "${SHA256}  $RUNNER_TEMP/$archive" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" grype
+      - name: Scan the image
+        run: |
+          unsquashfs -no-xattrs -no-progress -d "$RUNNER_TEMP/room-root" "$RUNNER_TEMP/room-image/room-system-x86_64.squashfs"
+          mkdir -p "$RUNNER_TEMP/findings"
+          "$RUNNER_TEMP/grype" "dir:$RUNNER_TEMP/room-root" \
+            -o "json=$RUNNER_TEMP/findings/room-image-vulnerabilities.json" \
+            -o "cyclonedx-json=$RUNNER_TEMP/findings/room-image-scan.cdx.json" \
+            -o "table=$RUNNER_TEMP/findings/room-image-vulnerabilities.txt"
+          status=0
+          python3 -I scripts/room-image-scan.py \
+            "$RUNNER_TEMP/findings/room-image-vulnerabilities.json" \
+            "$RUNNER_TEMP/findings/room-image-scan.cdx.json" \
+            "$RUNNER_TEMP/room-image/room-system-x86_64.sbom.json" > "$RUNNER_TEMP/findings/room-image-scan.md" || status=$?
+          cat "$RUNNER_TEMP/findings/room-image-scan.md" >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - name: Upload the findings
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: room-image-vulnerabilities
+          path: ${{ runner.temp }}/findings/
+          if-no-files-found: error
+
   sbom:
     name: SBOMs
     runs-on: ubuntu-24.04
@@ -583,7 +642,7 @@ jobs:
   release:
     name: GitHub release
     if: github.ref_type == 'tag'
-    needs: [notes, reproducible, sbom, crates, windows-setup, room-image-verified]
+    needs: [notes, reproducible, sbom, crates, windows-setup, room-image-verified, room-image-scan]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:

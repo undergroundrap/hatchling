@@ -152,7 +152,7 @@ Web fetch and the browser proxy run in the broker, not the egress authority, so 
 
 `cargo deny` is green (it runs in `check.sh`), and every new dependency has an entry in [dependency review](dependency-review.md).
 
-The Room's image ships third-party code `cargo deny` never sees: Debian's packages, Node and Python wheels, each pinned ([dependency review](dependency-review.md#the-rooms-image)). Each release, read the advisories for what its image's SBOM (`room-system-x86_64.sbom.json`) lists that changed since the last, and record what applies. The Room has no network and no secret, but its programs read files the owner sends in.
+The Room's image ships third-party code `cargo deny` never sees: Debian's packages, Node and Python wheels, each pinned ([dependency review](dependency-review.md#the-rooms-image)). The release run scans the image and stops on a critical vulnerability with a fix out. Read the scan's list in the run's summary (the `room image vulnerabilities` job, and its `room-image-vulnerabilities` artifact): record each critical one with no fix yet and each high one, and whether a file the owner sends in reaches it. For what changed in the image's SBOM (`room-system-x86_64.sbom.json`) since the last release, read its advisories too. The Room has no network and no secret, but its programs read files the owner sends in.
 
 ## 9. The known limitations are current
 
