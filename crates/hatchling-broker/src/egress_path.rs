@@ -118,7 +118,23 @@ pub trait EgressPath {
     /// # Errors
     ///
     /// Why it was refused, or failed.
-    fn forward(&self, peer_uid: u32, request: &EgressRequest) -> Result<EgressResponse, Refusal>;
+    fn forward(&self, peer_uid: u32, request: &EgressRequest) -> Result<EgressResponse, Refusal> {
+        self.forward_watched(peer_uid, request, &|_| {})
+    }
+
+    /// As [`Self::forward`], with a streamed model reply's count of events
+    /// said to `progress` while it comes: a number, at most twice a second
+    /// and once at the end, never a byte of the reply (WO-064).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::forward`].
+    fn forward_watched(
+        &self,
+        peer_uid: u32,
+        request: &EgressRequest,
+        progress: &dyn Fn(u64),
+    ) -> Result<EgressResponse, Refusal>;
 }
 
 impl<F> EgressPath for Proxy<F>
@@ -130,8 +146,19 @@ where
             .map_err(|error| Refusal::of(&error))
     }
 
-    fn forward(&self, peer_uid: u32, request: &EgressRequest) -> Result<EgressResponse, Refusal> {
-        Self::forward(self, peer_uid, request).map_err(|error| Refusal::of(&error))
+    fn forward_watched(
+        &self,
+        peer_uid: u32,
+        request: &EgressRequest,
+        progress: &dyn Fn(u64),
+    ) -> Result<EgressResponse, Refusal> {
+        self.forward_watched(
+            peer_uid,
+            request,
+            &hatchling_egress::Cut::default(),
+            progress,
+        )
+        .map_err(|error| Refusal::of(&error))
     }
 }
 
@@ -205,5 +232,49 @@ mod tests {
             path.forward(1001, &request).map(|answer| answer.status),
             Err(Refusal::of(&hatchling_egress::Error::PeerMismatch))
         );
+    }
+
+    /// A proxy, as a path, says how far a streamed model reply has got
+    /// as it comes, then hands it back whole (WO-064).
+    #[test]
+    fn a_proxy_says_how_far_a_streamed_reply_has_got() {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let events = b"data: {\"n\":1}\n\ndata: {\"n\":2}\n\ndata: {\"n\":3}\n\ndata: [DONE]\n\n";
+        let upstream = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut seen = Vec::new();
+            let mut byte = [0_u8; 1];
+            while !seen.ends_with(b"{}") {
+                stream.read_exact(&mut byte).unwrap();
+                seen.push(byte[0]);
+            }
+            let mut reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n",
+                events.len()
+            )
+            .into_bytes();
+            reply.extend_from_slice(events);
+            stream.write_all(&reply).unwrap();
+        });
+        let destination = format!("localhost:{port}");
+        let proxy = Proxy::new(&format!("local-keyless:{destination}"), |_: &str| None).unwrap();
+        let path: &dyn EgressPath = &proxy;
+        let request = EgressRequest {
+            method: String::from("POST"),
+            destination: destination.clone(),
+            path: String::from("/v1/chat/completions"),
+            headers: Vec::new(),
+            body: b"{}".to_vec(),
+            surrogate_b64: path.mint(1000, &destination, 60).unwrap(),
+        };
+        let heard = std::cell::Cell::new(0);
+        let answer = path
+            .forward_watched(1000, &request, &|events| heard.set(events))
+            .unwrap();
+        upstream.join().unwrap();
+        assert_eq!(answer.body, events);
+        assert_eq!(heard.get(), 3);
     }
 }

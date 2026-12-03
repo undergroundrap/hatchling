@@ -274,6 +274,10 @@ test('a waiting task says the step its run last started, as the broker said it; 
     assert.equal(adapter.usage.written('side-1'), null);
     // The model's step, by the broker's time: what the chat counts a quiet model from (#872).
     assert.equal(adapter.usage.waitingSince('main'), sampleTime(7));
+    // A streamed reply's estimate (WO-064): the count so far, and the wait from its latest event.
+    replay(transport, [sampleEvent(8, 8, { kind: 'agent_step', tool: null, tokens: 2190, estimated: true })]);
+    assert.equal(title(), 'Thinking');
+    assert.deepEqual([adapter.usage.written('main'), adapter.usage.waitingSince('main')], [2190, sampleTime(8)]);
     const waiting = adapter.getSnapshot().threads[0];
     assert.deepEqual([waiting.state, waiting.subtitle, waiting.startedAt, waiting.chatId], ['running', 'The agent is working on it.', sampleTime(2), 'main'], 'the task began when it was asked, whatever its step');
     assert.ok(validThreadCopy(waiting.name, waiting.subtitle, waiting.statusTitle));
@@ -282,7 +286,7 @@ test('a waiting task says the step its run last started, as the broker said it; 
     const tools = schema.$defs.ToolUse.oneOf.map(option => option.const);
     assert.equal(tools.length, 22);
     const said = tools.map((tool, index) => {
-        replay(transport, [step(8 + index, tool)]);
+        replay(transport, [step(9 + index, tool)]);
         return title();
     });
     assert.equal(new Set(said).size, tools.length, 'no two tools read alike');

@@ -24,6 +24,7 @@ use std::time::Duration;
 use zeroize::Zeroizing;
 
 use crate::allowlist::is_pinned_loopback;
+use crate::events::EventCount;
 use crate::proxy::{EgressRequest, EgressResponse, MAX_RESPONSE_BYTES, MAX_STREAM_RESPONSE_BYTES};
 use crate::{Error, Result};
 
@@ -100,11 +101,15 @@ const UNCOMPRESSED_ONLY: [&str; 2] = ["accept-encoding", "te"];
 /// safely; [`Error::UpstreamFailed`] when no pinned address answers or
 /// the response is malformed; [`Error::ResponseTooLarge`] past the
 /// body bound.
+///
+/// A streamed reply's count of events goes to `progress` as it's read
+/// ([`read_watched`]).
 pub(crate) fn forward(
     pinned: &[SocketAddr],
     request: &EgressRequest,
     credential: Option<&[u8]>,
     cut: &crate::Cut,
+    progress: &dyn Fn(u64),
 ) -> Result<EgressResponse> {
     if request.method != "GET" && request.method != "POST" {
         tracing::warn!(method = %request.method, "local model endpoint method denied");
@@ -121,7 +126,11 @@ pub(crate) fn forward(
     stream
         .write_all(&bytes)
         .map_err(|_| Error::UpstreamFailed)?;
-    read_response(within(stream, FORWARD_TIME), request.method == "POST")
+    read_watched(
+        within(stream, FORWARD_TIME),
+        request.method == "POST",
+        progress,
+    )
 }
 
 /// Connects to the first pinned address that answers, then verifies
@@ -259,7 +268,19 @@ enum Framing {
 
 /// Reads one response under its bounds: the answer to a `POST` when
 /// `posted`, which may be a streamed model reply ([`body_limit`]).
+#[cfg(test)]
 pub(crate) fn read_response(reader: impl Read, posted: bool) -> Result<EgressResponse> {
+    read_watched(reader, posted, &|_| {})
+}
+
+/// As [`read_response`], with a streamed model reply's count of events
+/// said to `progress` as its body is read: at most twice a second, and
+/// once at the end (WO-064). Nothing else is said: no byte of the reply.
+pub(crate) fn read_watched(
+    reader: impl Read,
+    posted: bool,
+    progress: &dyn Fn(u64),
+) -> Result<EgressResponse> {
     let mut reader = BufReader::new(reader);
     let status_line = read_line(&mut reader)?;
     let status = parse_status(&status_line)?;
@@ -284,11 +305,15 @@ pub(crate) fn read_response(reader: impl Read, posted: bool) -> Result<EgressRes
         return Err(Error::UpstreamFailed);
     }
     let limit = body_limit(&headers, posted);
+    let mut count = is_model_stream(&headers, posted).then(|| EventCount::new(progress));
     let body = match framing(&headers)? {
-        Framing::Length(length) => read_length(&mut reader, length, limit)?,
-        Framing::Chunked => read_chunked(&mut reader, limit)?,
-        Framing::ToClose => read_to_close(&mut reader, limit)?,
+        Framing::Length(length) => read_length(&mut reader, length, limit, &mut count)?,
+        Framing::Chunked => read_chunked(&mut reader, limit, &mut count)?,
+        Framing::ToClose => read_to_close(&mut reader, limit, &mut count)?,
     };
+    if let Some(count) = count {
+        count.finish();
+    }
     Ok(EgressResponse {
         status,
         headers,
@@ -300,18 +325,24 @@ pub(crate) fn read_response(reader: impl Read, posted: bool) -> Result<EgressRes
 /// event stream that answers a `POST`, a streamed model reply (WO-064);
 /// [`MAX_RESPONSE_BYTES`] for anything else.
 fn body_limit(headers: &[(String, String)], posted: bool) -> usize {
-    let streamed = headers.iter().any(|(name, value)| {
-        name.eq_ignore_ascii_case("content-type")
-            && value
-                .split(';')
-                .next()
-                .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("text/event-stream"))
-    });
-    if posted && streamed {
+    if is_model_stream(headers, posted) {
         MAX_STREAM_RESPONSE_BYTES
     } else {
         MAX_RESPONSE_BYTES
     }
+}
+
+/// Whether a response is a streamed model reply: an event stream that
+/// answers a `POST`.
+fn is_model_stream(headers: &[(String, String)], posted: bool) -> bool {
+    posted
+        && headers.iter().any(|(name, value)| {
+            name.eq_ignore_ascii_case("content-type")
+                && value
+                    .split(';')
+                    .next()
+                    .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("text/event-stream"))
+        })
 }
 
 /// Reads one CRLF-terminated line of at most [`MAX_LINE_BYTES`],
@@ -381,21 +412,61 @@ fn framing(headers: &[(String, String)]) -> Result<Framing> {
 }
 
 /// A length-delimited body, refused before reading if over `limit`.
-fn read_length(reader: &mut impl Read, length: usize, limit: usize) -> Result<Vec<u8>> {
+fn read_length(
+    reader: &mut impl Read,
+    length: usize,
+    limit: usize,
+    count: &mut Option<EventCount<'_>>,
+) -> Result<Vec<u8>> {
     if length > limit {
         return Err(Error::ResponseTooLarge);
     }
     let mut body = vec![0; length];
-    reader
-        .read_exact(&mut body)
-        .map_err(|_| Error::UpstreamFailed)?;
+    fill(reader, &mut body, count)?;
     Ok(body)
+}
+
+/// Fills `into` from `reader`, each piece as it comes fed to `count`:
+/// the stream ending first is a failure.
+fn fill(reader: &mut impl Read, into: &mut [u8], count: &mut Option<EventCount<'_>>) -> Result<()> {
+    let mut filled = 0;
+    while let Some(rest) = into.get_mut(filled..).filter(|rest| !rest.is_empty()) {
+        let read = read_some(reader, rest)?;
+        if read == 0 {
+            return Err(Error::UpstreamFailed);
+        }
+        if let Some(count) = count.as_mut() {
+            count.feed(rest.get(..read).unwrap_or_default());
+        }
+        filled += read;
+    }
+    Ok(())
+}
+
+/// How many reads in a row a signal may interrupt before the upstream is
+/// taken as failed: a signal now and then, never one without end.
+const INTERRUPTED_TRIES: usize = 16;
+
+/// One read into `into`, an interrupted read tried again, up to
+/// [`INTERRUPTED_TRIES`] times.
+fn read_some(reader: &mut impl Read, into: &mut [u8]) -> Result<usize> {
+    for _ in 0..INTERRUPTED_TRIES {
+        match reader.read(into) {
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            read => return read.map_err(|_| Error::UpstreamFailed),
+        }
+    }
+    Err(Error::UpstreamFailed)
 }
 
 /// A chunked body: size lines in hex, each chunk followed by CRLF, a
 /// zero-size chunk, then trailer lines up to an empty one. Refused past
 /// `limit`.
-fn read_chunked(reader: &mut impl BufRead, limit: usize) -> Result<Vec<u8>> {
+fn read_chunked(
+    reader: &mut impl BufRead,
+    limit: usize,
+    count: &mut Option<EventCount<'_>>,
+) -> Result<Vec<u8>> {
     let mut body = Vec::new();
     loop {
         let line = read_line(reader)?;
@@ -416,9 +487,11 @@ fn read_chunked(reader: &mut impl BufRead, limit: usize) -> Result<Vec<u8>> {
         }
         let start = body.len();
         body.resize(start + size, 0);
-        reader
-            .read_exact(body.get_mut(start..).ok_or(Error::UpstreamFailed)?)
-            .map_err(|_| Error::UpstreamFailed)?;
+        fill(
+            reader,
+            body.get_mut(start..).ok_or(Error::UpstreamFailed)?,
+            count,
+        )?;
         if !read_line(reader)?.is_empty() {
             return Err(Error::UpstreamFailed);
         }
@@ -438,17 +511,27 @@ fn read_chunked(reader: &mut impl BufRead, limit: usize) -> Result<Vec<u8>> {
 
 /// A body that runs until the server closes the connection, refused past
 /// `limit`.
-fn read_to_close(reader: &mut impl Read, limit: usize) -> Result<Vec<u8>> {
+fn read_to_close(
+    reader: &mut impl Read,
+    limit: usize,
+    count: &mut Option<EventCount<'_>>,
+) -> Result<Vec<u8>> {
     let mut body = Vec::new();
-    let most = u64::try_from(limit + 1).map_err(|_| Error::UpstreamFailed)?;
-    reader
-        .take(most)
-        .read_to_end(&mut body)
-        .map_err(|_| Error::UpstreamFailed)?;
-    if body.len() > limit {
-        return Err(Error::ResponseTooLarge);
+    let mut piece = [0; 16_384];
+    loop {
+        let read = read_some(reader, &mut piece)?;
+        if read == 0 {
+            return Ok(body);
+        }
+        let got = piece.get(..read).unwrap_or_default();
+        if body.len() + got.len() > limit {
+            return Err(Error::ResponseTooLarge);
+        }
+        if let Some(count) = count.as_mut() {
+            count.feed(got);
+        }
+        body.extend_from_slice(got);
     }
-    Ok(body)
 }
 
 #[cfg(test)]
@@ -467,7 +550,7 @@ pub(crate) mod tests {
         request: &EgressRequest,
         credential: Option<&[u8]>,
     ) -> Result<EgressResponse> {
-        super::forward(pinned, request, credential, &crate::Cut::default())
+        super::forward(pinned, request, credential, &crate::Cut::default(), &|_| {})
     }
 
     /// A forward cut while the upstream thinks ends at once, and the
@@ -503,7 +586,7 @@ pub(crate) mod tests {
         let started = std::time::Instant::now();
         let request = request("POST", &[], b"{}");
         assert!(matches!(
-            super::forward(&[live], &request, None, &cut),
+            super::forward(&[live], &request, None, &cut, &|_| {}),
             Err(Error::UpstreamFailed)
         ));
         assert!(
@@ -523,7 +606,7 @@ pub(crate) mod tests {
         listener.set_nonblocking(true).unwrap();
         let live = listener.local_addr().unwrap();
         assert!(matches!(
-            super::forward(&[live], &request, None, &cut),
+            super::forward(&[live], &request, None, &cut, &|_| {}),
             Err(Error::UpstreamFailed)
         ));
         assert!(
@@ -893,6 +976,166 @@ pub(crate) mod tests {
         assert_eq!(MAX_STREAM_RESPONSE_BYTES, 6_553_600, "6.25 MiB");
     }
 
+    /// `events`, framed as `framing` says (chunked in pieces of `piece`
+    /// bytes, so a line is cut across chunks), as a `kind` reply.
+    fn reply_of(kind: &str, framing: &str, events: &[u8], piece: usize) -> Vec<u8> {
+        let mut raw =
+            format!("HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\n{framing}\r\n").into_bytes();
+        if framing.starts_with("Transfer-Encoding") {
+            for chunk in events.chunks(piece) {
+                raw.extend_from_slice(format!("{:x}\r\n", chunk.len()).as_bytes());
+                raw.extend_from_slice(chunk);
+                raw.extend_from_slice(b"\r\n");
+            }
+            raw.extend_from_slice(b"0\r\n\r\n");
+        } else {
+            raw.extend_from_slice(events);
+        }
+        raw
+    }
+
+    const EVENTS: &[u8] = b"data: {\"a\":1}\n\n: keep-alive\n\ndata: {\"b\":2}\n\ndata: [DONE]\n\n";
+
+    /// The framings a reply of `EVENTS` may come in.
+    fn framings() -> [String; 3] {
+        [
+            format!("Content-Length: {}\r\n", EVENTS.len()),
+            String::from("Transfer-Encoding: chunked\r\n"),
+            String::new(),
+        ]
+    }
+
+    /// A streamed model reply says how far it has got as its body is
+    /// read, whichever way it's framed and however its chunks cut its
+    /// lines; any other answer says nothing (WO-064).
+    #[test]
+    fn a_streamed_model_reply_says_how_far_it_has_got() {
+        let counted = |kind: &str, framing: &str, posted: bool| {
+            let raw = reply_of(kind, framing, EVENTS, 5);
+            let said = std::cell::RefCell::new(Vec::new());
+            let reply = read_watched(raw.as_slice(), posted, &|count| {
+                said.borrow_mut().push(count);
+            })
+            .unwrap();
+            assert_eq!(reply.body, EVENTS, "{framing}");
+            said.into_inner()
+        };
+        for framing in framings() {
+            assert_eq!(
+                counted("text/event-stream", &framing, true).last(),
+                Some(&2),
+                "{framing}"
+            );
+            assert!(
+                counted("text/event-stream", &framing, false).is_empty(),
+                "{framing}"
+            );
+            assert!(
+                counted("application/json", &framing, true).is_empty(),
+                "{framing}"
+            );
+        }
+    }
+
+    /// A reader whose every other read is interrupted, and which hands
+    /// back at most three bytes a read.
+    struct Jumpy<'a> {
+        bytes: &'a [u8],
+        jumped: bool,
+    }
+
+    impl Read for Jumpy<'_> {
+        fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+            self.jumped = !self.jumped;
+            if self.jumped {
+                return Err(std::io::ErrorKind::Interrupted.into());
+            }
+            let read = into.len().min(self.bytes.len()).min(3);
+            let (head, rest) = self.bytes.split_at(read);
+            into.get_mut(..read).unwrap().copy_from_slice(head);
+            self.bytes = rest;
+            Ok(read)
+        }
+    }
+
+    /// A read interrupted by a signal is tried again, whichever way the
+    /// body is framed, not taken as the upstream failing.
+    #[test]
+    fn an_interrupted_read_is_tried_again() {
+        for framing in framings() {
+            let raw = reply_of("text/event-stream", &framing, EVENTS, 7);
+            let jumpy = Jumpy {
+                bytes: &raw,
+                jumped: false,
+            };
+            let said = std::cell::Cell::new(0);
+            let reply = read_watched(jumpy, true, &|count| said.set(count)).unwrap();
+            assert_eq!(reply.body, EVENTS, "{framing}");
+            assert_eq!(said.get(), 2, "{framing}");
+        }
+    }
+
+    /// A reader that gives the first `head` bytes, then fails with `kind`
+    /// a number of times, then reads the rest of `bytes` whole.
+    struct Failing<'a> {
+        kind: std::io::ErrorKind,
+        failures: usize,
+        head: usize,
+        bytes: &'a [u8],
+    }
+
+    impl Read for Failing<'_> {
+        fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+            if self.head == 0 && self.failures > 0 {
+                self.failures -= 1;
+                return Err(self.kind.into());
+            }
+            let limit = if self.head > 0 { self.head } else { usize::MAX };
+            let read = into.len().min(self.bytes.len()).min(limit);
+            self.head -= read.min(self.head);
+            let (head, rest) = self.bytes.split_at(read);
+            into.get_mut(..read).unwrap().copy_from_slice(head);
+            self.bytes = rest;
+            Ok(read)
+        }
+    }
+
+    /// A read is tried again only when a signal interrupted it, and not
+    /// without end: any other error, or a reader interrupted every time,
+    /// is the upstream failing.
+    #[test]
+    fn only_an_interrupted_read_is_tried_again_and_not_for_ever() {
+        let [length, ..] = framings();
+        let raw = reply_of("text/event-stream", &length, EVENTS, 64);
+        // The head is read whole first: the failures come in the body.
+        let head = raw.windows(4).position(|end| end == b"\r\n\r\n").unwrap() + 4;
+        let read = |kind, failures| {
+            read_response(
+                Failing {
+                    kind,
+                    failures,
+                    head,
+                    bytes: &raw,
+                },
+                true,
+            )
+        };
+        assert_eq!(
+            read(std::io::ErrorKind::Interrupted, INTERRUPTED_TRIES - 1)
+                .unwrap()
+                .body,
+            EVENTS
+        );
+        assert!(matches!(
+            read(std::io::ErrorKind::Interrupted, INTERRUPTED_TRIES),
+            Err(Error::UpstreamFailed)
+        ));
+        assert!(matches!(
+            read(std::io::ErrorKind::TimedOut, 1),
+            Err(Error::UpstreamFailed)
+        ));
+    }
+
     #[test]
     fn framing_is_read_from_the_headers() {
         let headers = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
@@ -1049,7 +1292,7 @@ pub(crate) mod tests {
         let cut = crate::Cut::default();
         cut.cut();
         assert!(matches!(
-            super::forward(&[addr], &request("GET", &[], b""), None, &cut),
+            super::forward(&[addr], &request("GET", &[], b""), None, &cut, &|_| {}),
             Err(Error::UpstreamFailed)
         ));
         assert!(

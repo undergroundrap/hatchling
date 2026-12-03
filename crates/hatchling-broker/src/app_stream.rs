@@ -113,9 +113,23 @@ impl AppStream {
                 tool,
                 tokens,
                 loading,
+                estimated: false,
             },
         );
         true
+    }
+
+    /// Tells the app the tokens a chat run's model has written so far as
+    /// an estimate, while it waits for its model's streamed reply: the
+    /// run's count before the call and the call's events so far (WO-064).
+    /// The step stays the model's. Whether an app was attached.
+    pub fn estimate(&self, tokens: u64) -> bool {
+        self.event(UiEventBody::AgentStep {
+            tool: None,
+            tokens: Some(tokens),
+            loading: None,
+            estimated: true,
+        })
     }
 
     /// Tells the app `body`, now. Whether an app was attached.

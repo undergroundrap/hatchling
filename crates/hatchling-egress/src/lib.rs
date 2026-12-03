@@ -30,6 +30,7 @@
 pub mod allowlist;
 pub mod cut;
 pub mod error;
+pub mod events;
 pub mod https;
 pub mod local;
 pub mod policy;

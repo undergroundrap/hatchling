@@ -228,6 +228,24 @@ where
         request: &EgressRequest,
         cut: &crate::Cut,
     ) -> Result<EgressResponse> {
+        self.forward_watched(peer_uid, request, cut, &|_| {})
+    }
+
+    /// As [`Proxy::forward_or_cut`], with a streamed model reply's count of
+    /// events said to `progress` as it's read: a number, at most twice a
+    /// second and once at the end, never a byte of the reply, which is
+    /// scrubbed whole before it's handed back, as any other is (WO-064).
+    ///
+    /// # Errors
+    ///
+    /// As [`Proxy::forward_or_cut`].
+    pub fn forward_watched(
+        &self,
+        peer_uid: u32,
+        request: &EgressRequest,
+        cut: &crate::Cut,
+        progress: &dyn Fn(u64),
+    ) -> Result<EgressResponse> {
         // 1. Surrogate validation: signature, expiry, format.
         let validated: ValidatedSurrogate =
             validate_surrogate(&self.surrogate_key, &request.surrogate_b64)?;
@@ -296,13 +314,13 @@ where
         // anything else over HTTPS.
         let credential = credential.as_deref().map(Vec::as_slice);
         let mut response = if let Some(local) = self.allowlist.local(&request.destination) {
-            crate::local::forward(local.addrs(), request, credential, cut)?
+            crate::local::forward(local.addrs(), request, credential, cut, progress)?
         } else {
             let pinned = self
                 .allowlist
                 .addrs_for(&request.destination)
                 .ok_or(Error::DestinationDenied)?;
-            crate::https::forward(&self.tls, pinned, request, credential, cut)?
+            crate::https::forward(&self.tls, pinned, request, credential, cut, progress)?
         };
 
         // 9. Scrub: an upstream that echoes the credential must not hand
@@ -465,6 +483,45 @@ mod tests {
         assert!(proxy.mint_surrogate(1000, "localhost:443", 3600).is_ok());
         let shown = format!("{:?}", proxy.tls);
         assert!(shown.contains("bundled_roots"), "{shown}");
+    }
+
+    /// A proxy says how far a streamed model reply has got over HTTPS, as
+    /// it does over local HTTP (WO-064).
+    #[test]
+    fn a_proxy_says_how_far_an_https_stream_has_got() {
+        use crate::https::tests::{Ending, pki, serve};
+        let pki = pki("localhost");
+        let events = b"data: {\"n\":1}\n\ndata: {\"n\":2}\n\ndata: {\"n\":3}\n\ndata: [DONE]\n\n";
+        let mut answer = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n",
+            events.len()
+        )
+        .into_bytes();
+        answer.extend_from_slice(events);
+        let (addr, _) = serve(&pki, answer, Ending::Notify);
+        let destination = format!("localhost:{}", addr.port());
+        let tls = TlsClient::with_operator_bundle(pki.ca_pem.as_bytes()).unwrap();
+        let proxy = Proxy::new(&format!("internal:{destination}"), |_: &str| {
+            Some(Zeroizing::new(b"cred-zq-7".to_vec()))
+        })
+        .unwrap()
+        .with_tls(tls);
+        let request = EgressRequest {
+            method: String::from("POST"),
+            destination: destination.clone(),
+            path: String::from("/v1/chat/completions"),
+            headers: Vec::new(),
+            body: b"{}".to_vec(),
+            surrogate_b64: proxy.mint_surrogate(1000, &destination, 60).unwrap(),
+        };
+        let heard = std::cell::Cell::new(0);
+        let reply = proxy
+            .forward_watched(1000, &request, &crate::Cut::default(), &|count| {
+                heard.set(count);
+            })
+            .unwrap();
+        assert_eq!(reply.body, events);
+        assert_eq!(heard.get(), 3);
     }
 
     #[test]

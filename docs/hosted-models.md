@@ -11,6 +11,18 @@ call to a server on this machine, asks for its reply as a stream
 (`"stream": true`, with `stream_options: {"include_usage": true}`), and the
 agent puts it back together before reading it. A hosted call carries no
 `max_tokens`, so it isn't streamed yet: it's sent whole, as before.
+Measured on one hosted model, a call with no bound, sent whole, ran to
+41,025 tokens over 378 s with nothing shown, which streamed is about 4 MB; a model allowed
+more output could pass the stream bound below. So a hosted stream waits for
+a bound of its own, a count of tokens kept as the events come (WO-064,
+slice 3).
+
+While a streamed reply comes in (for now, a local call's), the egress
+proxy counts its events, and the chat's token count and its minute without
+a reply follow them (UI v31):
+a long answer shows a count that moves, and a quiet model is one that has
+sent nothing. The count is a number the proxy makes without reading the
+events; the agent still gets the whole reply, scrubbed, when it ends.
 
 - A server that won't take a request asking for a stream (HTTP 400 or 422) is
   asked again without one, and isn't asked for one again while the agent runs.

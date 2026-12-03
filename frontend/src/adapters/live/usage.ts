@@ -69,14 +69,20 @@ export class LiveUsage implements UsagePort {
      * with what its model has written so far when the broker said. A step of
      * its model's, and not one loading it, starts its wait for the model; the
      * broker says one as each call starts after a tool, and after each reply.
+     * While a call's reply streams in, the broker says an estimate as its
+     * events come (WO-064): a count of the whole run's, never one to add, so
+     * the call's real count replaces it, and each restarts the wait, so a
+     * quiet model is one that has sent nothing, not one whose call is long.
      */
     observeStep(step: {
         readonly tool?: string | null;
         readonly tokens?: number | null;
         readonly loading?: string | null;
+        readonly estimated?: boolean;
     }, ts: string | null = null): void {
+        // None written, as a count taken back to none says, shows nothing.
         if (typeof step.tokens === 'number')
-            this.#writing = step.tokens;
+            this.#writing = step.tokens > 0 ? step.tokens : null;
         this.#waiting = (step.tool ?? null) === null && (step.loading ?? null) === null ? ts : null;
     }
     /**

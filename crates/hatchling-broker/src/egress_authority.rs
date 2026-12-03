@@ -180,6 +180,12 @@ enum Reply {
         headers: Vec<(String, String)>,
         parts: usize,
     },
+    /// How far a forwarded request's streamed answer has got: the count
+    /// of its events so far, a number and nothing of what they say, sent
+    /// at most twice a second while the upstream writes, before its
+    /// `Answer` (WO-064). Each is a new wait for the next frame; the
+    /// upstream's `FORWARD_TIME` still bounds the whole.
+    Progress { events: u64 },
     /// A mint or a request refused, or failed.
     Denied { refusal: Refusal },
     /// What a relay did, and the trouble it had, if any.
@@ -393,7 +399,8 @@ impl Connection {
                 | Reply::Surrogate { .. }
                 | Reply::Answer { .. }
                 | Reply::Denied { .. }
-                | Reply::Relayed { .. },
+                | Reply::Relayed { .. }
+                | Reply::Progress { .. },
             ) => return Err(String::from(UNAVAILABLE)),
             Err(error) => {
                 tracing::error!(%error, "the egress authority can't be reached");
@@ -433,7 +440,8 @@ impl Connection {
             | Reply::Surrogate { .. }
             | Reply::Answer { .. }
             | Reply::Denied { .. }
-            | Reply::Relayed { .. } => Err(out_of_step()),
+            | Reply::Relayed { .. }
+            | Reply::Progress { .. } => Err(out_of_step()),
         }
     }
 }
@@ -466,7 +474,8 @@ impl Connection {
             | Reply::Surrogate { .. }
             | Reply::Answer { .. }
             | Reply::Denied { .. }
-            | Reply::Relayed { .. } => Err(out_of_step()),
+            | Reply::Relayed { .. }
+            | Reply::Progress { .. } => Err(out_of_step()),
         }
     }
 }
@@ -504,7 +513,8 @@ impl PendingRelay {
             | Reply::Surrogate { .. }
             | Reply::Answer { .. }
             | Reply::Denied { .. }
-            | Reply::Relayed { .. } => Err(out_of_step()),
+            | Reply::Relayed { .. }
+            | Reply::Progress { .. } => Err(out_of_step()),
         }
     }
 }
@@ -534,7 +544,8 @@ impl AuthorityRelay {
                 | Reply::Ready
                 | Reply::Surrogate { .. }
                 | Reply::Answer { .. }
-                | Reply::Denied { .. },
+                | Reply::Denied { .. }
+                | Reply::Progress { .. },
             ) => (RelayCount::default(), Some(out_of_step().to_string())),
             Err(error) => (RelayCount::default(), Some(error.to_string())),
         }
@@ -650,12 +661,18 @@ impl EgressPath for EgressLink {
                 | Reply::Ready
                 | Reply::Failed { .. }
                 | Reply::Answer { .. }
-                | Reply::Relayed { .. } => None,
+                | Reply::Relayed { .. }
+                | Reply::Progress { .. } => None,
             })
         })?
     }
 
-    fn forward(&self, peer_uid: u32, request: &EgressRequest) -> Result<EgressResponse, Refusal> {
+    fn forward_watched(
+        &self,
+        peer_uid: u32,
+        request: &EgressRequest,
+        progress: &dyn Fn(u64),
+    ) -> Result<EgressResponse, Refusal> {
         let header = Request::Forward {
             peer_uid,
             method: request.method.clone(),
@@ -670,26 +687,34 @@ impl EgressPath for EgressLink {
             for part in request.body.chunks(PART_BYTES) {
                 write_frame(stream, part).map_err(gone)?;
             }
-            Ok(match receive(stream)? {
-                Reply::Answer {
-                    status,
-                    headers,
-                    parts,
-                } => Some(Ok(EgressResponse {
-                    status,
-                    headers,
-                    // The authority bounded it already: a streamed model
-                    // reply's bound, any other answer's (WO-064).
-                    body: read_parts(stream, parts, MAX_STREAM_RESPONSE_BYTES)?,
-                })),
-                Reply::Denied { refusal } => Some(Err(refusal)),
-                Reply::Results { .. }
-                | Reply::Refused { .. }
-                | Reply::Ready
-                | Reply::Failed { .. }
-                | Reply::Surrogate { .. }
-                | Reply::Relayed { .. } => None,
-            })
+            // A streamed answer's progress comes first, then the answer
+            // (WO-064): each frame is a new wait for the next.
+            loop {
+                return Ok(match receive(stream)? {
+                    Reply::Progress { events } => {
+                        progress(events);
+                        continue;
+                    }
+                    Reply::Answer {
+                        status,
+                        headers,
+                        parts,
+                    } => Some(Ok(EgressResponse {
+                        status,
+                        headers,
+                        // The authority bounded it already: a streamed model
+                        // reply's bound, any other answer's (WO-064).
+                        body: read_parts(stream, parts, MAX_STREAM_RESPONSE_BYTES)?,
+                    })),
+                    Reply::Denied { refusal } => Some(Err(refusal)),
+                    Reply::Results { .. }
+                    | Reply::Refused { .. }
+                    | Reply::Ready
+                    | Reply::Failed { .. }
+                    | Reply::Surrogate { .. }
+                    | Reply::Relayed { .. } => None,
+                });
+            }
         })?
     }
 }
@@ -928,10 +953,18 @@ fn serve_connection(stream: &UnixStream, shared: &Shared) -> Result<(), Error> {
                     body,
                     surrogate_b64,
                 };
+                // How far a streamed answer has got goes to the broker as
+                // it comes, a number (WO-064). One it can't take is let go:
+                // its hanging up cuts the forward.
+                let progress = |events| {
+                    if let Err(error) = send(stream, &Reply::Progress { events }) {
+                        tracing::debug!(%error, "a streamed answer's progress wasn't sent");
+                    }
+                };
                 let forwarded = match granted(shared, proxy.as_ref(), &request.destination) {
                     Ok(proxy) => while_asked(stream, |cut| {
                         proxy
-                            .forward_or_cut(peer_uid, &request, cut)
+                            .forward_watched(peer_uid, &request, cut, &progress)
                             .map_err(|error| Refusal::of(&error))
                     }),
                     Err(refusal) => Some(Err(refusal)),
@@ -1608,6 +1641,97 @@ mod tests {
             !String::from_utf8_lossy(&answer.body).contains("cred-zq-7"),
             "the credential came back"
         );
+        drop(link);
+        drop(authority);
+        served.join().unwrap();
+    }
+
+    /// While a streamed model reply comes, slowly, the broker hears how
+    /// far it has got through the authority: counts that grow to the
+    /// reply's events, at most twice a second, and nothing else. The
+    /// reply then comes whole, the credential it echoed split across two
+    /// reads scrubbed (WO-064).
+    #[test]
+    fn a_streamed_reply_says_how_far_it_has_got_through_the_authority() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let event = b"data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n";
+        // Three bursts of four events, 400 ms apart, then the echo cut in
+        // two reads, then the end.
+        let upstream = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut seen = Vec::new();
+            let mut byte = [0_u8; 1];
+            while !seen.ends_with(b"{}") {
+                stream.read_exact(&mut byte).unwrap();
+                seen.push(byte[0]);
+            }
+            let chunk = |stream: &mut std::net::TcpStream, bytes: &[u8]| {
+                let mut framed = format!("{:x}\r\n", bytes.len()).into_bytes();
+                framed.extend_from_slice(bytes);
+                framed.extend_from_slice(b"\r\n");
+                stream.write_all(&framed).unwrap();
+                stream.flush().unwrap();
+            };
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n")
+                .unwrap();
+            for _ in 0..3 {
+                for _ in 0..4 {
+                    chunk(&mut stream, event);
+                }
+                std::thread::sleep(Duration::from_millis(400));
+            }
+            chunk(&mut stream, b"data: {\"echo\":\"Bearer cred-");
+            std::thread::sleep(Duration::from_millis(100));
+            chunk(&mut stream, b"zq-7\"}\n\ndata: [DONE]\n\n");
+            stream.write_all(b"0\r\n\r\n").unwrap();
+        });
+        let destination = format!("localhost:{port}");
+        let config = egressing(&format!("local:{destination}"), &[&destination]);
+        let (shared, _asked) =
+            shared_with(config, &[("egress", b"cred-zq-7")], None, FETCH_DEADLINE);
+        let (authority, served) = serving(shared);
+        let link = authority.connect().unwrap().egress().unwrap();
+        let surrogate_b64 = link.mint(1000, &destination, 60).unwrap();
+        let request = EgressRequest {
+            method: String::from("POST"),
+            destination,
+            path: String::from("/v1/chat/completions"),
+            headers: Vec::new(),
+            body: b"{}".to_vec(),
+            surrogate_b64,
+        };
+        let heard = Mutex::new(Vec::new());
+        let answer = link
+            .forward_watched(1000, &request, &|events| {
+                heard
+                    .lock()
+                    .unwrap()
+                    .push((events, std::time::Instant::now()));
+            })
+            .unwrap();
+        upstream.join().unwrap();
+        assert_eq!(answer.status, 200);
+        assert!(answer.body.ends_with(b"data: [DONE]\n\n"));
+        assert!(
+            !String::from_utf8_lossy(&answer.body).contains("cred-zq-7"),
+            "the credential came back"
+        );
+        let heard = heard.into_inner().unwrap();
+        let counts: Vec<u64> = heard.iter().map(|(events, _)| *events).collect();
+        assert!(counts.len() >= 3, "heard as it came: {counts:?}");
+        assert!(counts.is_sorted(), "{counts:?}");
+        assert_eq!(counts.last(), Some(&13), "twelve events and the echo");
+        // Each but the last came about the wait after the one before, give
+        // or take the link's own delay.
+        let least =
+            hatchling_egress::events::REPORT_EVERY.saturating_sub(Duration::from_millis(100));
+        for pair in heard.windows(2).take(heard.len().saturating_sub(2)) {
+            if let [(_, before), (_, after)] = pair {
+                assert!(after.duration_since(*before) >= least, "{counts:?}");
+            }
+        }
         drop(link);
         drop(authority);
         served.join().unwrap();

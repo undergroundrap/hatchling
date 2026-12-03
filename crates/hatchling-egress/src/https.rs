@@ -137,16 +137,27 @@ impl TlsClient {
 /// no pinned address answers, the handshake or certificate check fails,
 /// or the response is malformed or truncated; [`Error::ResponseTooLarge`]
 /// past the body bound.
+///
+/// A streamed reply's count of events goes to `progress` as it's read.
 pub(crate) fn forward(
     tls: &TlsClient,
     pinned: &[SocketAddr],
     request: &EgressRequest,
     credential: Option<&[u8]>,
     cut: &crate::Cut,
+    progress: &dyn Fn(u64),
 ) -> Result<EgressResponse> {
     let bytes = crate::local::request_bytes(request, credential)?;
     let posted = request.method == "POST";
-    send_or_cut(tls, pinned, &request.destination, &bytes, posted, cut)
+    send_or_cut(
+        tls,
+        pinned,
+        &request.destination,
+        &bytes,
+        posted,
+        cut,
+        progress,
+    )
 }
 
 /// Sends the framed request `bytes` over HTTPS to one of `pinned`, the
@@ -168,12 +179,13 @@ pub(crate) fn send(
         bytes,
         false,
         &crate::Cut::default(),
+        &|_| {},
     )
 }
 
 /// As [`send`], with its connection held for `cut` before a byte is sent:
 /// the answer to a `POST` when `posted`, which may be a streamed model
-/// reply.
+/// reply, its count of events said to `progress`.
 ///
 /// # Errors
 ///
@@ -185,6 +197,7 @@ fn send_or_cut(
     bytes: &[u8],
     posted: bool,
     cut: &crate::Cut,
+    progress: &dyn Fn(u64),
 ) -> Result<EgressResponse> {
     let host = destination
         .rsplit_once(':')
@@ -205,7 +218,7 @@ fn send_or_cut(
             tracing::warn!(%error, %destination, "egress TLS request failed");
             Error::UpstreamFailed
         })?;
-    crate::local::read_response(crate::local::within(stream, FORWARD_TIME), posted)
+    crate::local::read_watched(crate::local::within(stream, FORWARD_TIME), posted, progress)
 }
 
 /// Connects to the first pinned address that answers, then checks that
@@ -252,7 +265,14 @@ pub(crate) mod tests {
         request: &EgressRequest,
         credential: Option<&[u8]>,
     ) -> Result<EgressResponse> {
-        super::forward(tls, pinned, request, credential, &crate::Cut::default())
+        super::forward(
+            tls,
+            pinned,
+            request,
+            credential,
+            &crate::Cut::default(),
+            &|_| {},
+        )
     }
 
     /// An HTTPS forward is held for its cut as a local one is: cut, it ends
@@ -294,7 +314,7 @@ pub(crate) mod tests {
             surrogate_b64: String::new(),
         };
         assert!(matches!(
-            super::forward(&client, &[addr], &request, None, &cut),
+            super::forward(&client, &[addr], &request, None, &cut, &|_| {}),
             Err(Error::UpstreamFailed)
         ));
         assert!(
@@ -328,7 +348,7 @@ pub(crate) mod tests {
         };
         let client = TlsClient::bundled().unwrap();
         assert!(matches!(
-            super::forward(&client, &[addr], &request, None, &cut),
+            super::forward(&client, &[addr], &request, None, &cut, &|_| {}),
             Err(Error::UpstreamFailed)
         ));
         assert!(
@@ -710,6 +730,40 @@ pub(crate) mod tests {
             send(&trusting(&pki), &[addr], &destination, &bytes),
             Err(Error::ResponseTooLarge)
         ));
+    }
+
+    /// A streamed model reply over HTTPS says how far it has got as it's
+    /// read, as a local one does, and a `GET`'s says nothing (WO-064).
+    #[test]
+    fn an_https_stream_says_how_far_it_has_got() {
+        let pki = pki("localhost");
+        let events = b"data: {\"n\":1}\n\ndata: {\"n\":2}\n\ndata: [DONE]\n\n";
+        let mut answer = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n",
+            events.len()
+        )
+        .into_bytes();
+        answer.extend_from_slice(events);
+        for (method, heard) in [("POST", Some(2)), ("GET", None)] {
+            let (addr, _) = serve(&pki, answer.clone(), Ending::Notify);
+            let destination = format!("localhost:{}", addr.port());
+            let request = EgressRequest {
+                method: String::from(method),
+                ..get(&destination)
+            };
+            let said = std::cell::Cell::new(None);
+            let reply = super::forward(
+                &trusting(&pki),
+                &[addr],
+                &request,
+                None,
+                &crate::Cut::default(),
+                &|events| said.set(Some(events)),
+            )
+            .unwrap();
+            assert_eq!(reply.body, events, "{method}");
+            assert_eq!(said.get(), heard, "{method}");
+        }
     }
 
     #[test]
