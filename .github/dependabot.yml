@@ -1,0 +1,12 @@
+# Keeps the workflows' pinned actions current (#957). Each action is pinned
+# to a full commit with its version in a comment; Dependabot updates both
+# in a pull request of its own, which goes through the same checks.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
