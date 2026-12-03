@@ -16,6 +16,18 @@ The first criterion's hosted half, on the side install. The model was `nvidia/ne
 - **The estimate runs low for a hosted model:** 1,518 estimated against 4,049 exact for run 1's answer, 1,049 against 2,745 for run 2. The count then jumps to the exact one when the reply ends. A hosted event carries several tokens where a local one carries about one, as slice 2 measured. Filed as [#961](https://github.com/undergroundrap/hatchling/issues/961).
 - **No retries or refusals** in either run; the broker's log shows none.
 
+The local half, on the same build, with the demo's own gemma4:12b through Ollama:
+
+| Run | First count | Updates | Longest gap | Answer | Model calls | Tokens written | Estimate at the end |
+|---|---|---|---|---|---|---|---|
+| 1, cold | 59.5 s | 83 | 17.7 s | 117.8 s, 9,067 chars | 2 | 3,068 | 2,862 |
+| 2, warm | 8.8 s | 87 | 0.5 s | 52.6 s, 8,812 chars | 1 | 2,691 | 2,576 |
+
+- **While gemma writes, the count moves** about twice a second, never down.
+- **Run 1 started cold:** the app was told the model was still loading at once, and the first count came when the load ended. Its longest gap, 17.7 s, was the second call reading its prompt of about 11,700 tokens before it wrote: no events come while a model reads. Both are under the minute.
+- **A local estimate is close:** within 7% of the exact count by the reply's end, where a hosted one ran 2.6 times low ([#961](https://github.com/undergroundrap/hatchling/issues/961)).
+- That the minute notice shows when events stop is held by slice 2's frontend tests. The rest of the work order's first criterion is then met; its second, five runs each way, is still to come.
+
 ## What changed
 
 | Where | What | Tests |
@@ -67,4 +79,4 @@ The gate's first round missed three mutants, each `|` made `^` in the scan: a re
 - **The harness relay** passes a vendor's answer on as it streams, scrubbed for the key's bytes only.
 - **Memory.** The check parses up to 16 MiB of a hostile upstream's JSON, which can take a few hundred MiB in the authority while it is read. The upstream is the service the operator gave the credential to.
 - **A hosted 400 costs two calls** each time it happens: one streamed, one sent whole.
-- **The rest of the work order:** the first criterion on gemma4:12b, and the five-runs-each-way comparison of streamed and unstreamed counts, come before WO-064 closes.
+- **The rest of the work order:** the five-runs-each-way comparison of streamed and unstreamed counts comes before WO-064 closes.
