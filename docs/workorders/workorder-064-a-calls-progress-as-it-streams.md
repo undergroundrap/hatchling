@@ -1,6 +1,6 @@
 # WO-064: A model call's progress, shown as it streams
 
-**Status:** IN-PROGRESS
+**Status:** DONE. Every acceptance criterion is met (see Evidence).
 **Area:** `crates/hatchling-model` (the provider), `crates/hatchling-egress` (the proxy's reply reader), `crates/hatchling-broker` (`egress_authority`, `egress_path`, `serve`, `run_trail`, `usage`), `crates/hatchling-core` (UI event types), `frontend/` (the chat's working line, the trace viewer)
 **Issue:** [#872](https://github.com/undergroundrap/hatchling/issues/872), slice 3
 **Trust boundary:** yes <!-- the egress authority reads the model server's reply as it arrives and tells the broker how far it has got -->
@@ -83,24 +83,24 @@ Slice 1 starts by measuring, on the side install, with gemma4:12b on Ollama and 
 
 ## Acceptance criteria
 
-- [ ] On the side install, a chat call that thinks for over a minute shows a token count that moves at least every few seconds while the model writes. The minute notice doesn't show while events arrive, and does show when they stop. Measured on gemma4:12b and one hosted model.
-- [ ] The run's counted tokens, its usage-limit charge, and the trace's view of each reply match the same task run unstreamed. Five runs each way.
-- [ ] The cell receives the same scrubbed whole body it does today, and nothing before it. A test plants the surrogate credential in a streamed reply split across reads and shows it scrubbed in what the agent gets, and absent from every `Progress` frame.
-- [ ] A server that ignores `stream`, one that sends no usage, one that sends a malformed event, and one that stops mid-stream are each handled: read as JSON, counted from events, refused as a bad reply, cut off as today, respectively.
-- [ ] A stream that floods events can't flood the broker or the UI: at most two `Progress` frames a second per call, and one at its end, whatever the server sends.
+- [x] On the side install, a chat call that thinks for over a minute shows a token count that moves at least every few seconds while the model writes. The minute notice doesn't show while events arrive, and does show when they stop. Measured on gemma4:12b and one hosted model. Measured on gemma4:12b and nvidia/nemotron-3.5-super-vl:free ([slice 3](../evidence/wo064-slice3-hosted.md)); the minute notice when events stop is held by slice 2's frontend tests.
+- [x] The run's counted tokens, its usage-limit charge, and the trace's view of each reply match the same task run unstreamed. Five runs each way. Ten runs each way, in both orders: every account agrees ([the accounts](../evidence/wo064-accounts.md)).
+- [x] The cell receives the same scrubbed whole body it does today, and nothing before it. A test plants the surrogate credential in a streamed reply split across reads and shows it scrubbed in what the agent gets, and absent from every `Progress` frame. `a_stream_byte_by_byte_comes_out_whole_and_scrubbed` and `a_long_streamed_reply_comes_through_the_authority_scrubbed`; `Progress` carries a count and nothing else (slices 1 and 2).
+- [x] A server that ignores `stream`, one that sends no usage, one that sends a malformed event, and one that stops mid-stream are each handled: read as JSON, counted from events, refused as a bad reply, cut off as today, respectively. `a_stream_is_told_from_one_json_reply`, `a_streamed_replys_counts_are_read`, `a_stream_that_isnt_one_is_a_bad_response`, which also holds a stream cut off on its way (slice 1).
+- [x] A stream that floods events can't flood the broker or the UI: at most two `Progress` frames a second per call, and one at its end, whatever the server sends. `REPORT_EVERY`, 500 ms, and the app keeping only the latest estimate (slice 2).
 
 ## Gates
 
 All must pass before the WO closes:
 
-- [ ] `bash scripts/check.sh` green, on the pinned toolchain and the 1.85.0 MSRV.
-- [ ] Real-cell tests ran rather than skipped (`HATCHLING_REQUIRE_CELL=1`, WSL2).
-- [ ] **Mutation, kill floor 1.0** on each changed `.rs` file, the agent's and the broker's integration tests included (#926's lesson: a `--lib` run leaves out the tests that cover the provider's mapping).
-- [ ] `cd frontend && npm ci && npm run check`.
-- [ ] Wire types changed: the protocol schema and generated types regenerated and committed (v31).
-- [ ] **The security fix rules:** each attack below named, each defense hand-broken.
-- [ ] Docs updated in the same change: `docs/session-protocol.md` (nothing changes for the cell, said), `docs/arch/trust-boundary.md` (the `Progress` frame), `docs/model-trace.md`, `docs/local-api.md` (`estimated`), `docs/hosted-models.md` (the reply cap).
-- [ ] Before each pull request, a fresh-context review of its diff, and the gated tree equal to the pull request's.
+- [x] `bash scripts/check.sh` green, on the pinned toolchain and the 1.85.0 MSRV.
+- [x] Real-cell tests ran rather than skipped (`HATCHLING_REQUIRE_CELL=1`, WSL2).
+- [x] **Mutation, kill floor 1.0** on each changed `.rs` file, the agent's and the broker's integration tests included (#926's lesson: a `--lib` run leaves out the tests that cover the provider's mapping).
+- [x] `cd frontend && npm ci && npm run check`.
+- [x] Wire types changed: the protocol schema and generated types regenerated and committed (v31).
+- [x] **The security fix rules:** each attack below named, each defense hand-broken.
+- [x] Docs updated in the same change: `docs/session-protocol.md` (nothing changes for the cell, said), `docs/arch/trust-boundary.md` (the `Progress` frame), `docs/model-trace.md`, `docs/local-api.md` (`estimated`), `docs/hosted-models.md` (the reply cap).
+- [x] Before each pull request, a fresh-context review of its diff, and the gated tree equal to the pull request's.
 
 ## Threat model
 
@@ -120,3 +120,10 @@ All must pass before the WO closes:
 1. **The measurement, then the stream read whole:** the provider asks for and reads a stream; usage and the trace viewer read one; the reply cap set from the measurement. The count isn't shown yet, so this slice is checked by the second criterion alone.
 2. **The count:** the proxy's callback, `Progress` over the authority link and through the in-process proxy, the `estimated` step (v31), and the chat's count and minute notice. Then the side-install measurement for the first criterion, on gemma4:12b.
 3. **Hosted calls streamed:** a token bound kept as the events come, in place of the byte bound `max_tokens` gives; the scrub over a credential split across events; an error event mid-stream tried again as a 5xx is; then the first criterion on one hosted model.
+
+## Evidence
+
+- [Slice 1: the measurement, and the stream read whole](../evidence/wo064-slice1-stream-read.md)
+- [Slice 2: the count](../evidence/wo064-slice2-count.md)
+- [Slice 3: hosted calls streamed](../evidence/wo064-slice3-hosted.md)
+- [The accounts, streamed and sent whole](../evidence/wo064-accounts.md), with #872's two runaway prompts measured again
