@@ -218,7 +218,12 @@ fn send_or_cut(
             tracing::warn!(%error, %destination, "egress TLS request failed");
             Error::UpstreamFailed
         })?;
-    crate::local::read_watched(crate::local::within(stream, FORWARD_TIME), posted, progress)
+    crate::local::read_watched(
+        crate::local::within(stream, FORWARD_TIME),
+        posted,
+        crate::MAX_HOSTED_STREAM_RESPONSE_BYTES,
+        progress,
+    )
 }
 
 /// Connects to the first pinned address that answers, then checks that
@@ -730,6 +735,40 @@ pub(crate) mod tests {
             send(&trusting(&pki), &[addr], &destination, &bytes),
             Err(Error::ResponseTooLarge)
         ));
+    }
+
+    /// A streamed reply over HTTPS, a hosted model's, is held to its own
+    /// bound, past a local server's: read at exactly
+    /// [`crate::MAX_HOSTED_STREAM_RESPONSE_BYTES`], refused a byte past it
+    /// (WO-064 slice 3).
+    #[test]
+    fn a_hosted_stream_is_bounded_at_its_own_limit() {
+        const { assert!(crate::MAX_STREAM_RESPONSE_BYTES < crate::MAX_HOSTED_STREAM_RESPONSE_BYTES) };
+        assert_eq!(crate::MAX_HOSTED_STREAM_RESPONSE_BYTES, 16 << 20, "16 MiB");
+        let pki = pki("localhost");
+        for (len, read) in [
+            (crate::MAX_HOSTED_STREAM_RESPONSE_BYTES, true),
+            (crate::MAX_HOSTED_STREAM_RESPONSE_BYTES + 1, false),
+        ] {
+            let mut answer = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {len}\r\n\r\n"
+            )
+            .into_bytes();
+            answer.extend(std::iter::repeat_n(b'x', len));
+            let (addr, _) = serve(&pki, answer, Ending::Notify);
+            let destination = format!("localhost:{}", addr.port());
+            let post = EgressRequest {
+                method: String::from("POST"),
+                ..get(&destination)
+            };
+            match forward(&trusting(&pki), &[addr], &post, None) {
+                Ok(reply) => assert!(read && reply.body.len() == len, "{len}"),
+                Err(error) => assert!(
+                    !read && matches!(error, Error::ResponseTooLarge),
+                    "{len}: {error}"
+                ),
+            }
+        }
     }
 
     /// A streamed model reply over HTTPS says how far it has got as it's

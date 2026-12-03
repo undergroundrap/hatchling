@@ -40,8 +40,8 @@ const TURNED_OFF: u8 = 1;
 /// is left as the operator set it, and isn't turned off again.
 const LEFT_ON: u8 = 2;
 
-/// Where an endpoint may put a model's thinking, beside its answer.
-pub(crate) const THINKING_FIELDS: [&str; 2] = ["reasoning", "reasoning_content"];
+// Where an endpoint may put a model's thinking, beside its answer.
+pub(crate) use hatchling_core::chat_stream::THINKING_FIELDS;
 
 /// What a request carries to turn a model's thinking off: both names an
 /// endpoint may know it by, in the one field. `OpenRouter` documents
@@ -112,6 +112,12 @@ pub const ATTEMPTS: usize = 3;
 /// refusal would be refused again.
 const fn server_failed(status: u16) -> bool {
     matches!(status, 500..=599)
+}
+
+/// Whether `status` says the server refused the request as sent (4xx),
+/// which asking again won't change.
+const fn refused(status: u16) -> bool {
+    matches!(status, 400..=499)
 }
 
 /// The smallest context window, in tokens, a model may declare.
@@ -275,10 +281,12 @@ pub struct ChatCompletionsProvider<T: Transport> {
     /// share of the request's `max_tokens`, so a bound there would cut its
     /// thinking.
     bounded: AtomicBool,
-    /// Whether a task's bounded requests ask for the reply as a stream
-    /// (WO-064), until its server refuses a request that asks: the reply is put
-    /// back together here ([`crate::stream`]), and the broker counts the
+    /// Whether a task's requests ask for the reply as a stream (WO-064),
+    /// until its server refuses a request that asks: the reply is put back
+    /// together here ([`crate::stream`]), and the broker counts the
     /// stream's progress while it comes. The capability probe never asks.
+    /// A local endpoint's ask only while they're bounded
+    /// ([`Self::streams`]).
     streams: AtomicBool,
 }
 
@@ -493,22 +501,34 @@ impl<T: Transport> ChatCompletionsProvider<T> {
         let mut tries = 1;
         // Whether this request is the one that turned thinking off.
         let mut turned_off = false;
+        // Whether this request was asked again without a stream: the
+        // stream stays off only once that answer comes back.
+        let mut sent_whole = false;
         loop {
             let reply = match self.post(&body) {
-                // The endpoint won't take a request with thinking off:
+                // The endpoint won't take a request with thinking off,
+                // whether it says so at once or, as written, mid-stream:
                 // thinking stays as it was set, and what the model said
                 // with it on, nothing, is its reply.
-                Err(Error::Transport(TransportError::HttpStatus(_))) if turned_off => {
+                Err(
+                    Error::Transport(TransportError::HttpStatus(_))
+                    | Error::FailedMidStream {
+                        status: Some(400 | 422),
+                        ..
+                    },
+                ) if turned_off => {
                     self.fallback.store(LEFT_ON, Ordering::Relaxed);
                     return Err(Error::ThoughtOnly);
                 }
                 // It won't take a request that asks for a stream: asked
-                // again without, and no request of this provider's asks
-                // again. Once only: the stream is off after it.
+                // again without, once. Only if that is answered was it the
+                // stream it refused, and no request of this provider's
+                // asks for one again; refused again, it was something else
+                // in the request, and the stream stays on.
                 Err(Error::Transport(TransportError::HttpStatus(status)))
-                    if refused_as_written(status) && self.streams() =>
+                    if refused_as_written(status) && self.streams() && !sent_whole =>
                 {
-                    self.streams.store(false, Ordering::Relaxed);
+                    sent_whole = true;
                     unstreamed(&mut body);
                     continue;
                 }
@@ -521,8 +541,20 @@ impl<T: Transport> ChatCompletionsProvider<T> {
                     tries += 1;
                     continue;
                 }
+                // It failed after its answer began, an error sent as an
+                // event: asked again as a 5xx is, unless the error says it
+                // refused the request (WO-064 slice 3).
+                Err(Error::FailedMidStream { status, .. })
+                    if !status.is_some_and(refused) && tries < ATTEMPTS =>
+                {
+                    tries += 1;
+                    continue;
+                }
                 reply => reply?,
             };
+            if sent_whole {
+                self.streams.store(false, Ordering::Relaxed);
+            }
             // It thought until it was cut off. Most often that's one try's
             // luck: asked again, thinking as it was set. Never with
             // thinking off: an answer the model didn't think about is
@@ -666,14 +698,16 @@ impl<T: Transport> ChatCompletionsProvider<T> {
         Ok(Value::Object(fields))
     }
 
-    /// Whether a task's requests ask for a stream: while they carry
-    /// `max_tokens` ([`Self::bounded`]), and no server has refused one.
+    /// Whether a task's requests ask for a stream: until a server refuses
+    /// one, and a local endpoint's only while they carry `max_tokens`
+    /// ([`Self::bounded`]).
     ///
-    /// The proxy holds a streamed reply to what a bounded call may write
-    /// at a stream's bytes a token; an unbounded call, a hosted one, could
-    /// pass that, so it's sent whole (WO-064).
+    /// The proxy holds a local server's streamed reply to what a bounded
+    /// call may write at a stream's bytes a token, so a local endpoint that
+    /// refused the bound is sent whole. A hosted one's is held to a bound
+    /// of its own, sized for an unbounded call (WO-064 slice 3).
     fn streams(&self) -> bool {
-        self.bounded() && self.streams.load(Ordering::Relaxed)
+        (self.bounded() || !self.endpoint.is_local()) && self.streams.load(Ordering::Relaxed)
     }
 
     /// Maps loop history onto the dialect's message list.
@@ -900,21 +934,25 @@ impl<T: Transport> Model for ChatCompletionsProvider<T> {
                 Error::ThoughtOnly => LoopError::ModelThoughtOnly(error.reason()),
                 // Its server won't take the request as it was written:
                 // said as that, not as a model that can't be reached.
+                // Whether it says so at once or as an event mid-stream.
                 Error::Transport(TransportError::HttpStatus(status))
-                    if refused_as_written(status) =>
-                {
-                    LoopError::RequestRefused(error.reason())
-                }
+                | Error::FailedMidStream {
+                    status: Some(status),
+                    ..
+                } if refused_as_written(status) => LoopError::RequestRefused(error.reason()),
                 // Its server didn't take the key: said as that, not as a
                 // model that can't be reached (#926).
-                Error::Transport(TransportError::HttpStatus(status)) if refused_key(status) => {
-                    LoopError::KeyRefused(error.reason())
-                }
+                Error::Transport(TransportError::HttpStatus(status))
+                | Error::FailedMidStream {
+                    status: Some(status),
+                    ..
+                } if refused_key(status) => LoopError::KeyRefused(error.reason()),
                 Error::InvalidEndpoint { .. }
                 | Error::EmptyModelName
                 | Error::Transport(_)
                 | Error::Incapable { .. }
-                | Error::BadResponse { .. } => LoopError::ModelFailed(error.reason()),
+                | Error::BadResponse { .. }
+                | Error::FailedMidStream { .. } => LoopError::ModelFailed(error.reason()),
             })
     }
 }
@@ -2713,11 +2751,12 @@ mod tests {
             .collect()
     }
 
-    /// A call without `max_tokens` never asks for a stream: a hosted one,
-    /// or a local one whose server refused the bound. The proxy's bound
-    /// on a stream holds only for a bounded call (WO-064).
+    /// A hosted call asks for a stream without `max_tokens`: its proxy
+    /// holds it to a bound of its own (WO-064 slice 3). A local call
+    /// without `max_tokens`, one whose server refused the bound, never
+    /// asks: a local stream's bound holds only for a bounded call.
     #[test]
-    fn an_unbounded_call_is_sent_whole() {
+    fn a_hosted_call_streams_and_an_unbounded_local_one_is_sent_whole() {
         let hosted = provider(Canned::ok(&text_reply("done")));
         hosted
             .next_action(&[Message::User(String::from("hi"))], &no_tools())
@@ -2726,8 +2765,11 @@ mod tests {
         assert_eq!(sent.get("max_tokens"), None, "hosted: unbounded");
         assert_eq!(
             (sent.get("stream"), sent.get("stream_options")),
-            (None, None)
+            (Some(&json!(true)), Some(&json!({"include_usage": true})))
         );
+        hosted.verify_capabilities().unwrap_err();
+        let probe: Value = serde_json::from_slice(&hosted.transport.seen().unwrap().body).unwrap();
+        assert_eq!(probe.get("stream"), None, "the probe is never streamed");
         let script = Script::of(&[Ok(&text_reply("done"))]);
         ask(&scripted(&script).with_bounded(false)).unwrap();
         assert_eq!(asked_streams(&script), [false]);
@@ -2764,5 +2806,128 @@ mod tests {
         assert!(matches!(ask(&provider).unwrap(), ModelAction::Text(said) if said == "next"));
         assert_eq!(asked_streams(&script), [true, true, true]);
         assert_eq!(script.thinking_off(), [false, true, false]);
+    }
+
+    /// Refused mid-stream, the request that turned thinking off is taken
+    /// as one refused at once is: thinking is left on (WO-064 slice 3).
+    #[test]
+    fn a_refusal_mid_stream_of_thinking_off_leaves_thinking_on() {
+        let refused = failed_mid_stream(Some(json!(400)));
+        let script = Script::of(&[Ok(THOUGHT), Ok(&refused), Ok(&text_reply("next"))]);
+        let provider = scripted(&script);
+        assert!(ask(&provider).is_err(), "it thought and said nothing");
+        assert!(matches!(ask(&provider).unwrap(), ModelAction::Text(said) if said == "next"));
+        assert_eq!(script.thinking_off(), [false, true, false]);
+    }
+
+    /// A request refused again without its stream was refused for
+    /// something else: the stream stays on for the next request
+    /// (WO-064 slice 3).
+    #[test]
+    fn a_request_refused_with_and_without_a_stream_leaves_the_stream_on() {
+        let script = Script::of(&[Err(400), Err(400), Ok(&text_reply("next"))]);
+        let provider = scripted(&script);
+        assert!(ask(&provider).is_err(), "the refusal is the refusal");
+        assert!(matches!(ask(&provider).unwrap(), ModelAction::Text(said) if said == "next"));
+        assert_eq!(asked_streams(&script), [true, false, true]);
+    }
+
+    /// An error sent mid-stream that says the request was refused as
+    /// written, or its key turned away, is said as that, as the same
+    /// status sent at once is (WO-064 slice 3).
+    #[test]
+    fn a_refusal_sent_mid_stream_keeps_its_class() {
+        for (code, key) in [(400, false), (422, false), (401, true), (403, true)] {
+            let reply = failed_mid_stream(Some(json!(code)));
+            let script = Script::of(&[Ok(&reply)]);
+            let failed = ask(&scripted(&script)).unwrap_err();
+            let kept = if key {
+                matches!(failed, LoopError::KeyRefused(_))
+            } else {
+                matches!(failed, LoopError::RequestRefused(_))
+            };
+            assert!(kept, "{code}: {failed:?}");
+        }
+    }
+
+    /// With thinking just turned off, an error sent mid-stream that isn't
+    /// a refusal of the request as written leaves thinking off: a server's
+    /// failure is asked again, a rate limit is the failure (WO-064 slice 3).
+    #[test]
+    fn a_failure_mid_stream_of_thinking_off_leaves_thinking_off() {
+        let failed = failed_mid_stream(Some(json!(503)));
+        let script = Script::of(&[Ok(THOUGHT), Ok(&failed), Ok(&text_reply("x"))]);
+        let provider = scripted(&script);
+        assert!(matches!(ask(&provider).unwrap(), ModelAction::Text(said) if said == "x"));
+        assert_eq!(script.thinking_off(), [false, true, true]);
+        let limited = failed_mid_stream(Some(json!(429)));
+        let script = Script::of(&[Ok(THOUGHT), Ok(&limited), Ok(&text_reply("next"))]);
+        let provider = scripted(&script);
+        assert!(ask(&provider).is_err(), "a rate limit is the failure");
+        assert!(matches!(ask(&provider).unwrap(), ModelAction::Text(said) if said == "next"));
+        assert_eq!(script.thinking_off(), [false, true, true]);
+    }
+
+    /// A stream that ends in an error the provider sent as an event, after
+    /// its `200`, standing for the HTTP status `code` if one is given.
+    fn failed_mid_stream(code: Option<Value>) -> String {
+        let error = code.map_or_else(
+            || json!({"message": "upstream failed"}),
+            |code| json!({"message": "upstream failed", "code": code}),
+        );
+        format!(
+            "data: {}\n\ndata: {}\n\n",
+            json!({"choices": [{"index": 0, "delta": {"content": "half"}}]}),
+            json!({"error": error, "choices": [{"index": 0, "delta": {}, "finish_reason": "error"}]}),
+        )
+    }
+
+    /// An error sent mid-stream is asked again as a server's failure (5xx)
+    /// is, among the same tries: unless it says the request was refused
+    /// (4xx), which asking again won't change (WO-064 slice 3).
+    #[test]
+    fn an_error_sent_mid_stream_is_asked_again_unless_it_refused() {
+        for code in [
+            None,
+            Some(json!(502)),
+            Some(json!("503")),
+            Some(json!("busy")),
+        ] {
+            let failed = failed_mid_stream(code.clone());
+            let script = Script::of(&[Ok(&failed), Ok(&text_reply("done"))]);
+            assert!(
+                matches!(ask(&scripted(&script)).unwrap(), ModelAction::Text(said) if said == "done"),
+                "{code:?}"
+            );
+            assert_eq!(asked_streams(&script), [true, true], "{code:?}");
+        }
+        for code in [json!(400), json!(429), json!("401")] {
+            let failed = failed_mid_stream(Some(code.clone()));
+            let script = Script::of(&[Ok(&failed), Ok(&text_reply("never"))]);
+            let error = ask(&scripted(&script)).unwrap_err().to_string();
+            assert!(
+                error.contains("error mid-stream: upstream failed"),
+                "{code}: {error}"
+            );
+            assert_eq!(
+                asked_streams(&script).len(),
+                1,
+                "{code}: refused, not asked again"
+            );
+        }
+        let failed = failed_mid_stream(Some(json!(500)));
+        let script = Script::of(&[
+            Ok(&failed),
+            Ok(&failed),
+            Ok(&failed),
+            Ok(&text_reply("late")),
+        ]);
+        let error = ask(&scripted(&script)).unwrap_err().to_string();
+        assert!(error.contains("error mid-stream"), "{error}");
+        assert_eq!(
+            asked_streams(&script).len(),
+            ATTEMPTS,
+            "never more than {ATTEMPTS}"
+        );
     }
 }

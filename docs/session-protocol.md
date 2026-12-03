@@ -151,8 +151,8 @@ defaulted.
 A message must fit one frame, so an egress body larger than about
 48 KiB (once base64-encoded) moved neither way. v13 carries it in parts
 of `EGRESS_PART_BYTES` (32 KiB), within the egress proxy's bounds
-(1 MiB each way, or 6.25 MiB for a streamed model reply, an event stream
-answering a `POST`). Streaming changes nothing here (WO-064): the reply
+(1 MiB each way; for a streamed model reply, an event stream answering a
+`POST`, 6.25 MiB from a local server and 16 MiB over HTTPS). Streaming changes nothing here (WO-064): the reply
 the cell gets is the whole scrubbed body, in these frames, after the call
 ends, and the count of its events the broker hears on the way goes to
 the owner's app alone:

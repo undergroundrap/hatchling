@@ -18,7 +18,10 @@
 //! [`MAX_REQUEST_BYTES`], and one answer, which the proxy has already
 //! bounded by [`MAX_RESPONSE_BYTES`](hatchling_egress::MAX_RESPONSE_BYTES),
 //! or a streamed model reply by
-//! [`MAX_STREAM_RESPONSE_BYTES`](hatchling_egress::MAX_STREAM_RESPONSE_BYTES):
+//! [`MAX_STREAM_RESPONSE_BYTES`](hatchling_egress::MAX_STREAM_RESPONSE_BYTES)
+//! from a local server and
+//! [`MAX_HOSTED_STREAM_RESPONSE_BYTES`](hatchling_egress::MAX_HOSTED_STREAM_RESPONSE_BYTES)
+//! over HTTPS:
 //! paging is a bound per session, not a way around one.
 
 use hatchling_core::EGRESS_PART_BYTES;

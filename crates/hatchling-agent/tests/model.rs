@@ -424,43 +424,41 @@ fn cloud_and_local_providers_rail_identically() {
     assert_eq!(cloud.requests, unbounded(&local, &cloud));
 }
 
-/// `local`'s requests without the ways they differ from `cloud`'s: a
+/// `local`'s requests without the way they differ from `cloud`'s: a
 /// local model's requests carry Hatchling's bound on what it may write
-/// (#872), and so ask for the reply as a stream (WO-064); a hosted one's
-/// do neither.
+/// (#872); a hosted one's don't. Both ask for the reply as a stream, with
+/// its usage (WO-064).
 fn unbounded(local: &Run, cloud: &Run) -> Vec<Value> {
-    assert!(
-        cloud.requests.iter().all(|request| {
-            ["max_tokens", "stream", "stream_options"]
-                .iter()
-                .all(|field| request.get(field).is_none())
-        }),
-        "a hosted request carries no bound, and asks for no stream"
-    );
+    for request in &cloud.requests {
+        assert_eq!(
+            request.get("max_tokens"),
+            None,
+            "a hosted request carries no bound"
+        );
+        assert_eq!(
+            request.get("stream"),
+            Some(&json!(true)),
+            "a hosted request's stream"
+        );
+        assert_eq!(
+            request.get("stream_options"),
+            Some(&json!({"include_usage": true})),
+            "and its usage"
+        );
+    }
     local
         .requests
         .iter()
         .map(|request| {
             let mut request = request.clone();
-            let mut take = |field: &str| {
-                request
-                    .as_object_mut()
-                    .and_then(|fields| fields.remove(field))
-            };
+            let bound = request
+                .as_object_mut()
+                .and_then(|fields| fields.remove("max_tokens"));
+            assert_eq!(bound, Some(json!(8192)), "a local request's bound");
             assert_eq!(
-                take("max_tokens"),
-                Some(json!(8192)),
-                "a local request's bound"
-            );
-            assert_eq!(
-                take("stream"),
-                Some(json!(true)),
+                request.get("stream"),
+                Some(&json!(true)),
                 "a local request's stream"
-            );
-            assert_eq!(
-                take("stream_options"),
-                Some(json!({"include_usage": true})),
-                "and its usage"
             );
             request
         })

@@ -129,6 +129,7 @@ pub(crate) fn forward(
     read_watched(
         within(stream, FORWARD_TIME),
         request.method == "POST",
+        MAX_STREAM_RESPONSE_BYTES,
         progress,
     )
 }
@@ -267,18 +268,21 @@ enum Framing {
 }
 
 /// Reads one response under its bounds: the answer to a `POST` when
-/// `posted`, which may be a streamed model reply ([`body_limit`]).
+/// `posted`, which may be a streamed model reply from a local server
+/// ([`body_limit`]).
 #[cfg(test)]
 pub(crate) fn read_response(reader: impl Read, posted: bool) -> Result<EgressResponse> {
-    read_watched(reader, posted, &|_| {})
+    read_watched(reader, posted, MAX_STREAM_RESPONSE_BYTES, &|_| {})
 }
 
-/// As [`read_response`], with a streamed model reply's count of events
-/// said to `progress` as its body is read: at most twice a second, and
-/// once at the end (WO-064). Nothing else is said: no byte of the reply.
+/// As [`read_response`], with a streamed model reply bounded at
+/// `stream_limit`, and its count of events said to `progress` as its body
+/// is read: at most twice a second, and once at the end (WO-064). Nothing
+/// else is said: no byte of the reply.
 pub(crate) fn read_watched(
     reader: impl Read,
     posted: bool,
+    stream_limit: usize,
     progress: &dyn Fn(u64),
 ) -> Result<EgressResponse> {
     let mut reader = BufReader::new(reader);
@@ -304,7 +308,7 @@ pub(crate) fn read_watched(
         tracing::warn!("the upstream sent a compressed response, which can't be scrubbed");
         return Err(Error::UpstreamFailed);
     }
-    let limit = body_limit(&headers, posted);
+    let limit = body_limit(&headers, posted, stream_limit);
     let mut count = is_model_stream(&headers, posted).then(|| EventCount::new(progress));
     let body = match framing(&headers)? {
         Framing::Length(length) => read_length(&mut reader, length, limit, &mut count)?,
@@ -321,12 +325,14 @@ pub(crate) fn read_watched(
     })
 }
 
-/// The most a response's body may be: [`MAX_STREAM_RESPONSE_BYTES`] for an
-/// event stream that answers a `POST`, a streamed model reply (WO-064);
-/// [`MAX_RESPONSE_BYTES`] for anything else.
-fn body_limit(headers: &[(String, String)], posted: bool) -> usize {
+/// The most a response's body may be: `stream_limit` for an event stream
+/// that answers a `POST`, a streamed model reply (WO-064):
+/// [`MAX_STREAM_RESPONSE_BYTES`] from a local server,
+/// [`MAX_HOSTED_STREAM_RESPONSE_BYTES`](crate::MAX_HOSTED_STREAM_RESPONSE_BYTES)
+/// over HTTPS. [`MAX_RESPONSE_BYTES`] for anything else.
+fn body_limit(headers: &[(String, String)], posted: bool, stream_limit: usize) -> usize {
     if is_model_stream(headers, posted) {
-        MAX_STREAM_RESPONSE_BYTES
+        stream_limit
     } else {
         MAX_RESPONSE_BYTES
     }
@@ -1013,9 +1019,14 @@ pub(crate) mod tests {
         let counted = |kind: &str, framing: &str, posted: bool| {
             let raw = reply_of(kind, framing, EVENTS, 5);
             let said = std::cell::RefCell::new(Vec::new());
-            let reply = read_watched(raw.as_slice(), posted, &|count| {
-                said.borrow_mut().push(count);
-            })
+            let reply = read_watched(
+                raw.as_slice(),
+                posted,
+                MAX_STREAM_RESPONSE_BYTES,
+                &|count| {
+                    said.borrow_mut().push(count);
+                },
+            )
             .unwrap();
             assert_eq!(reply.body, EVENTS, "{framing}");
             said.into_inner()
@@ -1069,7 +1080,10 @@ pub(crate) mod tests {
                 jumped: false,
             };
             let said = std::cell::Cell::new(0);
-            let reply = read_watched(jumpy, true, &|count| said.set(count)).unwrap();
+            let reply = read_watched(jumpy, true, MAX_STREAM_RESPONSE_BYTES, &|count| {
+                said.set(count);
+            })
+            .unwrap();
             assert_eq!(reply.body, EVENTS, "{framing}");
             assert_eq!(said.get(), 2, "{framing}");
         }
@@ -1236,6 +1250,19 @@ pub(crate) mod tests {
         let reply = forward(&[live], &request("POST", &[], b"{}"), None).unwrap();
         assert_eq!(reply.body.len(), len);
         server.join().unwrap();
+        // A local server's stream keeps its own bound, below a hosted
+        // one's (WO-064 slice 3).
+        let len = MAX_STREAM_RESPONSE_BYTES + 1;
+        let mut past = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {len}\r\n\r\n"
+        )
+        .into_bytes();
+        past.resize(past.len() + len, b'a');
+        let (live, _server) = serve_once(Vec::leak(past));
+        assert!(matches!(
+            forward(&[live], &request("POST", &[], b"{}"), None),
+            Err(Error::ResponseTooLarge)
+        ));
         let (live, server) = serve_once(raw);
         assert!(matches!(
             forward(&[live], &request("GET", &[], b""), None),

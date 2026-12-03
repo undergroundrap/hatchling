@@ -227,21 +227,24 @@ impl Cell<Ready> {
                 // Its server refused the probe as it was written, even
                 // without the output bound: a setting it doesn't take.
                 hatchling_model::Error::Transport(TransportError::HttpStatus(status))
-                    if hatchling_model::refused_as_written(status) =>
-                {
+                | hatchling_model::Error::FailedMidStream {
+                    status: Some(status),
+                    ..
+                } if hatchling_model::refused_as_written(status) => {
                     Error::RequestRefused(error.to_string())
                 }
                 // Its server turned the key away (#926).
                 hatchling_model::Error::Transport(TransportError::HttpStatus(status))
-                    if hatchling_model::refused_key(status) =>
-                {
-                    Error::KeyRefused(error.to_string())
-                }
+                | hatchling_model::Error::FailedMidStream {
+                    status: Some(status),
+                    ..
+                } if hatchling_model::refused_key(status) => Error::KeyRefused(error.to_string()),
                 hatchling_model::Error::InvalidEndpoint { .. }
                 | hatchling_model::Error::EmptyModelName
                 | hatchling_model::Error::Transport(_)
                 | hatchling_model::Error::CutOff
                 | hatchling_model::Error::BadResponse { .. }
+                | hatchling_model::Error::FailedMidStream { .. }
                 | hatchling_model::Error::EmptyReply
                 | hatchling_model::Error::ThoughtOnly => Error::ModelRefused(error.to_string()),
             })?;
