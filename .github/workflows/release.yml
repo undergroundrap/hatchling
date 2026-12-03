@@ -226,10 +226,11 @@ jobs:
           persist-credentials: false
 
       - name: Install Node
-        # actions/setup-node v4. v4 caches only when `cache:` is set, and
-        # it isn't: a release builds from nothing cached. (The lint's rule
-        # is v5's, which caches unless told not to.)
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0 zizmor: ignore[cache-poisoning]
+        # actions/setup-node v4.4.0. v4 caches only when `cache:` is set,
+        # and it isn't: a release builds from nothing cached. (The lint's
+        # rule is v5's, which caches unless told not to. Its ignore comment
+        # must start with `zizmor:`, so the version is named here.)
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # zizmor: ignore[cache-poisoning]
         with:
           node-version: '22'
 
