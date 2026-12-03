@@ -16,6 +16,7 @@
 pub mod action;
 pub mod browser;
 pub mod builders;
+pub mod chat_stream;
 pub mod cli;
 pub mod conversation;
 pub mod error;

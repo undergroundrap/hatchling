@@ -35,7 +35,7 @@ Read a trace with `trace` and `call`, and write it wherever you like. The broker
 ## What's kept, and for how long
 
 - **What left, as it left:** each request the broker forwarded to the model's server, after the agent's redaction, and each reply as it came back, after the egress proxy's scrub. No headers, so no credential.
-- **A streamed reply, put back together:** a call that carries `max_tokens`, which today is a call to a server on this machine, asks for its reply as a stream (WO-064), which takes about fifty times the bytes of the same reply sent whole. The trace keeps it as the one reply it makes, and its size is that reply's. A stream that won't go back together is kept as it came. The count of its events the chat shows while it comes (UI v31) is told and not kept: the trace's tokens are the call's own.
+- **A streamed reply, put back together:** a task call to a hosted model, or to a server on this machine while it carries `max_tokens`, asks for its reply as a stream (WO-064), which takes 20 to 50 times the bytes of the same reply sent whole. The trace keeps it as the one reply it makes, and its size is that reply's. A stream that won't go back together is kept as it came. The count of its events the chat shows while it comes (UI v31) is told and not kept: the trace's tokens are the call's own.
 - **Sealed** under your vault's key, at `<scheduler dir>.trace/` ([storage](storage.md)).
 - **Bounded:**
   - at most 8 MiB a run. Each request is kept as what it doesn't share with the one before, so a long run keeps mostly what was new. A call past the bound is listed without its bodies.
