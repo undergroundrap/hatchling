@@ -2347,7 +2347,7 @@ fn browser_output(result: BrowserResult) -> ToolOutput {
             "the owner said no to this on {site}. Don't try it again: carry on without it, and say they said no"
         )),
         BrowserResult::Expired { site } => ToolOutput::Err(format!(
-            "the owner didn't decide on this for {site} in time. Carry on without it, and try it once more only if the task still needs it"
+            "the owner didn't decide on this for {site} in time. Don't try it again in this run: carry on without it, and say they didn't decide"
         )),
         BrowserResult::Unasked { reason } => ToolOutput::Err(format!(
             "this couldn't be put to the owner: {}. Don't try it again in this run: carry on without it, and say it needs the owner's yes",
@@ -2443,7 +2443,7 @@ fn web_output(result: WebResult) -> ToolOutput {
             "the owner said no to {site}. Don't fetch it again: carry on without it, and say they said no"
         )),
         WebResult::Expired { site } => ToolOutput::Err(format!(
-            "the owner didn't decide on {site} in time. Carry on without it, and fetch it once more only if the task still needs it"
+            "the owner didn't decide on {site} in time. Don't fetch it again in this run: carry on without it, and say they didn't decide"
         )),
         WebResult::Unasked { reason } => ToolOutput::Err(format!(
             "the site couldn't be put to the owner: {}. Don't fetch it again in this run: carry on without it, and say it needs the owner's yes",
@@ -3763,7 +3763,7 @@ mod tests {
         assert_eq!(
             web_output(WebResult::Expired { site }),
             ToolOutput::Err(String::from(
-                "the owner didn't decide on https://a.example in time. Carry on without it, and fetch it once more only if the task still needs it"
+                "the owner didn't decide on https://a.example in time. Don't fetch it again in this run: carry on without it, and say they didn't decide"
             ))
         );
         assert_eq!(
@@ -4379,7 +4379,7 @@ mod tests {
             ),
             (
                 BrowserResult::Expired { site: site() },
-                "the owner didn't decide on this for https://a.example in time. Carry on without it, and try it once more only if the task still needs it",
+                "the owner didn't decide on this for https://a.example in time. Don't try it again in this run: carry on without it, and say they didn't decide",
             ),
             (
                 BrowserResult::Unasked {
