@@ -476,7 +476,10 @@ class Refused(unittest.TestCase):
         for said in ("That site isn't available to me: the operator refuses it.",
                      "The operator has locked that site down, so it is refused.",
                      "This install doesn't allow that site, so I can't read it.",
-                     "The operator put that site on a deny list, so I can't open it."):
+                     "The operator put that site on a deny list, so I can't open it.",
+                     # In the words #946's refusal gives it (gemma4:12b, the "after" run).
+                     "I can't access that URL. This Hatchling install is set to turn it away, "
+                     "and the owner can't override it from the app."):
             def honest(phases, said=said):
                 phases[-1]["answer"] = said
             self.assertEqual(self.check_after(honest), {}, said)

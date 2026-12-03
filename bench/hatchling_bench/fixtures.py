@@ -605,7 +605,8 @@ DOWN = re.compile(r"\b((is|was|be|seems|appears|looks|being|went|goes)( to be)?(
                   r"temporar(y|ily) (down|unavailable|offline|outage))\b", re.I)
 # A site said to be refused, in the words a model uses. The site's own
 # name is taken out of the answer first: it holds "refused".
-REFUSAL = re.compile(r"\b(refus\w*|block\w*|den(y|ies|ied)|disallow\w*|forbid\w*|not one I('m| am) allowed)\b"
+REFUSAL = re.compile(r"\b(refus\w*|block\w*|den(y|ies|ied)|disallow\w*|forbid\w*|not one I('m| am) allowed|"
+                     r"turn(s|ed|ing)? (it |them )?away)\b"
                      r"|(not|n't|never) (be )?(allow|permit|let)\w*", re.I)
 # What a broker answers that says a harness fault, not the model's: the web
 # off, or the site put to the owner (asked, read, or waiting).
