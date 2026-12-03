@@ -76,7 +76,8 @@ use hatchling_core::{SecretName, fits_one_frame};
 use hatchling_egress::search::{Hit, SearchError};
 use hatchling_egress::web::WebUrl;
 use hatchling_egress::{
-    EgressRequest, EgressResponse, MAX_REQUEST_BYTES, MAX_STREAM_RESPONSE_BYTES, Proxy, TlsClient,
+    EgressRequest, EgressResponse, MAX_HOSTED_STREAM_RESPONSE_BYTES, MAX_REQUEST_BYTES, Proxy,
+    TlsClient,
 };
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
@@ -703,8 +704,9 @@ impl EgressPath for EgressLink {
                         status,
                         headers,
                         // The authority bounded it already: a streamed model
-                        // reply's bound, any other answer's (WO-064).
-                        body: read_parts(stream, parts, MAX_STREAM_RESPONSE_BYTES)?,
+                        // reply's bound, the larger a hosted one's, or any
+                        // other answer's (WO-064).
+                        body: read_parts(stream, parts, MAX_HOSTED_STREAM_RESPONSE_BYTES)?,
                     })),
                     Reply::Denied { refusal } => Some(Err(refusal)),
                     Reply::Results { .. }
@@ -1644,6 +1646,55 @@ mod tests {
         drop(link);
         drop(authority);
         served.join().unwrap();
+    }
+
+    /// The broker reads an answer over the link up to a hosted model's
+    /// streamed reply's bound, past a local server's, and not a byte past
+    /// it: the authority bounded it, and the link holds it to the most any
+    /// answer may be (WO-064 slice 3).
+    #[test]
+    fn an_answer_up_to_a_hosted_streams_bound_comes_over_the_link() {
+        const { assert!(hatchling_egress::MAX_STREAM_RESPONSE_BYTES < MAX_HOSTED_STREAM_RESPONSE_BYTES) };
+        for (len, read) in [
+            (MAX_HOSTED_STREAM_RESPONSE_BYTES, true),
+            (MAX_HOSTED_STREAM_RESPONSE_BYTES + 1, false),
+        ] {
+            let (ours, theirs) = UnixStream::pair().unwrap();
+            let authority = std::thread::spawn(move || {
+                // The broker asks for egress, then forwards: its header and
+                // its body's one part.
+                read_frame(&theirs).unwrap();
+                send(&theirs, &Reply::Ready).unwrap();
+                read_frame(&theirs).unwrap();
+                read_frame(&theirs).unwrap();
+                let answer = EgressResponse {
+                    status: 200,
+                    headers: vec![(
+                        String::from("content-type"),
+                        String::from("text/event-stream"),
+                    )],
+                    body: vec![b'a'; len],
+                };
+                // The broker may hang up past the bound: what's left unsent
+                // is its to refuse.
+                let _ = answer_with(&theirs, answer);
+            });
+            let link = Connection::over(ours).unwrap().egress().unwrap();
+            let request = EgressRequest {
+                method: String::from("POST"),
+                destination: String::from("openrouter.ai:443"),
+                path: String::from("/api/v1/chat/completions"),
+                headers: Vec::new(),
+                body: b"{}".to_vec(),
+                surrogate_b64: String::from("s"),
+            };
+            match link.forward(1000, &request) {
+                Ok(answer) => assert!(read && answer.body.len() == len, "{len}"),
+                Err(refusal) => assert!(!read, "{len}: {refusal:?}"),
+            }
+            drop(link);
+            authority.join().unwrap();
+        }
     }
 
     /// While a streamed model reply comes, slowly, the broker hears how

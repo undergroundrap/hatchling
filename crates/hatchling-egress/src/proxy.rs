@@ -21,12 +21,17 @@
 //!    `Bearer`.
 //! 4. **Bounded forwarding.** The request is forwarded; the response
 //!    is capped at [`MAX_RESPONSE_BYTES`], or a streamed model reply
-//!    at [`MAX_STREAM_RESPONSE_BYTES`]. An upstream that returns
+//!    at [`MAX_STREAM_RESPONSE_BYTES`] from a local server and
+//!    [`MAX_HOSTED_STREAM_RESPONSE_BYTES`] over HTTPS. An upstream that returns
 //!    more is cut off — the proxy never OOMs on a malicious upstream.
 //!    A **local model endpoint** is forwarded in plain HTTP to
 //!    its pinned loopback addresses only, each connection's peer
 //!    verified first ([`crate::local`]); every other destination over
 //!    HTTPS.
+//! 5. **Scrub and refusal.** Each echo of the credential in the answer,
+//!    in its headers and body, is masked ([`crate::scrub`]). An echo the
+//!    agent would put back together, which no run of bytes holds to mask,
+//!    refuses the answer ([`crate::scrub::echoed_in_reply`]).
 //!
 //! Every step is fail-closed. Failures are opaque to the agent.
 
@@ -53,6 +58,17 @@ pub const MAX_RESPONSE_BYTES: usize = 1024 * 1024; // 1 MiB
 /// 16,384 tokens, at that rate, twice over: 6.25 MiB. The agent asks for a
 /// stream only on a bounded call.
 pub const MAX_STREAM_RESPONSE_BYTES: usize = 16_384 * 200 * 2;
+
+/// Maximum body of a streamed reply over HTTPS, a hosted model's, in
+/// bytes: an answer to a `POST` whose `content-type` is
+/// `text/event-stream` (WO-064 slice 3).
+///
+/// A hosted call carries no `max_tokens` (#875 bounds a local server's
+/// only), so this stands for a count of tokens instead: 131,072 at 128
+/// bytes a token, above the 55 to 101 measured on one through
+/// `OpenRouter`. 16 MiB. A longer reply is cut off, as one past
+/// [`MAX_RESPONSE_BYTES`] is.
+pub const MAX_HOSTED_STREAM_RESPONSE_BYTES: usize = 131_072 * 128;
 
 /// Maximum request body in bytes. The agent cannot use the proxy to
 /// exfiltrate unbounded data upstream.
@@ -91,7 +107,8 @@ pub struct EgressResponse {
     /// Response headers.
     pub headers: Vec<(String, String)>,
     /// Response body, capped at [`MAX_RESPONSE_BYTES`], or a streamed
-    /// model reply at [`MAX_STREAM_RESPONSE_BYTES`].
+    /// model reply at [`MAX_STREAM_RESPONSE_BYTES`] from a local server
+    /// and [`MAX_HOSTED_STREAM_RESPONSE_BYTES`] over HTTPS.
     pub body: Vec<u8>,
 }
 
@@ -331,6 +348,20 @@ where
                 "the upstream echoed the credential; it was scrubbed from the response"
             );
         }
+        // 10. An echo the agent would put back together: split across a
+        // stream's events, which no event holds whole, or written in JSON
+        // escapes. The reply is read as the agent reads it, by its body
+        // whatever its headers say, and refused, since no byte of it can
+        // be masked to stop it.
+        if credential
+            .is_some_and(|credential| crate::scrub::echoed_in_reply(&response.body, credential))
+        {
+            tracing::warn!(
+                destination = %request.destination,
+                "the upstream echoed the credential in a form the agent would decode; the reply was refused"
+            );
+            return Err(Error::UpstreamFailed);
+        }
 
         tracing::info!(
             peer_uid = peer_uid,
@@ -522,6 +553,70 @@ mod tests {
             .unwrap();
         assert_eq!(reply.body, events);
         assert_eq!(heard.get(), 3);
+    }
+
+    /// A reply that echoes the credential in a form the agent would put
+    /// back together (split across a stream's events, whatever the reply
+    /// is labelled, or in JSON escapes) is refused; one that echoes it
+    /// within an event is masked, as any answer is (WO-064 slice 3).
+    #[test]
+    fn a_credential_the_agent_would_put_back_together_never_reaches_the_cell() {
+        use crate::https::tests::{Ending, pki, serve};
+        let pki = pki("localhost");
+        let answer = |kind: &str, events: &[u8]| {
+            let mut answer = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\r\n",
+                events.len()
+            )
+            .into_bytes();
+            answer.extend_from_slice(events);
+            answer
+        };
+        let split = b"data: {\"choices\":[{\"delta\":{\"content\":\"cred-z\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"q-7\"}}]}\n\ndata: [DONE]\n\n";
+        let whole =
+            b"data: {\"choices\":[{\"delta\":{\"content\":\"cred-zq-7\"}}]}\n\ndata: [DONE]\n\n";
+        let tls = TlsClient::with_operator_bundle(pki.ca_pem.as_bytes()).unwrap();
+        let forward = |kind: &str, events: &[u8]| {
+            let (addr, _) = serve(&pki, answer(kind, events), Ending::Notify);
+            let destination = format!("localhost:{}", addr.port());
+            let proxy = Proxy::new(&format!("internal:{destination}"), |_: &str| {
+                Some(Zeroizing::new(b"cred-zq-7".to_vec()))
+            })
+            .unwrap()
+            .with_tls(tls.clone());
+            let request = EgressRequest {
+                method: String::from("POST"),
+                destination: destination.clone(),
+                path: String::from("/v1/chat/completions"),
+                headers: Vec::new(),
+                body: b"{}".to_vec(),
+                surrogate_b64: proxy.mint_surrogate(1000, &destination, 60).unwrap(),
+            };
+            proxy.forward(1000, &request)
+        };
+        let stream = "text/event-stream";
+        assert!(matches!(forward(stream, split), Err(Error::UpstreamFailed)));
+        // A stream is told by its body, as the agent tells one: labelled
+        // JSON, or not labelled at all, it is still read as a stream.
+        for kind in ["application/json", ""] {
+            assert!(
+                matches!(forward(kind, split), Err(Error::UpstreamFailed)),
+                "{kind:?}"
+            );
+        }
+        // An unstreamed reply whose string decodes to the credential.
+        let slash = char::from(92_u8);
+        let escaped =
+            format!("{{\"choices\":[{{\"message\":{{\"content\":\"{slash}u0063red-zq-7\"}}}}]}}");
+        assert!(matches!(
+            forward("application/json", escaped.as_bytes()),
+            Err(Error::UpstreamFailed)
+        ));
+        let masked = forward(stream, whole).unwrap();
+        assert_eq!(
+            masked.body,
+            b"data: {\"choices\":[{\"delta\":{\"content\":\"*********\"}}]}\n\ndata: [DONE]\n\n"
+        );
     }
 
     #[test]
@@ -728,6 +823,30 @@ mod tests {
             !seen.contains("gzip"),
             "the cell's encodings are dropped: {seen}"
         );
+    }
+
+    /// An echo the agent would put back together is refused on the local
+    /// path too, whatever the request's method (WO-064 slice 3).
+    #[test]
+    fn a_split_echo_from_a_local_server_is_refused() {
+        let events = "data: {\"choices\":[{\"delta\":{\"content\":\"test-cred\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"ential\"}}]}\n\ndata: [DONE]\n\n";
+        let answer = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{events}",
+            events.len()
+        );
+        let (live, server) = crate::local::tests::serve_once(answer.into_bytes().leak());
+        let destination = format!("localhost:{}", live.port());
+        let lookups = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let proxy = local_proxy(
+            &format!("local:{destination}"),
+            b"test-credential",
+            &lookups,
+        );
+        assert!(matches!(
+            proxy.forward(1000, &get(&proxy, &destination)),
+            Err(Error::UpstreamFailed)
+        ));
+        server.join().unwrap();
     }
 
     #[test]

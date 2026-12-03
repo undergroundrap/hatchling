@@ -45,6 +45,18 @@ pub enum Error {
         /// Why the response was rejected.
         reason: String,
     },
+    /// The provider sent an error as an event, after its `200` and part
+    /// of the stream (WO-064 slice 3). `status` is the HTTP status the
+    /// error says it stands for, when it says one. Asked again as a
+    /// server's failure (5xx) is, unless it says it refused the request
+    /// (4xx).
+    #[error("uninterpretable provider response: the provider sent an error mid-stream: {said}")]
+    FailedMidStream {
+        /// The status its `code` gives, if it gives one.
+        status: Option<u16>,
+        /// What it said, in part.
+        said: String,
+    },
     /// The model said nothing: no text, and no tool call. A small local
     /// model does this now and then; the provider asks again
     /// ([`crate::ATTEMPTS`]) before this is the answer.
@@ -59,6 +71,19 @@ pub enum Error {
         "uninterpretable provider response: the reply was all thinking, with no content or tool calls"
     )]
     ThoughtOnly,
+}
+
+impl From<hatchling_core::chat_stream::StreamError> for Error {
+    fn from(error: hatchling_core::chat_stream::StreamError) -> Self {
+        match error {
+            hatchling_core::chat_stream::StreamError::Bad { reason } => {
+                Self::BadResponse { reason }
+            }
+            hatchling_core::chat_stream::StreamError::FailedMidStream { status, said } => {
+                Self::FailedMidStream { status, said }
+            }
+        }
+    }
 }
 
 impl Error {

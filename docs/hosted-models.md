@@ -6,38 +6,61 @@ agent checks that capability before asking its task. The agent currently sends
 `model`, `messages` and `tools`, plus `reasoning` when thinking is turned off
 ([model thinking mode](model-thinking.md)); it does not send `response_format`.
 
-**Streaming (WO-064).** A call that carries `max_tokens`, which today is a
-call to a server on this machine, asks for its reply as a stream
-(`"stream": true`, with `stream_options: {"include_usage": true}`), and the
-agent puts it back together before reading it. A hosted call carries no
-`max_tokens`, so it isn't streamed yet: it's sent whole, as before.
-Measured on one hosted model, a call with no bound, sent whole, ran to
-41,025 tokens over 378 s with nothing shown, which streamed is about 4 MB; a model allowed
-more output could pass the stream bound below. So a hosted stream waits for
-a bound of its own, a count of tokens kept as the events come (WO-064,
-slice 3).
+**Streaming (WO-064).** The agent asks for each task call's reply as a
+stream (`"stream": true`, with `stream_options: {"include_usage": true}`), and
+puts it back together before reading it. A hosted call does, and so does a
+call to a server on this machine while it carries `max_tokens`. The
+capability probe is one short call, and is sent whole. Measured on one hosted
+model through OpenRouter, the first byte of a streamed reply came in 0.5 to
+0.9 s, against 20 to 378 s for the same call sent whole, which showed
+nothing until it ended.
 
-While a streamed reply comes in (for now, a local call's), the egress
-proxy counts its events, and the chat's token count and its minute without
+While a streamed reply comes in, the egress proxy counts its events, and the chat's token count and its minute without
 a reply follow them (UI v31):
 a long answer shows a count that moves, and a quiet model is one that has
 sent nothing. The count is a number the proxy makes without reading the
 events; the agent still gets the whole reply, scrubbed, when it ends.
 
 - A server that won't take a request asking for a stream (HTTP 400 or 422) is
-  asked again without one, and isn't asked for one again while the agent runs.
-  A server that ignores `stream` and answers whole is read as before.
-- A streamed reply repeats its envelope in every event, about 200 bytes a
-  token against 2 to 4 sent whole. So the egress proxy holds an event stream
-  that answers a `POST` to 6.25 MiB: the most a bounded call may write (16,384
-  tokens) at that rate, twice over. Any other answer stays within 1 MiB. A
-  reply past its bound fails the call, as one past 1 MiB always has.
+  asked again without one. If that is answered, it isn't asked for a stream
+  again while the agent runs; if it's refused too, the refusal was of
+  something else in the request (a context too long, say), and the next
+  request still asks for a stream. So such a refusal costs two calls each
+  time. A server that ignores `stream` and answers whole is read as before.
+- An error the provider sends partway through a stream keeps its class: a
+  400 or 422 is a request refused as written, a 401 to 403 a key refused,
+  as when the same status comes at once.
+- A streamed reply repeats its envelope in every event: about 200 bytes a
+  token from a local server, and 55 to 101 from the hosted model measured,
+  against 2 to 4 sent whole. So the egress proxy holds an event stream that
+  answers a `POST` to a bound of its own:
+  - from a server on this machine, 6.25 MiB: the most a bounded call may
+    write (16,384 tokens) at 200 bytes a token, twice over;
+  - over HTTPS, a hosted model's, 16 MiB. A hosted call carries no
+    `max_tokens`, so this stands for 131,072 tokens at 128 bytes a token.
+
+  Any other answer stays within 1 MiB. A reply past its bound fails the
+  call, as one past 1 MiB always has.
+- An error the provider sends as an event, after part of the reply (as
+  OpenRouter does when its upstream fails mid-answer), is asked again as a
+  server's failure (5xx) is, among the same three tries. One whose `code`
+  says the request was refused (a 4xx, such as 429) isn't.
 - A stream that ends with neither `[DONE]` nor a finish reason was cut off on
   its way, and is a bad reply, not a short answer.
 - Its usage is read from the stream's last event. A stream that leaves a count
   out is counted from what was sent: its request at a token for every three
-  bytes, and its events, about a token each. Leaving usage out doesn't step
-  around your usage limits.
+  bytes, and its events, at least a token each. Leaving usage out doesn't
+  step around your usage limits. A hosted event carries 3 to 11 tokens, so
+  that count is low for a hosted stream; OpenRouter sent usage in every
+  stream measured.
+- An upstream that echoes its credential in a form the agent would put
+  back together is caught too: split across a stream's events so that no
+  event holds it whole, written in JSON escapes, inside a tool call's
+  arguments (which the agent decodes again), or in an error sent
+  mid-stream. The egress authority reads the reply with the agent's own
+  code, decodes its strings and keys as the agent does, and refuses it if
+  they say the credential. It reads one reply at a time: an upstream that
+  splits the credential across two replies is beyond it.
 
 Follow the README's build/install and root configuration steps, or
 [install it as a service](install.md). The endpoint is the API base URL, before

@@ -25,7 +25,14 @@
 //! An upstream that re-encodes what it echoes otherwise (base64, hex) is
 //! beyond a byte scan; that is a matter for the request policy, not this
 //! module.
+//!
+//! **A reply as the agent reads it ([`echoed_in_reply`], WO-064).** An
+//! echo split across a stream's events, which no one event holds whole,
+//! or written in JSON escapes, is looked for in the reply put back
+//! together by the agent's own assembler, its strings decoded.
 
+use hatchling_core::chat_stream;
+use serde_json::Value;
 use zeroize::Zeroizing;
 
 /// The byte a scrubbed credential is overwritten with.
@@ -155,6 +162,75 @@ pub fn scrub_text(text: &mut String, secret: &[u8]) -> bool {
     *text = String::from_utf8(bytes)
         .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned());
     found
+}
+
+/// Whether a reply says `secret` in what the agent reads of it, once
+/// put back together (WO-064 slice 3).
+///
+/// [`Forms::scrub`] finds an echo within the bytes. One split across a
+/// stream's events, `"sk-or-v1-0a"` in one delta and the rest in the
+/// next, the agent puts back together inside the cell; and one written
+/// in JSON escapes (a letter as `\u0073`) the agent decodes. So the reply
+/// is read as the agent reads it: a stream (by its body, as the agent
+/// tells one, whatever its `Content-Type` says) put back together by the
+/// very assembler the agent uses ([`chat_stream::assemble`]), anything
+/// else read as JSON. Each string of that is looked for each of the
+/// secret's [`Forms`], decoded, one at a time.
+///
+/// A string the agent decodes again is read again: a tool call's
+/// arguments, JSON written inside a string, which the agent parses for
+/// the tool. So any string that is itself JSON is read as JSON too, its
+/// strings and its keys, as deep as it goes. Each level escapes the one
+/// inside it again, so a reply within its bound holds only a few dozen.
+///
+/// A stream that doesn't assemble says what the agent would say of it:
+/// its error, which for an error the provider sent mid-stream is the
+/// provider's own words, decoded, and becomes the run's failure reason.
+/// A body that isn't JSON says nothing here: the agent fails on it
+/// without quoting it, and its bytes have had their scrub. Each string is
+/// wiped when it's dropped; the assembler's own buffers are not, in the
+/// authority that holds the credential itself.
+///
+/// It reads one reply: an upstream that splits the credential across two
+/// replies, each said whole to the agent, is beyond it.
+#[must_use]
+pub fn echoed_in_reply(body: &[u8], secret: &[u8]) -> bool {
+    let forms = Forms::of(secret);
+    if chat_stream::is_stream(body) {
+        match chat_stream::assemble(body) {
+            Ok(reply) => says(reply, &forms),
+            Err(error) => said(error.to_string(), &forms),
+        }
+    } else {
+        serde_json::from_slice::<Value>(body).is_ok_and(|reply| says(reply, &forms))
+    }
+}
+
+/// Whether any string or key in `value` says a form of the secret.
+fn says(value: Value, forms: &Forms) -> bool {
+    match value {
+        Value::String(text) => said(text, forms),
+        Value::Array(items) => items
+            .into_iter()
+            .fold(false, |found, item| says(item, forms) | found),
+        Value::Object(fields) => fields.into_iter().fold(false, |found, (name, field)| {
+            said(name, forms) | says(field, forms) | found
+        }),
+        Value::Null | Value::Bool(_) | Value::Number(_) => false,
+    }
+}
+
+/// Whether `text` says a form of the secret, as it is or, when it is
+/// JSON itself, decoded again. It is taken out, wiped when dropped, and
+/// scanned on its own.
+fn said(text: String, forms: &Forms) -> bool {
+    let inner = text
+        .trim_start()
+        .starts_with(['{', '[', '"'])
+        .then(|| serde_json::from_str::<Value>(&text).ok())
+        .flatten();
+    let mut bytes = Zeroizing::new(text.into_bytes());
+    forms.scrub(&mut bytes) | inner.is_some_and(|inner| says(inner, forms))
 }
 
 /// Whether a `Content-Encoding` value leaves the body as it is, so a
@@ -427,5 +503,236 @@ mod tests {
     fn scrubber_found_in(out: &[u8]) -> bool {
         out.windows(ECHOES[2].len())
             .any(|window| window.iter().all(|&byte| byte == MASK))
+    }
+
+    /// A stream whose events say `pieces`, one a delta of the first
+    /// choice's content, then `[DONE]`.
+    fn deltas(pieces: &[&str]) -> Vec<u8> {
+        let mut chunks: Vec<Value> = pieces
+            .iter()
+            .map(|piece| {
+                serde_json::json!({
+                    "id": "gen-1",
+                    "choices": [{"index": 0, "delta": {"content": piece}}],
+                })
+            })
+            .collect();
+        chunks.push(Value::from("[DONE]"));
+        sent(&chunks)
+    }
+
+    /// A stream of `chunks`, each an event: a string as its text, anything
+    /// else as JSON.
+    fn sent(chunks: &[Value]) -> Vec<u8> {
+        let mut body = String::new();
+        for chunk in chunks {
+            body.push_str("data: ");
+            if let Value::String(text) = chunk {
+                body.push_str(text);
+            } else {
+                body.push_str(&chunk.to_string());
+            }
+            body.push_str("\n\n");
+        }
+        body.into_bytes()
+    }
+
+    /// An echo split across events, which no event holds whole, is found
+    /// in the events joined, wherever it's split; a clean stream isn't
+    /// (WO-064 slice 3).
+    #[test]
+    fn an_echo_split_across_a_streams_events_is_found() {
+        let key = std::str::from_utf8(KEY).unwrap();
+        for at in 1..key.len() {
+            let (first, rest) = key.split_at(at);
+            let mut body = deltas(&["the key is ", first, rest, "."]);
+            assert!(!scrub(&mut body, KEY), "no event holds it whole");
+            assert!(echoed_in_reply(&body, KEY), "split at {at}");
+        }
+        let clean = deltas(&["sk-real", "-key-12", " and sk-real-key-12"]);
+        assert!(!echoed_in_reply(&clean, KEY));
+        assert!(!echoed_in_reply(&deltas(&["a", "b"]), b""));
+    }
+
+    /// A string is read as JSON says it, every escape decoded: a letter
+    /// written `s` is an `s`, which the byte scan doesn't look for.
+    #[test]
+    fn an_echo_written_in_json_escapes_is_found() {
+        let body = b"data: {\"choices\":[{\"delta\":{\"content\":\"\\u0073k-real-key-\\u0031\\u00323\"}}]}\n\ndata: [DONE]\n\n";
+        let mut scanned = body.to_vec();
+        assert!(!scrub(&mut scanned, KEY), "no form the byte scan knows");
+        assert!(echoed_in_reply(body, KEY));
+        // A token with bytes JSON rewrites, escaped two ways and split.
+        let split = b"data: {\"choices\":[{\"delta\":{\"content\":\"tok\\u002ben\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"\\/abc\\u003D=\"}}]}\n\ndata: [DONE]\n\n";
+        let mut scanned = split.to_vec();
+        assert!(!scrub(&mut scanned, TOKEN));
+        assert!(echoed_in_reply(split, TOKEN));
+    }
+
+    /// A chunk whose first choice has `delta`, at index 0.
+    fn delta(delta: &Value) -> Value {
+        serde_json::json!({"choices": [{"index": 0, "delta": delta}]})
+    }
+
+    /// A chunk carrying the tool-call parts `parts`.
+    fn calls(parts: &Value) -> Value {
+        delta(&serde_json::json!({ "tool_calls": parts }))
+    }
+
+    /// `chunks`, ended with `[DONE]`.
+    fn done(chunks: &[Value]) -> Vec<u8> {
+        let mut all = chunks.to_vec();
+        all.push(Value::from("[DONE]"));
+        sent(&all)
+    }
+
+    /// Each part of the reply is joined on its own, as the agent joins
+    /// it: content split around thinking in between, a tool call's
+    /// arguments split around another call's. The same halves in two
+    /// parts aren't joined: the agent keeps them apart too.
+    #[test]
+    fn each_part_is_joined_as_the_agent_joins_it() {
+        let thinking = done(&[
+            delta(&serde_json::json!({"content": "sk-real-"})),
+            delta(&serde_json::json!({"reasoning": "a thought"})),
+            delta(&serde_json::json!({"content": "key-123"})),
+        ]);
+        assert!(echoed_in_reply(&thinking, KEY));
+        let call = |index: u64, arguments: &str| {
+            calls(&serde_json::json!([{"index": index, "function": {"arguments": arguments}}]))
+        };
+        let split = done(&[
+            call(1, "{\"k\":\"sk-re"),
+            call(2, "{}"),
+            call(1, "al-key-123\"}"),
+        ]);
+        assert!(echoed_in_reply(&split, KEY));
+        let apart = done(&[
+            delta(&serde_json::json!({"content": "sk-real-"})),
+            delta(&serde_json::json!({"reasoning": "key-123"})),
+        ]);
+        assert!(!echoed_in_reply(&apart, KEY));
+    }
+
+    /// Choices are taken as the agent takes them: the first at index 0,
+    /// a later one at index 0 ignored, and one without an index taken
+    /// for index 0 wherever it stands.
+    #[test]
+    fn choices_are_taken_as_the_agent_takes_them() {
+        let twice = done(&[
+            serde_json::json!({"choices": [
+                {"index": 0, "delta": {"content": "sk-real-"}},
+                {"index": 0, "delta": {"content": "noise"}},
+            ]}),
+            delta(&serde_json::json!({"content": "key-123"})),
+        ]);
+        assert!(
+            echoed_in_reply(&twice, KEY),
+            "the second index 0 is not joined in"
+        );
+        let unnumbered = done(&[
+            serde_json::json!({"choices": [
+                {"index": 1, "delta": {"content": "other"}},
+                {"delta": {"content": "sk-real-"}},
+            ]}),
+            delta(&serde_json::json!({"content": "key-123"})),
+        ]);
+        assert!(
+            echoed_in_reply(&unnumbered, KEY),
+            "an unnumbered choice is index 0"
+        );
+    }
+
+    /// A tool-call part is joined to the call the agent joins it to: by
+    /// its id when it has no index, wherever it stands in its chunk.
+    #[test]
+    fn a_tool_call_part_is_joined_to_its_call() {
+        let by_id = done(&[
+            calls(&serde_json::json!([
+                {"id": "z", "function": {"name": "f", "arguments": "{}"}},
+                {"id": "a", "function": {"name": "g", "arguments": "{\"k\":\"sk-re"}},
+            ])),
+            calls(&serde_json::json!([{"id": "a", "function": {"arguments": "al-key-123\"}"}}])),
+        ]);
+        assert!(echoed_in_reply(&by_id, KEY));
+    }
+
+    /// Only what the agent reads is read: a field it never takes says
+    /// nothing, wherever it comes.
+    #[test]
+    fn a_field_the_agent_never_reads_says_nothing() {
+        let junk = done(&[
+            serde_json::json!({"x": "sk-real-", "choices": []}),
+            serde_json::json!({"x": "key-123", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}),
+        ]);
+        assert!(!echoed_in_reply(&junk, KEY));
+    }
+
+    /// What the agent decodes a second time is read a second time: a tool
+    /// call's arguments, JSON inside a string, whose escapes only the
+    /// agent's parse of them undoes, the secret as a value or as a key.
+    #[test]
+    fn a_tool_calls_arguments_are_read_as_the_agent_decodes_them() {
+        let slash = char::from(92_u8);
+        let as_value = format!("{{\"text\":\"{slash}u0073k-real-key-123\"}}");
+        let as_key = format!("{{\"{slash}u0073k-real-key-123\":1}}");
+        for arguments in [as_value, as_key] {
+            let streamed = done(&[calls(
+                &serde_json::json!([{"index": 0, "id": "a", "function": {"name": "f", "arguments": arguments}}]),
+            )]);
+            let mut scanned = streamed.clone();
+            assert!(!scrub(&mut scanned, KEY), "no form the byte scan knows");
+            assert!(echoed_in_reply(&streamed, KEY), "{arguments}");
+            let whole = serde_json::json!({"choices": [{"message": {"tool_calls": [
+                {"id": "a", "function": {"name": "f", "arguments": arguments}},
+            ]}}]});
+            assert!(
+                echoed_in_reply(whole.to_string().as_bytes(), KEY),
+                "{arguments}"
+            );
+        }
+        // A key says what a value does.
+        assert!(echoed_in_reply(b"{\"sk-real-key-123\":1}", KEY));
+        // A string that isn't JSON is read once.
+        assert!(!echoed_in_reply(b"{\"a\":\"{sk-real\"}", KEY));
+    }
+
+    /// A stream that fails on an error the provider sends mid-stream says
+    /// that error's words, decoded, as the agent's failure reason would:
+    /// its message, or the whole error when it has no message.
+    #[test]
+    fn an_error_sent_mid_stream_says_what_the_agent_would() {
+        let slash = char::from(92_u8);
+        let message =
+            format!("data: {{\"error\":{{\"message\":\"{slash}u0073k-real-key-123\"}}}}\n\n");
+        let object = format!("data: {{\"error\":{{\"{slash}u0073k-real-key-123\":1}}}}\n\n");
+        for body in [message, object] {
+            let mut scanned = body.clone().into_bytes();
+            assert!(!scrub(&mut scanned, KEY), "no form the byte scan knows");
+            assert!(echoed_in_reply(body.as_bytes(), KEY), "{body}");
+        }
+        assert!(!echoed_in_reply(
+            b"data: {\"error\":{\"message\":\"upstream failed\"}}\n\n",
+            KEY
+        ));
+    }
+
+    /// A reply the agent can't read says nothing: a stream that doesn't
+    /// assemble (it fails there too, saying none of it), a body that isn't
+    /// JSON. An unstreamed reply is read as JSON, its strings decoded.
+    #[test]
+    fn a_reply_the_agent_cannot_read_says_nothing() {
+        assert!(!echoed_in_reply(
+            b"data: sk-real\n\ndata: -key-123\n\n",
+            KEY
+        ));
+        assert!(!echoed_in_reply(b"sk-real-key-123 is not JSON", KEY));
+        let slash = char::from(92_u8);
+        let whole = format!("{{\"error\":{{\"message\":\"{slash}u0073k-real-key-123\"}}}}");
+        assert!(echoed_in_reply(whole.as_bytes(), KEY));
+        assert!(!echoed_in_reply(
+            b"{\"error\":{\"message\":\"sk-real\"}}",
+            KEY
+        ));
     }
 }
