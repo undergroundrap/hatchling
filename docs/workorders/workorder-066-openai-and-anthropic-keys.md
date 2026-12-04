@@ -1,7 +1,7 @@
 # WO-066: OpenAI and Anthropic keys, as easily as OpenRouter
 
 **Status:** QUEUED
-**Area:** `crates/hatchling-egress` (the credential's header, the request check, the reply scrub), `crates/hatchling-core` (a Messages stream assembler), `crates/hatchling-model` (a Messages provider, OpenAI's own fields), `crates/hatchling-agent` (choosing the provider), `crates/hatchling-broker` (settings, presets, usage, the trace's readers), `scripts/install.sh`, `scripts/get.sh`, `installer/windows/`, `frontend/` (Settings), `docs/`
+**Area:** `crates/hatchling-egress` (the request check, the policy, the reply scrub), `crates/hatchling-core` (a Messages stream assembler), `crates/hatchling-model` (a Messages provider, OpenAI's own fields), `crates/hatchling-agent` (choosing the provider), `crates/hatchling-broker` (settings, presets, usage, the trace's readers), `scripts/install.sh`, `scripts/get.sh`, `installer/windows/`, `frontend/` (Settings), `docs/`
 **Issue:** [#534](https://github.com/undergroundrap/hatchling/issues/534)
 **Trust boundary:** yes <!-- a new credential header, a new reply shape the scrub must read, and paid keys an injected run could spend -->
 
@@ -14,9 +14,11 @@ Some of the pieces are already in place:
 - **The model request policy already names both vendors.** Both are in `MODEL_VENDORS`, and the Messages endpoints are in `MODEL_ENDPOINTS`.
 - **Usage counts already read both vendors' token fields.** That includes Anthropic's cache fields.
 
+The key's header isn't one of them. The proxy writes it as `Authorization: Bearer`, and Anthropic's API takes a key in that header as well as in `x-api-key` (its migration guide to API version `2026-10-21`).
+
 Three things stop it working, and one of them is a security gap:
 
-1. **The proxy writes the key one way only.** `request_bytes` always writes `Authorization: Bearer`. Anthropic's API takes its key in `x-api-key`, with an `anthropic-version` header. The request check refuses an `authorization` header the agent sets, but not an `x-api-key`.
+1. **The request check knows one credential header.** It refuses an `authorization` header the agent sets, but not an `x-api-key`, and nothing holds the headers that pick Anthropic's API version or turn on its beta features.
 2. **Only OpenAI-shaped streams are read.** Three readers rebuild a streamed reply, and all three use the OpenAI chunk assembler (`chat_stream::assemble`): the scrub's echo check (`scrub::echoed_in_reply`), the usage count (`usage::read_reply`) and the model trace. An Anthropic stream is a different event format (`content_block_delta`, no `[DONE]`), so none of them can rebuild it.
    - **The scrub:** it would check only the error text. A key the provider echoed, split across two events, would reach the agent whole. That's the security gap, and it must be closed before any native Anthropic call is made.
    - **The usage count:** it would fall back to an estimate.
@@ -32,8 +34,8 @@ Three things stop it working, and one of them is a security gap:
 | Attack | What stops it |
 |---|---|
 | A paid key reaches a host other than its own | The key is bound to its destination by name, as now. A preset grants egress to that host alone, and the allowlist names only configured hosts |
-| The agent sets the credential header itself, to use a key it chose or to learn how the swap works | The request check refuses an agent-set `x-api-key`, as it refuses `authorization`. The proxy writes the header from the vault, in the style the destination's setting names |
-| The agent sets `anthropic-version` or `anthropic-beta`, to turn on a feature the policy hasn't read | The request check refuses both. The broker writes `anthropic-version` itself and sends no beta header |
+| The agent sets a credential header itself, to use a key it came by some other way | The request check refuses every credential header the agent sets (`authorization`, `proxy-authorization`, `cookie`, `x-api-key`, `api-key`, `x-goog-api-key`). The proxy writes the key from the vault, as now |
+| The agent picks an API version or a beta feature the policy hasn't read | The request check refuses `anthropic-beta`, and any `anthropic-version` but the one the policy was read against |
 | A request makes the provider act outside Hatchling's egress: web search, web fetch, code execution, an MCP server or a container | The policy refuses any server tool type (it does for the OpenAI shape today), and a body with `mcp_servers`, `container` or `context_management` |
 | A request reads files in the owner's provider account by id, which the run never had | The policy refuses content given by a file id, as it refuses content by URL. The files endpoint isn't a model endpoint |
 | The provider rewrites the conversation where nobody sees it (server-side compaction or context editing) | Refused, as `context_management`. Hatchling's context guard (WO-051) and WO-052's visible notes do that work |
@@ -48,9 +50,8 @@ Three things stop it working, and one of them is a security gap:
 **In scope, in slices:**
 
 1. **The wire, safe first.** Nothing calls Anthropic until this is in.
-   - **A credential style per destination:** `bearer` (as now) or `x-api-key` with `anthropic-version`. It's the broker's setting, kept beside the key's destination, and never taken from the agent. The `harness_relay::Wire` pattern already does this for the coding harnesses.
-   - **The request check** refuses an agent-set `x-api-key`, `anthropic-version` and `anthropic-beta`.
-   - **The policy** refuses `container`, `context_management` and content by file id, beside what it refuses now.
+   - **The request check** refuses every credential header the agent sets, `anthropic-beta`, and an `anthropic-version` but the reviewed one (`2026-10-21`).
+   - **The policy** refuses `container`, `context_management` and content by file id on the agent's own model calls, beside what it refuses now. A coding harness relayed in the owner's account (`check_body`) is unchanged.
    - **A Messages stream assembler in `hatchling-core`.** The scrub, usage and the trace each use it to read the reply, whichever shape it's in. Every check the OpenAI stream has gets a Messages twin, including the split echo.
 2. **The Messages provider** (`hatchling-model`), behind the loop's `Model`:
    - the system prompt at the top level, tools with `input_schema`, and `tool_use` / `tool_result` blocks with ids;
@@ -78,8 +79,8 @@ Three things stop it working, and one of them is a security gap:
 
 ## Acceptance criteria
 
-- [ ] A key for `api.anthropic.com:443` goes out in `x-api-key` with `anthropic-version`, and one for OpenAI or OpenRouter as `Authorization: Bearer`. Neither goes to any other host. The proxy's tests read the bytes it writes.
-- [ ] An agent-set `x-api-key`, `anthropic-version` or `anthropic-beta` is refused before anything is sent.
+- [ ] A key goes out as `Authorization: Bearer` to its own destination and no other, for Anthropic's API as for OpenAI's and OpenRouter's. This is tested end to end against a stand-in Messages server (slice 2).
+- [ ] An agent-set credential header, `anthropic-beta`, or an `anthropic-version` other than the reviewed one is refused before anything is sent.
 - [ ] A Messages request with a server tool, `mcp_servers`, `container`, `context_management` or content by file id is refused. Each has a test, beside the existing OpenAI-shape refusals.
 - [ ] A key echoed in a Messages stream is caught: whole, split across two events, in a thinking block, in a tool call's input, and JSON-escaped. These are the same cases as the OpenAI stream's.
 - [ ] Usage counts a Messages stream's tokens from its own `usage`, cache reads included, not an estimate.
@@ -101,6 +102,7 @@ Filled in at close.
 ## Notes
 
 - **The maintainer's direction:** 2026-11-19 (presets, a native Anthropic adapter, spend limits, measured on arrival, the installer). What the native provider needs is recorded on #534 (2026-11-25), checked against Anthropic's documentation then.
+- **The key's header (2026-12-03):** Anthropic's migration guide to API version `2026-10-21` says the API takes a key in `Authorization: Bearer` or `x-api-key`, and its SDKs now send Bearer. So the proxy's swap is unchanged, and no per-destination header setting is needed. The same version refuses `temperature`, `top_p` and `top_k` (slice 2 sends none).
 - **Why a native adapter, not a compatibility layer:** the maintainer chose it (#534). A layer that translates to the OpenAI shape would likely lose what the 2026-11-25 comment needs: thinking blocks passed back unchanged, prompt caching control, and the `refusal` stop reason. What the layer keeps isn't measured here.
 - **Why the scrub comes first:** today an Anthropic stream can't be produced, because nothing sends a Messages request with the key. Once one can, the scrub's echo check must read it, or a split echo reaches the agent.
-- **Found while designing it (2026-12-03):** the scrub, usage and the trace each rebuild a stream with the OpenAI assembler, and the request check doesn't refuse an agent-set `x-api-key`. Both are harmless today, and both are closed by slice 1.
+- **Found while designing it (2026-12-03):** the scrub, usage and the trace each rebuild a stream with the OpenAI assembler, and the request check doesn't refuse an agent-set `x-api-key`. Both are harmless today, and both are closed by slice 1. The scrub reads every stream both ways, since which shape the agent reads is its provider's setting, not the reply's say.
