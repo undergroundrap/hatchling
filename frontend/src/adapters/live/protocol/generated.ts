@@ -2,7 +2,7 @@
 // generated from hatchling-core by `cargo run -p hatchling-dev -- protocol-schema --write`.
 // Do not edit: regenerate with `npm run protocol:generate`. `npm run protocol:check` fails on drift.
 /** The frontend protocol version this build speaks. */
-export const UI_SCHEMA_VERSION = 32;
+export const UI_SCHEMA_VERSION = 33;
 /** The broker session protocol version the schema was generated at. */
 export const SESSION_PROTOCOL_VERSION = 40;
 /** The mismatch sentence when this frontend is the newer side. */
@@ -7424,15 +7424,30 @@ export type UsageDay = {
     readonly unreported: number;
 };
 /**
- * The most model tokens the owner allows, read and written together.
- * Past one, the broker refuses every model call until it resets: a day
- * at midnight, a month on the 1st, on this machine's clock.
+ * The most model tokens, and the most spent on paid model calls, the
+ * owner allows.
+ *
+ * They're read and written together. Past a token limit, the broker
+ * refuses every model call until it resets; past a spend limit, every
+ * paid one. A day resets at midnight, a month on the 1st, on this
+ * machine's clock.
  */
 export type UsageLimits = {
+    /**
+     * The most paid model calls may cost in a day, in millionths of a
+     * US dollar; none when unset. Zero allows no paid call.
+     */
+    readonly daily_spend_micro_usd?: number | null;
     /**
      * The most tokens in a day; none when unset.
      */
     readonly daily_tokens?: number | null;
+    /**
+     * The most paid model calls may cost in a calendar month, in
+     * millionths of a US dollar; none when unset. Zero allows no paid
+     * call.
+     */
+    readonly monthly_spend_micro_usd?: number | null;
     /**
      * The most tokens in a calendar month; none when unset.
      */
@@ -7504,12 +7519,21 @@ export type UsageReport = {
     readonly spent: UsageSpent;
 };
 /**
- * The tokens counted toward the owner's limits, read and written
- * together.
+ * The tokens, and the cost, counted toward the owner's limits, read
+ * and written together.
  */
 export type UsageSpent = {
     /**
-     * This calendar month, today included.
+     * What paid model calls cost this calendar month, today included,
+     * in millionths of a US dollar.
+     */
+    readonly cost_month_micro_usd?: number;
+    /**
+     * What paid model calls cost today, in millionths of a US dollar.
+     */
+    readonly cost_today_micro_usd?: number;
+    /**
+     * Tokens this calendar month, today included.
      */
     readonly month: number;
     /**
@@ -7517,7 +7541,7 @@ export type UsageSpent = {
      */
     readonly month_of: string;
     /**
-     * Today, on this machine's clock.
+     * Tokens today, on this machine's clock.
      */
     readonly today: number;
 };

@@ -260,6 +260,14 @@ Hatchling counts what each call to OpenAI's, Anthropic's or OpenRouter's API cos
 
 The prices are the standard tier's, which is what Hatchling asks for. They're Hatchling's count, not the bill: your provider's bill is the record, and a tax, a credit or a discount on your account isn't in it.
 
+### A spend limit
+
+You can set the most paid calls may cost in a day and in a month, in Settings under Usage, beside the token limits. Past one, Hatchling refuses every call to OpenAI's, Anthropic's or OpenRouter's API, for chats and scheduled work alike, until the day or the month turns on this machine's clock, or you raise it. A model on this machine, or any other server, isn't held by it. A limit of $0 allows no paid call at all.
+
+- **A call is checked before it goes,** and its cost is known only from its reply, so the calls already under way when a limit is crossed finish; the next one is refused. A limit can be passed by what those calls cost.
+- **A Claude Code or Codex CLI run is checked when it starts**, against its vendor, and then runs to its end.
+- **It holds Hatchling's count**, as above, so it's only as close to the bill as that count is. Calls made before Hatchling counted cost, in the month you update to it, count nothing. Set a limit on your provider's account too: OpenAI, Anthropic and OpenRouter each let you.
+
 ## Reproducing the local proof
 
 CI runs two checks without a provider account or operational credential:

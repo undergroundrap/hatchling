@@ -33,14 +33,17 @@
 //!
 //! ## Limits
 //!
-//! The owner may set the most tokens in a day and in a month, on this
-//! machine's clock ([`LIMITS_FILE`], beside the days). Before the broker
-//! forwards a model call, it checks them ([`reached`]): once a limit is
-//! reached, every model call is refused until the day or the month turns,
-//! or the owner raises it. A call is checked before it goes, and its
-//! tokens are known only from its answer, so the call that crosses a limit
-//! finishes; the next one is refused. Calls sent whole whose server
-//! reports no usage count nothing toward a limit.
+//! The owner may set the most tokens in a day and in a month, and the
+//! most paid model calls may cost in each, on this machine's clock
+//! ([`LIMITS_FILE`], beside the days). Before the broker forwards a model
+//! call, it checks them ([`reached`]): once a token limit is reached,
+//! every model call is refused until the day or the month turns, or the
+//! owner raises it; once a spend limit is, every call to a provider that
+//! charges. A spend limit of nothing allows no paid call. A call is
+//! checked before it goes, and its tokens are known only from its answer,
+//! so the call that crosses a limit finishes; the next one is refused.
+//! Calls sent whole whose server reports no usage count nothing toward a
+//! token limit; a paid one is priced from its bytes.
 
 use std::collections::BTreeMap;
 use std::fs::{DirBuilder, OpenOptions};
@@ -500,6 +503,10 @@ pub const LIMITS_FILE: &str = "limits.json";
 /// app's numbers.
 pub const MAX_LIMIT_TOKENS: u64 = 1_000_000_000_000_000;
 
+/// The most a spend limit may be, in millionths of a dollar: a billion
+/// dollars, far past any month's use, and exact in the app's numbers.
+pub const MAX_LIMIT_MICRO_USD: u64 = 1_000_000_000_000_000;
+
 /// The largest limits file read.
 const MAX_LIMITS_BYTES: u64 = 4096;
 
@@ -542,14 +549,19 @@ pub fn limits(dir: &Path) -> UsageLimits {
     }
 }
 
-/// Whether each of `limits` is one the broker keeps: at least a token, at
-/// most [`MAX_LIMIT_TOKENS`].
+/// Whether each of `limits` is one the broker keeps: a token limit at
+/// least a token and at most [`MAX_LIMIT_TOKENS`], a spend limit at most
+/// [`MAX_LIMIT_MICRO_USD`], nothing included.
 #[must_use]
 pub fn valid(limits: &UsageLimits) -> bool {
     [limits.daily_tokens, limits.monthly_tokens]
         .into_iter()
         .flatten()
         .all(|limit| (1..=MAX_LIMIT_TOKENS).contains(&limit))
+        && [limits.daily_spend_micro_usd, limits.monthly_spend_micro_usd]
+            .into_iter()
+            .flatten()
+            .all(|limit| limit <= MAX_LIMIT_MICRO_USD)
 }
 
 /// Why the owner's limits weren't set.
@@ -594,21 +606,28 @@ pub fn set_limits(dir: &Path, limits: &UsageLimits) -> Result<(), NotSet> {
 }
 
 /// What's been read of one day's file: which file, how far, and the
-/// tokens of its calls by the quarter hour they were answered in.
+/// tokens and cost of its calls by the quarter hour they were answered in.
 #[derive(Debug, Default)]
 struct Tally {
     inode: u64,
     read: u64,
-    quarters: BTreeMap<i64, u64>,
+    quarters: BTreeMap<i64, Quarter>,
+}
+
+/// The tokens and the cost of the calls answered in a quarter hour.
+#[derive(Debug, Clone, Copy, Default)]
+struct Quarter {
+    tokens: u64,
+    cost: u64,
 }
 
 /// Each day's file read so far: a day's file only grows, so each check
 /// reads only the calls added since the last.
 static TALLIES: Mutex<BTreeMap<PathBuf, Tally>> = Mutex::new(BTreeMap::new());
 
-/// The tokens counted in `dir` today and this month, up to `now` (Unix
-/// seconds), by the days of `tz` (this machine's when `None`): `None`
-/// when there's no place, or `now` is out of range.
+/// The tokens and the cost counted in `dir` today and this month, up to
+/// `now` (Unix seconds), by the days of `tz` (this machine's when `None`):
+/// `None` when there's no place, or `now` is out of range.
 #[must_use]
 pub fn spent(dir: &Path, now: i64, tz: Option<&str>) -> Option<UsageSpent> {
     if dir.as_os_str().is_empty() {
@@ -629,29 +648,39 @@ pub fn spent(dir: &Path, now: i64, tz: Option<&str>) -> Option<UsageSpent> {
         start.day.div_euclid(QUARTER_HOUR),
         start.month.div_euclid(QUARTER_HOUR),
     );
-    let (mut today, mut this_month) = (0_u64, 0_u64);
+    let (mut today, mut this_month) = (Quarter::default(), Quarter::default());
     for path in files {
         let tally = tallies.entry(path.clone()).or_default();
-        for (quarter, tokens) in tally.catch_up(&path).range(month..) {
-            this_month = this_month.saturating_add(*tokens);
+        for (quarter, spent) in tally.catch_up(&path).range(month..) {
+            this_month.add(*spent);
             if *quarter >= day {
-                today = today.saturating_add(*tokens);
+                today.add(*spent);
             }
         }
     }
     drop(tallies);
     Some(UsageSpent {
-        today,
-        month: this_month,
+        today: today.tokens,
+        month: this_month.tokens,
         month_of: start.month_of,
+        cost_today_micro_usd: today.cost,
+        cost_month_micro_usd: this_month.cost,
     })
+}
+
+impl Quarter {
+    /// Adds `other`'s tokens and cost.
+    const fn add(&mut self, other: Self) {
+        self.tokens = self.tokens.saturating_add(other.tokens);
+        self.cost = self.cost.saturating_add(other.cost);
+    }
 }
 
 impl Tally {
     /// Reads the whole lines added to `path` since the last read, starting
     /// over if it's another file or shorter than what was read; the tokens
-    /// by quarter hour, as now read.
-    fn catch_up(&mut self, path: &Path) -> &BTreeMap<i64, u64> {
+    /// and cost by quarter hour, as now read.
+    fn catch_up(&mut self, path: &Path) -> &BTreeMap<i64, Quarter> {
         let Ok(mut file) = std::fs::File::open(path) else {
             *self = Self::default();
             return &self.quarters;
@@ -680,11 +709,13 @@ impl Tally {
                     .input
                     .unwrap_or(0)
                     .saturating_add(call.output.unwrap_or(0));
-                let quarter = self
-                    .quarters
+                self.quarters
                     .entry(call.at.div_euclid(QUARTER_HOUR))
-                    .or_insert(0);
-                *quarter = quarter.saturating_add(tokens);
+                    .or_default()
+                    .add(Quarter {
+                        tokens,
+                        cost: call.cost.unwrap_or(0),
+                    });
             }
             line.clear();
         }
@@ -701,12 +732,23 @@ pub enum Span {
     Month,
 }
 
+/// What a limit counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unit {
+    /// Tokens, of every model call.
+    Tokens,
+    /// Millionths of a dollar, of paid model calls.
+    MicroUsd,
+}
+
 /// A limit the owner set, reached.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reached {
     /// Which.
     pub span: Span,
-    /// The tokens counted toward it.
+    /// What it counts.
+    pub unit: Unit,
+    /// What's counted toward it.
     pub spent: u64,
     /// The limit.
     pub limit: u64,
@@ -721,36 +763,93 @@ impl Reached {
             Span::Day => ("daily", "today", "midnight"),
             Span::Month => ("monthly", "this month", "the 1st"),
         };
-        format!(
-            "You've reached the {which} limit you set: {} of {} tokens {when}. Hatchling won't call the model again until {until}, unless you raise the limit in Settings, under Usage.",
-            grouped(self.spent),
-            grouped(self.limit)
-        )
+        match self.unit {
+            Unit::Tokens => format!(
+                "You've reached the {which} limit you set: {} of {} tokens {when}. Hatchling won't call the model again until {until}, unless you raise the limit in Settings, under Usage.",
+                grouped(self.spent),
+                grouped(self.limit)
+            ),
+            Unit::MicroUsd if self.limit == 0 => format!(
+                "You've set a {which} spend limit of $0, so Hatchling makes no paid model calls. To allow them, raise the limit in Settings, under Usage."
+            ),
+            Unit::MicroUsd => format!(
+                "You've reached the {which} spend limit you set: {} of {} {when}. Hatchling won't call a paid model again until {until}, unless you raise the limit in Settings, under Usage.",
+                dollars(self.spent),
+                dollars(self.limit)
+            ),
+        }
     }
 }
 
 /// The limit the owner set in `dir` that's reached at `now` (Unix
-/// seconds) on this machine's clock, if one is: the month's first, which
-/// raising the day's wouldn't help.
+/// seconds) on this machine's clock, if one is.
+///
+/// A spend limit holds only a call to a model that charges, when `paid`.
+/// The month's limits come first, since raising the day's wouldn't help,
+/// and tokens before cost.
 #[must_use]
-pub fn reached(dir: &Path, now: i64) -> Option<Reached> {
-    reached_on(dir, now, None)
+pub fn reached(dir: &Path, now: i64, paid: bool) -> Option<Reached> {
+    reached_on(dir, now, None, paid)
 }
 
 /// [`reached`] by the days of `tz`.
-fn reached_on(dir: &Path, now: i64, tz: Option<&str>) -> Option<Reached> {
+fn reached_on(dir: &Path, now: i64, tz: Option<&str>, paid: bool) -> Option<Reached> {
     let limits = limits(dir);
-    if limits.daily_tokens.is_none() && limits.monthly_tokens.is_none() {
+    let if_paid = |limit: Option<u64>| limit.filter(|_| paid);
+    let (daily_spend, monthly_spend) = (
+        if_paid(limits.daily_spend_micro_usd),
+        if_paid(limits.monthly_spend_micro_usd),
+    );
+    if [
+        limits.daily_tokens,
+        limits.monthly_tokens,
+        daily_spend,
+        monthly_spend,
+    ]
+    .iter()
+    .all(Option::is_none)
+    {
         return None;
     }
     let spent = spent(dir, now, tz)?;
-    let over = |span, spent, limit: Option<u64>| {
-        limit
-            .filter(|limit| spent >= *limit)
-            .map(|limit| Reached { span, spent, limit })
+    let over = |span, unit, spent, limit: Option<u64>| {
+        limit.filter(|limit| spent >= *limit).map(|limit| Reached {
+            span,
+            unit,
+            spent,
+            limit,
+        })
     };
-    over(Span::Month, spent.month, limits.monthly_tokens)
-        .or_else(|| over(Span::Day, spent.today, limits.daily_tokens))
+    over(
+        Span::Month,
+        Unit::Tokens,
+        spent.month,
+        limits.monthly_tokens,
+    )
+    .or_else(|| {
+        over(
+            Span::Month,
+            Unit::MicroUsd,
+            spent.cost_month_micro_usd,
+            monthly_spend,
+        )
+    })
+    .or_else(|| over(Span::Day, Unit::Tokens, spent.today, limits.daily_tokens))
+    .or_else(|| {
+        over(
+            Span::Day,
+            Unit::MicroUsd,
+            spent.cost_today_micro_usd,
+            daily_spend,
+        )
+    })
+}
+
+/// `micro` millionths of a dollar as the owner reads them: whole cents,
+/// rounded up, so what's spent is never shown as less: `$1,234.57`.
+fn dollars(micro: u64) -> String {
+    let cents = micro.div_ceil(10_000);
+    format!("${}.{:02}", grouped(cents / 100), cents % 100)
 }
 
 /// `n` with its thousands set apart: `1,234,567`.
@@ -1651,7 +1750,33 @@ data: {"type":"response.completed","sequence_number":4,"response":{"id":"resp_1"
         UsageLimits {
             daily_tokens: daily,
             monthly_tokens: monthly,
+            daily_spend_micro_usd: None,
+            monthly_spend_micro_usd: None,
         }
+    }
+
+    /// Spend limits of `daily` and `monthly` millionths of a dollar, and no
+    /// token limit.
+    const fn spending(daily: Option<u64>, monthly: Option<u64>) -> UsageLimits {
+        UsageLimits {
+            daily_tokens: None,
+            monthly_tokens: None,
+            daily_spend_micro_usd: daily,
+            monthly_spend_micro_usd: monthly,
+        }
+    }
+
+    /// A paid call kept in `dir` at `at`: 100 tokens read, costing `cost`
+    /// millionths of a dollar.
+    fn paid_at(dir: &Path, at: i64, cost: u64) {
+        let call = Call {
+            at,
+            model: String::from("m"),
+            input: Some(100),
+            cost: Some(cost),
+            ..Call::default()
+        };
+        append(dir, &call).unwrap();
     }
 
     fn call_at(dir: &Path, at: i64) {
@@ -1743,6 +1868,8 @@ data: {"type":"response.completed","sequence_number":4,"response":{"id":"resp_1"
                 today: 1500,
                 month: 4500,
                 month_of: String::from("2026-11"),
+                cost_today_micro_usd: 0,
+                cost_month_micro_usd: 0,
             })
         );
         let east = spent(&dir, NOW, Some("America/New_York")).unwrap();
@@ -1793,29 +1920,30 @@ data: {"type":"response.completed","sequence_number":4,"response":{"id":"resp_1"
     fn a_limit_is_reached_at_it_and_the_months_is_told_first() {
         let dir = scratch("reached");
         call_at(&dir, NOW);
-        assert_eq!(reached_on(&dir, NOW, Some("UTC")), None, "no limits");
+        assert_eq!(reached_on(&dir, NOW, Some("UTC"), true), None, "no limits");
         set_limits(&dir, &limited(Some(3000), None)).unwrap();
-        assert_eq!(reached_on(&dir, NOW, Some("UTC")), None);
+        assert_eq!(reached_on(&dir, NOW, Some("UTC"), true), None);
         call_at(&dir, NOW + 1);
-        let day = reached_on(&dir, NOW + 2, Some("UTC")).unwrap();
+        let day = reached_on(&dir, NOW + 2, Some("UTC"), false).unwrap();
         assert_eq!(
             day,
             Reached {
                 span: Span::Day,
+                unit: Unit::Tokens,
                 spent: 3000,
                 limit: 3000
             }
         );
         // The next day, the day's limit has turned.
-        assert_eq!(reached_on(&dir, NOW + DAY, Some("UTC")), None);
+        assert_eq!(reached_on(&dir, NOW + DAY, Some("UTC"), false), None);
         set_limits(&dir, &limited(Some(3000), Some(2999))).unwrap();
-        let month = reached_on(&dir, NOW + 2, Some("UTC")).unwrap();
+        let month = reached_on(&dir, NOW + 2, Some("UTC"), false).unwrap();
         assert_eq!(
             (month.span, month.spent, month.limit),
             (Span::Month, 3000, 2999)
         );
         assert_eq!(
-            reached_on(&dir, NOW + DAY, Some("UTC")).map(|r| r.span),
+            reached_on(&dir, NOW + DAY, Some("UTC"), false).map(|r| r.span),
             Some(Span::Month)
         );
         assert_eq!(
@@ -1828,8 +1956,113 @@ data: {"type":"response.completed","sequence_number":4,"response":{"id":"resp_1"
         );
         assert!(day.told().contains("until midnight"));
         // On this machine's clock, both calls are November's too.
-        assert_eq!(reached(&dir, NOW + 2).map(|r| r.span), Some(Span::Month));
+        assert_eq!(
+            reached(&dir, NOW + 2, false).map(|r| r.span),
+            Some(Span::Month)
+        );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_spend_limit_holds_paid_calls_only_and_nothing_allows_none() {
+        let dir = scratch("spend");
+        paid_at(&dir, NOW, 600_000);
+        call_at(&dir, NOW + 1);
+        assert_eq!(
+            spent(&dir, NOW + 2, Some("UTC")).map(|s| (
+                s.cost_today_micro_usd,
+                s.cost_month_micro_usd,
+                s.today
+            )),
+            Some((600_000, 600_000, 1600)),
+            "a free call costs nothing, and its tokens count"
+        );
+        set_limits(&dir, &spending(Some(600_000), None)).unwrap();
+        assert_eq!(
+            reached_on(&dir, NOW + 2, Some("UTC"), false),
+            None,
+            "a free call goes"
+        );
+        let day = reached_on(&dir, NOW + 2, Some("UTC"), true).unwrap();
+        assert_eq!(
+            day,
+            Reached {
+                span: Span::Day,
+                unit: Unit::MicroUsd,
+                spent: 600_000,
+                limit: 600_000
+            }
+        );
+        assert_eq!(
+            day.told(),
+            "You've reached the daily spend limit you set: $0.60 of $0.60 today. Hatchling won't call a paid model again until midnight, unless you raise the limit in Settings, under Usage."
+        );
+        // Under it by a millionth, a paid call goes; the next day, too.
+        set_limits(&dir, &spending(Some(600_001), None)).unwrap();
+        assert_eq!(reached_on(&dir, NOW + 2, Some("UTC"), true), None);
+        set_limits(&dir, &spending(Some(600_000), None)).unwrap();
+        assert_eq!(reached_on(&dir, NOW + DAY, Some("UTC"), true), None);
+        // The month's is told first, and a token limit before a spend one.
+        set_limits(&dir, &spending(Some(1), Some(599_999))).unwrap();
+        let month = reached_on(&dir, NOW + DAY, Some("UTC"), true).unwrap();
+        assert_eq!((month.span, month.unit), (Span::Month, Unit::MicroUsd));
+        assert!(
+            month
+                .told()
+                .contains("monthly spend limit you set: $0.60 of $0.60 this month")
+        );
+        assert!(month.told().contains("until the 1st"));
+        set_limits(
+            &dir,
+            &UsageLimits {
+                daily_tokens: Some(1),
+                ..spending(Some(1), None)
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            reached_on(&dir, NOW + 2, Some("UTC"), true).map(|r| r.unit),
+            Some(Unit::Tokens)
+        );
+        // Nothing allows no paid call, before any is made.
+        set_limits(&dir, &spending(None, Some(0))).unwrap();
+        let none = reached_on(&dir, NOVEMBER - DAY, Some("UTC"), true).unwrap();
+        assert_eq!((none.spent, none.limit), (0, 0));
+        assert_eq!(
+            none.told(),
+            "You've set a monthly spend limit of $0, so Hatchling makes no paid model calls. To allow them, raise the limit in Settings, under Usage."
+        );
+        assert_eq!(reached_on(&dir, NOVEMBER - DAY, Some("UTC"), false), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_spend_limit_may_be_nothing_up_to_its_most() {
+        let dir = scratch("spend-limits");
+        for limit in [0, 1, MAX_LIMIT_MICRO_USD] {
+            let both = spending(Some(limit), Some(limit));
+            assert!(valid(&both));
+            set_limits(&dir, &both).unwrap();
+            assert_eq!(limits(&dir), both);
+        }
+        assert!(!valid(&spending(Some(MAX_LIMIT_MICRO_USD + 1), None)));
+        assert!(!valid(&spending(None, Some(MAX_LIMIT_MICRO_USD + 1))));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dollars_are_whole_cents_rounded_up() {
+        for (micro, text) in [
+            (0, "$0.00"),
+            (1, "$0.01"),
+            (10_000, "$0.01"),
+            (10_001, "$0.02"),
+            (100_000_000, "$100.00"),
+            (123_456_789_000, "$123,456.79"),
+            (u64::MAX, "$18,446,744,073,709.56"),
+        ] {
+            assert_eq!(dollars(micro), text);
+        }
     }
 
     #[test]
@@ -1855,6 +2088,15 @@ data: {"type":"response.completed","sequence_number":4,"response":{"id":"resp_1"
         assert_eq!(usage.limits, limited(None, Some(10_000)));
         assert_eq!((usage.spent.today, usage.spent.month), (1500, 1500));
         assert_eq!(usage.spent.month_of, "2026-11");
+        paid_at(&dir, NOW, 7);
+        let usage = report(&dir, NOW, Some("UTC"));
+        assert_eq!(
+            (
+                usage.spent.cost_today_micro_usd,
+                usage.spent.cost_month_micro_usd
+            ),
+            (7, 7)
+        );
         let none = report(Path::new(""), NOW, Some("UTC"));
         assert_eq!(none.limits, UsageLimits::default());
         assert_eq!(none.spent, UsageSpent::default());

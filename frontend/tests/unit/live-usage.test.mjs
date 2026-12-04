@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { LiveUsage, SETTLE_MS, usageOf } from '../../dist/app/adapters/live/usage.js';
-import { compact, costNote, dollars, fitNote, modelLine, monthName, parseTokens, summary, tokensText, unlistedNote, weekday } from '../../dist/app/features/settings/usage.js';
+import { compact, costNote, dollars, dollarsText, fitNote, modelLine, monthName, parseDollars, parseTokens, spendWords, summary, tokensText, unlistedNote, weekday } from '../../dist/app/features/settings/usage.js';
 /** A client that answers each request from a script, and records it. */
 class FakeClient {
     sent = [];
@@ -48,11 +48,15 @@ test('the broker\'s report reads in the app\'s words', () => {
             { date: '2026-11-02', calls: 0, inputTokens: 0, outputTokens: 0, unreported: 0, costMicroUsd: 0 },
         ],
         models: [{ model: 'qwen3.5:9b', calls: 2, inputTokens: 1200, outputTokens: 300, costMicroUsd: 0, unlisted: false }],
-        limits: { daily: 500000, monthly: null },
-        spent: { today: 1500, month: 9000, monthOf: '2026-11' },
+        limits: { daily: 500000, monthly: null, dailySpend: null, monthlySpend: null },
+        spent: { today: 1500, month: 9000, monthOf: '2026-11', costToday: 0, costMonth: 0 },
         pricesOf: '',
     });
-    assert.deepEqual(usageOf({ ...REPORT, limits: { daily_tokens: null, monthly_tokens: 7 } }).limits, { daily: null, monthly: 7 });
+    assert.deepEqual(usageOf({ ...REPORT, limits: { daily_tokens: null, monthly_tokens: 7 } }).limits, { daily: null, monthly: 7, dailySpend: null, monthlySpend: null });
+    // A spend limit of nothing is one, and what's spent is read (WO-066).
+    const spending = usageOf({ ...REPORT, limits: { daily_spend_micro_usd: 0, monthly_spend_micro_usd: 100000000 }, spent: { ...REPORT.spent, cost_today_micro_usd: 4250, cost_month_micro_usd: 25000 } });
+    assert.deepEqual(spending.limits, { daily: null, monthly: null, dailySpend: 0, monthlySpend: 100000000 });
+    assert.deepEqual([spending.spent.costToday, spending.spent.costMonth], [4250, 25000]);
     const costed = usageOf({ ...REPORT, days: [day('2026-11-03', 2, { cost_micro_usd: 42000 })], models: [{ ...REPORT.models[0], cost_micro_usd: 42000, unlisted: true }], prices_of: '2026-12-04' });
     assert.equal(costed.days[0].costMicroUsd, 42000);
     assert.deepEqual([costed.models[0].costMicroUsd, costed.models[0].unlisted, costed.pricesOf], [42000, true, '2026-12-04']);
@@ -135,17 +139,22 @@ test('the view says counts short, days by weekday, and a span in one line', () =
 test('limits are set as the broker words them, and answered with the usage', async () => {
     const answered = { ...REPORT, limits: { monthly_tokens: 2000000 } };
     const { client, live, changes } = surface([usage(answered), usage(REPORT)]);
-    const set = await live.setLimits({ daily: null, monthly: 2000000 });
+    const none = { daily: null, monthly: null, dailySpend: null, monthlySpend: null };
+    const set = await live.setLimits({ ...none, monthly: 2000000 });
     assert.deepEqual(client.sent, [{ action: 'set_usage_limits', limits: { monthly_tokens: 2000000 } }]);
     assert.deepEqual(set, { ok: true, message: 'Limits saved. Hatchling checks them before every model call.' });
-    assert.deepEqual(live.current().usage.limits, { daily: null, monthly: 2000000 });
+    assert.deepEqual(live.current().usage.limits, { ...none, monthly: 2000000 });
     assert.equal(changes(), 1);
-    const cleared = await live.setLimits({ daily: null, monthly: null });
+    const cleared = await live.setLimits(none);
     assert.deepEqual(client.sent[1], { action: 'set_usage_limits', limits: {} });
     assert.deepEqual(cleared, { ok: true, message: 'No limits now.' });
-    const both = surface([usage(REPORT)]);
-    await both.live.setLimits({ daily: 5, monthly: 9 });
-    assert.deepEqual(both.client.sent, [{ action: 'set_usage_limits', limits: { daily_tokens: 5, monthly_tokens: 9 } }]);
+    const all = surface([usage(REPORT)]);
+    await all.live.setLimits({ daily: 5, monthly: 9, dailySpend: 0, monthlySpend: 100000000 });
+    assert.deepEqual(all.client.sent, [{ action: 'set_usage_limits', limits: { daily_tokens: 5, monthly_tokens: 9, daily_spend_micro_usd: 0, monthly_spend_micro_usd: 100000000 } }]);
+    // A spend limit alone is a limit, $0 too.
+    const spend = surface([usage(REPORT)]);
+    assert.deepEqual(await spend.live.setLimits({ ...none, dailySpend: 0 }), { ok: true, message: 'Limits saved. Hatchling checks them before every model call.' });
+    assert.deepEqual(spend.client.sent, [{ action: 'set_usage_limits', limits: { daily_spend_micro_usd: 0 } }]);
 });
 test('limits that weren\'t set say why, and leave the usage as it was', async () => {
     const refused = reason => ({ kind: 'answered', result: { result: 'refused', reason } });
@@ -159,13 +168,13 @@ test('limits that weren\'t set say why, and leave the usage as it was', async ()
     ]);
     const said = [];
     for (let attempt = 0; attempt < 6; attempt++) {
-        const result = await live.setLimits({ daily: 1, monthly: null });
+        const result = await live.setLimits({ daily: 1, monthly: null, dailySpend: null, monthlySpend: null });
         assert.equal(result.ok, false);
         said.push(result.message);
     }
     assert.deepEqual(said, [
         'Not connected.',
-        'Hatchling didn’t take those limits: each is a whole number of tokens, from 1 to a quadrillion.',
+        'Hatchling didn’t take those limits: a token limit is a whole number of tokens, from 1 to a quadrillion, and a spend limit is from $0 to a billion dollars.',
         'Hatchling couldn’t keep the limits. It counts usage only when scheduling is on; its log says if a write failed.',
         'This connection may not set the limits.',
         'Not connected.',
@@ -255,6 +264,38 @@ test('a limit reads as the owner writes it, and shows short', () => {
         assert.equal(parseTokens(tokensText(limit)), limit, String(limit));
     assert.equal(monthName('2026-11'), 'November');
     assert.equal(monthName('not a month'), 'This month');
+});
+test('a spend limit reads in dollars as the owner writes them, to a millionth, and nothing is one (WO-066)', () => {
+    assert.equal(parseDollars(''), null);
+    assert.equal(parseDollars('  '), null);
+    assert.equal(parseDollars('0'), 0);
+    assert.equal(parseDollars('$0'), 0);
+    assert.equal(parseDollars('100'), 100000000);
+    assert.equal(parseDollars(' $1,000 '), 1000000000);
+    assert.equal(parseDollars('12.5'), 12500000);
+    assert.equal(parseDollars('0.000001'), 1);
+    assert.equal(parseDollars('1000000000'), 1e15);
+    assert.equal(parseDollars('1,000,000.5'), 1000000500000);
+    // A comma is read only between thousands: a decimal comma isn't a limit 100 times higher.
+    for (const not of ['-5', 'abc', '$', '1e3', '12.', '.5', '0.0000001', '1000000000.01', '10 dollars', '$$5', '5$', '12,50', '1,00', '1000,000', ',100', '100,', '1_000', '1 000'])
+        assert.equal(parseDollars(not), undefined, not);
+    assert.equal(dollarsText(null), '');
+    assert.equal(dollarsText(0), '0');
+    assert.equal(dollarsText(100000000), '100');
+    assert.equal(dollarsText(12500000), '12.50');
+    assert.equal(dollarsText(12345678), '12.345678');
+    assert.equal(dollarsText(1), '0.000001');
+    for (const limit of [0, 1, 10000, 12500000, 100000000, 1e15])
+        assert.equal(parseDollars(dollarsText(limit)), limit, String(limit));
+});
+test('a spend meter says how much of its limit is spent, and what reaching it means', () => {
+    assert.deepEqual(spendWords(4250000, 100000000, 'the 1st'), { used: '$4.25 of $100', reached: false, said: 'The limit turns on the 1st.' });
+    assert.deepEqual(spendWords(12500001, 12500000, 'midnight'), { used: '$12.51 of $12.50', reached: true, said: 'Spend limit reached. Hatchling won’t call a paid model until midnight, unless you raise it.' });
+    assert.deepEqual(spendWords(12500000, 12500000, 'midnight').reached, true, 'reached at it');
+    assert.deepEqual(spendWords(0, 0, 'midnight'), { used: '$0.00 of $0', reached: true, said: 'A spend limit of $0: Hatchling makes no paid model calls.' });
+    assert.equal(spendWords(1234570000, 5000000000, 'the 1st').used, '$1,234.57 of $5,000', 'a limit grouped as what\u2019s spent is');
+    assert.equal(spendWords(0, 1234500000, 'the 1st').used, '$0.00 of $1,234.50');
+    assert.equal(spendWords(0, 100000000, 'midnight').said, 'The limit turns at midnight.');
 });
 test('what a working run model has written is kept from its steps, for the main chat alone, until its answer (#775)', () => {
     const { live } = surface([]);

@@ -9411,7 +9411,21 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
     "UsageLimits": {
         "additionalProperties": false,
         "properties": {
+            "daily_spend_micro_usd": {
+                "minimum": 0,
+                "type": [
+                    "integer",
+                    "null"
+                ]
+            },
             "daily_tokens": {
+                "minimum": 0,
+                "type": [
+                    "integer",
+                    "null"
+                ]
+            },
+            "monthly_spend_micro_usd": {
                 "minimum": 0,
                 "type": [
                     "integer",
@@ -9499,6 +9513,14 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
     },
     "UsageSpent": {
         "properties": {
+            "cost_month_micro_usd": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "cost_today_micro_usd": {
+                "minimum": 0,
+                "type": "integer"
+            },
             "month": {
                 "minimum": 0,
                 "type": "integer"

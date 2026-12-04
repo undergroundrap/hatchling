@@ -27,19 +27,27 @@ export interface UsageModel {
     /** Whether a call was counted at its provider's dearest price, for want of the model's own. */
     readonly unlisted: boolean;
 }
-/** The most tokens the owner allows, read and written together: `null` is no limit. */
+/** The most tokens, and the most spent on paid model calls, the owner allows, read and written together: `null` is no limit. */
 export interface UsageLimits {
-    /** In a day, on the machine's clock. */
+    /** Tokens in a day, on the machine's clock. */
     readonly daily: number | null;
-    /** In a calendar month. */
+    /** Tokens in a calendar month. */
     readonly monthly: number | null;
+    /** What paid calls may cost in a day, in millionths of a dollar (WO-066): 0 allows none. */
+    readonly dailySpend: number | null;
+    /** What paid calls may cost in a calendar month, in millionths of a dollar: 0 allows none. */
+    readonly monthlySpend: number | null;
 }
-/** The tokens counted toward the limits. */
+/** The tokens, and the cost of paid calls, counted toward the limits. */
 export interface UsageSpent {
     readonly today: number;
     readonly month: number;
     /** The month, `YYYY-MM`. */
     readonly monthOf: string;
+    /** What paid calls cost today, in millionths of a dollar. */
+    readonly costToday: number;
+    /** What paid calls cost this month, in millionths of a dollar. */
+    readonly costMonth: number;
 }
 export interface Usage {
     /** Whether the broker counts usage at all. */

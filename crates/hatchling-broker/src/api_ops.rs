@@ -3617,7 +3617,8 @@ mod tests {
         let mut replies = Replies::default();
         let limits = hatchling_core::ui::UsageLimits {
             daily_tokens: Some(9),
-            monthly_tokens: None,
+            monthly_spend_micro_usd: Some(0),
+            ..hatchling_core::ui::UsageLimits::default()
         };
         let set = UiAction::SetUsageLimits { limits };
         assert_eq!(
@@ -3643,7 +3644,7 @@ mod tests {
         let zero = UiAction::SetUsageLimits {
             limits: hatchling_core::ui::UsageLimits {
                 daily_tokens: Some(0),
-                monthly_tokens: None,
+                ..hatchling_core::ui::UsageLimits::default()
             },
         };
         assert_eq!(

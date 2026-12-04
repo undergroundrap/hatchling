@@ -1716,13 +1716,16 @@ pub(crate) fn handle_egress_op(
                 surrogate_b64: surrogate_b64.clone(),
             };
             let now = hatchling_scheduler::Timestamp::now().as_second();
+            // A spend limit holds a call to a provider that charges.
+            let paid = crate::prices::provider_of(destination).is_some();
             if let Some(reached) = crate::usage::is_model_call(method, path)
-                .then(|| trail.over_limit(now))
+                .then(|| trail.over_limit(now, paid))
                 .flatten()
             {
                 tracing::warn!(
                     cell_id = %cell_id,
                     span = ?reached.span,
+                    unit = ?reached.unit,
                     spent = reached.spent,
                     limit = reached.limit,
                     "model call refused: the owner's usage limit is reached"
@@ -3813,7 +3816,7 @@ mod gate_scope_tests {
         let limit = |daily| {
             let limits = hatchling_core::ui::UsageLimits {
                 daily_tokens: Some(daily),
-                monthly_tokens: None,
+                ..hatchling_core::ui::UsageLimits::default()
             };
             crate::usage::set_limits(&usage, &limits).unwrap();
         };
@@ -3874,6 +3877,69 @@ mod gate_scope_tests {
             Some(hatchling_core::SubagentEvent::RunSummary {
                 model_calls: 0,
                 model_calls_refused: 4,
+                ..
+            })
+        ));
+        let _ = std::fs::remove_dir_all(&usage);
+    }
+
+    /// A spend limit holds a model call to a provider that charges, and
+    /// only that: under a limit of $0, a call to `OpenAI` is refused before
+    /// it goes, and one to a server on this machine goes (WO-066). Nothing
+    /// listens there, so it fails.
+    #[test]
+    fn a_spend_limit_holds_a_call_to_a_provider_that_charges() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let local = format!("localhost:{port}");
+        let openai = String::from("api.openai.com:443");
+        let allowlist = format!("local-keyless:{local}");
+        let proxy = Proxy::new(&allowlist, |_: &str| None::<Zeroizing<Vec<u8>>>).unwrap();
+        let egress = EgressConfig {
+            allowlist: crate::EgressAllowlist::new(&allowlist),
+            grants: vec![local.clone(), openai.clone()],
+        };
+        let cell_id: CellId = "cell-spend".parse().unwrap();
+        let mut pages = crate::egress_pages::Pages::default();
+        let call_to = |destination: &str, surrogate_b64: String| EgressOp::Egress {
+            method: String::from("POST"),
+            destination: destination.to_owned(),
+            path: String::from("/v1/chat/completions"),
+            headers: Vec::new(),
+            body_b64: encode_secret(br#"{"model":"m","messages":[]}"#),
+            surrogate_b64,
+            staged: 0,
+        };
+        let usage =
+            std::env::temp_dir().join(format!("hatchling-serve-spend-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&usage);
+        crate::usage::set_limits(
+            &usage,
+            &hatchling_core::ui::UsageLimits {
+                monthly_spend_micro_usd: Some(0),
+                ..hatchling_core::ui::UsageLimits::default()
+            },
+        )
+        .unwrap();
+        let mut trail =
+            crate::run_trail::Trail::new(None, "session", "cell-spend").counting_in(&usage);
+        let mut send = |op: &EgressOp| {
+            handle_egress_op(&proxy, &egress, op, &cell_id, 1000, &mut pages, &mut trail).unwrap()
+        };
+        assert_eq!(
+            send(&call_to(&openai, String::from("c3Vycm9nYXRl"))),
+            EgressResult::Denied
+        );
+        let surrogate = proxy.mint_surrogate(1000, &local, 60).unwrap();
+        assert_eq!(send(&call_to(&local, surrogate)), EgressResult::EgressError);
+        // The paid call was refused for the limit, and only it.
+        assert!(matches!(
+            trail.summary(),
+            Some(hatchling_core::SubagentEvent::RunSummary {
+                model_calls_refused: 1,
                 ..
             })
         ));

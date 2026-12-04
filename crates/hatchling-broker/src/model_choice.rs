@@ -269,6 +269,29 @@ pub fn in_use(scheduler: &SchedulerConfig) -> Option<String> {
     server(scheduler).name
 }
 
+/// Whether the server at `endpoint` charges for its calls: its host is a
+/// provider [`crate::prices`] prices.
+#[must_use]
+pub fn paid(endpoint: Option<&str>) -> bool {
+    endpoint
+        .and_then(destination)
+        .is_some_and(|destination| crate::prices::provider_of(&destination).is_some())
+}
+
+/// The endpoint of the server in use, found as [`named`] finds its model:
+/// the other's when the owner switched to it, else `configured`.
+#[must_use]
+pub fn endpoint(
+    owner_dir: Option<&Path>,
+    configured: Option<&str>,
+    other: Option<&OtherModel>,
+) -> Option<String> {
+    owner_dir.and_then(|dir| switched(dir, other)).map_or_else(
+        || configured.map(str::to_owned),
+        |other| Some(other.endpoint.clone()),
+    )
+}
+
 /// The model the chat names when a run fails: as [`in_use`] says, from
 /// the owner directory `owner_dir` (none when scheduling keeps nothing),
 /// the operator's first model `configured`, and their `other`.
@@ -881,6 +904,50 @@ mod tests {
         switch(&config, false, &granted).unwrap();
         assert_eq!(server(&config), first);
         assert!(!config.owner_dir().join(SERVER_FILE).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A spend limit holds the server in use when it charges: the
+    /// operator's, or the other the owner switched to (WO-066).
+    #[test]
+    fn what_charges_follows_the_server_in_use() {
+        for (endpoint, charges) in [
+            (None, false),
+            (Some("http://localhost:11434/v1"), false),
+            (Some("https://models.example/v1"), false),
+            (Some("not an endpoint"), false),
+            (Some("https://api.openai.com/v1"), true),
+            (Some("https://api.anthropic.com/v1"), true),
+            (Some("https://openrouter.ai/api/v1"), true),
+        ] {
+            assert_eq!(paid(endpoint), charges, "{endpoint:?}");
+        }
+        let dir = scratch("charges");
+        let mut config = scheduler(&dir);
+        let anthropic = OtherModel {
+            endpoint: String::from("https://api.anthropic.com/v1"),
+            ..local()
+        };
+        config.other_model = Some(anthropic);
+        let configured = config.model_endpoint.as_deref();
+        let owner = config.owner_dir();
+        let in_use = |config: &SchedulerConfig| {
+            endpoint(Some(&owner), configured, config.other_model.as_ref())
+        };
+        assert_eq!(in_use(&config).as_deref(), configured);
+        assert!(!paid(server(&config).endpoint.as_deref()));
+        switch(&config, true, &|_: &str| true).unwrap();
+        assert_eq!(
+            in_use(&config).as_deref(),
+            Some("https://api.anthropic.com/v1")
+        );
+        assert_eq!(in_use(&config), server(&config).endpoint);
+        assert!(paid(server(&config).endpoint.as_deref()));
+        assert_eq!(
+            endpoint(None, configured, config.other_model.as_ref()).as_deref(),
+            configured,
+            "no owner, no switch"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
