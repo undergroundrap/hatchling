@@ -571,6 +571,10 @@ pub struct ScheduledRun {
     /// Thinking mode for the ordinary model client; older specs retain the default.
     #[serde(default)]
     pub model_reasoning: hatchling_core::ModelReasoning,
+    /// The API its model's server speaks (WO-066); a run kept from before
+    /// speaks chat completions, as every run did.
+    #[serde(default)]
+    pub model_api: hatchling_core::ModelApi,
     /// Whether its model passed the capability probe within the day, as
     /// the broker saw (WO-061), with whether that probe carried
     /// `max_tokens`: its agent needn't ask again. None: it asks.
@@ -716,6 +720,12 @@ impl ScheduledRun {
             env.push((
                 "HATCHLING_MODEL_REASONING",
                 self.model_reasoning.as_setting().to_owned(),
+            ));
+        }
+        if self.model_api != hatchling_core::ModelApi::ChatCompletions {
+            env.push((
+                "HATCHLING_MODEL_API",
+                self.model_api.as_setting().to_owned(),
             ));
         }
         if let Some(bounded) = self.model_probed {
@@ -2683,6 +2693,7 @@ mod run_cell_tests {
             model_endpoint: Some(String::from("https://models.example.com/v1")),
             model_name: Some(String::from("m-1")),
             model_reasoning: hatchling_core::ModelReasoning::ProviderDefault,
+            model_api: hatchling_core::ModelApi::ChatCompletions,
             model_probed: None,
             model_context_window: None,
             depth: 2,
@@ -2810,6 +2821,7 @@ mod run_cell_tests {
             model_endpoint: None,
             model_name: None,
             model_reasoning: hatchling_core::ModelReasoning::ProviderDefault,
+            model_api: hatchling_core::ModelApi::ChatCompletions,
             model_probed: None,
             model_context_window: None,
             depth: 0,
@@ -2875,6 +2887,7 @@ mod run_cell_tests {
             model_endpoint: None,
             model_name: None,
             model_reasoning: hatchling_core::ModelReasoning::ProviderDefault,
+            model_api: hatchling_core::ModelApi::ChatCompletions,
             model_probed: None,
             model_context_window: None,
             depth: 0,
@@ -3172,6 +3185,61 @@ mod run_cell_tests {
             [&(
                 String::from("HATCHLING_MODEL_REASONING"),
                 String::from("disabled")
+            )]
+        );
+    }
+    /// A run is told the API its model's server speaks only when that isn't
+    /// chat completions, and a run kept from before reads as chat
+    /// completions, as every run spoke (WO-066).
+    #[test]
+    fn a_run_is_told_its_api_only_when_it_is_messages() {
+        use hatchling_core::ModelApi;
+        let mut value = serde_json::to_value(run()).unwrap();
+        value.as_object_mut().unwrap().remove("model_api");
+        let old: ScheduledRun = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(old.model_api, ModelApi::ChatCompletions);
+        assert!(
+            !old.env()
+                .iter()
+                .any(|(key, _)| *key == "HATCHLING_MODEL_API")
+        );
+        value
+            .as_object_mut()
+            .unwrap()
+            .insert(String::from("model_api"), serde_json::json!("messages"));
+        let messages: ScheduledRun = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(messages.model_api, ModelApi::Messages);
+        let mut told = messages.env();
+        let at = told
+            .iter()
+            .position(|(key, _)| *key == "HATCHLING_MODEL_API")
+            .unwrap();
+        assert_eq!(told.remove(at).1, "messages");
+        assert_eq!(told, old.env(), "nothing else changes");
+        for invalid in [
+            serde_json::json!("anthropic"),
+            serde_json::json!(""),
+            serde_json::json!(null),
+        ] {
+            value
+                .as_object_mut()
+                .unwrap()
+                .insert(String::from("model_api"), invalid);
+            assert!(serde_json::from_value::<ScheduledRun>(value.clone()).is_err());
+        }
+        let cell = CellConfig {
+            scheduled: Some(messages),
+            ..agent_cell()
+        };
+        let (_, actual) = program_env(&cell, LogLevel::Error);
+        assert_eq!(
+            actual
+                .iter()
+                .filter(|(key, _)| key == "HATCHLING_MODEL_API")
+                .collect::<Vec<_>>(),
+            [&(
+                String::from("HATCHLING_MODEL_API"),
+                String::from("messages")
             )]
         );
     }

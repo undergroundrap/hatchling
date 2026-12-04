@@ -213,6 +213,8 @@ pub struct Server {
     pub name: Option<String>,
     /// Its thinking mode.
     pub reasoning: hatchling_core::ModelReasoning,
+    /// The API it speaks (WO-066).
+    pub api: hatchling_core::ModelApi,
     /// Its window in tokens, as the operator declared it.
     pub context_window: Option<u32>,
     /// Whether it's the other server: the owner switched to it.
@@ -233,6 +235,7 @@ pub fn server(scheduler: &SchedulerConfig) -> Server {
             endpoint: Some(other.endpoint.clone()),
             name: chosen.or_else(|| Some(other.name.clone())),
             reasoning: other.reasoning,
+            api: other.api,
             context_window: other.context_window,
             other: true,
         },
@@ -240,6 +243,7 @@ pub fn server(scheduler: &SchedulerConfig) -> Server {
             endpoint: scheduler.model_endpoint.clone(),
             name: chosen.or_else(|| scheduler.model_name.clone()),
             reasoning: scheduler.model_reasoning,
+            api: scheduler.model_api,
             context_window: scheduler.model_context_window,
             other: false,
         },
@@ -604,6 +608,7 @@ mod tests {
             endpoint: String::from("http://localhost:11434/v1"),
             name: String::from("gemma4:12b"),
             reasoning: hatchling_core::ModelReasoning::ProviderDefault,
+            api: hatchling_core::ModelApi::ChatCompletions,
             context_window: Some(65536),
         }
     }
@@ -764,6 +769,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Each server is reached over the API its own setting names: the
+    /// first's, until the owner switches to the other (WO-066).
+    #[test]
+    fn each_server_speaks_its_own_api() {
+        use hatchling_core::ModelApi;
+        let dir = scratch("api");
+        let mut config = scheduler(&dir);
+        config.model_api = ModelApi::Messages;
+        config.other_model = Some(local());
+        assert_eq!(server(&config).api, ModelApi::Messages);
+        switch(&config, true, &|_| true).unwrap();
+        assert!(server(&config).other);
+        assert_eq!(server(&config).api, ModelApi::ChatCompletions);
+        config.other_model = Some(OtherModel {
+            api: ModelApi::Messages,
+            ..local()
+        });
+        config.model_api = ModelApi::ChatCompletions;
+        assert_eq!(server(&config).api, ModelApi::Messages);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The owner switches between the operator's two servers, and only
     /// to one egress grants; a model chosen on one stays its own.
     #[test]
@@ -782,6 +809,7 @@ mod tests {
             endpoint: Some(String::from("https://models.example/v1")),
             name: Some(String::from("qwen3.5:9b")),
             reasoning: hatchling_core::ModelReasoning::Disabled,
+            api: hatchling_core::ModelApi::ChatCompletions,
             context_window: Some(16384),
             other: false,
         };
@@ -803,6 +831,7 @@ mod tests {
             endpoint: Some(String::from("http://localhost:11434/v1")),
             name: Some(String::from("gemma4:12b")),
             reasoning: hatchling_core::ModelReasoning::ProviderDefault,
+            api: hatchling_core::ModelApi::ChatCompletions,
             context_window: Some(65536),
             other: true,
         };

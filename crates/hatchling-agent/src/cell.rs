@@ -801,6 +801,7 @@ mod tests {
             model_max_steps: 10,
             model_context_window: None,
             model_reasoning: hatchling_core::ModelReasoning::ProviderDefault,
+            model_api: hatchling_core::ModelApi::ChatCompletions,
             model_probed: None,
             run_subagent: false,
             run_chat: false,

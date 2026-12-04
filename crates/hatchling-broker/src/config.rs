@@ -183,6 +183,9 @@ pub struct SchedulerConfig {
     pub model_name: Option<String>,
     /// Thinking mode supplied to scheduled and child runs.
     pub model_reasoning: hatchling_core::ModelReasoning,
+    /// The API the model's server speaks (`HATCHLING_SCHEDULER_MODEL_API`,
+    /// WO-066), handed to each run cell as `HATCHLING_MODEL_API`.
+    pub model_api: hatchling_core::ModelApi,
     /// The model's context window in tokens, as the operator declares it
     /// (`HATCHLING_SCHEDULER_MODEL_CONTEXT_WINDOW`): handed to each run
     /// cell as `HATCHLING_MODEL_CONTEXT_WINDOW`, and what the owner's app
@@ -246,6 +249,8 @@ pub struct OtherModel {
     pub name: String,
     /// Its thinking mode (`HATCHLING_SCHEDULER_MODEL_OTHER_REASONING`).
     pub reasoning: hatchling_core::ModelReasoning,
+    /// The API it speaks (`HATCHLING_SCHEDULER_MODEL_OTHER_API`, WO-066).
+    pub api: hatchling_core::ModelApi,
     /// Its window in tokens, when declared
     /// (`HATCHLING_SCHEDULER_MODEL_OTHER_CONTEXT_WINDOW`).
     pub context_window: Option<u32>,
@@ -289,6 +294,7 @@ impl SchedulerConfig {
             model_endpoint: None,
             model_name: None,
             model_reasoning: hatchling_core::ModelReasoning::ProviderDefault,
+            model_api: hatchling_core::ModelApi::ChatCompletions,
             model_context_window: None,
             agent_bin: None,
             followup: None,
@@ -916,7 +922,8 @@ impl Config {
             Ok(value) => Some(value),
             // A present malformed OS value is invalid, not an absent setting.
             Err(std::env::VarError::NotUnicode(_))
-                if key == env::HATCHLING_SCHEDULER_MODEL_REASONING.name =>
+                if key == env::HATCHLING_SCHEDULER_MODEL_REASONING.name
+                    || key == env::HATCHLING_SCHEDULER_MODEL_API.name =>
             {
                 Some(String::new())
             }
@@ -1165,6 +1172,10 @@ fn parse_stores(
             })?
         }
     };
+    scheduler.model_api = api_of(
+        get(env::HATCHLING_SCHEDULER_MODEL_API.name),
+        "HATCHLING_SCHEDULER_MODEL_API",
+    )?;
     scheduler.model_context_window = get(env::HATCHLING_SCHEDULER_MODEL_CONTEXT_WINDOW.name)
         .map(|raw| parse_context_window(&raw))
         .transpose()?;
@@ -1507,6 +1518,7 @@ fn parse_scheduler(
         model_endpoint: model_endpoint.filter(|value| !value.trim().is_empty()),
         model_name: model_name.filter(|value| !value.trim().is_empty()),
         model_reasoning: hatchling_core::ModelReasoning::ProviderDefault,
+        model_api: hatchling_core::ModelApi::ChatCompletions,
         model_context_window: None,
         agent_bin: None,
         followup: None,
@@ -2283,6 +2295,10 @@ fn parse_other_model(get: &impl Fn(&str) -> Option<String>) -> Result<Option<Oth
             })?
         }
     };
+    let api = api_of(
+        set(get(env::HATCHLING_SCHEDULER_MODEL_OTHER_API.name)),
+        "HATCHLING_SCHEDULER_MODEL_OTHER_API",
+    )?;
     let context_window = set(get(env::HATCHLING_SCHEDULER_MODEL_OTHER_CONTEXT_WINDOW.name))
         .map(|raw| window_of(&raw, "HATCHLING_SCHEDULER_MODEL_OTHER_CONTEXT_WINDOW"))
         .transpose()?;
@@ -2290,8 +2306,20 @@ fn parse_other_model(get: &impl Fn(&str) -> Option<String>) -> Result<Option<Oth
         endpoint,
         name,
         reasoning,
+        api,
         context_window,
     }))
+}
+
+/// The API a model's server speaks, as `key` sets it (WO-066): unset is
+/// chat completions, and anything but the exact vocabulary is refused.
+fn api_of(raw: Option<String>, key: &'static str) -> Result<hatchling_core::ModelApi, Error> {
+    raw.map_or(Ok(hatchling_core::ModelApi::ChatCompletions), |raw| {
+        hatchling_core::ModelApi::parse(&raw).ok_or_else(|| Error::InvalidConfig {
+            key,
+            reason: String::from(hatchling_core::ModelApi::EXPECTED),
+        })
+    })
 }
 
 #[cfg(test)]
@@ -2382,6 +2410,7 @@ mod tests {
                 endpoint: String::from("http://localhost:11434/v1"),
                 name: String::from("qwen3.5:9b"),
                 reasoning: hatchling_core::ModelReasoning::ProviderDefault,
+                api: hatchling_core::ModelApi::ChatCompletions,
                 context_window: Some(65536),
             })
         );
@@ -4388,6 +4417,61 @@ mod tests {
         assert!(parse_channels(Some(String::from("local,"))).is_err());
         assert!(parse_channels(Some(String::from(",local"))).is_err());
         assert!(parse_channels(Some(String::from("local,,telegram"))).is_err());
+    }
+    /// Each server's API is read exactly, and unset is chat completions;
+    /// the second server's empty value is unset, as its other settings'
+    /// are (WO-066).
+    #[test]
+    fn each_servers_api_is_read_exactly() {
+        use hatchling_core::ModelApi;
+        let mut vars = valid_vars();
+        let api = |vars: &HashMap<&'static str, &'static str>| {
+            Config::parse(lookup(vars)).map(|config| config.scheduler.model_api)
+        };
+        assert_eq!(api(&vars).unwrap(), ModelApi::ChatCompletions);
+        assert_eq!(
+            SchedulerConfig::disabled().model_api,
+            ModelApi::ChatCompletions
+        );
+        for (raw, expected) in [
+            ("messages", ModelApi::Messages),
+            ("chat-completions", ModelApi::ChatCompletions),
+        ] {
+            vars.insert("HATCHLING_SCHEDULER_MODEL_API", raw);
+            assert_eq!(api(&vars).unwrap(), expected, "{raw}");
+        }
+        for raw in ["", "anthropic", "Messages", " messages"] {
+            vars.insert("HATCHLING_SCHEDULER_MODEL_API", raw);
+            assert!(
+                matches!(api(&vars), Err(Error::InvalidConfig { key: "HATCHLING_SCHEDULER_MODEL_API", reason }) if reason == ModelApi::EXPECTED),
+                "{raw:?}"
+            );
+        }
+        let other = |api: Option<&'static str>| {
+            let mut vars: HashMap<&str, &str> = [
+                (
+                    "HATCHLING_SCHEDULER_MODEL_OTHER_ENDPOINT",
+                    "https://api.anthropic.com/v1",
+                ),
+                ("HATCHLING_SCHEDULER_MODEL_OTHER_NAME", "claude-opus-5-5"),
+            ]
+            .into_iter()
+            .collect();
+            if let Some(api) = api {
+                vars.insert("HATCHLING_SCHEDULER_MODEL_OTHER_API", api);
+            }
+            parse_other_model(&lookup(&vars)).map(|other| other.map(|other| other.api))
+        };
+        assert_eq!(other(None).unwrap(), Some(ModelApi::ChatCompletions));
+        assert_eq!(other(Some(" ")).unwrap(), Some(ModelApi::ChatCompletions));
+        assert_eq!(other(Some("messages")).unwrap(), Some(ModelApi::Messages));
+        assert!(matches!(
+            other(Some("anthropic")),
+            Err(Error::InvalidConfig {
+                key: "HATCHLING_SCHEDULER_MODEL_OTHER_API",
+                ..
+            })
+        ));
     }
     #[test]
     fn thinking_mode_is_validated_even_when_the_scheduler_is_off() {

@@ -43,11 +43,15 @@ pub enum RunFailure {
     /// The run's token budget was nearly spent, and its last turn, with no
     /// tools, wasn't an answer (WO-051).
     OutOfTokens,
+    /// The model declined to answer the request (WO-066): its provider
+    /// said so, rather than failing. Rephrasing it, or another model, may
+    /// get an answer.
+    ModelDeclined,
 }
 
 impl RunFailure {
     /// Every failure, in order.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::ModelUnavailable,
         Self::RequestRefused,
         Self::KeyRefused,
@@ -59,6 +63,7 @@ impl RunFailure {
         Self::OutOfRoom,
         Self::OutOfTime,
         Self::OutOfTokens,
+        Self::ModelDeclined,
     ];
 
     /// The agent's exit status for it: `sysexits.h` codes that don't
@@ -89,6 +94,9 @@ impl RunFailure {
             Self::OutOfTime => 79,
             // EX_NOPERM: the run's budget allows no more.
             Self::OutOfTokens => 77,
+            // Past the statuses of an answer at a limit, unused by
+            // sysexits: the model said no.
+            Self::ModelDeclined => 84,
         }
     }
 
@@ -167,7 +175,7 @@ mod tests {
         let codes: std::collections::BTreeSet<u8> =
             RunFailure::ALL.into_iter().map(RunFailure::code).collect();
         assert_eq!(codes.len(), RunFailure::ALL.len());
-        for other in [-1, 0, 1, 64, 70, 255] {
+        for other in [-1, 0, 1, 64, 70, 85, 255] {
             assert_eq!(RunFailure::from_code(other), None, "{other}");
         }
     }
@@ -206,7 +214,7 @@ mod tests {
         assert!(answered_at_a_limit(ANSWERED_OUT_OF_ROOM.into()));
         assert!(answered_at_a_limit(ANSWERED_OUT_OF_TIME.into()));
         assert!(answered_at_a_limit(ANSWERED_OUT_OF_TOKENS.into()));
-        for other in [-1, 0, 1, 64, 79, 84, 255] {
+        for other in [-1, 0, 1, 64, 79, 85, 255] {
             assert!(!answered_at_a_limit(other), "{other}");
         }
         for failure in RunFailure::ALL {

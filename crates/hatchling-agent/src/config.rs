@@ -4,7 +4,7 @@
 //! assume validity without re-checking. Untrusted input (environment
 //! variables) becomes validated types here, at the edge, exactly once.
 
-use hatchling_core::{CellId, LogLevel, ModelReasoning, PeerUid, SocketPath};
+use hatchling_core::{CellId, LogLevel, ModelApi, ModelReasoning, PeerUid, SocketPath};
 
 use crate::Error;
 use crate::environment as env;
@@ -72,6 +72,9 @@ pub struct Config {
     pub model_name: Option<String>,
     /// Thinking mode (`HATCHLING_MODEL_REASONING`); unset leaves the provider default.
     pub model_reasoning: ModelReasoning,
+    /// The API the model's server speaks (`HATCHLING_MODEL_API`, WO-066);
+    /// unset is chat completions.
+    pub model_api: ModelApi,
     /// Whether the broker saw the model pass the capability probe within
     /// the day (`HATCHLING_MODEL_PROBED`), with whether that probe carried
     /// `max_tokens`: the run doesn't ask again (WO-061). None: it asks.
@@ -145,6 +148,17 @@ fn probed(raw: Option<&str>) -> Result<Option<bool>, Error> {
     }
 }
 
+/// The API the model's server speaks, as the broker set it (WO-066): unset
+/// is chat completions, and anything but the exact vocabulary is refused.
+fn model_api(raw: Option<String>) -> Result<ModelApi, Error> {
+    raw.map_or(Ok(ModelApi::ChatCompletions), |raw| {
+        ModelApi::parse(&raw).ok_or_else(|| Error::InvalidConfig {
+            key: "HATCHLING_MODEL_API",
+            reason: String::from(ModelApi::EXPECTED),
+        })
+    })
+}
+
 impl Config {
     /// Reads and validates configuration from the process environment.
     ///
@@ -156,7 +170,8 @@ impl Config {
             Ok(value) => Some(value),
             // A present malformed OS value is invalid, not an absent setting.
             Err(std::env::VarError::NotUnicode(_))
-                if key == env::HATCHLING_MODEL_REASONING.name =>
+                if key == env::HATCHLING_MODEL_REASONING.name
+                    || key == env::HATCHLING_MODEL_API.name =>
             {
                 Some(String::new())
             }
@@ -256,6 +271,7 @@ impl Config {
             model_endpoint: get(env::HATCHLING_MODEL_ENDPOINT.name),
             model_name: get(env::HATCHLING_MODEL_NAME.name),
             model_reasoning,
+            model_api: model_api(get(env::HATCHLING_MODEL_API.name))?,
             model_probed,
             model_max_steps,
             model_context_window,
@@ -521,6 +537,41 @@ mod tests {
             .env(CHILD, "1")
             .env(
                 "HATCHLING_MODEL_REASONING",
+                std::ffi::OsString::from_vec(vec![0xff]),
+            )
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+    }
+    /// The API, likewise: a malformed value is refused, not read as
+    /// unset and so as chat completions (WO-066).
+    #[test]
+    fn the_api_refuses_a_nonunicode_environment_before_startup() {
+        use std::os::unix::ffi::OsStringExt as _;
+        const CHILD: &str = "HATCHLING_TEST_API_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            let error = Config::from_env().unwrap_err();
+            assert!(
+                matches!(error, Error::InvalidConfig { key: "HATCHLING_MODEL_API", reason } if reason == ModelApi::EXPECTED)
+            );
+            return;
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "config::tests::the_api_refuses_a_nonunicode_environment_before_startup",
+                "--nocapture",
+            ])
+            .env_clear()
+            .envs(valid_vars())
+            .env(CHILD, "1")
+            .env(
+                "HATCHLING_MODEL_API",
                 std::ffi::OsString::from_vec(vec![0xff]),
             )
             .output()
@@ -1207,6 +1258,31 @@ mod tests {
             let error = Config::parse(lookup(&vars)).unwrap_err();
             assert!(
                 matches!(error, Error::InvalidConfig { key: "HATCHLING_MODEL_REASONING", reason } if reason == ModelReasoning::EXPECTED)
+            );
+        }
+    }
+
+    /// The API is read exactly, and unset is chat completions (WO-066).
+    #[test]
+    fn the_api_is_strict_and_defaults_to_chat_completions() {
+        let mut vars = valid_vars();
+        assert_eq!(
+            Config::parse(lookup(&vars)).unwrap().model_api,
+            ModelApi::ChatCompletions
+        );
+        for (raw, expected) in [
+            ("chat-completions", ModelApi::ChatCompletions),
+            ("messages", ModelApi::Messages),
+        ] {
+            vars.insert("HATCHLING_MODEL_API", raw);
+            assert_eq!(Config::parse(lookup(&vars)).unwrap().model_api, expected);
+        }
+        for raw in ["", "anthropic", "Messages", "messages ", "responses"] {
+            vars.insert("HATCHLING_MODEL_API", raw);
+            let error = Config::parse(lookup(&vars)).unwrap_err();
+            assert!(
+                matches!(error, Error::InvalidConfig { key: "HATCHLING_MODEL_API", reason } if reason == ModelApi::EXPECTED),
+                "{raw:?}"
             );
         }
     }

@@ -13,7 +13,8 @@ use std::os::unix::net::UnixStream;
 
 use hatchling_loop::LoopResult;
 use hatchling_model::{
-    ChatCompletionsProvider, Endpoint, ProviderConfig, Redactor, Transport, TransportError,
+    ChatCompletionsProvider, Endpoint, MessagesProvider, ProviderConfig, Redactor, Transport,
+    TransportError,
 };
 
 use crate::cell::{Cell, Ready};
@@ -137,7 +138,7 @@ impl Cell<Ready> {
         let model_grant = hatchling_core::ScheduleGrant::Egress { destination };
         self.run_loop_delegating(
             kind,
-            &provider,
+            &*provider,
             task,
             hatchling_loop::LoopBudget { max_steps },
             Some(model_grant),
@@ -167,16 +168,17 @@ impl Cell<Ready> {
         })?;
         let (provider, _) = self.provider(provider)?;
         Ok(crate::seat::run(
-            &provider, packet, &snapshot, seat, max_steps,
+            &*provider, packet, &snapshot, seat, max_steps,
         ))
     }
 
-    /// The model `provider` names, reached through the broker's egress and
-    /// checked to call tools, and the destination it's reached at.
+    /// The model `provider` names, reached through the broker's egress over
+    /// the API its server speaks (WO-066) and checked to call tools, and the
+    /// destination it's reached at.
     fn provider(
         &self,
         provider: ProviderConfig,
-    ) -> Result<(ChatCompletionsProvider<EgressTransport<'_>>, String), Error> {
+    ) -> Result<(Box<dyn hatchling_loop::Model + '_>, String), Error> {
         let endpoint =
             Endpoint::parse(&provider.endpoint).map_err(|error| Error::InvalidConfig {
                 key: "HATCHLING_MODEL_ENDPOINT",
@@ -198,58 +200,48 @@ impl Cell<Ready> {
             self.egress_mint_surrogate(endpoint.destination(), MODEL_SURROGATE_TTL_SECS)?;
         let transport =
             EgressTransport::new(self.broker(), surrogate, endpoint.destination().to_owned());
-        let redactor = Redactor::default();
-        let provider = ChatCompletionsProvider::new(provider, transport)
-            .map_err(|error| Error::InvalidConfig {
-                key: "HATCHLING_MODEL_ENDPOINT",
-                reason: error.to_string(),
-            })?
-            .with_reasoning(self.config().model_reasoning)
-            .with_redactor(redactor);
-        let provider = match self.config().run_token_budget {
-            Some(budget) => provider.with_token_budget(budget),
-            None => provider,
+        let config = self.config();
+        let model: Box<dyn hatchling_loop::Model + '_> = match config.model_api {
+            hatchling_core::ModelApi::ChatCompletions => {
+                let provider = ChatCompletionsProvider::new(provider, transport)
+                    .map_err(|error| unusable_endpoint(&error))?
+                    .with_reasoning(config.model_reasoning)
+                    .with_redactor(Redactor::default());
+                let provider = match config.run_token_budget {
+                    Some(budget) => provider.with_token_budget(budget),
+                    None => provider,
+                };
+                // The broker saw this model pass within the day (WO-061): it
+                // isn't asked again, and asks as that probe did.
+                if let Some(bounded) = config.model_probed {
+                    Box::new(provider.with_bounded(bounded))
+                } else {
+                    provider
+                        .verify_capabilities()
+                        .map_err(|error| probe_error(&error))?;
+                    Box::new(provider)
+                }
+            }
+            hatchling_core::ModelApi::Messages => {
+                let provider = MessagesProvider::new(provider, transport)
+                    .map_err(|error| unusable_endpoint(&error))?
+                    .with_reasoning(config.model_reasoning)
+                    .with_redactor(Redactor::default());
+                let provider = match config.run_token_budget {
+                    Some(budget) => provider.with_token_budget(budget),
+                    None => provider,
+                };
+                // Every request here carries its bound, so a probe the
+                // broker saw pass needs nothing more from it.
+                if config.model_probed.is_none() {
+                    provider
+                        .verify_capabilities()
+                        .map_err(|error| probe_error(&error))?;
+                }
+                Box::new(provider)
+            }
         };
-        // The broker saw this model pass within the day (WO-061): it isn't
-        // asked again, and asks as that probe did.
-        if let Some(bounded) = self.config().model_probed {
-            return Ok((
-                provider.with_bounded(bounded),
-                endpoint.destination().to_owned(),
-            ));
-        }
-        provider
-            .verify_capabilities()
-            .map_err(|error| match error {
-                hatchling_model::Error::Incapable { .. } => {
-                    Error::ModelIncapable(error.to_string())
-                }
-                // Its server refused the probe as it was written, even
-                // without the output bound: a setting it doesn't take.
-                hatchling_model::Error::Transport(TransportError::HttpStatus(status))
-                | hatchling_model::Error::FailedMidStream {
-                    status: Some(status),
-                    ..
-                } if hatchling_model::refused_as_written(status) => {
-                    Error::RequestRefused(error.to_string())
-                }
-                // Its server turned the key away (#926).
-                hatchling_model::Error::Transport(TransportError::HttpStatus(status))
-                | hatchling_model::Error::FailedMidStream {
-                    status: Some(status),
-                    ..
-                } if hatchling_model::refused_key(status) => Error::KeyRefused(error.to_string()),
-                hatchling_model::Error::InvalidEndpoint { .. }
-                | hatchling_model::Error::EmptyModelName
-                | hatchling_model::Error::Transport(_)
-                | hatchling_model::Error::CutOff
-                | hatchling_model::Error::BadResponse { .. }
-                | hatchling_model::Error::FailedMidStream { .. }
-                | hatchling_model::Error::EmptyReply
-                | hatchling_model::Error::ThoughtOnly
-                | hatchling_model::Error::Declined => Error::ModelRefused(error.to_string()),
-            })?;
-        Ok((provider, endpoint.destination().to_owned()))
+        Ok((model, endpoint.destination().to_owned()))
     }
 
     /// Runs one channel-driven turn: receive → loop → reply.
@@ -287,7 +279,7 @@ impl Cell<Ready> {
     /// The same turn as [`run_channel_turn`](Self::run_channel_turn) —
     /// receive, loop with the message text as the user task, send the
     /// answer as a conversational reply — but the model is the caller's
-    /// instead of the configured chat-completions provider, and the full
+    /// instead of the configured provider, and the full
     /// [`LoopResult`](hatchling_loop::LoopResult) comes back. For hosts
     /// that bring their own model, and for tests that must see the
     /// history the channel text produced.
@@ -330,6 +322,47 @@ impl Cell<Ready> {
     }
 }
 
+/// A provider that can't be built from its endpoint, as the agent says it.
+fn unusable_endpoint(error: &hatchling_model::Error) -> Error {
+    Error::InvalidConfig {
+        key: "HATCHLING_MODEL_ENDPOINT",
+        reason: error.to_string(),
+    }
+}
+
+/// A capability probe's failure, as the agent says it: whichever API the
+/// model's server speaks.
+fn probe_error(error: &hatchling_model::Error) -> Error {
+    match *error {
+        hatchling_model::Error::Incapable { .. } => Error::ModelIncapable(error.to_string()),
+        // Its server refused the probe as it was written, even
+        // without the output bound: a setting it doesn't take.
+        hatchling_model::Error::Transport(TransportError::HttpStatus(status))
+        | hatchling_model::Error::FailedMidStream {
+            status: Some(status),
+            ..
+        } if hatchling_model::refused_as_written(status) => {
+            Error::RequestRefused(error.to_string())
+        }
+        // Its server turned the key away (#926).
+        hatchling_model::Error::Transport(TransportError::HttpStatus(status))
+        | hatchling_model::Error::FailedMidStream {
+            status: Some(status),
+            ..
+        } if hatchling_model::refused_key(status) => Error::KeyRefused(error.to_string()),
+        // The model declined the probe itself (WO-066).
+        hatchling_model::Error::Declined => Error::ModelDeclined(error.to_string()),
+        hatchling_model::Error::InvalidEndpoint { .. }
+        | hatchling_model::Error::EmptyModelName
+        | hatchling_model::Error::Transport(_)
+        | hatchling_model::Error::CutOff
+        | hatchling_model::Error::BadResponse { .. }
+        | hatchling_model::Error::FailedMidStream { .. }
+        | hatchling_model::Error::EmptyReply
+        | hatchling_model::Error::ThoughtOnly => Error::ModelRefused(error.to_string()),
+    }
+}
+
 /// A loop's error, as the agent says it.
 fn loop_error(error: &hatchling_loop::Error) -> Error {
     match error {
@@ -339,6 +372,7 @@ fn loop_error(error: &hatchling_loop::Error) -> Error {
         hatchling_loop::Error::ModelFailed(_) => Error::ModelFailed(error.to_string()),
         hatchling_loop::Error::RequestRefused(_) => Error::RequestRefused(error.to_string()),
         hatchling_loop::Error::KeyRefused(_) => Error::KeyRefused(error.to_string()),
+        hatchling_loop::Error::ModelDeclined(_) => Error::ModelDeclined(error.to_string()),
         hatchling_loop::Error::ModelCutOff(_) | hatchling_loop::Error::OutOfRoom => {
             Error::ModelCutOff(error.to_string())
         }
@@ -626,6 +660,7 @@ mod tests {
             model_max_steps: 10,
             model_context_window: None,
             model_reasoning: hatchling_core::ModelReasoning::ProviderDefault,
+            model_api: hatchling_core::ModelApi::ChatCompletions,
             model_probed: None,
             run_subagent: false,
             run_chat: false,

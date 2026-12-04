@@ -172,6 +172,9 @@ pub fn child_config(
         // How hard its model thinks: as its parent's run was told, or, in a
         // session where scheduling is on, as the owner chose (WO-063).
         model_reasoning: crate::model_choice::server(&parent.scheduler).reasoning,
+        // And the API its server speaks, which the server it's on decides
+        // (WO-066).
+        model_api: crate::model_choice::server(&parent.scheduler).api,
         subagent_depth: parent.scheduler.subagent_depth.saturating_add(1),
         // A child's model calls are the owner's usage too.
         usage: parent.scheduler.usage.clone(),
@@ -602,6 +605,7 @@ fn child_run(
         model_endpoint: model.endpoint,
         model_name: model.name,
         model_reasoning: model.reasoning,
+        model_api: model.api,
         model_probed,
         model_context_window: model.context_window,
         depth: 0,
@@ -776,6 +780,7 @@ mod tests {
             endpoint: String::from("http://localhost:11434/v1"),
             name: String::from("other-model"),
             reasoning: ProviderDefault,
+            api: hatchling_core::ModelApi::ChatCompletions,
             context_window: Some(65536),
         });
         assert!(parent.scheduler.enabled());
@@ -802,6 +807,42 @@ mod tests {
         let child = child_config(&parent, &[], "run-model", socket);
         assert_eq!(child.scheduler.model_reasoning, High);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A run on a server that speaks Messages carries that in its own
+    /// session, as its launch scopes it, so a subagent it asks for speaks
+    /// Messages too, and so does that subagent's own child (WO-066).
+    #[test]
+    fn a_messages_runs_subagents_speak_messages() {
+        use hatchling_core::ModelApi::Messages;
+        let mut broker = config();
+        broker.scheduler.model_endpoint = Some(String::from("https://api.anthropic.com/v1"));
+        broker.scheduler.model_name = Some(String::from("claude-opus-5-5"));
+        broker.scheduler.model_reasoning = hatchling_core::ModelReasoning::ProviderDefault;
+        broker.scheduler.model_api = Messages;
+        let request = RunRequest {
+            schedule_id: String::from("run-messages"),
+            task: String::from("t"),
+            grants: Vec::new(),
+            due: Timestamp::UNIX_EPOCH,
+            missed: false,
+            channel: String::new(),
+            depth: 0,
+            event: None,
+            space: None,
+            feed: None,
+            chat: true,
+            history: Vec::new(),
+            earlier: Vec::new(),
+            records: Vec::new(),
+        };
+        let socket: SocketPath = "/tmp/hatchling-child/broker.sock".parse().unwrap();
+        let run = scoped_config(&broker, &request, "run-messages", socket.clone());
+        assert_eq!(run.scheduler.model_api, Messages);
+        assert_eq!(child_run(&run, "t", 3, &[]).model_api, Messages);
+        let child = child_config(&run, &[], "child-messages", socket);
+        assert_eq!(child.scheduler.model_api, Messages);
+        assert_eq!(child_run(&child, "t", 3, &[]).model_api, Messages);
     }
 
     /// A run's own session names its model's window, as its launch scopes
