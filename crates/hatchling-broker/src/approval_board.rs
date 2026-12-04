@@ -132,6 +132,9 @@ pub enum CardRefusal {
 pub struct SignedUse {
     /// The profile, by the broker's id.
     pub profile: String,
+    /// Whether it's browsing the profile's sites for the task, rather than
+    /// one act on a page.
+    pub browsing: bool,
 }
 
 /// A signed-in use put to the owner: the record the approval binds, what a
@@ -153,6 +156,10 @@ pub struct SignedAsk {
     /// The scopes it may be approved for: an act once, a profile for the
     /// task (WO-036).
     pub scopes: Vec<GrantScope>,
+    /// Whether it's browsing the profile's sites for the task, rather than
+    /// one act on a page: browsing asked again while its card waits is
+    /// that card (WO-065).
+    pub browsing: bool,
 }
 
 /// A site the agent asks to read, as the owner is asked about it (WO-028).
@@ -694,6 +701,11 @@ impl Board {
     /// `now`: its card goes out unless the same use already waits. Approved,
     /// it's the session that asked that makes it, once.
     ///
+    /// Browsing a profile asked again while its card waits is that card.
+    /// When the run read more from outside since, the card is revised: the
+    /// owner is shown it as it is now, and a decision on it as it was is
+    /// refused (WO-065).
+    ///
     /// # Errors
     ///
     /// [`Refusal`]: the owner said no to this use, requests are paused or
@@ -711,19 +723,35 @@ impl Board {
             summary,
             fields,
             scopes,
+            browsing,
         } = ask;
-        let requested = self.approvals.propose(
-            Proposal {
-                run: Approved::Signed(SignedUse { profile }),
-                action,
-                fingerprint,
-                task: task.to_owned(),
-                decide_secs: DECIDE_SECS,
-                scopes,
-                grant_key: None,
+        let waiting = if browsing {
+            self.approvals.waiting(task, now, |run| {
+                matches!(run, Approved::Signed(using) if using.browsing && using.profile == profile)
+            })
+        } else {
+            None
+        };
+        let proposal = Proposal {
+            run: Approved::Signed(SignedUse { profile, browsing }),
+            action,
+            fingerprint,
+            task: task.to_owned(),
+            decide_secs: DECIDE_SECS,
+            scopes,
+            grant_key: None,
+        };
+        // Decided in between, it's no longer waiting: this is asked afresh.
+        let requested = match waiting {
+            Some(waiting) => match self
+                .approvals
+                .revise(&waiting.id, proposal.clone(), &[], now)
+            {
+                Err(Refusal::NotWaiting) => self.approvals.propose(proposal, now)?,
+                revised => revised?,
             },
-            now,
-        )?;
+            None => self.approvals.propose(proposal, now)?,
+        };
         if requested.new {
             self.publish(UiEventBody::Confirmation(ConfirmationRequest {
                 confirmation_id: requested.id.clone(),
