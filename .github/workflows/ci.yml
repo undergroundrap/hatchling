@@ -58,6 +58,18 @@ jobs:
           toolchain: ${{ matrix.toolchain }}
           components: rustfmt, clippy
 
+      # The dependencies' build output, kept from main: cargo's registry
+      # and the dependencies in target/, not this workspace's own crates,
+      # which build from this tree every run. The key is the toolchain,
+      # the lockfile and the job, so a change to any starts afresh. The
+      # threat is a poisoned build: only a run on main saves it, so a pull
+      # request reads main's and can't change what main reads. A release
+      # builds without it.
+      - name: Keep the dependencies' build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'ci-rust-cache' }}
+
       # cargo-deny 0.20.2 needs rustc 1.88+ to *build*, so it cannot be
       # compiled in the MSRV job. Install the prebuilt release binary
       # instead: version-pinned, toolchain-independent, and fast.
