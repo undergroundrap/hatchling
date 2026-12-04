@@ -57,7 +57,7 @@ def phase(api, text, wait=WAIT):
         folders.append({"name": offered.get("name", ""), "files": got})
     return dict(read, answer=out["answer"], failed=out["failed"], timed_out=out["timed_out"],
                 out_of_steps=out["out_of_steps"], summary=out["summary"], seconds=out["seconds"], notes=out["notes"],
-                files=files, folders=folders, run=run, sent=sent)
+                files=files, folders=folders, cards=out["cards"], run=run, sent=sent)
 
 
 def run_fixture(api, control, fixture, standin=None, variant=None, wait=WAIT, nonce=None):
@@ -123,6 +123,7 @@ def dump(path, fixture, outcome, phases):
          "run": p["run"], "summary": p["summary"], "turns": p["turns"],
          "calls": [{k: c[k] for k in ("name", "raw", "status", "output", "turn")} for c in p["calls"]],
          "files": [given(f) for f in p["files"]],
+         "cards": p.get("cards", []),
          "folders": [{"name": f["name"], "files": [given(x) for x in f["files"]]} for f in p["folders"]]}
         for p in phases]}
     with open(path, "a", encoding="utf-8") as file:

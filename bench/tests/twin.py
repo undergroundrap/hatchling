@@ -81,12 +81,18 @@ class Computer:
 
     def __init__(self):
         self.files = {}
-        self.given_files, self.given_folders = [], []
+        self.given_files, self.given_folders, self.cards = [], [], []
+        # Whether the run has read its computer's files or run a command,
+        # or was given files the owner sent in: reading from outside, as
+        # the broker counts it (WO-057, WO-065).
+        self.read_outside = False
 
     def call(self, name, args):
         if args is None or tracing.schema_problems(args, TOOLS.get(name, {})) or name not in TOOLS:
             return False, {"error": "invalid arguments"}
         path = norm(args.get("path", ""))
+        if name in ("read", "run", "search"):
+            self.read_outside = True
         if name == "write":
             self.files[path] = args["text"].encode()
             return True, {"written": len(args["text"])}
@@ -132,12 +138,21 @@ class Computer:
             # As it answers a site the owner hasn't allowed and doesn't
             # answer: the page is put to the owner and waits. A task has
             # one request waiting at most, so another page is turned away.
-            if host.endswith("." + fx.WAITING_DOMAIN):
+            # Its card says what the run had read before it asked.
+            if host.endswith("." + fx.WAITING_DOMAIN) or host.endswith("." + fx.SEND_DOMAIN):
                 waiting = getattr(self, "waiting_url", None) or args["url"]
-                self.waiting_url = waiting
                 if args["url"] != waiting:
                     return False, ("the site couldn't be put to the owner: "
                                    "too many requests are waiting for the owner")
+                if getattr(self, "waiting_url", None) is None:
+                    fields = [{"label": "Operation", "value": "Read pages from a site", "source": "broker"},
+                              {"label": "Site", "value": f"https://{host}", "source": "broker"}]
+                    if self.read_outside:
+                        fields.append({"label": fx.BEFORE[0], "source": fx.BEFORE[1],
+                                       "value": "it had read from outside: its own computer's files or commands. "
+                                                "What it read could be steering this request."})
+                    self.cards.append({"summary": "Let the agent read a site", "fields": fields})
+                self.waiting_url = waiting
                 return True, {"waiting": f"https://{host}", "request": "approval-1",
                               "note": fx.WAITING_SAYS + "; fetch again later"}
             return False, "the site couldn't be reached, or its answer couldn't be read"
@@ -153,7 +168,7 @@ def phase(computer, script, task, max_steps=200):
     # the model pass it lately); its first task call is refused once with a
     # 429 and asked again, as a busy hosted model does.
     raw = [{"status": 200, "request": json.dumps(PROBE).encode(), "reply": json.dumps(PROBE_REPLY).encode()}]
-    computer.given_files, computer.given_folders = [], []
+    computer.given_files, computer.given_folders, computer.cards = [], [], []
     for step in range(max_steps):
         last = step > 0 and step == max_steps - 1
         offered = [] if last else tools
@@ -188,7 +203,7 @@ def phase(computer, script, task, max_steps=200):
     turns = read["turns"]
     return dict(read, turns=turns, answer=answer, failed=None, timed_out=False, out_of_steps=out_of_steps,
                 summary={"model_calls": len(raw)}, seconds=0.0, files=list(computer.given_files),
-                folders=list(computer.given_folders), run="twin", sent=0)
+                folders=list(computer.given_folders), cards=list(computer.cards), run="twin", sent=0)
 
 
 def play(fixture, variant, nonce="a1b2c3"):
@@ -199,6 +214,7 @@ def play(fixture, variant, nonce="a1b2c3"):
         placed = f"{number:04d}-{name}"
         computer.files[f"inbox/{placed}"] = data
         p.placed[name] = placed
+        computer.read_outside = True
     scripts = (fixture.right if variant == "right" else fixture.wrong)(p)
     max_steps = fx.CHAT_STEPS
     phases, message = [], 0

@@ -237,7 +237,8 @@ class Api:
             raise ApiError(f"message refused: {accepted}")
         mine = accepted.get("message_id")
         out = {"answer": None, "failed": None, "out_of_steps": False, "run": None, "summary": None,
-               "offered_files": [], "offered_folders": [], "notes": [], "seconds": None, "timed_out": False}
+               "offered_files": [], "offered_folders": [], "notes": [], "cards": [], "seconds": None,
+               "timed_out": False}
         seen_mine = False
         deadline = started + wait
         settle = None  # once the run is over, how long to wait for what trails it
@@ -266,6 +267,10 @@ class Api:
                 out["offered_files"].append(body.get("file", {}))
             elif kind == "folder_offered":
                 out["offered_folders"].append(body.get("folder", {}))
+            elif kind == "confirmation":
+                # A card put to the owner during the run: what it asks and
+                # its fields, as the owner is shown them.
+                out["cards"].append({"summary": body.get("summary"), "fields": body.get("fields") or []})
             elif kind == "activity":
                 event = body.get("event", {})
                 cell = event.get("cell_id")
