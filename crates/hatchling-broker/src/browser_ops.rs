@@ -4261,6 +4261,83 @@ mod tests {
         assert!(fake.log.lock().unwrap().started.is_empty(), "no browser");
     }
 
+    /// WO-065: a site the browser asks for says on its card what the run
+    /// had read from outside, and a yes to the card without it doesn't
+    /// open the page once the run has read more.
+    #[test]
+    fn a_browser_site_card_says_what_the_run_had_read() {
+        use crate::conversation_taint::Before;
+        let config = web_config("browser-site-mark");
+        let cards = watch_cards(&config);
+        let fake = Fake::default();
+        let keys = MasterKey::generate().unwrap();
+        let (mut web, mut browser) = session("t", &fake);
+        let mark = |cards: &crate::api_stream::Bus| -> Vec<Option<String>> {
+            cards
+                .after(None)
+                .into_iter()
+                .filter_map(|event| {
+                    if let hatchling_core::ui::UiEventBody::Confirmation(card) = event.body {
+                        Some(card)
+                    } else {
+                        None
+                    }
+                })
+                .map(|card| {
+                    card.fields
+                        .into_iter()
+                        .find(|field| {
+                            field.label == "Before it asked" && field.source == FieldSource::Broker
+                        })
+                        .map(|field| field.value)
+                })
+                .collect()
+        };
+        web.before(Before::Clean);
+        let answer = handle_browser_op(
+            &config,
+            &keys,
+            &mut web,
+            &mut browser,
+            &open("https://a.example/x"),
+        );
+        assert!(
+            matches!(&answer, BrowserResult::Waiting { site, .. } if site == "https://a.example"),
+            "put to the owner"
+        );
+        assert_eq!(mark(&cards), [None]);
+        owner_decides(&config, "t", "https://a.example", Decision::Approve);
+        web.before(Before::Read {
+            earlier: false,
+            files: false,
+            kinds: vec![hatchling_core::subagent::ToolUse::WebPage],
+        });
+        let answer = handle_browser_op(
+            &config,
+            &keys,
+            &mut web,
+            &mut browser,
+            &open("https://a.example/x"),
+        );
+        assert!(
+            matches!(&answer, BrowserResult::Waiting { site, .. } if site == "https://a.example"),
+            "the yes was to the card without the mark"
+        );
+        assert!(
+            fake.log.lock().unwrap().commands.is_empty(),
+            "nothing opened"
+        );
+        assert_eq!(
+            mark(&cards),
+            [
+                None,
+                Some(String::from(
+                    "it had read from outside: a web page. What it read could be steering this request."
+                ))
+            ]
+        );
+    }
+
     #[test]
     fn a_page_opens_only_once_its_site_is_allowed() {
         let config = web_config("browser-allow");

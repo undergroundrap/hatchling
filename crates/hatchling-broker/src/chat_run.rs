@@ -802,12 +802,12 @@ impl<R: Run, K: Keeps> Chat<R, K> {
                 // Files sent in taint the conversation they're given in
                 // (WO-057): the run reads them in its own computer.
                 let files = !given.is_empty();
+                let earlier = sent_in == self.conversation && self.tainted;
                 if files {
                     self.taint(sent_in);
                 }
                 if let Some(cell) = run.cell_id() {
-                    let tainted = files || (sent_in == self.conversation && self.tainted);
-                    crate::conversation_taint::began(&cell, tainted);
+                    crate::conversation_taint::began(&cell, earlier, files);
                     for text in &said {
                         crate::conversation_taint::given(&cell, text);
                     }
@@ -2466,7 +2466,10 @@ mod tests {
         );
         assert!(crate::conversation_taint::clean("run-wo057-first"));
         // Its session served a web page.
-        crate::conversation_taint::read("run-wo057-first");
+        crate::conversation_taint::read(
+            "run-wo057-first",
+            hatchling_core::subagent::ToolUse::WebPage,
+        );
         assert!(!chat.is_tainted(), "not until it ends");
         assert_eq!(chat.step(|| None, 4, &first, &answers, now), Step::Answered);
         assert!(chat.is_tainted());
@@ -2511,7 +2514,10 @@ mod tests {
             chat.step(|| Some((message("read it"), 2)), 2, &failing, &answers, now),
             Step::Started
         );
-        crate::conversation_taint::read("run-wo057-failed");
+        crate::conversation_taint::read(
+            "run-wo057-failed",
+            hatchling_core::subagent::ToolUse::WebPage,
+        );
         chat.step(|| None, 2, &failing, &answers, now);
         assert!(chat.is_tainted());
         assert_eq!(*recorded.2.borrow(), [2]);
@@ -2523,7 +2529,10 @@ mod tests {
             chat.step(|| Some((message("again"), 2)), 2, &left, &answers, now),
             Step::Started
         );
-        crate::conversation_taint::read("run-wo057-left");
+        crate::conversation_taint::read(
+            "run-wo057-left",
+            hatchling_core::subagent::ToolUse::WebPage,
+        );
         // The owner starts a new conversation while it runs.
         chat.step(|| None, 3, &left, &answers, now);
         assert!(!chat.is_tainted());
