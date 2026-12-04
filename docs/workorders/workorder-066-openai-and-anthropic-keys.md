@@ -71,6 +71,12 @@ Three things stop it working, and one of them is a security gap:
    - **`use-hosted openai` and `use-hosted anthropic`:** each has a hidden key prompt, the egress grant for that host alone, the API kind, a default model and its window.
    - **A spend limit of $100 a month by default** (the maintainer, 2026-12-03). Today's limits count tokens only, so this adds a limit in dollars beside them.
      - Each call's cost is worked out from its own usage (input, output, cache reads and cache writes) at the model's list price, from a dated table the presets ship with.
+     - **The usage ledger keeps cached tokens apart.** It adds them into input now, but each is priced differently. Each provider reports them:
+       - Anthropic: `cache_read_input_tokens`, and `cache_creation_input_tokens`, whose five-minute and one-hour writes are priced apart;
+       - OpenAI: `prompt_tokens_details.cached_tokens`, counted inside `prompt_tokens`;
+       - OpenRouter: the same, and the reply states its own cost, so an OpenRouter call can count toward the spend limit at what it was charged.
+
+       The field names are checked against each provider's documentation when it's built. A call whose usage doesn't say how much was cached is counted at the full input price.
      - A preset sets it when no spend limit is set. The owner can set any amount from $0 up, in Settings or the CLI, where $0 means no paid calls. A day limit stays the owner's choice.
      - A model the table has no price for is counted at the dearest price the table lists for that provider, and the owner is told so. A spend limit never lapses because a price is missing.
      - The owner is told what one chat run could cost at the preset model's price, with the price's date.
