@@ -46,8 +46,16 @@ fi
 
 # What Playwright says is missing: an indented package name a line, after
 # a "Missing system dependencies" line. Nothing missing prints no list.
-listing=$("$python" -m playwright install-deps --dry-run "$@")
+# A dry run that fails names nothing, and the full install runs.
+set +e
+listing=$("$python" -m playwright install-deps --dry-run "$@" 2>&1)
+dry=$?
+set -e
 echo "$listing"
+echo "Playwright's dry run exited $dry"
+if [ "$dry" != 0 ]; then
+    listing=
+fi
 missing=$(echo "$listing" | sed -n 's/^  \([a-z0-9][a-z0-9.+-]*\)$/\1/p')
 wanted=$(echo "$missing" | grep -Ev '^(fonts-|xfonts-)' || true)
 for keep in fonts-liberation fonts-noto-color-emoji; do
