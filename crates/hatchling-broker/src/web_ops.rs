@@ -92,6 +92,32 @@ pub const MAX_FOUND: usize = 100;
 /// Reads one page.
 pub type Fetcher = Arc<dyn Fn(&WebUrl) -> Result<Fetched, FetchError> + Send + Sync>;
 
+/// The names that can only mean a machine inside a network (WO-065).
+///
+/// Whatever they resolve to: `localhost`; the names special-use DNS keeps
+/// for a home or private network (`.local`, `.internal`, `.home.arpa`);
+/// and the names routers and offices use that the public DNS doesn't have:
+/// `.lan` and `.localdomain`, and `.home`, `.corp` and `.mail`, which ICANN
+/// decided in 2018 not to delegate. A name of one label counts too, since
+/// only a network's own search domains complete it. A site under one is
+/// refused before the owner is asked.
+pub const INSIDE_NAMES: [&str; 9] = [
+    "localhost",
+    "local",
+    "internal",
+    "home.arpa",
+    "lan",
+    "localdomain",
+    "home",
+    "corp",
+    "mail",
+];
+
+/// What the agent is told of a site whose name can only mean a machine
+/// inside a network (WO-065): refused before the owner is asked, since no
+/// yes could let it be read.
+pub(crate) const INSIDE: &str = "this site's name can only mean a machine inside a network, such as localhost or a .local name, so it can't be read from here, and the owner wasn't asked. Don't try it again in this run: carry on without it, and say it can't be read";
+
 /// Runs one search, the results or why there are none: through the egress
 /// authority, which holds the provider's key.
 pub type Searcher = Arc<dyn Fn(&str) -> Result<Vec<Hit>, String> + Send + Sync>;
@@ -644,7 +670,16 @@ pub(crate) fn allow(
     );
     let standing = grants.is_some();
     let id = found.map_or_else(
-        || ask_owner(&board, web, url, reason, &site, standing, visit),
+        || {
+            // A site no yes could let be read isn't put to the owner. Only
+            // its name is looked at: a lookup now would reach a server the
+            // name chose before the owner said yes.
+            if inside(url) {
+                tracing::info!(%site, "a site that points inside the network was refused before the owner was asked");
+                return Err(refused(String::from(INSIDE)));
+            }
+            ask_owner(&board, web, url, reason, &site, standing, visit)
+        },
         Ok,
     )?;
     let decision = board
@@ -672,6 +707,25 @@ pub(crate) fn allow(
         | None => {}
     }
     Ok(Yes { seen, until: None })
+}
+
+/// Whether `url`'s name can only mean a machine inside a network
+/// (WO-065): one of [`INSIDE_NAMES`] or under one, or a name of one label.
+///
+/// The name is never looked up here. A lookup before the owner's yes would
+/// send the name to whichever server answers for it, and a run steered by
+/// what it read could spell what it read into the name. Every other name
+/// is resolved only by the read, after the yes, which refuses any internal
+/// address it resolves to.
+fn inside(url: &WebUrl) -> bool {
+    let host = url.origin().host();
+    !host.contains('.')
+        || INSIDE_NAMES.iter().any(|name| {
+            host == *name
+                || host
+                    .strip_suffix(name)
+                    .is_some_and(|under| under.ends_with('.'))
+        })
 }
 
 /// Puts `site` to the owner for `web`'s session, which asks to read `url`
@@ -976,6 +1030,137 @@ pub(crate) mod tests {
 
     fn waiting(answer: &WebResult, site: &str) -> bool {
         matches!(answer, WebResult::Waiting { site: asked, .. } if asked == site)
+    }
+
+    /// WO-065: a site whose name can only mean a machine inside a network
+    /// is refused before the owner is asked: no card, nothing fetched, and
+    /// the agent is told it can't be read. A name that only looks like one
+    /// is put to the owner.
+    #[test]
+    fn a_site_inside_the_network_is_refused_before_the_owner_is_asked() {
+        let config = web_config("inside-first");
+        let bus = Arc::new(crate::api_stream::Bus::starting_at(1));
+        board(&config).attach(Arc::clone(&bus));
+        let cards = || {
+            bus.after(None)
+                .into_iter()
+                .filter(|event| {
+                    matches!(event.body, hatchling_core::ui::UiEventBody::Confirmation(_))
+                })
+                .count()
+        };
+        let (fetcher, read_urls) = scripted(Vec::new());
+        for url in [
+            "https://localhost/x",
+            "https://app.localhost:8443/x",
+            "https://printer.local/x",
+            "https://wiki.corp.internal/x",
+            "https://nas.home.arpa/x",
+            "https://home.arpa/x",
+            "https://router.lan/x",
+            "https://box.localdomain/x",
+            "https://nas.home/x",
+            "https://wiki.corp/x",
+            "https://smtp.mail/x",
+            "https://intranet/x",
+        ] {
+            let (_, answer) = ask(&config, unattended("t-inside", &fetcher), &fetch(url));
+            assert!(
+                answer == refused(String::from(INSIDE)),
+                "{url} refused as inside"
+            );
+        }
+        assert_eq!(cards(), 0, "the owner wasn't asked");
+        assert!(read_urls.lock().unwrap().is_empty(), "nothing was fetched");
+        for (task, url, site) in [
+            ("t-a", "https://notlocal/x", None),
+            (
+                "t-b",
+                "https://local.example/x",
+                Some("https://local.example"),
+            ),
+            (
+                "t-c",
+                "https://mylocal.example/x",
+                Some("https://mylocal.example"),
+            ),
+            ("t-d", "https://a.notlocal/x", Some("https://a.notlocal")),
+            (
+                "t-e",
+                "https://x.myhome.arpa/x",
+                Some("https://x.myhome.arpa"),
+            ),
+            (
+                "t-f",
+                "https://arpa.example/x",
+                Some("https://arpa.example"),
+            ),
+        ] {
+            let (_, answer) = ask(&config, unattended(task, &fetcher), &fetch(url));
+            if let Some(site) = site {
+                assert!(waiting(&answer, site), "{url} put to the owner");
+            } else {
+                assert!(answer == refused(String::from(INSIDE)), "{url}: one label");
+            }
+        }
+        // Five: as many as may wait for the owner at once.
+        assert_eq!(cards(), crate::approvals::MAX_PENDING);
+        assert_eq!(
+            INSIDE_NAMES,
+            [
+                "localhost",
+                "local",
+                "internal",
+                "home.arpa",
+                "lan",
+                "localdomain",
+                "home",
+                "corp",
+                "mail"
+            ]
+        );
+    }
+
+    /// WO-065, measured: a run that asks for 50 sites puts one card to the
+    /// owner, and every other ask is told the owner's queue is full, with
+    /// nothing fetched. Its bound is one waiting request per task.
+    #[test]
+    fn a_run_asking_for_fifty_sites_puts_one_card_to_the_owner() {
+        let config = web_config("flood");
+        let bus = Arc::new(crate::api_stream::Bus::starting_at(1));
+        board(&config).attach(Arc::clone(&bus));
+        let (fetcher, read_urls) = scripted(Vec::new());
+        let mut web = unattended("t-flood", &fetcher);
+        let mut answers = Vec::new();
+        for site in 0..50 {
+            let (back, answer) = ask(
+                &config,
+                web,
+                &fetch(&format!("https://site-{site}.example/x")),
+            );
+            web = back;
+            answers.push(answer);
+        }
+        assert!(
+            answers
+                .first()
+                .is_some_and(|answer| waiting(answer, "https://site-0.example")),
+            "the first is put to the owner"
+        );
+        assert!(
+            answers.iter().skip(1).all(|answer| *answer
+                == WebResult::Unasked {
+                    reason: ApprovalRefusal::QueueFull
+                }),
+            "the rest are told the queue is full"
+        );
+        let cards = bus
+            .after(None)
+            .into_iter()
+            .filter(|event| matches!(event.body, hatchling_core::ui::UiEventBody::Confirmation(_)))
+            .count();
+        assert_eq!(cards, 1, "one card");
+        assert!(read_urls.lock().unwrap().is_empty(), "nothing was fetched");
     }
 
     /// Off unless the operator turns it on; nothing is fetched or asked.
