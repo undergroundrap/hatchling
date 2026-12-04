@@ -653,7 +653,8 @@ mod tests {
             method: String::from("POST"),
             destination: String::from("localhost:443"),
             path: format!("/{}", PLANTED[2]),
-            headers: vec![(String::from("x-planted"), String::from(PLANTED[3]))],
+            // In a header the agent may set (WO-066), so it reaches the forward.
+            headers: vec![(String::from("accept"), String::from(PLANTED[3]))],
             body_b64: encode_secret(PLANTED[4].as_bytes()),
             surrogate_b64: surrogate.clone(),
             staged: 0,

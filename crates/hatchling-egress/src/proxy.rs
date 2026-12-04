@@ -419,12 +419,6 @@ fn check_read_only(request: &EgressRequest) -> Result<()> {
     }
 }
 
-/// Validates the agent-supplied request fields.
-///
-/// The method must be a known HTTP method. The path must start with `/`
-/// and contain no scheme, host, or userinfo. The `Authorization` header
-/// is forbidden (it comes from the swap). The body must be within
-/// bounds.
 /// Overwrites the credential wherever it appears in a response: its
 /// header names and values, and its body. Whether it was there.
 fn scrub_response(response: &mut EgressResponse, credential: &[u8]) -> bool {
@@ -436,6 +430,43 @@ fn scrub_response(response: &mut EgressResponse, credential: &[u8]) -> bool {
     found
 }
 
+/// The headers the agent may set (WO-066). Any other is refused, so a
+/// header a vendor adds later is refused until it's read: a credential
+/// (the swap writes the key), a cookie, one that picks the account's
+/// project or organisation (and so whose spend limit applies), or one that
+/// turns on a beta feature. `accept-encoding` and `te` are let through
+/// here to be dropped when the request is framed, as before.
+const AGENT_HEADERS: [&str; 7] = [
+    "content-type",
+    "accept",
+    "accept-encoding",
+    "te",
+    "anthropic-version",
+    "http-referer",
+    "x-openrouter-title",
+];
+
+/// The one Anthropic API version a request may name (WO-066).
+///
+/// It is the version the request policy was read against. A call to a
+/// Messages endpoint must name it: one that names none would take whatever
+/// the API defaults to.
+pub const ANTHROPIC_VERSION: &str = "2026-10-21";
+
+/// Whether `path` is a Messages endpoint's, which must name
+/// [`ANTHROPIC_VERSION`].
+fn is_messages(path: &str) -> bool {
+    let path = path.trim_end_matches('/');
+    path.ends_with("/messages") || path.ends_with("/messages/count_tokens")
+}
+
+/// Validates the agent-supplied request fields.
+///
+/// The method must be a known HTTP method. The path must start with `/`
+/// and contain no scheme, host, or userinfo. Only [`AGENT_HEADERS`] may be
+/// set, the credential coming from the swap; an `anthropic-version` must be
+/// [`ANTHROPIC_VERSION`], and a call to a Messages endpoint must name it.
+/// The body must be within bounds.
 fn validate_request(request: &EgressRequest) -> Result<()> {
     // Method: allowlist of safe methods.
     if !matches!(
@@ -470,13 +501,24 @@ fn validate_request(request: &EgressRequest) -> Result<()> {
         return Err(Error::InvalidSurrogate);
     }
 
-    // Headers: Authorization is forbidden (swap-only). Host is
-    // forbidden (comes from the destination).
-    for (name, _) in &request.headers {
+    // Headers: only those the agent's provider sends. A credential comes
+    // from the swap alone, and the host from the destination. The API
+    // version the request policy was read against is the only one named.
+    let mut versioned = false;
+    for (name, value) in &request.headers {
         let lower = name.to_ascii_lowercase();
-        if lower == "authorization" || lower == "host" {
+        if !AGENT_HEADERS.contains(&lower.as_str()) {
             return Err(Error::InvalidSurrogate);
         }
+        if lower == "anthropic-version" {
+            if value != ANTHROPIC_VERSION {
+                return Err(Error::InvalidSurrogate);
+            }
+            versioned = true;
+        }
+    }
+    if is_messages(&request.path) && !versioned {
+        return Err(Error::InvalidSurrogate);
     }
 
     // Body bound.
@@ -1045,6 +1087,107 @@ mod tests {
     }
 
     #[test]
+    fn a_credential_or_a_feature_header_the_agent_sets_is_refused() {
+        let with = |name: &str, value: &str| EgressRequest {
+            method: String::from("POST"),
+            destination: String::from("api.anthropic.com:443"),
+            path: String::from("/v1/messages"),
+            headers: vec![
+                (String::from(name), String::from(value)),
+                (
+                    String::from("anthropic-version"),
+                    String::from(ANTHROPIC_VERSION),
+                ),
+            ],
+            body: b"{}".to_vec(),
+            surrogate_b64: String::new(),
+        };
+        for (name, value) in [
+            ("Authorization", "Bearer sk-ant-chosen"),
+            ("proxy-authorization", "Basic eA=="),
+            ("Cookie", "session=1"),
+            ("x-api-key", "sk-ant-chosen"),
+            ("X-API-KEY", "sk-ant-chosen"),
+            ("api-key", "chosen"),
+            ("x-goog-api-key", "chosen"),
+            ("anthropic-beta", "context-management-2025-06-27"),
+            ("Anthropic-Version", "2023-06-01"),
+            ("anthropic-version", ""),
+            ("host", "elsewhere.example"),
+            ("OpenAI-Project", "proj_other"),
+            ("openai-organization", "org-other"),
+            ("OpenAI-Beta", "assistants=v2"),
+            ("x-goog-user-project", "other"),
+            ("X-Custom", "value"),
+        ] {
+            assert!(
+                matches!(
+                    validate_request(&with(name, value)),
+                    Err(Error::InvalidSurrogate)
+                ),
+                "{name}: {value}"
+            );
+        }
+        for (name, value) in [
+            ("anthropic-version", ANTHROPIC_VERSION),
+            ("Anthropic-Version", ANTHROPIC_VERSION),
+            ("content-type", "application/json"),
+            ("Accept", "application/json"),
+            ("accept-encoding", "gzip"),
+            ("te", "trailers"),
+            (
+                "http-referer",
+                "https://github.com/undergroundrap/hatchling",
+            ),
+            ("x-openrouter-title", "Hatchling"),
+        ] {
+            assert!(
+                validate_request(&with(name, value)).is_ok(),
+                "{name}: {value}"
+            );
+        }
+    }
+
+    /// A call to a Messages endpoint names the reviewed API version, or
+    /// goes nowhere: one that names none would take the API's default.
+    #[test]
+    fn a_messages_call_must_name_the_reviewed_version() {
+        let call = |path: &str, headers: &[(&str, &str)]| EgressRequest {
+            method: String::from("POST"),
+            destination: String::from("api.anthropic.com:443"),
+            path: String::from(path),
+            headers: headers
+                .iter()
+                .map(|(name, value)| (String::from(*name), String::from(*value)))
+                .collect(),
+            body: b"{}".to_vec(),
+            surrogate_b64: String::new(),
+        };
+        let json = ("content-type", "application/json");
+        for path in ["/v1/messages", "/v1/messages/", "/v1/messages/count_tokens"] {
+            assert!(
+                matches!(
+                    validate_request(&call(path, &[json])),
+                    Err(Error::InvalidSurrogate)
+                ),
+                "{path}"
+            );
+            assert!(
+                validate_request(&call(
+                    path,
+                    &[json, ("anthropic-version", ANTHROPIC_VERSION)]
+                ))
+                .is_ok(),
+                "{path}"
+            );
+        }
+        // Other endpoints need none.
+        for path in ["/v1/chat/completions", "/v1/models", "/v1/messages-archive"] {
+            assert!(validate_request(&call(path, &[json])).is_ok(), "{path}");
+        }
+    }
+
+    #[test]
     fn forward_rejects_invalid_method() {
         let proxy = test_proxy();
         let surrogate = proxy.mint_surrogate(1000, "localhost:443", 3600).unwrap();
@@ -1076,7 +1219,7 @@ mod tests {
             method: String::from("GET"),
             destination: String::from("localhost:443"),
             path: String::from("/api/v1"),
-            headers: vec![(String::from("X-Custom"), String::from("value"))],
+            headers: vec![(String::from("accept"), String::from("application/json"))],
             body: vec![],
             surrogate_b64: String::from("unused"),
         };
