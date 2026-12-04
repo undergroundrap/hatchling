@@ -9,11 +9,12 @@
 //!
 //! The loop (`hatchling-loop`) is LLM-agnostic: a [`Model`][loop_model]
 //! is anything that turns history plus tools into the next action.
-//! This crate implements that seam twice: a translation layer for the
+//! This crate implements that seam three times: a translation layer for the
 //! OpenAI-compatible chat-completions dialect
 //! ([`ChatCompletionsProvider`]), which one client speaks to both local
-//! servers (Ollama, llama.cpp) and cloud endpoints, and one for
-//! Anthropic's Messages API ([`MessagesProvider`], WO-066).
+//! servers (Ollama, llama.cpp) and cloud endpoints, one for Anthropic's
+//! Messages API ([`MessagesProvider`], WO-066), and one for `OpenAI`'s
+//! Responses API, kept stateless ([`ResponsesProvider`], WO-066).
 //!
 //! A local endpoint (ollama, LM Studio, vLLM, llama.cpp; ) is
 //! configuration, not code: `http://localhost:port`, behind the same
@@ -37,6 +38,7 @@ pub mod error;
 pub mod messages;
 pub mod provider;
 pub mod redact;
+pub mod responses;
 pub mod stream;
 pub mod transport;
 
@@ -48,4 +50,5 @@ pub use provider::{
     refused_as_written, refused_key,
 };
 pub use redact::{REDACTED, Redactor};
+pub use responses::{RESPONSES_MAX_OUTPUT_TOKENS, ResponsesProvider};
 pub use transport::{Transport, TransportError};

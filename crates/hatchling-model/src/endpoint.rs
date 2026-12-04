@@ -111,6 +111,13 @@ impl Endpoint {
     pub fn messages_path(&self) -> String {
         format!("{}/messages", self.path_prefix)
     }
+
+    /// Full request path for `OpenAI`'s Responses API (WO-066), e.g.
+    /// `/v1/responses`.
+    #[must_use]
+    pub fn responses_path(&self) -> String {
+        format!("{}/responses", self.path_prefix)
+    }
 }
 
 /// Rejects userinfo markers, whitespace, and control characters —
@@ -202,6 +209,7 @@ mod tests {
         assert_eq!(endpoint.destination(), "models.example.com:8443");
         assert_eq!(endpoint.chat_completions_path(), "/v1/chat/completions");
         assert_eq!(endpoint.messages_path(), "/v1/messages");
+        assert_eq!(endpoint.responses_path(), "/v1/responses");
     }
 
     #[test]

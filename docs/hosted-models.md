@@ -191,7 +191,7 @@ and [API documentation](https://openrouter.ai/docs/api/reference/overview).
 
 ## Anthropic's API, by hand
 
-Hatchling speaks Anthropic's Messages API as well as chat completions (WO-066). `HATCHLING_SCHEDULER_MODEL_API` says which one the model's server speaks, and `HATCHLING_SCHEDULER_MODEL_OTHER_API` the second server's. Unset is `chat-completions`, which OpenRouter, OpenAI and servers on this machine speak:
+Hatchling speaks Anthropic's Messages API as well as chat completions (WO-066). `HATCHLING_SCHEDULER_MODEL_API` says which one the model's server speaks, and `HATCHLING_SCHEDULER_MODEL_OTHER_API` the second server's. Unset is `chat-completions`, which OpenRouter and servers on this machine speak. OpenAI's own endpoint takes `responses` (below):
 
 ```bash
 export HATCHLING_SCHEDULER_MODEL_ENDPOINT=https://api.anthropic.com/v1
@@ -215,6 +215,34 @@ What the agent sends each call:
 Nothing is forced and nothing is prefilled. A model that declines a request is said as that in the chat, not as one Hatchling couldn't reach.
 
 Every call is paid. A run's token budget holds, as for any model; a spending limit in dollars comes with WO-066's presets. `use-hosted` doesn't set this API up yet, and `doctor` can't list Anthropic's models, since it holds no key.
+
+## OpenAI's own API, by hand
+
+For OpenAI's own endpoint, Hatchling speaks OpenAI's Responses API (WO-066): OpenAI's current models think while they call tools only through it. Set `HATCHLING_SCHEDULER_MODEL_API=responses`, or `HATCHLING_SCHEDULER_MODEL_OTHER_API` for the second server:
+
+```bash
+export HATCHLING_SCHEDULER_MODEL_ENDPOINT=https://api.openai.com/v1
+export HATCHLING_SCHEDULER_MODEL_NAME=<model>
+export HATCHLING_SCHEDULER_MODEL_API=responses
+# The model's context window, from OpenAI's model documentation.
+export HATCHLING_SCHEDULER_MODEL_CONTEXT_WINDOW=<tokens>
+export HATCHLING_EGRESS_ALLOWLIST=api.openai.com:443
+export HATCHLING_EGRESS_GRANTS=api.openai.com:443
+export HATCHLING_API_GRANTS=egress:api.openai.com:443,channel-send:local
+```
+
+The key goes in the same way, `hatchling-broker secret add --for api.openai.com:443`, and the proxy sends it as `Authorization: Bearer`. The agent never sees it.
+
+What the agent sends each call:
+
+- **No conversation state kept on OpenAI's side:** every call says `store: false` and carries the whole conversation itself. None names an earlier response, a conversation, a stored prompt or a background job, and the egress proxy refuses one that would. OpenAI still keeps what each call sends, under its own data policy, as any hosted provider does: what goes to a hosted model leaves your machine.
+- **Reasoning** at the effort `HATCHLING_SCHEDULER_MODEL_REASONING` names, on every call, so the model must be one that reasons. Default asks for `high`, `minimal` is sent as `low`, and `disabled` is sent as `none`, which some models refuse.
+- **Each turn back as it came:** the model's reasoning, sealed by OpenAI (`encrypted_content`), and its tool calls by their own call ids, each call's output right after them. Reasoning that comes unsealed can't go back without being looked up where nothing is kept, so that turn goes back as Hatchling recorded it, without its reasoning. OpenRouter's Responses API (`https://openrouter.ai/api/v1`) sends its reasoning that way; a recording of its stream is among the tests.
+- **A bound of 64,000 output tokens.** OpenAI caches the prompt's start by itself; the tools and instructions come first in every call.
+
+Nothing is forced. A model that declines a request is said as that in the chat.
+
+This is checked against OpenAI's API reference and a stand-in server, through the egress proxy. A run against OpenAI's API itself is part of WO-066's last step. Every call is paid, as for Anthropic's, and `use-hosted` doesn't set this API up yet.
 
 ## Reproducing the local proof
 

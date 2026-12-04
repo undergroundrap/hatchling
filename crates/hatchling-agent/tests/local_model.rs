@@ -341,6 +341,101 @@ fn messages_probe_reply() -> String {
     )
 }
 
+/// Sets `key` of the object `value` to `to`.
+fn put(value: &mut Value, key: &str, to: Value) {
+    if let Some(fields) = value.as_object_mut() {
+        fields.insert(key.to_owned(), to);
+    }
+}
+
+/// A Responses reply, streamed as `OpenAI`'s API streams one (WO-066):
+/// each of `items` added, its text or arguments streamed in, and done,
+/// then the response `status` (`completed`, or `incomplete` for `why`).
+fn responses_reply(items: &[Value], status: &str, why: Option<&str>) -> String {
+    use std::fmt::Write as _;
+    let response = |status: &str| {
+        json!({"id": "resp_local", "object": "response", "model": "local-model",
+               "status": status, "output": [], "incomplete_details": null, "usage": null})
+    };
+    let mut events = vec![json!({"type": "response.created", "response": response("in_progress")})];
+    for (index, item) in items.iter().enumerate() {
+        let id = item.get("id").cloned().unwrap_or_default();
+        let mut opened = item.clone();
+        let deltas = match item.get("type").and_then(Value::as_str) {
+            Some("message") => {
+                put(&mut opened, "content", json!([]));
+                item.pointer("/content/0/text")
+                    .map(|text| {
+                        vec![
+                            json!({"type": "response.output_text.delta", "output_index": index,
+                                    "item_id": id, "content_index": 0, "delta": text}),
+                        ]
+                    })
+                    .unwrap_or_default()
+            }
+            Some("function_call") => {
+                put(&mut opened, "arguments", json!(""));
+                vec![json!({"type": "response.function_call_arguments.delta",
+                            "output_index": index, "item_id": id,
+                            "delta": item.get("arguments")})]
+            }
+            _ => Vec::new(),
+        };
+        events.push(
+            json!({"type": "response.output_item.added", "output_index": index, "item": opened}),
+        );
+        events.extend(deltas);
+        events.push(
+            json!({"type": "response.output_item.done", "output_index": index, "item": item}),
+        );
+    }
+    let mut end = response(status);
+    put(
+        &mut end,
+        "usage",
+        json!({"input_tokens": 120, "input_tokens_details": {"cached_tokens": 0},
+                          "output_tokens": 8, "total_tokens": 128}),
+    );
+    if let Some(why) = why {
+        put(&mut end, "incomplete_details", json!({"reason": why}));
+    }
+    events.push(json!({"type": format!("response.{status}"), "response": end}));
+    let body = events.iter().fold(String::new(), |mut sent, event| {
+        let kind = event.get("type").and_then(Value::as_str).unwrap_or("");
+        let _ = write!(sent, "event: {kind}\ndata: {event}\n\n");
+        sent
+    });
+    format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+/// A Responses function call item.
+fn responses_call(call_id: &str, name: &str, arguments: &Value) -> Value {
+    json!({"type": "function_call", "id": format!("fc_{call_id}"), "call_id": call_id,
+           "name": name, "arguments": arguments.to_string(), "status": "completed"})
+}
+
+/// A Responses message item saying `text`.
+fn responses_message(text: &str) -> Value {
+    json!({"type": "message", "id": "msg_local", "role": "assistant", "status": "completed",
+           "content": [{"type": "output_text", "text": text, "annotations": []}]})
+}
+
+/// A Responses server's answer to the capability probe.
+fn responses_probe_reply() -> String {
+    responses_reply(
+        &[responses_call(
+            "call_probe",
+            PROBE_TOOL,
+            &json!({"ready": true}),
+        )],
+        "completed",
+        None,
+    )
+}
+
 fn local_provider(port: u16) -> ProviderConfig {
     ProviderConfig {
         endpoint: format!("http://localhost:{port}/v1"),
@@ -1380,4 +1475,201 @@ fn a_messages_run_told_its_model_passed_asks_no_probe() {
             .and_then(Value::as_str),
         Some(PROBE_TOOL)
     );
+}
+
+/// `request` is a Responses call as the provider makes one to the server
+/// on `port`: no credential, nothing kept on the server's side, streamed,
+/// bounded and unforced (WO-066).
+fn assert_a_responses_request(request: &Seen, port: u16) {
+    assert!(
+        request.head.starts_with(&format!(
+            "POST /v1/responses HTTP/1.1\r\nHost: localhost:{port}\r\n"
+        )),
+        "{}",
+        request.head
+    );
+    let head = request.head.to_ascii_lowercase();
+    // Keyless: no credential travels, in either header.
+    assert!(!head.contains("authorization") && !head.contains("x-api-key"));
+    assert!(!head.contains("anthropic-version"));
+    assert_eq!(request.body.get("model"), Some(&json!("local-model")));
+    assert_eq!(request.body.get("store"), Some(&json!(false)));
+    assert_eq!(request.body.get("stream"), Some(&json!(true)));
+    assert_eq!(
+        request.body.get("include"),
+        Some(&json!(["reasoning.encrypted_content"]))
+    );
+    assert!(request.body.get("max_output_tokens").is_some());
+    for kept in [
+        "previous_response_id",
+        "conversation",
+        "prompt",
+        "background",
+        "tool_choice",
+    ] {
+        assert!(request.body.get(kept).is_none(), "{kept}");
+    }
+}
+
+/// WO-066's acceptance: a run on the Responses provider, end to end
+/// through the real broker's egress proxy (and its request policy) to a
+/// stand-in Responses server. It calls two tools at once with reasoning
+/// on, sends its sealed reasoning back unchanged with the calls' own call
+/// ids, answers both calls right after them, and answers.
+#[test]
+fn a_task_runs_end_to_end_over_the_responses_api() {
+    let skill = json!({"skill": "ghost@1.0.0", "capability": "run", "input": ""});
+    let reasoning = json!({"type": "reasoning", "id": "rs_local", "summary": [],
+                           "encrypted_content": "gAAAA-sealed-by-the-server"});
+    let server = LocalServer::start(vec![
+        responses_probe_reply(),
+        responses_reply(
+            &[
+                reasoning.clone(),
+                responses_call("call_a", "skill_invoke", &skill),
+                responses_call("call_b", "skill_invoke", &skill),
+            ],
+            "completed",
+            None,
+        ),
+        responses_reply(&[responses_message("Both refused.")], "completed", None),
+    ]);
+    let broker = local_broker("local-responses", server.port);
+    let cell = ready_cell_speaking(
+        &broker,
+        hatchling_core::ModelApi::Responses,
+        None,
+        hatchling_core::ModelReasoning::ProviderDefault,
+    );
+    let result = cell
+        .run_task(
+            hatchling_agent::PromptKind::Worker,
+            String::from("call out twice"),
+            local_provider(server.port),
+            5,
+        )
+        .unwrap();
+    assert_eq!(result.answer, "Both refused.");
+
+    let seen = server.seen();
+    assert_eq!(seen.len(), 3, "the probe, then two model turns");
+    for request in &seen {
+        assert_a_responses_request(request, server.port);
+        assert_eq!(
+            request.body.pointer("/reasoning/effort"),
+            Some(&json!("high")),
+            "reasoning is on"
+        );
+    }
+    assert_eq!(
+        seen.first()
+            .and_then(|probe| probe.body.pointer("/tools/0/name"))
+            .and_then(Value::as_str),
+        Some(PROBE_TOOL)
+    );
+    let input = seen
+        .get(2)
+        .and_then(|last| last.body.get("input"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap();
+    let turn = input
+        .iter()
+        .position(|item| item.get("type") == Some(&json!("reasoning")))
+        .unwrap();
+    assert_eq!(
+        input.get(turn),
+        Some(&reasoning),
+        "reasoning goes back unchanged"
+    );
+    let field = |at: usize, key: &str| {
+        input
+            .get(at)
+            .and_then(|item| item.get(key))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    };
+    for (at, kind, call_id) in [
+        (1, "function_call", "call_a"),
+        (2, "function_call", "call_b"),
+        (3, "function_call_output", "call_a"),
+        (4, "function_call_output", "call_b"),
+    ] {
+        assert_eq!(field(turn + at, "type").as_deref(), Some(kind), "{at}");
+        assert_eq!(
+            field(turn + at, "call_id").as_deref(),
+            Some(call_id),
+            "{at}"
+        );
+    }
+}
+
+/// A model that declines mid-run over Responses is said as declining
+/// (WO-066), and isn't asked again.
+#[test]
+fn a_model_that_declines_over_responses_is_said_as_declining() {
+    let refusal = json!({"type": "message", "id": "msg_local", "role": "assistant",
+                         "status": "completed",
+                         "content": [{"type": "refusal", "refusal": "I can't help with that."}]});
+    let server = LocalServer::start(vec![
+        responses_probe_reply(),
+        responses_reply(&[refusal], "completed", None),
+    ]);
+    let broker = local_broker("local-responses-declined", server.port);
+    let cell = ready_cell_speaking(
+        &broker,
+        hatchling_core::ModelApi::Responses,
+        None,
+        hatchling_core::ModelReasoning::ProviderDefault,
+    );
+    let error = cell
+        .run_task(
+            hatchling_agent::PromptKind::Worker,
+            String::from("call out"),
+            local_provider(server.port),
+            5,
+        )
+        .unwrap_err();
+    assert_eq!(
+        error.run_failure(),
+        Some(RunFailure::ModelDeclined),
+        "{error}"
+    );
+    assert_eq!(server.seen().len(), 2, "not asked again");
+}
+
+/// A Responses run told its model passed asks no probe (WO-066), with
+/// thinking off: its one request is the task's, at effort `none`.
+#[test]
+fn a_responses_run_told_its_model_passed_asks_no_probe() {
+    let server = LocalServer::start(vec![responses_reply(
+        &[responses_message("Done.")],
+        "completed",
+        None,
+    )]);
+    let broker = local_broker("local-responses-probed", server.port);
+    let cell = ready_cell_speaking(
+        &broker,
+        hatchling_core::ModelApi::Responses,
+        Some(true),
+        hatchling_core::ModelReasoning::Disabled,
+    );
+    let result = cell
+        .run_task(
+            hatchling_agent::PromptKind::Worker,
+            String::from("say done"),
+            local_provider(server.port),
+            5,
+        )
+        .unwrap();
+    assert_eq!(result.answer, "Done.");
+    let seen = server.seen();
+    assert_eq!(seen.len(), 1);
+    let task = seen.first().unwrap();
+    assert_a_responses_request(task, server.port);
+    assert_ne!(
+        task.body.pointer("/tools/0/name").and_then(Value::as_str),
+        Some(PROBE_TOOL)
+    );
+    assert_eq!(task.body.pointer("/reasoning/effort"), Some(&json!("none")));
 }

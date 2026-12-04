@@ -16,14 +16,17 @@ pub enum ModelApi {
     ChatCompletions,
     /// Anthropic's Messages API.
     Messages,
+    /// `OpenAI`'s Responses API, kept stateless: every call says
+    /// `store: false` and carries the whole conversation.
+    Responses,
 }
 
 impl ModelApi {
     /// Every setting, in the order they're listed to the operator.
-    pub const ALL: [Self; 2] = [Self::ChatCompletions, Self::Messages];
+    pub const ALL: [Self; 3] = [Self::ChatCompletions, Self::Messages, Self::Responses];
 
     /// What a setting that isn't one of these is told it should be.
-    pub const EXPECTED: &'static str = "expected chat-completions or messages";
+    pub const EXPECTED: &'static str = "expected chat-completions, messages or responses";
 
     /// Reads the exact configuration vocabulary; unknown values fail closed.
     #[must_use]
@@ -37,6 +40,7 @@ impl ModelApi {
         match self {
             Self::ChatCompletions => "chat-completions",
             Self::Messages => "messages",
+            Self::Responses => "responses",
         }
     }
 }
@@ -51,6 +55,7 @@ mod tests {
         for (raw, api) in [
             ("chat-completions", ModelApi::ChatCompletions),
             ("messages", ModelApi::Messages),
+            ("responses", ModelApi::Responses),
         ] {
             assert_eq!(ModelApi::parse(raw), Some(api));
             assert_eq!(api.as_setting(), raw);
@@ -59,7 +64,7 @@ mod tests {
             assert_eq!(serde_json::from_str::<ModelApi>(&encoded).unwrap(), api);
             assert!(ModelApi::EXPECTED.contains(raw), "{raw} is listed");
         }
-        assert_eq!(ModelApi::ALL.len(), 2);
+        assert_eq!(ModelApi::ALL.len(), 3);
     }
 
     #[test]
@@ -73,7 +78,9 @@ mod tests {
             "Messages",
             "messages ",
             " messages",
-            "responses",
+            "Responses",
+            "response",
+            "openai-responses",
         ] {
             assert_eq!(ModelApi::parse(raw), None, "{raw:?}");
             assert!(serde_json::from_value::<ModelApi>(serde_json::json!(raw)).is_err());

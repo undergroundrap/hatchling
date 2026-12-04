@@ -107,7 +107,7 @@ fn cached() -> Value {
 /// What one of the history's assistant turns said, as the loop recorded
 /// it: its text, or the calls it made. A turn's kept content goes back
 /// only in place of the turn that says the same.
-fn made(message: &Message) -> Option<String> {
+pub(crate) fn made(message: &Message) -> Option<String> {
     match message {
         Message::Assistant(text) => Some(format!("text:{text}")),
         Message::ToolUse { calls, .. } => Some(format!(
@@ -128,7 +128,7 @@ fn made(message: &Message) -> Option<String> {
 
 /// What the model's reply did, as `made` says it of the turn the loop
 /// will record.
-fn made_by(action: &ModelAction) -> String {
+pub(crate) fn made_by(action: &ModelAction) -> String {
     match action {
         ModelAction::Text(text) => made(&Message::Assistant(text.clone())),
         ModelAction::ToolCalls(calls) => made(&Message::ToolUse {
@@ -141,7 +141,7 @@ fn made_by(action: &ModelAction) -> String {
 
 /// The history `messages`, as one number: a turn kept after it goes back
 /// only after the same history.
-fn history_key(messages: &[Message]) -> u64 {
+pub(crate) fn history_key(messages: &[Message]) -> u64 {
     let mut history = DefaultHasher::new();
     for message in messages {
         add_to_key(&mut history, message);
@@ -150,16 +150,16 @@ fn history_key(messages: &[Message]) -> u64 {
 }
 
 /// Adds `message` to a history's key.
-fn add_to_key(history: &mut DefaultHasher, message: &Message) {
+pub(crate) fn add_to_key(history: &mut DefaultHasher, message: &Message) {
     format!("{message:?}").hash(history);
 }
 
 /// One of the run's assistant turns, as its reply gave it.
-struct Said {
+pub(crate) struct Said {
     /// What the loop will record of it ([`made`]).
-    made: String,
+    pub(crate) made: String,
     /// Its content blocks, as they came.
-    content: Vec<Value>,
+    pub(crate) content: Vec<Value>,
 }
 
 /// The input tokens a Messages reply's usage counts: those it read
@@ -178,9 +178,9 @@ fn input_tokens(reply: &Value) -> Option<u64> {
 
 /// What the model's server said the last request it answered came to.
 #[derive(Debug, Clone, Copy)]
-struct Seen {
-    prompt_tokens: u64,
-    bytes: u64,
+pub(crate) struct Seen {
+    pub(crate) prompt_tokens: u64,
+    pub(crate) bytes: u64,
 }
 
 /// The conversation as the API takes it: turns of one role each, a
@@ -575,7 +575,7 @@ impl<T: Transport> MessagesProvider<T> {
 }
 
 /// `body` as it goes to the server.
-fn to_wire(body: &Value) -> Result<Vec<u8>, Error> {
+pub(crate) fn to_wire(body: &Value) -> Result<Vec<u8>, Error> {
     serde_json::to_vec(body).map_err(|error| Error::BadResponse {
         reason: format!("failed to serialize request: {error}"),
     })
@@ -584,7 +584,7 @@ fn to_wire(body: &Value) -> Result<Vec<u8>, Error> {
 /// Whether a request that failed with `error` is asked again: its server
 /// failed on it (5xx, as `overloaded` is), at once or mid-stream, and
 /// didn't refuse it.
-fn retried(error: &Error) -> bool {
+pub(crate) fn retried(error: &Error) -> bool {
     match error {
         Error::Transport(TransportError::HttpStatus(status)) => server_failed(*status),
         Error::FailedMidStream { status, .. } => !status.is_some_and(refused),
@@ -695,7 +695,7 @@ fn content_of(reply: &Value) -> Result<Vec<Value>, Error> {
 
 /// Whether `id` is a tool call's id as the API writes one, and takes
 /// back: letters, digits, `_` and `-`.
-fn is_tool_id(id: &str) -> bool {
+pub(crate) fn is_tool_id(id: &str) -> bool {
     !id.is_empty()
         && id
             .bytes()

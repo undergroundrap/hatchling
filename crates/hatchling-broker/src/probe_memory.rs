@@ -14,8 +14,8 @@
 //!   is no pass.
 //! - **Keyed by server, model, thinking setting and API**, as the run was
 //!   launched with them: switching any of them asks again. A probe is read
-//!   in its API's own shape, chat completions or Messages (WO-066), and only
-//!   that one.
+//!   in its API's own shape, chat completions, Messages or Responses
+//!   (WO-066), and only that one.
 //! - **Remembered in the broker's memory for at most [`PASS_SECS`]**, never on
 //!   disk: a restart asks again. At most [`MAX_PASSES`], the oldest dropped.
 //! - **Forgotten when a model fails** to call tools, misuses them or says
@@ -91,7 +91,13 @@ fn passes() -> std::sync::MutexGuard<'static, BTreeMap<Model, Pass>> {
 /// it carried `max_tokens`, and the model it named.
 fn probe_of(body: &[u8], api: ModelApi) -> Option<(String, bool)> {
     let body: Value = serde_json::from_slice(body).ok()?;
-    let [message] = body.get("messages")?.as_array()?.as_slice() else {
+    // A Responses request carries its conversation as `input`, and its
+    // bound as `max_output_tokens` (WO-066).
+    let (conversation, bound) = match api {
+        ModelApi::Responses => ("input", "max_output_tokens"),
+        ModelApi::ChatCompletions | ModelApi::Messages => ("messages", "max_tokens"),
+    };
+    let [message] = body.get(conversation)?.as_array()?.as_slice() else {
         return None;
     };
     let [tool] = body.get("tools")?.as_array()?.as_slice() else {
@@ -113,6 +119,17 @@ fn probe_of(body: &[u8], api: ModelApi) -> Option<(String, bool)> {
             }
             (block.get("text")?.as_str()?, tool.get("name")?.as_str()?)
         }
+        // The instruction as the message's text, and a function tool by
+        // its name.
+        ModelApi::Responses => {
+            if tool.get("type")?.as_str()? != "function" {
+                return None;
+            }
+            (
+                message.get("content")?.as_str()?,
+                tool.get("name")?.as_str()?,
+            )
+        }
     };
     let asked = message.get("role")?.as_str()? == "user"
         && instruction == PROBE_INSTRUCTION
@@ -123,7 +140,7 @@ fn probe_of(body: &[u8], api: ModelApi) -> Option<(String, bool)> {
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_owned(),
-            body.get("max_tokens").is_some(),
+            body.get(bound).is_some(),
         )
     })
 }
@@ -151,6 +168,26 @@ fn calls_probe(body: &[u8], api: ModelApi) -> bool {
                     block.get("type").and_then(Value::as_str) == Some("tool_use")
                         && block.get("name").and_then(Value::as_str) == Some(PROBE_TOOL)
                 })
+            }),
+        // A Responses reply, streamed or whole, that finished: a
+        // `function_call` item of the probe's tool, and no refusal, which
+        // the agent reads as a decline, never as a pass (WO-066).
+        ModelApi::Responses => hatchling_core::responses_stream::assemble(body)
+            .ok()
+            .or_else(|| serde_json::from_slice::<Value>(body).ok())
+            .filter(|reply| reply.get("status").and_then(Value::as_str) == Some("completed"))
+            .and_then(|reply| reply.get("output").and_then(Value::as_array).cloned())
+            .is_some_and(|items| {
+                let refused = items
+                    .iter()
+                    .filter_map(|item| item.get("content").and_then(Value::as_array))
+                    .flatten()
+                    .any(|part| part.get("type").and_then(Value::as_str) == Some("refusal"));
+                !refused
+                    && items.iter().any(|item| {
+                        item.get("type").and_then(Value::as_str) == Some("function_call")
+                            && item.get("name").and_then(Value::as_str) == Some(PROBE_TOOL)
+                    })
             }),
     }
 }

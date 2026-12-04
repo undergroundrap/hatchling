@@ -396,6 +396,145 @@ fn a_messages_probe_is_read_in_its_own_shape_and_kept_apart() {
     assert_eq!(passed(&chat, 100), None);
 }
 
+/// The probe the Responses provider sends for `model`, as it sends it: the
+/// shape probe memory reads is the agent's own (WO-066).
+fn responses_probe(model: &str) -> Value {
+    struct Capture(std::sync::Arc<Mutex<Vec<u8>>>);
+    impl hatchling_model::Transport for Capture {
+        fn post(
+            &self,
+            _destination: &str,
+            _path: &str,
+            _headers: &[(&str, &str)],
+            body: &[u8],
+        ) -> Result<Vec<u8>, hatchling_model::TransportError> {
+            body.clone_into(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner));
+            Err(hatchling_model::TransportError::HttpStatus(400))
+        }
+    }
+    let sent = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let config = hatchling_model::ProviderConfig {
+        endpoint: String::from(ENDPOINT),
+        model: model.to_owned(),
+        bearer: None,
+        context_window: None,
+    };
+    let provider =
+        hatchling_model::ResponsesProvider::new(config, Capture(std::sync::Arc::clone(&sent)))
+            .unwrap();
+    assert!(provider.verify_capabilities().is_err());
+    let sent = sent.lock().unwrap_or_else(PoisonError::into_inner);
+    serde_json::from_slice(&sent).unwrap()
+}
+
+/// A Responses probe, as the provider sends it, is a pass when its
+/// server's streamed reply finishes calling the probe tool and refuses
+/// nothing, under the Responses API alone; neither another API's probe
+/// shape nor a Responses pass is one for another API (WO-066).
+#[test]
+fn a_responses_probe_is_read_in_its_own_shape_and_kept_apart() {
+    let _held = lock();
+    let responses = Model::of(
+        ENDPOINT,
+        "responses-pass",
+        ModelReasoning::ProviderDefault,
+        ModelApi::Responses,
+    )
+    .unwrap();
+    let probe = responses_probe("responses-pass");
+    let streamed_as = |tool: &str, refused: bool, end: &str| {
+        let item = json!({"type": "function_call", "id": "fc_1", "call_id": "call_1",
+                          "name": tool, "arguments": "{\"ready\":true}", "status": "completed"});
+        let refusal = json!({"type": "message", "id": "msg_1", "role": "assistant",
+                             "status": "completed",
+                             "content": [{"type": "refusal", "refusal": "No."}]});
+        let mut events = vec![
+            json!({"type": "response.created", "response": {"id": "r", "status": "in_progress", "output": []}}),
+            json!({"type": "response.output_item.added", "output_index": 0, "item": item}),
+            json!({"type": "response.output_item.done", "output_index": 0, "item": item}),
+        ];
+        if refused {
+            events.push(
+                json!({"type": "response.output_item.added", "output_index": 1,
+                               "item": {"type": "message", "id": "msg_1", "role": "assistant",
+                                        "status": "in_progress", "content": []}}),
+            );
+            events.push(json!({"type": "response.refusal.delta", "output_index": 1,
+                               "item_id": "msg_1", "content_index": 0, "delta": "No."}));
+            events.push(
+                json!({"type": "response.output_item.done", "output_index": 1,
+                               "item": refusal}),
+            );
+        }
+        let why = (end == "incomplete").then(|| json!({"reason": "max_output_tokens"}));
+        events.push(
+            json!({"type": format!("response.{end}"), "response": {"id": "r", "status": end,
+               "output": [], "incomplete_details": why,
+               "usage": {"input_tokens": 1, "output_tokens": 5}}}),
+        );
+        let body = events
+            .iter()
+            .fold(String::new(), |mut sent, event| {
+                let _ = write!(
+                    sent,
+                    "event: {}\ndata: {event}\n\n",
+                    event["type"].as_str().unwrap()
+                );
+                sent
+            })
+            .into_bytes();
+        // Each is a stream the agent reads, so a no-pass is for what it says.
+        assert!(hatchling_core::responses_stream::assemble(&body).is_ok());
+        EgressResponse {
+            status: 200,
+            headers: Vec::new(),
+            body,
+        }
+    };
+    let streamed = |tool: &str| streamed_as(tool, false, "completed");
+    // Another tool, a refusal beside the probe's call, a reply that didn't
+    // finish, or the chat-completions shape, is no pass.
+    note(&responses, &request(&probe), &streamed("other_tool"), 100);
+    note(
+        &responses,
+        &request(&probe),
+        &streamed_as(PROBE_TOOL, true, "completed"),
+        100,
+    );
+    note(
+        &responses,
+        &request(&probe),
+        &streamed_as(PROBE_TOOL, false, "incomplete"),
+        100,
+    );
+    note(
+        &responses,
+        &request(
+            &json!({"model": "responses-pass", "messages": [{"role": "user", "content": PROBE_INSTRUCTION}], "tools": [{"type": "function", "function": {"name": PROBE_TOOL}}], "max_tokens": 1}),
+        ),
+        &reply(200, &calling(PROBE_TOOL)),
+        100,
+    );
+    assert_eq!(passed(&responses, 100), None);
+    note(&responses, &request(&probe), &streamed(PROBE_TOOL), 100);
+    assert_eq!(passed(&responses, 100), Some(true));
+    // It isn't the same model's pass in another API, and a Responses
+    // probe is no pass for one spoken to in another.
+    let chat = model("responses-pass");
+    assert_eq!(passed(&chat, 100), None);
+    note(&chat, &request(&probe), &streamed(PROBE_TOOL), 100);
+    assert_eq!(passed(&chat, 100), None);
+    let messages = Model::of(
+        ENDPOINT,
+        "responses-pass",
+        ModelReasoning::ProviderDefault,
+        ModelApi::Messages,
+    )
+    .unwrap();
+    note(&messages, &request(&probe), &streamed(PROBE_TOOL), 100);
+    assert_eq!(passed(&messages, 100), None);
+}
+
 /// The relay notes a pass from what it forwarded and got back, under the
 /// thinking setting the run was launched with.
 #[test]
