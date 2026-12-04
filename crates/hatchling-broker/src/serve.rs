@@ -3778,8 +3778,9 @@ mod gate_scope_tests {
     }
 
     /// At a usage limit the owner set, a model call is refused before it
-    /// goes; what isn't a model call still goes, and under the limit the
-    /// model call does too. Nothing listens, so a call forwarded fails.
+    /// goes, however its path ends (#1008); what isn't a model call still
+    /// goes, and under the limit the model call does too. Nothing listens,
+    /// so a call forwarded fails.
     #[test]
     fn a_model_call_at_the_owners_limit_is_refused_before_it_goes() {
         let port = std::net::TcpListener::bind("127.0.0.1:0")
@@ -3796,10 +3797,10 @@ mod gate_scope_tests {
         };
         let cell_id: CellId = "cell-limit".parse().unwrap();
         let mut pages = crate::egress_pages::Pages::default();
-        let call = || EgressOp::Egress {
+        let call_to = |path: &str| EgressOp::Egress {
             method: String::from("POST"),
             destination: destination.clone(),
-            path: String::from("/v1/chat/completions"),
+            path: path.to_owned(),
             headers: Vec::new(),
             body_b64: encode_secret(br#"{"model":"m","messages":[]}"#),
             surrogate_b64: proxy.mint_surrogate(1000, &destination, 60).unwrap(),
@@ -3835,18 +3836,21 @@ mod gate_scope_tests {
             },
             hatchling_scheduler::Timestamp::now().as_second(),
         );
+        let mut send = |op: &EgressOp| {
+            handle_egress_op(&proxy, &egress, op, &cell_id, 1000, &mut pages, &mut trail).unwrap()
+        };
         limit(14);
-        let refused = handle_egress_op(
-            &proxy,
-            &egress,
-            &call(),
-            &cell_id,
-            1000,
-            &mut pages,
-            &mut trail,
-        )
-        .unwrap();
-        assert_eq!(refused, EgressResult::Denied);
+        // A trailing slash is the same endpoint to the request policy, and
+        // to some servers: it's held to the limit too.
+        let paths = [
+            "/v1/chat/completions",
+            "/v1/chat/completions/",
+            "/v1/responses/",
+            "/v1/messages//",
+        ];
+        for path in paths {
+            assert_eq!(send(&call_to(path)), EgressResult::Denied, "{path}");
+        }
         // What isn't a model call still goes.
         let listing = EgressOp::Egress {
             method: String::from("GET"),
@@ -3857,30 +3861,19 @@ mod gate_scope_tests {
             surrogate_b64: proxy.mint_surrogate(1000, &destination, 60).unwrap(),
             staged: 0,
         };
-        let forwarded = handle_egress_op(
-            &proxy, &egress, &listing, &cell_id, 1000, &mut pages, &mut trail,
-        )
-        .unwrap();
-        assert_eq!(forwarded, EgressResult::EgressError);
+        assert_eq!(send(&listing), EgressResult::EgressError);
         // Under it, the model call goes again.
         limit(15);
-        let tried = handle_egress_op(
-            &proxy,
-            &egress,
-            &call(),
-            &cell_id,
-            1000,
-            &mut pages,
-            &mut trail,
-        )
-        .unwrap();
-        assert_eq!(tried, EgressResult::EgressError);
+        assert_eq!(
+            send(&call_to("/v1/chat/completions")),
+            EgressResult::EgressError
+        );
         // The session's trail holds the refusal, and no call answered.
         assert!(matches!(
             trail.summary(),
             Some(hatchling_core::SubagentEvent::RunSummary {
                 model_calls: 0,
-                model_calls_refused: 1,
+                model_calls_refused: 4,
                 ..
             })
         ));
