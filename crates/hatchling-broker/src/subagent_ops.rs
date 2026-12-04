@@ -172,7 +172,6 @@ pub fn child_config(
         // How hard its model thinks: as its parent's run was told, or, in a
         // session where scheduling is on, as the owner chose (WO-063).
         model_reasoning: crate::model_choice::server(&parent.scheduler).reasoning,
-        model_context_window: None,
         subagent_depth: parent.scheduler.subagent_depth.saturating_add(1),
         // A child's model calls are the owner's usage too.
         usage: parent.scheduler.usage.clone(),
@@ -803,6 +802,43 @@ mod tests {
         let child = child_config(&parent, &[], "run-model", socket);
         assert_eq!(child.scheduler.model_reasoning, High);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A run's own session names its model's window, as its launch scopes
+    /// it, so a subagent it asks for is told the window of the model it
+    /// calls. A child's session names none: it's the last level (#1000).
+    #[test]
+    fn a_runs_subagent_is_told_its_models_window() {
+        let mut broker = config();
+        broker.scheduler.model_endpoint = Some(String::from("http://localhost:11434/v1"));
+        broker.scheduler.model_name = Some(String::from("windowed"));
+        broker.scheduler.model_reasoning = hatchling_core::ModelReasoning::ProviderDefault;
+        broker.scheduler.model_context_window = Some(65536);
+        let request = RunRequest {
+            schedule_id: String::from("run-window"),
+            task: String::from("t"),
+            grants: Vec::new(),
+            due: Timestamp::UNIX_EPOCH,
+            missed: false,
+            channel: String::new(),
+            depth: 0,
+            event: None,
+            space: None,
+            feed: None,
+            chat: true,
+            history: Vec::new(),
+            earlier: Vec::new(),
+            records: Vec::new(),
+        };
+        let socket: SocketPath = "/tmp/hatchling-child/broker.sock".parse().unwrap();
+        let run = scoped_config(&broker, &request, "run-window", socket.clone());
+        assert_eq!(run.scheduler.model_context_window, Some(65536));
+        assert_eq!(
+            child_run(&run, "t", 3, &[]).model_context_window,
+            Some(65536)
+        );
+        let child = child_config(&run, &[], "child-window", socket);
+        assert_eq!(child.scheduler.model_context_window, None);
     }
 
     #[test]
