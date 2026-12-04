@@ -49,6 +49,8 @@ jobs:
             [ "$attempt" = 3 ] && exit 1
             sleep 15
           done
+      - name: Keep the browser's packages for the next run
+        uses: ./.github/actions/browser-debs-save
       # Every browser suite runs on Playwright's own pinned Chromium. The
       # suites honour CHROMIUM_PATH first; without it they would pick up the
       # runner's system chromium, a different build that closed during the

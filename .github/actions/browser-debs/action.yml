@@ -1,9 +1,9 @@
 name: The browser's packages, kept
 description: >-
   Restores the .deb files apt fetched for Playwright's browsers on an
-  earlier run of this runner image, and saves them at the job's end when
-  none were kept for it. scripts/ci-browser-debs.sh installs from them
-  (#990). A cache is written only from its own branch, and apt checks
+  earlier run of this runner image (#990). scripts/ci-browser-debs.sh
+  installs from them, and .github/actions/browser-debs-save keeps what it
+  fetched. A cache is written only from its own branch, and apt checks
   every kept file against its signed index before using it.
 inputs:
   targets:
@@ -21,9 +21,11 @@ runs:
         # requirements name Playwright's, and so its package list.
         targets=$(echo "$TARGETS" | tr ' ' '+')
         playwright=$(sha256sum "$GITHUB_WORKSPACE/frontend/tests/e2e/requirements.txt" | cut -c1-16)
-        echo "key=browser-debs-${ImageOS:-none}-${ImageVersion:-none}-$targets-$playwright" >> "$GITHUB_OUTPUT"
-        echo "BROWSER_DEBS=$RUNNER_TEMP/browser-debs" >> "$GITHUB_ENV"
-    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        {
+          echo "BROWSER_DEBS=$RUNNER_TEMP/browser-debs"
+          echo "BROWSER_DEBS_KEY=browser-debs-${ImageOS:-none}-${ImageVersion:-none}-$targets-$playwright"
+        } >> "$GITHUB_ENV"
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: ${{ runner.temp }}/browser-debs
-        key: ${{ steps.key.outputs.key }}
+        path: ${{ env.BROWSER_DEBS }}
+        key: ${{ env.BROWSER_DEBS_KEY }}
