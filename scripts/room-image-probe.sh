@@ -100,6 +100,8 @@ import socket
 import stat
 import subprocess
 import sys
+import tempfile
+import time
 
 root, artifacts = map(Path, sys.argv[1:])
 path = "/usr/local/libexec/hatchling-room"
@@ -117,29 +119,55 @@ assert len(entries) == 1 and entries[0]["type"] == "application"
 assert entries[0]["hashes"] == [{"alg": "SHA-256", "content": digest}]
 
 peer, endpoint = socket.socketpair()
-with peer, endpoint:
+# The supervisor's stderr is kept, and printed with its exit status if it
+# fails to say it's ready or to exit cleanly (#1002).
+with peer, endpoint, tempfile.TemporaryFile() as log:
     fd = endpoint.fileno()
+    started = time.monotonic()
     process = subprocess.Popen(
         ["unshare", "--pid", "--fork", "--kill-child", "bash", "-c",
          'fd=$1; shift; exec 3<&"$fd"; if [[ $fd != 3 ]]; then exec {fd}<&-; fi; '
          'setpriv --no-new-privs chroot --userspec=65534:65534 --groups="" "$@"; status=$?; exit "$status"',
          "room-image-probe", str(fd), str(root), path],
         env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"},
-        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log,
         pass_fds=(fd,),
     )
+
+    def failed(why):
+        if process.poll() is None:
+            process.kill()
+        status = process.wait()
+        log.seek(0)
+        text = log.read().decode(errors="replace").rstrip()
+        print(f"Supervisor failed after {time.monotonic() - started:.3f} s: {why}; "
+              f"exit status {status}", file=sys.stderr)
+        print("Supervisor stderr:" + (f"\n{text}" if text else " (empty)"), file=sys.stderr)
+        sys.exit(1)
+
     try:
         endpoint.close()
         peer.settimeout(4)
-        with peer.makefile("rb") as frames:
-            assert frames.read(9) == b"\0\0\0\x05ready"
+        try:
+            with peer.makefile("rb") as frames:
+                frame = frames.read(9)
+        except TimeoutError:
+            failed("no ready frame within 4 s")
+        ready = time.monotonic() - started
+        if frame != b"\0\0\0\x05ready":
+            failed(f"its first frame was {frame!r}, not ready")
         peer.close()
-        assert process.wait(timeout=4) == 0
+        try:
+            status = process.wait(timeout=4)
+        except subprocess.TimeoutExpired:
+            failed("it did not exit within 4 s of its socket closing")
+        if status != 0:
+            failed("it exited unsuccessfully")
     finally:
         if process.poll() is None:
             process.kill()
             process.wait()
-print(f"Supervisor ready and both inventories match SHA-256 {digest}")
+print(f"Supervisor ready in {ready * 1000:.1f} ms and both inventories match SHA-256 {digest}")
 PY
 umount "$tmp/mount/dev"
 dev_mounted=false
