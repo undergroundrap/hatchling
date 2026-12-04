@@ -1,6 +1,6 @@
 # WO-066: OpenAI and Anthropic keys, as easily as OpenRouter
 
-**Status:** QUEUED
+**Status:** IN-PROGRESS
 **Area:** `crates/hatchling-egress` (the request check, the policy, the reply scrub), `crates/hatchling-core` (a Messages stream assembler), `crates/hatchling-model` (a Messages provider, OpenAI's own fields), `crates/hatchling-agent` (choosing the provider), `crates/hatchling-broker` (settings, presets, usage, the trace's readers), `scripts/install.sh`, `scripts/get.sh`, `installer/windows/`, `frontend/` (Settings), `docs/`
 **Issue:** [#534](https://github.com/undergroundrap/hatchling/issues/534)
 **Trust boundary:** yes <!-- a new credential header, a new reply shape the scrub must read, and paid keys an injected run could spend -->
