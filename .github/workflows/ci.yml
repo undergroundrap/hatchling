@@ -113,15 +113,16 @@ jobs:
       # they were measured with, Chrome for Testing 143.0.7499.4, fetched
       # from its own release and checked against its SHA-256
       # (scripts/fetch-test-browser.sh), with its libraries.
+      - name: Keep the browser's packages
+        uses: ./.github/actions/browser-debs
+        with:
+          targets: chromium-headless-shell
       - name: Install the pinned headless Chromium
         run: |
           python3 -m venv "$RUNNER_TEMP/browser-venv"
           "$RUNNER_TEMP/browser-venv/bin/python" -m pip install -r frontend/tests/e2e/requirements.txt
           # The browser's system libraries, from apt.
-          # The runner image's Microsoft apt source is unused here and
-          # sometimes answers 403, which fails apt's update (#761).
-          sudo find /etc/apt/sources.list.d -maxdepth 1 -name 'microsoft*' -print -delete
-          "$RUNNER_TEMP/browser-venv/bin/python" -m playwright install-deps chromium-headless-shell
+          bash scripts/ci-browser-debs.sh "$RUNNER_TEMP/browser-venv/bin/python" chromium-headless-shell
           shell=$(bash scripts/fetch-test-browser.sh "$RUNNER_TEMP/browser")
           echo "HATCHLING_TEST_BROWSER=$shell" >> "$GITHUB_ENV"
 
@@ -236,14 +237,15 @@ jobs:
       # The browser cells' suites run the gate's pinned headless Chromium.
       # Run as root, the broker reads it as its own user and the cells as
       # theirs: it goes where both can, not under the runner's home.
+      - name: Keep the browser's packages
+        uses: ./.github/actions/browser-debs
+        with:
+          targets: chromium-headless-shell
       - name: Install the pinned headless Chromium
         run: |
           python3 -m venv "$RUNNER_TEMP/browser-venv"
           "$RUNNER_TEMP/browser-venv/bin/python" -m pip install -r frontend/tests/e2e/requirements.txt
-          # The runner image's Microsoft apt source is unused here and
-          # sometimes answers 403, which fails apt's update (#761).
-          sudo find /etc/apt/sources.list.d -maxdepth 1 -name 'microsoft*' -print -delete
-          "$RUNNER_TEMP/browser-venv/bin/python" -m playwright install-deps chromium-headless-shell
+          bash scripts/ci-browser-debs.sh "$RUNNER_TEMP/browser-venv/bin/python" chromium-headless-shell
           shell=$(bash scripts/fetch-test-browser.sh "$RUNNER_TEMP/browser")
           sudo cp -r "$(dirname "$shell")" /opt/
           sudo chmod -R a+rX /opt/chrome-headless-shell-linux64
@@ -441,14 +443,15 @@ jobs:
       - name: Check the connected room-disk proof's guards
         run: python3 -m unittest discover -s scripts -p 'test_room_disk_app.py' -v
 
+      - name: Keep the browser's packages
+        uses: ./.github/actions/browser-debs
+        with:
+          targets: chromium
       - name: Install a browser for the installed app
         run: |
           python3 -m venv "$RUNNER_TEMP/room-app-venv"
           "$RUNNER_TEMP/room-app-venv/bin/python" -m pip install -r frontend/tests/e2e/requirements.txt
-          # The runner image's Microsoft apt source is unused here and
-          # sometimes answers 403, which fails apt's update (#761).
-          sudo find /etc/apt/sources.list.d -maxdepth 1 -name 'microsoft*' -print -delete
-          timeout -k 10 600 "$RUNNER_TEMP/room-app-venv/bin/python" -m playwright install-deps chromium
+          bash scripts/ci-browser-debs.sh "$RUNNER_TEMP/room-app-venv/bin/python" chromium
           timeout -k 10 300 "$RUNNER_TEMP/room-app-venv/bin/python" -m playwright install chromium
 
       - name: The real room disk is shown in the connected app
@@ -750,6 +753,10 @@ jobs:
       - name: Check quickstart runner
         run: python3 -m unittest discover -s scripts -p 'test_readme_quickstart.py' -v
 
+      - name: Keep the browser's packages
+        uses: ./.github/actions/browser-debs
+        with:
+          targets: chromium
       - name: Install a browser for the app
         run: |
           python3 -m venv "$RUNNER_TEMP/app-venv"
@@ -757,10 +764,7 @@ jobs:
           # The system libraries, from apt, once. Then the browsers: their download
           # has hung for 20 minutes at a time, so each try is bounded, killed
           # outright if it lingers, and a stuck one is tried again.
-          # The runner image's Microsoft apt source is unused here and
-          # sometimes answers 403, which fails apt's update (#761).
-          sudo find /etc/apt/sources.list.d -maxdepth 1 -name 'microsoft*' -print -delete
-          "$RUNNER_TEMP/app-venv/bin/python" -m playwright install-deps chromium
+          bash scripts/ci-browser-debs.sh "$RUNNER_TEMP/app-venv/bin/python" chromium
           for attempt in 1 2 3; do
             timeout -k 10 300 "$RUNNER_TEMP/app-venv/bin/python" -m playwright install chromium && break
             [ "$attempt" = 3 ] && exit 1
@@ -823,6 +827,10 @@ jobs:
         with:
           node-version: '22'
 
+      - name: Keep the browser's packages
+        uses: ./.github/actions/browser-debs
+        with:
+          targets: chromium chromium-headless-shell
       - name: Install the pinned headless Chromium, and a browser for the app
         run: |
           python3 -m venv "$RUNNER_TEMP/app-venv"
@@ -830,10 +838,7 @@ jobs:
           # The system libraries, from apt, once. Then the browsers: their download
           # has hung for 20 minutes at a time, so each try is bounded, killed
           # outright if it lingers, and a stuck one is tried again.
-          # The runner image's Microsoft apt source is unused here and
-          # sometimes answers 403, which fails apt's update (#761).
-          sudo find /etc/apt/sources.list.d -maxdepth 1 -name 'microsoft*' -print -delete
-          "$RUNNER_TEMP/app-venv/bin/python" -m playwright install-deps chromium chromium-headless-shell
+          bash scripts/ci-browser-debs.sh "$RUNNER_TEMP/app-venv/bin/python" chromium chromium-headless-shell
           for attempt in 1 2 3; do
             timeout -k 10 300 "$RUNNER_TEMP/app-venv/bin/python" -m playwright install chromium && break
             [ "$attempt" = 3 ] && exit 1
@@ -998,6 +1003,10 @@ jobs:
           cargo test --locked -p hatchling-broker --lib -- subordinate harness_tree::
           cargo test --locked -p hatchling-broker --test cell_boundary --test harness -- subordinate
 
+      - name: Keep the browser's packages
+        uses: ./.github/actions/browser-debs
+        with:
+          targets: chromium
       - name: Install a browser for the app
         run: |
           python3 -m venv "$RUNNER_TEMP/app-venv"
@@ -1005,10 +1014,7 @@ jobs:
           # The system libraries, from apt, once. Then the browsers: their download
           # has hung for 20 minutes at a time, so each try is bounded, killed
           # outright if it lingers, and a stuck one is tried again.
-          # The runner image's Microsoft apt source is unused here and
-          # sometimes answers 403, which fails apt's update (#761).
-          sudo find /etc/apt/sources.list.d -maxdepth 1 -name 'microsoft*' -print -delete
-          "$RUNNER_TEMP/app-venv/bin/python" -m playwright install-deps chromium
+          bash scripts/ci-browser-debs.sh "$RUNNER_TEMP/app-venv/bin/python" chromium
           for attempt in 1 2 3; do
             timeout -k 10 300 "$RUNNER_TEMP/app-venv/bin/python" -m playwright install chromium && break
             [ "$attempt" = 3 ] && exit 1
