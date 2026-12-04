@@ -18238,6 +18238,13 @@
           "minimum": 0,
           "type": "integer"
         },
+        "cost_micro_usd": {
+          "default": 0,
+          "description": "What the day's calls to providers that charge cost, in millionths\nof a dollar, at the prices when each was counted (WO-066).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "date": {
           "description": "The day, `YYYY-MM-DD` on this machine's clock.",
           "type": "string"
@@ -18304,6 +18311,13 @@
           "minimum": 0,
           "type": "integer"
         },
+        "cost_micro_usd": {
+          "default": 0,
+          "description": "What its calls to providers that charge cost, in millionths of a\ndollar, at the prices when each was counted (WO-066).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "input_tokens": {
           "description": "Tokens the model read.",
           "format": "uint64",
@@ -18319,6 +18333,11 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "unlisted": {
+          "default": false,
+          "description": "Whether any of its calls was priced at the dearest listed price for\nwant of its own: a model not on the list, or an `OpenRouter` reply\nthat didn't say its cost.",
+          "type": "boolean"
         }
       },
       "required": [
@@ -18353,6 +18372,11 @@
             "$ref": "#/$defs/UsageModel"
           },
           "type": "array"
+        },
+        "prices_of": {
+          "default": "",
+          "description": "When the prices the broker counts costs at were read, `YYYY-MM-DD`\n(WO-066).",
+          "type": "string"
         },
         "spent": {
           "$ref": "#/$defs/UsageSpent",
@@ -18790,7 +18814,7 @@
       "frontend_newer": "frontend v{frontend} needs broker ≥ v{frontend}; broker is v{backend} — restart the broker to update"
     },
     "session_protocol": 40,
-    "ui_schema_version": 31
+    "ui_schema_version": 32
   },
   "x-roots": {
     "ActivityEvent": {

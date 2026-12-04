@@ -14,12 +14,18 @@ export interface UsageDay {
     readonly outputTokens: number;
     /** Calls whose reply reported no usage, so their tokens aren't counted. */
     readonly unreported: number;
+    /** What its calls to providers that charge cost, in millionths of a dollar (WO-066). */
+    readonly costMicroUsd: number;
 }
 export interface UsageModel {
     readonly model: string;
     readonly calls: number;
     readonly inputTokens: number;
     readonly outputTokens: number;
+    /** What its calls cost, in millionths of a dollar. */
+    readonly costMicroUsd: number;
+    /** Whether a call was counted at its provider's dearest price, for want of the model's own. */
+    readonly unlisted: boolean;
 }
 /** The most tokens the owner allows, read and written together: `null` is no limit. */
 export interface UsageLimits {
@@ -44,6 +50,8 @@ export interface Usage {
     readonly models: readonly UsageModel[];
     readonly limits: UsageLimits;
     readonly spent: UsageSpent;
+    /** When the prices costs are counted at were read, `YYYY-MM-DD`; empty from a broker that counts none. */
+    readonly pricesOf: string;
 }
 /** What filled a prompt (WO-056): the broker's split of the model server's count, by size. */
 export interface ContextParts {

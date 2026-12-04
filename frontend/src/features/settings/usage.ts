@@ -1,12 +1,12 @@
 // Settings' Usage, connected to Hatchling: what the model really did, as the
 // broker counted it, against the limits the owner set. Today and this month are
 // meters when a limit is set; each of the last seven days is a bar, scaled to the
-// busiest; the week's total is written out, and each model's share. The limits
-// form sets both at once.
+// busiest; the week's total is written out, and each model's share. What paid
+// calls cost is written beside their tokens. The limits form sets both at once.
 import type { AppContext } from '../../app/context.js';
 import { h, valueOf } from '../../components/dom.js';
 import { field } from '../../components/ui.js';
-import type { ContextUse, Usage, UsageDay, UsageLimits, UsagePort } from '../../session/usage.js';
+import type { ContextUse, Usage, UsageDay, UsageLimits, UsageModel, UsagePort } from '../../session/usage.js';
 const COMPACT = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 });
 /** `n` tokens or calls, short: 48.2K, 1.3M. */
 /** The least of a model on the CPU worth telling the owner of: under it, the slowdown can’t be felt. */
@@ -28,6 +28,18 @@ const tokensOf = (day: {
     readonly inputTokens: number;
     readonly outputTokens: number;
 }): number => day.inputTokens + day.outputTokens;
+/**
+ * A cost kept in millionths of a dollar, in dollars and cents: rounded up, so
+ * it never says less than was spent; under a cent says so.
+ */
+export function dollars(microUsd: number): string {
+    if (microUsd <= 0)
+        return '$0.00';
+    if (microUsd < 10000)
+        return 'under $0.01';
+    const cents = Math.ceil(microUsd / 10000);
+    return `$${(cents / 100).toLocaleString('en', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
 /** The day `date` (`YYYY-MM-DD`) as a short weekday, read at noon so no clock change moves it. */
 export function weekday(date: string): string {
     const at = new Date(`${date}T12:00:00`);
@@ -35,11 +47,12 @@ export function weekday(date: string): string {
 }
 /** One line of what a span of days added up to. */
 export function summary(days: readonly UsageDay[]): string {
-    const total = days.reduce((sum, day) => ({ calls: sum.calls + day.calls, inputTokens: sum.inputTokens + day.inputTokens, outputTokens: sum.outputTokens + day.outputTokens, unreported: sum.unreported + day.unreported }), { calls: 0, inputTokens: 0, outputTokens: 0, unreported: 0 });
+    const total = days.reduce((sum, day) => ({ calls: sum.calls + day.calls, inputTokens: sum.inputTokens + day.inputTokens, outputTokens: sum.outputTokens + day.outputTokens, unreported: sum.unreported + day.unreported, costMicroUsd: sum.costMicroUsd + day.costMicroUsd }), { calls: 0, inputTokens: 0, outputTokens: 0, unreported: 0, costMicroUsd: 0 });
     if (total.calls === 0)
         return 'No model calls.';
+    const cost = total.costMicroUsd > 0 ? ` · ${dollars(total.costMicroUsd)}` : '';
     const unreported = total.unreported ? ` · ${plural(total.unreported, 'call', 'calls')} didn’t report usage` : '';
-    return `${plural(total.calls, 'model call', 'model calls')} · ${compact(total.inputTokens)} read · ${compact(total.outputTokens)} written${unreported}`;
+    return `${plural(total.calls, 'model call', 'model calls')} · ${compact(total.inputTokens)} read · ${compact(total.outputTokens)} written${cost}${unreported}`;
 }
 /** The most a limit may be, as the broker keeps it. */
 const MAX_LIMIT = 1e15;
@@ -108,7 +121,8 @@ function bars(days: readonly UsageDay[]): HTMLElement {
     const chart = h('div', { class: 'usage-days', role: 'img', 'aria-label': `Tokens each day, the last ${days.length} days` });
     [...days].reverse().forEach((day, at, all) => {
         const tokens = tokensOf(day);
-        const label = `${weekday(day.date)} ${day.date}: ${plural(tokens, 'token', 'tokens')}, ${plural(day.calls, 'model call', 'model calls')}`;
+        const cost = day.costMicroUsd > 0 ? `, ${dollars(day.costMicroUsd)}` : '';
+        const label = `${weekday(day.date)} ${day.date}: ${plural(tokens, 'token', 'tokens')}, ${plural(day.calls, 'model call', 'model calls')}${cost}`;
         const height = tokens === 0 ? 0 : Math.max(4, Math.round((tokens / busiest) * 100));
         chart.append(h('div', { class: `usage-day${at === all.length - 1 ? ' today' : ''}`, title: label }, h('span', { class: 'usage-track' }, h('span', { class: 'usage-bar', style: `height: ${height}%` })), h('span', { class: 'usage-day-label' }, at === all.length - 1 ? 'Today' : weekday(day.date))));
     });
@@ -126,9 +140,33 @@ function counted(usage: Usage): HTMLElement[] {
     ];
     if (usage.models.length) {
         const share = (tokens: number): string => (weekTokens ? `${Math.round((tokens / weekTokens) * 100)}%` : plural(0, 'token', 'tokens'));
-        parts.push(h('ul', { class: 'usage-models' }, ...usage.models.map(model => h('li', { class: 'split-row' }, h('span', {}, model.model), h('span', { class: 'muted' }, `${share(tokensOf(model))} · ${plural(model.calls, 'call', 'calls')}`)))));
+        parts.push(h('ul', { class: 'usage-models' }, ...usage.models.map(model => h('li', { class: 'split-row' }, h('span', {}, model.model), h('span', { class: 'muted' }, modelLine(model, share(tokensOf(model))))))));
+        const unlisted = unlistedNote(usage.models);
+        if (unlisted !== null)
+            parts.push(h('p', { class: 'usage-note' }, unlisted));
     }
     return parts;
+}
+/** A model's line: its share of the tokens, its calls, and what they cost when they cost anything. */
+export function modelLine(model: UsageModel, share: string): string {
+    const cost = model.costMicroUsd > 0 ? ` · ${dollars(model.costMicroUsd)}` : '';
+    return `${share} · ${plural(model.calls, 'call', 'calls')}${cost}`;
+}
+/** What the owner is told of models priced at their provider's dearest, for want of their own price. */
+export function unlistedNote(models: readonly UsageModel[]): string | null {
+    const names = models.filter(model => model.unlisted).map(model => model.model);
+    if (names.length === 0)
+        return null;
+    const one = names.length === 1;
+    return `Hatchling had no price for ${one ? 'a call' : 'calls'} to ${names.join(', ')}: the model isn’t on its price list, or OpenRouter didn’t say what it charged. ${one ? 'It was' : 'They were'} counted at the dearest listed price, so what you’re billed may be less.`;
+}
+/** Where the costs come from, when any call cost anything: the price list's date, or OpenRouter's own word. */
+export function costNote(usage: Usage): string | null {
+    if (!usage.days.some(day => day.costMicroUsd > 0) || usage.pricesOf === '')
+        return null;
+    const at = new Date(`${usage.pricesOf}T12:00:00`);
+    const date = Number.isNaN(at.getTime()) ? usage.pricesOf : at.toLocaleDateString('en', { day: 'numeric', month: 'long', year: 'numeric' });
+    return `Costs are worked out when each call is counted: at OpenAI’s and Anthropic’s list prices as this version of Hatchling has them (of ${date}), and at what OpenRouter says it charged.`;
 }
 /** The Usage section, from what `ctx`'s usage port last read; `refresh` draws Settings again. */
 export function liveUsage(ctx: AppContext, refresh: () => void): HTMLElement {
@@ -142,7 +180,7 @@ export function liveUsage(ctx: AppContext, refresh: () => void): HTMLElement {
     else if (!state.usage.counted)
         group.append(h('p', {}, 'Hatchling counts model usage when scheduling is on (HATCHLING_SCHEDULER_DIR): every chat runs on it.'));
     else
-        group.append(...counted(state.usage), h('p', { class: 'usage-note' }, 'Counted by Hatchling from what your model server reports with each reply: chats, scheduled work and subagents. A call whose server reports no usage counts nothing toward a limit.'));
+        group.append(...counted(state.usage), h('p', { class: 'usage-note' }, ['Counted by Hatchling from what your model server reports with each reply: chats, scheduled work and subagents. A call whose server reports no usage counts nothing toward a limit.', costNote(state.usage)].filter(Boolean).join(' ')));
     const section = h('section', { class: 'general-section' }, h('h3', {}, 'Usage'), group);
     if (port && state?.kind === 'read' && state.usage.counted)
         section.append(h('h3', {}, 'Limits'), h('div', { class: 'settings-group usage-group' }, limitsForm(ctx, port, state.usage.limits, refresh)));

@@ -2,7 +2,7 @@
 // generated from hatchling-core by `cargo run -p hatchling-dev -- protocol-schema --write`.
 // Do not edit: regenerate with `npm run protocol:generate`. `npm run protocol:check` fails on drift.
 /** The frontend protocol version this build speaks. */
-export const UI_SCHEMA_VERSION = 31;
+export const UI_SCHEMA_VERSION = 32;
 /** The broker session protocol version the schema was generated at. */
 export const SESSION_PROTOCOL_VERSION = 40;
 /** The mismatch sentence when this frontend is the newer side. */
@@ -7401,6 +7401,11 @@ export type UsageDay = {
      */
     readonly calls: number;
     /**
+     * What the day's calls to providers that charge cost, in millionths
+     * of a dollar, at the prices when each was counted (WO-066).
+     */
+    readonly cost_micro_usd?: number;
+    /**
      * The day, `YYYY-MM-DD` on this machine's clock.
      */
     readonly date: string;
@@ -7442,6 +7447,11 @@ export type UsageModel = {
      */
     readonly calls: number;
     /**
+     * What its calls to providers that charge cost, in millionths of a
+     * dollar, at the prices when each was counted (WO-066).
+     */
+    readonly cost_micro_usd?: number;
+    /**
      * Tokens the model read.
      */
     readonly input_tokens: number;
@@ -7453,6 +7463,12 @@ export type UsageModel = {
      * Tokens the model wrote.
      */
     readonly output_tokens: number;
+    /**
+     * Whether any of its calls was priced at the dearest listed price for
+     * want of its own: a model not on the list, or an `OpenRouter` reply
+     * that didn't say its cost.
+     */
+    readonly unlisted?: boolean;
 };
 /**
  * The model usage the broker counted, as the model server reported it
@@ -7477,6 +7493,11 @@ export type UsageReport = {
      * Each model's use over those days, the most tokens first.
      */
     readonly models: readonly (UsageModel)[];
+    /**
+     * When the prices the broker counts costs at were read, `YYYY-MM-DD`
+     * (WO-066).
+     */
+    readonly prices_of?: string;
     /**
      * The tokens counted against those limits.
      */

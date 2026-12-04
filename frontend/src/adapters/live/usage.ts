@@ -21,10 +21,11 @@ const NOT_SET: Readonly<Record<ActionRefusal, string>> = {
 export function usageOf(report: UsageReport): Usage {
     return {
         counted: report.counted,
-        days: report.days.map(day => ({ date: day.date, calls: day.calls, inputTokens: day.input_tokens, outputTokens: day.output_tokens, unreported: day.unreported })),
-        models: report.models.map(model => ({ model: model.model, calls: model.calls, inputTokens: model.input_tokens, outputTokens: model.output_tokens })),
+        days: report.days.map(day => ({ date: day.date, calls: day.calls, inputTokens: day.input_tokens, outputTokens: day.output_tokens, unreported: day.unreported, costMicroUsd: day.cost_micro_usd ?? 0 })),
+        models: report.models.map(model => ({ model: model.model, calls: model.calls, inputTokens: model.input_tokens, outputTokens: model.output_tokens, costMicroUsd: model.cost_micro_usd ?? 0, unlisted: model.unlisted ?? false })),
         limits: { daily: report.limits.daily_tokens ?? null, monthly: report.limits.monthly_tokens ?? null },
         spent: { today: report.spent.today, month: report.spent.month, monthOf: report.spent.month_of },
+        pricesOf: report.prices_of ?? '',
     };
 }
 /** How long a burst of run summaries is gathered before the composer repaints: a replay's arrive together. */
