@@ -119,7 +119,11 @@ See [TEMPLATE.md](TEMPLATE.md#gates). It changes the egress request check, the c
 
 ## Evidence
 
-Filled in at close.
+Each slice's record, as it lands. The acceptance criteria are ticked against them at close.
+
+- Slice 1, the wire: [wo066-slice1-wire.md](../evidence/wo066-slice1-wire.md).
+- Slice 2, first part, the Messages provider: [wo066-slice2a-messages-provider.md](../evidence/wo066-slice2a-messages-provider.md).
+- Slice 2, second part, the setting that chooses it, end to end: [wo066-slice2b-model-api.md](../evidence/wo066-slice2b-model-api.md).
 
 ## Notes
 
