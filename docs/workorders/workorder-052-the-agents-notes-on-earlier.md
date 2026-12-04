@@ -43,11 +43,19 @@ Three things don't change:
 | Telephone drift: notes rewritten from notes, each version a little further off | Each version is kept, and the owner can see what each change replaced and roll back to an earlier version. |
 | The writer invents a detail no exchange held | Each line of the notes names the exchanges it came from, which the broker checks are ones the writer was given. A claim can be traced to what was said, and a line naming none is refused. |
 | Stale notes contradict the owner's recent words | Verbatim wins, by order and by statement: the notes come before the exchanges, under a header saying that what the owner said since overrides them. |
+| The notes launder what the run read: exchanges that read from outside become notes that look clean | The conversation's marks aren't the notes' to clear. The taint memory reads (WO-057) and what a site card says the run had read (WO-065) stay on the conversation after its exchanges become notes. Only New conversation clears them. |
+| Notes are rewritten again and again without freeing room (thrashing), each run paying for a notes run | At most one notes run per exchange kept. When the history still doesn't fit after it, the bounds drop as #595 does, and the owner is told what takes the room: pins, *earlier* or the notes. |
 
 ## Scope
 
 **In scope:**
-- **When.** The notes are written only when keeping a new exchange would drop older answers. Until a conversation outgrows its window, nothing changes.
+- **A working size, apart from the window.** The history is sized to a working size, not to the most the model's window holds. A frontier model's 1M window is a ceiling paid for on every turn, and models answer worse with what matters buried deep in a long context. So the bounds (#595) are taken from the working size:
+  - it is per model, with an automatic default, and the owner can change it in Settings;
+  - it is never more than the window; on a small local model the two are usually the same;
+  - the default comes from WO-045's bench, run at a few sizes and compared on quality, cost and time, never from another product's number;
+  - the context meter (WO-056) measures against it, and shows the window beside it;
+  - a run started by another run (the notes run, a child) may be given a smaller working size, never a larger one.
+- **When.** The notes are written only when keeping a new exchange would drop older answers. Until a conversation outgrows its working size, nothing changes.
 - **The notes writer.** A run of its own kind, in a cell like every run, with no tools. It's given the current notes and the exchanges about to go, and asked for the new notes:
   - what was decided, and what superseded what;
   - what was built or done, and where;
@@ -63,12 +71,15 @@ Three things don't change:
 - **Verbatim wins.** The notes are given before the exchanges, and their header says that what the owner said since overrides them.
 - **Memory agrees.** When the notes record a decision that contradicts an item the owner kept in memory, the agent is prompted to propose a correction to that item (WO-048). Neither silently overrides the other.
 - **Activity** records each notes run: its size, and what it replaced.
+- **Marks stay.** Notes don't clear what the conversation had read from outside. Its taint (WO-057) and the mark a site card shows (WO-065) stay until New conversation.
+- **No thrashing.** At most one notes run per exchange kept. If the history still doesn't fit, the bounds drop as #595's do, and the owner is told what takes the room.
 
 **Not in scope:**
 - Summarizing the owner's words while they still fit.
 - Notes on runs with nobody there: a schedule's or hook's run has no conversation.
 - Memory. WO-048's items are kept by the owner's approval, and the notes are not memory: they're the conversation's working record, and they go with it. WO-048 and this are designed together so the two don't disagree. A fact the owner wants kept beyond the conversation goes to memory.
 - A different model for the notes. They use the chat's model.
+- What a single run drops from its own context while it works. The working size bounds it too, but what goes first there is #816's: reads the run never used.
 
 ## Acceptance criteria
 
@@ -84,6 +95,10 @@ Three things don't change:
 - [ ] Each version of the notes is kept, and rolling back gives the next run the earlier version. A store test covers both.
 - [ ] A version with a line that names no exchange, or one the writer wasn't given, is refused, and the last version stands. A test plants each.
 - [ ] WO-045 has fixtures for compaction: a decision reversed before it was compacted is recalled as reversed, a pinned constraint survives, and a planted line stays the agent's.
+- [ ] The history is sized to the working size, never the window: a test sets a working size below the window and finds the notes run at the working size. A working size above the window is refused, and a child run's can't be larger than its parent's.
+- [ ] WO-045's bench runs the same conversations at a few working sizes, and the default is the one it supports: quality, cost and time are in the evidence.
+- [ ] A conversation that read from outside is still marked after its exchanges become notes: a test reads the taint and a site card's mark after a notes run, and after a restart.
+- [ ] A history that still doesn't fit after a notes run gets no second notes run for that exchange, and the owner is told what takes the room. A test fills the pins to do it.
 - [ ] Each new guard fails its test when removed.
 
 ## Gates
@@ -99,4 +114,5 @@ Filled in at close.
 - **Order:** v0.11.0, designed with WO-048, before WO-045, so the evaluation harness measures conversations with notes. The design and threat model above are approved by the maintainer before any code, as WO-046's were.
 - **Why the agent's role, not the owner's:** a planted line written as the agent's own note is weighed as the agent's past judgment. The same line in the owner's role would be weighed as an instruction. The notes stay where the agent's answers already were: what it said, not what it was told.
 - **Why the owner sees them:** an agent's summary is usually invisible. Here it's shown in the chat as it's given, so the owner can correct anything wrong or planted before the next run reads it.
+- **Working size, added 2026-12-03,** for the maintainer's approval with the rest of the design. Claude Code moved its own automatic compaction on 1M models to about 400K in 2.1.334. Hatchling's default is measured on its own bench instead, and a model's window stays a ceiling, not a target.
 - **Cost:** one model call each time answers would drop, and the notes' tokens on each turn, against the far larger history they replace. Prompt caching (#661) makes resending them cheap where the provider has it.
