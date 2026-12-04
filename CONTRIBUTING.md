@@ -47,6 +47,7 @@ tracking, review, the CLA, changelog entries and branch hygiene.
 git clone https://github.com/undergroundrap/hatchling
 cd hatchling
 cargo install cargo-deny --version 0.20.2 --locked
+cargo install cargo-nextest --version 0.9.152 --locked
 cargo install cargo-mutants --version 27.1.0 --locked
 git config core.hooksPath .githooks   # optional: run the gate before every push
 ```

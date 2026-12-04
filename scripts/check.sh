@@ -11,6 +11,13 @@ if [ "${HATCHLING_ROOT_PASS:-}" = 1 ]; then
     exec bash scripts/root-pass.sh
 fi
 
+for tool in cargo-nextest cargo-deny; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+        echo "error: $tool is not installed: see CONTRIBUTING.md, Setting up."
+        exit 1
+    fi
+done
+
 echo "==> cargo fmt --check"
 cargo fmt --all -- --check
 
@@ -22,8 +29,16 @@ echo "==> cargo build"
 # not build every binary they need, so build first on every gate run.
 cargo build --workspace --locked
 
-echo "==> cargo test"
-cargo test --workspace --locked
+echo "==> cargo nextest run"
+# Each test in a process of its own, and the test binaries at once: cargo
+# test ran the binaries one after another. The same tests either way (the
+# custom harnesses answer nextest's listing); .config/nextest.toml bounds
+# a test that hangs.
+cargo nextest run --workspace --locked
+
+echo "==> cargo test --doc"
+# nextest doesn't run doc tests.
+cargo test --workspace --locked --doc
 
 echo "==> hatchling-dev seed-check"
 # Binary-only audit: pins Python<->Rust hash-scheme equivalence on a
@@ -34,11 +49,6 @@ echo "==> hatchling-dev seed-check"
 cargo run -p hatchling-dev --locked -- seed-check
 
 echo "==> cargo deny check"
-if ! command -v cargo-deny >/dev/null 2>&1; then
-    echo "error: cargo-deny is not installed."
-    echo "install it with: cargo install cargo-deny --locked"
-    exit 1
-fi
 cargo deny check
 
 echo "gate: green"
