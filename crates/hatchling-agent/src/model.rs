@@ -246,7 +246,8 @@ impl Cell<Ready> {
                 | hatchling_model::Error::BadResponse { .. }
                 | hatchling_model::Error::FailedMidStream { .. }
                 | hatchling_model::Error::EmptyReply
-                | hatchling_model::Error::ThoughtOnly => Error::ModelRefused(error.to_string()),
+                | hatchling_model::Error::ThoughtOnly
+                | hatchling_model::Error::Declined => Error::ModelRefused(error.to_string()),
             })?;
         Ok((provider, endpoint.destination().to_owned()))
     }
