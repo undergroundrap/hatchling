@@ -24,6 +24,7 @@ pub mod framing;
 pub mod log_level;
 pub mod memory_loop;
 pub mod messages;
+pub mod messages_stream;
 pub mod model_reasoning;
 pub mod peer;
 pub mod room;
