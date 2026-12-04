@@ -212,11 +212,12 @@ impl Trail {
         }
         if let Some((recorder, _)) = &mut self.trace {
             // A streamed reply is kept put back together, as the one JSON
-            // reply it makes, about a fiftieth of its bytes; one that won't
-            // go back together is kept as it came (WO-064).
+            // reply it makes, about a fiftieth of its bytes, in either
+            // shape (WO-066); one that won't go back together is kept as
+            // it came (WO-064).
             let whole = reply
                 .filter(|reply| hatchling_model::stream::is_stream(&reply.body))
-                .and_then(|reply| hatchling_model::stream::assemble(&reply.body).ok())
+                .and_then(|reply| hatchling_core::messages_stream::assemble_either(&reply.body))
                 .and_then(|whole| serde_json::to_vec(&whole).ok());
             recorder.call(
                 &request.body,
@@ -2243,8 +2244,27 @@ mod tests {
         let streamed: &[u8] = b"data: {\"id\":\"c\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
         let broken: &[u8] = b"data: {broken\n\n";
         let whole: &[u8] = b"{\"whole\":1}";
+        let messages: &[u8] = br#"event: message_start
+data: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","content":[],"model":"claude-x","usage":{"input_tokens":25,"cache_read_input_tokens":1000,"cache_creation_input_tokens":200,"output_tokens":1}}}
+
+event: content_block_start
+data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":0}
+
+event: message_delta
+data: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":15}}
+
+event: message_stop
+data: {"type":"message_stop"}
+
+"#;
         let mut trail = Trail::new(None, "run", "cell").tracing(true, 500);
-        for body in [streamed, broken, whole] {
+        for body in [streamed, broken, whole, messages] {
             trail.traced(&request, Some(&reply(body)), 501, 502);
         }
         let (_, _, _, recorder) = trail.take_trace().unwrap();
@@ -2258,5 +2278,12 @@ mod tests {
             u64::try_from(kept(0).len()).unwrap()
         );
         assert_eq!((kept(1), kept(2)), (broken, whole));
+        // A Messages stream (WO-066) is kept put back together too.
+        let fourth: serde_json::Value = serde_json::from_slice(kept(3)).unwrap();
+        assert_eq!(
+            fourth,
+            hatchling_core::messages_stream::assemble(messages).unwrap()
+        );
+        assert_eq!(fourth.pointer("/content/0/text").unwrap(), "hi");
     }
 }

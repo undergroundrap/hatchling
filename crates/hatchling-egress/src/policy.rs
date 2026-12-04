@@ -18,6 +18,18 @@
 //!   prompt (`prompt` by `id`, which can carry tools set on the vendor's
 //!   side), or a model that searches on its own (`:online`).
 //!
+//! The agent's own model calls (through the egress proxy, [`check`]) are
+//! held to more, which a coding harness relayed in the owner's account
+//! ([`check_body`]) may use (WO-066):
+//!
+//! - **the vendor's own state:** a `container` to run code or skills in,
+//!   `context_management` (the vendor editing or compacting the
+//!   conversation unseen), or a file the vendor holds, given by its
+//!   `file_id` anywhere but a tool's definition;
+//! - **the Responses API**, which keeps state on the vendor's side
+//!   (`store`, `previous_response_id`, `conversation`) and which the
+//!   agent's providers don't use.
+//!
 //! Unknown is refused: a vendor's new server-side tool type stays
 //! refused until it's reviewed and listed here. What a prompt says is
 //! never filtered; text passes as text. A tool call's own `input` isn't
@@ -93,8 +105,18 @@ const URL_KEYS: [&str; 5] = [
 /// web, whatever their value.
 const REMOTE_KEYS: [&str; 2] = ["mcp_servers", "web_search_options"];
 
+/// Keys of a request's root that have the vendor act beyond answering:
+/// run code or skills in a container of its own, or edit or compact the
+/// conversation where nobody sees it (WO-066). Read at the root alone, so
+/// a tool whose arguments name a container isn't refused for it.
+const VENDOR_STATE_KEYS: [&str; 2] = ["container", "context_management"];
+
 const NOT_JSON: Refusal = "a model request's body must be JSON, each key named once";
 const URL_CONTENT: Refusal = "a model request may not give content by URL";
+const FILE_CONTENT: Refusal = "a model request may not give content by a file the vendor holds";
+const RESPONSES: Refusal = "the agent's model calls don't use the Responses API";
+const VENDOR_STATE: Refusal =
+    "a model request may not run code in the vendor's container or have it edit the conversation";
 const SERVER_TOOL: Refusal = "a model request may not use a tool the vendor runs";
 const REMOTE: Refusal = "a model request may not reach a remote tool server or search the web";
 const ENDPOINT: Refusal =
@@ -118,7 +140,27 @@ pub fn check(destination: &str, method: &str, path: &str, body: &[u8]) -> Result
     if MODEL_VENDORS.contains(&host) && !model && !(method == "GET" && path.ends_with("/models")) {
         return Err(ENDPOINT);
     }
-    if model { check_body(body) } else { Ok(()) }
+    if !model {
+        return Ok(());
+    }
+    scan_body(body, Reach::Agent)?;
+    if path.ends_with("/responses") {
+        return Err(RESPONSES);
+    }
+    Ok(())
+}
+
+/// Whose request is read: the agent's own model call, or a coding
+/// harness's, relayed. The agent's is also held to what its provider
+/// never needs (WO-066): the vendor's container, its edits of the
+/// conversation, and files it holds. A harness may use them, in its own
+/// account, as the owner chose.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    /// The agent's model call, through the egress proxy.
+    Agent,
+    /// A harness's, through its relay.
+    Harness,
 }
 
 /// Checks a model request's body (see the [module docs](self)). An empty
@@ -128,19 +170,28 @@ pub fn check(destination: &str, method: &str, path: &str, body: &[u8]) -> Result
 ///
 /// The [`Refusal`] that stopped it.
 pub fn check_body(body: &[u8]) -> Result<(), Refusal> {
+    scan_body(body, Reach::Harness)
+}
+
+/// [`check_body`], held to what `reach` is.
+fn scan_body(body: &[u8], reach: Reach) -> Result<(), Refusal> {
     if body.is_empty() {
         return Ok(());
     }
     let Strict(value) = serde_json::from_slice(body).map_err(|_| NOT_JSON)?;
-    scan(&value)
+    walk(&value, true, reach)
 }
 
-/// Walks a request's JSON, refusing what the policy refuses.
+/// Walks a request's JSON as a harness's, refusing what the policy
+/// refuses.
+#[cfg(test)]
 fn scan(value: &Value) -> Result<(), Refusal> {
-    walk(value, true)
+    walk(value, true, Reach::Harness)
 }
 
-/// [`scan`] of `value`, the request's root when `root`.
+/// A walk of `value`, the request's root when `root`, held to what `reach`
+/// is. A tool's definition, under the root's `tools`, is held only to
+/// what a harness's is: its schema may name a `file_id` it takes.
 ///
 /// An Anthropic `tool_use` block's `input` is the arguments of the
 /// model's own earlier tool call: opaque to the vendor, and it may name
@@ -148,10 +199,13 @@ fn scan(value: &Value) -> Result<(), Refusal> {
 /// the request, never its root, whose `input` is an object. A root that
 /// says it's a `tool_use` would otherwise hide the whole of a request's
 /// `input`, which in the Responses API is the conversation (#685).
-fn walk(value: &Value, root: bool) -> Result<(), Refusal> {
+fn walk(value: &Value, root: bool, reach: Reach) -> Result<(), Refusal> {
     match value {
-        Value::Array(items) => items.iter().try_for_each(|item| walk(item, false)),
+        Value::Array(items) => items.iter().try_for_each(|item| walk(item, false, reach)),
         Value::Object(object) => {
+            if reach == Reach::Agent {
+                check_own(object, root)?;
+            }
             check_object(object)?;
             let tool_call = !root
                 && object.get("type").and_then(Value::as_str) == Some("tool_use")
@@ -159,7 +213,14 @@ fn walk(value: &Value, root: bool) -> Result<(), Refusal> {
             object
                 .iter()
                 .filter(|(key, _)| !(tool_call && key.as_str() == "input"))
-                .try_for_each(|(_, value)| walk(value, false))
+                .try_for_each(|(key, value)| {
+                    let reach = if root && key.as_str() == "tools" {
+                        Reach::Harness
+                    } else {
+                        reach
+                    };
+                    walk(value, false, reach)
+                })
         }
         Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => Ok(()),
     }
@@ -193,6 +254,24 @@ fn check_object(object: &Map<String, Value>) -> Result<(), Refusal> {
         || searching_model
     {
         return Err(REMOTE);
+    }
+    Ok(())
+}
+
+/// What the agent's own model call is held to as well, on one object,
+/// the request's root when `root` (WO-066).
+fn check_own(object: &Map<String, Value>, root: bool) -> Result<(), Refusal> {
+    if root
+        && VENDOR_STATE_KEYS
+            .iter()
+            .any(|key| object.contains_key(*key))
+    {
+        return Err(VENDOR_STATE);
+    }
+    // A file the vendor holds, by its id: one uploaded to the owner's
+    // account some other way, which the run never had.
+    if object.get("file_id").is_some_and(Value::is_string) {
+        return Err(FILE_CONTENT);
     }
     Ok(())
 }
@@ -453,6 +532,137 @@ mod tests {
             check_body(br#"{"model":"text-embedding-3-small","input":["a","b"]}"#),
             Ok(())
         );
+    }
+
+    #[test]
+    fn the_agents_own_call_may_not_use_the_vendors_container_edits_or_files() {
+        let send = |request: &Value| {
+            check(
+                "api.anthropic.com:443",
+                "POST",
+                "/v1/messages",
+                &body(request),
+            )
+        };
+        // Each ordinary request passes on the agent's path too.
+        for request in [chat(), messages(), responses()] {
+            assert_eq!(send(&request), Ok(()), "{request}");
+        }
+        let container = put(
+            messages(),
+            "",
+            "container",
+            json!({"skills": [{"type": "anthropic", "skill_id": "pptx"}]}),
+        );
+        let editing = put(
+            messages(),
+            "",
+            "context_management",
+            json!({"edits": [{"type": "clear_tool_uses_20250919"}]}),
+        );
+        for (request, refusal) in [
+            (container, VENDOR_STATE),
+            (editing, VENDOR_STATE),
+            // Anthropic: a document the vendor holds.
+            (
+                with(
+                    messages(),
+                    "/messages/0/content/1",
+                    json!({"type": "document", "source": {"type": "file", "file_id": "file_011"}}),
+                ),
+                FILE_CONTENT,
+            ),
+            // Chat completions: a file part.
+            (
+                with(
+                    chat(),
+                    "/messages/1/content/1",
+                    json!({"type": "file", "file": {"file_id": "file-abc"}}),
+                ),
+                FILE_CONTENT,
+            ),
+            // Responses: an input file.
+            (
+                with(
+                    responses(),
+                    "/input/0/content/1",
+                    json!({"type": "input_file", "file_id": "file-abc"}),
+                ),
+                FILE_CONTENT,
+            ),
+        ] {
+            assert_eq!(send(&request), Err(refusal), "{request}");
+            // A harness relayed in the owner's account may use them.
+            assert_eq!(check_body(&body(&request)), Ok(()), "{request}");
+        }
+        // A tool whose arguments name a container, or that takes a file id,
+        // isn't refused for it: only the request's root, and a file id given.
+        let tool = with(
+            messages(),
+            "/tools/0/input_schema/properties",
+            json!({"container": {"type": "string"}, "file_id": {"type": "string"}}),
+        );
+        assert_eq!(send(&tool), Ok(()));
+        // Only the root's own: a field of the same name further in, and
+        // a file id that isn't one (not a string), pass.
+        let nested = with(
+            messages(),
+            "/metadata",
+            json!({"container": "c", "context_management": {}, "file_id": 7}),
+        );
+        assert_eq!(send(&nested), Ok(()));
+        // A tool that takes a file id, with an example of one: the
+        // definition isn't a file given.
+        let example = put(
+            messages(),
+            "/tools/0/input_schema",
+            "examples",
+            json!([{"file_id": "file_1"}]),
+        );
+        assert_eq!(send(&example), Ok(()));
+        let named = with(
+            messages(),
+            "/messages/1/content/1/input",
+            json!({"file_id": "file-in-the-room"}),
+        );
+        assert_eq!(send(&named), Ok(()));
+    }
+
+    /// The agent's own calls don't go to the Responses API, whose state
+    /// lives on the vendor's side; a harness's still may (WO-066). A body
+    /// the policy refuses is refused for that first.
+    #[test]
+    fn the_agents_own_call_may_not_use_the_responses_api() {
+        let clean = body(&responses());
+        for path in ["/v1/responses", "/v1/responses/", "/api/v1/responses"] {
+            for destination in ["api.openai.com:443", "openrouter.ai:443", "localhost:11434"] {
+                assert_eq!(
+                    check(destination, "POST", path, &clean),
+                    Err(RESPONSES),
+                    "{destination}{path}"
+                );
+            }
+        }
+        assert_eq!(check_body(&clean), Ok(()));
+        assert_eq!(
+            check(
+                "api.openai.com:443",
+                "POST",
+                "/v1/chat/completions",
+                &body(&chat())
+            ),
+            Ok(())
+        );
+    }
+
+    /// Puts `value` under `key` in the object at `pointer` in `request`.
+    fn put(mut request: Value, pointer: &str, key: &str, value: Value) -> Value {
+        request
+            .pointer_mut(pointer)
+            .and_then(Value::as_object_mut)
+            .unwrap()
+            .insert(String::from(key), value);
+        request
     }
 
     /// Puts `value` at `pointer` in `request`.
@@ -761,7 +971,6 @@ mod tests {
         let chat_body = body(&chat());
         for (destination, method, path) in [
             ("api.openai.com:443", "POST", "/v1/chat/completions"),
-            ("api.openai.com:443", "POST", "/v1/responses"),
             ("api.openai.com:443", "POST", "/v1/embeddings"),
             ("api.openai.com:443", "GET", "/v1/models"),
             ("api.anthropic.com:443", "POST", "/v1/messages?beta=true"),
