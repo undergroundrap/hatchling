@@ -26,9 +26,11 @@
 //!   `context_management` (the vendor editing or compacting the
 //!   conversation unseen), or a file the vendor holds, given by its
 //!   `file_id` anywhere but a tool's definition;
-//! - **the Responses API**, which keeps state on the vendor's side
-//!   (`store`, `previous_response_id`, `conversation`) and which the
-//!   agent's providers don't use.
+//! - **state the Responses API keeps on the vendor's side** (slice 3): a
+//!   call to a Responses endpoint must say `store: false`, and may not
+//!   name `previous_response_id`, `conversation`, `prompt`, `background`
+//!   or `background_options`, or give an item of its `input` by reference.
+//!   It carries the whole conversation itself.
 //!
 //! Unknown is refused: a vendor's new server-side tool type stays
 //! refused until it's reviewed and listed here. What a prompt says is
@@ -111,10 +113,42 @@ const REMOTE_KEYS: [&str; 2] = ["mcp_servers", "web_search_options"];
 /// a tool whose arguments name a container isn't refused for it.
 const VENDOR_STATE_KEYS: [&str; 2] = ["container", "context_management"];
 
+/// The keys the root of the agent's own Responses request may name
+/// (slice 3), the ones its provider sends. Any other is refused, so a key
+/// the API adds later is refused until it's read. Those it refuses now
+/// include the ones that keep or name state on the vendor's side
+/// (`previous_response_id`, `conversation`, `prompt`, `background`,
+/// `prompt_cache_options`, which can name a stored response, and
+/// `prompt_cache_retention`), and `truncation`, which has the vendor drop
+/// part of the conversation unseen.
+const RESPONSES_KEYS: [&str; 19] = [
+    "model",
+    "input",
+    "instructions",
+    "tools",
+    "tool_choice",
+    "parallel_tool_calls",
+    "reasoning",
+    "include",
+    "store",
+    "stream",
+    "stream_options",
+    "max_output_tokens",
+    "text",
+    "temperature",
+    "top_p",
+    "top_logprobs",
+    "prompt_cache_key",
+    "service_tier",
+    "safety_identifier",
+];
+
 const NOT_JSON: Refusal = "a model request's body must be JSON, each key named once";
 const URL_CONTENT: Refusal = "a model request may not give content by URL";
 const FILE_CONTENT: Refusal = "a model request may not give content by a file the vendor holds";
-const RESPONSES: Refusal = "the agent's model calls don't use the Responses API";
+const KEPT: Refusal =
+    "the agent's Responses call must say store: false and carry its whole conversation itself";
+const STORED: Refusal = "the agent's model call may not have the vendor store it";
 const VENDOR_STATE: Refusal =
     "a model request may not run code in the vendor's container or have it edit the conversation";
 const SERVER_TOOL: Refusal = "a model request may not use a tool the vendor runs";
@@ -143,11 +177,80 @@ pub fn check(destination: &str, method: &str, path: &str, body: &[u8]) -> Result
     if !model {
         return Ok(());
     }
-    scan_body(body, Reach::Agent)?;
+    let request = scan_body(body, Reach::Agent)?;
     if path.ends_with("/responses") {
-        return Err(RESPONSES);
+        kept_on_our_side(request.as_ref())?;
+    }
+    // A chat-completions call can have the vendor store it too, for its
+    // own dashboards and evals: the agent's never asks.
+    if path.ends_with("/chat/completions")
+        && request
+            .as_ref()
+            .and_then(|request| request.get("store"))
+            .is_some_and(|store| store != &Value::Bool(false))
+    {
+        return Err(STORED);
     }
     Ok(())
+}
+
+/// Checks the agent's own Responses request keeps no state on the
+/// vendor's side (slice 3): its root says `store: false` and names only
+/// [`RESPONSES_KEYS`], and each item of its `input` is one the agent
+/// carries whole ([`carried`]).
+///
+/// So each call carries the whole conversation itself, its reasoning
+/// sealed by the vendor in `encrypted_content`, and nothing of the run is
+/// kept on the vendor's side, nor anything kept there read into the run.
+fn kept_on_our_side(request: Option<&Value>) -> Result<(), Refusal> {
+    let Some(Value::Object(root)) = request else {
+        return Err(KEPT);
+    };
+    if root.get("store") != Some(&Value::Bool(false))
+        || root
+            .keys()
+            .any(|key| !RESPONSES_KEYS.contains(&key.as_str()))
+    {
+        return Err(KEPT);
+    }
+    match root.get("input") {
+        Some(Value::Array(input)) if !input.iter().all(carried) => Err(KEPT),
+        _ => Ok(()),
+    }
+}
+
+/// Whether an item of a Responses request's `input` is one the agent
+/// carries whole, rather than one the vendor fills in from what it keeps:
+/// - a message with a string `role`, typed `message` or not;
+/// - a function or custom tool's call, or its output;
+/// - a reasoning item with its sealed `encrypted_content`.
+///
+/// Any other is refused. That includes:
+/// - an `item_reference`, or an item with no `type` and no `role`, both of
+///   which the API reads as a reference by `id`;
+/// - a reasoning item with no `encrypted_content`, which the API would
+///   look up by its `id`;
+/// - a `compaction_trigger`, which has the vendor compact the
+///   conversation unseen;
+/// - a vendor tool's call, and any item type the API adds later.
+fn carried(item: &Value) -> bool {
+    let Value::Object(item) = item else {
+        return false;
+    };
+    let kind = match item.get("type") {
+        None => "message",
+        Some(Value::String(kind)) => kind.as_str(),
+        Some(_) => return false,
+    };
+    match kind {
+        "message" => item.get("role").is_some_and(Value::is_string),
+        "function_call"
+        | "function_call_output"
+        | "custom_tool_call"
+        | "custom_tool_call_output" => true,
+        "reasoning" => item.get("encrypted_content").is_some_and(Value::is_string),
+        _ => false,
+    }
 }
 
 /// Whose request is read: the agent's own model call, or a coding
@@ -170,16 +273,18 @@ enum Reach {
 ///
 /// The [`Refusal`] that stopped it.
 pub fn check_body(body: &[u8]) -> Result<(), Refusal> {
-    scan_body(body, Reach::Harness)
+    scan_body(body, Reach::Harness).map(drop)
 }
 
-/// [`check_body`], held to what `reach` is.
-fn scan_body(body: &[u8], reach: Reach) -> Result<(), Refusal> {
+/// [`check_body`], held to what `reach` is: the request read, or `None`
+/// for an empty body.
+fn scan_body(body: &[u8], reach: Reach) -> Result<Option<Value>, Refusal> {
     if body.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     let Strict(value) = serde_json::from_slice(body).map_err(|_| NOT_JSON)?;
-    walk(&value, true, reach)
+    walk(&value, true, reach)?;
+    Ok(Some(value))
 }
 
 /// Walks a request's JSON as a harness's, refusing what the policy
@@ -628,31 +733,171 @@ mod tests {
         assert_eq!(send(&named), Ok(()));
     }
 
-    /// The agent's own calls don't go to the Responses API, whose state
-    /// lives on the vendor's side; a harness's still may (WO-066). A body
-    /// the policy refuses is refused for that first.
-    #[test]
-    fn the_agents_own_call_may_not_use_the_responses_api() {
-        let clean = body(&responses());
+    /// The answer the agent's Responses call gets, the same on each path
+    /// and host a Responses endpoint is reached by.
+    fn responses_call(request: &[u8]) -> Result<(), Refusal> {
+        let mut answers = Vec::new();
         for path in ["/v1/responses", "/v1/responses/", "/api/v1/responses"] {
             for destination in ["api.openai.com:443", "openrouter.ai:443", "localhost:11434"] {
-                assert_eq!(
-                    check(destination, "POST", path, &clean),
-                    Err(RESPONSES),
-                    "{destination}{path}"
-                );
+                answers.push(check(destination, "POST", path, request));
             }
         }
-        assert_eq!(check_body(&clean), Ok(()));
+        answers.dedup();
+        assert_eq!(answers.len(), 1, "{answers:?}");
+        answers.pop().unwrap()
+    }
+
+    /// The ordinary Responses request with `key` set to `value`.
+    fn responses_with(key: &str, value: Value) -> Vec<u8> {
+        body(&put(responses(), "", key, value))
+    }
+
+    /// The ordinary Responses request without `key`.
+    fn responses_without(key: &str) -> Vec<u8> {
+        let mut request = responses();
+        request.as_object_mut().unwrap().remove(key);
+        body(&request)
+    }
+
+    /// Responses requests that would keep state on the vendor's side, or
+    /// read what it keeps.
+    fn kept_requests() -> Vec<Vec<u8>> {
+        let with = responses_with;
+        vec![
+            responses_without("store"),
+            with("store", json!(true)),
+            with("store", json!(null)),
+            with("store", json!("false")),
+            with("store", json!(0)),
+            with("previous_response_id", json!("resp_1")),
+            with("previous_response_id", json!(null)),
+            with("conversation", json!("conv_1")),
+            with("conversation", json!({"id": "conv_1"})),
+            with("prompt", json!({"version": "2"})),
+            with("background", json!(true)),
+            with("background", json!(false)),
+            with("background_options", json!({})),
+            with(
+                "prompt_cache_options",
+                json!({"comparison_response_id": "resp_1"}),
+            ),
+            with("prompt_cache_retention", json!("24h")),
+            with("truncation", json!("auto")),
+            with("metadata", json!({"k": "v"})),
+            with("input", json!([{"type": "item_reference", "id": "msg_1"}])),
+            with("input", json!([{"id": "msg_1"}])),
+            with("input", json!([{"id": "msg_1", "role": null}])),
+            with(
+                "input",
+                json!([{"type": null, "role": "user", "content": "Hi"}]),
+            ),
+            with(
+                "input",
+                json!([{"type": "reasoning", "id": "rs_1", "summary": []}]),
+            ),
+            with(
+                "input",
+                json!([{"type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": null}]),
+            ),
+            with("input", json!([{"type": "compaction_trigger"}])),
+            with("input", json!([{"type": "web_search_call", "id": "ws_1"}])),
+            with("input", json!(["Hi"])),
+            body(&json!([responses()])),
+            body(&json!("store")),
+            Vec::new(),
+        ]
+    }
+
+    /// The agent's own Responses call keeps no state on the vendor's side
+    /// (slice 3): it says `store: false`, and names no earlier response,
+    /// conversation, stored prompt, background job or stored item. A
+    /// harness's is held to none of that; a body the policy refuses is
+    /// refused for that first.
+    #[test]
+    fn the_agents_own_responses_call_keeps_nothing_on_the_vendors_side() {
+        let agent = responses_call;
+        let with = responses_with;
+        assert_eq!(agent(&body(&responses())), Ok(()));
+        for kept in kept_requests() {
+            assert_eq!(
+                agent(&kept),
+                Err(KEPT),
+                "{}",
+                String::from_utf8_lossy(&kept)
+            );
+            // A harness, relaying its own call, may keep state in its own
+            // account.
+            assert_eq!(check_body(&kept), Ok(()));
+        }
+        // What the agent carries whole passes: a message with a role and
+        // no type, one replayed as it came with its id, a custom tool's
+        // call and output, and an input given as one string.
+        for input in [
+            json!([{"role": "user", "content": "Hi"}]),
+            json!([{"type": "message", "id": "msg_1", "role": "assistant", "status": "completed",
+                    "phase": "final_answer", "content": [{"type": "output_text", "text": "Hi"}]}]),
+            json!([
+                {"type": "custom_tool_call", "id": "ct_1", "call_id": "c", "name": "n", "input": "ls"},
+                {"type": "custom_tool_call_output", "call_id": "c", "output": "a b"}
+            ]),
+            json!("Hi"),
+        ] {
+            assert_eq!(agent(&with("input", input)), Ok(()));
+        }
+        // Only the agent's call to a Responses endpoint is held to it.
         assert_eq!(
             check(
                 "api.openai.com:443",
                 "POST",
                 "/v1/chat/completions",
-                &body(&chat())
+                &responses_without("store")
             ),
             Ok(())
         );
+        // What the policy refuses of any call is refused first.
+        let by_url = with(
+            "input",
+            json!([{"role": "user", "content": [{"type": "input_image", "image_url": "https://x.example/a.png"}]}]),
+        );
+        assert_eq!(agent(&by_url), Err(URL_CONTENT));
+        assert_eq!(
+            agent(&body(&put(
+                responses(),
+                "",
+                "context_management",
+                json!([])
+            ))),
+            Err(VENDOR_STATE)
+        );
+    }
+
+    /// The agent's chat-completions call may not have the vendor store it
+    /// (slice 3); a harness's may.
+    #[test]
+    fn the_agents_own_chat_call_is_never_stored() {
+        let chat_with = |store: Value| body(&put(chat(), "", "store", store));
+        let agent = |request: &[u8]| {
+            check(
+                "api.openai.com:443",
+                "POST",
+                "/v1/chat/completions/",
+                request,
+            )
+        };
+        assert_eq!(agent(&body(&chat())), Ok(()));
+        assert_eq!(agent(&chat_with(json!(false))), Ok(()));
+        for store in [json!(true), json!(null), json!("false"), json!(1)] {
+            let stored = chat_with(store);
+            assert_eq!(agent(&stored), Err(STORED));
+            assert_eq!(
+                check("localhost:11434", "POST", "/v1/chat/completions", &stored),
+                Err(STORED)
+            );
+            assert_eq!(check_body(&stored), Ok(()));
+        }
+        // A key inside the conversation named `store` isn't the request's.
+        let said = put(chat(), "/messages/0", "store", json!(true));
+        assert_eq!(agent(&body(&said)), Ok(()));
     }
 
     /// Puts `value` under `key` in the object at `pointer` in `request`.

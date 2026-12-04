@@ -31,7 +31,7 @@
 //! or written in JSON escapes, is looked for in the reply put back
 //! together by the agent's own assembler, its strings decoded.
 
-use hatchling_core::{chat_stream, messages_stream};
+use hatchling_core::{chat_stream, messages_stream, responses_stream};
 use serde_json::Value;
 use zeroize::Zeroizing;
 
@@ -173,8 +173,9 @@ pub fn scrub_text(text: &mut String, secret: &[u8]) -> bool {
 /// in JSON escapes (a letter as `\u0073`) the agent decodes. So the reply
 /// is read as the agent reads it: a stream (by its body, as the agent
 /// tells one, whatever its `Content-Type` says) put back together by the
-/// very assemblers the agent uses ([`chat_stream::assemble`] and
-/// [`messages_stream::assemble`], each, WO-066), anything
+/// very assemblers the agent uses ([`chat_stream::assemble`],
+/// [`messages_stream::assemble`] and [`responses_stream::assemble`],
+/// each, WO-066), anything
 /// else read as JSON. Each string of that is looked for each of the
 /// secret's [`Forms`], decoded, one at a time.
 ///
@@ -212,7 +213,25 @@ pub fn echoed_in_reply(body: &[u8], secret: &[u8]) -> bool {
             said(blocks_joined(reply, "text"), &forms)
                 | said(blocks_joined(reply, "thinking"), &forms)
         });
-        read(chat_stream::assemble(body)) | read(messages) | joined
+        // And a Responses one (slice 3), its answer's text and refusal
+        // parts, its reasoning summaries and its reasoning text each joined
+        // the same way.
+        let responses = responses_stream::assemble(body);
+        let answered = responses.as_ref().is_ok_and(|reply| {
+            said(parts_joined(reply, "message", "content"), &forms)
+                | said(parts_joined(reply, "reasoning", "summary"), &forms)
+                | said(parts_joined(reply, "reasoning", "content"), &forms)
+        });
+        // And each event whole, as JSON: what a reader that shows a stream
+        // as it comes sees, whatever an assembler leaves out of the reply
+        // it makes (an item as it was added, a text's own end, an end's
+        // own output, or all a failed stream sent before it failed).
+        read(chat_stream::assemble(body))
+            | read(messages)
+            | joined
+            | read(responses)
+            | answered
+            | events_say(body, &forms)
     } else {
         serde_json::from_slice::<Value>(body).is_ok_and(|reply| says(reply, &forms))
     }
@@ -228,6 +247,52 @@ fn blocks_joined(reply: &Value, field: &str) -> String {
         .flatten()
         .filter_map(|block| block.get(field).and_then(Value::as_str))
         .collect()
+}
+
+/// Each part in `list` of each of a Responses reply's output items of
+/// type `kind`, its `text` or `refusal`, joined in order: every message's
+/// text and refusals, every reasoning item's summary, or its text.
+fn parts_joined(reply: &Value, kind: &str, list: &str) -> String {
+    reply
+        .get("output")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|item| item.get("type").and_then(Value::as_str) == Some(kind))
+        .filter_map(|item| item.get(list).and_then(Value::as_array))
+        .flatten()
+        .filter_map(|part| {
+            part.get("text")
+                .or_else(|| part.get("refusal"))
+                .and_then(Value::as_str)
+        })
+        .collect()
+}
+
+/// Whether any event of the stream `body`, its data read as JSON, says a
+/// form of the secret in any string or key. An event whose data isn't
+/// JSON says nothing here, as the assemblers read it.
+fn events_say(body: &[u8], forms: &Forms) -> bool {
+    // A line ends at `\r\n`, `\n` or a `\r` alone, as server-sent events
+    // allow; an event's data lines are joined by a line break.
+    let text = String::from_utf8_lossy(body)
+        .replace("\r\n", "\n")
+        .replace('\r', "\n");
+    let mut found = false;
+    let mut data: Vec<&str> = Vec::new();
+    for line in text.split('\n').chain(std::iter::once("")) {
+        if line.is_empty() {
+            if !data.is_empty() {
+                if let Ok(event) = serde_json::from_str::<Value>(&data.join("\n")) {
+                    found |= says(event, forms);
+                }
+            }
+            data.clear();
+        } else if let Some(value) = line.strip_prefix("data:") {
+            data.push(value.strip_prefix(' ').unwrap_or(value));
+        }
+    }
+    found
 }
 
 /// Whether any string or key in `value` says a form of the secret.
@@ -324,6 +389,10 @@ mod tests {
     use super::*;
 
     const KEY: &[u8] = b"sk-real-key-123";
+
+    /// [`KEY`] as JSON text with its first letter escaped: what a JSON
+    /// reader decodes to the key, though the bytes never say it.
+    const ECHO: &str = r"\u0073k-real-key-123";
 
     #[test]
     fn every_occurrence_is_masked_and_the_length_kept() {
@@ -944,5 +1013,275 @@ data: {"type":"error","error":{"type":"api_error","message":"bad key sk-real-\u0
             &[serde_json::json!({"type": "text_delta", "text": "key-123"})],
         ));
         assert!(!echoed_in_reply(&messages(&mixed), KEY));
+    }
+
+    /// A Responses stream (slice 3): each event's data, typed, as the API
+    /// sends them, starting the response, then `items`, each added, its
+    /// deltas and finished, then completing it.
+    fn responses(items: &[(Value, Vec<Value>, Value)]) -> Vec<u8> {
+        let response = serde_json::json!({"id": "resp_1", "object": "response", "model": "gpt-x", "status": "in_progress", "output": []});
+        let mut all = vec![serde_json::json!({"type": "response.created", "response": response})];
+        for (index, (started, deltas, whole)) in items.iter().enumerate() {
+            all.push(serde_json::json!({"type": "response.output_item.added", "output_index": index, "item": started}));
+            for delta in deltas {
+                let mut delta = delta.clone();
+                if let Some(fields) = delta.as_object_mut() {
+                    fields.insert(String::from("output_index"), serde_json::json!(index));
+                }
+                all.push(delta);
+            }
+            all.push(serde_json::json!({"type": "response.output_item.done", "output_index": index, "item": whole}));
+        }
+        let mut end = response;
+        if let Some(fields) = end.as_object_mut() {
+            fields.insert(String::from("status"), serde_json::json!("completed"));
+            fields.insert(
+                String::from("usage"),
+                serde_json::json!({"input_tokens": 3, "output_tokens": 2}),
+            );
+        }
+        all.push(serde_json::json!({"type": "response.completed", "response": end}));
+        let mut body = String::new();
+        for event in &all {
+            body.push_str("event: x\ndata: ");
+            body.push_str(&event.to_string());
+            body.push_str("\n\n");
+        }
+        body.into_bytes()
+    }
+
+    /// A Responses delta of `kind`, its part at `part` when it names one.
+    fn spelled(kind: &str, part: Option<(&str, u64)>, text: &str) -> Value {
+        let mut delta =
+            serde_json::json!({"type": format!("response.{kind}.delta"), "delta": text});
+        if let (Some((field, index)), Some(fields)) = (part, delta.as_object_mut()) {
+            fields.insert(String::from(field), serde_json::json!(index));
+        }
+        delta
+    }
+
+    /// An item as it starts, its delta's kind and part, and the item
+    /// finished.
+    type Spelled = (Value, &'static str, Option<(&'static str, u64)>, Value);
+
+    /// Each item kind whose deltas spell a part out, finished saying
+    /// `said`.
+    fn spelled_items(said: &str) -> Vec<Spelled> {
+        vec![
+            (
+                serde_json::json!({"type": "message", "id": "msg_1", "role": "assistant", "content": []}),
+                "output_text",
+                Some(("content_index", 0)),
+                serde_json::json!({"type": "message", "id": "msg_1", "role": "assistant",
+                                   "content": [{"type": "output_text", "text": said}]}),
+            ),
+            (
+                serde_json::json!({"type": "message", "id": "msg_1", "role": "assistant", "content": []}),
+                "refusal",
+                Some(("content_index", 0)),
+                serde_json::json!({"type": "message", "id": "msg_1", "role": "assistant",
+                                   "content": [{"type": "refusal", "refusal": said}]}),
+            ),
+            (
+                serde_json::json!({"type": "reasoning", "id": "rs_1", "summary": []}),
+                "reasoning_summary_text",
+                Some(("summary_index", 0)),
+                serde_json::json!({"type": "reasoning", "id": "rs_1",
+                                   "summary": [{"type": "summary_text", "text": said}]}),
+            ),
+            (
+                serde_json::json!({"type": "reasoning", "id": "rs_1", "summary": []}),
+                "reasoning_text",
+                Some(("content_index", 0)),
+                serde_json::json!({"type": "reasoning", "id": "rs_1", "summary": [],
+                                   "content": [{"type": "reasoning_text", "text": said}]}),
+            ),
+            (
+                serde_json::json!({"type": "custom_tool_call", "id": "ct_1", "call_id": "c", "name": "n", "input": ""}),
+                "custom_tool_call_input",
+                None,
+                serde_json::json!({"type": "custom_tool_call", "id": "ct_1", "call_id": "c", "name": "n", "input": said}),
+            ),
+        ]
+    }
+
+    /// An echo in a Responses stream is found as the agent's Responses
+    /// provider would read it, wherever it's split (slice 3): in text, a
+    /// refusal, reasoning, a custom tool's input, a function call's
+    /// arguments, escaped, and in an error. A finished item must say what
+    /// its deltas spelled out, so one split across deltas is whole in it
+    /// too; the parts joined across items are read in the next test.
+    #[test]
+    fn an_echo_in_a_responses_stream_is_found_however_its_split() {
+        let key = std::str::from_utf8(KEY).unwrap();
+        let call = |arguments: &str| {
+            serde_json::json!({"type": "function_call", "id": "fc_1", "call_id": "call_1",
+                               "name": "f", "arguments": arguments})
+        };
+        for at in 1..key.len() {
+            let (first, rest) = key.split_at(at);
+            for (started, kind, part, whole) in spelled_items(key) {
+                let mut body = responses(&[(
+                    started,
+                    vec![spelled(kind, part, first), spelled(kind, part, rest)],
+                    whole,
+                )]);
+                assert!(echoed_in_reply(&body, KEY), "{kind} split at {at}");
+                // The finished item holds it whole, so the bytes say it too.
+                assert!(scrub(&mut body, KEY), "{kind}");
+            }
+            // A function call's arguments, split as JSON text: the key a
+            // value, or a key of the arguments.
+            for (head, tail) in [
+                (format!("{{\"k\": \"{first}"), format!("{rest}\"}}")),
+                (format!("{{\"{first}"), format!("{rest}\": 1}}")),
+            ] {
+                let body = responses(&[(
+                    call(""),
+                    vec![
+                        spelled("function_call_arguments", None, &head),
+                        spelled("function_call_arguments", None, &tail),
+                    ],
+                    call(&format!("{head}{tail}")),
+                )]);
+                assert!(echoed_in_reply(&body, KEY), "arguments split at {at}");
+            }
+        }
+        // Escaped, so the bytes never say it: a letter as `\u0073`.
+        let arguments = r#"{"k": "\u0073k-real-key-123"}"#;
+        let escaped = responses(&[(
+            call(""),
+            vec![spelled("function_call_arguments", None, arguments)],
+            call(arguments),
+        )]);
+        let mut scanned = escaped.clone();
+        assert!(!scrub(&mut scanned, KEY));
+        assert!(echoed_in_reply(&escaped, KEY));
+        // An error the provider sent mid-stream, and a response that failed.
+        let error = br#"event: error
+data: {"type":"error","code":"server_error","message":"bad key sk-real-\u006bey-123"}
+
+"#;
+        assert!(echoed_in_reply(error, KEY));
+        let failed = br#"event: response.failed
+data: {"type":"response.failed","response":{"status":"failed","error":{"code":"server_error","message":"bad key sk-real-\u006bey-123"}}}
+
+"#;
+        assert!(echoed_in_reply(failed, KEY));
+    }
+
+    #[test]
+    fn a_responses_replys_answer_and_summaries_are_read_joined_as_a_client_shows_them() {
+        let message = |parts: &[&str]| {
+            let content: Vec<Value> = parts
+                .iter()
+                .map(|text| serde_json::json!({"type": "output_text", "text": text}))
+                .collect();
+            serde_json::json!({"type": "message", "role": "assistant", "content": content})
+        };
+        let summary = |parts: &[&str]| {
+            let summary: Vec<Value> = parts
+                .iter()
+                .map(|text| serde_json::json!({"type": "summary_text", "text": text}))
+                .collect();
+            serde_json::json!({"type": "reasoning", "summary": summary})
+        };
+        let whole = |item: Value| (item.clone(), Vec::new(), item);
+        // Clean; halves in two text parts, or in two messages, or in two
+        // summary parts, which a client shows as one; and halves in the
+        // answer and a summary, which it keeps apart.
+        let clean = responses(&[whole(message(&["sk-real and key-123"]))]);
+        assert!(!echoed_in_reply(&clean, KEY));
+        for joined in [
+            responses(&[whole(message(&["sk-real-", "key-123"]))]),
+            responses(&[
+                whole(message(&["sk-real-"])),
+                whole(summary(&["no"])),
+                whole(message(&["key-123"])),
+            ]),
+            responses(&[whole(summary(&["sk-real-", "key-123"]))]),
+            responses(&[
+                whole(summary(&["sk-real-"])),
+                whole(message(&["no"])),
+                whole(summary(&["key-123"])),
+            ]),
+        ] {
+            let mut bytes = joined.clone();
+            assert!(!scrub(&mut bytes, KEY), "no string holds it whole");
+            assert!(echoed_in_reply(&joined, KEY));
+        }
+        let mixed = responses(&[whole(summary(&["sk-real-"])), whole(message(&["key-123"]))]);
+        assert!(!echoed_in_reply(&mixed, KEY));
+        // A refusal is shown with the answer's text; reasoning text parts
+        // are shown as one.
+        let refused = serde_json::json!({"type": "message", "role": "assistant", "content": [
+            {"type": "output_text", "text": "sk-real-"},
+            {"type": "refusal", "refusal": "key-123"}
+        ]});
+        let thought = serde_json::json!({"type": "reasoning", "summary": [], "content": [
+            {"type": "reasoning_text", "text": "sk-real-"},
+            {"type": "reasoning_text", "text": "key-123"}
+        ]});
+        for joined in [responses(&[whole(refused)]), responses(&[whole(thought)])] {
+            let mut bytes = joined.clone();
+            assert!(!scrub(&mut bytes, KEY), "no string holds it whole");
+            assert!(echoed_in_reply(&joined, KEY));
+        }
+    }
+
+    /// An echo the assembled reply leaves out is found in the event that
+    /// says it (slice 3): in an item as it was added, in a text's own end,
+    /// in an end's own output, or before a response that failed. Each is
+    /// written with a JSON escape, so the bytes never say it.
+    #[test]
+    fn an_echo_in_any_event_of_a_stream_is_found() {
+        let sse = |events: &[Value]| {
+            let mut body = String::new();
+            for event in events {
+                body.push_str("data: ");
+                body.push_str(&event.to_string());
+                body.push_str("\n\n");
+            }
+            body.replace("ESCAPED", ECHO).into_bytes()
+        };
+        let message = |said: &str| {
+            serde_json::json!({"type": "message", "id": "msg_1", "role": "assistant",
+                               "content": [{"type": "output_text", "text": said}]})
+        };
+        let created =
+            serde_json::json!({"type": "response.created", "response": {"status": "in_progress"}});
+        let added = |item: Value| serde_json::json!({"type": "response.output_item.added", "output_index": 0, "item": item});
+        let done = serde_json::json!({"type": "response.output_item.done", "output_index": 0, "item": message("ok")});
+        let completed = |output: Value| serde_json::json!({"type": "response.completed", "response": {"status": "completed", "output": output}});
+        for body in [
+            sse(&[
+                created.clone(),
+                added(message("ESCAPED")),
+                done.clone(),
+                completed(serde_json::json!([])),
+            ]),
+            sse(&[
+                created.clone(),
+                added(message("")),
+                serde_json::json!({"type": "response.output_text.done", "output_index": 0, "text": "ESCAPED"}),
+                done,
+                completed(serde_json::json!([])),
+            ]),
+            sse(&[
+                created.clone(),
+                completed(serde_json::json!([message("ESCAPED")])),
+            ]),
+            sse(&[
+                created,
+                added(message("ESCAPED")),
+                serde_json::json!({"type": "response.failed", "response": {"status": "failed"}}),
+            ]),
+        ] {
+            let shown = String::from_utf8_lossy(&body).into_owned();
+            assert!(shown.contains(ECHO), "{shown}");
+            let mut bytes = body.clone();
+            assert!(!scrub(&mut bytes, KEY), "the bytes never say it: {shown}");
+            assert!(echoed_in_reply(&body, KEY), "{shown}");
+        }
     }
 }

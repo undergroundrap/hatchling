@@ -131,9 +131,9 @@ fn read_reply(method: &str, path: &str, asked: usize, body: &[u8], at: i64) -> O
         return None;
     }
     // A streamed reply is read as the reply it makes put back together
-    // (WO-064), in either shape (WO-066): a chat-completions stream's last
+    // (WO-064), in any shape (WO-066): a chat-completions stream's last
     // chunk carries the usage, a Messages stream's start and its last
-    // `message_delta`.
+    // `message_delta`, a Responses stream's end.
     let streamed = hatchling_model::stream::is_stream(body);
     let reply: Value = if streamed {
         hatchling_core::messages_stream::assemble_either(body).unwrap_or(Value::Null)
@@ -773,6 +773,35 @@ data: {"type":"message_stop"}
         assert_eq!(
             (call.model.as_str(), call.input, call.output),
             ("claude-x", Some(1225), Some(15))
+        );
+    }
+
+    /// A Responses stream (slice 3) is counted from the usage its end
+    /// gives, not estimated. `OpenAI` counts cached tokens in
+    /// `input_tokens`, so they're counted once, and reasoning tokens in
+    /// `output_tokens`.
+    #[test]
+    fn a_streamed_responses_replys_counts_are_read() {
+        let streamed: &[u8] = br#"event: response.created
+data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_1","object":"response","model":"gpt-x","status":"in_progress","output":[],"usage":null}}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"type":"message","id":"msg_1","role":"assistant","content":[]}}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":2,"output_index":0,"item_id":"msg_1","content_index":0,"delta":"hi"}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","sequence_number":3,"output_index":0,"item":{"type":"message","id":"msg_1","role":"assistant","content":[{"type":"output_text","text":"hi"}]}}
+
+event: response.completed
+data: {"type":"response.completed","sequence_number":4,"response":{"id":"resp_1","object":"response","model":"gpt-x","status":"completed","output":[],"usage":{"input_tokens":1225,"input_tokens_details":{"cached_tokens":1024},"output_tokens":75,"output_tokens_details":{"reasoning_tokens":60},"total_tokens":1300}}}
+
+"#;
+        let call = read_reply("POST", "/v1/responses", 3001, streamed, NOW).unwrap();
+        assert_eq!(
+            (call.model.as_str(), call.input, call.output),
+            ("gpt-x", Some(1225), Some(75))
         );
     }
 
