@@ -64,7 +64,7 @@ Two it raised stay as they are:
 
 ## The gate
 
-The gate ran on commit `5eb93052`, slice 3b with main at `5a92bfc8` merged in, tree `3ec3f845`. The sandbox ran it from a `cargo clean`, with `sbx-job --cgroup`, `HATCHLING_REQUIRE_CELL=1`, `REQUIRE_BROWSER=1` and `REQUIRE_CGROUP=1`. The sandbox's tree id is `52ecb599`, because the Windows tar drops the executable bit, but its 1,491 blobs match the commit's exactly. The only change after the gate is this record.
+The gate ran on commit `d5afd9e0`, slice 3b with main at `5a92bfc8` merged in, tree `b5724c7e`. The sandbox ran it from a `cargo clean`, with `sbx-job --cgroup`, `HATCHLING_REQUIRE_CELL=1`, `REQUIRE_BROWSER=1` and `REQUIRE_CGROUP=1`. The sandbox's tree id is `47bed240`, because the Windows tar drops the executable bit, but its 1,491 blobs match the commit's exactly. The only change after the gate is this record.
 
 | Check | Result |
 |---|---|
@@ -75,7 +75,7 @@ The gate ran on commit `5eb93052`, slice 3b with main at `5a92bfc8` merged in, t
 | `hatchling-core` lib | 327 passed, 0 failed |
 | `hatchling-loop` | 72 passed, 0 failed |
 | `hatchling-egress` | 184 passed, 0 failed |
-| `hatchling-model` | 124 passed, 0 failed |
+| `hatchling-model` | 125 passed, 0 failed |
 | `hatchling-agent`, its end-to-end tests included | 322 passed, 0 failed |
 | `hatchling-broker` | 2549 passed, 0 failed |
 
