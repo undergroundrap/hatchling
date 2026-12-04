@@ -1,0 +1,11 @@
+# cargo-nextest, as the gate runs it (scripts/check.sh).
+
+[profile.default]
+# Every failure in one run, as cargo test showed every failure in a binary.
+fail-fast = false
+# A test that runs past a minute is named as slow; one past ten minutes
+# is ended and fails, so a hung test fails the gate instead of holding it.
+slow-timeout = { period = "60s", terminate-after = 10 }
+# No retries: a test that fails once fails the gate, and a flaky one is a
+# bug to fix, not to retry past.
+retries = 0

@@ -66,6 +66,13 @@ jobs:
         with:
           tool: cargo-deny@0.20.2
 
+      # The gate runs its tests under cargo-nextest, prebuilt and pinned as
+      # cargo-deny is.
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-nextest@0.9.152
+
       # The hatchling-dev unit tests exercise the real
       # `cargo mutants --version` shell-out in one test
       # (toolchain_id_contains_mutants_version); every other test uses
