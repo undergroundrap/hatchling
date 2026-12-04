@@ -34,8 +34,9 @@ Three things stop it working, and one of them is a security gap:
 | Attack | What stops it |
 |---|---|
 | A paid key reaches a host other than its own | The key is bound to its destination by name, as now. A preset grants egress to that host alone, and the allowlist names only configured hosts |
-| The agent sets a credential header itself, to use a key it came by some other way | The request check refuses every credential header the agent sets (`authorization`, `proxy-authorization`, `cookie`, `x-api-key`, `api-key`, `x-goog-api-key`). The proxy writes the key from the vault, as now |
-| The agent picks an API version or a beta feature the policy hasn't read | The request check refuses `anthropic-beta`, and any `anthropic-version` but the one the policy was read against |
+| The agent sets a header of its own: a key it came by some other way, a cookie, or one that picks the account's project (and so whose spend limit applies) | The request check lets through only the headers the agent's provider sends, and refuses every other. The proxy writes the key from the vault, as now |
+| The agent picks an API version or a beta feature the policy hasn't read | `anthropic-beta` isn't on the list. An `anthropic-version` must be the one the policy was read against, and a call to a Messages endpoint must name it, so none takes the API's default |
+| A request uses state the vendor keeps: a stored response, a conversation, or a request kept for later | The agent's own calls don't go to the Responses API, whose state lives on the vendor's side. Its providers use chat completions and Messages |
 | A request makes the provider act outside Hatchling's egress: web search, web fetch, code execution, an MCP server or a container | The policy refuses any server tool type (it does for the OpenAI shape today), and a body with `mcp_servers`, `container` or `context_management` |
 | A request reads files in the owner's provider account by id, which the run never had | The policy refuses content given by a file id, as it refuses content by URL. The files endpoint isn't a model endpoint |
 | The provider rewrites the conversation where nobody sees it (server-side compaction or context editing) | Refused, as `context_management`. Hatchling's context guard (WO-051) and WO-052's visible notes do that work |
@@ -50,9 +51,11 @@ Three things stop it working, and one of them is a security gap:
 **In scope, in slices:**
 
 1. **The wire, safe first.** Nothing calls Anthropic until this is in.
-   - **The request check** refuses every credential header the agent sets, `anthropic-beta`, and an `anthropic-version` but the reviewed one (`2026-10-21`).
-   - **The policy** refuses `container`, `context_management` and content by file id on the agent's own model calls, beside what it refuses now. A coding harness relayed in the owner's account (`check_body`) is unchanged.
-   - **A Messages stream assembler in `hatchling-core`.** The scrub, usage and the trace each use it to read the reply, whichever shape it's in. Every check the OpenAI stream has gets a Messages twin, including the split echo.
+   - **The request check** lets through only the headers the agent's provider sends: `content-type`, `accept`, `anthropic-version` and OpenRouter's two. An `anthropic-version` must be the reviewed one (`2026-10-21`), and a Messages call must name it.
+   - **The policy** refuses, on the agent's own model calls, `container`, `context_management`, content by file id (a tool's definition may name one), and the Responses API, beside what it refuses now. A coding harness relayed in the owner's account (`check_body`) is unchanged.
+   - **A Messages stream assembler in `hatchling-core`.** The scrub, usage and the trace each use it to read the reply, whichever shape it's in. Every check the OpenAI stream has gets a Messages twin, including the split echo, and the scrub reads a reply's text blocks joined too, as a client shows them.
+     - A stream that goes on after `message_stop` is refused rather than read only up to there.
+     - A usage count is the most any event gave, so a later event can't lower it.
 2. **The Messages provider** (`hatchling-model`), behind the loop's `Model`:
    - the system prompt at the top level, tools with `input_schema`, and `tool_use` / `tool_result` blocks with ids;
    - parallel tool calls answered in one message;
@@ -80,8 +83,8 @@ Three things stop it working, and one of them is a security gap:
 ## Acceptance criteria
 
 - [ ] A key goes out as `Authorization: Bearer` to its own destination and no other, for Anthropic's API as for OpenAI's and OpenRouter's. This is tested end to end against a stand-in Messages server (slice 2).
-- [ ] An agent-set credential header, `anthropic-beta`, or an `anthropic-version` other than the reviewed one is refused before anything is sent.
-- [ ] A Messages request with a server tool, `mcp_servers`, `container`, `context_management` or content by file id is refused. Each has a test, beside the existing OpenAI-shape refusals.
+- [ ] A header the agent's provider doesn't send, an `anthropic-version` other than the reviewed one, or a Messages call naming none is refused before anything is sent.
+- [ ] A Messages request with a server tool, `mcp_servers`, `container`, `context_management` or content by file id is refused, and so is any agent call to the Responses API. Each has a test, beside the existing OpenAI-shape refusals.
 - [ ] A key echoed in a Messages stream is caught: whole, split across two events, in a thinking block, in a tool call's input, and JSON-escaped. These are the same cases as the OpenAI stream's.
 - [ ] Usage counts a Messages stream's tokens from its own `usage`, cache reads included, not an estimate.
 - [ ] A chat run on the Messages provider calls tools in parallel, passes thinking back unchanged, and answers. This is tested end to end against a stand-in Messages server, through the real egress proxy.
