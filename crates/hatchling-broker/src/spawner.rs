@@ -818,9 +818,11 @@ impl Spawner {
             .then(|| vault.grants.iter().map(crate::keeper::grant_word).collect())
     }
 
-    /// [`Spawner::over`], handing cells' vault channels to a keeper.
-    #[cfg(test)]
-    pub(crate) fn handing_vaults(control: UnixStream) -> Self {
+    /// [`Spawner::over`], handing cells' vault channels to a keeper: for
+    /// a test's own process, as [`install`] is, which plays the spawner on
+    /// `control`'s other end.
+    #[must_use]
+    pub fn handing_vaults(control: UnixStream) -> Self {
         Self {
             vaults: true,
             ..Self::over(control)
