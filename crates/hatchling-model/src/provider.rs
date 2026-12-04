@@ -125,13 +125,13 @@ pub const ATTEMPTS: usize = 3;
 /// wrote: a tool call cut short, say. The model's next reply needn't be
 /// the same, so the request is asked again, as after a stray reply. A
 /// refusal would be refused again.
-const fn server_failed(status: u16) -> bool {
+pub(crate) const fn server_failed(status: u16) -> bool {
     matches!(status, 500..=599)
 }
 
 /// Whether `status` says the server refused the request as sent (4xx),
 /// which asking again won't change.
-const fn refused(status: u16) -> bool {
+pub(crate) const fn refused(status: u16) -> bool {
     matches!(status, 400..=499)
 }
 
@@ -946,32 +946,38 @@ impl<T: Transport> Model for ChatCompletionsProvider<T> {
         tools: &[ToolDescription],
     ) -> Result<ModelAction, LoopError> {
         self.next_action_inner(messages, tools)
-            .map_err(|error| match error {
-                Error::CutOff => LoopError::ModelCutOff(error.reason()),
-                Error::EmptyReply => LoopError::ModelSilent(error.reason()),
-                Error::ThoughtOnly => LoopError::ModelThoughtOnly(error.reason()),
-                // Its server won't take the request as it was written:
-                // said as that, not as a model that can't be reached.
-                // Whether it says so at once or as an event mid-stream.
-                Error::Transport(TransportError::HttpStatus(status))
-                | Error::FailedMidStream {
-                    status: Some(status),
-                    ..
-                } if refused_as_written(status) => LoopError::RequestRefused(error.reason()),
-                // Its server didn't take the key: said as that, not as a
-                // model that can't be reached (#926).
-                Error::Transport(TransportError::HttpStatus(status))
-                | Error::FailedMidStream {
-                    status: Some(status),
-                    ..
-                } if refused_key(status) => LoopError::KeyRefused(error.reason()),
-                Error::InvalidEndpoint { .. }
-                | Error::EmptyModelName
-                | Error::Transport(_)
-                | Error::Incapable { .. }
-                | Error::BadResponse { .. }
-                | Error::FailedMidStream { .. } => LoopError::ModelFailed(error.reason()),
-            })
+            .map_err(|error| loop_error(&error))
+    }
+}
+
+/// A provider's `error`, as the loop says it.
+pub(crate) fn loop_error(error: &Error) -> LoopError {
+    match *error {
+        Error::CutOff => LoopError::ModelCutOff(error.reason()),
+        Error::EmptyReply => LoopError::ModelSilent(error.reason()),
+        Error::ThoughtOnly => LoopError::ModelThoughtOnly(error.reason()),
+        // Its server won't take the request as it was written: said as
+        // that, not as a model that can't be reached. Whether it says so
+        // at once or as an event mid-stream.
+        Error::Transport(TransportError::HttpStatus(status))
+        | Error::FailedMidStream {
+            status: Some(status),
+            ..
+        } if refused_as_written(status) => LoopError::RequestRefused(error.reason()),
+        // Its server didn't take the key: said as that, not as a model
+        // that can't be reached (#926).
+        Error::Transport(TransportError::HttpStatus(status))
+        | Error::FailedMidStream {
+            status: Some(status),
+            ..
+        } if refused_key(status) => LoopError::KeyRefused(error.reason()),
+        Error::InvalidEndpoint { .. }
+        | Error::EmptyModelName
+        | Error::Transport(_)
+        | Error::Incapable { .. }
+        | Error::BadResponse { .. }
+        | Error::FailedMidStream { .. }
+        | Error::Declined => LoopError::ModelFailed(error.reason()),
     }
 }
 

@@ -1,0 +1,1103 @@
+use std::collections::VecDeque;
+use std::fmt::Write as _;
+
+use hatchling_loop::tool::ToolOutput;
+
+use super::*;
+
+/// A transport that answers with its replies in turn, the last one again
+/// once they run out, and records every request it saw.
+struct Scripted {
+    replies: Mutex<VecDeque<Result<Vec<u8>, u16>>>,
+    seen: Mutex<Vec<Request>>,
+}
+
+/// One request a [`Scripted`] transport saw.
+#[derive(Clone)]
+struct Request {
+    destination: String,
+    path: String,
+    headers: Vec<(String, String)>,
+    body: Value,
+}
+
+/// The most requests one scripted transport answers: past it, it fails, so
+/// a loop that never stops asking ends as a failed test.
+const ASKS: usize = 4 * ATTEMPTS;
+
+impl Scripted {
+    fn new(replies: impl IntoIterator<Item = Result<String, u16>>) -> Self {
+        Self {
+            replies: Mutex::new(
+                replies
+                    .into_iter()
+                    .map(|reply| reply.map(String::into_bytes))
+                    .collect(),
+            ),
+            seen: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn answering(reply: String) -> Self {
+        Self::new([Ok(reply)])
+    }
+
+    fn seen(&self) -> Vec<Request> {
+        self.seen
+            .lock()
+            .map(|seen| seen.clone())
+            .unwrap_or_default()
+    }
+
+    /// The body of the request it saw last.
+    fn last(&self) -> Value {
+        self.seen()
+            .last()
+            .map(|request| request.body.clone())
+            .unwrap_or_default()
+    }
+}
+
+impl Transport for Scripted {
+    fn post(
+        &self,
+        destination: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: &[u8],
+    ) -> Result<Vec<u8>, TransportError> {
+        let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        if seen.len() >= ASKS {
+            return Err(TransportError::Failed(String::from("asked without end")));
+        }
+        seen.push(Request {
+            destination: destination.to_owned(),
+            path: path.to_owned(),
+            headers: headers
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+                .collect(),
+            body: serde_json::from_slice(body).unwrap_or_default(),
+        });
+        drop(seen);
+        let mut replies = self.replies.lock().unwrap_or_else(PoisonError::into_inner);
+        let reply = if replies.len() > 1 {
+            replies.pop_front()
+        } else {
+            replies.front().cloned()
+        };
+        drop(replies);
+        match reply {
+            Some(Ok(bytes)) => Ok(bytes),
+            Some(Err(status)) => Err(TransportError::HttpStatus(status)),
+            None => Err(TransportError::Failed(String::from("no reply"))),
+        }
+    }
+}
+
+fn config(window: Option<u32>) -> ProviderConfig {
+    ProviderConfig {
+        endpoint: String::from("https://api.anthropic.com/v1"),
+        model: String::from("claude-test"),
+        bearer: Some(String::from("surrogate-token")),
+        context_window: window,
+    }
+}
+
+fn provider(transport: Scripted) -> MessagesProvider<Scripted> {
+    MessagesProvider::new(config(None), transport).unwrap()
+}
+
+/// A Messages stream of `blocks`, each sent as the API sends it, ending
+/// with `stop`, its usage `usage`.
+fn stream(blocks: &[Value], stop: &str, usage: &Value) -> String {
+    let mut events = vec![json!({
+        "type": "message_start",
+        "message": {"id": "msg_1", "type": "message", "role": "assistant", "model": "claude-test",
+                    "content": [], "stop_reason": null, "usage": usage},
+    })];
+    for (index, block) in blocks.iter().enumerate() {
+        let kind = block.get("type").and_then(Value::as_str).unwrap_or("");
+        let (start, deltas) = match kind {
+            "text" => (
+                json!({"type": "text", "text": ""}),
+                vec![json!({"type": "text_delta", "text": block.get("text")})],
+            ),
+            "thinking" => (
+                json!({"type": "thinking", "thinking": "", "signature": ""}),
+                vec![
+                    json!({"type": "thinking_delta", "thinking": block.get("thinking")}),
+                    json!({"type": "signature_delta", "signature": block.get("signature")}),
+                ],
+            ),
+            "tool_use" => (
+                json!({"type": "tool_use", "id": block.get("id"), "name": block.get("name"), "input": {}}),
+                vec![json!({"type": "input_json_delta",
+                            "partial_json": block.get("input").map(Value::to_string)})],
+            ),
+            _ => (block.clone(), Vec::new()),
+        };
+        events.push(json!({"type": "content_block_start", "index": index, "content_block": start}));
+        for delta in deltas {
+            events.push(json!({"type": "content_block_delta", "index": index, "delta": delta}));
+        }
+        events.push(json!({"type": "content_block_stop", "index": index}));
+    }
+    events.push(json!({"type": "message_delta", "delta": {"stop_reason": stop}, "usage": usage}));
+    events.push(json!({"type": "message_stop"}));
+    events.iter().fold(String::new(), |mut sent, event| {
+        let kind = event.get("type").and_then(Value::as_str).unwrap_or("");
+        let _ = write!(sent, "event: {kind}\ndata: {event}\n\n");
+        sent
+    })
+}
+
+/// The calls `action` made; none when it made none.
+fn calls_of(action: Result<ModelAction, LoopError>) -> Vec<ToolCall> {
+    match action {
+        Ok(ModelAction::ToolCalls(calls)) => calls,
+        _ => Vec::new(),
+    }
+}
+
+/// The answer `action` gave, if it gave one.
+fn text_of(action: Result<ModelAction, LoopError>) -> Option<String> {
+    match action {
+        Ok(ModelAction::Text(text)) => Some(text),
+        _ => None,
+    }
+}
+
+fn usage() -> Value {
+    json!({"input_tokens": 10, "output_tokens": 5})
+}
+
+fn thought(text: &str) -> Value {
+    json!({"type": "thinking", "thinking": text, "signature": format!("sig-{text}")})
+}
+
+fn said(text: &str) -> Value {
+    json!({"type": "text", "text": text})
+}
+
+fn call(id: &str, name: &str, input: &Value) -> Value {
+    json!({"type": "tool_use", "id": id, "name": name, "input": input})
+}
+
+fn tool(name: &str) -> ToolDescription {
+    ToolDescription {
+        name: name.to_owned(),
+        description: format!("The {name} tool."),
+        parameters_schema: json!({"type": "object", "properties": {}}),
+    }
+}
+
+fn opening() -> Vec<Message> {
+    vec![
+        Message::System(String::from("You are Hatchling.")),
+        Message::User(String::from("What's in the folder?")),
+    ]
+}
+
+/// A request goes to the Messages path with the reviewed API version and
+/// the surrogate as a bearer token, never `x-api-key`. Its body asks for
+/// a stream, adaptive thinking at the default effort and the cache, and
+/// sends none of what the API version refuses or current models refuse.
+#[test]
+fn a_request_is_shaped_as_the_messages_api_takes_it() {
+    let asking = provider(Scripted::answering(stream(
+        &[said("Hi.")],
+        "end_turn",
+        &usage(),
+    )));
+    asking
+        .next_action(&opening(), &[tool("ls"), tool("cat")])
+        .unwrap();
+    let seen = asking.transport.seen();
+    assert_eq!(seen.len(), 1);
+    let Some(request) = seen.first() else {
+        return;
+    };
+    assert_eq!(request.destination, "api.anthropic.com:443");
+    assert_eq!(request.path, "/v1/messages");
+    let header = |name: &str| {
+        request
+            .headers
+            .iter()
+            .find(|(field, _)| field == name)
+            .map(|(_, value)| value.clone())
+    };
+    assert_eq!(
+        header("anthropic-version").as_deref(),
+        Some(ANTHROPIC_VERSION)
+    );
+    assert_eq!(
+        header("authorization").as_deref(),
+        Some("Bearer surrogate-token")
+    );
+    assert_eq!(header("x-api-key"), None);
+    let body = &request.body;
+    assert_eq!(body.get("model"), Some(&json!("claude-test")));
+    assert_eq!(body.get("max_tokens"), Some(&json!(MESSAGES_MAX_TOKENS)));
+    assert_eq!(body.get("stream"), Some(&json!(true)));
+    assert_eq!(body.get("thinking"), Some(&json!({"type": "adaptive"})));
+    assert_eq!(body.get("output_config"), Some(&json!({"effort": "high"})));
+    assert_eq!(
+        body.get("cache_control"),
+        Some(&json!({"type": "ephemeral"}))
+    );
+    assert_eq!(
+        body.get("system"),
+        Some(
+            &json!([{"type": "text", "text": "You are Hatchling.", "cache_control": {"type": "ephemeral"}}])
+        )
+    );
+    assert_eq!(
+        body.get("messages"),
+        Some(
+            &json!([{"role": "user", "content": [{"type": "text", "text": "What's in the folder?"}]}])
+        )
+    );
+    assert_eq!(
+        body.get("tools"),
+        Some(&json!([
+            {"name": "ls", "description": "The ls tool.", "input_schema": {"type": "object", "properties": {}}},
+            {"name": "cat", "description": "The cat tool.", "input_schema": {"type": "object", "properties": {}},
+             "cache_control": {"type": "ephemeral"}},
+        ]))
+    );
+    for refused in ["temperature", "top_p", "top_k", "tool_choice", "reasoning"] {
+        assert_eq!(body.get(refused), None, "{refused}");
+    }
+}
+
+/// The operator's thinking setting, as the API spells its effort.
+#[test]
+fn the_effort_is_the_operators() {
+    let cases = [
+        (ModelReasoning::ProviderDefault, Some("high")),
+        (ModelReasoning::Minimal, Some("low")),
+        (ModelReasoning::Low, Some("low")),
+        (ModelReasoning::Medium, Some("medium")),
+        (ModelReasoning::High, Some("high")),
+        (ModelReasoning::Xhigh, Some("xhigh")),
+        (ModelReasoning::Max, Some("max")),
+    ];
+    for (reasoning, expected) in cases {
+        let asking = provider(Scripted::answering(stream(
+            &[said("Hi.")],
+            "end_turn",
+            &usage(),
+        )))
+        .with_reasoning(reasoning);
+        asking.next_action(&opening(), &[]).unwrap();
+        let body = asking.transport.last();
+        assert_eq!(
+            body.pointer("/output_config/effort")
+                .and_then(Value::as_str),
+            expected,
+            "{reasoning:?}"
+        );
+        assert_eq!(body.get("thinking"), Some(&json!({"type": "adaptive"})));
+    }
+    let off = provider(Scripted::answering(stream(
+        &[said("Hi.")],
+        "end_turn",
+        &usage(),
+    )))
+    .with_reasoning(ModelReasoning::Disabled);
+    off.next_action(&opening(), &[]).unwrap();
+    let body = off.transport.last();
+    assert_eq!(body.get("thinking"), Some(&json!({"type": "disabled"})));
+    assert_eq!(body.get("output_config"), None);
+}
+
+/// Parallel tool calls come back as one action; the turn goes back as it
+/// came, thinking and signature unchanged, and the results follow in one
+/// message, first, by the reply's ids, a failed one marked.
+#[test]
+fn a_tool_call_turn_goes_back_as_it_came_with_its_results_by_id() {
+    let first = stream(
+        &[
+            thought("List, then read."),
+            said("Looking."),
+            call("toolu_a", "ls", &json!({"path": "."})),
+            call("toolu_b", "cat", &json!({"path": "x"})),
+        ],
+        "tool_use",
+        &usage(),
+    );
+    let asking = provider(Scripted::new([
+        Ok(first),
+        Ok(stream(
+            &[thought("Done."), said("Two files.")],
+            "end_turn",
+            &usage(),
+        )),
+    ]));
+    let mut history = opening();
+    let tools = [tool("ls"), tool("cat")];
+    let calls = calls_of(asking.next_action(&history, &tools));
+    assert_eq!(
+        calls
+            .iter()
+            .map(|call| call.name.as_str())
+            .collect::<Vec<_>>(),
+        ["ls", "cat"]
+    );
+    history.push(Message::ToolUse {
+        calls,
+        results: vec![
+            ToolOutput::Ok(json!(["x", "y"])),
+            ToolOutput::Err(String::from("no such file")),
+        ],
+    });
+    history.push(Message::Note(String::from("Keep going.")));
+    assert_eq!(
+        text_of(asking.next_action(&history, &tools)).as_deref(),
+        Some("Two files.")
+    );
+    let body = asking.transport.last();
+    let messages = body
+        .get("messages")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(messages.len(), 3);
+    assert_eq!(
+        messages.get(1),
+        Some(&json!({"role": "assistant", "content": [
+            {"type": "thinking", "thinking": "List, then read.", "signature": "sig-List, then read."},
+            {"type": "text", "text": "Looking."},
+            {"type": "tool_use", "id": "toolu_a", "name": "ls", "input": {"path": "."}},
+            {"type": "tool_use", "id": "toolu_b", "name": "cat", "input": {"path": "x"}},
+        ]}))
+    );
+    let results = messages
+        .get(2)
+        .and_then(|message| message.get("content"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let field = |index: usize, name: &str| {
+        results
+            .get(index)
+            .and_then(|block| block.get(name))
+            .cloned()
+    };
+    assert_eq!(field(0, "type"), Some(json!("tool_result")));
+    assert_eq!(field(0, "tool_use_id"), Some(json!("toolu_a")));
+    assert_eq!(field(0, "is_error"), None);
+    assert_eq!(field(1, "tool_use_id"), Some(json!("toolu_b")));
+    assert_eq!(field(1, "is_error"), Some(json!(true)));
+    assert_eq!(
+        results.get(2),
+        Some(&json!({"type": "text", "text": "Keep going."}))
+    );
+    // The output goes inside the untrusted-data envelope.
+    let wrapped = field(0, "content").and_then(|content| content.as_str().map(str::to_owned));
+    assert_eq!(
+        wrapped,
+        Some(hatchling_prompt::wrap_tool_result(
+            "ls",
+            true,
+            &json!(["x", "y"])
+        ))
+    );
+}
+
+/// An answer the loop kept, then held, goes back with its thinking.
+#[test]
+fn an_answer_goes_back_as_it_came() {
+    let asking = provider(Scripted::new([
+        Ok(stream(
+            &[thought("Hmm."), said("Maybe.")],
+            "end_turn",
+            &usage(),
+        )),
+        Ok(stream(&[said("Yes.")], "end_turn", &usage())),
+    ]));
+    let mut history = opening();
+    let answer = text_of(asking.next_action(&history, &[]));
+    assert_eq!(answer.as_deref(), Some("Maybe."));
+    history.push(Message::Assistant(answer.unwrap_or_default()));
+    history.push(Message::Note(String::from("Check it first.")));
+    asking.next_action(&history, &[]).unwrap();
+    assert_eq!(
+        asking.transport.last().pointer("/messages/1"),
+        Some(&json!({"role": "assistant", "content": [
+            {"type": "thinking", "thinking": "Hmm.", "signature": "sig-Hmm."},
+            {"type": "text", "text": "Maybe."},
+        ]}))
+    );
+}
+
+/// A history this provider didn't answer goes as the loop recorded it:
+/// tool calls by ids of its own, results by the same, text as text, and
+/// an empty turn not at all. So does a turn kept for other calls than
+/// the history's.
+#[test]
+fn a_turn_it_did_not_answer_goes_as_the_loop_recorded_it() {
+    let history = vec![
+        Message::System(String::from("S")),
+        Message::User(String::from("Earlier.")),
+        Message::Assistant(String::new()),
+        Message::Assistant(String::from("Earlier answer.")),
+        Message::User(String::from("Now.")),
+        Message::ToolUse {
+            calls: vec![ToolCall {
+                name: String::from("ls"),
+                arguments: json!({}),
+            }],
+            results: vec![ToolOutput::Ok(json!([]))],
+        },
+    ];
+    let asking = provider(Scripted::answering(stream(
+        &[said("Done.")],
+        "end_turn",
+        &usage(),
+    )));
+    // A turn kept after this history, for a call the history doesn't have.
+    asking.said().insert(
+        history_key(history.get(..5).unwrap_or_default()),
+        Said {
+            made: String::from("calls:cat({})"),
+            content: vec![thought("x"), call("toolu_z", "cat", &json!({}))],
+        },
+    );
+    asking.next_action(&history, &[tool("ls")]).unwrap();
+    assert_eq!(
+        asking.transport.last().get("messages"),
+        Some(&json!([
+            {"role": "user", "content": [{"type": "text", "text": "Earlier."}]},
+            {"role": "assistant", "content": [{"type": "text", "text": "Earlier answer."}]},
+            {"role": "user", "content": [{"type": "text", "text": "Now."}]},
+            {"role": "assistant", "content": [{"type": "tool_use", "id": "call-0-0", "name": "ls", "input": {}}]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "call-0-0",
+              "content": hatchling_prompt::wrap_tool_result("ls", true, &json!([]))}]},
+        ]))
+    );
+}
+
+/// A system message after the conversation began isn't moved to the top:
+/// the request fails closed.
+#[test]
+fn a_late_system_message_fails_closed() {
+    let mut history = opening();
+    history.push(Message::System(String::from("Late.")));
+    let asking = provider(Scripted::answering(stream(
+        &[said("Hi.")],
+        "end_turn",
+        &usage(),
+    )));
+    assert!(matches!(
+        asking.next_action(&history, &[]),
+        Err(LoopError::ModelFailed(_))
+    ));
+    assert!(asking.transport.seen().is_empty());
+}
+
+/// A model that declines is said as that, in plain words, and not asked
+/// again.
+#[test]
+fn a_refusal_is_said_as_one() {
+    let asking = provider(Scripted::answering(stream(&[], "refusal", &usage())));
+    let reason = match asking.next_action(&opening(), &[]) {
+        Err(LoopError::ModelFailed(reason)) => reason,
+        _ => String::new(),
+    };
+    assert!(reason.contains("declined to answer"), "{reason}");
+    assert_eq!(asking.transport.seen().len(), 1);
+}
+
+/// At its bound: a reply that said something is cut off, and one that
+/// only thought is asked again, until the tries run out. A paused turn,
+/// which only a server tool makes, fails closed.
+#[test]
+fn a_reply_at_its_bound_or_paused_isnt_an_answer() {
+    let cut = provider(Scripted::answering(stream(
+        &[said("Half")],
+        "max_tokens",
+        &usage(),
+    )));
+    assert!(matches!(
+        cut.next_action(&opening(), &[]),
+        Err(LoopError::ModelCutOff(_))
+    ));
+    assert_eq!(cut.transport.seen().len(), 1);
+    // It thought and began to say something: cut off, not all thinking.
+    let thought_and_said = provider(Scripted::answering(stream(
+        &[thought("..."), said("Half")],
+        "max_tokens",
+        &usage(),
+    )));
+    assert!(matches!(
+        thought_and_said.next_action(&opening(), &[]),
+        Err(LoopError::ModelCutOff(_))
+    ));
+    assert_eq!(thought_and_said.transport.seen().len(), 1);
+    // A full window is full again if asked again: cut off at once.
+    let full = provider(Scripted::answering(stream(
+        &[thought("...")],
+        "model_context_window_exceeded",
+        &usage(),
+    )));
+    assert!(matches!(
+        full.next_action(&opening(), &[]),
+        Err(LoopError::ModelCutOff(_))
+    ));
+    assert_eq!(full.transport.seen().len(), 1);
+    let only_thought = provider(Scripted::answering(stream(
+        &[thought("...")],
+        "max_tokens",
+        &usage(),
+    )));
+    assert!(matches!(
+        only_thought.next_action(&opening(), &[]),
+        Err(LoopError::ModelThoughtOnly(_))
+    ));
+    assert_eq!(only_thought.transport.seen().len(), ATTEMPTS);
+    let thought_then_said = provider(Scripted::new([
+        Ok(stream(&[thought("...")], "max_tokens", &usage())),
+        Ok(stream(&[said("Done.")], "end_turn", &usage())),
+    ]));
+    assert!(matches!(
+        thought_then_said.next_action(&opening(), &[]),
+        Ok(ModelAction::Text(text)) if text == "Done."
+    ));
+    let silent = provider(Scripted::answering(stream(&[], "end_turn", &usage())));
+    assert!(matches!(
+        silent.next_action(&opening(), &[]),
+        Err(LoopError::ModelSilent(_))
+    ));
+    assert_eq!(silent.transport.seen().len(), ATTEMPTS);
+    let paused = provider(Scripted::answering(stream(
+        &[said("x")],
+        "pause_turn",
+        &usage(),
+    )));
+    assert!(matches!(
+        paused.next_action(&opening(), &[]),
+        Err(LoopError::ModelFailed(_))
+    ));
+}
+
+/// A server that failed (an overload, at once or mid-stream) is asked
+/// again; one that refused the request, or the key, isn't, and is said as
+/// that.
+#[test]
+fn a_failed_server_is_asked_again_and_a_refusal_isnt() {
+    let overloaded = "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"busy\"}}\n\n";
+    let recovered = provider(Scripted::new([
+        Err(529),
+        Ok(overloaded.to_owned()),
+        Ok(stream(&[said("Hi.")], "end_turn", &usage())),
+    ]));
+    assert!(matches!(
+        recovered.next_action(&opening(), &[]),
+        Ok(ModelAction::Text(_))
+    ));
+    assert_eq!(recovered.transport.seen().len(), 3);
+    let down = provider(Scripted::new([Err(500)]));
+    assert!(matches!(
+        down.next_action(&opening(), &[]),
+        Err(LoopError::ModelFailed(_))
+    ));
+    assert_eq!(down.transport.seen().len(), ATTEMPTS);
+    for (status, refused) in [(400, "request"), (401, "key")] {
+        let asking = provider(Scripted::new([Err(status)]));
+        let outcome = asking.next_action(&opening(), &[]);
+        assert_eq!(asking.transport.seen().len(), 1, "{status}");
+        let as_said = matches!(
+            (refused, outcome),
+            ("request", Err(LoopError::RequestRefused(_))) | ("key", Err(LoopError::KeyRefused(_)))
+        );
+        assert!(as_said, "{status}");
+    }
+    let invalid = "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"no\"}}\n\n";
+    let refused_mid_stream = provider(Scripted::answering(invalid.to_owned()));
+    assert!(matches!(
+        refused_mid_stream.next_action(&opening(), &[]),
+        Err(LoopError::RequestRefused(_))
+    ));
+    assert_eq!(refused_mid_stream.transport.seen().len(), 1);
+}
+
+/// A reply sent whole, not streamed, is read too; one that isn't JSON, or
+/// has no content, fails closed.
+#[test]
+fn a_whole_reply_is_read_too() {
+    let whole = json!({"type": "message", "role": "assistant", "stop_reason": "tool_use",
+                       "content": [{"type": "text", "text": "x", "citations": null},
+                                   call("toolu_a", "ls", &json!({}))],
+                       "usage": usage()});
+    let asking = provider(Scripted::answering(whole.to_string()));
+    assert!(matches!(
+        asking.next_action(&opening(), &[tool("ls")]),
+        Ok(ModelAction::ToolCalls(calls)) if calls.len() == 1
+    ));
+    // A field given as null isn't sent back.
+    let kept = asking
+        .said()
+        .get(&history_key(&opening()))
+        .map(|said| said.content.clone());
+    assert_eq!(
+        kept,
+        Some(vec![said("x"), call("toolu_a", "ls", &json!({}))])
+    );
+    for bad in [
+        String::from("not json"),
+        json!({"stop_reason": "end_turn"}).to_string(),
+    ] {
+        let asking = provider(Scripted::answering(bad));
+        assert!(matches!(
+            asking.next_action(&opening(), &[]),
+            Err(LoopError::ModelFailed(_))
+        ));
+    }
+    let no_id = json!({"stop_reason": "tool_use", "content": [call("", "ls", &json!({}))]});
+    let no_name = json!({"stop_reason": "tool_use", "content": [call("toolu_a", "", &json!({}))]});
+    let no_input = json!({"stop_reason": "tool_use", "content": [{"type": "tool_use", "id": "t", "name": "ls"}]});
+    for bad in [no_id, no_name, no_input] {
+        let asking = provider(Scripted::answering(bad.to_string()));
+        assert!(matches!(
+            asking.next_action(&opening(), &[tool("ls")]),
+            Err(LoopError::ModelFailed(_))
+        ));
+    }
+}
+
+/// The run's spend counts every input token billed: read uncached, from
+/// the cache and into it. Its budget and its window are kept by the
+/// server's count.
+#[test]
+fn the_budget_counts_cache_reads_and_writes() {
+    let cached = json!({"input_tokens": 100, "cache_read_input_tokens": 1000,
+                        "cache_creation_input_tokens": 50, "output_tokens": 5});
+    let asking = MessagesProvider::new(
+        config(Some(16_384)),
+        Scripted::answering(stream(&[said("Hi.")], "end_turn", &cached)),
+    )
+    .unwrap()
+    .with_token_budget(2000);
+    asking.next_action(&opening(), &[]).unwrap();
+    assert_eq!(asking.spent(), 1150);
+    // A second call of about the same size would pass 2,000.
+    assert!(!asking.affords(&opening(), &[]));
+    assert!(asking.fits(&opening(), &[]));
+    let mut long = opening();
+    long.push(Message::User("x".repeat(3 * 16_384)));
+    assert!(!asking.fits(&long, &[]));
+    assert_eq!(input_tokens(&json!({"usage": {"output_tokens": 1}})), None);
+}
+
+/// No secret the session registered leaves in a request.
+#[test]
+fn a_secret_is_redacted_before_it_leaves() {
+    let redactor = Redactor::default();
+    redactor.register("hunter2-secret");
+    let asking = provider(Scripted::answering(stream(
+        &[said("Hi.")],
+        "end_turn",
+        &usage(),
+    )))
+    .with_redactor(redactor);
+    let mut history = opening();
+    history.push(Message::User(String::from("the key is hunter2-secret")));
+    asking.next_action(&history, &[]).unwrap();
+    let sent = asking.transport.last().to_string();
+    assert!(!sent.contains("hunter2-secret"), "{sent}");
+}
+
+/// The probe passes a model that calls the probe tool, without forcing
+/// it, and refuses one that answers in text or calls another tool.
+#[test]
+fn the_probe_passes_only_a_model_that_calls_its_tool() {
+    let calls = provider(Scripted::answering(stream(
+        &[call("toolu_p", PROBE_TOOL, &json!({"ready": true}))],
+        "tool_use",
+        &usage(),
+    )));
+    assert!(calls.verify_capabilities().is_ok());
+    let body = calls.transport.last();
+    assert_eq!(body.get("tool_choice"), None);
+    assert_eq!(
+        body.pointer("/tools/0/name").and_then(Value::as_str),
+        Some(PROBE_TOOL)
+    );
+    let talks = provider(Scripted::answering(stream(
+        &[said("Ready.")],
+        "end_turn",
+        &usage(),
+    )));
+    assert!(matches!(
+        talks.verify_capabilities(),
+        Err(Error::Incapable { .. })
+    ));
+    assert_eq!(talks.transport.seen().len(), ATTEMPTS);
+    let other = provider(Scripted::answering(stream(
+        &[call("toolu_p", "other", &json!({}))],
+        "tool_use",
+        &usage(),
+    )));
+    assert!(matches!(
+        other.verify_capabilities(),
+        Err(Error::Incapable { .. })
+    ));
+    let busy_then_calls = provider(Scripted::new([
+        Err(529),
+        Ok(stream(
+            &[call("toolu_p", PROBE_TOOL, &json!({"ready": true}))],
+            "tool_use",
+            &usage(),
+        )),
+    ]));
+    assert!(busy_then_calls.verify_capabilities().is_ok());
+    let unreachable = provider(Scripted::new([Err(401)]));
+    assert!(matches!(
+        unreachable.verify_capabilities(),
+        Err(Error::Transport(TransportError::HttpStatus(401)))
+    ));
+    assert_eq!(unreachable.transport.seen().len(), 1);
+    let busy = provider(Scripted::new([Err(529)]));
+    assert!(matches!(
+        busy.verify_capabilities(),
+        Err(Error::Transport(TransportError::HttpStatus(529)))
+    ));
+    assert_eq!(busy.transport.seen().len(), ATTEMPTS);
+}
+
+/// A provider for a model with no name, or an endpoint that isn't one,
+/// isn't built.
+#[test]
+fn a_bad_configuration_is_refused() {
+    let mut unnamed = config(None);
+    unnamed.model = String::new();
+    assert!(matches!(
+        MessagesProvider::new(unnamed, Scripted::new([])),
+        Err(Error::EmptyModelName)
+    ));
+    let mut plain = config(None);
+    plain.endpoint = String::from("http://api.anthropic.com/v1");
+    assert!(matches!(
+        MessagesProvider::new(plain, Scripted::new([])),
+        Err(Error::InvalidEndpoint { .. })
+    ));
+    assert!(matches!(
+        MessagesProvider::new(config(Some(1024)), Scripted::new([])),
+        Err(Error::Incapable { .. })
+    ));
+}
+
+/// A tool-call turn, as the loop records it, after the reply `first`.
+fn after_tool_turn(asking: &MessagesProvider<Scripted>) -> Vec<Message> {
+    let mut history = opening();
+    let calls = calls_of(asking.next_action(&history, &[tool("ls"), tool("cat")]));
+    history.push(Message::ToolUse {
+        results: calls.iter().map(|_| ToolOutput::Ok(json!("ok"))).collect(),
+        calls,
+    });
+    history
+}
+
+fn listing() -> String {
+    stream(
+        &[thought("List."), call("toolu_a", "ls", &json!({}))],
+        "tool_use",
+        &usage(),
+    )
+}
+
+/// The run's last call, offered no tools, sends the run's tools again,
+/// unchanged and unforced: a request whose tools changed fails the API's
+/// check of the history its thinking came with. A call it makes anyway,
+/// with text beside it, is taken as the text.
+#[test]
+fn the_last_call_offers_the_runs_tools_again() {
+    let asking = provider(Scripted::new([
+        Ok(listing()),
+        Ok(stream(
+            &[said("It has a."), call("toolu_b", "cat", &json!({}))],
+            "tool_use",
+            &usage(),
+        )),
+    ]));
+    let mut history = after_tool_turn(&asking);
+    history.push(Message::Note(String::from("Answer now.")));
+    assert_eq!(
+        text_of(asking.next_action(&history, &[])).as_deref(),
+        Some("It has a.")
+    );
+    let seen = asking.transport.seen();
+    let tools_sent = |index: usize| {
+        seen.get(index)
+            .and_then(|request| request.body.get("tools"))
+            .cloned()
+    };
+    assert!(tools_sent(1).is_some());
+    assert_eq!(tools_sent(1), tools_sent(0));
+    assert_eq!(
+        seen.get(1)
+            .and_then(|request| request.body.get("tool_choice")),
+        None
+    );
+    // A call with no text beside it is the loop's to handle.
+    let calls_only = provider(Scripted::new([
+        Ok(listing()),
+        Ok(stream(
+            &[call("toolu_b", "cat", &json!({}))],
+            "tool_use",
+            &usage(),
+        )),
+    ]));
+    let history = after_tool_turn(&calls_only);
+    assert_eq!(calls_of(calls_only.next_action(&history, &[])).len(), 1);
+    // A run that never offered tools sends none.
+    let plain = provider(Scripted::answering(stream(
+        &[said("Hi.")],
+        "end_turn",
+        &usage(),
+    )));
+    plain.next_action(&opening(), &[]).unwrap();
+    assert_eq!(plain.transport.last().get("tools"), None);
+}
+
+/// A turn kept after one history never goes back into another: the same
+/// calls, after a different request, go as the loop recorded them.
+#[test]
+fn a_kept_turn_goes_back_only_after_its_own_history() {
+    let asking = provider(Scripted::new([
+        Ok(listing()),
+        Ok(stream(&[said("Done.")], "end_turn", &usage())),
+    ]));
+    let mut history = after_tool_turn(&asking);
+    if let Some(Message::User(text)) = history.get_mut(1) {
+        *text = String::from("Another request.");
+    }
+    asking.next_action(&history, &[tool("ls")]).unwrap();
+    assert_eq!(
+        asking.transport.last().pointer("/messages/1"),
+        Some(&json!({"role": "assistant", "content": [
+            {"type": "tool_use", "id": "call-0-0", "name": "ls", "input": {}},
+        ]}))
+    );
+}
+
+/// A kept turn the session's redaction would change goes as the loop
+/// recorded it, redacted; a tool's result is redacted too.
+#[test]
+fn a_kept_turn_with_a_secret_in_it_goes_as_the_loop_recorded_it() {
+    let redactor = Redactor::default();
+    let asking = provider(Scripted::new([
+        Ok(stream(
+            &[
+                thought("The key is hunter2-secret."),
+                call("toolu_a", "ls", &json!({})),
+            ],
+            "tool_use",
+            &usage(),
+        )),
+        Ok(stream(&[said("Done.")], "end_turn", &usage())),
+    ]))
+    .with_redactor(redactor.clone());
+    let mut history = opening();
+    let calls = calls_of(asking.next_action(&history, &[tool("ls")]));
+    history.push(Message::ToolUse {
+        calls,
+        results: vec![ToolOutput::Ok(json!("found hunter2-secret"))],
+    });
+    // Fetched during the run: no request after carries it.
+    redactor.register("hunter2-secret");
+    asking.next_action(&history, &[tool("ls")]).unwrap();
+    let body = asking.transport.last();
+    assert!(!body.to_string().contains("hunter2-secret"), "{body}");
+    assert_eq!(
+        body.pointer("/messages/1"),
+        Some(&json!({"role": "assistant", "content": [
+            {"type": "tool_use", "id": "call-0-0", "name": "ls", "input": {}},
+        ]}))
+    );
+}
+
+/// An empty text block isn't sent back; a reply whose tool ids the API
+/// wouldn't take back, or whose thinking isn't signed, fails as it's read.
+#[test]
+fn a_reply_is_checked_for_what_goes_back() {
+    let whole = |content: Value| {
+        json!({"stop_reason": "tool_use", "content": content, "usage": usage()}).to_string()
+    };
+    let empty_text = provider(Scripted::answering(whole(json!([
+        thought("x"),
+        said(""),
+        call("toolu_a", "ls", &json!({})),
+    ]))));
+    empty_text.next_action(&opening(), &[tool("ls")]).unwrap();
+    assert_eq!(
+        empty_text
+            .said()
+            .get(&history_key(&opening()))
+            .map(|said| said.content.clone()),
+        Some(vec![thought("x"), call("toolu_a", "ls", &json!({}))])
+    );
+    let bad = [
+        json!([call("toolu a", "ls", &json!({}))]),
+        json!([
+            call("toolu_a", "ls", &json!({})),
+            call("toolu_a", "cat", &json!({}))
+        ]),
+        json!([{"type": "thinking", "thinking": "x"}, call("toolu_a", "ls", &json!({}))]),
+        json!([{"type": "thinking", "thinking": "x", "signature": ""}, said("Hi.")]),
+        json!([{"type": "redacted_thinking"}, said("Hi.")]),
+    ];
+    for content in bad {
+        let asking = provider(Scripted::answering(whole(content.clone())));
+        assert!(
+            matches!(
+                asking.next_action(&opening(), &[tool("ls"), tool("cat")]),
+                Err(LoopError::ModelFailed(_))
+            ),
+            "{content}"
+        );
+    }
+    let redacted = provider(Scripted::answering(whole(json!([
+        {"type": "redacted_thinking", "data": "opaque"},
+        said("Hi."),
+    ]))));
+    assert!(text_of(redacted.next_action(&opening(), &[])).is_some());
+}
+
+/// A request marks at most the four places the API caches through: here
+/// the tools, the system prompt and the conversation.
+#[test]
+fn a_request_marks_three_cache_breakpoints() {
+    let asking = provider(Scripted::answering(stream(
+        &[said("Hi.")],
+        "end_turn",
+        &usage(),
+    )));
+    asking
+        .next_action(&opening(), &[tool("ls"), tool("cat")])
+        .unwrap();
+    assert_eq!(
+        asking
+            .transport
+            .last()
+            .to_string()
+            .matches("cache_control")
+            .count(),
+        3
+    );
+}
+
+/// The probe doesn't ask a model that declined again.
+#[test]
+fn the_probe_takes_a_decline_as_final() {
+    let declines = provider(Scripted::answering(stream(&[], "refusal", &usage())));
+    assert!(matches!(
+        declines.verify_capabilities(),
+        Err(Error::Declined)
+    ));
+    assert_eq!(declines.transport.seen().len(), 1);
+}
+
+/// Two tool-call turns it didn't answer get ids of their own, each turn's
+/// apart.
+#[test]
+fn each_unanswered_tool_turn_has_ids_of_its_own() {
+    let ls = || ToolCall {
+        name: String::from("ls"),
+        arguments: json!({}),
+    };
+    let mut history = opening();
+    for _ in 0..2 {
+        history.push(Message::ToolUse {
+            calls: vec![ls()],
+            results: vec![ToolOutput::Ok(json!([]))],
+        });
+    }
+    let asking = provider(Scripted::answering(stream(
+        &[said("Done.")],
+        "end_turn",
+        &usage(),
+    )));
+    asking.next_action(&history, &[tool("ls")]).unwrap();
+    let body = asking.transport.last();
+    assert_eq!(
+        body.pointer("/messages/1/content/0/id"),
+        Some(&json!("call-0-0"))
+    );
+    assert_eq!(
+        body.pointer("/messages/3/content/0/id"),
+        Some(&json!("call-1-0"))
+    );
+    assert_eq!(
+        body.pointer("/messages/4/content/0/tool_use_id"),
+        Some(&json!("call-1-0"))
+    );
+}
+
+/// A turn it answered goes back only in place of the turn the loop
+/// recorded for it: after the same history, other calls go as recorded.
+#[test]
+fn a_kept_turn_goes_back_only_for_the_calls_it_made() {
+    let asking = provider(Scripted::new([
+        Ok(listing()),
+        Ok(stream(&[said("Done.")], "end_turn", &usage())),
+    ]));
+    let mut history = opening();
+    calls_of(asking.next_action(&history, &[tool("ls"), tool("cat")]));
+    history.push(Message::ToolUse {
+        calls: vec![ToolCall {
+            name: String::from("cat"),
+            arguments: json!({}),
+        }],
+        results: vec![ToolOutput::Ok(json!("ok"))],
+    });
+    asking
+        .next_action(&history, &[tool("ls"), tool("cat")])
+        .unwrap();
+    assert_eq!(
+        asking.transport.last().pointer("/messages/1"),
+        Some(&json!({"role": "assistant", "content": [
+            {"type": "tool_use", "id": "call-0-0", "name": "cat", "input": {}},
+        ]}))
+    );
+}
+
+/// A request is measured as the server counts: before it has said, a
+/// token for each three bytes; after, its count and a token for each
+/// three bytes added since.
+#[test]
+fn a_request_is_measured_by_the_servers_count() {
+    let asking = provider(Scripted::answering(stream(
+        &[said("Hi.")],
+        "end_turn",
+        &json!({"input_tokens": 1000, "output_tokens": 1}),
+    )));
+    assert_eq!(asking.tokens_in(300), 100);
+    assert_eq!(asking.tokens_in(301), 100);
+    asking.next_action(&opening(), &[]).unwrap();
+    let sent = asking
+        .transport
+        .seen()
+        .first()
+        .map(|request| request.body.to_string().len())
+        .unwrap_or_default();
+    assert_eq!(asking.tokens_in(sent), 1000);
+    assert_eq!(asking.tokens_in(sent + 30), 1010);
+}
+
+/// Within its budget, a request is afforded; without one, always.
+#[test]
+fn a_request_within_the_budget_is_afforded() {
+    let unbounded = provider(Scripted::new([]));
+    assert!(unbounded.affords(&opening(), &[]));
+    let bounded = MessagesProvider::new(config(None), Scripted::new([]))
+        .unwrap()
+        .with_token_budget(10_000);
+    assert!(bounded.affords(&opening(), &[]));
+    let tight = MessagesProvider::new(config(None), Scripted::new([]))
+        .unwrap()
+        .with_token_budget(1);
+    assert!(!tight.affords(&opening(), &[]));
+}
