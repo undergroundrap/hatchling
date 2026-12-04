@@ -270,6 +270,26 @@ pub fn configure(
     spawner: PathBuf,
     ids: CellIds,
 ) -> Result<bool, Error> {
+    configure_routed(settings, cgroup, spawner, ids, Route::public())
+}
+
+/// [`configure`], its browsers reaching sites by `route`.
+///
+/// The route says how their addresses are found and which are internal.
+/// For a test that serves its own pages to a run in a real cell (WO-065);
+/// the broker's binary configures [`Route::public`]. Every site is still
+/// granted by the owner before the proxy admits it.
+///
+/// # Errors
+///
+/// As [`configure`].
+pub fn configure_routed(
+    settings: Option<BrowserSettings>,
+    cgroup: Option<PathBuf>,
+    spawner: PathBuf,
+    ids: CellIds,
+    route: Route,
+) -> Result<bool, Error> {
     let Some(settings) = settings else {
         return Ok(false);
     };
@@ -277,14 +297,7 @@ pub fn configure(
         key: "HATCHLING_CELL_CGROUP",
         reason: String::from("a browser cell is bounded as a whole or not started: set it"),
     })?;
-    let launcher = BrowserLauncher::new(
-        spawner,
-        settings,
-        ids,
-        cgroup,
-        Route::public(),
-        BROWSER_LIFETIME,
-    );
+    let launcher = BrowserLauncher::new(spawner, settings, ids, cgroup, route, BROWSER_LIFETIME);
     let browsers: Arc<dyn Browsers> = Arc::new(Capped::new(Arc::new(launcher), MAX_BROWSERS));
     Ok(BROWSERS.set(browsers).is_ok())
 }

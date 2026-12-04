@@ -53,6 +53,7 @@
 //! - `builders`: report the builders the run was told (WO-032).
 //! - `idea`: capture an idea through the session.
 //! - `fetch:<url>`: ask to read the page at `url`.
+//! - `open:<url>`: ask to open the page at `url` in the session's browser.
 //! - `hang`: spin forever (the cell's seccomp profile has no `nanosleep`).
 //!
 //! Two tasks replace the report entirely:
@@ -72,9 +73,9 @@ use std::sync::OnceLock;
 
 use hatchling_core::framing::{read_frame, write_frame};
 use hatchling_core::{
-    AgentMessage, ArtifactOp, ChannelOp, ChildEnvelope, ChildVerdict, HookOp, HookSource,
-    PROTOCOL_VERSION, ScheduleGrant, ScheduleOp, ScheduleSpec, SecretB64, SessionRequest,
-    SessionResponse, SpaceOp, SpaceResult, SubagentOp, VaultOp, VaultResult, WebOp,
+    AgentMessage, ArtifactOp, BrowserOp, ChannelOp, ChildEnvelope, ChildVerdict, HookOp,
+    HookSource, PROTOCOL_VERSION, ScheduleGrant, ScheduleOp, ScheduleSpec, SecretB64,
+    SessionRequest, SessionResponse, SpaceOp, SpaceResult, SubagentOp, VaultOp, VaultResult, WebOp,
 };
 
 /// What `vault-store:` stores: a secret the run holds because it was told
@@ -523,6 +524,12 @@ fn plain_request(probe: &str) -> Option<SessionRequest> {
             reason: String::from("to read it"),
         }));
     }
+    if let Some(url) = probe.strip_prefix("open:") {
+        return Some(SessionRequest::Browser(BrowserOp::Open {
+            url: url.to_owned(),
+            reason: String::from("to read it"),
+        }));
+    }
     match probe {
         "subagent" => Some(SessionRequest::Subagent(SubagentOp::Spawn {
             task: String::from("a grandchild"),
@@ -643,6 +650,23 @@ mod tests {
         assert_eq!(
             format!("{:?}", history(&mut Full)),
             format!("{:?}", ExitCode::from(2))
+        );
+    }
+
+    #[test]
+    fn a_page_is_asked_for_to_read_or_to_open_in_the_browser() {
+        let url = String::from("https://a.example/x");
+        let reason = String::from("to read it");
+        assert_eq!(
+            plain_request("fetch:https://a.example/x"),
+            Some(SessionRequest::Web(WebOp::Fetch {
+                url: url.clone(),
+                reason: reason.clone()
+            }))
+        );
+        assert_eq!(
+            plain_request("open:https://a.example/x"),
+            Some(SessionRequest::Browser(BrowserOp::Open { url, reason }))
         );
     }
 
