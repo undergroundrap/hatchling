@@ -1,0 +1,13 @@
+name: Keep the browser's packages for the next run
+description: >-
+  Saves the .deb files scripts/ci-browser-debs.sh fetched, right after it,
+  so a job that fails later still keeps them (#990). Nothing is saved when
+  nothing was fetched.
+runs:
+  using: composite
+  steps:
+    - if: env.BROWSER_DEBS_FETCHED != '' && env.BROWSER_DEBS_FETCHED != '0'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ env.BROWSER_DEBS }}
+        key: ${{ env.BROWSER_DEBS_KEY }}

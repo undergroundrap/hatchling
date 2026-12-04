@@ -33,17 +33,24 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install -r tests/e2e/requirements.txt
-      # The system libraries, from apt, once, within 10 minutes (apt has taken
-      # 8). Then the browser: its download
-      # has hung for 20 minutes at a time, so each try is bounded, killed
-      # outright if it lingers, and a stuck one is tried again.
+      # The system libraries, from apt: kept from an earlier run of this
+      # image where they can be, as the mirror has taken 8 minutes and more
+      # (#990). Then the browser: its download has hung for 20 minutes at a
+      # time, so each try is bounded, killed outright if it lingers, and a
+      # stuck one is tried again.
+      - name: Keep the browser's packages
+        uses: ./.github/actions/browser-debs
+        with:
+          targets: chromium
       - run: |
-          timeout -k 10 600 python -m playwright install-deps chromium
+          bash ../scripts/ci-browser-debs.sh python chromium
           for attempt in 1 2 3; do
             timeout -k 10 300 python -m playwright install chromium && break
             [ "$attempt" = 3 ] && exit 1
             sleep 15
           done
+      - name: Keep the browser's packages for the next run
+        uses: ./.github/actions/browser-debs-save
       # Every browser suite runs on Playwright's own pinned Chromium. The
       # suites honour CHROMIUM_PATH first; without it they would pick up the
       # runner's system chromium, a different build that closed during the
