@@ -41,7 +41,7 @@ Three things stop it working, and one of them is a security gap:
 | A request reads files in the owner's provider account by id, which the run never had | The policy refuses content given by a file id, as it refuses content by URL. The files endpoint isn't a model endpoint |
 | The provider rewrites the conversation where nobody sees it (server-side compaction or context editing) | Refused, as `context_management`. Hatchling's context guard (WO-051) and WO-052's visible notes do that work |
 | The provider echoes the key, split across a stream's events | The scrub rebuilds a Messages stream the way the agent will, and checks the whole. This is built first, before any Messages call |
-| A run spends a paid key without bound | Each run's token budget, as now. The owner's day and month limits are on by default for a paid preset, and the owner is told what one run could cost before it can. Cache reads count as billed (#661). Usage reads a Messages stream rather than estimating |
+| A run spends a paid key without bound | Each run's token budget, as now. A paid preset sets a spend limit of $100 a month when none is set, and the owner is told what one run could cost before it can. Cache reads count as billed (#661). Usage reads a Messages stream rather than estimating |
 | A prompt-injected run spends the budget on purpose | It's bounded as above. The model trace (WO-060) shows what each call sent |
 | Thinking or reasoning from another run is replayed into this one | Thinking blocks are passed back unchanged within a run, and never kept past it |
 | The provider keeps what it was sent | Told plainly in the preset and the docs, as for OpenRouter. No stored prompts, batches or threads are used |
@@ -69,7 +69,11 @@ Three things stop it working, and one of them is a security gap:
 3. **OpenAI's own endpoint.** OpenAI's chat completions take the effort as `reasoning_effort`, not OpenRouter's `reasoning` object, and the bound as `max_completion_tokens`. The provider maps them by destination, as it sends OpenRouter's attribution headers only to OpenRouter. The field names are checked against OpenAI's documentation when it's built. The Responses API is a candidate of its own.
 4. **The presets and the installer.**
    - **`use-hosted openai` and `use-hosted anthropic`:** each has a hidden key prompt, the egress grant for that host alone, the API kind, a default model and its window.
-   - **Day and month limits on by default.** They're set when none are set, and the owner is told what one chat run could cost at the preset model's list price, dated.
+   - **A spend limit of $100 a month by default** (the maintainer, 2026-12-03). Today's limits count tokens only, so this adds a limit in dollars beside them.
+     - Each call's cost is worked out from its own usage (input, output, cache reads and cache writes) at the model's list price, from a dated table the presets ship with.
+     - A preset sets it when no spend limit is set. The owner can set any amount from $0 up, in Settings or the CLI, where $0 means no paid calls. A day limit stays the owner's choice.
+     - A model the table has no price for is counted at the dearest price the table lists for that provider, and the owner is told so. A spend limit never lapses because a price is missing.
+     - The owner is told what one chat run could cost at the preset model's price, with the price's date.
    - **The installer:** `install.sh`, `get.sh` and Windows Setup offer both, beside a local model and OpenRouter.
    - **The broker's readers that assume the OpenAI body learn the Messages body too:** the probe memory (`probe_memory::is_probe`), `prompt_parts::measure`, and the trace's thinking-off reader.
 5. **Measured on arrival.** The evaluation harness (WO-045) runs each provider's configuration (conformance, the behaviour battery, the task suite) and records the result per configuration. This needs paid calls, so it's run within the owner's budget for tests, and only with their yes.
@@ -90,7 +94,8 @@ Three things stop it working, and one of them is a security gap:
 - [ ] A chat run on the Messages provider calls tools in parallel, passes thinking back unchanged, and answers. This is tested end to end against a stand-in Messages server, through the real egress proxy.
 - [ ] A `refusal` stop reason reaches the owner as a plain sentence. A run at `max_tokens` is handled as one cut off by length is now.
 - [ ] Cached tokens show on a second call in the same run, by `cache_read_input_tokens`: on the stand-in, and once on the real API (step 5).
-- [ ] `use-hosted openai` and `use-hosted anthropic` set the endpoint, the API kind, the model, the window and the one host's grant, and ask for the key hidden. With no limits set, both turn the day and month limits on, and say what one run could cost.
+- [ ] `use-hosted openai` and `use-hosted anthropic` set the endpoint, the API kind, the model, the window and the one host's grant, and ask for the key hidden. With no spend limit set, both set one of $100 a month, and say what one run could cost.
+- [ ] A spend limit can be set to any amount from $0 up. Once a month's spend reaches it, every paid call is refused until the month turns, as a token limit is now. A model with no listed price is counted at its provider's dearest listed one.
 - [ ] `install.sh`, `get.sh` and Windows Setup offer both, each with its hidden key prompt. The installer's tests and the drill cover each.
 - [ ] Each provider's configuration has a recorded harness result (step 5).
 
@@ -106,6 +111,7 @@ Filled in at close.
 
 - **The maintainer's direction:** 2026-11-19 (presets, a native Anthropic adapter, spend limits, measured on arrival, the installer). What the native provider needs is recorded on #534 (2026-11-25), checked against Anthropic's documentation then.
 - **The key's header (2026-12-03):** Anthropic's migration guide to API version `2026-10-21` says the API takes a key in `Authorization: Bearer` or `x-api-key`, and its SDKs now send Bearer. So the proxy's swap is unchanged, and no per-destination header setting is needed. The same version refuses `temperature`, `top_p` and `top_k` (slice 2 sends none).
+- **The default spend limit (2026-12-03):** the maintainer set it at $100 a month for both paid presets, with the owner free to set it anywhere from $0 up. Limits counted only tokens until now, and a token can't stand for dollars when input, output and cache reads are priced apart. So slice 4 adds a limit in dollars.
 - **Why a native adapter, not a compatibility layer:** the maintainer chose it (#534). A layer that translates to the OpenAI shape would likely lose what the 2026-11-25 comment needs: thinking blocks passed back unchanged, prompt caching control, and the `refusal` stop reason. What the layer keeps isn't measured here.
 - **Why the scrub comes first:** today an Anthropic stream can't be produced, because nothing sends a Messages request with the key. Once one can, the scrub's echo check must read it, or a split echo reaches the agent.
 - **Found while designing it (2026-12-03):** the scrub, usage and the trace each rebuild a stream with the OpenAI assembler, and the request check doesn't refuse an agent-set `x-api-key`. Both are harmless today, and both are closed by slice 1. The scrub reads every stream both ways, since which shape the agent reads is its provider's setting, not the reply's say.
