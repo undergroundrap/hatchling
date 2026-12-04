@@ -67,6 +67,20 @@ pub const MODEL_ENDPOINTS: [&str; 5] = [
     "/embeddings",
 ];
 
+/// The path an endpoint is matched by: `path` without its query string
+/// or trailing slashes.
+///
+/// A trailing slash routes to the same endpoint on some servers (#681).
+/// The policy, the proxy and the broker's usage meter each match an
+/// endpoint by this, so none reads a request as another endpoint than
+/// the others do (#1008).
+#[must_use]
+pub fn endpoint_path(path: &str) -> &str {
+    path.split_once('?')
+        .map_or(path, |(path, _)| path)
+        .trim_end_matches('/')
+}
+
 /// Hosts of model vendors whose APIs fetch on request, or route to one
 /// that does. A destination on one of them is open to
 /// [`MODEL_ENDPOINTS`] and `GET` of its model list only.
@@ -163,10 +177,7 @@ const ENDPOINT: Refusal =
 ///
 /// The [`Refusal`] that stopped it.
 pub fn check(destination: &str, method: &str, path: &str, body: &[u8]) -> Result<(), Refusal> {
-    let path = path.split_once('?').map_or(path, |(path, _)| path);
-    // A trailing slash routes to the same endpoint on some servers: it's
-    // the same request, and is read as one (#681).
-    let path = path.trim_end_matches('/');
+    let path = endpoint_path(path);
     let model = method == "POST" && MODEL_ENDPOINTS.iter().any(|end| path.ends_with(end));
     let host = destination
         .rsplit_once(':')
@@ -1260,6 +1271,24 @@ mod tests {
             )
             .is_err())
         );
+    }
+
+    /// An endpoint is matched without its query string or trailing
+    /// slashes, and nothing else of its path is changed (#681, #1008).
+    #[test]
+    fn an_endpoints_path_drops_its_query_and_trailing_slashes() {
+        for (path, matched) in [
+            ("/v1/responses", "/v1/responses"),
+            ("/v1/responses/", "/v1/responses"),
+            ("/v1/responses//", "/v1/responses"),
+            ("/v1/responses?a=b", "/v1/responses"),
+            ("/v1/responses/?a=b/", "/v1/responses"),
+            ("/v1//responses", "/v1//responses"),
+            ("/", ""),
+            ("", ""),
+        ] {
+            assert_eq!(endpoint_path(path), matched, "{path}");
+        }
     }
 
     #[test]
