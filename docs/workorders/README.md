@@ -104,7 +104,7 @@ WO-002 to WO-011 come from the pre-launch review of the trust boundary: see [Kno
 | [062](workorder-062-memory-map.md) | The memory map: what's kept, where it came from, and what a run can see | yes | CLOSED |
 | [063](workorder-063-thinking-effort-in-settings.md) | Thinking effort, chosen in Settings | yes | CLOSED |
 | [064](workorder-064-a-calls-progress-as-it-streams.md) | A model call's progress, shown as it streams | yes | DONE |
-| [065](workorder-065-a-site-card-says-what-the-run-read.md) | A site card says what the run had read before it asked | yes | QUEUED |
+| [065](workorder-065-a-site-card-says-what-the-run-read.md) | A site card says what the run had read before it asked | yes | CLOSED |
 
 ## Candidates
 
