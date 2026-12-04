@@ -990,13 +990,14 @@ pub(crate) fn loop_error(error: &Error) -> LoopError {
             status: Some(status),
             ..
         } if refused_key(status) => LoopError::KeyRefused(error.reason()),
+        // The model declined: said as that, not as one that failed.
+        Error::Declined => LoopError::ModelDeclined(error.reason()),
         Error::InvalidEndpoint { .. }
         | Error::EmptyModelName
         | Error::Transport(_)
         | Error::Incapable { .. }
         | Error::BadResponse { .. }
-        | Error::FailedMidStream { .. }
-        | Error::Declined => LoopError::ModelFailed(error.reason()),
+        | Error::FailedMidStream { .. } => LoopError::ModelFailed(error.reason()),
     }
 }
 

@@ -1018,6 +1018,7 @@ fn serve_session(
         config.scheduler.model_name.as_deref(),
     )
     .thinking(config.scheduler.model_reasoning)
+    .speaking(config.scheduler.model_api)
     .telling(crate::app_stream::stream(config))
     .tracing(
         traces(config),

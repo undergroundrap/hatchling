@@ -1,6 +1,7 @@
+use std::fmt::Write as _;
 use std::sync::PoisonError;
 
-use hatchling_core::ModelReasoning;
+use hatchling_core::{ModelApi, ModelReasoning};
 use hatchling_egress::{EgressRequest, EgressResponse};
 use serde_json::json;
 
@@ -14,7 +15,13 @@ fn lock() -> std::sync::MutexGuard<'static, ()> {
 }
 
 fn model(name: &str) -> Model {
-    Model::of(ENDPOINT, name, ModelReasoning::ProviderDefault).unwrap()
+    Model::of(
+        ENDPOINT,
+        name,
+        ModelReasoning::ProviderDefault,
+        ModelApi::ChatCompletions,
+    )
+    .unwrap()
 }
 
 /// The probe, as the agent's model client sends it, to `name`.
@@ -81,7 +88,13 @@ fn a_probe_its_model_passed_is_noted_with_its_bound() {
         "a server that refused max_tokens"
     );
     assert_eq!(passed(&model("never-probed"), 100), None);
-    let thinking_off = Model::of(ENDPOINT, "pass-bounded", ModelReasoning::Disabled).unwrap();
+    let thinking_off = Model::of(
+        ENDPOINT,
+        "pass-bounded",
+        ModelReasoning::Disabled,
+        ModelApi::ChatCompletions,
+    )
+    .unwrap();
     assert_eq!(
         passed(&thinking_off, 100),
         None,
@@ -249,7 +262,13 @@ fn a_failure_forgets_its_models_passes_and_a_launch_is_told() {
     let _held = lock();
     let now = hatchling_scheduler::Timestamp::now().as_second();
     let gone = model("forgotten");
-    let gone_off = Model::of(ENDPOINT, "forgotten", ModelReasoning::Disabled).unwrap();
+    let gone_off = Model::of(
+        ENDPOINT,
+        "forgotten",
+        ModelReasoning::Disabled,
+        ModelApi::ChatCompletions,
+    )
+    .unwrap();
     let kept = model("kept");
     for one in [&gone, &gone_off, &kept] {
         remember(one, now, false);
@@ -258,7 +277,7 @@ fn a_failure_forgets_its_models_passes_and_a_launch_is_told() {
         launched(
             Some(ENDPOINT),
             Some("forgotten"),
-            ModelReasoning::Disabled,
+            (ModelReasoning::Disabled, ModelApi::ChatCompletions),
             now
         ),
         Some(false)
@@ -277,28 +296,104 @@ fn a_failure_forgets_its_models_passes_and_a_launch_is_told() {
         launched(
             Some(ENDPOINT),
             Some("kept"),
-            ModelReasoning::ProviderDefault,
+            (ModelReasoning::ProviderDefault, ModelApi::ChatCompletions),
             now
         ),
         Some(false)
     );
     assert_eq!(
-        launched(None, Some("kept"), ModelReasoning::ProviderDefault, now),
+        launched(
+            None,
+            Some("kept"),
+            (ModelReasoning::ProviderDefault, ModelApi::ChatCompletions),
+            now
+        ),
         None
     );
     assert_eq!(
-        launched(Some(ENDPOINT), None, ModelReasoning::ProviderDefault, now),
+        launched(
+            Some(ENDPOINT),
+            None,
+            (ModelReasoning::ProviderDefault, ModelApi::ChatCompletions),
+            now
+        ),
         None
     );
     assert_eq!(
         launched(
             Some("not a url"),
             Some("kept"),
-            ModelReasoning::ProviderDefault,
+            (ModelReasoning::ProviderDefault, ModelApi::ChatCompletions),
             now
         ),
         None
     );
+}
+
+/// A Messages probe is a pass when its server's streamed reply calls the
+/// probe tool, under the Messages API alone; a chat-completions pass isn't
+/// one for Messages, nor one shape for the other API (WO-066).
+#[test]
+fn a_messages_probe_is_read_in_its_own_shape_and_kept_apart() {
+    let _held = lock();
+    let messages = Model::of(
+        ENDPOINT,
+        "messages-pass",
+        ModelReasoning::ProviderDefault,
+        ModelApi::Messages,
+    )
+    .unwrap();
+    let probe = json!({
+        "model": "messages-pass",
+        "max_tokens": 64000,
+        "messages": [{"role": "user", "content": [{"type": "text", "text": PROBE_INSTRUCTION}]}],
+        "tools": [{"name": PROBE_TOOL, "description": "x", "input_schema": {}}],
+        "stream": true,
+    });
+    let streamed = |tool: &str| {
+        let events = [
+            json!({"type": "message_start", "message": {"id": "m", "type": "message", "role": "assistant", "content": [], "usage": {"input_tokens": 1, "output_tokens": 1}}}),
+            json!({"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "toolu_1", "name": tool, "input": {}}}),
+            json!({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": "{\"ready\":true}"}}),
+            json!({"type": "content_block_stop", "index": 0}),
+            json!({"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 5}}),
+            json!({"type": "message_stop"}),
+        ];
+        EgressResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: events
+                .iter()
+                .fold(String::new(), |mut sent, event| {
+                    let _ = write!(
+                        sent,
+                        "event: {}\ndata: {event}\n\n",
+                        event["type"].as_str().unwrap()
+                    );
+                    sent
+                })
+                .into_bytes(),
+        }
+    };
+    // Another tool, or the chat-completions shape, is no pass.
+    note(&messages, &request(&probe), &streamed("other_tool"), 100);
+    note(
+        &messages,
+        &request(
+            &json!({"model": "messages-pass", "messages": [{"role": "user", "content": PROBE_INSTRUCTION}], "tools": [{"type": "function", "function": {"name": PROBE_TOOL}}], "max_tokens": 1}),
+        ),
+        &reply(200, &calling(PROBE_TOOL)),
+        100,
+    );
+    assert_eq!(passed(&messages, 100), None);
+    note(&messages, &request(&probe), &streamed(PROBE_TOOL), 100);
+    assert_eq!(passed(&messages, 100), Some(true));
+    // It isn't the same model's pass in chat completions, and a Messages
+    // probe is no pass for one spoken to in chat completions.
+    let chat = model("messages-pass");
+    assert_eq!(passed(&chat, 100), None);
+    note(&chat, &request(&probe), &streamed(PROBE_TOOL), 100);
+    assert_eq!(passed(&chat, 100), None);
 }
 
 /// The relay notes a pass from what it forwarded and got back, under the
@@ -316,7 +411,13 @@ fn the_relay_notes_a_pass_from_what_it_forwarded() {
         &reply(200, &calling(PROBE_TOOL)),
         100,
     );
-    let low = Model::of(ENDPOINT, "relayed", ModelReasoning::Low).unwrap();
+    let low = Model::of(
+        ENDPOINT,
+        "relayed",
+        ModelReasoning::Low,
+        ModelApi::ChatCompletions,
+    )
+    .unwrap();
     assert_eq!(passed(&low, 100), Some(true));
     assert_eq!(
         passed(&model("relayed"), 100),

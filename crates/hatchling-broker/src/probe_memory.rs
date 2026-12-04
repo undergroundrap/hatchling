@@ -12,8 +12,10 @@
 //!   instruction and tool exactly, and the model's server's reply calling the
 //!   probe tool, status 200. A reply in text, calling another tool, or failing
 //!   is no pass.
-//! - **Keyed by server, model and thinking setting**, as the run was launched
-//!   with them: switching any of them asks again.
+//! - **Keyed by server, model, thinking setting and API**, as the run was
+//!   launched with them: switching any of them asks again. A probe is read
+//!   in its API's own shape, chat completions or Messages (WO-066), and only
+//!   that one.
 //! - **Remembered in the broker's memory for at most [`PASS_SECS`]**, never on
 //!   disk: a restart asks again. At most [`MAX_PASSES`], the oldest dropped.
 //! - **Forgotten when a model fails** to call tools, misuses them or says
@@ -25,7 +27,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 
-use hatchling_core::ModelReasoning;
+use hatchling_core::{ModelApi, ModelReasoning};
 use hatchling_prompt::probe::{PROBE_INSTRUCTION, PROBE_TOOL};
 use serde_json::Value;
 
@@ -36,24 +38,37 @@ pub const PASS_SECS: i64 = 24 * 60 * 60;
 pub const MAX_PASSES: usize = 32;
 
 /// A model, as a run is launched with it: its server (the egress
-/// destination), its name and its thinking setting.
+/// destination), its name, its thinking setting and the API it's spoken to
+/// in.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Model {
     destination: String,
     name: String,
     thinking: &'static str,
+    api: &'static str,
 }
 
 impl Model {
-    /// The model at `endpoint` named `name`, asked with `reasoning`; none
-    /// when the endpoint names no server.
+    /// The model at `endpoint` named `name`, asked with `reasoning` in
+    /// `api`; none when the endpoint names no server.
     #[must_use]
-    pub fn of(endpoint: &str, name: &str, reasoning: ModelReasoning) -> Option<Self> {
+    pub fn of(
+        endpoint: &str,
+        name: &str,
+        reasoning: ModelReasoning,
+        api: ModelApi,
+    ) -> Option<Self> {
         Some(Self {
             destination: crate::model_choice::destination(endpoint)?,
             name: name.to_owned(),
             thinking: reasoning.as_setting(),
+            api: api.as_setting(),
         })
+    }
+
+    /// The API it's spoken to in.
+    fn api(&self) -> Option<ModelApi> {
+        ModelApi::parse(self.api)
     }
 }
 
@@ -71,10 +86,10 @@ fn passes() -> std::sync::MutexGuard<'static, BTreeMap<Model, Pass>> {
     PASSES.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Whether `body` is the probe, exactly: its one message the probe's
-/// instruction, its one tool the probe's. With whether it carried
-/// `max_tokens`, and the model it named.
-fn probe_of(body: &[u8]) -> Option<(String, bool)> {
+/// Whether `body` is the probe, exactly, as `api` asks it: its one
+/// message the probe's instruction, its one tool the probe's. With whether
+/// it carried `max_tokens`, and the model it named.
+fn probe_of(body: &[u8], api: ModelApi) -> Option<(String, bool)> {
     let body: Value = serde_json::from_slice(body).ok()?;
     let [message] = body.get("messages")?.as_array()?.as_slice() else {
         return None;
@@ -82,9 +97,26 @@ fn probe_of(body: &[u8]) -> Option<(String, bool)> {
     let [tool] = body.get("tools")?.as_array()?.as_slice() else {
         return None;
     };
+    let (instruction, tool) = match api {
+        ModelApi::ChatCompletions => (
+            message.get("content")?.as_str()?,
+            tool.pointer("/function/name")?.as_str()?,
+        ),
+        // The instruction as one text block, and the tool by its name
+        // (WO-066).
+        ModelApi::Messages => {
+            let [block] = message.get("content")?.as_array()?.as_slice() else {
+                return None;
+            };
+            if block.get("type")?.as_str()? != "text" {
+                return None;
+            }
+            (block.get("text")?.as_str()?, tool.get("name")?.as_str()?)
+        }
+    };
     let asked = message.get("role")?.as_str()? == "user"
-        && message.get("content")?.as_str()? == PROBE_INSTRUCTION
-        && tool.pointer("/function/name")?.as_str()? == PROBE_TOOL;
+        && instruction == PROBE_INSTRUCTION
+        && tool == PROBE_TOOL;
     asked.then(|| {
         (
             body.get("model")
@@ -96,17 +128,31 @@ fn probe_of(body: &[u8]) -> Option<(String, bool)> {
     })
 }
 
-/// Whether `body`, a model's reply, calls the probe tool.
-fn calls_probe(body: &[u8]) -> bool {
-    serde_json::from_slice::<Value>(body)
-        .ok()
-        .and_then(|body| body.pointer("/choices/0/message/tool_calls").cloned())
-        .and_then(|calls| calls.as_array().cloned())
-        .is_some_and(|calls| {
-            calls.iter().any(|call| {
-                call.pointer("/function/name").and_then(Value::as_str) == Some(PROBE_TOOL)
-            })
-        })
+/// Whether `body`, a model's reply in `api`, calls the probe tool.
+fn calls_probe(body: &[u8], api: ModelApi) -> bool {
+    match api {
+        ModelApi::ChatCompletions => serde_json::from_slice::<Value>(body)
+            .ok()
+            .and_then(|body| body.pointer("/choices/0/message/tool_calls").cloned())
+            .and_then(|calls| calls.as_array().cloned())
+            .is_some_and(|calls| {
+                calls.iter().any(|call| {
+                    call.pointer("/function/name").and_then(Value::as_str) == Some(PROBE_TOOL)
+                })
+            }),
+        // A Messages reply, streamed or whole: a `tool_use` block of the
+        // probe's tool (WO-066).
+        ModelApi::Messages => hatchling_core::messages_stream::assemble(body)
+            .ok()
+            .or_else(|| serde_json::from_slice::<Value>(body).ok())
+            .and_then(|reply| reply.get("content").and_then(Value::as_array).cloned())
+            .is_some_and(|blocks| {
+                blocks.iter().any(|block| {
+                    block.get("type").and_then(Value::as_str) == Some("tool_use")
+                        && block.get("name").and_then(Value::as_str) == Some(PROBE_TOOL)
+                })
+            }),
+    }
 }
 
 /// Notes a pass for `model` from the probe the broker forwarded.
@@ -119,13 +165,16 @@ pub fn note(
     response: &hatchling_egress::EgressResponse,
     at: i64,
 ) {
-    let Some((named, bounded)) = probe_of(&request.body) else {
+    let Some(api) = model.api() else {
+        return;
+    };
+    let Some((named, bounded)) = probe_of(&request.body, api) else {
         return;
     };
     if request.destination == model.destination
         && named == model.name
         && response.status == 200
-        && calls_probe(&response.body)
+        && calls_probe(&response.body, api)
     {
         keep(model, Pass { at, bounded });
     }
@@ -162,16 +211,16 @@ pub fn passed(model: &Model, now: i64) -> Option<bool> {
 
 /// Whether the model a run is launched with passed the probe ([`passed`]).
 ///
-/// The model is at `endpoint`, named `name`, asked with `reasoning`. None
-/// without an endpoint and a name.
+/// The model is at `endpoint`, named `name`, asked with `reasoning` in
+/// `api`. None without an endpoint and a name.
 #[must_use]
 pub fn launched(
     endpoint: Option<&str>,
     name: Option<&str>,
-    reasoning: ModelReasoning,
+    (reasoning, api): (ModelReasoning, ModelApi),
     now: i64,
 ) -> Option<bool> {
-    let model = Model::of(endpoint?, name?, reasoning)?;
+    let model = Model::of(endpoint?, name?, reasoning, api)?;
     passed(&model, now)
 }
 

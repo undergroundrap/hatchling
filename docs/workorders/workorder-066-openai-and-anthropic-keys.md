@@ -1,7 +1,7 @@
 # WO-066: OpenAI and Anthropic keys, as easily as OpenRouter
 
 **Status:** IN-PROGRESS
-**Area:** `crates/hatchling-egress` (the request check, the policy, the reply scrub), `crates/hatchling-core` (a Messages stream assembler), `crates/hatchling-model` (a Messages provider, OpenAI's own fields), `crates/hatchling-agent` (choosing the provider), `crates/hatchling-broker` (settings, presets, usage, the trace's readers), `scripts/install.sh`, `scripts/get.sh`, `installer/windows/`, `frontend/` (Settings), `docs/`
+**Area:** `crates/hatchling-egress` (the request check, the policy, the reply scrub), `crates/hatchling-core` (Messages and Responses stream assemblers), `crates/hatchling-model` (a Messages provider, a Responses provider for OpenAI), `crates/hatchling-agent` (choosing the provider), `crates/hatchling-broker` (settings, presets, usage, the trace's readers), `scripts/install.sh`, `scripts/get.sh`, `installer/windows/`, `frontend/` (Settings), `docs/`
 **Issue:** [#534](https://github.com/undergroundrap/hatchling/issues/534)
 **Trust boundary:** yes <!-- a new credential header, a new reply shape the scrub must read, and paid keys an injected run could spend -->
 
@@ -36,7 +36,7 @@ Three things stop it working, and one of them is a security gap:
 | A paid key reaches a host other than its own | The key is bound to its destination by name, as now. A preset grants egress to that host alone, and the allowlist names only configured hosts |
 | The agent sets a header of its own: a key it came by some other way, a cookie, or one that picks the account's project (and so whose spend limit applies) | The request check lets through only the headers the agent's provider sends, and refuses every other. The proxy writes the key from the vault, as now |
 | The agent picks an API version or a beta feature the policy hasn't read | `anthropic-beta` isn't on the list. An `anthropic-version` must be the one the policy was read against, and a call to a Messages endpoint must name it, so none takes the API's default |
-| A request uses state the vendor keeps: a stored response, a conversation, or a request kept for later | The agent's own calls don't go to the Responses API, whose state lives on the vendor's side. Its providers use chat completions and Messages |
+| A request uses state the vendor keeps: a stored response, a conversation, a stored prompt, or a request kept for later | Chat completions and Messages calls keep none. A Responses call is refused unless it says `store: false`, and refused if it names `previous_response_id`, `conversation`, `prompt` or `background`, so each call carries the whole conversation itself (slice 3) |
 | A request makes the provider act outside Hatchling's egress: web search, web fetch, code execution, an MCP server or a container | The policy refuses any server tool type (it does for the OpenAI shape today), and a body with `mcp_servers`, `container` or `context_management` |
 | A request reads files in the owner's provider account by id, which the run never had | The policy refuses content given by a file id, as it refuses content by URL. The files endpoint isn't a model endpoint |
 | The provider rewrites the conversation where nobody sees it (server-side compaction or context editing) | Refused, as `context_management`. Hatchling's context guard (WO-051) and WO-052's visible notes do that work |
@@ -67,7 +67,18 @@ Three things stop it working, and one of them is a security gap:
    - streaming, read by the assembler from slice 1.
 
    **The agent chooses the provider by a new setting**, `HATCHLING_SCHEDULER_MODEL_API` (`chat-completions` or `messages`), and its `OTHER` twin. Unset means `chat-completions`, as now.
-3. **OpenAI's own endpoint.** OpenAI's chat completions take the effort as `reasoning_effort`, not OpenRouter's `reasoning` object, and the bound as `max_completion_tokens`. The provider maps them by destination, as it sends OpenRouter's attribution headers only to OpenRouter. The field names are checked against OpenAI's documentation when it's built. The Responses API is a candidate of its own.
+3. **OpenAI's own endpoint, over the Responses API, kept stateless** (see Notes, 2026-12-04). OpenAI's current models think while they call tools only through the Responses API, and the agent calls tools on every turn.
+   - **A Responses provider** (`hatchling-model`), chosen as the Messages one is: `HATCHLING_SCHEDULER_MODEL_API=responses`.
+     - The system prompt as `instructions`, and tools as `function` tools.
+     - `function_call` / `function_call_output` items with their call ids, and parallel calls answered together.
+     - **Reasoning:** the effort in `reasoning`, as WO-063's setting chose it. Each response's output items, its reasoning items with their `encrypted_content` among them, are sent back exactly as they came, as the Messages provider does with thinking blocks.
+     - **Stop reasons:** a refusal told to the owner in plain words, and an incomplete response cut off by its output bound handled as `length` is now.
+     - Streaming, read by a Responses stream assembler.
+   - **Every call keeps no state on OpenAI's side.** It says `store: false` and carries the whole conversation itself. Nothing names an earlier response, a conversation, a stored prompt or a background job.
+   - **The policy lets the Responses API through on the agent's own call, and only so.** Slice 1 refused it outright, because its state lives on the vendor's side. Now a Responses call is refused unless it says `store: false`, and refused if it names `previous_response_id`, `conversation`, `prompt` or `background`. That's beside what every model call is refused now: server tools, MCP servers, containers, content by file id or URL, and context management.
+   - **The scrub, usage and the trace read a Responses stream**, as slice 1 made them read a Messages one, with the same cases: whole, split across two events, in reasoning summary text, in a call's arguments, and JSON-escaped. Usage reads `input_tokens_details.cached_tokens`.
+   - **Field and event names are checked against OpenAI's API reference when it's built**, as Messages' were against Anthropic's.
+   - **Chat completions to OpenAI aren't changed.** A custom endpoint there still works as it does now. Its `reasoning_effort` would say `none` whenever tools are sent, so it isn't mapped.
 4. **The presets and the installer.**
    - **`use-hosted openai` and `use-hosted anthropic`:** each has a hidden key prompt, the egress grant for that host alone, the API kind, a default model and its window.
    - **A spend limit of $100 a month by default** (the maintainer, 2026-12-03). Today's limits count tokens only, so this adds a limit in dollars beside them.
@@ -93,7 +104,8 @@ Three things stop it working, and one of them is a security gap:
 6. **Measured on arrival.** The evaluation harness (WO-045) runs each provider's configuration (conformance, the behaviour battery, the task suite) and records the result per configuration. This needs paid calls, so it's run within the owner's budget for tests, and only with their yes.
 
 **Not in scope:**
-- **OpenAI's Responses API, and Anthropic's task budgets** (beta). Each is a candidate of its own.
+- **The Responses API's stored state:** stored responses, conversations, stored prompts and background jobs. Each call keeps none (slice 3).
+- **Anthropic's task budgets** (beta). A candidate of its own.
 - **A "recommended models" page.** It's built on step 6's records later.
 - **Managed Agents and message threads.** Hatchling is the harness, and threads aren't zero-data-retention eligible.
 
@@ -101,10 +113,11 @@ Three things stop it working, and one of them is a security gap:
 
 - [ ] A key goes out as `Authorization: Bearer` to its own destination and no other, for Anthropic's API as for OpenAI's and OpenRouter's. This is tested end to end against a stand-in Messages server (slice 2).
 - [ ] A header the agent's provider doesn't send, an `anthropic-version` other than the reviewed one, or a Messages call naming none is refused before anything is sent.
-- [ ] A Messages request with a server tool, `mcp_servers`, `container`, `context_management` or content by file id is refused, and so is any agent call to the Responses API. Each has a test, beside the existing OpenAI-shape refusals.
-- [ ] A key echoed in a Messages stream is caught: whole, split across two events, in a thinking block, in a tool call's input, and JSON-escaped. These are the same cases as the OpenAI stream's.
+- [ ] A Messages request with a server tool, `mcp_servers`, `container`, `context_management` or content by file id is refused. So is an agent call to the Responses API that keeps state on OpenAI's side: one without `store: false`, or one naming `previous_response_id`, `conversation`, `prompt` or `background`. Each has a test, beside the existing OpenAI-shape refusals.
+- [ ] A key echoed in a Messages stream is caught: whole, split across two events, in a thinking block, in a tool call's input, and JSON-escaped. These are the same cases as the OpenAI stream's. A Responses stream's are caught the same way.
 - [ ] Usage counts a Messages stream's tokens from its own `usage`, cache reads included, not an estimate.
 - [ ] A chat run on the Messages provider calls tools in parallel, passes thinking back unchanged, and answers. This is tested end to end against a stand-in Messages server, through the real egress proxy.
+- [ ] A chat run on the Responses provider calls tools in parallel with reasoning on, sends each reasoning item back unchanged, and answers. This is tested end to end against a stand-in Responses server, through the real egress proxy.
 - [ ] A `refusal` stop reason reaches the owner as a plain sentence. A run at `max_tokens` is handled as one cut off by length is now.
 - [ ] Cached tokens show on a second call in the same run, by `cache_read_input_tokens`: on the stand-in, and once on the real API (step 6).
 - [ ] `use-hosted openai` and `use-hosted anthropic` set the endpoint, the API kind, the model, the window and the one host's grant, and ask for the key hidden. With no spend limit set, both set one of $100 a month, and say what one run could cost.
@@ -119,7 +132,11 @@ See [TEMPLATE.md](TEMPLATE.md#gates). It changes the egress request check, the c
 
 ## Evidence
 
-Filled in at close.
+Each slice's record, as it lands. The acceptance criteria are ticked against them at close.
+
+- Slice 1, the wire: [wo066-slice1-wire.md](../evidence/wo066-slice1-wire.md).
+- Slice 2, first part, the Messages provider: [wo066-slice2a-messages-provider.md](../evidence/wo066-slice2a-messages-provider.md).
+- Slice 2, second part, the setting that chooses it, end to end: [wo066-slice2b-model-api.md](../evidence/wo066-slice2b-model-api.md).
 
 ## Notes
 
@@ -131,6 +148,13 @@ Filled in at close.
   - It charges 5% of what the call would cost on OpenRouter, from its own credits, past a monthly allowance ($25,000 of list-price inference on pay-as-you-go).
   - By default, when every key the owner gave it is rate-limited or fails, it falls back to its shared endpoints.
   - It keeps reasoning signatures unchanged and takes Anthropic's cache marks. So the case for native isn't features: it's one party fewer that sees every prompt and holds the key, the vendor's own data terms, no fallback the owner didn't choose, no fee, and no outage but the vendor's. A native preset grants a run egress to the vendor's host alone. Slice 4's docs say this plainly where the owner chooses, so BYOK through OpenRouter stays a fair choice for someone who wants one key for many vendors.
+- **OpenAI thinks with tools only through the Responses API (2026-12-04).** This was found while building slice 3, which planned OpenAI's own endpoint over chat completions. OpenAI's API guides, read 2026-12-04, say:
+  - The guide to migrating to Responses: "Starting with GPT-5.4, Chat Completions does not support tool calling with `reasoning_effort` values other than `none`."
+  - The deployment checklist: GPT-6.2 Astra, GPT-6.2 Sol and GPT-6.1 Terra need Responses for tool calling, and GPT-6 Luna takes function calling in chat completions only at `none`. Those four take the efforts `low` to `max`. GPT-6.1 Terra and GPT-6 Luna take `none` too; GPT-6.2 Astra and GPT-6.2 Sol don't.
+
+  So over chat completions, OpenAI's current models would run the agent with no thinking or not at all. That's no fair test of them, and no fair use of the owner's key. Slice 3 moves to the Responses API.
+  - The plan had kept the agent off Responses for its server-side state, and that reason still holds. A stateless call answers it: `store: false`, the whole conversation in every call, and reasoning passed back sealed by OpenAI in `encrypted_content`, which Hatchling stores nowhere past the run.
+  - The policy refuses every field that names stored state.
 - **Why a native adapter, not a compatibility layer:** the maintainer chose it (#534). A layer that translates to the OpenAI shape would likely lose what the 2026-11-25 comment needs: thinking blocks passed back unchanged, prompt caching control, and the `refusal` stop reason. What the layer keeps isn't measured here.
 - **Why the scrub comes first:** today an Anthropic stream can't be produced, because nothing sends a Messages request with the key. Once one can, the scrub's echo check must read it, or a split echo reaches the agent.
 - **Found while designing it (2026-12-03):** the scrub, usage and the trace each rebuild a stream with the OpenAI assembler, and the request check doesn't refuse an agent-set `x-api-key`. Both are harmless today, and both are closed by slice 1. The scrub reads every stream both ways, since which shape the agent reads is its provider's setting, not the reply's say.

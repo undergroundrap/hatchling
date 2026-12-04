@@ -503,7 +503,7 @@ fn a_late_system_message_fails_closed() {
 fn a_refusal_is_said_as_one() {
     let asking = provider(Scripted::answering(stream(&[], "refusal", &usage())));
     let reason = match asking.next_action(&opening(), &[]) {
-        Err(LoopError::ModelFailed(reason)) => reason,
+        Err(LoopError::ModelDeclined(reason)) => reason,
         _ => String::new(),
     };
     assert!(reason.contains("declined to answer"), "{reason}");

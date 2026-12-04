@@ -3564,6 +3564,7 @@ mod tests {
             endpoint: String::from("http://localhost:11434/v1"),
             name: String::from("gemma4:12b"),
             reasoning: hatchling_core::ModelReasoning::ProviderDefault,
+            api: hatchling_core::ModelApi::ChatCompletions,
             context_window: None,
         });
         assert_eq!(

@@ -449,6 +449,7 @@ pub fn scoped_config(
         model_endpoint: model.endpoint,
         model_name: model.name,
         model_reasoning: model.reasoning,
+        model_api: model.api,
         model_context_window: model.context_window,
         followup: Some(FollowupScope {
             root: config.scheduler.root.clone(),
@@ -1110,7 +1111,7 @@ pub(crate) fn run_model(
     let probed = crate::probe_memory::launched(
         model.endpoint.as_deref(),
         model.name.as_deref(),
-        model.reasoning,
+        (model.reasoning, model.api),
         Timestamp::now().as_second(),
     );
     (model, probed)
@@ -1154,6 +1155,7 @@ fn scheduled_run(config: &Config, request: &RunRequest) -> ScheduledRun {
         model_endpoint: model.endpoint,
         model_name: model.name,
         model_reasoning: model.reasoning,
+        model_api: model.api,
         model_probed,
         model_context_window: model.context_window,
         depth: request.depth,
@@ -1699,6 +1701,7 @@ mod tests {
             "http://localhost:11434/v1",
             "told-model",
             config.scheduler.model_reasoning,
+            config.scheduler.model_api,
         )
         .unwrap();
         crate::probe_memory::remember(&model, Timestamp::now().as_second(), false);
@@ -2417,6 +2420,7 @@ mod tests {
             model_endpoint: None,
             model_name: None,
             model_reasoning: hatchling_core::ModelReasoning::ProviderDefault,
+            model_api: hatchling_core::ModelApi::ChatCompletions,
             model_probed: None,
             model_context_window: None,
             depth: 0,
@@ -2596,6 +2600,7 @@ mod tests {
                 endpoint,
                 &name,
                 hatchling_core::ModelReasoning::ProviderDefault,
+                hatchling_core::ModelApi::ChatCompletions,
             )
             .unwrap();
             crate::probe_memory::remember(&model, now, true);
@@ -2971,6 +2976,7 @@ echo the answer
             model_endpoint: None,
             model_name: None,
             model_reasoning: hatchling_core::ModelReasoning::ProviderDefault,
+            model_api: hatchling_core::ModelApi::ChatCompletions,
             model_probed: None,
             model_context_window: None,
             depth: 0,
@@ -3011,6 +3017,7 @@ echo the answer
             model_endpoint: None,
             model_name: None,
             model_reasoning: hatchling_core::ModelReasoning::ProviderDefault,
+            model_api: hatchling_core::ModelApi::ChatCompletions,
             model_probed: None,
             model_context_window: None,
             depth: 0,

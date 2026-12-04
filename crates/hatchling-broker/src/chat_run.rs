@@ -135,6 +135,9 @@ pub fn chat_failed(ending: Option<hatchling_scheduler::Ending>, model: Option<&s
             Some(RunFailure::OutOfTime) => String::from(
                 "The agent's time ran out before it finished, and it didn't say where it got to. Ask it to go on, or for something smaller.",
             ),
+            Some(RunFailure::ModelDeclined) => format!(
+                "The model{named} declined to answer this. Its provider says so when a request goes against its rules, or looks as if it might. Asking another way may get an answer, or switch to another model in Settings."
+            ),
             Some(RunFailure::OutOfRoom) => format!(
                 "The model{named} ran out of room before it finished its answer: its context window is too small for Hatchling. With Ollama, set OLLAMA_CONTEXT_LENGTH to 32768; docs/install.md says how."
             ),
@@ -2764,6 +2767,29 @@ mod tests {
         assert!(!chat_failed(exited(RunFailure::ModelThoughtOnly), None).contains('('));
         let silent = chat_failed(exited(RunFailure::ModelSilent), Some("qwen3.5:9b"));
         assert!(!silent.contains("thought about"), "{silent}");
+    }
+
+    /// A model that declined is told as that (WO-066): not as one that
+    /// couldn't be reached, nor one that said nothing.
+    #[test]
+    fn a_model_that_declined_is_told_as_that() {
+        use hatchling_core::run_failure::RunFailure;
+        let exited =
+            |failure: RunFailure| Some(hatchling_scheduler::Ending::Exited(failure.code().into()));
+        let declined = chat_failed(exited(RunFailure::ModelDeclined), Some("claude-opus-5-5"));
+        assert!(
+            declined.starts_with("The model (claude-opus-5-5) declined to answer this.")
+                && declined.contains("another model")
+                && !declined.contains("couldn't get an answer")
+                && !declined.contains("doctor"),
+            "{declined}"
+        );
+        assert!(!chat_failed(exited(RunFailure::ModelDeclined), None).contains('('));
+        assert_eq!(
+            failed_with(exited(RunFailure::ModelDeclined), None, None, true),
+            chat_failed(exited(RunFailure::ModelDeclined), None),
+            "a decline isn't a model still answering"
+        );
     }
 
     /// A run out of steps that couldn't say where it got to is told as

@@ -335,6 +335,9 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
                 })
             }
             Ok(ModelAction::ToolCalls(_)) => Err(ended),
+            // A model that declined is said as that (WO-066), at a limit
+            // too: asking another way may get an answer.
+            Err(error @ Error::ModelDeclined(_)) => Err(error),
             Err(error) => {
                 tracing::warn!("the run's last turn at its limit failed: {error}");
                 Err(ended)
@@ -555,6 +558,7 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
         match model.next_action(history, &[]) {
             Ok(ModelAction::Text(answer)) => Ok(Some(ModelAction::Text(answer))),
             Ok(ModelAction::ToolCalls(_)) => Ok(None),
+            Err(error @ Error::ModelDeclined(_)) => Err(error),
             Err(error) => {
                 tracing::warn!("the run's last step failed, with no step left: {error}");
                 Ok(None)
@@ -1485,6 +1489,18 @@ mod tests {
             .unwrap_err();
         assert!(matches!(error, Error::ModelFailed(_)), "{error:?}");
         assert_eq!(model.told(), [None, None]);
+        // A model that declines on its last step is said as declining
+        // (WO-066), not as out of steps.
+        let model = Watched::doing(vec![
+            Ok(counts()),
+            Err(Error::ModelDeclined(String::from("no"))),
+        ]);
+        let error = Loop::new(&registry, hatchling_prompt::PromptKind::Chat)
+            .with_budget(LoopBudget { max_steps: 2 })
+            .with_last_step(String::from(LAST))
+            .run(&model, String::from("go"))
+            .unwrap_err();
+        assert!(matches!(error, Error::ModelDeclined(_)), "{error:?}");
     }
 
     /// A run's first step is never its last in this sense: a run of one
@@ -2252,6 +2268,12 @@ mod tests {
                 .run(&model, String::from("go"));
             assert!(matches!(ended, Err(Error::OutOfTime)), "{ended:?}");
         }
+        // One that declines is said as declining (WO-066).
+        let model = Watched::doing(vec![Err(Error::ModelDeclined(String::from("no")))]);
+        let ended = Loop::new(&registry, hatchling_prompt::PromptKind::Chat)
+            .with_deadline(past, String::from(TIME))
+            .run(&model, String::from("go"));
+        assert!(matches!(ended, Err(Error::ModelDeclined(_))), "{ended:?}");
         assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 0);
         let model = cramped(vec![Ok(says("never"))], false);
         let ended = Loop::new(&registry, hatchling_prompt::PromptKind::Chat)
