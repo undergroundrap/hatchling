@@ -92,6 +92,25 @@ pub const MAX_FOUND: usize = 100;
 /// Reads one page.
 pub type Fetcher = Arc<dyn Fn(&WebUrl) -> Result<Fetched, FetchError> + Send + Sync>;
 
+/// How every served session reads pages, once [`read_with`] has set it.
+static READS: std::sync::OnceLock<Fetcher> = std::sync::OnceLock::new();
+
+/// Has every session served from now on read its pages with `fetcher`.
+///
+/// It's in place of the egress proxy's roots and the system's resolver,
+/// while the web is on. Only the first call sets it; it says whether it
+/// did.
+///
+/// For a test that serves its own pages to a run in a real cell (WO-065):
+/// the broker's binary never calls it. It's the read the owner's yes lets
+/// through that it replaces, not the yes: every site is still put to the
+/// owner, refused or held as before. A caller could read a site inside the
+/// network with it, but a caller is code in the broker's own process,
+/// which can do that anyway.
+pub fn read_with(fetcher: Fetcher) -> bool {
+    READS.set(fetcher).is_ok()
+}
+
 /// The names that can only mean a machine inside a network (WO-065).
 ///
 /// Whatever they resolve to: `localhost`; the names special-use DNS keeps
@@ -237,8 +256,11 @@ impl WebSession {
             },
             deadline: FETCH_DEADLINE,
             fetcher: tls.map(|tls| {
-                let fetcher: Fetcher = Arc::new(move |url| hatchling_egress::web::fetch(&tls, url));
-                fetcher
+                READS.get().cloned().unwrap_or_else(|| {
+                    let fetcher: Fetcher =
+                        Arc::new(move |url| hatchling_egress::web::fetch(&tls, url));
+                    fetcher
+                })
             }),
             searcher,
             found: VecDeque::new(),
