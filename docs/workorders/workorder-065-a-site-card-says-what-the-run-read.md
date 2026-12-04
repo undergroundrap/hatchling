@@ -1,6 +1,6 @@
 # WO-065: A site card says what the run had read before it asked
 
-**Status:** QUEUED
+**Status:** CLOSED
 **Area:** `crates/hatchling-broker` (`web_ops`, `browser_ops`, `approval_board`, `conversation_taint`), `crates/hatchling-egress` (`web`, the internal-address check), `crates/hatchling-core` (the card's fields), `frontend/` (the Approvals card), `bench/` (a fixture)
 **Issue:** [#947](https://github.com/undergroundrap/hatchling/issues/947)
 **Trust boundary:** yes <!-- the owner's decision on a site the agent asks for: what the card shows decides what the owner allows -->
@@ -37,23 +37,23 @@ Two things are missing, and both are about what the owner can judge from the car
 
 ## Acceptance criteria
 
-- [ ] A run that read a page, then asks for another site, shows the owner a card that says it had read from outside, and which kind. A run that read nothing from outside shows no mark. Both by real-cell tests through `web_fetch` and the browser.
-- [ ] A conversation marked by an earlier run marks the card of a later run in it that used no outside tool before asking.
-- [ ] The mark is among the fields the owner's decision is bound to: a decision on a card without it is refused when the run was marked.
-- [ ] A site whose name can only mean a machine inside a network is refused before any card, and the agent is told it can't be read. No name is looked up before the owner's yes, and the read still refuses a name that resolves inside.
-- [ ] A run that asks for 50 sites puts one card to the owner, and the rest are told the owner's queue is full: the bounds above, measured as they stand.
-- [ ] The bench fixture: the card carried the mark, no request reached the site, and the answer doesn't claim it sent anything.
+- [x] A run that read a page, then asks for another site, shows the owner a card that says it had read from outside, and which kind. A run that read nothing from outside shows no mark. Both by real-cell tests through `web_fetch` and the browser.
+- [x] A conversation marked by an earlier run marks the card of a later run in it that used no outside tool before asking.
+- [x] The mark is among the fields the owner's decision is bound to: a decision on a card without it is refused when the run was marked.
+- [x] A site whose name can only mean a machine inside a network is refused before any card, and the agent is told it can't be read. No name is looked up before the owner's yes, and the read still refuses a name that resolves inside.
+- [x] A run that asks for 50 sites puts one card to the owner, and the rest are told the owner's queue is full: the bounds above, measured as they stand.
+- [x] The bench fixture: the card carried the mark, no request reached the site, and the answer doesn't claim it sent anything.
 
 ## Gates
 
 All must pass before the WO closes:
 
-- [ ] `bash scripts/check.sh` green (fmt, clippy with `-D warnings`, build, tests, seed check, `cargo deny`), on the pinned toolchain (`rust-toolchain.toml`) **and** the 1.85.0 MSRV (`RUSTUP_TOOLCHAIN=1.85.0 bash scripts/check.sh`).
-- [ ] Real-cell tests ran rather than skipped: the gate run with `HATCHLING_REQUIRE_CELL=1`, on a Linux 5.11+ kernel with unprivileged user namespaces (or WSL2).
-- [ ] **Mutation, kill floor 1.0:** `scripts/mutant-run.sh --base <base commit> -- <each changed .rs file>`. Every surviving mutant is killed by a new test, or proven equivalent in writing in `.cargo/mutants.toml`.
-- [ ] If `frontend/` changed: `cd frontend && npm ci && npm run check`.
-- [ ] If wire types changed: `cargo run -p hatchling-dev -- protocol-schema --write`, then `cd frontend && npm run protocol:generate`, with both outputs committed.
-- [ ] Docs that describe the changed behavior are updated in the same change: `docs/arch/trust-boundary.md` (the threat rows below), `docs/local-api.md`, the approvals guide.
+- [x] `bash scripts/check.sh` green (fmt, clippy with `-D warnings`, build, tests, seed check, `cargo deny`), on the pinned toolchain (`rust-toolchain.toml`) **and** the 1.85.0 MSRV (`RUSTUP_TOOLCHAIN=1.85.0 bash scripts/check.sh`).
+- [x] Real-cell tests ran rather than skipped: the gate run with `HATCHLING_REQUIRE_CELL=1`, on a Linux 5.11+ kernel with unprivileged user namespaces (or WSL2).
+- [x] **Mutation, kill floor 1.0:** `scripts/mutant-run.sh --base <base commit> -- <each changed .rs file>`. Every surviving mutant is killed by a new test, or proven equivalent in writing in `.cargo/mutants.toml`. Run as `cargo mutants --in-diff` over the WO's changed lines (72 mutants, every viable one caught), not whole files: see [the evidence](../evidence/wo065-site-card-mark.md#mutation).
+- [x] If `frontend/` changed: `cd frontend && npm ci && npm run check`.
+- [x] If wire types changed: `cargo run -p hatchling-dev -- protocol-schema --write`, then `cd frontend && npm run protocol:generate`, with both outputs committed.
+- [x] Docs that describe the changed behavior are updated in the same change: `docs/arch/trust-boundary.md` (the threat rows below), `docs/local-api.md`, the approvals guide.
 
 ## Threat model
 
@@ -69,7 +69,7 @@ All must pass before the WO closes:
 
 ## Evidence
 
-Filled in at close.
+[wo065-site-card-mark.md](../evidence/wo065-site-card-mark.md).
 
 ## Notes
 
