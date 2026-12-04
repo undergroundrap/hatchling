@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { LiveUsage, SETTLE_MS, usageOf } from '../../dist/app/adapters/live/usage.js';
-import { compact, fitNote, monthName, parseTokens, summary, tokensText, weekday } from '../../dist/app/features/settings/usage.js';
+import { compact, costNote, dollars, fitNote, modelLine, monthName, parseTokens, summary, tokensText, unlistedNote, weekday } from '../../dist/app/features/settings/usage.js';
 /** A client that answers each request from a script, and records it. */
 class FakeClient {
     sent = [];
@@ -40,17 +40,44 @@ const surface = (answers, held = null) => {
     return { client, live, changes: () => changes };
 };
 test('the broker\'s report reads in the app\'s words', () => {
+    // A report from a broker that counts no costs reads as costing nothing.
     assert.deepEqual(usageOf(REPORT), {
         counted: true,
         days: [
-            { date: '2026-11-03', calls: 2, inputTokens: 1200, outputTokens: 300, unreported: 0 },
-            { date: '2026-11-02', calls: 0, inputTokens: 0, outputTokens: 0, unreported: 0 },
+            { date: '2026-11-03', calls: 2, inputTokens: 1200, outputTokens: 300, unreported: 0, costMicroUsd: 0 },
+            { date: '2026-11-02', calls: 0, inputTokens: 0, outputTokens: 0, unreported: 0, costMicroUsd: 0 },
         ],
-        models: [{ model: 'qwen3.5:9b', calls: 2, inputTokens: 1200, outputTokens: 300 }],
+        models: [{ model: 'qwen3.5:9b', calls: 2, inputTokens: 1200, outputTokens: 300, costMicroUsd: 0, unlisted: false }],
         limits: { daily: 500000, monthly: null },
         spent: { today: 1500, month: 9000, monthOf: '2026-11' },
+        pricesOf: '',
     });
     assert.deepEqual(usageOf({ ...REPORT, limits: { daily_tokens: null, monthly_tokens: 7 } }).limits, { daily: null, monthly: 7 });
+    const costed = usageOf({ ...REPORT, days: [day('2026-11-03', 2, { cost_micro_usd: 42000 })], models: [{ ...REPORT.models[0], cost_micro_usd: 42000, unlisted: true }], prices_of: '2026-12-04' });
+    assert.equal(costed.days[0].costMicroUsd, 42000);
+    assert.deepEqual([costed.models[0].costMicroUsd, costed.models[0].unlisted, costed.pricesOf], [42000, true, '2026-12-04']);
+});
+test('a cost says dollars and cents, rounded up, and only where something cost anything (WO-066)', () => {
+    assert.equal(dollars(0), '$0.00');
+    assert.equal(dollars(1), 'under $0.01');
+    assert.equal(dollars(9999), 'under $0.01');
+    assert.equal(dollars(10000), '$0.01');
+    assert.equal(dollars(10001), '$0.02');
+    assert.equal(dollars(1234567890), '$1,234.57');
+    const days = usageOf(REPORT).days;
+    assert.equal(summary(days), '2 model calls · 1.2K read · 300 written', 'nothing paid, no cost said');
+    assert.equal(summary([{ ...days[0], costMicroUsd: 4250000 }, { ...days[1], costMicroUsd: 760000 }]), '2 model calls · 1.2K read · 300 written · $5.01');
+    const model = usageOf(REPORT).models[0];
+    assert.equal(modelLine(model, '100%'), '100% · 2 calls');
+    assert.equal(modelLine({ ...model, costMicroUsd: 120000 }, '40%'), '40% · 2 calls · $0.12');
+    assert.equal(unlistedNote([model]), null);
+    assert.equal(unlistedNote([model, { ...model, model: 'gpt-7', unlisted: true }]), 'Hatchling had no price for a call to gpt-7: the model isn’t on its price list, or OpenRouter didn’t say what it charged. It was counted at the dearest listed price, so what you’re billed may be less.');
+    assert.equal(unlistedNote([{ ...model, model: 'a', unlisted: true }, { ...model, model: 'b', unlisted: true }]), 'Hatchling had no price for calls to a, b: the model isn’t on its price list, or OpenRouter didn’t say what it charged. They were counted at the dearest listed price, so what you’re billed may be less.');
+    const usage = usageOf({ ...REPORT, prices_of: '2026-12-04' });
+    assert.equal(costNote(usage), null, 'no call cost anything');
+    const paid = { ...usage, days: [{ ...usage.days[0], costMicroUsd: 1 }] };
+    assert.equal(costNote(paid), 'Costs are worked out when each call is counted: at OpenAI’s and Anthropic’s list prices as this version of Hatchling has them (of December 4, 2026), and at what OpenRouter says it charged.');
+    assert.equal(costNote({ ...paid, pricesOf: '' }), null);
 });
 test('usage is read once each time the connection opens, and is unread until then', async () => {
     const { client, live, changes } = surface([usage(REPORT), usage({ ...REPORT, counted: false })]);

@@ -214,7 +214,7 @@ What the agent sends each call:
 
 Nothing is forced and nothing is prefilled. A model that declines a request is said as that in the chat, not as one Hatchling couldn't reach.
 
-Every call is paid. A run's token budget holds, as for any model; a spending limit in dollars comes with WO-066's presets. `use-hosted` doesn't set this API up yet, and `doctor` can't list Anthropic's models, since it holds no key.
+Every call is paid, and Settings shows what each cost ([What calls cost](#what-calls-cost)). A run's token budget holds, as for any model; a spending limit in dollars comes with WO-066's presets. `use-hosted` doesn't set this API up yet, and `doctor` can't list Anthropic's models, since it holds no key.
 
 ## OpenAI's own API, by hand
 
@@ -243,6 +243,22 @@ What the agent sends each call:
 Nothing is forced. A model that declines a request is said as that in the chat.
 
 This is checked against OpenAI's API reference and a stand-in server, through the egress proxy. A run against OpenAI's API itself is part of WO-066's last step. Every call is paid, as for Anthropic's, and `use-hosted` doesn't set this API up yet.
+
+## What calls cost
+
+Hatchling counts what each call to OpenAI's, Anthropic's or OpenRouter's API cost, beside its tokens (WO-066). Settings shows it under Usage: today, each of the last seven days, the week and each model.
+
+- **OpenAI and Anthropic** are priced at the list prices Hatchling ships with, read from each provider's pricing page on the date Settings names.
+  - A call's input is priced in parts: what was read from the provider's cache, what was written to it (Anthropic's hour-long writes apart from its five-minute ones), and the rest. Its output is priced on top.
+  - A long prompt is priced at the provider's long-context price, where it has one.
+  - A call whose usage doesn't say how much was cached is priced at the full input price. Anthropic's cache writes that don't say how long they're kept are priced as kept for the hour, the dearer.
+- **A paid call whose reply says nothing of its usage** is priced from what was sent and what came back, at a token for every three bytes.
+- **A model the list doesn't have** is priced at its provider's dearest listed price, and Settings says so, so a missing price never counts a call as free. A newer Hatchling lists more.
+- **OpenRouter** states each call's cost in its reply, and that's what is counted. With your own provider key on OpenRouter (BYOK), the provider's charge it reports is added. A reply that doesn't state its cost is priced at the dearest price on the list.
+- **A cost is kept as it was worked out** when the call was counted, so a later price list never changes what was spent.
+- **Any other server**, a model on this machine or another hosted one, counts tokens only.
+
+The prices are the standard tier's, which is what Hatchling asks for. They're Hatchling's count, not the bill: your provider's bill is the record, and a tax, a credit or a discount on your account isn't in it.
 
 ## Reproducing the local proof
 

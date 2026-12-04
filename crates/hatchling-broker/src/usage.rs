@@ -6,7 +6,16 @@
 //! broker reads the token counts the server reported in its reply, and
 //! adds a line to the day's file in the usage directory
 //! (`<schedule store>.usage`): when, which model, the tokens it read and
-//! the tokens it wrote. Never the request, the reply, or which cell asked.
+//! the tokens it wrote, how many of those read came from or went to the
+//! model's cache, and, for a provider that charges, what the call cost
+//! ([`crate::prices`]). Never the request, the reply, or which cell asked.
+//!
+//! - **A cost is worked out once,** when the call is counted, at the
+//!   prices this build has, and kept with it: a later price never
+//!   changes what was spent. A paid call whose reply says nothing of its
+//!   usage is priced from what was sent and what came back, at a token
+//!   for every three bytes. Anthropic's cache writes that don't say how
+//!   long they're kept are priced as kept for the hour, the dearer.
 //!
 //! - **The counts are the server's.** The agent never sees a reply
 //!   before the broker has read it, so it can't change what's counted.
@@ -47,6 +56,8 @@ use hatchling_scheduler::{day_and_month_start, recent_dates};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::prices::{self, Cost, Provider, Used};
+
 /// The model endpoints whose replies carry usage, as the end of their
 /// path: chat completions, `OpenAI`'s responses, Anthropic's messages.
 pub const COUNTED_ENDPOINTS: [&str; 3] = ["/chat/completions", "/responses", "/messages"];
@@ -71,7 +82,7 @@ const UNNAMED: &str = "unnamed model";
 static WRITES: Mutex<()> = Mutex::new(());
 
 /// One model call, as kept.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Call {
     /// When it was answered, Unix seconds.
     at: i64,
@@ -83,6 +94,28 @@ struct Call {
     /// Tokens written, if the server said.
     #[serde(rename = "out", default, skip_serializing_if = "Option::is_none")]
     output: Option<u64>,
+    /// Of the tokens read, those read from the cache, when the server
+    /// said some were.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cache_read: Option<u64>,
+    /// Of the tokens read, those written to the cache for its default
+    /// time, when the server said some were.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cache_write: Option<u64>,
+    /// Of the tokens read, those written to the cache for longer
+    /// (Anthropic's hour), when the server said some were.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cache_write_long: Option<u64>,
+    /// What it cost, in millionths of a dollar, when it went to a
+    /// provider that charges ([`crate::prices`]): worked out when it was
+    /// counted, so a later price never changes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cost: Option<u64>,
+    /// Whether it was priced at the dearest listed price for want of its
+    /// own: a model not on the list, or an `OpenRouter` reply that didn't
+    /// say its cost.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    unlisted: bool,
 }
 
 /// Counts `request`'s answer `response` in the usage directory `dir`.
@@ -102,9 +135,12 @@ pub fn count(
         return None;
     }
     let call = read_reply(
-        &request.method,
-        &request.path,
-        request.body.len(),
+        &Asked {
+            method: &request.method,
+            path: &request.path,
+            bytes: request.body.len(),
+            provider: prices::provider_of(&request.destination),
+        },
         &response.body,
         at,
     )?;
@@ -128,10 +164,19 @@ pub fn is_model_call(method: &str, path: &str) -> bool {
     method == "POST" && COUNTED_ENDPOINTS.iter().any(|end| path.ends_with(end))
 }
 
-/// The call a reply `body` to `method` `path`, whose request was `asked`
-/// bytes, reports, at `at`; `None` when it isn't a model call.
-fn read_reply(method: &str, path: &str, asked: usize, body: &[u8], at: i64) -> Option<Call> {
-    if !is_model_call(method, path) {
+/// What a reply answered: the request's method, path and size in bytes,
+/// and the provider it went to when that one charges.
+struct Asked<'a> {
+    method: &'a str,
+    path: &'a str,
+    bytes: usize,
+    provider: Option<Provider>,
+}
+
+/// The call a reply `body` to `asked` reports, at `at`; `None` when it
+/// isn't a model call.
+fn read_reply(asked: &Asked<'_>, body: &[u8], at: i64) -> Option<Call> {
+    if !is_model_call(asked.method, asked.path) {
         return None;
     }
     // A streamed reply is read as the reply it makes put back together
@@ -156,27 +201,113 @@ fn read_reply(method: &str, path: &str, asked: usize, body: &[u8], at: i64) -> O
             .filter_map(|key| usage?.get(key)?.as_u64())
             .reduce(u64::saturating_add)
     };
-    Some(Call {
+    // Anthropic counts cached prompt tokens apart; the others count
+    // them in.
+    // A stream that leaves a count out, or won't go back together, is
+    // counted from what was sent: its request at a token for every
+    // [`BYTES_PER_TOKEN`] bytes, more than JSON's tokens, and its
+    // events, about a token each. A server, or a cell asking for a
+    // stream without usage, can't step around the owner's limits or a
+    // run's budget by leaving them out.
+    let input = tokens(&[
+        "prompt_tokens",
+        "input_tokens",
+        "cache_read_input_tokens",
+        "cache_creation_input_tokens",
+    ])
+    .or_else(|| streamed.then(|| estimated(asked.bytes)));
+    let output =
+        tokens(&["completion_tokens", "output_tokens"]).or_else(|| streamed.then(|| events(body)));
+    let cached = usage.map(cached).unwrap_or_default();
+    let mut call = Call {
         at,
         model,
-        // Anthropic counts cached prompt tokens apart; the others count
-        // them in.
-        // A stream that leaves a count out, or won't go back together, is
-        // counted from what was sent: its request at a token for every
-        // [`BYTES_PER_TOKEN`] bytes, more than JSON's tokens, and its
-        // events, about a token each. A server, or a cell asking for a
-        // stream without usage, can't step around the owner's limits or a
-        // run's budget by leaving them out.
-        input: tokens(&[
-            "prompt_tokens",
-            "input_tokens",
-            "cache_read_input_tokens",
-            "cache_creation_input_tokens",
-        ])
-        .or_else(|| streamed.then(|| estimated(asked))),
-        output: tokens(&["completion_tokens", "output_tokens"])
-            .or_else(|| streamed.then(|| events(body))),
-    })
+        input,
+        output,
+        cache_read: some(cached.cache_read),
+        cache_write: some(cached.cache_write),
+        cache_write_long: some(cached.cache_write_long),
+        cost: None,
+        unlisted: false,
+    };
+    if let Some(provider) = asked.provider {
+        // A paid call is priced from what it used. One whose reply says
+        // nothing of it is priced from what was sent and what came back,
+        // as a stream's is.
+        let used = Used {
+            input: input.unwrap_or_else(|| estimated(asked.bytes)),
+            output: output.unwrap_or_else(|| estimated(body.len())),
+            ..cached
+        };
+        let stated = if provider == Provider::OpenRouter {
+            usage.and_then(prices::stated)
+        } else {
+            None
+        };
+        let cost = stated.map_or_else(
+            || prices::priced(provider, &call.model, &used),
+            |micro_usd| Cost {
+                micro_usd,
+                unlisted: false,
+            },
+        );
+        call.cost = Some(cost.micro_usd);
+        call.unlisted = cost.unlisted;
+    }
+    Some(call)
+}
+
+/// `n`, when it's some.
+fn some(n: u64) -> Option<u64> {
+    (n > 0).then_some(n)
+}
+
+/// What a reply's `usage` says of the cache, in each provider's words:
+///
+/// - Anthropic's `cache_read_input_tokens` and
+///   `cache_creation_input_tokens`, counted apart from `input_tokens`.
+///   Its `cache_creation` says how much was written for an hour; when it
+///   doesn't say, all of it is taken to be, the dearer;
+/// - the Responses API's `input_tokens_details` and chat completions'
+///   `prompt_tokens_details`: `cached_tokens` and `cache_write_tokens`,
+///   counted inside the input.
+///
+/// Only the counts are read: the input they're part of is counted as it
+/// was before ([`read_reply`]).
+fn cached(usage: &Value) -> Used {
+    let at = |keys: &[&str]| -> Option<u64> {
+        keys.iter()
+            .try_fold(usage, |value, key| value.get(key))?
+            .as_u64()
+    };
+    let cache_read = at(&["cache_read_input_tokens"])
+        .or_else(|| at(&["input_tokens_details", "cached_tokens"]))
+        .or_else(|| at(&["prompt_tokens_details", "cached_tokens"]))
+        .unwrap_or(0);
+    let (cache_write, cache_write_long) = at(&["cache_creation_input_tokens"]).map_or_else(
+        || {
+            let written = at(&["input_tokens_details", "cache_write_tokens"])
+                .or_else(|| at(&["prompt_tokens_details", "cache_write_tokens"]));
+            (written.unwrap_or(0), 0)
+        },
+        |written| {
+            // The hour's writes as said, or all but the 5 minutes' said;
+            // when neither is, all of them.
+            let long = at(&["cache_creation", "ephemeral_1h_input_tokens"])
+                .or_else(|| {
+                    at(&["cache_creation", "ephemeral_5m_input_tokens"])
+                        .map(|short| written.saturating_sub(short))
+                })
+                .unwrap_or(written);
+            (written.saturating_sub(long), long)
+        },
+    );
+    Used {
+        cache_read,
+        cache_write,
+        cache_write_long,
+        ..Used::default()
+    }
 }
 
 /// The tokens a request of `bytes` is counted as when its server doesn't
@@ -285,6 +416,7 @@ pub fn report(dir: &Path, now: i64, tz: Option<&str>) -> UsageReport {
             input_tokens: 0,
             output_tokens: 0,
             unreported: 0,
+            cost_micro_usd: 0,
         })
         .collect();
     let mut models: BTreeMap<String, UsageModel> = BTreeMap::new();
@@ -305,6 +437,8 @@ pub fn report(dir: &Path, now: i64, tz: Option<&str>) -> UsageReport {
         day.calls = day.calls.saturating_add(1);
         day.input_tokens = day.input_tokens.saturating_add(input);
         day.output_tokens = day.output_tokens.saturating_add(output);
+        let cost = call.cost.unwrap_or(0);
+        day.cost_micro_usd = day.cost_micro_usd.saturating_add(cost);
         if call.input.is_none() && call.output.is_none() {
             day.unreported = day.unreported.saturating_add(1);
         }
@@ -315,10 +449,14 @@ pub fn report(dir: &Path, now: i64, tz: Option<&str>) -> UsageReport {
                 calls: 0,
                 input_tokens: 0,
                 output_tokens: 0,
+                cost_micro_usd: 0,
+                unlisted: false,
             });
         model.calls = model.calls.saturating_add(1);
         model.input_tokens = model.input_tokens.saturating_add(input);
         model.output_tokens = model.output_tokens.saturating_add(output);
+        model.cost_micro_usd = model.cost_micro_usd.saturating_add(cost);
+        model.unlisted |= call.unlisted;
     }
     let mut models: Vec<UsageModel> = models.into_values().collect();
     models.sort_by_key(|model| {
@@ -330,6 +468,7 @@ pub fn report(dir: &Path, now: i64, tz: Option<&str>) -> UsageReport {
         models,
         limits: limits(dir),
         spent: spent(dir, now, tz).unwrap_or_default(),
+        prices_of: String::from(prices::PRICES_OF),
     }
 }
 
@@ -686,6 +825,346 @@ mod tests {
 
     const OLLAMA: &str = r#"{"model":"qwen3.5:9b","usage":{"prompt_tokens":1200,"completion_tokens":300,"total_tokens":1500}}"#;
 
+    /// A reply read as from a server that doesn't charge.
+    fn read_reply(method: &str, path: &str, bytes: usize, body: &[u8], at: i64) -> Option<Call> {
+        read_paid(None, method, path, bytes, body, at)
+    }
+
+    /// A reply read as from `provider`'s server.
+    fn read_paid(
+        provider: Option<Provider>,
+        method: &str,
+        path: &str,
+        bytes: usize,
+        body: &[u8],
+        at: i64,
+    ) -> Option<Call> {
+        super::read_reply(
+            &Asked {
+                method,
+                path,
+                bytes,
+                provider,
+            },
+            body,
+            at,
+        )
+    }
+
+    /// A kept call's tokens read and written, its cache's (read, written,
+    /// written for longer), its cost and whether it was unlisted.
+    type Kept = (
+        Option<u64>,
+        Option<u64>,
+        [Option<u64>; 3],
+        Option<u64>,
+        bool,
+    );
+
+    /// What a call to `provider` answered with `body` is kept as.
+    fn kept(provider: Provider, path: &str, body: &str) -> Kept {
+        let call = read_paid(Some(provider), "POST", path, 3000, body.as_bytes(), NOW).unwrap();
+        (
+            call.input,
+            call.output,
+            [call.cache_read, call.cache_write, call.cache_write_long],
+            call.cost,
+            call.unlisted,
+        )
+    }
+
+    /// Each provider's cache counts are read in its own words, and the
+    /// input stays what it was: all the prompt's tokens, the cached in.
+    /// What isn't said is none, priced at the full input price.
+    #[test]
+    fn each_providers_cache_is_read_apart_and_priced() {
+        // Anthropic: the cache counted apart, its hour's writes said apart.
+        // Opus 5.5: 100 at $4, 1000 read at $0.20, 30 written for 5
+        // minutes at $5, 20 for an hour at $8, 10 written at $20:
+        // 400 + 200 + 150 + 160 + 200 = 1,110 millionths.
+        let anthropic = r#"{"model":"claude-opus-5-5","usage":{"input_tokens":100,"cache_read_input_tokens":1000,"cache_creation_input_tokens":50,"cache_creation":{"ephemeral_5m_input_tokens":30,"ephemeral_1h_input_tokens":20},"output_tokens":10}}"#;
+        assert_eq!(
+            kept(Provider::Anthropic, "/v1/messages", anthropic),
+            (
+                Some(1150),
+                Some(10),
+                [Some(1000), Some(30), Some(20)],
+                Some(1110),
+                false
+            )
+        );
+        // Writes that don't say for how long are taken as the hour's.
+        let unsaid = r#"{"model":"claude-opus-5-5","usage":{"input_tokens":100,"cache_creation_input_tokens":50,"output_tokens":10}}"#;
+        assert_eq!(
+            kept(Provider::Anthropic, "/v1/messages", unsaid),
+            (
+                Some(150),
+                Some(10),
+                [None, None, Some(50)],
+                Some(400 + 400 + 200),
+                false
+            )
+        );
+        // The Responses API: the cache counted inside the input.
+        // gpt-6.2-astra: 600 at $8, 300 read at $0.40, 100 written at
+        // $10, 50 written at $40: 4,800 + 120 + 1,000 + 2,000.
+        let responses = r#"{"model":"gpt-6.2-astra-2026-10-01","usage":{"input_tokens":1000,"input_tokens_details":{"cached_tokens":300,"cache_write_tokens":100},"output_tokens":50}}"#;
+        assert_eq!(
+            kept(Provider::OpenAi, "/v1/responses", responses),
+            (
+                Some(1000),
+                Some(50),
+                [Some(300), Some(100), None],
+                Some(7920),
+                false
+            )
+        );
+        // Chat completions: the same, under the prompt's details.
+        let chat = r#"{"model":"gpt-6.2-astra","usage":{"prompt_tokens":1000,"prompt_tokens_details":{"cached_tokens":300,"cache_write_tokens":100},"completion_tokens":50}}"#;
+        assert_eq!(
+            kept(Provider::OpenAi, "/v1/chat/completions", chat),
+            (
+                Some(1000),
+                Some(50),
+                [Some(300), Some(100), None],
+                Some(7920),
+                false
+            )
+        );
+        // Nothing said of the cache: all of it at the input price.
+        let plain = r#"{"model":"gpt-6.2-astra","usage":{"input_tokens":1000,"output_tokens":50}}"#;
+        assert_eq!(
+            kept(Provider::OpenAi, "/v1/responses", plain),
+            (
+                Some(1000),
+                Some(50),
+                [None, None, None],
+                Some(8000 + 2000),
+                false
+            )
+        );
+        // A cost the reply states is OpenRouter's word alone.
+        let stating = r#"{"model":"gpt-6.2-astra","usage":{"input_tokens":1000,"output_tokens":50,"cost":0,"is_byok":false}}"#;
+        assert_eq!(
+            kept(Provider::OpenAi, "/v1/responses", stating).3,
+            Some(10_000)
+        );
+        // The same reply from a server that doesn't charge costs nothing,
+        // but its cache is kept as said.
+        let local = read_reply("POST", "/v1/responses", 0, responses.as_bytes(), NOW).unwrap();
+        assert_eq!(
+            (
+                local.cache_read,
+                local.cache_write,
+                local.cost,
+                local.unlisted
+            ),
+            (Some(300), Some(100), None, false)
+        );
+    }
+
+    /// Anthropic's breakdown of its cache writes says which are kept for
+    /// the hour; what it leaves unsaid is taken as the hour's, the dearer.
+    #[test]
+    fn an_anthropic_breakdown_says_which_writes_are_the_hours() {
+        let unsaid = r#"{"model":"claude-opus-5-5","usage":{"input_tokens":100,"cache_creation_input_tokens":50,"output_tokens":10}}"#;
+        // A breakdown that's null is none; one that says only the 5
+        // minutes' leaves the rest to the hour; one that says only the
+        // hour's leaves the rest to the 5 minutes.
+        let breakdown = |said: &str| {
+            format!(
+                r#"{{"model":"claude-opus-5-5","usage":{{"input_tokens":100,"cache_creation_input_tokens":50,"cache_creation":{said},"output_tokens":10}}}}"#
+            )
+        };
+        assert_eq!(
+            kept(Provider::Anthropic, "/v1/messages", &breakdown("null")),
+            kept(Provider::Anthropic, "/v1/messages", unsaid)
+        );
+        assert_eq!(
+            kept(Provider::Anthropic, "/v1/messages", &breakdown("{}")),
+            kept(Provider::Anthropic, "/v1/messages", unsaid)
+        );
+        assert_eq!(
+            kept(
+                Provider::Anthropic,
+                "/v1/messages",
+                &breakdown(r#"{"ephemeral_5m_input_tokens":30}"#)
+            ),
+            (
+                Some(150),
+                Some(10),
+                [None, Some(30), Some(20)],
+                Some(400 + 150 + 160 + 200),
+                false
+            )
+        );
+        assert_eq!(
+            kept(
+                Provider::Anthropic,
+                "/v1/messages",
+                &breakdown(r#"{"ephemeral_1h_input_tokens":0,"ephemeral_5m_input_tokens":50}"#)
+            ),
+            (
+                Some(150),
+                Some(10),
+                [None, Some(50), None],
+                Some(400 + 250 + 200),
+                false
+            )
+        );
+    }
+
+    /// A model the table doesn't list costs its provider's dearest, and
+    /// is marked so: a missing price never makes a call free.
+    #[test]
+    fn an_unlisted_model_costs_its_providers_dearest() {
+        let body = |model: &str| {
+            format!(r#"{{"model":"{model}","usage":{{"input_tokens":1000,"output_tokens":100}}}}"#)
+        };
+        // OpenAI's dearest: $60 in, $270 out.
+        assert_eq!(
+            kept(Provider::OpenAi, "/v1/responses", &body("gpt-7")),
+            (
+                Some(1000),
+                Some(100),
+                [None; 3],
+                Some(60_000 + 27_000),
+                true
+            )
+        );
+        // Anthropic's: $10 in, $50 out.
+        assert_eq!(
+            kept(Provider::Anthropic, "/v1/messages", &body("claude-next")),
+            (Some(1000), Some(100), [None; 3], Some(10_000 + 5_000), true)
+        );
+        // A reply that names no model is unlisted too.
+        let unnamed = r#"{"usage":{"input_tokens":1000,"output_tokens":100}}"#;
+        assert_eq!(
+            kept(Provider::Anthropic, "/v1/messages", unnamed).3,
+            Some(15_000)
+        );
+    }
+
+    /// A paid call whose reply says nothing of its usage is priced from
+    /// what was sent and what came back, though its tokens stay unsaid.
+    #[test]
+    fn a_paid_call_that_reports_nothing_is_priced_from_its_bytes() {
+        // 3,000 bytes sent are 1,000 tokens; the reply's 64 bytes are 22.
+        let silent = r#"{"model":"claude-opus-5-5","content":[],"x":"0123456789"}"#;
+        let body = format!("{silent:<64}");
+        assert_eq!(body.len(), 64);
+        assert_eq!(
+            kept(Provider::Anthropic, "/v1/messages", &body),
+            (None, None, [None; 3], Some(4_000 + 440), false)
+        );
+    }
+
+    /// `OpenRouter`'s call counts at the cost its reply states, with the
+    /// provider's own bill when it ran on the owner's key; one that
+    /// doesn't state it is priced at the dearest the table lists.
+    #[test]
+    fn an_openrouter_call_counts_at_its_stated_cost() {
+        let path = "/api/v1/chat/completions";
+        let stated = r#"{"model":"openai/gpt-6.2-astra","usage":{"prompt_tokens":1000,"completion_tokens":50,"cost":0.0123456,"is_byok":false}}"#;
+        assert_eq!(kept(Provider::OpenRouter, path, stated).3, Some(12_346));
+        let byok = r#"{"model":"anthropic/claude-opus-5-5","usage":{"prompt_tokens":1000,"completion_tokens":50,"cost":0.0005,"is_byok":true,"cost_details":{"upstream_inference_cost":0.0105}}}"#;
+        assert_eq!(kept(Provider::OpenRouter, path, byok).3, Some(11_000));
+        let free = r#"{"model":"nvidia/nemotron-3.5-super-vl:free","usage":{"prompt_tokens":1000,"completion_tokens":50,"cost":0,"is_byok":false}}"#;
+        assert_eq!(
+            kept(Provider::OpenRouter, path, free),
+            (Some(1000), Some(50), [None; 3], Some(0), false)
+        );
+        // Unsaid: the dearest of both providers', $60 in and $270 out.
+        let unsaid = r#"{"model":"openai/gpt-6.2-astra","usage":{"prompt_tokens":1000,"completion_tokens":50}}"#;
+        let (.., cost, unlisted) = kept(Provider::OpenRouter, path, unsaid);
+        assert_eq!((cost, unlisted), (Some(60_000 + 13_500), true));
+        // A BYOK call that doesn't state the provider's bill isn't taken
+        // at OpenRouter's fee alone.
+        let byok_unsaid = r#"{"model":"m","usage":{"prompt_tokens":1000,"completion_tokens":50,"cost":0.0005,"is_byok":true}}"#;
+        assert_eq!(
+            kept(Provider::OpenRouter, path, byok_unsaid).3,
+            Some(73_500)
+        );
+        // Its recorded stream: the same, from its last event.
+        let streamed =
+            include_bytes!("../../hatchling-model/src/fixtures/openrouter-responses-answer.sse");
+        let call = read_paid(
+            Some(Provider::OpenRouter),
+            "POST",
+            "/api/v1/responses",
+            3000,
+            streamed,
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(
+            (call.input, call.output, call.cost, call.unlisted),
+            (Some(389), Some(145), Some(0), false)
+        );
+    }
+
+    /// A call's cost goes into the day's file as worked out then, and the
+    /// report adds it up by day and model; a line from before costs were
+    /// counted reads as costing nothing.
+    #[test]
+    fn costs_are_kept_and_reported_by_day_and_model() {
+        let dir = scratch("costs");
+        let paid = |destination: &str, body: &str, at: i64| {
+            let mut asked = request("/v1/messages");
+            asked.destination = destination.to_owned();
+            count(&dir, &asked, &reply(200, body), at)
+        };
+        let opus =
+            r#"{"model":"claude-opus-5-5","usage":{"input_tokens":1000,"output_tokens":100}}"#;
+        let next = r#"{"model":"claude-next","usage":{"input_tokens":1000,"output_tokens":100}}"#;
+        assert!(paid("api.anthropic.com:443", opus, NOW).is_some());
+        assert!(paid("API.Anthropic.com.:443", opus, NOW - DAY).is_some());
+        assert!(paid("api.anthropic.com:443", next, NOW).is_some());
+        assert!(paid("localhost:11434", opus, NOW).is_some());
+        // The same model through OpenRouter, which doesn't say its cost.
+        assert!(paid("openrouter.ai:443", opus, NOW).is_some());
+        let file = dir.join(format!(
+            "{}.jsonl",
+            recent_dates(NOW, Some("UTC"), 1).concat()
+        ));
+        let today = std::fs::read_to_string(&file).unwrap();
+        assert!(
+            today.contains(r#""cost":6000"#) && today.contains(r#""cost":15000,"unlisted":true"#),
+            "{today}"
+        );
+        // An older line, kept before costs.
+        let mut older = OpenOptions::new().append(true).open(&file).unwrap();
+        writeln!(
+            older,
+            r#"{{"at":{NOW},"model":"claude-opus-5-5","in":5,"out":5}}"#
+        )
+        .unwrap();
+        let report = report(&dir, NOW, Some("UTC"));
+        assert_eq!(report.prices_of, prices::PRICES_OF);
+        let costs: Vec<u64> = report.days.iter().map(|day| day.cost_micro_usd).collect();
+        assert_eq!(costs.get(..2), Some(&[6_000 + 15_000 + 87_000, 6_000][..]));
+        let models: Vec<(&str, u32, u64, bool)> = report
+            .models
+            .iter()
+            .map(|model| {
+                (
+                    model.model.as_str(),
+                    model.calls,
+                    model.cost_micro_usd,
+                    model.unlisted,
+                )
+            })
+            .collect();
+        assert_eq!(
+            models,
+            [
+                ("claude-opus-5-5", 5, 99_000, true),
+                ("claude-next", 1, 15_000, true)
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn each_vendors_counts_are_read() {
         let read = |body: &str| read_reply("POST", "/v1/chat/completions", 0, body.as_bytes(), NOW);
@@ -800,6 +1279,58 @@ data: {"type":"message_stop"}
         assert_eq!(
             (call.model.as_str(), call.input, call.output),
             ("claude-x", Some(1225), Some(15))
+        );
+    }
+
+    /// A streamed Messages reply is priced from its usage as the stream
+    /// put it together: the cache read, the 5 minutes' and the hour's
+    /// writes, and the output its last event gave.
+    #[test]
+    fn a_streamed_messages_reply_is_priced_from_its_whole_usage() {
+        let streamed: &[u8] = br#"event: message_start
+data: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","content":[],"model":"claude-opus-5-5","usage":{"input_tokens":25,"cache_read_input_tokens":1000,"cache_creation_input_tokens":200,"cache_creation":{"ephemeral_5m_input_tokens":150,"ephemeral_1h_input_tokens":50},"output_tokens":1}}}
+
+event: content_block_start
+data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":0}
+
+event: message_delta
+data: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"input_tokens":25,"cache_read_input_tokens":1000,"cache_creation_input_tokens":200,"output_tokens":15}}
+
+event: message_stop
+data: {"type":"message_stop"}
+
+"#;
+        let call = read_paid(
+            Some(Provider::Anthropic),
+            "POST",
+            "/v1/messages",
+            3001,
+            streamed,
+            NOW,
+        )
+        .unwrap();
+        // 25 at $4, 1,000 read at $0.20, 150 at $5, 50 at $8, 15 at $20.
+        assert_eq!(
+            (
+                call.input,
+                call.output,
+                [call.cache_read, call.cache_write, call.cache_write_long],
+                call.cost,
+                call.unlisted
+            ),
+            (
+                Some(1225),
+                Some(15),
+                [Some(1000), Some(150), Some(50)],
+                Some(100 + 200 + 750 + 400 + 300),
+                false
+            )
         );
     }
 
@@ -993,8 +1524,7 @@ data: {"type":"response.completed","sequence_number":4,"response":{"id":"resp_1"
         let out_of_range = Call {
             at: i64::MAX,
             model: String::from("m"),
-            input: None,
-            output: None,
+            ..Call::default()
         };
         let fine = scratch("range");
         assert!(append(&fine, &out_of_range).is_err());

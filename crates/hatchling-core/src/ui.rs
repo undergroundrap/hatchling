@@ -144,7 +144,10 @@ pub use surfaces::{
 /// 31: a model's progress as it streams (WO-064): an `agent_step`'s
 /// `estimated`, its `tokens` counted from the streamed reply's events so
 /// far, which the reply's own count replaces when it ends.
-pub const UI_SCHEMA_VERSION: u16 = 31;
+/// 32: what model calls cost (WO-066 slice 4): a usage report's
+/// `prices_of`, each day's and model's `cost_micro_usd`, and a model's
+/// `unlisted`.
+pub const UI_SCHEMA_VERSION: u16 = 32;
 
 /// The incompatibility sentence when the frontend is newer than the
 /// backend. `{frontend}` and `{backend}` are replaced by the versions.
@@ -1222,6 +1225,10 @@ pub struct UsageReport {
     pub limits: UsageLimits,
     /// The tokens counted against those limits.
     pub spent: UsageSpent,
+    /// When the prices the broker counts costs at were read, `YYYY-MM-DD`
+    /// (WO-066).
+    #[serde(default)]
+    pub prices_of: String,
 }
 
 /// The most model tokens the owner allows, read and written together.
@@ -1470,6 +1477,10 @@ pub struct UsageDay {
     /// Calls whose reply reported no usage, so their tokens aren't in the
     /// counts.
     pub unreported: u32,
+    /// What the day's calls to providers that charge cost, in millionths
+    /// of a dollar, at the prices when each was counted (WO-066).
+    #[serde(default)]
+    pub cost_micro_usd: u64,
 }
 
 /// One model's usage over the report's days.
@@ -1484,6 +1495,15 @@ pub struct UsageModel {
     pub input_tokens: u64,
     /// Tokens the model wrote.
     pub output_tokens: u64,
+    /// What its calls to providers that charge cost, in millionths of a
+    /// dollar, at the prices when each was counted (WO-066).
+    #[serde(default)]
+    pub cost_micro_usd: u64,
+    /// Whether any of its calls was priced at the dearest listed price for
+    /// want of its own: a model not on the list, or an `OpenRouter` reply
+    /// that didn't say its cost.
+    #[serde(default)]
+    pub unlisted: bool,
 }
 
 /// An operation on the owner's goals, from their app: the same goals the
@@ -3256,7 +3276,7 @@ mod tests {
                 &expected,
             );
         }
-        assert_eq!(UI_SCHEMA_VERSION, 31);
+        assert_eq!(UI_SCHEMA_VERSION, 32);
     }
 
     /// A batch card's items on the wire (WO-055, v15): each memory's fields
@@ -4840,6 +4860,7 @@ mod tests {
             input_tokens: 1200,
             output_tokens: 300,
             unreported: 1,
+            cost_micro_usd: 4_250,
         };
         pinned(
             &UiActionResult::Usage {
@@ -4851,6 +4872,8 @@ mod tests {
                         calls: 4,
                         input_tokens: 2400,
                         output_tokens: 600,
+                        cost_micro_usd: 8_500,
+                        unlisted: true,
                     }],
                     limits: UsageLimits {
                         daily_tokens: Some(500_000),
@@ -4861,19 +4884,45 @@ mod tests {
                         month: 9000,
                         month_of: s("2026-11"),
                     },
+                    prices_of: s("2026-12-04"),
                 },
             },
             &json!({"result": "usage", "usage": {
                 "counted": true,
                 "days": [
-                    {"date": "2026-11-03", "calls": 4, "input_tokens": 1200, "output_tokens": 300, "unreported": 1},
-                    {"date": "2026-11-02", "calls": 0, "input_tokens": 1200, "output_tokens": 300, "unreported": 1},
+                    {"date": "2026-11-03", "calls": 4, "input_tokens": 1200, "output_tokens": 300, "unreported": 1, "cost_micro_usd": 4_250},
+                    {"date": "2026-11-02", "calls": 0, "input_tokens": 1200, "output_tokens": 300, "unreported": 1, "cost_micro_usd": 4_250},
                 ],
-                "models": [{"model": "qwen3.5:9b", "calls": 4, "input_tokens": 2400, "output_tokens": 600}],
+                "models": [{"model": "qwen3.5:9b", "calls": 4, "input_tokens": 2400, "output_tokens": 600, "cost_micro_usd": 8_500, "unlisted": true}],
                 "limits": {"daily_tokens": 500_000},
                 "spent": {"today": 1500, "month": 9000, "month_of": "2026-11"},
+                "prices_of": "2026-12-04",
             }}),
         );
+        // A report from before costs were counted reads as costing nothing.
+        let before = serde_json::from_value::<UsageReport>(json!({
+            "counted": true,
+            "days": [{"date": "2026-11-03", "calls": 1, "input_tokens": 9, "output_tokens": 1, "unreported": 0}],
+            "models": [{"model": "m", "calls": 1, "input_tokens": 9, "output_tokens": 1}],
+            "limits": {},
+            "spent": {"today": 10, "month": 10, "month_of": "2026-11"},
+        }));
+        let before = before.map(|report| {
+            (
+                report.prices_of,
+                report
+                    .days
+                    .iter()
+                    .map(|day| day.cost_micro_usd)
+                    .sum::<u64>(),
+                report
+                    .models
+                    .iter()
+                    .map(|model| (model.cost_micro_usd, model.unlisted))
+                    .collect::<Vec<_>>(),
+            )
+        });
+        assert_eq!(before.ok(), Some((String::new(), 0, vec![(0, false)])));
         pinned(
             &UiAction::SetUsageLimits {
                 limits: UsageLimits {

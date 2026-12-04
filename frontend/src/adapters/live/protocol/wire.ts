@@ -9379,6 +9379,10 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                 "minimum": 0,
                 "type": "integer"
             },
+            "cost_micro_usd": {
+                "minimum": 0,
+                "type": "integer"
+            },
             "date": {
                 "type": "string"
             },
@@ -9430,6 +9434,10 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                 "minimum": 0,
                 "type": "integer"
             },
+            "cost_micro_usd": {
+                "minimum": 0,
+                "type": "integer"
+            },
             "input_tokens": {
                 "minimum": 0,
                 "type": "integer"
@@ -9440,6 +9448,9 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             "output_tokens": {
                 "minimum": 0,
                 "type": "integer"
+            },
+            "unlisted": {
+                "type": "boolean"
             }
         },
         "required": [
@@ -9469,6 +9480,9 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                     "$ref": "#/$defs/UsageModel"
                 },
                 "type": "array"
+            },
+            "prices_of": {
+                "type": "string"
             },
             "spent": {
                 "$ref": "#/$defs/UsageSpent"
