@@ -1207,6 +1207,7 @@ impl BrowserSession {
             summary: String::from("Let the agent act signed in as you"),
             fields,
             scopes: vec![hatchling_core::ui::GrantScope::Once],
+            browsing: false,
         })
     }
 
@@ -1556,10 +1557,8 @@ fn open(
     // the owner before the session's first page there, as a site is.
     if let Some(profile) = &profile {
         if !browser.allowed_profiles.contains(&profile.id) {
-            let site = url.origin().to_string();
-            if let Some(answer) =
-                owner_approves(config, web, profile_ask(profile, &url, reason), &site)
-            {
+            let ask = profile_ask(profile, &url, reason, web.read_before().as_deref());
+            if let Some(answer) = owner_approves(config, web, ask, &url.origin().to_string()) {
                 return answer;
             }
             browser.allowed_profiles.insert(profile.id.clone());
@@ -1877,31 +1876,47 @@ fn versioned(record: &serde_json::Value) -> serde_json::Value {
 }
 
 /// What the owner is asked before the agent's first page signed in to
-/// `profile`: its sites, what browsing signed in allows, then the page and
-/// the reason in the agent's words.
+/// `profile`: its sites, what its run had read from outside before it
+/// asked (`before`, WO-065), what browsing signed in allows, then the page
+/// and the reason in the agent's words.
+///
+/// What the run had read is part of what the owner decides on, not of
+/// what a no to the profile covers.
 fn profile_ask(
     profile: &crate::browser_profiles::Profile,
     url: &WebUrl,
     reason: &str,
+    before: Option<&str>,
 ) -> SignedAsk {
     let record = serde_json::json!({ "op": "browser.profile", "profile": profile.id });
+    let mut action = versioned(&record);
+    let mut fields = vec![
+        broker_field("Operation", "Browse signed in as you"),
+        broker_field("Signed-in sites", &profile.sites.join(", ")),
+    ];
+    if let Some(before) = before {
+        if let Some(object) = action.as_object_mut() {
+            object.insert(String::from("before"), serde_json::json!(before));
+        }
+        fields.push(broker_field("Before it asked", before));
+    }
+    fields.extend([
+        broker_field(
+            "What it allows",
+            "For this task: the agent's browser opens these sites signed in as you, until its session ends; in a chat, that's this answer. Anything there that could send or change something (pressing Enter, clicking a button, choosing an option) is put to you first, with what it typed.",
+        ),
+        page_field("Page it asked for", &url.to_string()),
+        page_field("Why it wants it", reason),
+    ]);
     SignedAsk {
         profile: profile.id.clone(),
-        action: versioned(&record),
+        action,
         fingerprint: record,
         summary: String::from("Let the agent browse signed in as you"),
-        fields: vec![
-            broker_field("Operation", "Browse signed in as you"),
-            broker_field("Signed-in sites", &profile.sites.join(", ")),
-            broker_field(
-                "What it allows",
-                "For this task: the agent's browser opens these sites signed in as you, until its session ends; in a chat, that's this answer. Anything there that could send or change something (pressing Enter, clicking a button, choosing an option) is put to you first, with what it typed.",
-            ),
-            page_field("Page it asked for", &url.to_string()),
-            page_field("Why it wants it", reason),
-        ],
+        fields,
         // Its yes lasts the task, so that's what the card offers (WO-036).
         scopes: vec![hatchling_core::ui::GrantScope::Task],
+        browsing: true,
     }
 }
 
@@ -4351,6 +4366,209 @@ mod tests {
         );
     }
 
+    /// Every card `cards` saw sent, in order.
+    fn cards_sent(cards: &crate::api_stream::Bus) -> Vec<hatchling_core::ui::ConfirmationRequest> {
+        cards
+            .after(None)
+            .into_iter()
+            .filter_map(|event| {
+                if let hatchling_core::ui::UiEventBody::Confirmation(card) = event.body {
+                    Some(card)
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    /// What `card` says the run had read before it asked, as the broker's.
+    fn before_on(card: &hatchling_core::ui::ConfirmationRequest) -> Option<String> {
+        card.fields
+            .iter()
+            .find(|field| field.label == "Before it asked" && field.source == FieldSource::Broker)
+            .map(|field| field.value.clone())
+    }
+
+    /// WO-065: the card for browsing signed in says what the run had read
+    /// from outside before it asked. Asked again with nothing more read,
+    /// it's the same card; after the run read more, the waiting card is
+    /// revised, a decision on it as it was is refused, and a yes to it as
+    /// it is now opens the page.
+    #[test]
+    fn a_signed_in_card_says_what_the_run_had_read_and_is_revised_when_it_read_more() {
+        use crate::conversation_taint::Before;
+        let (config, _scratch, keys, _profile) = profiled(
+            "profile-mark",
+            &["a.example:443"],
+            vec![cookie("a.example", "sid")],
+        );
+        let cards = watch_cards(&config);
+        let fake = Fake::default();
+        let (mut web, mut browser) = session("t", &fake);
+        let sent = || cards_sent(&cards);
+        let page_x = open("https://a.example/x");
+        web.before(Before::Clean);
+        let first = handle_browser_op(&config, &keys, &mut web, &mut browser, &page_x);
+        let BrowserResult::Waiting { request, .. } = first else {
+            unreachable!("browsing signed in wasn't put to the owner");
+        };
+        assert_eq!(
+            sent().iter().map(before_on).collect::<Vec<_>>(),
+            [None],
+            "a clean run's card has no mark"
+        );
+        handle_browser_op(&config, &keys, &mut web, &mut browser, &page_x);
+        assert_eq!(sent().len(), 1, "nothing more read: the same card");
+        // Another profile's sites, asked for while this card waits, aren't
+        // put on it: one request waits per task.
+        crate::browser_profiles::Profiles::of(&config, &keys)
+            .unwrap()
+            .keep(&[String::from("b.example:443")], 1)
+            .unwrap();
+        let other = handle_browser_op(
+            &config,
+            &keys,
+            &mut web,
+            &mut browser,
+            &open("https://b.example/"),
+        );
+        assert!(
+            matches!(other, BrowserResult::Unasked { .. }),
+            "another profile isn't put on this card"
+        );
+        assert_eq!(sent().len(), 1, "no card for the other profile");
+        web.before(Before::Read {
+            earlier: false,
+            files: false,
+            kinds: vec![hatchling_core::subagent::ToolUse::WebPage],
+        });
+        let again = handle_browser_op(&config, &keys, &mut web, &mut browser, &page_x);
+        assert!(
+            matches!(&again, BrowserResult::Waiting { request: asked, .. } if *asked == request),
+            "the same request, revised"
+        );
+        let shown = sent();
+        let [was, now] = shown.as_slice() else {
+            unreachable!("the revised card wasn't put to the owner");
+        };
+        assert_eq!(
+            (now.confirmation_id.as_str(), now.revision),
+            (request.as_str(), 2)
+        );
+        assert_eq!(
+            before_on(now).as_deref(),
+            Some(
+                "it had read from outside: a web page. What it read could be steering this request."
+            )
+        );
+        let board = crate::approval_board::board(&config);
+        let at = hatchling_scheduler::Timestamp::now().as_second();
+        assert!(
+            board
+                .decide(
+                    &request,
+                    was.revision,
+                    &was.digest,
+                    Decision::ApproveSession,
+                    at
+                )
+                .is_err(),
+            "a decision on the card as it was is refused"
+        );
+        assert!(
+            fake.log.lock().unwrap().commands.is_empty(),
+            "nothing opened"
+        );
+        board
+            .decide(
+                &request,
+                now.revision,
+                &now.digest,
+                Decision::ApproveSession,
+                at,
+            )
+            .unwrap();
+        assert_eq!(
+            handle_browser_op(&config, &keys, &mut web, &mut browser, &page_x),
+            page("https://a.example/x"),
+            "opened once the owner said yes to the card as it is"
+        );
+    }
+
+    /// WO-065: a yes to the signed-in card as it was before the run read
+    /// more doesn't open the page the run asks for after: that's a card of
+    /// its own, with the mark. A no to that card is remembered for the
+    /// profile.
+    #[test]
+    fn a_yes_or_no_to_a_signed_in_card_is_to_the_card_as_shown() {
+        use crate::conversation_taint::Before;
+        let (config, _scratch, keys, _profile) = profiled(
+            "profile-mark-decided",
+            &["a.example:443"],
+            vec![cookie("a.example", "sid")],
+        );
+        let cards = watch_cards(&config);
+        let fake = Fake::default();
+        let (mut web, mut browser) = session("t", &fake);
+        let page_x = open("https://a.example/x");
+        web.before(Before::Clean);
+        let first = handle_browser_op(&config, &keys, &mut web, &mut browser, &page_x);
+        let BrowserResult::Waiting { request, .. } = first else {
+            unreachable!("browsing signed in wasn't put to the owner");
+        };
+        let board = crate::approval_board::board(&config);
+        let at = hatchling_scheduler::Timestamp::now().as_second();
+        let clean = board.approvals().get(&request).unwrap();
+        board
+            .decide(
+                &request,
+                clean.revision,
+                &clean.digest,
+                Decision::ApproveSession,
+                at,
+            )
+            .unwrap();
+        web.before(Before::Read {
+            earlier: false,
+            files: false,
+            kinds: vec![hatchling_core::subagent::ToolUse::WebPage],
+        });
+        let after = handle_browser_op(&config, &keys, &mut web, &mut browser, &page_x);
+        let BrowserResult::Waiting {
+            request: marked, ..
+        } = after
+        else {
+            unreachable!("the yes to the card without the mark opened the page");
+        };
+        assert_ne!(marked, request, "a card of its own");
+        assert!(
+            fake.log.lock().unwrap().commands.is_empty(),
+            "nothing opened"
+        );
+        assert_eq!(
+            cards_sent(&cards).iter().map(before_on).collect::<Vec<_>>(),
+            [
+                None,
+                Some(String::from(
+                    "it had read from outside: a web page. What it read could be steering this request."
+                ))
+            ]
+        );
+        let shown = board.approvals().get(&marked).unwrap();
+        board
+            .decide(&marked, shown.revision, &shown.digest, Decision::Deny, at)
+            .unwrap();
+        // Asked again as the run stands: what reached it isn't un-read.
+        assert!(
+            matches!(
+                handle_browser_op(&config, &keys, &mut web, &mut browser, &page_x),
+                BrowserResult::Denied { .. }
+            ),
+            "the no stands for the profile"
+        );
+        assert_eq!(cards_sent(&cards).len(), 2, "not asked again");
+    }
+
     #[test]
     fn a_page_opens_only_once_its_site_is_allowed() {
         let config = web_config("browser-allow");
@@ -4577,7 +4795,12 @@ mod tests {
             last_used: 0,
             signed_out: 0,
         };
-        let ask = profile_ask(&profile, &WebUrl::parse("https://a.example/").unwrap(), "r");
+        let ask = profile_ask(
+            &profile,
+            &WebUrl::parse("https://a.example/").unwrap(),
+            "r",
+            None,
+        );
         assert_eq!(ask.scopes, [hatchling_core::ui::GrantScope::Task]);
         assert!(
             ask.fields

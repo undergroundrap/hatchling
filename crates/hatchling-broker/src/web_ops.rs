@@ -312,6 +312,12 @@ impl WebSession {
         self.before = before;
     }
 
+    /// What a card this session asks for says its run had read from
+    /// outside before it asked (WO-065): `None` when it had read nothing.
+    pub(crate) fn read_before(&self) -> Option<String> {
+        self.before.shown()
+    }
+
     /// This session, the run of `cell`, when the broker knows it.
     #[must_use]
     pub fn of_cell(mut self, cell: Option<&CellId>) -> Self {
