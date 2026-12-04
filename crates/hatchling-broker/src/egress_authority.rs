@@ -1571,7 +1571,8 @@ mod tests {
             method: String::from("POST"),
             destination,
             path: String::from("/v1/chat"),
-            headers: vec![(String::from("X-Planted"), String::from("p-7"))],
+            // A header the agent may set (WO-066), carried as it was set.
+            headers: vec![(String::from("Accept"), String::from("p-7"))],
             body: body.clone(),
             surrogate_b64,
         };
@@ -1582,7 +1583,7 @@ mod tests {
             seen_text.contains("\r\nAuthorization: Bearer cred-zq-7\r\n"),
             "the credential wasn't put in"
         );
-        assert!(seen_text.contains("X-Planted: p-7"));
+        assert!(seen_text.contains("Accept: p-7"));
         assert!(seen.ends_with(&body), "the body didn't arrive whole");
         assert_eq!(answer.status, 200);
         assert_eq!(answer.body.len(), answer_body.len());

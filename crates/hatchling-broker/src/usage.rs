@@ -131,10 +131,12 @@ fn read_reply(method: &str, path: &str, asked: usize, body: &[u8], at: i64) -> O
         return None;
     }
     // A streamed reply is read as the reply it makes put back together
-    // (WO-064): its last chunk carries the usage.
+    // (WO-064), in either shape (WO-066): a chat-completions stream's last
+    // chunk carries the usage, a Messages stream's start and its last
+    // `message_delta`.
     let streamed = hatchling_model::stream::is_stream(body);
     let reply: Value = if streamed {
-        hatchling_model::stream::assemble(body).unwrap_or(Value::Null)
+        hatchling_core::messages_stream::assemble_either(body).unwrap_or(Value::Null)
     } else {
         serde_json::from_slice(body).unwrap_or(Value::Null)
     };
@@ -741,6 +743,37 @@ mod tests {
         // A reply sent whole is never counted by its request or its lines.
         let whole = read("{\"model\":\"m\"}\ndata: x\n").unwrap();
         assert_eq!((whole.input, whole.output), (None, None));
+    }
+
+    /// A Messages stream (WO-066) is counted from its own usage, its
+    /// cached tokens in, not estimated: its start gives the input and
+    /// cache counts, its last `message_delta` the output.
+    #[test]
+    fn a_streamed_messages_replys_counts_are_read() {
+        let streamed: &[u8] = br#"event: message_start
+data: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","content":[],"model":"claude-x","usage":{"input_tokens":25,"cache_read_input_tokens":1000,"cache_creation_input_tokens":200,"output_tokens":1}}}
+
+event: content_block_start
+data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":0}
+
+event: message_delta
+data: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":15}}
+
+event: message_stop
+data: {"type":"message_stop"}
+
+"#;
+        let call = read_reply("POST", "/v1/messages", 3001, streamed, NOW).unwrap();
+        assert_eq!(
+            (call.model.as_str(), call.input, call.output),
+            ("claude-x", Some(1225), Some(15))
+        );
     }
 
     #[test]
