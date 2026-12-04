@@ -94,11 +94,24 @@ pub type Fetcher = Arc<dyn Fn(&WebUrl) -> Result<Fetched, FetchError> + Send + S
 
 /// The names that can only mean a machine inside a network (WO-065).
 ///
-/// Whatever they resolve to: `localhost`, the names special-use DNS keeps
-/// for a home or private network, and a name of one label, which only a
-/// network's own search domains complete. A site under one is refused
-/// before the owner is asked.
-pub const INSIDE_NAMES: [&str; 4] = ["localhost", "local", "internal", "home.arpa"];
+/// Whatever they resolve to: `localhost`; the names special-use DNS keeps
+/// for a home or private network (`.local`, `.internal`, `.home.arpa`);
+/// and the names routers and offices use that the public DNS doesn't have:
+/// `.lan` and `.localdomain`, and `.home`, `.corp` and `.mail`, which ICANN
+/// decided in 2018 not to delegate. A name of one label counts too, since
+/// only a network's own search domains complete it. A site under one is
+/// refused before the owner is asked.
+pub const INSIDE_NAMES: [&str; 9] = [
+    "localhost",
+    "local",
+    "internal",
+    "home.arpa",
+    "lan",
+    "localdomain",
+    "home",
+    "corp",
+    "mail",
+];
 
 /// What the agent is told of a site whose name can only mean a machine
 /// inside a network (WO-065): refused before the owner is asked, since no
@@ -1044,6 +1057,11 @@ pub(crate) mod tests {
             "https://wiki.corp.internal/x",
             "https://nas.home.arpa/x",
             "https://home.arpa/x",
+            "https://router.lan/x",
+            "https://box.localdomain/x",
+            "https://nas.home/x",
+            "https://wiki.corp/x",
+            "https://smtp.mail/x",
             "https://intranet/x",
         ] {
             let (_, answer) = ask(&config, unattended("t-inside", &fetcher), &fetch(url));
@@ -1089,7 +1107,17 @@ pub(crate) mod tests {
         assert_eq!(cards(), crate::approvals::MAX_PENDING);
         assert_eq!(
             INSIDE_NAMES,
-            ["localhost", "local", "internal", "home.arpa"]
+            [
+                "localhost",
+                "local",
+                "internal",
+                "home.arpa",
+                "lan",
+                "localdomain",
+                "home",
+                "corp",
+                "mail"
+            ]
         );
     }
 
