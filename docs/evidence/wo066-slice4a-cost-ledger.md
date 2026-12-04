@@ -57,13 +57,46 @@ It also found ways a paid call could still count for less than it cost: a reques
 
 ## The gate
 
-GATE-4A
+The gate ran on commit `fe094ffc`, tree `ff118e52`, which has main at `b24967e3` in it. The sandbox ran it from a `cargo clean`, with `sbx-job --cgroup`, `HATCHLING_REQUIRE_CELL=1`, `REQUIRE_BROWSER=1` and `REQUIRE_CGROUP=1`. The tree was staged with `git archive`, and the sandbox's tree id is the commit's. The only change after the gate is this record's results.
+
+| Check | Result |
+|---|---|
+| `cargo fmt --check` | ok |
+| clippy, `-D warnings`, 1.98.1 and 1.85.0 | 0 and 0 |
+| `hatchling-dev audit` | ok |
+| workspace build | ok |
+| `hatchling-core` lib | 327 passed, 0 failed |
+| `hatchling-broker` | 2,562 passed, 0 failed |
+| `hatchling-dev` | 236 passed, 0 failed |
+| frontend, on Windows | typecheck, lint, design, actions, protocol, seam and format checks ok; 718 unit tests passed; the live adapters at 100% lines, branches and functions (318 tests); operator 16 passed |
+
+The first gate run failed the audit: `docs/arch/protocol.md` and a test in `hatchling-core` still said UI schema 31. Both now say 32. A second, on `869ac72d`, was green; mutation then found the one change below, and this gate ran after it. The frontend was not changed by it.
 
 ## Hand-breaks
 
 Each guard was broken alone against the gated tree. Every break failed a test, and the tree was then restored.
 
-HANDBREAKS-4A
+| Guard | Broken to | Caught by |
+|---|---|---|
+| a host's trailing dot is read past (`prices.rs:43`) | kept | `a_provider_is_known_by_its_host_alone`, `costs_are_kept_and_reported_by_day_and_model` |
+| the host is the provider's own (`:50`) | any host ending in it | the same two |
+| a model is listed under its own provider only (`:428`) | under any | `a_model_is_listed_by_its_id_or_its_snapshots`, and the OpenRouter case |
+| an unlisted call is marked (`:405`) | unmarked | 4 tests |
+| long-context prices past the bound (`:409`) | at it | `a_long_prompt_is_priced_long_past_its_bound` |
+| cache reads aren't priced as input too (`:454`) | priced twice | 4 tests |
+| a cost rounds up (`:468`) | down | 2 tests |
+| BYOK adds the provider's bill (`:481`) | OpenRouter's fee alone | `a_stated_cost_is_read_exactly`, `an_openrouter_call_counts_at_its_stated_cost` |
+| a stated cost's fraction rounds up (`:536`) | down | the same two |
+| a cost OpenRouter doesn't state is priced at the dearest of both (`:387`) | Anthropic's | `the_unlisted_price_is_the_dearest_of_each_part`, and 2 more |
+| the provider is read from the destination (`usage.rs:142`) | none | `costs_are_kept_and_reported_by_day_and_model` |
+| a paid call that reports nothing is priced from its bytes (`:238`) | at nothing read | `a_paid_call_that_reports_nothing_is_priced_from_its_bytes` |
+| a stated cost is OpenRouter's alone (`:242`) | anyone's | `each_providers_cache_is_read_apart_and_priced` |
+| the Responses API's cached tokens are read (`:284`) | not | the same |
+| unsaid writes are the hour's (`:301`) | none | the same |
+| a day's cost adds up (`:441`) | the last call's | `costs_are_kept_and_reported_by_day_and_model` |
+| a model is unlisted if any call was (`:459`) | if the last was | the same |
+
+**The first run had one break that no test caught:** OpenRouter's calls skipping the table in `priced`. That check was dead code, because `listed` matches only the call's own provider, and the table test fails if a row is OpenRouter's. The check is gone, and the guard is now `listed`'s provider match (`:428`).
 
 The frontend, on Windows: the view's and the adapter's tests ran green unbroken, then each break alone failed one.
 
@@ -79,4 +112,15 @@ The frontend, on Windows: the view's and the adapter's tests ran green unbroken,
 
 ## Mutation
 
-MUTATION-4A
+`cargo mutants --in-diff` ran on each crate's part of the diff, against the hand-breaks' tree, with `--timeout 300`. The broker's run takes its library's `prices::` and `usage::` tests.
+
+| Crate | Mutants | Caught | Missed | Unviable |
+|---|---|---|---|---|
+| `hatchling-broker`, final tree | 71 | 64 | 0 | 7 |
+| `hatchling-broker`, first run | 76 | 68 | 1 | 7 |
+| `hatchling-core` | none: its part adds fields and raises a constant | | | |
+
+- **The unviable mutants** replace a result with `Default::default()`, which its type doesn't have, or turn `usd`'s `+` into a `-`, which overflows in a constant.
+- **The first run's miss** was `>` → `>=` in the `max` that made the price of a cost OpenRouter doesn't state. The two give the same answer, so no test could tell them apart. That price is now `OpenAI`'s unlisted price, the dearer in every part. The table test already checks it part by part against both providers' prices, and the hand-break at `:387` shows the check catches a change.
+- The final run's `outcomes.json` has SHA-256 `b94d790b6b398fafec8db3064290609937b05d215a074b76af8c179cb3c837c3`.
+- After mutation, the sandbox's build output was removed with `cargo clean`.
