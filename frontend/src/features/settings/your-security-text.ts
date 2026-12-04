@@ -55,7 +55,7 @@ export const YOUR_SECURITY = [
     "",
     "Reading the web and the browser are off until you set them up. Once they're on, these stop for your yes:",
     "",
-    "- A site the agent hasn't been allowed. In a chat, it waits for you. A scheduled run doesn't wait: unless you say yes while it's still running, it goes on without the page. Its card says whether the agent had read anything from outside before it asked, such as a web page, a search or a file you sent, because what it read could be steering the request.",
+    "- A site the agent hasn't been allowed. In a chat, it waits for you. A scheduled run doesn't wait: unless you say yes while it's still running, it goes on without the page. Its card says whether the agent had read anything from outside before it asked, such as a web page, a search or a file you sent, because what it read could be steering the request. So does the card for browsing signed in as you.",
     "- On a site you kept a sign-in for: pressing Enter, clicking anything but a real link, and choosing an option. If you keep it while the agent's browser is open, this starts the next time the agent opens a page, not when it follows a link. If you sign in under Take control and don't keep it, the agent isn't stopped there.",
     "",
     "Two more stop for your yes on any install that has them: saving something to the agent's memory about you, unless you've given it `user:write` yourself, and building an idea into an artifact, once a builder is set up.",
