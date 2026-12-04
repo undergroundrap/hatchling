@@ -810,6 +810,42 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A run on a server that speaks Messages carries that in its own
+    /// session, as its launch scopes it, so a subagent it asks for speaks
+    /// Messages too, and so does that subagent's own child (WO-066).
+    #[test]
+    fn a_messages_runs_subagents_speak_messages() {
+        use hatchling_core::ModelApi::Messages;
+        let mut broker = config();
+        broker.scheduler.model_endpoint = Some(String::from("https://api.anthropic.com/v1"));
+        broker.scheduler.model_name = Some(String::from("claude-opus-5-5"));
+        broker.scheduler.model_reasoning = hatchling_core::ModelReasoning::ProviderDefault;
+        broker.scheduler.model_api = Messages;
+        let request = RunRequest {
+            schedule_id: String::from("run-messages"),
+            task: String::from("t"),
+            grants: Vec::new(),
+            due: Timestamp::UNIX_EPOCH,
+            missed: false,
+            channel: String::new(),
+            depth: 0,
+            event: None,
+            space: None,
+            feed: None,
+            chat: true,
+            history: Vec::new(),
+            earlier: Vec::new(),
+            records: Vec::new(),
+        };
+        let socket: SocketPath = "/tmp/hatchling-child/broker.sock".parse().unwrap();
+        let run = scoped_config(&broker, &request, "run-messages", socket.clone());
+        assert_eq!(run.scheduler.model_api, Messages);
+        assert_eq!(child_run(&run, "t", 3, &[]).model_api, Messages);
+        let child = child_config(&run, &[], "child-messages", socket);
+        assert_eq!(child.scheduler.model_api, Messages);
+        assert_eq!(child_run(&child, "t", 3, &[]).model_api, Messages);
+    }
+
     #[test]
     fn a_childs_session_holds_its_capabilities_and_its_depth_only() {
         let mut parent = config();
