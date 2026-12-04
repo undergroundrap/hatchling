@@ -104,6 +104,13 @@ impl Endpoint {
     pub fn chat_completions_path(&self) -> String {
         format!("{}/chat/completions", self.path_prefix)
     }
+
+    /// Full request path for Anthropic's Messages API (WO-066), e.g.
+    /// `/v1/messages`.
+    #[must_use]
+    pub fn messages_path(&self) -> String {
+        format!("{}/messages", self.path_prefix)
+    }
 }
 
 /// Rejects userinfo markers, whitespace, and control characters —
@@ -194,6 +201,7 @@ mod tests {
         let endpoint = Endpoint::parse("https://models.example.com:8443/v1/").unwrap();
         assert_eq!(endpoint.destination(), "models.example.com:8443");
         assert_eq!(endpoint.chat_completions_path(), "/v1/chat/completions");
+        assert_eq!(endpoint.messages_path(), "/v1/messages");
     }
 
     #[test]

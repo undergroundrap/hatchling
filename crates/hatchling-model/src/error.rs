@@ -71,6 +71,13 @@ pub enum Error {
         "uninterpretable provider response: the reply was all thinking, with no content or tool calls"
     )]
     ThoughtOnly,
+    /// The model declined to answer: a Messages reply that stopped with
+    /// `refusal` (WO-066). Its provider says so with HTTP 200, so it isn't
+    /// a failure to reach the model, and asking again won't change it.
+    #[error(
+        "the model declined to answer this request (stop_reason \"refusal\"): rephrasing it, or choosing another model, may get an answer"
+    )]
+    Declined,
 }
 
 impl From<hatchling_core::chat_stream::StreamError> for Error {

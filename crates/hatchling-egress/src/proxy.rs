@@ -446,12 +446,10 @@ const AGENT_HEADERS: [&str; 7] = [
     "x-openrouter-title",
 ];
 
-/// The one Anthropic API version a request may name (WO-066).
-///
-/// It is the version the request policy was read against. A call to a
-/// Messages endpoint must name it: one that names none would take whatever
-/// the API defaults to.
-pub const ANTHROPIC_VERSION: &str = "2026-10-21";
+/// The one Anthropic API version a request may name (WO-066), kept in the
+/// contract crate so the agent's Messages provider sends the one this
+/// checks for.
+pub use hatchling_core::messages_stream::ANTHROPIC_VERSION;
 
 /// Whether `path` is a Messages endpoint's, which must name
 /// [`ANTHROPIC_VERSION`].

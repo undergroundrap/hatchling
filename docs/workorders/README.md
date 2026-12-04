@@ -105,6 +105,7 @@ WO-002 to WO-011 come from the pre-launch review of the trust boundary: see [Kno
 | [063](workorder-063-thinking-effort-in-settings.md) | Thinking effort, chosen in Settings | yes | CLOSED |
 | [064](workorder-064-a-calls-progress-as-it-streams.md) | A model call's progress, shown as it streams | yes | DONE |
 | [065](workorder-065-a-site-card-says-what-the-run-read.md) | A site card says what the run had read before it asked | yes | CLOSED |
+| [066](workorder-066-openai-and-anthropic-keys.md) | OpenAI and Anthropic keys, as easily as OpenRouter | yes | IN-PROGRESS |
 
 ## Candidates
 

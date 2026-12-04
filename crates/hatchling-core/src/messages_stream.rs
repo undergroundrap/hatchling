@@ -25,6 +25,14 @@ use serde_json::{Map, Value};
 
 use crate::chat_stream::StreamError;
 
+/// The one Anthropic API version a request may name (WO-066).
+///
+/// It is the version the request policy was read against. A call to a
+/// Messages endpoint must name it: one that names none would take whatever
+/// the API defaults to. The egress proxy checks it, and the agent's
+/// Messages provider sends it.
+pub const ANTHROPIC_VERSION: &str = "2026-10-21";
+
 /// The most content blocks one streamed reply may carry: an index past
 /// it is a malformed stream, not an allocation the server chooses.
 pub const MAX_STREAMED_BLOCKS: usize = 128;
