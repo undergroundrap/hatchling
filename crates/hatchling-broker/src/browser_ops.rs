@@ -4237,6 +4237,30 @@ mod tests {
         assert!(!browser.is_open());
     }
 
+    /// WO-065: a site the browser asks for whose name can only mean a
+    /// machine inside a network is refused before the owner is asked, and
+    /// the browser isn't started.
+    #[test]
+    fn a_browser_site_inside_the_network_is_refused_before_asking() {
+        let config = web_config("browser-inside");
+        let cards = watch_cards(&config);
+        let fake = Fake::default();
+        let (_, answer) = ask(
+            &config,
+            session("t", &fake),
+            &open("https://router.home.arpa/admin"),
+        );
+        assert!(
+            answer
+                == BrowserResult::Refused {
+                    reason: String::from(crate::web_ops::INSIDE)
+                },
+            "refused as inside"
+        );
+        assert!(cards.after(None).is_empty(), "the owner wasn't asked");
+        assert!(fake.log.lock().unwrap().started.is_empty(), "no browser");
+    }
+
     /// WO-065: a site the browser asks for says on its card what the run
     /// had read from outside, and a yes to the card without it doesn't
     /// open the page once the run has read more.

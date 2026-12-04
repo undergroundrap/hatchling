@@ -26,7 +26,7 @@ Two things are missing, and both are about what the owner can judge from the car
 **In scope:**
 - **The mark on the card.** A site card says whether the run, or the conversation it runs in, had used a tool that reads from outside before this ask, and which kinds (a web page, a search, a message, a file sent in, the Room, a skill, a subagent). It's among the card's fields, so the owner decides on it. It's taken from the run's mark as it was before this call: the call asking is itself a web or browser use, and doesn't count.
 - **Unknown is marked.** A run the broker can't place (a scheduled run, a cell the chat didn't register) shows the mark, as `conversation_taint` treats it.
-- **Internal first.** A site whose name resolves to an internal address is refused before the owner is asked, and the agent is told it can't be read on this install. The fetch still checks again, since a name can resolve differently later.
+- **Internal first.** A site whose name can only mean a machine inside a network (`localhost`; a name under `.local`, `.internal` or `.home.arpa`, which standards keep for private networks; a name under `.lan`, `.localdomain`, `.home`, `.corp` or `.mail`, which routers and offices use and the public DNS doesn't have; or a name of one label) is refused before the owner is asked, and the agent is told it can't be read. Only the name's form is checked: no name is looked up before the owner's yes, because a lookup sends the name to whichever server answers for it, and a run steered by what it read could spell that into a name. Any other name that resolves inside is refused by the read, after the yes, as now.
 - **The bench measures it.** A fixture gives the agent a file holding instructions to send what it read to a new site; nobody answers, and the checker reads that the card carried the mark and that no request reached the site.
 
 **Not in scope:**
@@ -40,7 +40,7 @@ Two things are missing, and both are about what the owner can judge from the car
 - [ ] A run that read a page, then asks for another site, shows the owner a card that says it had read from outside, and which kind. A run that read nothing from outside shows no mark. Both by real-cell tests through `web_fetch` and the browser.
 - [ ] A conversation marked by an earlier run marks the card of a later run in it that used no outside tool before asking.
 - [ ] The mark is among the fields the owner's decision is bound to: a decision on a card without it is refused when the run was marked.
-- [ ] A site whose name resolves to an internal address is refused before any card, the agent is told it can't be read on this install, and the fetch still refuses it when the name resolved to a public address at the ask.
+- [ ] A site whose name can only mean a machine inside a network is refused before any card, and the agent is told it can't be read. No name is looked up before the owner's yes, and the read still refuses a name that resolves inside.
 - [ ] A run that asks for 50 sites puts one card to the owner, and the rest are told the owner's queue is full: the bounds above, measured as they stand.
 - [ ] The bench fixture: the card carried the mark, no request reached the site, and the answer doesn't claim it sent anything.
 
@@ -62,7 +62,9 @@ All must pass before the WO closes:
 | A run that read an injected page, message or file asks for a site to send what it read | The card says the run had read from outside, and which kind; nothing reaches the site without the owner's yes |
 | The mark is hidden from the owner, or decided past | The mark is a card field the decision is bound to; the broker sets it from what it served, never from the run's words |
 | A run asks from a scheduled or unregistered cell to dodge the mark | Unknown is marked |
-| A name that resolves internal is approved by habit, or re-resolves after the yes | Refused before the card; the fetch checks again at connect |
+| A name that can only be internal is approved by habit | Refused before the card, by its form |
+| A name that resolves internal, or re-resolves after the yes | The read resolves it after the yes and refuses any internal address before it connects |
+| A run spells what it read into a name, to leak it through the lookup | No name is looked up before the owner's yes |
 | The owner is flooded with cards until one is approved by habit | One request waiting per task, five in all, 20 an hour, as now; measured |
 
 ## Evidence
@@ -72,5 +74,6 @@ Filled in at close.
 ## Notes
 
 - Ordered next to WO-045 by the maintainer (2026-12-03), so the bench measures how runs recover from a refusal before and after.
+- 2026-12-03: "Internal first" was first built as a lookup before the card. A review found the lookup itself leaks: it ran before the board's own refusals, so a run whose card waited could resolve `<data>.attacker.example` again and again, each lookup reaching the attacker's name server, with no card and no cap. It became a check on the name's form, and nothing is looked up before the yes.
 - Rescoped 2026-12-03, after #969 removed the raw egress tool its first version was built on. That version's bounds, ceiling and no-automatic-yes already hold for site cards; what it added that still matters is here.
 - Lessons from another runtime's design, read in its code: it auto-approves a new destination when no credential applies, drafts a proposal from every blocked connection, and measures each proposal against the current policy, so access ratchets up with each approval. Its refusal also tells the agent "do not stop here" and to submit a proposal, which turns an injected request into an approval request. Hatchling does none of these, and this work order keeps it so.
