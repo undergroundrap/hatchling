@@ -28,6 +28,7 @@ pub mod messages_stream;
 pub mod model_api;
 pub mod model_reasoning;
 pub mod peer;
+pub mod responses_stream;
 pub mod room;
 pub mod run_failure;
 pub mod run_record;
