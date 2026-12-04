@@ -1387,7 +1387,11 @@ fn a_hit_elsewhere_kills_a_harness_cell_as_it_runs() -> Result<(), String> {
     }
     let install = install()?;
     let (config, skills) = harnessed(&install, common::spawner(), "running")?;
-    let spin = "STUB hang";
+    // The cell is found by a word in its arguments that only it carries:
+    // other tests' stub cells hang too, and run at the same time when the
+    // test binaries do. The stub reads only its `STUB` line.
+    let mine = format!("leaving-keeper-{}", std::process::id());
+    let spin = format!("STUB hang\n{mine}");
     let request = SessionRequest::Skill(SkillOp::Invoke {
         skill: String::from("claude-code@1"),
         capability: "code".parse().map_err(|_| "capability")?,
@@ -1398,7 +1402,7 @@ fn a_hit_elsewhere_kills_a_harness_cell_as_it_runs() -> Result<(), String> {
         &config,
         &skills,
         &request,
-        || cell_alive(spin),
+        || cell_alive(&mine),
         || {
             // The run's checks are on the record as its session's cell's.
             assert_eq!(
@@ -1406,7 +1410,7 @@ fn a_hit_elsewhere_kills_a_harness_cell_as_it_runs() -> Result<(), String> {
                 Some("cell-in-a-tree"),
                 "a harness's check names the run it was for"
             );
-            dies_unlooked_at(spin)
+            dies_unlooked_at(&mine)
         },
     )
 }

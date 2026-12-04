@@ -18,6 +18,17 @@ use rustix::fs::{Mode, OFlags};
 
 #[allow(clippy::panic, reason = "a misconfigured harness-free test must fail")]
 fn main() {
+    // cargo-nextest lists a test binary's tests before it runs them:
+    // this one is a single test, named for the binary, and none is
+    // ignored. A run is the same however it is asked for.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|arg| arg == "--list") {
+        if !args.iter().any(|arg| arg == "--ignored") {
+            use std::io::Write as _;
+            let _ = writeln!(std::io::stdout(), "room_mounts: test");
+        }
+        return;
+    }
     match std::env::var("HATCHLING_ROOM_MOUNT_MODE").as_deref() {
         Ok("view") => room_mount_view(),
         Ok("verified") => room_mount_verified_view(),
