@@ -20,6 +20,17 @@
 )]
 
 fn main() {
+    // cargo-nextest lists a test binary's tests before it runs them:
+    // this one is a single test, named for the binary, and none is
+    // ignored. A run is the same however it is asked for.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|arg| arg == "--list") {
+        if !args.iter().any(|arg| arg == "--ignored") {
+            use std::io::Write as _;
+            let _ = writeln!(std::io::stdout(), "room_image_tools: test");
+        }
+        return;
+    }
     #[cfg(target_arch = "x86_64")]
     proof::run();
 }
