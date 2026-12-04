@@ -118,9 +118,13 @@ pub fn count(
 
 /// Whether a request to `method` `path` is a model call: what's counted,
 /// and what a limit refuses.
+///
+/// Its path is matched as the request policy matches it, so a call the
+/// policy reads as a model call is counted and held to the owner's
+/// limits as one (#1008).
 #[must_use]
 pub fn is_model_call(method: &str, path: &str) -> bool {
-    let path = path.split_once('?').map_or(path, |(path, _)| path);
+    let path = hatchling_egress::policy::endpoint_path(path);
     method == "POST" && COUNTED_ENDPOINTS.iter().any(|end| path.ends_with(end))
 }
 
@@ -626,6 +630,29 @@ fn grouped(n: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A model call is known however its path ends: with a query string,
+    /// or trailing slashes, which the request policy reads past too
+    /// (#1008). What isn't one stays not one.
+    #[test]
+    fn a_model_call_is_known_however_its_path_ends() {
+        for end in COUNTED_ENDPOINTS {
+            for tail in ["", "/", "//", "?beta=true", "/?beta=true"] {
+                let path = format!("/v1{end}{tail}");
+                assert!(is_model_call("POST", &path), "{path}");
+                assert!(!is_model_call("GET", &path), "{path}");
+            }
+        }
+        for path in [
+            "/v1/models/",
+            "/v1/messages/count_tokens/",
+            "/v1/embeddings/",
+            "/v1/responsesx/",
+            "/v1/responses/x",
+        ] {
+            assert!(!is_model_call("POST", path), "{path}");
+        }
+    }
 
     /// 2026-11-03 14:13:20 UTC.
     const NOW: i64 = 1_793_715_200;

@@ -454,7 +454,7 @@ pub use hatchling_core::messages_stream::ANTHROPIC_VERSION;
 /// Whether `path` is a Messages endpoint's, which must name
 /// [`ANTHROPIC_VERSION`].
 fn is_messages(path: &str) -> bool {
-    let path = path.trim_end_matches('/');
+    let path = crate::policy::endpoint_path(path);
     path.ends_with("/messages") || path.ends_with("/messages/count_tokens")
 }
 
