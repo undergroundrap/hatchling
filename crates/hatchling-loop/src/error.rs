@@ -50,6 +50,12 @@ pub enum Error {
     #[error("model refused the key: {0}")]
     KeyRefused(String),
 
+    /// The model declined to answer the request (WO-066: a Messages
+    /// reply's `refusal`). It isn't asked again: rephrasing the request,
+    /// or another model, may get an answer.
+    #[error("model declined: {0}")]
+    ModelDeclined(String),
+
     /// The model's reply was cut off at its limit: out of output tokens
     /// or context window. The loop cannot continue without a whole
     /// next action.

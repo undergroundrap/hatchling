@@ -553,6 +553,11 @@ pub enum Error {
     #[error("the model's server refused the key: {0}")]
     KeyRefused(String),
 
+    /// The model declined to answer the request, at the capability probe
+    /// or mid-run (WO-066). It isn't asked again.
+    #[error("the model declined to answer: {0}")]
+    ModelDeclined(String),
+
     /// The model's reply was cut off at its limit, mid-run: its context
     /// window is too small for the task, or its thinking filled it. Or no
     /// request of the run's would fit the window, so none was sent
@@ -589,6 +594,8 @@ impl Error {
             Some(RunFailure::RequestRefused)
         } else if let Self::KeyRefused(_) = self {
             Some(RunFailure::KeyRefused)
+        } else if let Self::ModelDeclined(_) = self {
+            Some(RunFailure::ModelDeclined)
         } else if let Self::ModelIncapable(_) = self {
             Some(RunFailure::ModelIncapable)
         } else if let Self::ModelSilent(_) = self {
@@ -669,6 +676,10 @@ mod tests {
             (
                 Error::KeyRefused(String::new()),
                 Some(RunFailure::KeyRefused),
+            ),
+            (
+                Error::ModelDeclined(String::new()),
+                Some(RunFailure::ModelDeclined),
             ),
             (
                 Error::ModelIncapable(String::new()),

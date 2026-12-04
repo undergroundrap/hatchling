@@ -239,6 +239,8 @@ impl Cell<Ready> {
                     status: Some(status),
                     ..
                 } if hatchling_model::refused_key(status) => Error::KeyRefused(error.to_string()),
+                // The model declined the probe itself (WO-066).
+                hatchling_model::Error::Declined => Error::ModelDeclined(error.to_string()),
                 hatchling_model::Error::InvalidEndpoint { .. }
                 | hatchling_model::Error::EmptyModelName
                 | hatchling_model::Error::Transport(_)
@@ -246,8 +248,7 @@ impl Cell<Ready> {
                 | hatchling_model::Error::BadResponse { .. }
                 | hatchling_model::Error::FailedMidStream { .. }
                 | hatchling_model::Error::EmptyReply
-                | hatchling_model::Error::ThoughtOnly
-                | hatchling_model::Error::Declined => Error::ModelRefused(error.to_string()),
+                | hatchling_model::Error::ThoughtOnly => Error::ModelRefused(error.to_string()),
             })?;
         Ok((provider, endpoint.destination().to_owned()))
     }
@@ -339,6 +340,7 @@ fn loop_error(error: &hatchling_loop::Error) -> Error {
         hatchling_loop::Error::ModelFailed(_) => Error::ModelFailed(error.to_string()),
         hatchling_loop::Error::RequestRefused(_) => Error::RequestRefused(error.to_string()),
         hatchling_loop::Error::KeyRefused(_) => Error::KeyRefused(error.to_string()),
+        hatchling_loop::Error::ModelDeclined(_) => Error::ModelDeclined(error.to_string()),
         hatchling_loop::Error::ModelCutOff(_) | hatchling_loop::Error::OutOfRoom => {
             Error::ModelCutOff(error.to_string())
         }
