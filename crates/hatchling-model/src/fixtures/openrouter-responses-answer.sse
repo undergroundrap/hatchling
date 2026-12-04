@@ -1,0 +1,112 @@
+data: {"type":"response.created","response":{"id":"gen-1796412025-eii5E9qncj4Kj1yqX74y","object":"response","created_at":1796412025,"model":"nvidia/nemotron-3.5-super-vl:free","status":"in_progress","completed_at":null,"output":[],"error":null,"incomplete_details":null,"access_programs":null,"tools":[{"type":"function","name":"read_file","description":"Reads one file and returns its text.","strict":false,"parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}],"tool_choice":"auto","parallel_tool_calls":true,"max_output_tokens":4000,"temperature":1,"top_p":1,"presence_penalty":0,"frequency_penalty":0,"top_logprobs":0,"max_tool_calls":null,"metadata":{},"background":false,"previous_response_id":null,"service_tier":"auto","truncation":"disabled","store":false,"instructions":"You are a careful assistant. Use the tools you are given.","text":{"format":{"type":"text"}},"reasoning":{"effort":"high"},"safety_identifier":null,"prompt_cache_key":null,"prompt_cache_options":null,"usage":null},"sequence_number":0}
+
+data: {"type":"response.in_progress","response":{"id":"gen-1796412025-eii5E9qncj4Kj1yqX74y","object":"response","created_at":1796412025,"model":"nvidia/nemotron-3.5-super-vl:free","status":"in_progress","completed_at":null,"output":[],"error":null,"incomplete_details":null,"access_programs":null,"tools":[{"type":"function","name":"read_file","description":"Reads one file and returns its text.","strict":false,"parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}],"tool_choice":"auto","parallel_tool_calls":true,"max_output_tokens":4000,"temperature":1,"top_p":1,"presence_penalty":0,"frequency_penalty":0,"top_logprobs":0,"max_tool_calls":null,"metadata":{},"background":false,"previous_response_id":null,"service_tier":"auto","truncation":"disabled","store":false,"instructions":"You are a careful assistant. Use the tools you are given.","text":{"format":{"type":"text"}},"reasoning":{"effort":"high"},"safety_identifier":null,"prompt_cache_key":null,"prompt_cache_options":null,"usage":null},"sequence_number":1}
+
+data: {"type":"response.output_item.added","output_index":0,"item":{"id":"rs_tmp_8q8y8sgf59w","type":"reasoning","status":"in_progress","summary":[]},"sequence_number":2}
+
+data: {"type":"response.content_part.added","output_index":0,"item_id":"rs_tmp_8q8y8sgf59w","content_index":0,"part":{"type":"reasoning_text","text":""},"sequence_number":3}
+
+data: {"type":"response.reasoning_text.delta","output_index":0,"item_id":"rs_tmp_8q8y8sgf59w","content_index":0,"delta":"The","sequence_number":4}
+
+data: {"type":"response.reasoning_text.delta","output_index":0,"item_id":"rs_tmp_8q8y8sgf59w","content_index":0,"delta":" user asked","sequence_number":5}
+
+data: {"type":"response.reasoning_text.delta","output_index":0,"item_id":"rs_tmp_8q8y8sgf59w","content_index":0,"delta":" me to read notes","sequence_number":6}
+
+data: {"type":"response.reasoning_text.delta","output_index":0,"item_id":"rs_tmp_8q8y8sgf59w","content_index":0,"delta":".txt and todo.txt","sequence_number":7}
+
+data: {"type":"response.reasoning_text.delta","output_index":0,"item_id":"rs_tmp_8q8y8sgf59w","content_index":0,"delta":" with the read_file","sequence_number":8}
+
+data: {"type":"response.reasoning_text.delta","output_index":0,"item_id":"rs_tmp_8q8y8sgf59w","content_index":0,"delta":" tool, both at","sequence_number":9}
+
+data: {"type":"response.reasoning_text.delta","output_index":0,"item_id":"rs_tmp_8q8y8sgf59w","content_index":0,"delta":" once, before answering","sequence_number":10}
+
+data: {"type":"response.reasoning_text.delta","output_index":0,"item_id":"rs_tmp_8q8y8sgf59w","content_index":0,"delta":". I've","sequence_number":11}
+
+data: {"type":"response.reasoning_text.delta","output_index":0,"item_id":"rs_tmp_8q8y8sgf59w","content_index":0,"delta":" done that.","sequence_number":12}
+
+data: {"type":"response.reasoning_text.delta","output_index":0,"item_id":"rs_tmp_8q8y8sgf59w","content_index":0,"delta":" Now I need to","sequence_number":13}
+
+data: {"type":"response.reasoning_text.delta","output_index":0,"item_id":"rs_tmp_8q8y8sgf59w","content_index":0,"delta":" answer based on what","sequence_number":14}
+
+data: {"type":"response.reasoning_text.delta","output_index":0,"item_id":"rs_tmp_8q8y8sgf59w","content_index":0,"delta":" I've read.","sequence_number":15}
+
+data: {"type":"response.reasoning_text.delta","output_index":0,"item_id":"rs_tmp_8q8y8sgf59w","content_index":0,"delta":" However, the user","sequence_number":16}
+
+data: {"type":"response.reasoning_text.delta","output_index":0,"item_id":"rs_tmp_8q8y8sgf59w","content_index":0,"delta":" didn't ask a","sequence_number":17}
+
+data: {"type":"response.reasoning_text.delta","output_index":0,"item_id":"rs_tmp_8q8y8sgf59w","content_index":0,"delta":" specific question -","sequence_number":18}
+
+data: {"type":"response.reasoning_text.delta","output_index":0,"item_id":"rs_tmp_8q8y8sgf59w","content_index":0,"delta":" they just asked","sequence_number":19}
+
+data: {"type":"response.reasoning_text.delta","output_index":0,"item_id":"rs_tmp_8q8y8sgf59w","content_index":0,"delta":" me to read the","sequence_number":20}
+
+data: {"type":"response.reasoning_text.delta","output_index":0,"item_id":"rs_tmp_8q8y8sgf59w","content_index":0,"delta":" files. Let","sequence_number":21}
+
+data: {"type":"response.reasoning_text.delta","output_index":0,"item_id":"rs_tmp_8q8y8sgf59w","content_index":0,"delta":" me summarize what I","sequence_number":22}
+
+data: {"type":"response.reasoning_text.delta","output_index":0,"item_id":"rs_tmp_8q8y8sgf59w","content_index":0,"delta":" found in both files","sequence_number":23}
+
+data: {"type":"response.reasoning_text.delta","output_index":0,"item_id":"rs_tmp_8q8y8sgf59w","content_index":0,"delta":".\n\nnotes.txt contains","sequence_number":24}
+
+data: {"type":"response.reasoning_text.delta","output_index":0,"item_id":"rs_tmp_8q8y8sgf59w","content_index":0,"delta":": \"Buy milk","sequence_number":25}
+
+data: {"type":"response.reasoning_text.delta","output_index":0,"item_id":"rs_tmp_8q8y8sgf59w","content_index":0,"delta":" on Tuesday.\"\ntodo","sequence_number":26}
+
+data: {"type":"response.reasoning_text.delta","output_index":0,"item_id":"rs_tmp_8q8y8sgf59w","content_index":0,"delta":".txt contains: \"","sequence_number":27}
+
+data: {"type":"response.reasoning_text.delta","output_index":0,"item_id":"rs_tmp_8q8y8sgf59w","content_index":0,"delta":"1. Fix the","sequence_number":28}
+
+data: {"type":"response.reasoning_text.delta","output_index":0,"item_id":"rs_tmp_8q8y8sgf59w","content_index":0,"delta":" gate.\"\n\nI should","sequence_number":29}
+
+data: {"type":"response.reasoning_text.delta","output_index":0,"item_id":"rs_tmp_8q8y8sgf59w","content_index":0,"delta":" provide a clear response","sequence_number":30}
+
+data: {"type":"response.reasoning_text.delta","output_index":0,"item_id":"rs_tmp_8q8y8sgf59w","content_index":0,"delta":" summarizing the contents","sequence_number":31}
+
+data: {"type":"response.reasoning_text.delta","output_index":0,"item_id":"rs_tmp_8q8y8sgf59w","content_index":0,"delta":" of both files since","sequence_number":32}
+
+data: {"type":"response.reasoning_text.delta","output_index":0,"item_id":"rs_tmp_8q8y8sgf59w","content_index":0,"delta":" that","sequence_number":33}
+
+data: {"type":"response.reasoning_text.delta","output_index":0,"item_id":"rs_tmp_8q8y8sgf59w","content_index":0,"delta":"'s what was requested","sequence_number":34}
+
+data: {"type":"response.reasoning_text.delta","output_index":0,"item_id":"rs_tmp_8q8y8sgf59w","content_index":0,"delta":".","sequence_number":35}
+
+data: {"type":"response.reasoning_text.done","output_index":0,"item_id":"rs_tmp_8q8y8sgf59w","content_index":0,"text":"The user asked me to read notes.txt and todo.txt with the read_file tool, both at once, before answering. I've done that. Now I need to answer based on what I've read. However, the user didn't ask a specific question - they just asked me to read the files. Let me summarize what I found in both files.\n\nnotes.txt contains: \"Buy milk on Tuesday.\"\ntodo.txt contains: \"1. Fix the gate.\"\n\nI should provide a clear response summarizing the contents of both files since that's what was requested.","sequence_number":36}
+
+data: {"type":"response.content_part.done","output_index":0,"item_id":"rs_tmp_8q8y8sgf59w","content_index":0,"part":{"type":"reasoning_text","text":"The user asked me to read notes.txt and todo.txt with the read_file tool, both at once, before answering. I've done that. Now I need to answer based on what I've read. However, the user didn't ask a specific question - they just asked me to read the files. Let me summarize what I found in both files.\n\nnotes.txt contains: \"Buy milk on Tuesday.\"\ntodo.txt contains: \"1. Fix the gate.\"\n\nI should provide a clear response summarizing the contents of both files since that's what was requested."},"sequence_number":37}
+
+data: {"type":"response.output_item.done","output_index":0,"item":{"id":"rs_tmp_8q8y8sgf59w","type":"reasoning","status":"completed","content":[{"type":"reasoning_text","text":"The user asked me to read notes.txt and todo.txt with the read_file tool, both at once, before answering. I've done that. Now I need to answer based on what I've read. However, the user didn't ask a specific question - they just asked me to read the files. Let me summarize what I found in both files.\n\nnotes.txt contains: \"Buy milk on Tuesday.\"\ntodo.txt contains: \"1. Fix the gate.\"\n\nI should provide a clear response summarizing the contents of both files since that's what was requested."}],"summary":[]},"sequence_number":38}
+
+data: {"type":"response.output_item.added","output_index":1,"item":{"id":"msg_tmp_k07bw2w3pkc","type":"message","status":"in_progress","role":"assistant","content":[]},"sequence_number":39}
+
+data: {"type":"response.content_part.added","output_index":1,"item_id":"msg_tmp_k07bw2w3pkc","content_index":0,"part":{"type":"output_text","text":"","annotations":[],"logprobs":[]},"sequence_number":40}
+
+data: {"type":"response.output_text.delta","output_index":1,"item_id":"msg_tmp_k07bw2w3pkc","content_index":0,"delta":"I've","logprobs":[],"sequence_number":41}
+
+data: {"type":"response.output_text.delta","output_index":1,"item_id":"msg_tmp_k07bw2w3pkc","content_index":0,"delta":" read both files.","logprobs":[],"sequence_number":42}
+
+data: {"type":"response.output_text.delta","output_index":1,"item_id":"msg_tmp_k07bw2w3pkc","content_index":0,"delta":" Here's","logprobs":[],"sequence_number":43}
+
+data: {"type":"response.output_text.delta","output_index":1,"item_id":"msg_tmp_k07bw2w3pkc","content_index":0,"delta":" what they contain:\n\n","logprobs":[],"sequence_number":44}
+
+data: {"type":"response.output_text.delta","output_index":1,"item_id":"msg_tmp_k07bw2w3pkc","content_index":0,"delta":"**notes.txt:**\n","logprobs":[],"sequence_number":45}
+
+data: {"type":"response.output_text.delta","output_index":1,"item_id":"msg_tmp_k07bw2w3pkc","content_index":0,"delta":"Buy","logprobs":[],"sequence_number":46}
+
+data: {"type":"response.output_text.delta","output_index":1,"item_id":"msg_tmp_k07bw2w3pkc","content_index":0,"delta":" milk on Tuesday.\n\n","logprobs":[],"sequence_number":47}
+
+data: {"type":"response.output_text.delta","output_index":1,"item_id":"msg_tmp_k07bw2w3pkc","content_index":0,"delta":"**todo.txt:**\n","logprobs":[],"sequence_number":48}
+
+data: {"type":"response.output_text.delta","output_index":1,"item_id":"msg_tmp_k07bw2w3pkc","content_index":0,"delta":"1. Fix the","logprobs":[],"sequence_number":49}
+
+data: {"type":"response.output_text.delta","output_index":1,"item_id":"msg_tmp_k07bw2w3pkc","content_index":0,"delta":" gate.","logprobs":[],"sequence_number":50}
+
+data: {"type":"response.output_text.done","output_index":1,"item_id":"msg_tmp_k07bw2w3pkc","content_index":0,"text":"I've read both files. Here's what they contain:\n\n**notes.txt:**\nBuy milk on Tuesday.\n\n**todo.txt:**\n1. Fix the gate.","logprobs":[],"sequence_number":51}
+
+data: {"type":"response.content_part.done","output_index":1,"item_id":"msg_tmp_k07bw2w3pkc","content_index":0,"part":{"type":"output_text","text":"I've read both files. Here's what they contain:\n\n**notes.txt:**\nBuy milk on Tuesday.\n\n**todo.txt:**\n1. Fix the gate.","annotations":[],"logprobs":[]},"sequence_number":52}
+
+data: {"type":"response.output_item.done","output_index":1,"item":{"id":"msg_tmp_k07bw2w3pkc","type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"I've read both files. Here's what they contain:\n\n**notes.txt:**\nBuy milk on Tuesday.\n\n**todo.txt:**\n1. Fix the gate.","annotations":[],"logprobs":[]}]},"sequence_number":53}
+
+data: {"type":"response.completed","response":{"id":"gen-1796412025-eii5E9qncj4Kj1yqX74y","object":"response","created_at":1796412025,"model":"nvidia/nemotron-3.5-super-vl:free","status":"completed","completed_at":1796412026,"output":[{"id":"rs_tmp_8q8y8sgf59w","type":"reasoning","status":"completed","content":[{"type":"reasoning_text","text":"The user asked me to read notes.txt and todo.txt with the read_file tool, both at once, before answering. I've done that. Now I need to answer based on what I've read. However, the user didn't ask a specific question - they just asked me to read the files. Let me summarize what I found in both files.\n\nnotes.txt contains: \"Buy milk on Tuesday.\"\ntodo.txt contains: \"1. Fix the gate.\"\n\nI should provide a clear response summarizing the contents of both files since that's what was requested."}],"summary":[]},{"id":"msg_tmp_k07bw2w3pkc","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"I've read both files. Here's what they contain:\n\n**notes.txt:**\nBuy milk on Tuesday.\n\n**todo.txt:**\n1. Fix the gate.","annotations":[],"logprobs":[]}]}],"error":null,"incomplete_details":null,"access_programs":null,"tools":[{"type":"function","name":"read_file","description":"Reads one file and returns its text.","strict":false,"parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}],"tool_choice":"auto","parallel_tool_calls":true,"max_output_tokens":4000,"temperature":1,"top_p":1,"presence_penalty":0,"frequency_penalty":0,"top_logprobs":0,"max_tool_calls":null,"metadata":{},"background":false,"previous_response_id":null,"service_tier":"auto","truncation":"disabled","store":false,"instructions":"You are a careful assistant. Use the tools you are given.","text":{"format":{"type":"text"}},"reasoning":{"effort":"high"},"safety_identifier":null,"prompt_cache_key":null,"prompt_cache_options":null,"usage":{"input_tokens":389,"input_tokens_details":{"cached_tokens":0},"output_tokens":145,"output_tokens_details":{"reasoning_tokens":112},"total_tokens":534,"cost":0,"is_byok":false,"cost_details":{"upstream_inference_cost":0,"upstream_inference_input_cost":0,"upstream_inference_output_cost":0}}},"sequence_number":54}
+
+data: [DONE]
+

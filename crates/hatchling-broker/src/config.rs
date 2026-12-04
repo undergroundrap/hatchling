@@ -4435,6 +4435,7 @@ mod tests {
         );
         for (raw, expected) in [
             ("messages", ModelApi::Messages),
+            ("responses", ModelApi::Responses),
             ("chat-completions", ModelApi::ChatCompletions),
         ] {
             vars.insert("HATCHLING_SCHEDULER_MODEL_API", raw);
@@ -4465,6 +4466,7 @@ mod tests {
         assert_eq!(other(None).unwrap(), Some(ModelApi::ChatCompletions));
         assert_eq!(other(Some(" ")).unwrap(), Some(ModelApi::ChatCompletions));
         assert_eq!(other(Some("messages")).unwrap(), Some(ModelApi::Messages));
+        assert_eq!(other(Some("responses")).unwrap(), Some(ModelApi::Responses));
         assert!(matches!(
             other(Some("anthropic")),
             Err(Error::InvalidConfig {

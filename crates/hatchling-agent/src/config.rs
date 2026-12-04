@@ -1273,11 +1273,19 @@ mod tests {
         for (raw, expected) in [
             ("chat-completions", ModelApi::ChatCompletions),
             ("messages", ModelApi::Messages),
+            ("responses", ModelApi::Responses),
         ] {
             vars.insert("HATCHLING_MODEL_API", raw);
             assert_eq!(Config::parse(lookup(&vars)).unwrap().model_api, expected);
         }
-        for raw in ["", "anthropic", "Messages", "messages ", "responses"] {
+        for raw in [
+            "",
+            "anthropic",
+            "Messages",
+            "messages ",
+            "openai",
+            "Responses",
+        ] {
             vars.insert("HATCHLING_MODEL_API", raw);
             let error = Config::parse(lookup(&vars)).unwrap_err();
             assert!(

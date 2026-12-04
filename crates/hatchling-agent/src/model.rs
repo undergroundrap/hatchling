@@ -13,8 +13,8 @@ use std::os::unix::net::UnixStream;
 
 use hatchling_loop::LoopResult;
 use hatchling_model::{
-    ChatCompletionsProvider, Endpoint, MessagesProvider, ProviderConfig, Redactor, Transport,
-    TransportError,
+    ChatCompletionsProvider, Endpoint, MessagesProvider, ProviderConfig, Redactor,
+    ResponsesProvider, Transport, TransportError,
 };
 
 use crate::cell::{Cell, Ready};
@@ -233,6 +233,23 @@ impl Cell<Ready> {
                 };
                 // Every request here carries its bound, so a probe the
                 // broker saw pass needs nothing more from it.
+                if config.model_probed.is_none() {
+                    provider
+                        .verify_capabilities()
+                        .map_err(|error| probe_error(&error))?;
+                }
+                Box::new(provider)
+            }
+            hatchling_core::ModelApi::Responses => {
+                let provider = ResponsesProvider::new(provider, transport)
+                    .map_err(|error| unusable_endpoint(&error))?
+                    .with_reasoning(config.model_reasoning)
+                    .with_redactor(Redactor::default());
+                let provider = match config.run_token_budget {
+                    Some(budget) => provider.with_token_budget(budget),
+                    None => provider,
+                };
+                // Every request here carries its bound, as for Messages.
                 if config.model_probed.is_none() {
                     provider
                         .verify_capabilities()

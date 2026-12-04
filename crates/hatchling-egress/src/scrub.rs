@@ -211,7 +211,7 @@ pub fn echoed_in_reply(body: &[u8], secret: &[u8]) -> bool {
         let messages = messages_stream::assemble(body);
         let joined = messages.as_ref().is_ok_and(|reply| {
             said(blocks_joined(reply, "text"), &forms)
-                | said(blocks_joined(reply, "thinking"), &forms)
+                || said(blocks_joined(reply, "thinking"), &forms)
         });
         // And a Responses one (slice 3), its answer's text and refusal
         // parts, its reasoning summaries and its reasoning text each joined
@@ -219,19 +219,19 @@ pub fn echoed_in_reply(body: &[u8], secret: &[u8]) -> bool {
         let responses = responses_stream::assemble(body);
         let answered = responses.as_ref().is_ok_and(|reply| {
             said(parts_joined(reply, "message", "content"), &forms)
-                | said(parts_joined(reply, "reasoning", "summary"), &forms)
-                | said(parts_joined(reply, "reasoning", "content"), &forms)
+                || said(parts_joined(reply, "reasoning", "summary"), &forms)
+                || said(parts_joined(reply, "reasoning", "content"), &forms)
         });
         // And each event whole, as JSON: what a reader that shows a stream
         // as it comes sees, whatever an assembler leaves out of the reply
         // it makes (an item as it was added, a text's own end, an end's
         // own output, or all a failed stream sent before it failed).
         read(chat_stream::assemble(body))
-            | read(messages)
-            | joined
-            | read(responses)
-            | answered
-            | events_say(body, &forms)
+            || read(messages)
+            || joined
+            || read(responses)
+            || answered
+            || events_say(body, &forms)
     } else {
         serde_json::from_slice::<Value>(body).is_ok_and(|reply| says(reply, &forms))
     }

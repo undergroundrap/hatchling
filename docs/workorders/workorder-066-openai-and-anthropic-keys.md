@@ -71,7 +71,7 @@ Three things stop it working, and one of them is a security gap:
    - **A Responses provider** (`hatchling-model`), chosen as the Messages one is: `HATCHLING_SCHEDULER_MODEL_API=responses`.
      - The system prompt as `instructions`, and tools as `function` tools.
      - `function_call` / `function_call_output` items with their call ids, and parallel calls answered together.
-     - **Reasoning:** the effort in `reasoning`, as WO-063's setting chose it. Each response's output items, its reasoning items with their `encrypted_content` among them, are sent back exactly as they came, as the Messages provider does with thinking blocks.
+     - **Reasoning:** the effort in `reasoning`, as WO-063's setting chose it. Each response's output items, its reasoning items with their `encrypted_content` among them, are sent back exactly as they came, as the Messages provider does with thinking blocks. A turn with reasoning that isn't sealed goes back as the loop recorded it, without its reasoning: OpenRouter's Responses API sends reasoning as text, unsealed (recorded 2026-12-04).
      - **Stop reasons:** a refusal told to the owner in plain words, and an incomplete response cut off by its output bound handled as `length` is now.
      - Streaming, read by a Responses stream assembler.
    - **Every call keeps no state on OpenAI's side.** It says `store: false` and carries the whole conversation itself. Nothing names an earlier response, a conversation, a stored prompt or a background job.
@@ -141,6 +141,8 @@ Each slice's record, as it lands. The acceptance criteria are ticked against the
 - Slice 1, the wire: [wo066-slice1-wire.md](../evidence/wo066-slice1-wire.md).
 - Slice 2, first part, the Messages provider: [wo066-slice2a-messages-provider.md](../evidence/wo066-slice2a-messages-provider.md).
 - Slice 2, second part, the setting that chooses it, end to end: [wo066-slice2b-model-api.md](../evidence/wo066-slice2b-model-api.md).
+- Slice 3, first part, a Responses stream and the egress policy that keeps every call stateless: [wo066-slice3a-responses-egress.md](../evidence/wo066-slice3a-responses-egress.md).
+- Slice 3, second part, the Responses provider and the setting that chooses it, end to end: [wo066-slice3b-responses-provider.md](../evidence/wo066-slice3b-responses-provider.md).
 
 ## Notes
 

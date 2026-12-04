@@ -71,7 +71,7 @@ Every crate has a row below: `hatchling-dev audit` fails the gate if one doesn't
 | `hatchling-feed` | The feed: a scheduled digest of the user's own records (goals, tracking, tagged memory). |
 | `hatchling-goals` | Broker-owned goals and an append-only tracking log, with the read-only query the feed uses. |
 | `hatchling-prompt` | The authored prompt pack: the system prompt, built from named sections. |
-| `hatchling-model` | The model provider: an OpenAI-compatible chat-completions client, reached through the egress proxy. |
+| `hatchling-model` | The model providers, reached through the egress proxy: an OpenAI-compatible chat-completions client, Anthropic's Messages API, and OpenAI's Responses API, kept stateless (WO-066). |
 | `hatchling-artifact` | The artifact pipeline: where untrusted build output becomes user-facing content, with an inspector at the boundary. |
 | `hatchling-fido2` | The FIDO2 transport (CTAP2 over USB HID), one of the vault's unlock factors. |
 | `hatchling-channel` | Messaging channels: how the user reaches the agent. The broker owns the endpoints. |
