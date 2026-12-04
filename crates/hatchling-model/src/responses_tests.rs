@@ -1135,3 +1135,31 @@ fn a_request_is_measured_by_the_servers_count() {
     assert_eq!(asking.tokens_in(sent), 1000);
     assert_eq!(asking.tokens_in(sent + 30), 1010);
 }
+
+/// A kept turn naming another number of calls than the loop recorded
+/// isn't sent back, however it came to be kept: its outputs would answer
+/// calls it doesn't name.
+#[test]
+fn a_kept_turn_goes_back_only_for_as_many_calls() {
+    let calls = [ToolCall {
+        name: String::from("ls"),
+        arguments: json!({}),
+    }];
+    let results = [ToolOutput::Ok(json!([]))];
+    let kept = Said {
+        made: String::new(),
+        content: vec![
+            reasoned("x"),
+            call("call_a", "ls", &json!({})),
+            call("call_b", "ls", &json!({})),
+        ],
+    };
+    assert_eq!(
+        tool_turn_items(0, Some(&kept), &calls, &results).unwrap(),
+        [
+            json!({"type": "function_call", "call_id": "call_0_0", "name": "ls",
+                   "arguments": "{}"}),
+            output_of("call_0_0", "ls", true, &json!([])),
+        ]
+    );
+}

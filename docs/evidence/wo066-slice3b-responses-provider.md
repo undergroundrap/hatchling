@@ -64,11 +64,43 @@ Two it raised stay as they are:
 
 ## The gate
 
-GATE-3B
+The gate ran on commit `5eb93052`, slice 3b with main at `5a92bfc8` merged in, tree `3ec3f845`. The sandbox ran it from a `cargo clean`, with `sbx-job --cgroup`, `HATCHLING_REQUIRE_CELL=1`, `REQUIRE_BROWSER=1` and `REQUIRE_CGROUP=1`. The sandbox's tree id is `52ecb599`, because the Windows tar drops the executable bit, but its 1,491 blobs match the commit's exactly. The only change after the gate is this record.
+
+| Check | Result |
+|---|---|
+| `cargo fmt --check` | ok |
+| clippy, `-D warnings`, 1.98.1 and 1.85.0 | 0 and 0 |
+| `hatchling-dev audit` | ok |
+| workspace build | ok |
+| `hatchling-core` lib | 327 passed, 0 failed |
+| `hatchling-loop` | 72 passed, 0 failed |
+| `hatchling-egress` | 184 passed, 0 failed |
+| `hatchling-model` | 124 passed, 0 failed |
+| `hatchling-agent`, its end-to-end tests included | 322 passed, 0 failed |
+| `hatchling-broker` | 2549 passed, 0 failed |
 
 ## Hand-breaks
 
-HANDBREAKS-3B
+Each guard was broken alone against the gated tree. Every break failed a test, and the tree was then restored.
+
+| Guard | Broken to | Caught by |
+|---|---|---|
+| thinking off is `none` (`responses.rs:81`) | `low` | `the_effort_is_the_operators` |
+| `store: false` (`:309`) | `true` | the request's shape, the probe |
+| a kept turn goes back only unchanged by redaction (`:341`) | any kept turn | `a_kept_turn_with_a_secret_in_it_goes_as_the_loop_recorded_it` |
+| a turn is kept only when its reasoning is sealed (`:410`) | always kept | `a_turn_with_any_unsealed_reasoning_isnt_kept`, the OpenRouter replay |
+| a kept turn names as many calls (`:503`) | any count | `a_kept_turn_goes_back_only_for_as_many_calls`, added for this break, which first went uncaught: `:341` already holds it on every path through `next_action` |
+| nulls left out at every depth (`:547`) | top level only | `a_whole_reply_is_read_too` |
+| a seal must be non-empty (`:567`) | any seal | `a_turn_with_any_unsealed_reasoning_isnt_kept` |
+| only the item kinds asked for (`:578`) | any kind | `a_reply_is_checked_for_what_goes_back` |
+| only a finished reply is read (`:665`) | any status | 2 tests |
+| a refusal is a decline (`:673`) | never | 3 tests |
+| a content-filter stop is a decline (`:685`) | cut off | 2 tests |
+| reasoning only, at the bound (`:686`) | never | 2 tests |
+| probe memory reads `input` and `max_output_tokens` (`probe_memory.rs:97`) | chat's keys | `a_responses_probe_is_read_in_its_own_shape_and_kept_apart` |
+| a pass must finish (`:178`) | any status | the same |
+| a pass refuses nothing (`:186`) | refusal ignored | the same |
+| the probe is skipped only when told (`model.rs:253`) | always probed | `a_responses_run_told_its_model_passed_asks_no_probe` |
 
 ## Mutation
 
