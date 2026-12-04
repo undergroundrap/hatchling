@@ -6,7 +6,8 @@
 //! reaches the server over the pinned, verified loopback connection a
 //! `local-keyless:` allowlist entry gives it, and the loop drives tool
 //! calls through the broker session. Nothing here touches anything but
-//! the loopback interface.
+//! the loopback interface. A scripted Messages server stands in for
+//! Anthropic's API the same way (WO-066).
 
 #![allow(
     clippy::unwrap_used,
@@ -223,6 +224,22 @@ fn ready_cell_with(
     model_reasoning: hatchling_core::ModelReasoning,
     model_probed: Option<bool>,
 ) -> Cell<Ready> {
+    ready_cell_speaking(
+        broker,
+        hatchling_core::ModelApi::ChatCompletions,
+        model_probed,
+        model_reasoning,
+    )
+}
+
+/// A ready cell whose model's server speaks `model_api` (WO-066), told
+/// whether its model passed the probe, asked with `model_reasoning`.
+fn ready_cell_speaking(
+    broker: &FixtureBroker,
+    model_api: hatchling_core::ModelApi,
+    model_probed: Option<bool>,
+    model_reasoning: hatchling_core::ModelReasoning,
+) -> Cell<Ready> {
     let uid = rustix::process::getuid().as_raw();
     let config = Config {
         cell_id: "cell-local".parse().unwrap(),
@@ -234,6 +251,7 @@ fn ready_cell_with(
         model_max_steps: 10,
         model_context_window: None,
         model_reasoning,
+        model_api,
         model_probed,
         run_subagent: false,
         run_chat: false,
@@ -256,6 +274,71 @@ fn ready_cell_with(
         .unwrap()
         .handshake()
         .unwrap()
+}
+
+/// A Messages reply, streamed as Anthropic's API streams one (WO-066):
+/// each of `blocks` opened empty and filled by its deltas, then `stop`.
+fn messages_reply(blocks: &[Value], stop: &str) -> String {
+    use std::fmt::Write as _;
+    let usage = json!({"input_tokens": 120, "output_tokens": 8});
+    let mut events = vec![json!({
+        "type": "message_start",
+        "message": {"id": "msg_local", "type": "message", "role": "assistant",
+                    "model": "local-model", "content": [], "stop_reason": null, "usage": usage},
+    })];
+    for (index, block) in blocks.iter().enumerate() {
+        let (start, deltas) = match block.get("type").and_then(Value::as_str) {
+            Some("text") => (
+                json!({"type": "text", "text": ""}),
+                vec![json!({"type": "text_delta", "text": block.get("text")})],
+            ),
+            Some("thinking") => (
+                json!({"type": "thinking", "thinking": "", "signature": ""}),
+                vec![
+                    json!({"type": "thinking_delta", "thinking": block.get("thinking")}),
+                    json!({"type": "signature_delta", "signature": block.get("signature")}),
+                ],
+            ),
+            _ => (
+                json!({"type": "tool_use", "id": block.get("id"), "name": block.get("name"), "input": {}}),
+                vec![json!({"type": "input_json_delta",
+                            "partial_json": block.get("input").map(Value::to_string)})],
+            ),
+        };
+        events.push(json!({"type": "content_block_start", "index": index, "content_block": start}));
+        for delta in deltas {
+            events.push(json!({"type": "content_block_delta", "index": index, "delta": delta}));
+        }
+        events.push(json!({"type": "content_block_stop", "index": index}));
+    }
+    events.push(json!({"type": "message_delta", "delta": {"stop_reason": stop}, "usage": usage}));
+    events.push(json!({"type": "message_stop"}));
+    let body = events.iter().fold(String::new(), |mut sent, event| {
+        let kind = event.get("type").and_then(Value::as_str).unwrap_or("");
+        let _ = write!(sent, "event: {kind}\ndata: {event}\n\n");
+        sent
+    });
+    format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+/// A Messages tool call block.
+fn messages_call(id: &str, name: &str, input: &Value) -> Value {
+    json!({"type": "tool_use", "id": id, "name": name, "input": input})
+}
+
+/// A Messages server's answer to the capability probe.
+fn messages_probe_reply() -> String {
+    messages_reply(
+        &[messages_call(
+            "toolu_probe",
+            PROBE_TOOL,
+            &json!({"ready": true}),
+        )],
+        "tool_use",
+    )
 }
 
 fn local_provider(port: u16) -> ProviderConfig {
@@ -1118,4 +1201,183 @@ fn run_task_applies_disabled_thinking_to_the_probe_and_task_through_egress() {
                 .starts_with("POST /v1/chat/completions HTTP/1.1\r\n")
         );
     }
+}
+
+/// `request` is a Messages call as the provider makes one to the server on
+/// `port`: the reviewed API version, no credential, streamed, bounded and
+/// unforced (WO-066).
+fn assert_a_messages_request(request: &Seen, port: u16) {
+    assert!(
+        request.head.starts_with(&format!(
+            "POST /v1/messages HTTP/1.1\r\nHost: localhost:{port}\r\n"
+        )),
+        "{}",
+        request.head
+    );
+    let head = request.head.to_ascii_lowercase();
+    assert!(
+        head.contains(&format!(
+            "\r\nanthropic-version: {}\r\n",
+            hatchling_core::messages_stream::ANTHROPIC_VERSION
+        )),
+        "{head}"
+    );
+    // Keyless: no credential travels, in either header.
+    assert!(!head.contains("authorization") && !head.contains("x-api-key"));
+    assert_eq!(request.body.get("model"), Some(&json!("local-model")));
+    assert_eq!(request.body.get("stream"), Some(&json!(true)));
+    assert!(request.body.get("max_tokens").is_some());
+    assert!(request.body.get("tool_choice").is_none(), "nothing forced");
+}
+
+/// WO-066's acceptance: a run on the Messages provider, end to end through
+/// the real broker's egress proxy to a stand-in Messages server. It calls
+/// two tools at once, sends its thinking back unchanged with the calls'
+/// own ids, answers both calls first in the next message, and answers.
+#[test]
+fn a_task_runs_end_to_end_over_the_messages_api() {
+    let skill = json!({"skill": "ghost@1.0.0", "capability": "run", "input": ""});
+    let thinking =
+        json!({"type": "thinking", "thinking": "Two at once.", "signature": "sig-local-1"});
+    let server = LocalServer::start(vec![
+        messages_probe_reply(),
+        messages_reply(
+            &[
+                thinking.clone(),
+                messages_call("toolu_a", "skill_invoke", &skill),
+                messages_call("toolu_b", "skill_invoke", &skill),
+            ],
+            "tool_use",
+        ),
+        messages_reply(
+            &[json!({"type": "text", "text": "Both refused."})],
+            "end_turn",
+        ),
+    ]);
+    let broker = local_broker("local-messages", server.port);
+    let cell = ready_cell_speaking(
+        &broker,
+        hatchling_core::ModelApi::Messages,
+        None,
+        hatchling_core::ModelReasoning::ProviderDefault,
+    );
+    let result = cell
+        .run_task(
+            hatchling_agent::PromptKind::Worker,
+            String::from("call out twice"),
+            local_provider(server.port),
+            5,
+        )
+        .unwrap();
+    assert_eq!(result.answer, "Both refused.");
+
+    let seen = server.seen();
+    assert_eq!(seen.len(), 3, "the probe, then two model turns");
+    for request in &seen {
+        assert_a_messages_request(request, server.port);
+    }
+    assert_eq!(
+        seen.first()
+            .and_then(|probe| probe.body.pointer("/tools/0/name"))
+            .and_then(Value::as_str),
+        Some(PROBE_TOOL)
+    );
+    let messages = seen
+        .get(2)
+        .and_then(|last| last.body.get("messages"))
+        .and_then(Value::as_array)
+        .unwrap();
+    let turn = messages
+        .iter()
+        .position(|message| message.get("role") == Some(&json!("assistant")))
+        .unwrap();
+    let content = |at: usize| {
+        messages
+            .get(at)
+            .and_then(|message| message.get("content"))
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let said = content(turn);
+    assert_eq!(
+        said.first(),
+        Some(&thinking),
+        "thinking goes back unchanged"
+    );
+    let ids = |blocks: &[Value], key: &str| {
+        blocks
+            .iter()
+            .filter_map(|block| block.get(key).and_then(Value::as_str).map(str::to_owned))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&said, "id"), ["toolu_a", "toolu_b"]);
+    let results = content(turn + 1);
+    assert_eq!(ids(&results, "tool_use_id"), ["toolu_a", "toolu_b"]);
+    for result in &results {
+        assert_eq!(result.get("type"), Some(&json!("tool_result")));
+        assert_eq!(result.get("is_error"), Some(&json!(true)), "{result}");
+    }
+}
+
+/// A model that declines mid-run is said as declining (WO-066), and isn't
+/// asked again.
+#[test]
+fn a_model_that_declines_over_messages_is_said_as_declining() {
+    let server = LocalServer::start(vec![messages_probe_reply(), messages_reply(&[], "refusal")]);
+    let broker = local_broker("local-messages-declined", server.port);
+    let cell = ready_cell_speaking(
+        &broker,
+        hatchling_core::ModelApi::Messages,
+        None,
+        hatchling_core::ModelReasoning::ProviderDefault,
+    );
+    let error = cell
+        .run_task(
+            hatchling_agent::PromptKind::Worker,
+            String::from("call out"),
+            local_provider(server.port),
+            5,
+        )
+        .unwrap_err();
+    assert_eq!(
+        error.run_failure(),
+        Some(RunFailure::ModelDeclined),
+        "{error}"
+    );
+    assert_eq!(server.seen().len(), 2, "not asked again");
+}
+
+/// A Messages run told its model passed the probe asks none (WO-061): its
+/// first request is the task's.
+#[test]
+fn a_messages_run_told_its_model_passed_asks_no_probe() {
+    let server = LocalServer::start(vec![messages_reply(
+        &[json!({"type": "text", "text": "Done."})],
+        "end_turn",
+    )]);
+    let broker = local_broker("local-messages-probed", server.port);
+    let cell = ready_cell_speaking(
+        &broker,
+        hatchling_core::ModelApi::Messages,
+        Some(true),
+        hatchling_core::ModelReasoning::ProviderDefault,
+    );
+    let result = cell
+        .run_task(
+            hatchling_agent::PromptKind::Worker,
+            String::from("say done"),
+            local_provider(server.port),
+            5,
+        )
+        .unwrap();
+    assert_eq!(result.answer, "Done.");
+    let seen = server.seen();
+    assert_eq!(seen.len(), 1);
+    assert_ne!(
+        seen.first()
+            .and_then(|task| task.body.pointer("/tools/0/name"))
+            .and_then(Value::as_str),
+        Some(PROBE_TOOL)
+    );
 }

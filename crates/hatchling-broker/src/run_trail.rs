@@ -59,6 +59,9 @@ pub struct Trail {
     /// The model's thinking setting, as the run was launched with it: a
     /// capability probe that passed is noted for it (WO-061).
     thinking: hatchling_core::ModelReasoning,
+    /// The API the run's model is spoken to in, as it was launched with it
+    /// (WO-066).
+    api: hatchling_core::ModelApi,
     /// Bytes of the model on the CPU when the session ended, as its
     /// server says.
     model_on_cpu: Option<u64>,
@@ -126,6 +129,7 @@ impl Trail {
             context_window: None,
             model: None,
             thinking: hatchling_core::ModelReasoning::ProviderDefault,
+            api: hatchling_core::ModelApi::ChatCompletions,
             model_on_cpu: None,
             memory_low: false,
             memory: crate::model_window::memory,
@@ -344,6 +348,13 @@ impl Trail {
         self
     }
 
+    /// The trail, its model spoken to in `api` (WO-066).
+    #[must_use]
+    pub const fn speaking(mut self, api: hatchling_core::ModelApi) -> Self {
+        self.api = api;
+        self
+    }
+
     /// The trail, reading the computer's memory with `memory`.
     #[cfg(test)]
     pub(crate) const fn reading_memory(mut self, memory: fn() -> Option<(u64, u64)>) -> Self {
@@ -417,7 +428,7 @@ impl Trail {
         // A capability probe its model passed, as the broker forwarded it
         // and the model answered: the next run needn't ask (WO-061).
         if let Some(model) = self.model.as_ref().and_then(|(endpoint, name)| {
-            crate::probe_memory::Model::of(endpoint, name, self.thinking)
+            crate::probe_memory::Model::of(endpoint, name, self.thinking, self.api)
         }) {
             crate::probe_memory::note(&model, request, response, at);
         }

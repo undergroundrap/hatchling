@@ -172,6 +172,9 @@ pub fn child_config(
         // How hard its model thinks: as its parent's run was told, or, in a
         // session where scheduling is on, as the owner chose (WO-063).
         model_reasoning: crate::model_choice::server(&parent.scheduler).reasoning,
+        // And the API its server speaks, which the server it's on decides
+        // (WO-066).
+        model_api: crate::model_choice::server(&parent.scheduler).api,
         model_context_window: None,
         subagent_depth: parent.scheduler.subagent_depth.saturating_add(1),
         // A child's model calls are the owner's usage too.
@@ -603,6 +606,7 @@ fn child_run(
         model_endpoint: model.endpoint,
         model_name: model.name,
         model_reasoning: model.reasoning,
+        model_api: model.api,
         model_probed,
         model_context_window: model.context_window,
         depth: 0,
@@ -777,6 +781,7 @@ mod tests {
             endpoint: String::from("http://localhost:11434/v1"),
             name: String::from("other-model"),
             reasoning: ProviderDefault,
+            api: hatchling_core::ModelApi::ChatCompletions,
             context_window: Some(65536),
         });
         assert!(parent.scheduler.enabled());

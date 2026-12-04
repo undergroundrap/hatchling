@@ -25,6 +25,7 @@ pub mod log_level;
 pub mod memory_loop;
 pub mod messages;
 pub mod messages_stream;
+pub mod model_api;
 pub mod model_reasoning;
 pub mod peer;
 pub mod room;
@@ -60,6 +61,7 @@ pub use messages::{
     SpaceRefusal, SpaceResult, SuggestOp, SuggestResult, SuggestedFrom, SuggestionArea, SyncChange,
     SyncItem, VaultAction, VaultOp, VaultResult, WebHit, WebOp, WebResult,
 };
+pub use model_api::ModelApi;
 pub use model_reasoning::ModelReasoning;
 pub use peer::{PeerCredentials, peer_credentials};
 pub use secret::{MAX_SECRET_BYTES, SecretB64, decode as decode_secret, encode as encode_secret};

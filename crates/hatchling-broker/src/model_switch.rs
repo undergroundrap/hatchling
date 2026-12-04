@@ -1,10 +1,10 @@
 //! `use-hosted` and `use-local`: the model, its server, its window and the
 //! egress that reaches it, switched together in one command.
 //!
-//! Done by hand, a switch is seven settings in the service's file
+//! Done by hand, a switch is eight settings in the service's file
 //! ([`crate::doctor::SERVICE_SETTINGS`]) that must agree: the endpoint,
-//! the model, thinking, the window, the allowlist, the egress grants and
-//! the app's grants. One typo and the agent can't reach its model. This
+//! the model, thinking, the API its server speaks, the window, the
+//! allowlist, the egress grants and the app's grants. One typo and the agent can't reach its model. This
 //! command makes them agree:
 //!
 //! 1. It checks what it's given: the model's name, the endpoint, and, for
@@ -247,6 +247,12 @@ pub fn changes(
             env::HATCHLING_SCHEDULER_MODEL_REASONING.name,
             target.thinking_off.then(|| String::from("disabled")),
         ),
+        // The API: the one a server already set up speaks, the current or
+        // the other, and chat completions for any other (WO-066).
+        (
+            env::HATCHLING_SCHEDULER_MODEL_API.name,
+            api_of(settings, target),
+        ),
         (
             env::HATCHLING_SCHEDULER_MODEL_CONTEXT_WINDOW.name,
             target.window.map(|window| window.to_string()),
@@ -299,6 +305,10 @@ pub fn changes(
                 old(env::HATCHLING_SCHEDULER_MODEL_REASONING.name),
             ),
             (
+                env::HATCHLING_SCHEDULER_MODEL_OTHER_API.name,
+                old(env::HATCHLING_SCHEDULER_MODEL_API.name),
+            ),
+            (
                 env::HATCHLING_SCHEDULER_MODEL_OTHER_CONTEXT_WINDOW.name,
                 old(env::HATCHLING_SCHEDULER_MODEL_CONTEXT_WINDOW.name),
             ),
@@ -321,6 +331,31 @@ fn switched_from(settings: &BTreeMap<String, String>, target: &Target) -> Option
     let name = set(env::HATCHLING_SCHEDULER_MODEL_NAME.name)?;
     (endpoint != target.endpoint && crate::model_choice::valid_name(&name))
         .then_some((endpoint, name))
+}
+
+/// The API `target` speaks, when it's a server `settings` already set up:
+/// the current one's, or the other's. Any other speaks chat completions,
+/// as every preset's does (WO-066): `None`, the default.
+fn api_of(settings: &BTreeMap<String, String>, target: &Target) -> Option<String> {
+    let set = |key: &str| {
+        settings
+            .get(key)
+            .filter(|value| !value.trim().is_empty())
+            .cloned()
+    };
+    [
+        (
+            env::HATCHLING_SCHEDULER_MODEL_ENDPOINT.name,
+            env::HATCHLING_SCHEDULER_MODEL_API.name,
+        ),
+        (
+            env::HATCHLING_SCHEDULER_MODEL_OTHER_ENDPOINT.name,
+            env::HATCHLING_SCHEDULER_MODEL_OTHER_API.name,
+        ),
+    ]
+    .into_iter()
+    .find(|(endpoint, _)| set(endpoint).as_deref() == Some(target.endpoint.as_str()))
+    .and_then(|(_, api)| set(api))
 }
 
 /// `text`, a settings file, with `changes` made.
@@ -829,7 +864,7 @@ mod tests {
     }
 
     #[test]
-    fn the_changes_make_the_seven_settings_agree_and_keep_the_old_server() {
+    fn the_changes_make_the_eight_settings_agree_and_keep_the_old_server() {
         let local = settings(&[
             (
                 "HATCHLING_EGRESS_ALLOWLIST",
@@ -848,6 +883,7 @@ mod tests {
                 ("HATCHLING_SCHEDULER_MODEL_ENDPOINT", Some(s(OPENROUTER))),
                 ("HATCHLING_SCHEDULER_MODEL_NAME", Some(s(OPENROUTER_MODEL))),
                 ("HATCHLING_SCHEDULER_MODEL_REASONING", Some(s("disabled"))),
+                ("HATCHLING_SCHEDULER_MODEL_API", None),
                 (
                     "HATCHLING_SCHEDULER_MODEL_CONTEXT_WINDOW",
                     Some(s("1000000"))
@@ -890,6 +926,7 @@ mod tests {
                 ("HATCHLING_SCHEDULER_MODEL_ENDPOINT", Some(s(OLLAMA))),
                 ("HATCHLING_SCHEDULER_MODEL_NAME", Some(s("qwen3.5:9b"))),
                 ("HATCHLING_SCHEDULER_MODEL_REASONING", None),
+                ("HATCHLING_SCHEDULER_MODEL_API", None),
                 ("HATCHLING_SCHEDULER_MODEL_CONTEXT_WINDOW", None),
                 (
                     "HATCHLING_EGRESS_ALLOWLIST",
@@ -914,7 +951,7 @@ mod tests {
         assert!(public.contains(&("HATCHLING_EGRESS_GRANTS", Some(s("openrouter.ai:443")))));
     }
 
-    /// The other server's four settings among `changes`, by key.
+    /// The other server's five settings among `changes`, by key.
     fn other_of(changes: &[(&str, Option<String>)]) -> Vec<(String, Option<String>)> {
         changes
             .iter()
@@ -943,6 +980,7 @@ mod tests {
                     Some(s("qwen3.5:9b"))
                 ),
                 (s("HATCHLING_SCHEDULER_MODEL_OTHER_REASONING"), None),
+                (s("HATCHLING_SCHEDULER_MODEL_OTHER_API"), None),
                 (
                     s("HATCHLING_SCHEDULER_MODEL_OTHER_CONTEXT_WINDOW"),
                     Some(s("65536"))
@@ -974,6 +1012,7 @@ mod tests {
                     s("HATCHLING_SCHEDULER_MODEL_OTHER_REASONING"),
                     Some(s("disabled"))
                 ),
+                (s("HATCHLING_SCHEDULER_MODEL_OTHER_API"), None),
                 (
                     s("HATCHLING_SCHEDULER_MODEL_OTHER_CONTEXT_WINDOW"),
                     Some(s("1000000"))
@@ -991,6 +1030,62 @@ mod tests {
             ("HATCHLING_SCHEDULER_MODEL_NAME", "not a name"),
         ]);
         assert!(other_of(&changes(&unnamed, &hosted)).is_empty());
+    }
+
+    /// A server that speaks Messages keeps its API (WO-066): kept as the
+    /// other when a preset switches from it, and carried over when a switch
+    /// goes to it, as the current server or the other.
+    #[test]
+    fn a_messages_servers_api_goes_with_it() {
+        let back = target(USE_LOCAL, &["--model", "qwen3.5:9b"]).unwrap();
+        // A preset switch away from it clears the API, and keeps it as the
+        // other server's.
+        let on_messages = settings(&[
+            (
+                "HATCHLING_SCHEDULER_MODEL_ENDPOINT",
+                "https://api.anthropic.com/v1",
+            ),
+            ("HATCHLING_SCHEDULER_MODEL_NAME", "claude-opus-5-5"),
+            ("HATCHLING_SCHEDULER_MODEL_API", "messages"),
+        ]);
+        let from_messages = changes(&on_messages, &back);
+        assert!(
+            from_messages.contains(&("HATCHLING_SCHEDULER_MODEL_API", None))
+                && from_messages
+                    .contains(&("HATCHLING_SCHEDULER_MODEL_OTHER_API", Some(s("messages")))),
+            "{from_messages:?}"
+        );
+        // Another model on the Messages server keeps its API, and so does
+        // a switch back to it as the other.
+        let anthropic = |model: &str| {
+            target(
+                USE_HOSTED,
+                &[
+                    "--endpoint",
+                    "https://api.anthropic.com/v1",
+                    "--model",
+                    model,
+                ],
+            )
+            .unwrap()
+        };
+        assert!(
+            changes(&on_messages, &anthropic("claude-opus-5-5"))
+                .contains(&("HATCHLING_SCHEDULER_MODEL_API", Some(s("messages"))))
+        );
+        let messages_other = settings(&[
+            ("HATCHLING_SCHEDULER_MODEL_ENDPOINT", OLLAMA),
+            ("HATCHLING_SCHEDULER_MODEL_NAME", "qwen3.5:9b"),
+            (
+                "HATCHLING_SCHEDULER_MODEL_OTHER_ENDPOINT",
+                "https://api.anthropic.com/v1",
+            ),
+            ("HATCHLING_SCHEDULER_MODEL_OTHER_API", "messages"),
+        ]);
+        assert!(
+            changes(&messages_other, &anthropic("claude-sonnet-5-5"))
+                .contains(&("HATCHLING_SCHEDULER_MODEL_API", Some(s("messages"))))
+        );
     }
 
     #[test]

@@ -189,6 +189,33 @@ together, and give `secret add --for` the new destination. OpenRouter is an exam
 dependency. See its [model page](https://openrouter.ai/nvidia/nemotron-3-ultra-550b-a55b:free)
 and [API documentation](https://openrouter.ai/docs/api/reference/overview).
 
+## Anthropic's API, by hand
+
+Hatchling speaks Anthropic's Messages API as well as chat completions (WO-066). `HATCHLING_SCHEDULER_MODEL_API` says which one the model's server speaks, and `HATCHLING_SCHEDULER_MODEL_OTHER_API` the second server's. Unset is `chat-completions`, which OpenRouter, OpenAI and servers on this machine speak:
+
+```bash
+export HATCHLING_SCHEDULER_MODEL_ENDPOINT=https://api.anthropic.com/v1
+export HATCHLING_SCHEDULER_MODEL_NAME=claude-sonnet-5-5
+export HATCHLING_SCHEDULER_MODEL_API=messages
+# The model's context window, from Anthropic's model documentation.
+export HATCHLING_SCHEDULER_MODEL_CONTEXT_WINDOW=<tokens>
+export HATCHLING_EGRESS_ALLOWLIST=api.anthropic.com:443
+export HATCHLING_EGRESS_GRANTS=api.anthropic.com:443
+export HATCHLING_API_GRANTS=egress:api.anthropic.com:443,channel-send:local
+```
+
+The key goes in as OpenRouter's does, `hatchling-broker secret add --for api.anthropic.com:443`, and the proxy sends it as `Authorization: Bearer`, which Anthropic's API takes. The agent never sees it.
+
+What the agent sends each call:
+
+- **Thinking:** adaptive, at the effort `HATCHLING_SCHEDULER_MODEL_REASONING` names. Default asks for `high`, `minimal` is sent as `low`, and `disabled` turns thinking off, which some models refuse.
+- **Each turn back as it came:** the model's thinking, signed, and its tool calls by their own ids, with every call's result first in the next message.
+- **A bound of 64,000 output tokens**, and cache marks on the tools, the system prompt and the conversation.
+
+Nothing is forced and nothing is prefilled. A model that declines a request is said as that in the chat, not as one Hatchling couldn't reach.
+
+Every call is paid. A run's token budget holds, as for any model; a spending limit in dollars comes with WO-066's presets. `use-hosted` doesn't set this API up yet, and `doctor` can't list Anthropic's models, since it holds no key.
+
 ## Reproducing the local proof
 
 CI runs two checks without a provider account or operational credential:
