@@ -31,7 +31,7 @@
 //! or written in JSON escapes, is looked for in the reply put back
 //! together by the agent's own assembler, its strings decoded.
 
-use hatchling_core::chat_stream;
+use hatchling_core::{chat_stream, messages_stream};
 use serde_json::Value;
 use zeroize::Zeroizing;
 
@@ -173,7 +173,8 @@ pub fn scrub_text(text: &mut String, secret: &[u8]) -> bool {
 /// in JSON escapes (a letter as `\u0073`) the agent decodes. So the reply
 /// is read as the agent reads it: a stream (by its body, as the agent
 /// tells one, whatever its `Content-Type` says) put back together by the
-/// very assembler the agent uses ([`chat_stream::assemble`]), anything
+/// very assemblers the agent uses ([`chat_stream::assemble`] and
+/// [`messages_stream::assemble`], each, WO-066), anything
 /// else read as JSON. Each string of that is looked for each of the
 /// secret's [`Forms`], decoded, one at a time.
 ///
@@ -197,13 +198,36 @@ pub fn scrub_text(text: &mut String, secret: &[u8]) -> bool {
 pub fn echoed_in_reply(body: &[u8], secret: &[u8]) -> bool {
     let forms = Forms::of(secret);
     if chat_stream::is_stream(body) {
-        match chat_stream::assemble(body) {
+        // Read both ways: as a chat-completions stream and as a Messages
+        // one (WO-066). Which one the agent reads it as is its provider's
+        // setting, not the reply's say, so neither is left unread.
+        let read = |reply: Result<Value, chat_stream::StreamError>| match reply {
             Ok(reply) => says(reply, &forms),
             Err(error) => said(error.to_string(), &forms),
-        }
+        };
+        // A Messages reply's text blocks are read joined too, and its
+        // thinking: a client shows them as one answer.
+        let messages = messages_stream::assemble(body);
+        let joined = messages.as_ref().is_ok_and(|reply| {
+            said(blocks_joined(reply, "text"), &forms)
+                | said(blocks_joined(reply, "thinking"), &forms)
+        });
+        read(chat_stream::assemble(body)) | read(messages) | joined
     } else {
         serde_json::from_slice::<Value>(body).is_ok_and(|reply| says(reply, &forms))
     }
+}
+
+/// The `field` of each of a Messages reply's content blocks that has one,
+/// joined in order: a text block's `text`, a thinking block's `thinking`.
+fn blocks_joined(reply: &Value, field: &str) -> String {
+    reply
+        .get("content")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|block| block.get(field).and_then(Value::as_str))
+        .collect()
 }
 
 /// Whether any string or key in `value` says a form of the secret.
@@ -752,5 +776,173 @@ mod tests {
             b"{\"error\":{\"message\":\"sk-real\"}}",
             KEY
         ));
+    }
+
+    /// A Messages stream (WO-066): each event's data, typed, as the API
+    /// sends them, starting the message and ending it.
+    fn messages(events: &[Value]) -> Vec<u8> {
+        let mut all = vec![serde_json::json!({"type": "message_start", "message": {
+            "id": "msg_1", "role": "assistant", "content": [], "model": "claude-x", "usage": {"input_tokens": 3}
+        }})];
+        all.extend_from_slice(events);
+        all.push(
+            serde_json::json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}}),
+        );
+        all.push(serde_json::json!({"type": "message_stop"}));
+        let mut body = String::new();
+        for event in &all {
+            body.push_str("event: x\ndata: ");
+            body.push_str(&event.to_string());
+            body.push_str("\n\n");
+        }
+        body.into_bytes()
+    }
+
+    /// A Messages block at `index`, started as `block`, with `deltas`.
+    fn block(index: u64, block: &Value, deltas: &[Value]) -> Vec<Value> {
+        let mut events = vec![
+            serde_json::json!({"type": "content_block_start", "index": index, "content_block": block}),
+        ];
+        events.extend(
+            deltas
+                .iter()
+                .map(|delta| serde_json::json!({"type": "content_block_delta", "index": index, "delta": delta})),
+        );
+        events.push(serde_json::json!({"type": "content_block_stop", "index": index}));
+        events
+    }
+
+    /// An echo in a Messages stream is found as the agent's Messages
+    /// provider would join it, wherever it's split (WO-066): in text, in
+    /// thinking, in a tool call's input, escaped, and in an error.
+    #[test]
+    fn an_echo_in_a_messages_stream_is_found_however_its_split() {
+        let key = std::str::from_utf8(KEY).unwrap();
+        let text = serde_json::json!({"type": "text", "text": ""});
+        let thinking = serde_json::json!({"type": "thinking", "thinking": "", "signature": ""});
+        let call =
+            serde_json::json!({"type": "tool_use", "id": "toolu_1", "name": "f", "input": {}});
+        for at in 1..key.len() {
+            let (first, rest) = key.split_at(at);
+            let piece = |kind: &str, field: &str, part: &str| serde_json::json!({"type": kind, field: part});
+            for (start, kind, field) in [
+                (&text, "text_delta", "text"),
+                (&thinking, "thinking_delta", "thinking"),
+                (&thinking, "signature_delta", "signature"),
+            ] {
+                let mut body = messages(&block(
+                    0,
+                    start,
+                    &[piece(kind, field, first), piece(kind, field, rest)],
+                ));
+                assert!(!scrub(&mut body, KEY), "no event holds it whole");
+                assert!(echoed_in_reply(&body, KEY), "{kind} split at {at}");
+            }
+            // A tool call's input, split as JSON text: the key a value, or
+            // a key of the input.
+            for (head, tail) in [
+                (format!("{{\"k\": \"{first}"), format!("{rest}\"}}")),
+                (format!("{{\"{first}"), format!("{rest}\": 1}}")),
+            ] {
+                let body = messages(&block(
+                    0,
+                    &call,
+                    &[
+                        piece("input_json_delta", "partial_json", &head),
+                        piece("input_json_delta", "partial_json", &tail),
+                    ],
+                ));
+                assert!(echoed_in_reply(&body, KEY), "input split at {at}");
+            }
+        }
+        // Escaped, so the bytes never say it: a letter as `\u0073`.
+        let escaped = messages(&block(
+            0,
+            &call,
+            &[
+                serde_json::json!({"type": "input_json_delta", "partial_json": r#"{"k": "\u0073k-real-key-123"}"#}),
+            ],
+        ));
+        let mut scanned = escaped.clone();
+        assert!(!scrub(&mut scanned, KEY));
+        assert!(echoed_in_reply(&escaped, KEY));
+        // A block that came whole, and an error the provider sent mid-stream.
+        let whole = messages(&block(
+            0,
+            &serde_json::json!({"type": "text", "text": "sk-real-key-123"}),
+            &[],
+        ));
+        assert!(echoed_in_reply(&whole, KEY));
+        let error = br#"event: error
+data: {"type":"error","error":{"type":"api_error","message":"bad key sk-real-\u006bey-123"}}
+
+"#;
+        assert!(echoed_in_reply(error, KEY));
+    }
+
+    #[test]
+    fn a_messages_replys_blocks_are_read_joined_as_a_client_shows_them() {
+        let text = serde_json::json!({"type": "text", "text": ""});
+        let thinking = serde_json::json!({"type": "thinking", "thinking": "", "signature": ""});
+        // A clean Messages stream; halves in two text blocks, or two
+        // thinking blocks, which a client shows as one; and halves in a
+        // text block and a thinking one, which it keeps apart.
+        let clean = messages(&block(
+            0,
+            &text,
+            &[serde_json::json!({"type": "text_delta", "text": "sk-real and key-123"})],
+        ));
+        assert!(!echoed_in_reply(&clean, KEY));
+        let mut apart = block(
+            0,
+            &text,
+            &[serde_json::json!({"type": "text_delta", "text": "sk-real-"})],
+        );
+        apart.extend(block(
+            1,
+            &text,
+            &[serde_json::json!({"type": "text_delta", "text": "key-123"})],
+        ));
+        assert!(echoed_in_reply(&messages(&apart), KEY));
+        let mut thought = block(
+            0,
+            &thinking,
+            &[serde_json::json!({"type": "thinking_delta", "thinking": "sk-real-"})],
+        );
+        thought.extend(block(
+            1,
+            &text,
+            &[serde_json::json!({"type": "text_delta", "text": "no"})],
+        ));
+        thought.extend(block(
+            2,
+            &thinking,
+            &[serde_json::json!({"type": "thinking_delta", "thinking": "key-123"})],
+        ));
+        assert!(echoed_in_reply(&messages(&thought), KEY));
+        // Both joined readings say it: still said.
+        let mut both = apart.clone();
+        both.extend(block(
+            2,
+            &thinking,
+            &[serde_json::json!({"type": "thinking_delta", "thinking": "sk-real-"})],
+        ));
+        both.extend(block(
+            3,
+            &thinking,
+            &[serde_json::json!({"type": "thinking_delta", "thinking": "key-123"})],
+        ));
+        assert!(echoed_in_reply(&messages(&both), KEY));
+        let mut mixed = block(
+            0,
+            &thinking,
+            &[serde_json::json!({"type": "thinking_delta", "thinking": "sk-real-"})],
+        );
+        mixed.extend(block(
+            1,
+            &text,
+            &[serde_json::json!({"type": "text_delta", "text": "key-123"})],
+        ));
+        assert!(!echoed_in_reply(&messages(&mixed), KEY));
     }
 }
