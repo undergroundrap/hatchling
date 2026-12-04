@@ -1,0 +1,249 @@
+use serde_json::json;
+
+use super::*;
+
+fn input(tokens: u64) -> Used {
+    Used {
+        input: tokens,
+        ..Used::default()
+    }
+}
+
+/// Each part of `rates`, in one order.
+const fn parts(rates: &Rates) -> [u64; 5] {
+    [
+        rates.input,
+        rates.cache_read,
+        rates.cache_write,
+        rates.cache_write_long,
+        rates.output,
+    ]
+}
+
+/// The dearest price for a provider is at least each listed model's, in
+/// every part, long or not; the price of an `OpenRouter` call that states
+/// none is at least both. So no model costs more than its unlisted price.
+#[test]
+fn the_unlisted_price_is_the_dearest_of_each_part() {
+    for row in &TABLE {
+        let dearest = match row.provider {
+            Provider::OpenAi => OPENAI_UNLISTED,
+            Provider::Anthropic => ANTHROPIC_UNLISTED,
+            Provider::OpenRouter => unreachable!("OpenRouter states its own"),
+        };
+        let rates = std::iter::once(row.rates).chain(row.long.map(|(_, long)| long));
+        for rates in rates {
+            for (part, most) in parts(&rates).into_iter().zip(parts(&dearest)) {
+                assert!(part <= most, "{}: {part} > {most}", row.id);
+            }
+            // A cache read never costs more than input; a write never less.
+            assert!(rates.cache_read <= rates.input, "{}", row.id);
+            assert!(rates.cache_write >= rates.input, "{}", row.id);
+            assert!(rates.cache_write_long >= rates.cache_write, "{}", row.id);
+        }
+    }
+    for (both, each) in parts(&ANY_UNLISTED).into_iter().zip(
+        parts(&OPENAI_UNLISTED)
+            .into_iter()
+            .zip(parts(&ANTHROPIC_UNLISTED)),
+    ) {
+        assert_eq!(both, each.0.max(each.1));
+    }
+    let mut ids: Vec<&str> = TABLE.iter().map(|row| row.id).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), TABLE.len(), "an id is listed twice");
+    assert!(is_snapshot_date(&format!("-{PRICES_OF}")));
+}
+
+/// Only the three providers' own hosts charge, however the egress
+/// writes them; a look-alike is none of them.
+#[test]
+fn a_provider_is_known_by_its_host_alone() {
+    for (destination, provider) in [
+        ("api.openai.com:443", Some(Provider::OpenAi)),
+        ("API.OpenAI.com:443", Some(Provider::OpenAi)),
+        ("api.openai.com.:443", Some(Provider::OpenAi)),
+        ("api.openai.com", Some(Provider::OpenAi)),
+        ("api.anthropic.com:443", Some(Provider::Anthropic)),
+        ("openrouter.ai:443", Some(Provider::OpenRouter)),
+        ("localhost:11434", None),
+        ("openai.com:443", None),
+        ("xapi.openai.com:443", None),
+        ("api.openai.com.example:443", None),
+        ("api.anthropic.co:443", None),
+        ("eu.openrouter.ai:443", None),
+        ("", None),
+    ] {
+        assert_eq!(provider_of(destination), provider, "{destination}");
+    }
+}
+
+/// A model is listed by its id, or its id and a snapshot's date; a name
+/// that only starts like one is unlisted.
+#[test]
+fn a_model_is_listed_by_its_id_or_its_snapshots() {
+    for model in [
+        "gpt-6.2-astra",
+        "gpt-6.2-astra-2026-10-01",
+        "gpt-6.2-astra-20261001",
+    ] {
+        assert_eq!(
+            listed(Provider::OpenAi, model).map(|row| row.id),
+            Some("gpt-6.2-astra"),
+            "{model}"
+        );
+    }
+    for model in [
+        "gpt-6.2-astra-mini",
+        "gpt-6.2-astra-2026-1-01",
+        "gpt-6.2-astra-2026a10a01",
+        "gpt-6.2-astra2026-10-01",
+        "gpt-6.2-astra-2026100",
+        "GPT-6.2-astra",
+        "gpt-6.2",
+        "",
+    ] {
+        assert!(listed(Provider::OpenAi, model).is_none(), "{model}");
+    }
+    // A model is listed under its own provider only.
+    assert!(listed(Provider::Anthropic, "gpt-6.2-astra").is_none());
+    assert!(listed(Provider::OpenAi, "claude-opus-5-5").is_none());
+    assert_eq!(
+        listed(Provider::Anthropic, "claude-opus-5-5-20261101").map(|row| row.id),
+        Some("claude-opus-5-5")
+    );
+    // OpenRouter's calls are never priced by the table, even by a name
+    // it lists.
+    assert!(priced(Provider::OpenRouter, "gpt-6-luna", &input(1)).unlisted);
+}
+
+/// A long prompt is priced long from just past where its provider says,
+/// the cached and written counted in.
+#[test]
+fn a_long_prompt_is_priced_long_past_its_bound() {
+    let cost = |provider, model, used: Used| priced(provider, model, &used).micro_usd;
+    // gpt-6.2-astra: $8 a million, $16 past 272K.
+    assert_eq!(
+        cost(Provider::OpenAi, "gpt-6.2-astra", input(272_000)),
+        2_176_000
+    );
+    assert_eq!(
+        cost(Provider::OpenAi, "gpt-6.2-astra", input(272_001)),
+        4_352_016
+    );
+    // Haiku 5.5: $0.10, and $0.50 past 100K, the cache read counted in.
+    assert_eq!(
+        cost(Provider::Anthropic, "claude-haiku-5-5", input(100_000)),
+        10_000
+    );
+    let read = Used {
+        input: 100_001,
+        cache_read: 100_000,
+        ..Used::default()
+    };
+    // 1 at $0.50 and 100,000 read at $0.05: 0.5 + 5,000, rounded up.
+    assert_eq!(cost(Provider::Anthropic, "claude-haiku-5-5", read), 5_001);
+    // A model with no long price stays at its own.
+    assert_eq!(
+        cost(Provider::OpenAi, "gpt-5.4-nano", input(1_000_000)),
+        200_000
+    );
+}
+
+/// Each part is priced at its own rate, the sum rounded up to a
+/// millionth; counts that don't add up never price input below nothing,
+/// and a count past any bill saturates.
+#[test]
+fn a_call_is_priced_by_its_parts_and_rounded_up() {
+    // gpt-6-luna: $0.10 a million in, so a token is a tenth of a millionth.
+    assert_eq!(
+        priced(Provider::OpenAi, "gpt-6-luna", &input(1)).micro_usd,
+        1
+    );
+    assert_eq!(
+        priced(Provider::OpenAi, "gpt-6-luna", &input(10)).micro_usd,
+        1
+    );
+    assert_eq!(
+        priced(Provider::OpenAi, "gpt-6-luna", &input(11)).micro_usd,
+        2
+    );
+    assert_eq!(
+        priced(Provider::OpenAi, "gpt-6-luna", &input(0)).micro_usd,
+        0
+    );
+    // Cache counts above the input: the uncached part is none.
+    let over = Used {
+        input: 10,
+        cache_read: 1_000_000,
+        ..Used::default()
+    };
+    // Sonnet 5.5's read at $0.10 a million: 100,000 millionths.
+    assert_eq!(
+        priced(Provider::Anthropic, "claude-sonnet-5-5", &over).micro_usd,
+        100_000
+    );
+    let most = Used {
+        input: u64::MAX,
+        output: u64::MAX,
+        ..Used::default()
+    };
+    assert_eq!(priced(Provider::OpenAi, "gpt-7", &most).micro_usd, u64::MAX);
+    // Each part at its own rate: Fable 5.2's $8 in, $0.20 read, $10 and
+    // $16 written, $40 out, a million of each.
+    let each = Used {
+        input: 4_000_000,
+        cache_read: 1_000_000,
+        cache_write: 1_000_000,
+        cache_write_long: 1_000_000,
+        output: 1_000_000,
+    };
+    assert_eq!(
+        priced(Provider::Anthropic, "claude-fable-5-2", &each).micro_usd,
+        usd(8 + 10 + 16 + 40, 200_000)
+    );
+}
+
+/// A stated cost is read from its digits, rounded up to a millionth of a
+/// dollar; what isn't a cost is none.
+#[test]
+fn a_stated_cost_is_read_exactly() {
+    for (cost, micro) in [
+        (json!(0), Some(0)),
+        (json!(0.0), Some(0)),
+        (json!(1), Some(1_000_000)),
+        (json!(0.000_001), Some(1)),
+        (json!(0.000_001_5), Some(2)),
+        (json!(1e-7), Some(1)),
+        (json!(1e-300), Some(1)),
+        (json!(2.5e3), Some(2_500_000_000)),
+        (json!(0.012_345_6), Some(12_346)),
+        (json!(123.456_789), Some(123_456_789)),
+        (json!(1e30), Some(u64::MAX)),
+        (json!(u64::MAX), Some(u64::MAX)),
+        (json!(-0.5), None),
+        (json!(-1), None),
+        (json!("0.5"), None),
+        (json!(null), None),
+    ] {
+        assert_eq!(micro_usd_of(&cost), micro, "{cost}");
+    }
+    let usage = |extra: serde_json::Value| {
+        let mut usage = json!({"cost": 0.25});
+        if let (Some(usage), serde_json::Value::Object(extra)) = (usage.as_object_mut(), extra) {
+            usage.extend(extra);
+        }
+        stated(&usage)
+    };
+    assert_eq!(usage(json!({})), Some(250_000));
+    assert_eq!(usage(json!({"is_byok": false})), Some(250_000));
+    assert_eq!(
+        usage(json!({"is_byok": true, "cost_details": {"upstream_inference_cost": 1.5}})),
+        Some(1_750_000)
+    );
+    assert_eq!(usage(json!({"is_byok": true})), None);
+    assert_eq!(usage(json!({"is_byok": true, "cost_details": {}})), None);
+    assert_eq!(usage(json!({"is_byok": "yes"})), None);
+    assert_eq!(stated(&json!({"is_byok": false})), None);
+}

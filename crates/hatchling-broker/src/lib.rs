@@ -138,6 +138,7 @@ pub mod output_gate;
 pub mod owner;
 pub mod warnings;
 pub use output_gate::{RedactionConfig, Rules, RulesHandle, RulesWorker};
+pub mod prices;
 pub mod probe_memory;
 pub mod prompt_parts;
 pub mod review_queue;

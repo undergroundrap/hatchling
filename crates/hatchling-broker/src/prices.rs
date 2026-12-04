@@ -1,0 +1,543 @@
+//! What a model call costs, at the providers' list prices (WO-066).
+//!
+//! The broker counts each call's cost when it counts its tokens
+//! ([`crate::usage`]), and keeps it with the call, so a later price
+//! change never rewrites what was spent.
+//!
+//! - **`OpenAI` and Anthropic** are priced from the table below, read from
+//!   each provider's pricing page on [`PRICES_OF`], at the standard tier.
+//!   A call's input is priced in parts: what was read from the cache,
+//!   what was written to it, and the rest. A call whose usage doesn't say
+//!   how much was cached is priced at the full input price.
+//! - **A model the table doesn't list** is priced at its provider's
+//!   dearest listed price, and is marked so the owner can be told. A
+//!   missing price never makes a call free.
+//! - **`OpenRouter`** states each call's cost in its reply, and that's what
+//!   is counted. With the owner's own key (BYOK), the provider's bill for
+//!   it is counted too. A reply that doesn't state it is priced at the
+//!   dearest price the table lists.
+//! - **Any other server** is priced at nothing: a local model, or one the
+//!   table can't know. Its tokens are still counted.
+
+/// When the prices below were read, `YYYY-MM-DD`.
+pub const PRICES_OF: &str = "2026-12-04";
+
+/// A provider whose calls cost money.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Provider {
+    /// `OpenAI`'s API, `api.openai.com`.
+    OpenAi,
+    /// Anthropic's API, `api.anthropic.com`.
+    Anthropic,
+    /// `OpenRouter`, `openrouter.ai`, which states each call's cost.
+    OpenRouter,
+}
+
+/// The provider a call to `destination` (`host:port`, as the egress
+/// names it) goes to, when it's one that charges.
+#[must_use]
+pub fn provider_of(destination: &str) -> Option<Provider> {
+    let host = destination
+        .rsplit_once(':')
+        .map_or(destination, |(host, _)| host);
+    let host = host.strip_suffix('.').unwrap_or(host);
+    [
+        ("api.openai.com", Provider::OpenAi),
+        ("api.anthropic.com", Provider::Anthropic),
+        ("openrouter.ai", Provider::OpenRouter),
+    ]
+    .into_iter()
+    .find(|(name, _)| host.eq_ignore_ascii_case(name))
+    .map(|(_, provider)| provider)
+}
+
+/// What one call used, in tokens, as its server reported it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Used {
+    /// All it read, the cached included.
+    pub input: u64,
+    /// What of that was read from the cache.
+    pub cache_read: u64,
+    /// What of that was written to the cache, to keep for the default
+    /// time: `OpenAI`'s 30 minutes, Anthropic's 5.
+    pub cache_write: u64,
+    /// What of that was written to the cache to keep longer: Anthropic's
+    /// hour.
+    pub cache_write_long: u64,
+    /// All it wrote, thinking included.
+    pub output: u64,
+}
+
+/// What a call cost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cost {
+    /// In millionths of a dollar, rounded up.
+    pub micro_usd: u64,
+    /// Whether it was priced at its provider's dearest, for want of its
+    /// own price.
+    pub unlisted: bool,
+}
+
+/// A model's prices, in millionths of a dollar a million tokens: $1.25 is
+/// `1_250_000`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Rates {
+    input: u64,
+    cache_read: u64,
+    cache_write: u64,
+    cache_write_long: u64,
+    output: u64,
+}
+
+/// A listed model: its prices, and those above a prompt's length when
+/// it's priced higher there.
+#[derive(Debug)]
+struct Row {
+    provider: Provider,
+    id: &'static str,
+    rates: Rates,
+    /// Above this many input tokens, the cached and written included,
+    /// the whole call is priced at the second rates.
+    long: Option<(u64, Rates)>,
+}
+
+/// Dollars and cents a million tokens, as millionths of a dollar.
+const fn usd(dollars: u64, millionths: u64) -> u64 {
+    dollars * 1_000_000 + millionths
+}
+
+/// `OpenAI`'s prices: a cache write in place of input; none longer than
+/// the 30 minutes the egress lets a call ask for.
+const fn openai(input: u64, cache_read: u64, cache_write: u64, output: u64) -> Rates {
+    Rates {
+        input,
+        cache_read,
+        cache_write,
+        cache_write_long: cache_write,
+        output,
+    }
+}
+
+/// Anthropic's prices: a 5-minute and an hour's cache write.
+const fn anthropic(
+    input: u64,
+    cache_write: u64,
+    cache_write_long: u64,
+    cache_read: u64,
+    output: u64,
+) -> Rates {
+    Rates {
+        input,
+        cache_read,
+        cache_write,
+        cache_write_long,
+        output,
+    }
+}
+
+/// Where `OpenAI` prices a call as long: above 272K input tokens. Its page
+/// doesn't say how the length is judged, so the whole input counts.
+const OPENAI_LONG: u64 = 272_000;
+
+/// Where Anthropic's Haiku 5.5 prices a call as long: above 100K input
+/// tokens, the cached and written included.
+const HAIKU_LONG: u64 = 100_000;
+
+/// The listed models. `OpenAI`'s are from
+/// `developers.openai.com/api/docs/pricing`; a model without a cache
+/// write price is priced at its input price for one. A pro model has no
+/// cache price, so its cached input is priced as input. Anthropic's are
+/// from `platform.claude.com/docs/en/about-claude/pricing`.
+const TABLE: [Row; 19] = [
+    Row {
+        provider: Provider::OpenAi,
+        id: "gpt-6.2-astra",
+        rates: openai(usd(8, 0), usd(0, 400_000), usd(10, 0), usd(40, 0)),
+        long: Some((
+            OPENAI_LONG,
+            openai(usd(16, 0), usd(0, 800_000), usd(20, 0), usd(60, 0)),
+        )),
+    },
+    Row {
+        provider: Provider::OpenAi,
+        id: "gpt-6.2-sol",
+        rates: openai(usd(2, 0), usd(0, 100_000), usd(2, 500_000), usd(10, 0)),
+        long: Some((
+            OPENAI_LONG,
+            openai(usd(4, 0), usd(0, 200_000), usd(5, 0), usd(15, 0)),
+        )),
+    },
+    Row {
+        provider: Provider::OpenAi,
+        id: "gpt-6-astra",
+        rates: openai(usd(10, 0), usd(1, 0), usd(12, 500_000), usd(50, 0)),
+        long: Some((
+            OPENAI_LONG,
+            openai(usd(20, 0), usd(2, 0), usd(25, 0), usd(75, 0)),
+        )),
+    },
+    Row {
+        provider: Provider::OpenAi,
+        id: "gpt-6.1-sol",
+        rates: openai(usd(2, 0), usd(0, 100_000), usd(2, 500_000), usd(10, 0)),
+        long: Some((
+            OPENAI_LONG,
+            openai(usd(4, 0), usd(0, 200_000), usd(5, 0), usd(15, 0)),
+        )),
+    },
+    Row {
+        provider: Provider::OpenAi,
+        id: "gpt-6.1-terra",
+        rates: openai(usd(1, 0), usd(0, 50_000), usd(1, 250_000), usd(5, 0)),
+        long: Some((
+            OPENAI_LONG,
+            openai(usd(2, 0), usd(0, 100_000), usd(2, 500_000), usd(7, 500_000)),
+        )),
+    },
+    Row {
+        provider: Provider::OpenAi,
+        id: "gpt-6-luna",
+        rates: openai(
+            usd(0, 100_000),
+            usd(0, 10_000),
+            usd(0, 125_000),
+            usd(0, 500_000),
+        ),
+        long: Some((
+            OPENAI_LONG,
+            openai(
+                usd(0, 200_000),
+                usd(0, 20_000),
+                usd(0, 250_000),
+                usd(0, 750_000),
+            ),
+        )),
+    },
+    Row {
+        provider: Provider::OpenAi,
+        id: "gpt-6-sol",
+        rates: openai(usd(2, 0), usd(0, 200_000), usd(2, 500_000), usd(10, 0)),
+        long: Some((
+            OPENAI_LONG,
+            openai(usd(4, 0), usd(0, 400_000), usd(5, 0), usd(15, 0)),
+        )),
+    },
+    Row {
+        provider: Provider::OpenAi,
+        id: "gpt-5.6-sol",
+        rates: openai(usd(5, 0), usd(0, 500_000), usd(6, 250_000), usd(30, 0)),
+        long: Some((
+            OPENAI_LONG,
+            openai(usd(10, 0), usd(1, 0), usd(12, 500_000), usd(45, 0)),
+        )),
+    },
+    Row {
+        provider: Provider::OpenAi,
+        id: "gpt-5.6-terra",
+        rates: openai(usd(2, 0), usd(0, 200_000), usd(2, 500_000), usd(12, 0)),
+        long: Some((
+            OPENAI_LONG,
+            openai(usd(4, 0), usd(0, 400_000), usd(5, 0), usd(18, 0)),
+        )),
+    },
+    Row {
+        provider: Provider::OpenAi,
+        id: "gpt-5.6-luna",
+        rates: openai(
+            usd(0, 200_000),
+            usd(0, 20_000),
+            usd(0, 250_000),
+            usd(1, 200_000),
+        ),
+        long: Some((
+            OPENAI_LONG,
+            openai(
+                usd(0, 400_000),
+                usd(0, 40_000),
+                usd(0, 500_000),
+                usd(1, 800_000),
+            ),
+        )),
+    },
+    Row {
+        provider: Provider::OpenAi,
+        id: "gpt-5.5",
+        rates: openai(usd(5, 0), usd(0, 500_000), usd(5, 0), usd(30, 0)),
+        long: Some((
+            OPENAI_LONG,
+            openai(usd(10, 0), usd(1, 0), usd(10, 0), usd(45, 0)),
+        )),
+    },
+    Row {
+        provider: Provider::OpenAi,
+        id: "gpt-5.5-pro",
+        rates: openai(usd(30, 0), usd(30, 0), usd(30, 0), usd(180, 0)),
+        long: Some((
+            OPENAI_LONG,
+            openai(usd(60, 0), usd(60, 0), usd(60, 0), usd(270, 0)),
+        )),
+    },
+    Row {
+        provider: Provider::OpenAi,
+        id: "gpt-5.4",
+        rates: openai(
+            usd(2, 500_000),
+            usd(0, 250_000),
+            usd(2, 500_000),
+            usd(15, 0),
+        ),
+        long: Some((
+            OPENAI_LONG,
+            openai(usd(5, 0), usd(0, 500_000), usd(5, 0), usd(22, 500_000)),
+        )),
+    },
+    Row {
+        provider: Provider::OpenAi,
+        id: "gpt-5.4-mini",
+        rates: openai(
+            usd(0, 750_000),
+            usd(0, 75_000),
+            usd(0, 750_000),
+            usd(4, 500_000),
+        ),
+        long: None,
+    },
+    Row {
+        provider: Provider::OpenAi,
+        id: "gpt-5.4-nano",
+        rates: openai(
+            usd(0, 200_000),
+            usd(0, 20_000),
+            usd(0, 200_000),
+            usd(1, 250_000),
+        ),
+        long: None,
+    },
+    Row {
+        provider: Provider::Anthropic,
+        id: "claude-fable-5-2",
+        rates: anthropic(
+            usd(8, 0),
+            usd(10, 0),
+            usd(16, 0),
+            usd(0, 200_000),
+            usd(40, 0),
+        ),
+        long: None,
+    },
+    Row {
+        provider: Provider::Anthropic,
+        id: "claude-opus-5-5",
+        rates: anthropic(usd(4, 0), usd(5, 0), usd(8, 0), usd(0, 200_000), usd(20, 0)),
+        long: None,
+    },
+    Row {
+        provider: Provider::Anthropic,
+        id: "claude-sonnet-5-5",
+        rates: anthropic(
+            usd(2, 0),
+            usd(2, 500_000),
+            usd(4, 0),
+            usd(0, 100_000),
+            usd(10, 0),
+        ),
+        long: None,
+    },
+    Row {
+        provider: Provider::Anthropic,
+        id: "claude-haiku-5-5",
+        rates: anthropic(
+            usd(0, 100_000),
+            usd(0, 125_000),
+            usd(0, 200_000),
+            usd(0, 10_000),
+            usd(0, 500_000),
+        ),
+        long: Some((
+            HAIKU_LONG,
+            anthropic(
+                usd(0, 500_000),
+                usd(0, 625_000),
+                usd(1, 0),
+                usd(0, 50_000),
+                usd(2, 500_000),
+            ),
+        )),
+    },
+];
+
+/// The price of an `OpenAI` model the table doesn't list: the dearest of
+/// each part the table lists, long or not (a pro model's).
+const OPENAI_UNLISTED: Rates = openai(usd(60, 0), usd(60, 0), usd(60, 0), usd(270, 0));
+
+/// The price of an Anthropic model the table doesn't list: the dearest of
+/// each part on its page for a model it still serves, which takes in
+/// Fable 5.1's and Fable 5's, listed there without their ids.
+const ANTHROPIC_UNLISTED: Rates = anthropic(
+    usd(10, 0),
+    usd(12, 500_000),
+    usd(20, 0),
+    usd(1, 0),
+    usd(50, 0),
+);
+
+/// The price of an `OpenRouter` call that doesn't state its cost: the
+/// dearest of both, part by part. Each of `OpenAI`'s parts is the dearer
+/// today, and a test holds that to the two prices above.
+const ANY_UNLISTED: Rates = OPENAI_UNLISTED;
+
+/// What `used` cost on `provider`'s `model`, at the table's prices.
+///
+/// The model is as its server named it. `OpenRouter`'s calls are priced
+/// by [`stated`]; one that doesn't state its cost is priced here, at the
+/// dearest the table lists.
+#[must_use]
+pub fn priced(provider: Provider, model: &str, used: &Used) -> Cost {
+    let unlisted = match provider {
+        Provider::OpenAi => OPENAI_UNLISTED,
+        Provider::Anthropic => ANTHROPIC_UNLISTED,
+        Provider::OpenRouter => ANY_UNLISTED,
+    };
+    // No row is `OpenRouter`'s, so its calls are never priced as listed.
+    let Some(row) = listed(provider, model) else {
+        return Cost {
+            micro_usd: charge(&unlisted, used),
+            unlisted: true,
+        };
+    };
+    let rates = match row.long {
+        Some((above, long)) if used.input > above => long,
+        _ => row.rates,
+    };
+    Cost {
+        micro_usd: charge(&rates, used),
+        unlisted: false,
+    }
+}
+
+/// `provider`'s row for `model`: by its id, or its id and a date, as a
+/// provider names a model's snapshot (`gpt-6.2-astra-2026-10-01`,
+/// `claude-opus-5-5-20261101`).
+fn listed(provider: Provider, model: &str) -> Option<&'static Row> {
+    let undated = [11, 9].into_iter().find_map(|len| {
+        let at = model.len().checked_sub(len)?;
+        let (id, date) = (model.get(..at)?, model.get(at..)?);
+        is_snapshot_date(date).then_some(id)
+    });
+    TABLE.iter().find(|row| {
+        row.provider == provider && (row.id == model || undated.is_some_and(|id| row.id == id))
+    })
+}
+
+/// Whether `date` is `-YYYY-MM-DD` or `-YYYYMMDD`.
+fn is_snapshot_date(date: &str) -> bool {
+    let Some(date) = date.strip_prefix('-') else {
+        return false;
+    };
+    match date.len() {
+        10 => date.char_indices().all(|(at, c)| {
+            if at == 4 || at == 7 {
+                c == '-'
+            } else {
+                c.is_ascii_digit()
+            }
+        }),
+        8 => date.chars().all(|c| c.is_ascii_digit()),
+        _ => false,
+    }
+}
+
+/// What `used` costs at `rates`, in millionths of a dollar, rounded up.
+fn charge(rates: &Rates, used: &Used) -> u64 {
+    let uncached = used
+        .input
+        .saturating_sub(used.cache_read)
+        .saturating_sub(used.cache_write)
+        .saturating_sub(used.cache_write_long);
+    let parts = [
+        (uncached, rates.input),
+        (used.cache_read, rates.cache_read),
+        (used.cache_write, rates.cache_write),
+        (used.cache_write_long, rates.cache_write_long),
+        (used.output, rates.output),
+    ];
+    let millionths = parts
+        .into_iter()
+        .map(|(tokens, rate)| u128::from(tokens) * u128::from(rate))
+        .fold(0_u128, u128::saturating_add);
+    u64::try_from(millionths.div_ceil(1_000_000)).unwrap_or(u64::MAX)
+}
+
+/// What an `OpenRouter` reply's `usage` says the call cost.
+///
+/// In millionths of a dollar, rounded up: its `cost`, and with the
+/// owner's own key (`is_byok`), the provider's
+/// `cost_details.upstream_inference_cost` as well. `None` when it doesn't
+/// say, or says what isn't a cost.
+#[must_use]
+pub fn stated(usage: &serde_json::Value) -> Option<u64> {
+    let cost = micro_usd_of(usage.get("cost")?)?;
+    match usage.get("is_byok") {
+        None | Some(serde_json::Value::Bool(false)) => Some(cost),
+        Some(serde_json::Value::Bool(true)) => {
+            let upstream = usage.get("cost_details")?.get("upstream_inference_cost")?;
+            Some(cost.saturating_add(micro_usd_of(upstream)?))
+        }
+        Some(_) => None,
+    }
+}
+
+/// A number of dollars, as millionths of one, rounded up; read from its
+/// decimal digits, so no float rounds it. `None` for what isn't a
+/// number, or is below nothing.
+fn micro_usd_of(value: &serde_json::Value) -> Option<u64> {
+    let serde_json::Value::Number(number) = value else {
+        return None;
+    };
+    let text = number.to_string();
+    if text.starts_with('-') {
+        return None;
+    }
+    let (mantissa, exponent) = match text.split_once(['e', 'E']) {
+        Some((mantissa, exponent)) => (mantissa, exponent.parse::<i64>().ok()?),
+        None => (text.as_str(), 0),
+    };
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    if !whole
+        .chars()
+        .chain(fraction.chars())
+        .all(|c| c.is_ascii_digit())
+    {
+        return None;
+    }
+    let digits = format!("{whole}{fraction}");
+    let digits = digits.trim_start_matches('0');
+    if digits.is_empty() {
+        return Some(0);
+    }
+    // The value is `digits` × 10^scale millionths.
+    let scale = exponent
+        .checked_add(6)?
+        .checked_sub(i64::try_from(fraction.len()).ok()?)?;
+    let Ok(significand) = digits.parse::<u128>() else {
+        // Past 38 digits: far more than any cost.
+        return Some(u64::MAX);
+    };
+    let micro = if scale >= 0 {
+        u32::try_from(scale)
+            .ok()
+            .and_then(|scale| 10_u128.checked_pow(scale))
+            .and_then(|power| significand.checked_mul(power))
+            .unwrap_or(u128::MAX)
+    } else {
+        u32::try_from(scale.unsigned_abs())
+            .ok()
+            .and_then(|scale| 10_u128.checked_pow(scale))
+            .map_or(1, |power| significand.div_ceil(power))
+    };
+    Some(u64::try_from(micro).unwrap_or(u64::MAX))
+}
+
+#[cfg(test)]
+#[path = "prices_tests.rs"]
+mod tests;
