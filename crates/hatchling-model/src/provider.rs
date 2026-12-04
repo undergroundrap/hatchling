@@ -677,6 +677,20 @@ impl<T: Transport> ChatCompletionsProvider<T> {
             .map_err(Error::Transport)
     }
 
+    /// Whether a task's requests ask for the prompt to be cached (#996):
+    /// only `OpenRouter`'s, and only for an Anthropic model. Its models
+    /// cache a prompt only when the request marks it, and `OpenRouter`
+    /// takes one mark at the top level for the whole conversation. Its
+    /// docs say nothing of that mark for other models, and `OpenAI`'s and
+    /// most others cache without one.
+    fn marks_cache(&self) -> bool {
+        let model = self.model.strip_prefix('~').unwrap_or(&self.model);
+        self.endpoint.destination().eq_ignore_ascii_case(OPENROUTER)
+            && model
+                .get(.."anthropic/".len())
+                .is_some_and(|vendor| vendor.eq_ignore_ascii_case("anthropic/"))
+    }
+
     /// Builds the chat-completions request JSON from loop history.
     fn request_body(
         &self,
@@ -704,6 +718,11 @@ impl<T: Transport> ChatCompletionsProvider<T> {
                 })
                 .collect();
             fields.insert(String::from("tools"), Value::Array(defs));
+        }
+        if self.marks_cache() {
+            // The conversation so far, cached through its last part: each
+            // call of a run reads the one before it from the cache.
+            fields.insert(String::from("cache_control"), json!({"type": "ephemeral"}));
         }
         self.bound(&mut fields);
         if self.streams() {
@@ -1289,6 +1308,87 @@ mod tests {
                     "{endpoint}"
                 );
             }
+        }
+    }
+
+    /// The cache mark on a task's request and on the probe's, from
+    /// `endpoint` and `model`.
+    fn cache_marks(endpoint: &str, model: &str) -> [Option<Value>; 2] {
+        let provider = ChatCompletionsProvider::new(
+            ProviderConfig {
+                endpoint: String::from(endpoint),
+                model: String::from(model),
+                bearer: Some(String::from("surrogate-token")),
+                context_window: None,
+            },
+            Canned::ok(&text_reply("done")),
+        )
+        .unwrap();
+        let mark = |provider: &ChatCompletionsProvider<Canned>| {
+            let body: Value =
+                serde_json::from_slice(&provider.transport.seen().unwrap().body).unwrap();
+            body.get("cache_control").cloned()
+        };
+        let _ = provider.verify_capabilities();
+        let probe = mark(&provider);
+        let _ = provider
+            .next_action(&[Message::User(String::from("hi"))], &no_tools())
+            .unwrap();
+        [mark(&provider), probe]
+    }
+
+    #[test]
+    fn only_an_anthropic_model_through_openrouter_is_asked_to_cache() {
+        let marked = Some(json!({"type": "ephemeral"}));
+        for (endpoint, model) in [
+            (
+                "https://openrouter.ai/api/v1",
+                "anthropic/claude-sonnet-5.5",
+            ),
+            (
+                "https://OpenRouter.AI:443/api/v1",
+                "Anthropic/claude-haiku-5.5",
+            ),
+            (
+                "https://openrouter.ai/api/v1",
+                "~anthropic/claude-sonnet-latest",
+            ),
+        ] {
+            // A task's request is marked; the probe, asked once, isn't.
+            assert_eq!(
+                cache_marks(endpoint, model),
+                [marked.clone(), None],
+                "{model}"
+            );
+        }
+        for (endpoint, model) in [
+            ("https://openrouter.ai/api/v1", "openai/gpt-5.5"),
+            (
+                "https://openrouter.ai/api/v1",
+                "nvidia/nemotron-3.5-super-vl:free",
+            ),
+            ("https://openrouter.ai/api/v1", "anthropic"),
+            ("https://openrouter.ai/api/v1", "~anthropic"),
+            ("https://openrouter.ai/api/v1", "x-anthropic/claude"),
+            (
+                "https://openrouter.ai.example.com/api/v1",
+                "anthropic/claude-sonnet-5.5",
+            ),
+            (
+                "https://openrouter.ai:8443/api/v1",
+                "anthropic/claude-sonnet-5.5",
+            ),
+            (
+                "https://models.example.com/v1",
+                "anthropic/claude-sonnet-5.5",
+            ),
+            ("http://localhost:11434/v1", "anthropic/claude-sonnet-5.5"),
+        ] {
+            assert_eq!(
+                cache_marks(endpoint, model),
+                [None, None],
+                "{endpoint} {model}"
+            );
         }
     }
 
