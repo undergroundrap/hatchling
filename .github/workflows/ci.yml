@@ -58,6 +58,18 @@ jobs:
           toolchain: ${{ matrix.toolchain }}
           components: rustfmt, clippy
 
+      # The dependencies' build output, kept from main: cargo's registry
+      # and the dependencies in target/, not this workspace's own crates,
+      # which build from this tree every run. The key is the toolchain,
+      # the lockfile and the job, so a change to any starts afresh. The
+      # threat is a poisoned build: only a run on main saves it, so a pull
+      # request reads main's and can't change what main reads. A release
+      # builds without it.
+      - name: Keep the dependencies' build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
       # cargo-deny 0.20.2 needs rustc 1.88+ to *build*, so it cannot be
       # compiled in the MSRV job. Install the prebuilt release binary
       # instead: version-pinned, toolchain-independent, and fast.
@@ -65,6 +77,13 @@ jobs:
         uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: cargo-deny@0.20.2
+
+      # The gate runs its tests under cargo-nextest, prebuilt and pinned as
+      # cargo-deny is.
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-nextest@0.9.152
 
       # The hatchling-dev unit tests exercise the real
       # `cargo mutants --version` shell-out in one test

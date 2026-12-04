@@ -1810,6 +1810,8 @@ struct Args {
     skips: Vec<String>,
     exact: bool,
     list: bool,
+    /// Only the ignored checks: there are none.
+    ignored: bool,
 }
 
 impl Args {
@@ -1819,6 +1821,7 @@ impl Args {
             match arg.as_str() {
                 "--exact" => parsed.exact = true,
                 "--list" => parsed.list = true,
+                "--ignored" => parsed.ignored = true,
                 "--skip" => parsed.skips.extend(args.next()),
                 "--test-threads" | "--color" | "--format" | "--logfile" | "--shuffle-seed"
                 | "-Z" => {
@@ -1853,9 +1856,11 @@ impl Args {
 /// Writes only to stderr: stdout is the probes' report channel.
 fn main() -> ExitCode {
     let args = Args::parse(std::env::args().skip(1));
+    // No check is ignored, so asking for the ignored ones selects none:
+    // cargo-nextest lists them apart, and would skip all of them otherwise.
     let selected: Vec<&Check> = CHECKS
         .iter()
-        .filter(|(name, _)| args.selects(name))
+        .filter(|(name, _)| !args.ignored && args.selects(name))
         .collect();
     if args.list {
         // No cell runs under --list, so stdout is free for the listing.
