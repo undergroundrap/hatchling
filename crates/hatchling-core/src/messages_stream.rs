@@ -82,22 +82,30 @@ pub fn assemble(body: &[u8]) -> Result<Value, StreamError> {
     reply.finish()
 }
 
-/// The JSON reply a stream makes in either shape: a chat-completions
-/// stream ([`crate::chat_stream::assemble`]), or else a Messages one.
+/// The JSON reply a stream makes in any of its shapes: a Responses
+/// stream ([`crate::responses_stream::assemble`], slice 3), a
+/// chat-completions one ([`crate::chat_stream::assemble`]), or a Messages
+/// one.
 ///
-/// A stream of one shape never goes back together as the other: a
-/// chat-completions chunk names no `type`, and a Messages stream as the
-/// API sends it has neither `[DONE]` nor a choice's finish reason. `None`
-/// when it goes
-/// back together as neither.
+/// A stream of one shape never goes back together as another:
+/// - a chat-completions chunk names no `type`;
+/// - a Messages stream as the API sends it has neither `[DONE]` nor a
+///   choice's finish reason;
+/// - only a Responses stream ends with `response.completed` or
+///   `response.incomplete`.
+///
+/// A Responses stream is tried first: one that also ends with `[DONE]`
+/// would go back together as a chat reply with nothing in it. `None` when
+/// it goes back together as none.
 ///
 /// For a reader that counts or keeps a reply whatever its provider (the
-/// broker's usage and its trace). The egress scrub reads both ways, each
+/// broker's usage and its trace). The egress scrub reads every way, each
 /// whole, not this.
 #[must_use]
 pub fn assemble_either(body: &[u8]) -> Option<Value> {
-    crate::chat_stream::assemble(body)
+    crate::responses_stream::assemble(body)
         .ok()
+        .or_else(|| crate::chat_stream::assemble(body).ok())
         .or_else(|| assemble(body).ok())
 }
 

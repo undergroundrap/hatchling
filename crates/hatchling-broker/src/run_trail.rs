@@ -216,9 +216,9 @@ impl Trail {
         }
         if let Some((recorder, _)) = &mut self.trace {
             // A streamed reply is kept put back together, as the one JSON
-            // reply it makes, about a fiftieth of its bytes, in either
-            // shape (WO-066); one that won't go back together is kept as
-            // it came (WO-064).
+            // reply it makes, about a fiftieth of its bytes, in any shape
+            // (WO-066); one that won't go back together is kept as it
+            // came (WO-064).
             let whole = reply
                 .filter(|reply| hatchling_model::stream::is_stream(&reply.body))
                 .and_then(|reply| hatchling_core::messages_stream::assemble_either(&reply.body))
@@ -2274,8 +2274,21 @@ event: message_stop
 data: {"type":"message_stop"}
 
 "#;
+        let responses: &[u8] = br#"event: response.output_item.added
+data: {"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"msg_1","role":"assistant","content":[]}}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","output_index":0,"item_id":"msg_1","content_index":0,"delta":"hi"}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","output_index":0,"item":{"type":"message","id":"msg_1","role":"assistant","content":[{"type":"output_text","text":"hi"}]}}
+
+event: response.completed
+data: {"type":"response.completed","response":{"id":"resp_1","model":"gpt-x","status":"completed","output":[]}}
+
+"#;
         let mut trail = Trail::new(None, "run", "cell").tracing(true, 500);
-        for body in [streamed, broken, whole, messages] {
+        for body in [streamed, broken, whole, messages, responses] {
             trail.traced(&request, Some(&reply(body)), 501, 502);
         }
         let (_, _, _, recorder) = trail.take_trace().unwrap();
@@ -2296,5 +2309,12 @@ data: {"type":"message_stop"}
             hatchling_core::messages_stream::assemble(messages).unwrap()
         );
         assert_eq!(fourth.pointer("/content/0/text").unwrap(), "hi");
+        // And a Responses one (slice 3).
+        let fifth: serde_json::Value = serde_json::from_slice(kept(4)).unwrap();
+        assert_eq!(
+            fifth,
+            hatchling_core::responses_stream::assemble(responses).unwrap()
+        );
+        assert_eq!(fifth.pointer("/output/0/content/0/text").unwrap(), "hi");
     }
 }
