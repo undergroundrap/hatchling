@@ -4106,6 +4106,51 @@ mod gate_scope_tests {
         std::fs::remove_dir_all(&usage).unwrap();
     }
 
+    /// The egress saying a call was sent whole tells the chat nothing of
+    /// what its model wrote: only a stream's events are an estimate of it
+    /// (WO-066).
+    #[test]
+    fn a_call_said_sent_is_no_estimate_of_what_was_written() {
+        use std::sync::Arc;
+        let app = Arc::new(crate::app_stream::AppStream::default());
+        let bus = Arc::new(crate::api_stream::Bus::starting_at(1));
+        app.attach(Arc::clone(&bus));
+        let mut trail = crate::run_trail::Trail::new(None, "run", "cell")
+            .of_chat(true)
+            .telling(app);
+        let request = EgressRequest {
+            method: String::from("POST"),
+            destination: String::from("localhost:11434"),
+            path: String::from("/v1/chat/completions"),
+            headers: Vec::new(),
+            body: Vec::new(),
+            surrogate_b64: String::new(),
+        };
+        let estimates = || {
+            bus.after(None)
+                .into_iter()
+                .filter(|event| {
+                    matches!(
+                        event.body,
+                        hatchling_core::ui::UiEventBody::AgentStep {
+                            estimated: true,
+                            ..
+                        }
+                    )
+                })
+                .count()
+        };
+        for (said, sent, told) in [(vec![0], Some(0), 0), (vec![0, 4], Some(4), 1)] {
+            let path = CutPath {
+                said,
+                refusal: Refusal::ended(),
+            };
+            let (forwarded, heard) = forward_told(&path, 1000, &request, true, &mut trail);
+            assert!(forwarded.is_err());
+            assert_eq!((heard, estimates()), (sent, told));
+        }
+    }
+
     /// What a paid call cut off is counted as reading is held to the run's
     /// budget: a run whose paid calls keep breaking off is refused at it
     /// (WO-066).
