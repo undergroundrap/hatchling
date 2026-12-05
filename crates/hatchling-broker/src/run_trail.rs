@@ -409,21 +409,36 @@ impl Trail {
         Some(budget)
     }
 
-    /// Why the owner's usage limits hold back a counted call about to go
-    /// at `now` (Unix seconds), to a provider that charges when `paid`, if
-    /// they do: the call is refused, and noted as a model call refused when
-    /// it's a `model_call` (an embedding isn't one).
-    pub fn over_limit(
+    /// Whether the owner's usage limits let `request`, a counted call
+    /// about to go at `now` (Unix seconds), to a provider that charges when
+    /// `paid`, go ([`crate::usage::admit`]): its estimate is held against
+    /// them until what's returned is dropped, once it's counted. Or why
+    /// they hold it back: it's refused, and noted as a model call refused
+    /// when it's a `model_call` (an embedding isn't one).
+    ///
+    /// # Errors
+    ///
+    /// Why it's held back.
+    pub fn admit(
         &mut self,
+        request: &hatchling_egress::EgressRequest,
         now: i64,
         paid: bool,
         model_call: bool,
-    ) -> Option<crate::usage::Held> {
-        let reached = crate::usage::reached(&self.usage, now, paid)?;
-        if model_call {
-            self.model_calls_refused = self.model_calls_refused.saturating_add(1);
-        }
-        Some(reached)
+    ) -> Result<crate::usage::Admitted, crate::usage::Held> {
+        let estimate = crate::usage::Sent::of(
+            &request.destination,
+            &request.method,
+            &request.path,
+            &request.body,
+        )
+        .map(|sent| sent.estimate(now))
+        .unwrap_or_default();
+        crate::usage::admit(&self.usage, now, paid, &estimate).inspect_err(|_| {
+            if model_call {
+                self.model_calls_refused = self.model_calls_refused.saturating_add(1);
+            }
+        })
     }
 
     /// Counts `request`, sent whole and then cut off or failed before its
@@ -1661,6 +1676,49 @@ mod tests {
         );
     }
 
+    /// A call let go holds its estimate against the owner's limits until
+    /// what holds it is dropped (WO-066): another call that would take the
+    /// calls in flight to a limit is refused, noted as a model call
+    /// refused, and goes once the first has ended.
+    #[test]
+    fn a_trails_call_in_flight_holds_the_next_back_until_it_ends() {
+        let usage =
+            std::env::temp_dir().join(format!("hatchling-trail-flight-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&usage);
+        crate::usage::set_limits(
+            &usage,
+            &hatchling_core::ui::UsageLimits {
+                daily_tokens: Some(100),
+                ..hatchling_core::ui::UsageLimits::default()
+            },
+        )
+        .unwrap();
+        let mut trail = Trail::new(None, "session-1", "run-1").counting_in(&usage);
+        let now = hatchling_scheduler::Timestamp::now().as_second();
+        let request = hatchling_egress::EgressRequest {
+            method: s("POST"),
+            destination: s("localhost:11434"),
+            path: s("/v1/chat/completions"),
+            headers: Vec::new(),
+            body: br#"{"model":"gemma4:12b","max_tokens":90}"#.to_vec(),
+            surrogate_b64: String::new(),
+        };
+        let first = trail.admit(&request, now, false, true).unwrap();
+        let held = trail.admit(&request, now, false, true).unwrap_err();
+        assert!(matches!(held, crate::usage::Held::InFlight(_)), "{held:?}");
+        drop(first);
+        let second = trail.admit(&request, now, false, true).unwrap();
+        drop(second);
+        assert!(matches!(
+            trail.summary(),
+            Some(SubagentEvent::RunSummary {
+                model_calls_refused: 1,
+                ..
+            })
+        ));
+        let _ = std::fs::remove_dir_all(&usage);
+    }
+
     /// A model call answered is counted in the usage directory and the
     /// trail; past the owner's limit, the next is refused and noted.
     #[test]
@@ -1670,7 +1728,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&usage);
         let mut trail = Trail::new(None, "session-1", "run-1").counting_in(&usage);
         let now = hatchling_scheduler::Timestamp::now().as_second();
-        assert_eq!(trail.over_limit(now, false, true), None, "no limit set");
         let request = hatchling_egress::EgressRequest {
             method: s("POST"),
             destination: s("localhost:11434"),
@@ -1679,6 +1736,10 @@ mod tests {
             body: Vec::new(),
             surrogate_b64: String::new(),
         };
+        assert!(
+            trail.admit(&request, now, false, true).is_ok(),
+            "no limit set"
+        );
         let reply = |status| hatchling_egress::EgressResponse {
             status,
             headers: Vec::new(),
@@ -1696,7 +1757,8 @@ mod tests {
         .unwrap();
         assert_eq!(
             trail
-                .over_limit(now, false, true)
+                .admit(&request, now, false, true)
+                .err()
                 .and_then(crate::usage::Held::limit)
                 .map(|reached| reached.spent),
             Some(42)
@@ -1706,7 +1768,7 @@ mod tests {
         std::fs::write(&limits, "not json").unwrap();
         let mut unread = Trail::new(None, "session-1", "run-3").counting_in(&usage);
         assert_eq!(
-            unread.over_limit(now, false, true),
+            unread.admit(&request, now, false, true).err(),
             Some(crate::usage::Held::Unreadable)
         );
         assert!(unread.summary().is_some());
@@ -1720,7 +1782,7 @@ mod tests {
         .unwrap();
         // An embedding refused is refused, and isn't a model call refused.
         let mut other = Trail::new(None, "session-1", "run-2").counting_in(&usage);
-        assert!(other.over_limit(now, false, false).is_some());
+        assert!(other.admit(&request, now, false, false).is_err());
         assert_eq!(other.summary(), None);
         assert_eq!(
             trail.summary(),

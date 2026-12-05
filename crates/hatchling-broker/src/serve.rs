@@ -1596,38 +1596,43 @@ pub(crate) fn destination_to_secret_name(destination: &str) -> String {
 }
 
 /// Why `request`, about to go at `now`, is held back, if it is: the
-/// owner's usage limit reached, for a counted call (a spend limit only for
-/// one to a provider that charges); the run's token budget spent, for a
-/// model call; or a paid counted call that asks for what its count
-/// wouldn't see (WO-066). Each is logged.
+/// owner's usage limit reached, or one the calls in flight may reach, for
+/// a counted call (a spend limit only for one to a provider that charges);
+/// the run's token budget spent, for a model call; or a paid counted call
+/// that asks for what its count wouldn't see (WO-066). Each is logged.
+///
+/// Let go, a counted call's estimate is held against the owner's limits
+/// until what's returned is dropped, once it's counted
+/// ([`crate::usage::admit`]).
 fn held_back(
     trail: &mut crate::run_trail::Trail,
     cell_id: &CellId,
     request: &EgressRequest,
     now: i64,
-) -> Option<EgressVerdict> {
+) -> Result<Option<crate::usage::Admitted>, EgressVerdict> {
     let (method, path, destination) = (&request.method, &request.path, &request.destination);
     let counted = crate::usage::is_counted(method, path);
     let model_call = crate::usage::is_model_call(method, path);
     let paid = crate::prices::provider_of(destination).is_some();
-    if let Some(reached) = counted
-        .then(|| trail.over_limit(now, paid, model_call))
-        .flatten()
-    {
-        tracing::warn!(
-            cell_id = %cell_id,
-            held = ?reached,
-            "model call refused: the owner's usage limits hold it back"
-        );
-        return Some(EgressVerdict::OverLimit);
-    }
+    let admitted = match counted.then(|| trail.admit(request, now, paid, model_call)) {
+        Some(Err(reached)) => {
+            tracing::warn!(
+                cell_id = %cell_id,
+                held = ?reached,
+                "model call refused: the owner's usage limits hold it back"
+            );
+            return Err(EgressVerdict::OverLimit);
+        }
+        Some(Ok(admitted)) => Some(admitted),
+        None => None,
+    };
     if let Some(budget) = model_call.then(|| trail.over_budget()).flatten() {
         tracing::warn!(
             cell_id = %cell_id,
             budget,
             "model call refused: the run's token budget is spent"
         );
-        return Some(EgressVerdict::OverLimit);
+        return Err(EgressVerdict::OverLimit);
     }
     if let Some(reason) = (paid && counted)
         .then(|| crate::metered::check(path, &request.body).err())
@@ -1639,9 +1644,9 @@ fn held_back(
             reason,
             "egress request refused: a paid model call asks for what isn't counted"
         );
-        return Some(EgressVerdict::Policy);
+        return Err(EgressVerdict::Policy);
     }
-    None
+    Ok(admitted)
 }
 
 /// Forwards `request` through `proxy`, a chat's model call when
@@ -1777,19 +1782,23 @@ pub(crate) fn handle_egress_op(
                 surrogate_b64: surrogate_b64.clone(),
             };
             let now = hatchling_scheduler::Timestamp::now().as_second();
-            if let Some(verdict) = held_back(trail, cell_id, &request, now) {
-                crate::machine::decided(cell_id.as_str(), destination, verdict);
-                return Ok(EgressResult::Denied);
-            }
+            // Held against the owner's limits until it's counted, below.
+            let admitted = match held_back(trail, cell_id, &request, now) {
+                Ok(admitted) => admitted,
+                Err(verdict) => {
+                    crate::machine::decided(cell_id.as_str(), destination, verdict);
+                    return Ok(EgressResult::Denied);
+                }
+            };
             let model_call = crate::usage::is_model_call(method, path);
             let (forwarded, sent) = forward_told(proxy, peer_uid, &request, model_call, trail);
             crate::machine::decided(cell_id.as_str(), destination, egress_verdict(&forwarded));
             let ended = hatchling_scheduler::Timestamp::now().as_second();
-            match forwarded {
+            let reply = match forwarded {
                 Ok(response) => {
                     trail.traced(&request, Some(&response), now, ended);
                     trail.count(&request, &response, ended);
-                    Ok(ok_reply(response, pages))
+                    ok_reply(response, pages)
                 }
                 Err(refusal) => {
                     trail.traced(&request, None, now, ended);
@@ -1800,9 +1809,12 @@ pub(crate) fn handle_egress_op(
                         let run_ended = refusal.kind == RefusalKind::Ended;
                         trail.cut_off(&request, events, ended, run_ended);
                     }
-                    Ok(refused_reply(&refusal, cell_id, &request))
+                    refused_reply(&refusal, cell_id, &request)
                 }
-            }
+            };
+            // Counted: its estimate is let go.
+            drop(admitted);
+            Ok(reply)
         }
     }
 }
@@ -4110,6 +4122,108 @@ mod gate_scope_tests {
             "{days}"
         );
         assert!(days.contains(r#""in":1000,"out":50,"cut":true}"#), "{days}");
+        std::fs::remove_dir_all(&usage).unwrap();
+    }
+
+    /// A path that, while the call it forwards is in flight, asks whether
+    /// another like it may go, and keeps what it was told; then the call
+    /// breaks off, sent whole.
+    struct HoldPath {
+        usage: std::path::PathBuf,
+        told: Mutex<Option<crate::usage::Held>>,
+    }
+
+    impl EgressPath for HoldPath {
+        fn mint(&self, _: u32, _: &str, _: u64) -> Result<String, Refusal> {
+            Ok(String::from("s"))
+        }
+
+        fn forward_watched(
+            &self,
+            _: u32,
+            request: &EgressRequest,
+            progress: &dyn Fn(u64),
+        ) -> Result<hatchling_egress::EgressResponse, Refusal> {
+            progress(0);
+            let now = hatchling_scheduler::Timestamp::now().as_second();
+            let estimate = crate::usage::Sent::of(
+                &request.destination,
+                &request.method,
+                &request.path,
+                &request.body,
+            )
+            .unwrap()
+            .estimate(now);
+            *self.told.lock().unwrap() =
+                crate::usage::admit(&self.usage, now, true, &estimate).err();
+            Err(Refusal::failed("broke off"))
+        }
+    }
+
+    /// A call the egress lets go holds its estimate against the owner's
+    /// limits while it's in flight (WO-066): another that would take what's
+    /// in flight to a limit is held back, and once the call is counted its
+    /// estimate is let go.
+    #[test]
+    fn a_call_in_flight_through_the_egress_holds_the_next_back() {
+        let usage =
+            std::env::temp_dir().join(format!("hatchling-serve-hold-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&usage);
+        // $2 a day: a call to opus-5-5 that says no most may cost $2.63.
+        crate::usage::set_limits(
+            &usage,
+            &hatchling_core::ui::UsageLimits {
+                daily_spend_micro_usd: Some(2_000_000),
+                ..hatchling_core::ui::UsageLimits::default()
+            },
+        )
+        .unwrap();
+        let mut trail =
+            crate::run_trail::Trail::new(None, "session", "cell-cut-4a4").counting_in(&usage);
+        let path = HoldPath {
+            usage: usage.clone(),
+            told: Mutex::new(None),
+        };
+        let anthropic = "api.anthropic.com:443";
+        let egress = EgressConfig {
+            allowlist: crate::EgressAllowlist::new(""),
+            grants: vec![anthropic.to_owned()],
+        };
+        let body = format!(
+            "{:<3000}",
+            r#"{"model":"claude-opus-5-5","messages":[],"stream":true}"#
+        );
+        let op = EgressOp::Egress {
+            method: String::from("POST"),
+            destination: anthropic.to_owned(),
+            path: String::from("/v1/messages"),
+            headers: Vec::new(),
+            body_b64: encode_secret(body.as_bytes()),
+            surrogate_b64: String::from("c3Vycm9nYXRl"),
+            staged: 0,
+        };
+        let cell_id: CellId = "cell-cut-4a4".parse().unwrap();
+        let mut pages = crate::egress_pages::Pages::default();
+        assert_eq!(
+            handle_egress_op(&path, &egress, &op, &cell_id, 1000, &mut pages, &mut trail).unwrap(),
+            EgressResult::EgressError
+        );
+        let told = path.told.lock().unwrap().clone();
+        assert!(
+            matches!(told, Some(crate::usage::Held::InFlight(_))),
+            "{told:?}"
+        );
+        // Counted, and let go: with its count gone, nothing holds the next.
+        for day in std::fs::read_dir(&usage).unwrap().filter_map(Result::ok) {
+            if day.path().extension().is_some_and(|ext| ext == "jsonl") {
+                std::fs::remove_file(day.path()).unwrap();
+            }
+        }
+        let now = hatchling_scheduler::Timestamp::now().as_second();
+        let estimate = crate::usage::Sent::of(anthropic, "POST", "/v1/messages", body.as_bytes())
+            .unwrap()
+            .estimate(now);
+        assert!(crate::usage::admit(&usage, now, true, &estimate).is_ok());
         std::fs::remove_dir_all(&usage).unwrap();
     }
 

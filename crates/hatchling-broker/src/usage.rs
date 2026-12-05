@@ -63,6 +63,11 @@
 //! charges. A spend limit of nothing allows no paid call. A call is
 //! checked before it goes, and its tokens are known only from its answer,
 //! so the call that crosses a limit finishes; the next one is refused.
+//! Calls in flight together are held to the limits about as calls one
+//! after another are ([`admit`]): each call let go is counted at its
+//! estimate (what it sends, and the most it may write) until it ends, and
+//! a call isn't let go while what's counted and those estimates reach a
+//! limit ([`Held::InFlight`]).
 //! Calls sent whole whose server reports no usage count nothing toward a
 //! token limit; a paid one is priced from its bytes.
 //!
@@ -76,7 +81,7 @@ use std::fs::{DirBuilder, OpenOptions};
 use std::io::{BufRead as _, BufReader, Read as _, Seek as _, SeekFrom, Write as _};
 use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use hatchling_core::conversation::BYTES_PER_TOKEN;
@@ -438,6 +443,22 @@ impl Sent {
         self.streamed
     }
 
+    /// What the call may be counted as, at `at`, before it goes: what it
+    /// sends, at a token for every three bytes, and the most it may be
+    /// billed for writing, as if it were cut off ([`Sent::billed_most`]);
+    /// to a server that doesn't charge, or a model that costs nothing, the
+    /// most it said it may write, or nothing when it said none. Priced when
+    /// its provider charges. Held against the owner's limits while it's in
+    /// flight ([`admit`]).
+    #[must_use]
+    pub fn estimate(&self, at: i64) -> Call {
+        let most = self
+            .billed_most()
+            .or_else(|| self.most.map(|most| most.min(MOST_WRITTEN)))
+            .unwrap_or(0);
+        estimated_call(self, most, at)
+    }
+
     /// Why a call to a provider that charges may not go with `body`, its
     /// body as sent: it asks for more than its count would see, a dearer
     /// tier or a longer-lived cache, or a stream without its usage
@@ -564,16 +585,42 @@ pub fn relayed(sent: &Sent, answer: Answer<'_>, at: i64) -> Option<Call> {
 /// (WO-066): the owner's limits, before the call goes, and the usage
 /// ledger, once its answer has ended.
 pub trait Meter: Send + Sync {
-    /// Whether a counted call may go now.
+    /// Whether a counted call, which may be counted as `estimate`
+    /// ([`Sent::estimate`]), may go now: its ticket, when it may. Its
+    /// estimate is held against the owner's limits until it has
+    /// [`ended`](Meter::ended), so calls in flight together can't pass a
+    /// limit.
     ///
     /// # Errors
     ///
-    /// What the owner is told, when one of their limits is reached, or
-    /// the limits can't be checked.
-    fn allows(&self) -> Result<(), String>;
+    /// Why not, when one of the owner's limits is reached, calls in flight
+    /// may reach one, or the limits can't be checked.
+    fn allows(&self, estimate: &Call) -> Result<u64, Refused>;
 
-    /// Keeps `call`.
-    fn keep(&self, call: Call);
+    /// The call let go as `ticket` has ended: `call` is kept, when it's
+    /// counted, and then its estimate is let go. A ticket of 0 holds
+    /// nothing: `call` is only kept.
+    fn ended(&self, ticket: u64, call: Option<Call>);
+}
+
+/// Why a meter refuses a counted call: what the owner is told, and whether
+/// it's held back only until calls in flight end ([`Held::InFlight`]), so
+/// asking again later may let it go.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refused {
+    /// What the owner is told.
+    pub told: String,
+    /// Whether it's held back only by calls in flight.
+    pub in_flight: bool,
+}
+
+impl From<&Held> for Refused {
+    fn from(held: &Held) -> Self {
+        Self {
+            told: held.told(),
+            in_flight: matches!(held, Held::InFlight(_)),
+        }
+    }
 }
 
 /// The owner's limits and usage ledger in `dir`, for calls to a vendor
@@ -590,20 +637,11 @@ impl Ledger {
     pub const fn new(dir: PathBuf, paid: bool) -> Self {
         Self { dir, paid }
     }
-}
 
-impl Meter for Ledger {
-    /// Held to the owner's limits as the broker's egress holds its own
-    /// calls ([`reached`]), on this machine's clock.
-    fn allows(&self) -> Result<(), String> {
-        reached(&self.dir, Timestamp::now().as_second(), self.paid)
-            .map_or(Ok(()), |held| Err(held.told()))
-    }
-
-    /// Kept as a call counted here is, on this machine's clock. One
-    /// counted in the egress authority crossed to the broker: its model is
-    /// bounded again here, and it's dated here, so a date from there can't
-    /// put the days kept behind it.
+    /// Keeps `call` as a call counted here is, on this machine's clock.
+    /// One counted in the egress authority crossed to the broker: its
+    /// model is bounded again here, and it's dated here, so a date from
+    /// there can't put the days kept behind it.
     fn keep(&self, mut call: Call) {
         call.at = Timestamp::now().as_second();
         call.model = Some(named(&call.model))
@@ -615,6 +653,25 @@ impl Meter for Ledger {
         if let Err(error) = append(&self.dir, &call) {
             tracing::warn!(error = %error, "a harness run's model call couldn't be counted");
         }
+    }
+}
+
+impl Meter for Ledger {
+    /// Held to the owner's limits as the broker's egress holds its own
+    /// calls ([`admit`]), on this machine's clock.
+    fn allows(&self, estimate: &Call) -> Result<u64, Refused> {
+        admit(&self.dir, Timestamp::now().as_second(), self.paid, estimate)
+            .map(Admitted::into_ticket)
+            .map_err(|held| Refused::from(&held))
+    }
+
+    /// Its estimate is let go only once `call` is kept, so the call is
+    /// never counted as neither.
+    fn ended(&self, ticket: u64, call: Option<Call>) {
+        if let Some(call) = call {
+            self.keep(call);
+        }
+        release(&self.dir, ticket);
     }
 }
 
@@ -1264,6 +1321,17 @@ fn counted(
 }
 
 impl Quarter {
+    /// `call`'s tokens, read and written, and its cost.
+    fn of(call: &Call) -> Self {
+        Self {
+            tokens: call
+                .input
+                .unwrap_or(0)
+                .saturating_add(call.output.unwrap_or(0)),
+            cost: call.cost.unwrap_or(0),
+        }
+    }
+
     /// Adds `other`'s tokens and cost.
     const fn add(&mut self, other: Self) {
         self.tokens = self.tokens.saturating_add(other.tokens);
@@ -1316,17 +1384,10 @@ impl Tally {
                 .read
                 .saturating_add(u64::try_from(line.len()).unwrap_or(u64::MAX));
             if let Ok(call) = serde_json::from_slice::<Call>(&line) {
-                let tokens = call
-                    .input
-                    .unwrap_or(0)
-                    .saturating_add(call.output.unwrap_or(0));
                 self.quarters
                     .entry(call.at.div_euclid(QUARTER_HOUR))
                     .or_default()
-                    .add(Quarter {
-                        tokens,
-                        cost: call.cost.unwrap_or(0),
-                    });
+                    .add(Quarter::of(&call));
             }
             line.clear();
         }
@@ -1341,6 +1402,17 @@ pub enum Span {
     Day,
     /// The month's.
     Month,
+}
+
+impl Span {
+    /// Which limit it is, the span it counts, and when that turns, as the
+    /// owner reads them.
+    const fn words(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::Day => ("daily", "today", "midnight"),
+            Self::Month => ("monthly", "this month", "the 1st"),
+        }
+    }
 }
 
 /// What a limit counts.
@@ -1370,10 +1442,7 @@ impl Reached {
     /// what they can do.
     #[must_use]
     pub fn told(&self) -> String {
-        let (which, when, until) = match self.span {
-            Span::Day => ("daily", "today", "midnight"),
-            Span::Month => ("monthly", "this month", "the 1st"),
-        };
+        let (which, when, until) = self.span.words();
         match self.unit {
             Unit::Tokens => format!(
                 "You've reached the {which} limit you set: {} of {} tokens {when}. Hatchling won't call the model again until {until}, unless you raise the limit in Settings, under Usage.",
@@ -1392,11 +1461,36 @@ impl Reached {
     }
 }
 
+impl Reached {
+    /// What the owner is told when calls in flight, at their estimates,
+    /// may take what's counted to this limit: its `spent` counts them.
+    #[must_use]
+    pub fn told_in_flight(&self) -> String {
+        let (which, when, _) = self.span.words();
+        match self.unit {
+            Unit::Tokens => format!(
+                "Model calls already under way may take you to the {which} limit you set: {} of {} tokens {when}, counting them at the most they may use. Hatchling won't start another call until they've ended.",
+                grouped(self.spent),
+                grouped(self.limit)
+            ),
+            Unit::MicroUsd => format!(
+                "Paid model calls already under way may take you to the {which} spend limit you set: {} of {} {when}, counting them at the most they may cost. Hatchling won't start another paid call until they've ended.",
+                dollars(self.spent),
+                dollars(self.limit)
+            ),
+        }
+    }
+}
+
 /// Why a model call is held back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Held {
     /// A limit the owner set is reached.
     Reached(Reached),
+    /// Calls in flight, counted at their estimates ([`admit`]), may take
+    /// what's counted to a limit the owner set: its `spent` is both. The
+    /// call may go once they've ended, if the limit isn't reached then.
+    InFlight(Reached),
     /// The owner's limits, or what's been counted toward them, can't be
     /// read, so none can be checked.
     Unreadable,
@@ -1408,18 +1502,20 @@ impl Held {
     pub fn told(&self) -> String {
         match self {
             Self::Reached(reached) => reached.told(),
+            Self::InFlight(reached) => reached.told_in_flight(),
             Self::Unreadable => String::from(
                 "Hatchling can't read your usage limits, or what's been counted toward them, so it won't call the model until it can. The broker's log says why: `journalctl -u hatchling`.",
             ),
         }
     }
 
-    /// The limit reached, when that's why.
+    /// The limit reached, when that's why: not one calls in flight may
+    /// reach.
     #[must_use]
     pub const fn limit(self) -> Option<Reached> {
         match self {
             Self::Reached(reached) => Some(reached),
-            Self::Unreadable => None,
+            Self::InFlight(_) | Self::Unreadable => None,
         }
     }
 }
@@ -1431,6 +1527,10 @@ impl Held {
 /// The month's limits come first, since raising the day's wouldn't help,
 /// and tokens before cost. Limits, or a count they need, that can't be
 /// read hold it back too.
+///
+/// Only what's counted: calls in flight aren't, since each call is held
+/// to them as it goes ([`admit`]). So a run isn't turned away before it
+/// starts for calls that may end in a moment.
 #[must_use]
 pub fn reached(dir: &Path, now: i64, paid: bool) -> Option<Held> {
     reached_on(dir, now, None, paid)
@@ -1438,6 +1538,125 @@ pub fn reached(dir: &Path, now: i64, paid: bool) -> Option<Held> {
 
 /// [`reached`] by the days of `tz`.
 fn reached_on(dir: &Path, now: i64, tz: Option<&str>, paid: bool) -> Option<Held> {
+    held_by(dir, now, tz, paid, Quarter::default())
+}
+
+/// The estimates of the counted calls in flight, by usage directory, each
+/// by its ticket: held against the owner's limits until the call ends.
+static IN_FLIGHT: Mutex<BTreeMap<PathBuf, BTreeMap<u64, Quarter>>> = Mutex::new(BTreeMap::new());
+
+/// The last ticket given ([`admit`]).
+static TICKETS: AtomicU64 = AtomicU64::new(0);
+
+/// The estimates of the calls in flight in `dir`, summed.
+fn flying(in_flight: &BTreeMap<PathBuf, BTreeMap<u64, Quarter>>, dir: &Path) -> Quarter {
+    let mut sum = Quarter::default();
+    for estimate in in_flight.get(dir).into_iter().flat_map(BTreeMap::values) {
+        sum.add(*estimate);
+    }
+    sum
+}
+
+/// A counted call let go ([`admit`]): its estimate is held against the
+/// owner's limits until this is dropped, or its ticket released
+/// ([`release`]).
+#[derive(Debug)]
+#[must_use = "dropping it lets the call's estimate go"]
+pub struct Admitted {
+    dir: PathBuf,
+    ticket: u64,
+}
+
+impl Admitted {
+    /// Its ticket, to let its estimate go by later ([`release`]), rather
+    /// than when this is dropped. 0 holds nothing.
+    #[must_use = "its estimate is held until its ticket is released"]
+    pub fn into_ticket(mut self) -> u64 {
+        std::mem::take(&mut self.ticket)
+    }
+}
+
+impl Drop for Admitted {
+    fn drop(&mut self) {
+        release(&self.dir, self.ticket);
+    }
+}
+
+/// Lets go of the estimate `ticket` holds in `dir`. A ticket of 0, or one
+/// already let go, holds none.
+pub fn release(dir: &Path, ticket: u64) {
+    if ticket == 0 {
+        return;
+    }
+    let mut in_flight = IN_FLIGHT.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(held) = in_flight.get_mut(dir) {
+        held.remove(&ticket);
+        if held.is_empty() {
+            in_flight.remove(dir);
+        }
+    }
+}
+
+/// Lets a counted call go at `now` (Unix seconds), if the owner's limits
+/// in `dir` allow it.
+///
+/// It's held back as [`reached`] says, with the calls in flight there
+/// counted at their estimates. Let go, its own `estimate`, what it may be
+/// counted as ([`Sent::estimate`]), is held with theirs until it ends.
+///
+/// A call is let go while what's counted and the calls in flight are under
+/// a limit, whatever its own estimate, so calls in flight together pass a
+/// limit by about one call's estimate, as calls one after another do. Only
+/// about: an estimate isn't the bill (a cache write costs more than its
+/// input, and some text is more tokens than a third of its bytes).
+/// Checking and holding are one step, so two calls can't both be let go
+/// when there's room under a limit for one. With no usage directory,
+/// nothing is held.
+///
+/// # Errors
+///
+/// Why it's held back.
+pub fn admit(dir: &Path, now: i64, paid: bool, estimate: &Call) -> Result<Admitted, Held> {
+    admit_on(dir, now, None, paid, estimate)
+}
+
+/// [`admit`] by the days of `tz`.
+fn admit_on(
+    dir: &Path,
+    now: i64,
+    tz: Option<&str>,
+    paid: bool,
+    estimate: &Call,
+) -> Result<Admitted, Held> {
+    let mut in_flight = IN_FLIGHT.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(held) = held_by(dir, now, tz, paid, flying(&in_flight, dir)) {
+        return Err(held);
+    }
+    if dir.as_os_str().is_empty() {
+        return Ok(Admitted {
+            dir: PathBuf::new(),
+            ticket: 0,
+        });
+    }
+    let ticket = TICKETS
+        .fetch_add(1, Ordering::Relaxed)
+        .wrapping_add(1)
+        .max(1);
+    in_flight
+        .entry(dir.to_path_buf())
+        .or_default()
+        .insert(ticket, Quarter::of(estimate));
+    drop(in_flight);
+    Ok(Admitted {
+        dir: dir.to_path_buf(),
+        ticket,
+    })
+}
+
+/// Why a call is held back by the limits in `dir` at `now`, by the days of
+/// `tz`, with `flying` in flight: a limit what's counted has reached, or
+/// one it would with them.
+fn held_by(dir: &Path, now: i64, tz: Option<&str>, paid: bool, flying: Quarter) -> Option<Held> {
     let Ok(limits) = read_limits(dir) else {
         return Some(Held::Unreadable);
     };
@@ -1463,38 +1682,52 @@ fn reached_on(dir: &Path, now: i64, tz: Option<&str>, paid: bool) -> Option<Held
     let Ok(Some(spent)) = counted(dir, now, tz, whole_month) else {
         return Some(Held::Unreadable);
     };
-    let over = |span, unit, spent, limit: Option<u64>| {
-        limit.filter(|limit| spent >= *limit).map(|limit| Reached {
-            span,
-            unit,
-            spent,
-            limit,
+    // The month's limits come first, and tokens before cost.
+    let limited = |extra: Quarter| {
+        [
+            (
+                Span::Month,
+                Unit::Tokens,
+                spent.month,
+                extra.tokens,
+                limits.monthly_tokens,
+            ),
+            (
+                Span::Month,
+                Unit::MicroUsd,
+                spent.cost_month_micro_usd,
+                extra.cost,
+                monthly_spend,
+            ),
+            (
+                Span::Day,
+                Unit::Tokens,
+                spent.today,
+                extra.tokens,
+                limits.daily_tokens,
+            ),
+            (
+                Span::Day,
+                Unit::MicroUsd,
+                spent.cost_today_micro_usd,
+                extra.cost,
+                daily_spend,
+            ),
+        ]
+        .into_iter()
+        .find_map(|(span, unit, spent, extra, limit)| {
+            let spent = spent.saturating_add(extra);
+            limit.filter(|limit| spent >= *limit).map(|limit| Reached {
+                span,
+                unit,
+                spent,
+                limit,
+            })
         })
     };
-    over(
-        Span::Month,
-        Unit::Tokens,
-        spent.month,
-        limits.monthly_tokens,
-    )
-    .or_else(|| {
-        over(
-            Span::Month,
-            Unit::MicroUsd,
-            spent.cost_month_micro_usd,
-            monthly_spend,
-        )
-    })
-    .or_else(|| over(Span::Day, Unit::Tokens, spent.today, limits.daily_tokens))
-    .or_else(|| {
-        over(
-            Span::Day,
-            Unit::MicroUsd,
-            spent.cost_today_micro_usd,
-            daily_spend,
-        )
-    })
-    .map(Held::Reached)
+    limited(Quarter::default())
+        .map(Held::Reached)
+        .or_else(|| limited(flying).map(Held::InFlight))
 }
 
 /// `micro` millionths of a dollar as the owner reads them: whole cents,
@@ -2798,7 +3031,10 @@ data: {"type":"response.completed","sequence_number":4,"response":{"id":"resp_1"
                     "{text:?}"
                 );
             }
-            assert_eq!(ledger.allows(), Err(Held::Unreadable.told()));
+            assert_eq!(
+                ledger.allows(&Call::default()),
+                Err(Refused::from(&Held::Unreadable))
+            );
         }
         assert!(
             Held::Unreadable
@@ -2810,7 +3046,8 @@ data: {"type":"response.completed","sequence_number":4,"response":{"id":"resp_1"
         assert_eq!(read_limits(&dir), Ok(limited(Some(5), None)));
         assert_eq!(reached_on(&dir, NOW, Some("UTC"), false), None);
         assert!(!report(&dir, NOW, Some("UTC")).limits_unread);
-        assert_eq!(ledger.allows(), Ok(()));
+        let ticket = ledger.allows(&Call::default()).unwrap();
+        ledger.ended(ticket, None);
         // One that can't be read, or opened: a directory, a link to
         // itself, a link to nothing.
         std::fs::remove_file(&file).unwrap();
@@ -3562,6 +3799,273 @@ data: {"type":"response.completed","sequence_number":4,"response":{"id":"resp_1"
         }
     }
 
+    /// A paid call's estimate, before it goes: what it sends, at a token
+    /// for every three bytes, and the most it may be billed for writing,
+    /// at its model's price. To a server that doesn't charge, or a model
+    /// that costs nothing, the most it said, or nothing; an embedding
+    /// writes nothing.
+    #[test]
+    fn a_calls_estimate_is_what_it_sends_and_the_most_it_may_write() {
+        let estimate = |destination: &str, path: &str, body: &str| {
+            Sent::of(destination, "POST", path, body.as_bytes())
+                .unwrap()
+                .estimate(NOW)
+        };
+        let anthropic = "api.anthropic.com:443";
+        // 41 bytes: 14 tokens in, and opus-5-5's 128K out.
+        let opus = estimate(
+            anthropic,
+            "/v1/messages",
+            r#"{"model":"claude-opus-5-5","stream":true}"#,
+        );
+        assert_eq!((opus.input, opus.output), (Some(14), Some(131_072)));
+        assert_eq!(opus.cost, Some(14 * 4 + 131_072 * 20));
+        assert_eq!(opus.at, NOW);
+        assert!(!opus.cut);
+        let bounded = estimate(
+            "api.openai.com:443",
+            "/v1/responses",
+            r#"{"model":"gpt-6.2-astra","stream":true,"max_output_tokens":30}"#,
+        );
+        assert_eq!(bounded.output, Some(30));
+        assert!(bounded.cost.unwrap() > 0);
+        let local = estimate(
+            "localhost:11434",
+            "/v1/chat/completions",
+            r#"{"model":"gemma4:12b","max_tokens":500}"#,
+        );
+        assert_eq!((local.output, local.cost), (Some(500), None));
+        let unsaid = estimate(
+            "localhost:11434",
+            "/v1/chat/completions",
+            r#"{"model":"gemma4:12b"}"#,
+        );
+        assert_eq!(unsaid.output, Some(0));
+        let past = estimate(
+            "localhost:11434",
+            "/v1/chat/completions",
+            r#"{"model":"gemma4:12b","max_tokens":99999999}"#,
+        );
+        assert_eq!(past.output, Some(MOST_WRITTEN));
+        let free = estimate(
+            "openrouter.ai:443",
+            "/api/v1/chat/completions",
+            r#"{"model":"nvidia/nemotron-3.5-super-vl:free","max_tokens":40}"#,
+        );
+        assert_eq!((free.output, free.cost), (Some(40), Some(0)));
+        let embedding = estimate(
+            "api.openai.com:443",
+            "/v1/embeddings",
+            r#"{"model":"text-embedding-3-small","max_tokens":40}"#,
+        );
+        assert_eq!(embedding.output, Some(0));
+    }
+
+    /// Calls in flight are held against the owner's limits at their
+    /// estimates until they end: a call isn't let go while what's counted
+    /// and those estimates reach a limit, and says so; it goes once they've
+    /// ended. One alone goes while what's counted is under the limit,
+    /// whatever its own estimate. A limit reached comes before one calls
+    /// in flight may reach.
+    #[test]
+    fn calls_in_flight_are_held_against_the_limits_until_they_end() {
+        let dir = scratch("in-flight");
+        let tz = Some("UTC");
+        let opus = Sent::of(
+            "api.anthropic.com:443",
+            "POST",
+            "/v1/messages",
+            br#"{"model":"claude-opus-5-5","stream":true}"#,
+        )
+        .unwrap()
+        .estimate(NOW);
+        let each = opus.cost.unwrap();
+        assert_eq!(each, 2_621_496);
+        // No limit: let go, and held all the same.
+        let early = admit_on(&dir, NOW, tz, true, &opus).unwrap();
+        assert!(early.ticket > 0);
+        drop(early);
+        assert!(!IN_FLIGHT.lock().unwrap().contains_key(&dir));
+        set_limits(&dir, &spending(Some(5_000_000), None)).unwrap();
+        let first = admit_on(&dir, NOW, tz, true, &opus).unwrap();
+        let second = admit_on(&dir, NOW, tz, true, &opus).unwrap();
+        assert_ne!(first.ticket, second.ticket);
+        let flying = Reached {
+            span: Span::Day,
+            unit: Unit::MicroUsd,
+            spent: 2 * each,
+            limit: 5_000_000,
+        };
+        assert_eq!(
+            admit_on(&dir, NOW, tz, true, &opus).unwrap_err(),
+            Held::InFlight(flying.clone())
+        );
+        // Before a run starts, only what's counted: each of its calls is
+        // held to the calls in flight as it goes.
+        assert_eq!(reached_on(&dir, NOW, tz, true), None);
+        assert_eq!(Held::InFlight(flying.clone()).limit(), None);
+        assert_eq!(
+            Held::InFlight(flying).told(),
+            "Paid model calls already under way may take you to the daily spend limit you set: $5.25 of $5.00 today, counting them at the most they may cost. Hatchling won't start another paid call until they've ended."
+        );
+        // A spend limit holds only a paid call.
+        drop(admit_on(&dir, NOW, tz, false, &opus).unwrap());
+        // One ended: room again.
+        drop(first);
+        let third = admit_on(&dir, NOW, tz, true, &opus).unwrap();
+        // Let go by its ticket, later, and only once.
+        let ticket = third.into_ticket();
+        assert!(admit_on(&dir, NOW, tz, true, &opus).is_err());
+        release(&dir, ticket);
+        release(&dir, ticket);
+        release(&dir, 0);
+        assert_eq!(reached_on(&dir, NOW, tz, true), None);
+        // Counted past the limit: reached, before anything in flight.
+        append(
+            &dir,
+            &Call {
+                at: NOW,
+                model: String::from("claude-opus-5-5"),
+                cost: Some(5_000_000),
+                ..Call::default()
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            admit_on(&dir, NOW, tz, true, &opus),
+            Err(Held::Reached(Reached {
+                spent: 5_000_000,
+                ..
+            }))
+        ));
+        drop(second);
+        assert!(!IN_FLIGHT.lock().unwrap().contains_key(&dir));
+        // No usage directory: nothing held.
+        let none = admit_on(Path::new(""), NOW, tz, true, &opus).unwrap();
+        assert_eq!(none.into_ticket(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The token limits hold calls in flight too, those to a server that
+    /// doesn't charge included, at what they send and the most they said
+    /// they may write; the month's before the day's.
+    #[test]
+    fn calls_in_flight_are_held_to_the_token_limits() {
+        let dir = scratch("in-flight-tokens");
+        let tz = Some("UTC");
+        let local = Sent::of(
+            "localhost:11434",
+            "POST",
+            "/v1/chat/completions",
+            br#"{"model":"gemma4:12b","max_tokens":500}"#,
+        )
+        .unwrap()
+        .estimate(NOW);
+        let each = local.input.unwrap() + 500;
+        set_limits(&dir, &limited(Some(1000), Some(1000))).unwrap();
+        let first = admit_on(&dir, NOW, tz, false, &local).unwrap();
+        let second = admit_on(&dir, NOW, tz, false, &local).unwrap();
+        let held = admit_on(&dir, NOW, tz, false, &local).unwrap_err();
+        assert_eq!(
+            held,
+            Held::InFlight(Reached {
+                span: Span::Month,
+                unit: Unit::Tokens,
+                spent: 2 * each,
+                limit: 1000,
+            })
+        );
+        assert!(held.told().starts_with(
+            "Model calls already under way may take you to the monthly limit you set: 1,0"
+        ));
+        assert!(held.told().ends_with(" tokens this month, counting them at the most they may use. Hatchling won't start another call until they've ended."));
+        drop((first, second));
+        assert!(admit_on(&dir, NOW, tz, false, &local).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Calls asked together don't all slip in under a limit: checking and
+    /// holding are one step, so of sixteen at once, only as many go as the
+    /// limit has room for, one estimate past what's in flight.
+    #[test]
+    fn calls_asked_together_go_only_as_the_limit_has_room() {
+        let dir = scratch("in-flight-together");
+        let estimate = Sent::of(
+            "api.openai.com:443",
+            "POST",
+            "/v1/responses",
+            br#"{"model":"gpt-6.2-sol","stream":true}"#,
+        )
+        .unwrap()
+        .estimate(NOW);
+        // sol: $10 a million out, so 131,072 out is about $1.31.
+        let each = estimate.cost.unwrap();
+        assert!((1_310_720..1_320_000).contains(&each), "{each}");
+        set_limits(&dir, &spending(Some(4_000_000), None)).unwrap();
+        let start = std::sync::Barrier::new(16);
+        let admitted: Vec<Admitted> = std::thread::scope(|scope| {
+            // Every ask started before any is waited for: they meet at the
+            // barrier.
+            let mut asks = Vec::new();
+            for _ in 0..16 {
+                asks.push(scope.spawn(|| {
+                    start.wait();
+                    admit_on(&dir, NOW, Some("UTC"), true, &estimate).ok()
+                }));
+            }
+            asks.into_iter()
+                .filter_map(|ask| ask.join().unwrap())
+                .collect()
+        });
+        // 0, 1.31 and 2.62 are under $4; 3.93 is too; 5.24 isn't.
+        assert_eq!(admitted.len(), 4);
+        drop(admitted);
+        assert!(!IN_FLIGHT.lock().unwrap().contains_key(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A ledger holds a call's estimate from when it's let go until it has
+    /// ended, and lets it go only once what it's counted as is kept.
+    #[test]
+    fn a_ledger_holds_a_calls_estimate_until_it_has_ended() {
+        let dir = scratch("ledger-in-flight");
+        set_limits(&dir, &limited(Some(100), None)).unwrap();
+        let ledger = Ledger::new(dir.clone(), false);
+        let estimate = Call {
+            input: Some(60),
+            output: Some(40),
+            ..Call::default()
+        };
+        let ticket = ledger.allows(&estimate).unwrap();
+        let refused = ledger.allows(&estimate).unwrap_err();
+        assert!(refused.in_flight, "{refused:?}");
+        assert!(refused.told.contains("already under way"), "{refused:?}");
+        ledger.ended(
+            ticket,
+            Some(Call {
+                input: Some(30),
+                output: Some(10),
+                ..Call::default()
+            }),
+        );
+        assert!(!IN_FLIGHT.lock().unwrap().contains_key(&dir));
+        let ticket = ledger.allows(&estimate).unwrap();
+        ledger.ended(
+            ticket,
+            Some(Call {
+                input: Some(60),
+                ..Call::default()
+            }),
+        );
+        let refused = ledger.allows(&estimate).unwrap_err();
+        assert!(!refused.in_flight, "{refused:?}");
+        assert!(
+            refused.told.contains("reached the daily limit"),
+            "{refused:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A harness run's calls are held to the owner's limits and kept in
     /// the ledger (WO-066); a spend limit holds only a vendor that
     /// charges. A call that crossed from the egress authority has its
@@ -3571,20 +4075,27 @@ data: {"type":"response.completed","sequence_number":4,"response":{"id":"resp_1"
         let dir = scratch("ledger");
         let now = Timestamp::now().as_second();
         let paid = Ledger::new(dir.clone(), true);
-        assert_eq!(paid.allows(), Ok(()));
-        paid.keep(Call {
-            at: now,
-            model: String::from("claude\u{7}-opus"),
-            input: Some(10),
-            output: Some(5),
-            cost: Some(2_000_000),
-            ..Call::default()
-        });
-        paid.keep(Call {
-            at: now,
-            model: String::from(" \u{1b} "),
-            ..Call::default()
-        });
+        let ticket = paid.allows(&Call::default()).unwrap();
+        assert!(ticket > 0);
+        paid.ended(
+            ticket,
+            Some(Call {
+                at: now,
+                model: String::from("claude\u{7}-opus"),
+                input: Some(10),
+                output: Some(5),
+                cost: Some(2_000_000),
+                ..Call::default()
+            }),
+        );
+        paid.ended(
+            0,
+            Some(Call {
+                at: now,
+                model: String::from(" \u{1b} "),
+                ..Call::default()
+            }),
+        );
         let day = recent_dates(now, Some("UTC"), 1).pop().unwrap();
         let kept = std::fs::read_to_string(dir.join(format!("{day}.jsonl"))).unwrap();
         let lines: Vec<&str> = kept.lines().collect();
@@ -3596,24 +4107,29 @@ data: {"type":"response.completed","sequence_number":4,"response":{"id":"resp_1"
         );
         assert!(second.contains(r#""model":"unnamed model""#), "{kept}");
         set_limits(&dir, &spending(Some(1_000_000), None)).unwrap();
-        let told = paid.allows().unwrap_err();
+        let told = paid.allows(&Call::default()).unwrap_err().told;
         assert!(told.contains("spend limit"), "{told}");
-        assert_eq!(Ledger::new(dir.clone(), false).allows(), Ok(()));
+        let free = Ledger::new(dir.clone(), false);
+        let ticket = free.allows(&Call::default()).unwrap();
+        free.ended(ticket, None);
         set_limits(&dir, &limited(Some(15), None)).unwrap();
-        let told = Ledger::new(dir.clone(), false).allows().unwrap_err();
+        let told = free.allows(&Call::default()).unwrap_err().told;
         assert!(told.contains("tokens"), "{told}");
         // A date from elsewhere: kept on this machine's clock, so it can't
         // put the days kept behind it.
-        paid.keep(Call {
-            at: now + 400 * 86_400,
-            ..Call::default()
-        });
+        paid.ended(
+            0,
+            Some(Call {
+                at: now + 400 * 86_400,
+                ..Call::default()
+            }),
+        );
         let kept = std::fs::read_to_string(dir.join(format!("{day}.jsonl"))).unwrap();
         assert_eq!(kept.lines().count(), 3, "{kept}");
         // No ledger: nothing held, nothing kept.
         let none = Ledger::new(PathBuf::new(), true);
-        assert_eq!(none.allows(), Ok(()));
-        none.keep(Call::default());
+        assert_eq!(none.allows(&Call::default()), Ok(0));
+        none.ended(0, Some(Call::default()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

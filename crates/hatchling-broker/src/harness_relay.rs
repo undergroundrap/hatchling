@@ -94,6 +94,10 @@ const MAX_INTERIM: usize = 8;
 /// The longest a run's end waits for its calls, once cut, to be counted.
 const CUT_WAIT: Duration = Duration::from_secs(5);
 
+/// How long a harness's client is asked to wait before asking again, when
+/// its call is held back until calls in flight end (WO-066).
+const RETRY_AFTER: Duration = Duration::from_secs(10);
+
 /// The two vendor APIs the relay speaks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Wire {
@@ -650,12 +654,14 @@ fn relay_one(client: &TcpStream, context: &Context) -> bool {
     // A counted call is held to the owner's limits before it goes, and
     // counted once its answer has ended (WO-066).
     let sent = usage::Sent::of(&vendor.destination, &request.method, &request.target, &body);
-    if sent
-        .as_ref()
-        .is_some_and(|sent| !admitted(client, context, sent, &body))
-    {
-        return false;
-    }
+    // Held against the owner's limits until it has ended, however it ends.
+    let admission = match &sent {
+        Some(sent) => match admitted(client, context, sent, &body) {
+            Some(admission) => Some(admission),
+            None => return false,
+        },
+        None => None,
+    };
     if context.stop.load(Ordering::SeqCst) {
         let _ = answer(client, 503, "the run has ended");
         return false;
@@ -709,23 +715,49 @@ fn relay_one(client: &TcpStream, context: &Context) -> bool {
     // was sent whole: an answer that broke off, or ran past its bound, or
     // was cut at the run's end, was billed all the same.
     let ended = tap.ended(tap.read_whole);
-    if let Some(call) =
-        sent.and_then(|sent| usage::relayed(&sent, ended, Timestamp::now().as_second()))
-    {
-        context.meter.keep(call);
+    if let Some(mut admission) = admission {
+        admission.call =
+            sent.and_then(|sent| usage::relayed(&sent, ended, Timestamp::now().as_second()));
     }
     true
 }
 
-/// Whether the counted call `sent`, with `body`, may go; answered here
-/// when it may not (WO-066). One that couldn't be counted is refused
-/// ([`usage::Sent::uncountable`]), and a paid one that asks for more than
-/// its count would see ([`usage::Sent::asks_more`]); any other is held to
-/// the owner's limits.
-fn admitted(client: &TcpStream, context: &Context, sent: &usage::Sent, body: &[u8]) -> bool {
+/// A counted call its meter let go (WO-066): its estimate is held against
+/// the owner's limits until this is dropped, however its call ends, and
+/// then what it's counted as is kept ([`Meter::ended`]).
+struct Admission<'a> {
+    meter: &'a dyn Meter,
+    ticket: u64,
+    /// What the call is counted as, once its answer has ended.
+    call: Option<usage::Call>,
+}
+
+impl Drop for Admission<'_> {
+    fn drop(&mut self) {
+        self.meter.ended(self.ticket, self.call.take());
+    }
+}
+
+/// Whether the counted call `sent`, with `body`, may go: its admission,
+/// when it may; answered here when it may not (WO-066). One that couldn't
+/// be counted is refused ([`usage::Sent::uncountable`]), and a paid one
+/// that asks for more than its count would see
+/// ([`usage::Sent::asks_more`]); any other is held to the owner's limits,
+/// its estimate held against them while it's in flight
+/// ([`usage::Sent::estimate`]).
+///
+/// One held back only until calls in flight end is answered `429`, with a
+/// `Retry-After`, which a harness's client waits out and asks again; one
+/// held back by a limit reached, `403`.
+fn admitted<'a>(
+    client: &TcpStream,
+    context: &'a Context,
+    sent: &usage::Sent,
+    body: &[u8],
+) -> Option<Admission<'a>> {
     if let Some(reason) = sent.uncountable() {
         let _ = answer(client, 400, reason);
-        return false;
+        return None;
     }
     if let Some(reason) = sent.asks_more(body) {
         tracing::warn!(
@@ -733,14 +765,25 @@ fn admitted(client: &TcpStream, context: &Context, sent: &usage::Sent, body: &[u
             "a harness's paid model call refused: it asks for what isn't counted"
         );
         let _ = answer(client, 400, reason);
-        return false;
+        return None;
     }
-    if let Err(reached) = context.meter.allows() {
-        tracing::info!("a harness's model call refused: the owner's usage limits hold it back");
-        let _ = answer(client, 403, &reached);
-        return false;
+    let estimate = sent.estimate(Timestamp::now().as_second());
+    match context.meter.allows(&estimate) {
+        Ok(ticket) => Some(Admission {
+            meter: context.meter.as_ref(),
+            ticket,
+            call: None,
+        }),
+        Err(refused) => {
+            tracing::info!(
+                in_flight = refused.in_flight,
+                "a harness's model call refused: the owner's usage limits hold it back"
+            );
+            let status = if refused.in_flight { 429 } else { 403 };
+            let _ = answer(client, status, &refused.told);
+            None
+        }
     }
-    true
 }
 
 /// Where an answer goes: its client, until it hangs up. One that hangs up
@@ -1242,14 +1285,21 @@ fn answer(client: &TcpStream, status: u16, reason: &str) -> std::io::Result<()> 
         403 => "Forbidden",
         404 => "Not Found",
         413 => "Content Too Large",
+        429 => "Too Many Requests",
         431 => "Request Header Fields Too Large",
         502 => "Bad Gateway",
         _ => "Service Unavailable",
     };
+    // Held back until calls in flight end: asked again after a wait.
+    let retry = if status == 429 {
+        format!("Retry-After: {}\r\n", RETRY_AFTER.as_secs())
+    } else {
+        String::new()
+    };
     let mut client = client;
     client.write_all(
         format!(
-            "HTTP/1.1 {status} {text}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            "HTTP/1.1 {status} {text}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{retry}Connection: close\r\n\r\n{body}",
             body.len()
         )
         .as_bytes(),
@@ -1386,26 +1436,47 @@ pub(crate) mod tests {
         )
     }
 
-    /// A meter that refuses with `refusing`, when it's some, and keeps
-    /// each call as its ledger line.
+    /// A meter that refuses with `refusing`, when it's some, held back by
+    /// calls in flight when `in_flight`; that gives each call it lets go
+    /// the ticket of its ask, counting from 1; and that keeps each call as
+    /// its ledger line, and each ticket ended, with its estimate's tokens.
     #[derive(Default)]
     pub(crate) struct Counting {
         pub(crate) refusing: Option<String>,
+        pub(crate) in_flight: bool,
         pub(crate) asked: AtomicU32,
         pub(crate) kept: Mutex<Vec<String>>,
+        pub(crate) ended: Mutex<Vec<u64>>,
+        pub(crate) estimates: Mutex<Vec<(Option<u64>, Option<u64>)>>,
     }
 
     impl Meter for Counting {
-        fn allows(&self) -> Result<(), String> {
-            self.asked.fetch_add(1, Ordering::SeqCst);
-            self.refusing.clone().map_or(Ok(()), Err)
+        fn allows(&self, estimate: &usage::Call) -> Result<u64, usage::Refused> {
+            let asked = self.asked.fetch_add(1, Ordering::SeqCst);
+            let line = serde_json::to_value(estimate).unwrap();
+            self.estimates.lock().unwrap().push((
+                line.get("in").and_then(serde_json::Value::as_u64),
+                line.get("out").and_then(serde_json::Value::as_u64),
+            ));
+            self.refusing.clone().map_or_else(
+                || Ok(u64::from(asked) + 1),
+                |told| {
+                    Err(usage::Refused {
+                        told,
+                        in_flight: self.in_flight,
+                    })
+                },
+            )
         }
 
-        fn keep(&self, call: usage::Call) {
-            self.kept
-                .lock()
-                .unwrap()
-                .push(serde_json::to_string(&call).unwrap());
+        fn ended(&self, ticket: u64, call: Option<usage::Call>) {
+            self.ended.lock().unwrap().push(ticket);
+            if let Some(call) = call {
+                self.kept
+                    .lock()
+                    .unwrap()
+                    .push(serde_json::to_string(&call).unwrap());
+            }
         }
     }
 
@@ -2515,7 +2586,39 @@ pub(crate) mod tests {
         assert!(!forwarded);
         assert!(answer.starts_with("HTTP/1.1 403 "), "{answer}");
         assert!(answer.contains("reached the daily limit"), "{answer}");
+        assert!(!answer.contains("Retry-After"), "{answer}");
         assert_eq!(refusing.asked.load(Ordering::SeqCst), 1);
+        // Refused, it was never let go: nothing to end.
+        assert!(refusing.ended.lock().unwrap().is_empty());
+        // Held back only until calls in flight end: asked again later.
+        let busy = Arc::new(Counting {
+            refusing: Some(String::from(
+                "Model calls already under way may take you to it.",
+            )),
+            in_flight: true,
+            ..Counting::default()
+        });
+        let waiting = metered(vendor(Wire::Anthropic, 1), busy.clone());
+        let (forwarded, answer) = relay_once(&waiting, MESSAGE);
+        assert!(!forwarded);
+        assert!(
+            answer.starts_with("HTTP/1.1 429 Too Many Requests\r\n"),
+            "{answer}"
+        );
+        assert!(answer.contains("\r\nRetry-After: 10\r\n"), "{answer}");
+        assert!(answer.contains("already under way"), "{answer}");
+        assert!(busy.ended.lock().unwrap().is_empty());
+        // Let go, and then the vendor can't be reached: its estimate is let
+        // go all the same, and nothing is kept.
+        let unreached = Arc::new(Counting::default());
+        let gone = metered(vendor(Wire::Anthropic, 1), unreached.clone());
+        let (forwarded, answer) = relay_once(&gone, MESSAGE);
+        assert!(
+            !forwarded && answer.starts_with("HTTP/1.1 502 "),
+            "{answer}"
+        );
+        assert_eq!(*unreached.ended.lock().unwrap(), [1]);
+        assert!(unreached.kept.lock().unwrap().is_empty());
         let (port, got) = mock_vendor(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
         let free = metered(vendor(Wire::Anthropic, port), refusing.clone());
         let tokens = b"POST /v1/messages/count_tokens HTTP/1.1\r\n\
@@ -2553,6 +2656,10 @@ pub(crate) mod tests {
         assert_eq!(context.held.load(Ordering::SeqCst), 0);
         assert_eq!(context.tapped.load(Ordering::SeqCst), 0);
         assert!(context.upstreams.lock().unwrap().is_empty());
+        // Asked with its estimate, what it sends, and the most it said it
+        // may write, none; its ticket ended once it was kept.
+        assert_eq!(*meter.estimates.lock().unwrap(), [(Some(1), Some(0))]);
+        assert_eq!(*meter.ended.lock().unwrap(), [1]);
         let (port, got) = mock_vendor(answered("529 Overloaded", reply));
         let meter = Arc::new(Counting::default());
         let busy = metered(vendor(Wire::Anthropic, port), meter.clone());
@@ -2560,6 +2667,7 @@ pub(crate) mod tests {
         assert!(forwarded && answer.starts_with("HTTP/1.1 529 "), "{answer}");
         got.recv_timeout(SOON).unwrap();
         assert!(meter.kept.lock().unwrap().is_empty());
+        assert_eq!(*meter.ended.lock().unwrap(), [1]);
     }
 
     /// A streamed answer is counted as the stream it passed on, its chunked
