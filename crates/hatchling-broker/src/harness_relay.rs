@@ -723,7 +723,7 @@ fn admitted(client: &TcpStream, context: &Context, sent: &usage::Sent) -> bool {
         return false;
     }
     if let Err(reached) = context.meter.allows() {
-        tracing::info!("a harness's model call refused: the owner's usage limit");
+        tracing::info!("a harness's model call refused: the owner's usage limits hold it back");
         let _ = answer(client, 403, &reached);
         return false;
     }

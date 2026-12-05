@@ -1368,7 +1368,7 @@ const STOPPED_HELD: &str =
 pub fn failure_notice(
     failure: &FailureNotice,
     model: Option<&str>,
-    reached: Option<&crate::usage::Reached>,
+    reached: Option<&crate::usage::Held>,
 ) -> String {
     let stopped = matches!(failure.ending, Some(Ending::Stopped(_)));
     let what = failure.task.as_deref().filter(|_| !stopped).map_or_else(
@@ -1697,12 +1697,12 @@ mod tests {
             "{quoted}"
         );
         // A run the broker stopped at a usage limit is told as that limit.
-        let reached = crate::usage::Reached {
+        let reached = crate::usage::Held::Reached(crate::usage::Reached {
             span: crate::usage::Span::Day,
             unit: crate::usage::Unit::Tokens,
             spent: 5,
             limit: 5,
-        };
+        });
         let limited = failure_notice(
             &failed(
                 Some("t"),
