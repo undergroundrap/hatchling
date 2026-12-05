@@ -12,7 +12,7 @@ const REFUSED = 'This connection may not read the usage.';
 const UNEXPECTED = 'Hatchling answered with something else.';
 /** Why limits weren't set, by the broker's refusal. */
 const NOT_SET: Readonly<Record<ActionRefusal, string>> = {
-    bad_request: 'Hatchling didn’t take those limits: each is a whole number of tokens, from 1 to a quadrillion.',
+    bad_request: 'Hatchling didn’t take those limits: a token limit is a whole number of tokens, from 1 to a quadrillion, and a spend limit is from $0 to a billion dollars.',
     unavailable: 'Hatchling couldn’t keep the limits. It counts usage only when scheduling is on; its log says if a write failed.',
     not_granted: 'This connection may not set the limits.',
     not_connected: 'Not connected.',
@@ -23,8 +23,8 @@ export function usageOf(report: UsageReport): Usage {
         counted: report.counted,
         days: report.days.map(day => ({ date: day.date, calls: day.calls, inputTokens: day.input_tokens, outputTokens: day.output_tokens, unreported: day.unreported, costMicroUsd: day.cost_micro_usd ?? 0 })),
         models: report.models.map(model => ({ model: model.model, calls: model.calls, inputTokens: model.input_tokens, outputTokens: model.output_tokens, costMicroUsd: model.cost_micro_usd ?? 0, unlisted: model.unlisted ?? false })),
-        limits: { daily: report.limits.daily_tokens ?? null, monthly: report.limits.monthly_tokens ?? null },
-        spent: { today: report.spent.today, month: report.spent.month, monthOf: report.spent.month_of },
+        limits: { daily: report.limits.daily_tokens ?? null, monthly: report.limits.monthly_tokens ?? null, dailySpend: report.limits.daily_spend_micro_usd ?? null, monthlySpend: report.limits.monthly_spend_micro_usd ?? null },
+        spent: { today: report.spent.today, month: report.spent.month, monthOf: report.spent.month_of, costToday: report.spent.cost_today_micro_usd ?? 0, costMonth: report.spent.cost_month_micro_usd ?? 0 },
         pricesOf: report.prices_of ?? '',
     };
 }
@@ -135,7 +135,12 @@ export class LiveUsage implements UsagePort {
     async setLimits(limits: UsageLimits): Promise<CommandResult> {
         const reply = await this.#client.request(this.#nextId(), {
             action: 'set_usage_limits',
-            limits: { ...(limits.daily === null ? {} : { daily_tokens: limits.daily }), ...(limits.monthly === null ? {} : { monthly_tokens: limits.monthly }) },
+            limits: {
+                ...(limits.daily === null ? {} : { daily_tokens: limits.daily }),
+                ...(limits.monthly === null ? {} : { monthly_tokens: limits.monthly }),
+                ...(limits.dailySpend === null ? {} : { daily_spend_micro_usd: limits.dailySpend }),
+                ...(limits.monthlySpend === null ? {} : { monthly_spend_micro_usd: limits.monthlySpend }),
+            },
         });
         if (reply.kind !== 'answered')
             return { ok: false, message: reply.detail };
@@ -145,7 +150,7 @@ export class LiveUsage implements UsagePort {
             return { ok: false, message: UNEXPECTED };
         this.#state = { kind: 'read', usage: usageOf(reply.result.usage) };
         this.#changed();
-        const none = limits.daily === null && limits.monthly === null;
+        const none = Object.values(limits).every(limit => limit === null);
         return { ok: true, message: none ? 'No limits now.' : 'Limits saved. Hatchling checks them before every model call.' };
     }
     /** Read it each time the connection opens. */

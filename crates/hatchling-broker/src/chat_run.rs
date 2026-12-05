@@ -344,6 +344,9 @@ pub struct Chat<R, K = ()> {
     /// The operator's first model's window: with the other's, what the
     /// conversation is sized by (#595).
     window: Option<u32>,
+    /// The operator's first model's server: with the other's, whether a
+    /// run's calls are paid, which the owner's spend limits hold.
+    endpoint: Option<String>,
     /// Whether the person was told, in this conversation, that older
     /// answers are no longer given whole, and that their oldest words are
     /// no longer given at all.
@@ -417,6 +420,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
             choice: None,
             other: None,
             window: None,
+            endpoint: None,
             usage: None,
             waiting: None,
             answered: None,
@@ -510,6 +514,14 @@ impl<R: Run, K: Keeps> Chat<R, K> {
         self
     }
 
+    /// The chat, whose runs call the operator's first model at `endpoint`,
+    /// or the other server's when the owner switched to it.
+    #[must_use]
+    pub fn with_endpoint(mut self, endpoint: Option<String>) -> Self {
+        self.endpoint = endpoint;
+        self
+    }
+
     /// The bounds of the conversation now: those of the window of the
     /// server in use.
     fn bounds(&self) -> Bounds {
@@ -536,9 +548,18 @@ impl<R: Run, K: Keeps> Chat<R, K> {
         self
     }
 
-    /// The usage limit the owner set that's reached at `now`, if one is.
+    /// The usage limit the owner set that's reached at `now` for the
+    /// server in use, if one is: a spend limit only when it charges.
     fn reached(&self, now: Timestamp) -> Option<crate::usage::Reached> {
-        crate::usage::reached(self.usage.as_deref()?, now.as_second())
+        let paid = crate::model_choice::paid(
+            crate::model_choice::endpoint(
+                self.choice.as_deref(),
+                self.endpoint.as_deref(),
+                self.other.as_ref(),
+            )
+            .as_deref(),
+        );
+        crate::usage::reached(self.usage.as_deref()?, now.as_second(), paid)
     }
 
     /// The exchanges a run started now is given, oldest first: within the
@@ -921,6 +942,7 @@ pub fn chat_forever<'scope, 'env>(
         .with_model(config.scheduler.model_name.clone())
         .with_other(config.scheduler.other_model.clone())
         .with_window(config.scheduler.model_context_window)
+        .with_endpoint(config.scheduler.model_endpoint.clone())
         .with_choice(
             config
                 .scheduler
@@ -3101,7 +3123,7 @@ mod tests {
             &usage,
             &UsageLimits {
                 daily_tokens: Some(1000),
-                monthly_tokens: None,
+                ..UsageLimits::default()
             },
         )
         .unwrap();
@@ -3129,11 +3151,59 @@ mod tests {
     }
 
     #[test]
+    fn a_spend_limit_holds_a_chat_only_on_a_server_that_charges() {
+        use hatchling_core::ui::UsageLimits;
+        use hatchling_scheduler::Ending;
+        let usage =
+            std::env::temp_dir().join(format!("hatchling-chat-spend-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&usage);
+        crate::usage::set_limits(
+            &usage,
+            &UsageLimits {
+                monthly_spend_micro_usd: Some(0),
+                ..UsageLimits::default()
+            },
+        )
+        .unwrap();
+        let now = Timestamp::now();
+        let step = |endpoint: &str| {
+            let launches = OneEnded(RefCell::new(Some(Ended(Ending::TimedOut))));
+            let answers = Answers::default();
+            let mut chat = Chat::new(vec![send_local()])
+                .with_model(Some(String::from("m")))
+                .with_endpoint(Some(String::from(endpoint)))
+                .with_usage(usage.clone());
+            let step = chat.step(|| Some((message("one"), 0)), 0, &launches, &answers, now);
+            let told: Vec<String> = answers
+                .delivered
+                .borrow()
+                .iter()
+                .map(|(_, text)| text.clone())
+                .collect();
+            (step, told)
+        };
+        assert_eq!(
+            step("http://127.0.0.1:11434/v1"),
+            (Step::Started, Vec::new())
+        );
+        let (paid, told) = step("https://api.anthropic.com/v1");
+        assert_eq!(paid, Step::Answered);
+        assert_eq!(
+            told,
+            [String::from(
+                "You've set a monthly spend limit of $0, so Hatchling makes no paid model calls. To allow them, raise the limit in Settings, under Usage."
+            )]
+        );
+        let _ = std::fs::remove_dir_all(&usage);
+    }
+
+    #[test]
     fn only_a_model_that_couldnt_be_reached_is_told_as_a_limit() {
         use hatchling_core::run_failure::RunFailure;
         use hatchling_scheduler::Ending;
         let reached = crate::usage::Reached {
             span: crate::usage::Span::Month,
+            unit: crate::usage::Unit::Tokens,
             spent: 20,
             limit: 10,
         };
@@ -3190,6 +3260,7 @@ mod tests {
         // A limit reached is why its calls were refused: that is told.
         let reached = crate::usage::Reached {
             span: crate::usage::Span::Month,
+            unit: crate::usage::Unit::Tokens,
             spent: 20,
             limit: 10,
         };

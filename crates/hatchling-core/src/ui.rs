@@ -147,7 +147,10 @@ pub use surfaces::{
 /// 32: what model calls cost (WO-066 slice 4): a usage report's
 /// `prices_of`, each day's and model's `cost_micro_usd`, and a model's
 /// `unlisted`.
-pub const UI_SCHEMA_VERSION: u16 = 32;
+/// 33: a spend limit (WO-066 slice 4): the limits' `daily_spend_micro_usd`
+/// and `monthly_spend_micro_usd`, and what's spent's `cost_today_micro_usd`
+/// and `cost_month_micro_usd`.
+pub const UI_SCHEMA_VERSION: u16 = 33;
 
 /// The incompatibility sentence when the frontend is newer than the
 /// backend. `{frontend}` and `{backend}` are replaced by the versions.
@@ -1231,9 +1234,13 @@ pub struct UsageReport {
     pub prices_of: String,
 }
 
-/// The most model tokens the owner allows, read and written together.
-/// Past one, the broker refuses every model call until it resets: a day
-/// at midnight, a month on the 1st, on this machine's clock.
+/// The most model tokens, and the most spent on paid model calls, the
+/// owner allows.
+///
+/// They're read and written together. Past a token limit, the broker
+/// refuses every model call until it resets; past a spend limit, every
+/// paid one. A day resets at midnight, a month on the 1st, on this
+/// machine's clock.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -1244,6 +1251,15 @@ pub struct UsageLimits {
     /// The most tokens in a calendar month; none when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub monthly_tokens: Option<u64>,
+    /// The most paid model calls may cost in a day, in millionths of a
+    /// US dollar; none when unset. Zero allows no paid call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daily_spend_micro_usd: Option<u64>,
+    /// The most paid model calls may cost in a calendar month, in
+    /// millionths of a US dollar; none when unset. Zero allows no paid
+    /// call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monthly_spend_micro_usd: Option<u64>,
 }
 
 /// The model Hatchling uses, and the models its server has: what the
@@ -1449,17 +1465,24 @@ pub enum RoomDiskOff {
     NotRead,
 }
 
-/// The tokens counted toward the owner's limits, read and written
-/// together.
+/// The tokens, and the cost, counted toward the owner's limits, read
+/// and written together.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct UsageSpent {
-    /// Today, on this machine's clock.
+    /// Tokens today, on this machine's clock.
     pub today: u64,
-    /// This calendar month, today included.
+    /// Tokens this calendar month, today included.
     pub month: u64,
     /// The month, `YYYY-MM`.
     pub month_of: String,
+    /// What paid model calls cost today, in millionths of a US dollar.
+    #[serde(default)]
+    pub cost_today_micro_usd: u64,
+    /// What paid model calls cost this calendar month, today included,
+    /// in millionths of a US dollar.
+    #[serde(default)]
+    pub cost_month_micro_usd: u64,
 }
 
 /// One day's model usage.
@@ -3276,7 +3299,7 @@ mod tests {
                 &expected,
             );
         }
-        assert_eq!(UI_SCHEMA_VERSION, 32);
+        assert_eq!(UI_SCHEMA_VERSION, 33);
     }
 
     /// A batch card's items on the wire (WO-055, v15): each memory's fields
@@ -4852,6 +4875,35 @@ mod tests {
     }
 
     #[test]
+    fn a_report_from_before_spend_limits_spent_nothing_and_has_none() {
+        let before = serde_json::from_value::<UsageReport>(json!({
+            "counted": true,
+            "days": [],
+            "models": [],
+            "limits": {"daily_tokens": 9},
+            "spent": {"today": 10, "month": 10, "month_of": "2026-11"},
+        }))
+        .map(|report| {
+            (
+                report.limits,
+                report.spent.cost_today_micro_usd,
+                report.spent.cost_month_micro_usd,
+            )
+        });
+        assert_eq!(
+            before.ok(),
+            Some((
+                UsageLimits {
+                    daily_tokens: Some(9),
+                    ..UsageLimits::default()
+                },
+                0,
+                0
+            ))
+        );
+    }
+
+    #[test]
     fn usage_is_read_as_counted_days_and_models() {
         pinned(&UiAction::ReadUsage {}, &json!({"action": "read_usage"}));
         let day = |date: &str, calls| UsageDay {
@@ -4877,12 +4929,15 @@ mod tests {
                     }],
                     limits: UsageLimits {
                         daily_tokens: Some(500_000),
-                        monthly_tokens: None,
+                        monthly_spend_micro_usd: Some(100_000_000),
+                        ..UsageLimits::default()
                     },
                     spent: UsageSpent {
                         today: 1500,
                         month: 9000,
                         month_of: s("2026-11"),
+                        cost_today_micro_usd: 4_250,
+                        cost_month_micro_usd: 25_000,
                     },
                     prices_of: s("2026-12-04"),
                 },
@@ -4894,8 +4949,8 @@ mod tests {
                     {"date": "2026-11-02", "calls": 0, "input_tokens": 1200, "output_tokens": 300, "unreported": 1, "cost_micro_usd": 4_250},
                 ],
                 "models": [{"model": "qwen3.5:9b", "calls": 4, "input_tokens": 2400, "output_tokens": 600, "cost_micro_usd": 8_500, "unlisted": true}],
-                "limits": {"daily_tokens": 500_000},
-                "spent": {"today": 1500, "month": 9000, "month_of": "2026-11"},
+                "limits": {"daily_tokens": 500_000, "monthly_spend_micro_usd": 100_000_000},
+                "spent": {"today": 1500, "month": 9000, "month_of": "2026-11", "cost_today_micro_usd": 4_250, "cost_month_micro_usd": 25_000},
                 "prices_of": "2026-12-04",
             }}),
         );
@@ -4926,11 +4981,12 @@ mod tests {
         pinned(
             &UiAction::SetUsageLimits {
                 limits: UsageLimits {
-                    daily_tokens: None,
                     monthly_tokens: Some(20_000_000),
+                    daily_spend_micro_usd: Some(0),
+                    ..UsageLimits::default()
                 },
             },
-            &json!({"action": "set_usage_limits", "limits": {"monthly_tokens": 20_000_000}}),
+            &json!({"action": "set_usage_limits", "limits": {"monthly_tokens": 20_000_000, "daily_spend_micro_usd": 0}}),
         );
         pinned(
             &UiAction::SetUsageLimits {

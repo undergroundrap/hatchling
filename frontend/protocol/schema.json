@@ -18279,10 +18279,28 @@
     },
     "UsageLimits": {
       "additionalProperties": false,
-      "description": "The most model tokens the owner allows, read and written together.\nPast one, the broker refuses every model call until it resets: a day\nat midnight, a month on the 1st, on this machine's clock.",
+      "description": "The most model tokens, and the most spent on paid model calls, the\nowner allows.\n\nThey're read and written together. Past a token limit, the broker\nrefuses every model call until it resets; past a spend limit, every\npaid one. A day resets at midnight, a month on the 1st, on this\nmachine's clock.",
       "properties": {
+        "daily_spend_micro_usd": {
+          "description": "The most paid model calls may cost in a day, in millionths of a\nUS dollar; none when unset. Zero allows no paid call.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "daily_tokens": {
           "description": "The most tokens in a day; none when unset.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "monthly_spend_micro_usd": {
+          "description": "The most paid model calls may cost in a calendar month, in\nmillionths of a US dollar; none when unset. Zero allows no paid\ncall.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -18393,10 +18411,24 @@
       "type": "object"
     },
     "UsageSpent": {
-      "description": "The tokens counted toward the owner's limits, read and written\ntogether.",
+      "description": "The tokens, and the cost, counted toward the owner's limits, read\nand written together.",
       "properties": {
+        "cost_month_micro_usd": {
+          "default": 0,
+          "description": "What paid model calls cost this calendar month, today included,\nin millionths of a US dollar.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cost_today_micro_usd": {
+          "default": 0,
+          "description": "What paid model calls cost today, in millionths of a US dollar.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "month": {
-          "description": "This calendar month, today included.",
+          "description": "Tokens this calendar month, today included.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -18406,7 +18438,7 @@
           "type": "string"
         },
         "today": {
-          "description": "Today, on this machine's clock.",
+          "description": "Tokens today, on this machine's clock.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -18814,7 +18846,7 @@
       "frontend_newer": "frontend v{frontend} needs broker ≥ v{frontend}; broker is v{backend} — restart the broker to update"
     },
     "session_protocol": 40,
-    "ui_schema_version": 32
+    "ui_schema_version": 33
   },
   "x-roots": {
     "ActivityEvent": {

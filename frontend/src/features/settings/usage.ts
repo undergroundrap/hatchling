@@ -2,7 +2,8 @@
 // broker counted it, against the limits the owner set. Today and this month are
 // meters when a limit is set; each of the last seven days is a bar, scaled to the
 // busiest; the week's total is written out, and each model's share. What paid
-// calls cost is written beside their tokens. The limits form sets both at once.
+// calls cost is written beside their tokens, and against a spend limit when one
+// is set. The limits form sets all four at once.
 import type { AppContext } from '../../app/context.js';
 import { h, valueOf } from '../../components/dom.js';
 import { field } from '../../components/ui.js';
@@ -79,6 +80,40 @@ export function tokensText(limit: number | null): string {
     }
     return String(limit);
 }
+/** The most a spend limit may be, in millionths of a dollar: a billion dollars, as the broker keeps it. */
+const MAX_SPEND = 1e15;
+/**
+ * A spend limit as the owner wrote it, in dollars, to millionths of a dollar:
+ * `null` for none (left empty), `undefined` for what isn't one. A dollar sign
+ * is read past, and commas only between thousands: `12,50` is no limit of
+ * $1,250, so it isn't read as one. 0 allows no paid call.
+ */
+export function parseDollars(text: string): number | null | undefined {
+    const written = text.trim();
+    if (written === '')
+        return null;
+    const match = /^\$?(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,6}))?$/.exec(written);
+    if (!match)
+        return undefined;
+    const micro = Number((match[1] ?? '').replace(/,/g, '')) * 1e6 + Number((match[2] ?? '').padEnd(6, '0'));
+    return Number.isSafeInteger(micro) && micro <= MAX_SPEND ? micro : undefined;
+}
+/** A spend limit as the form shows it, in dollars: whole dollars plain, cents when it has them, `''` for none. */
+export function dollarsText(limit: number | null): string {
+    if (limit === null)
+        return '';
+    const whole = Math.floor(limit / 1e6);
+    const fraction = limit % 1e6;
+    if (fraction === 0)
+        return String(whole);
+    const digits = String(fraction).padStart(6, '0').replace(/0+$/, '');
+    return `${whole}.${digits.padEnd(2, '0')}`;
+}
+/** A spend limit as the owner reads it: `$100`, `$5,000`, or `$12.50`. */
+function limitDollars(limit: number): string {
+    const [whole, fraction] = dollarsText(limit).split('.');
+    return `$${Number(whole).toLocaleString('en')}${fraction === undefined ? '' : `.${fraction}`}`;
+}
 /** The month `YYYY-MM` by name, read mid-month so no clock moves it. */
 export function monthName(month: string): string {
     const at = new Date(`${month}-15T12:00:00`);
@@ -97,9 +132,37 @@ function spanMeter(label: string, spent: number, limit: number | null, turns: st
     }
     return meter;
 }
-/** The limits form: both at once, each empty for none. */
+/**
+ * What a spend meter says of `spent` against `limit`, both in millionths of a
+ * dollar, in a span that turns at `turns` (`midnight` or `the 1st`): how much
+ * of it, whether it's reached, and what that means.
+ */
+export function spendWords(spent: number, limit: number, turns: string): {
+    readonly used: string;
+    readonly reached: boolean;
+    readonly said: string;
+} {
+    const reached = spent >= limit;
+    const said = limit === 0
+        ? 'A spend limit of $0: Hatchling makes no paid model calls.'
+        : reached
+            ? `Spend limit reached. Hatchling won’t call a paid model until ${turns}, unless you raise it.`
+            : `The limit turns ${turns === 'midnight' ? 'at midnight' : 'on the 1st'}.`;
+    return { used: `${dollars(spent)} of ${limitDollars(limit)}`, reached, said };
+}
+/** What paid calls cost in a span, against its spend limit: a meter that says when it turns. */
+function spendMeter(label: string, spent: number, limit: number, turns: string): HTMLElement {
+    const { used, reached, said } = spendWords(spent, limit, turns);
+    const meter = h('div', { class: 'usage-meter' }, h('div', { class: 'split-row' }, h('span', {}, label), h('span', { class: 'quota-used' }, used)));
+    meter.classList.toggle('reached', reached);
+    // Reached reads full, $0 too.
+    const most = Math.max(limit, 1);
+    meter.append(h('meter', { min: 0, max: most, value: reached ? most : spent, 'aria-label': `${label}: ${used}` }), h('p', { role: reached ? 'status' : undefined }, said));
+    return meter;
+}
+/** The limits form: all four at once, each empty for none. */
 function limitsForm(ctx: AppContext, port: UsagePort, limits: UsageLimits, refresh: () => void): HTMLElement {
-    const form = h('form', { class: 'stack usage-limits', 'aria-label': 'Usage limits' }, h('p', {}, 'Set the most tokens Hatchling may use. Past a limit it refuses every model call, for chats and scheduled work alike, until the limit turns. A call already under way finishes. Write 500K or 2M; leave one empty for no limit.'), field('Most tokens a day', 'daily', tokensText(limits.daily), { placeholder: 'No limit' }), field('Most tokens a month', 'monthly', tokensText(limits.monthly), { placeholder: 'No limit' }), h('div', { class: 'feed-prompt-actions' }, h('button', { class: 'button primary', type: 'submit' }, 'Save limits')));
+    const form = h('form', { class: 'stack usage-limits', 'aria-label': 'Usage limits' }, h('p', {}, 'Set the most tokens Hatchling may use, and the most its paid model calls may cost: OpenAI’s, Anthropic’s and OpenRouter’s. Past a token limit it refuses every model call, for chats and scheduled work alike, until the limit turns; past a spend limit, every paid one. A call already under way finishes. Write 500K or 2M tokens, and dollars like 100 or 12.50; a spend limit of 0 allows no paid call. Leave one empty for no limit.'), field('Most tokens a day', 'daily', tokensText(limits.daily), { placeholder: 'No limit' }), field('Most tokens a month', 'monthly', tokensText(limits.monthly), { placeholder: 'No limit' }), field('Most spent a day, in dollars', 'dailySpend', dollarsText(limits.dailySpend), { placeholder: 'No limit' }), field('Most spent a month, in dollars', 'monthlySpend', dollarsText(limits.monthlySpend), { placeholder: 'No limit' }), h('div', { class: 'feed-prompt-actions' }, h('button', { class: 'button primary', type: 'submit' }, 'Save limits')));
     form.addEventListener('submit', (event) => {
         event.preventDefault();
         const daily = parseTokens(valueOf(form, 'daily'));
@@ -108,7 +171,13 @@ function limitsForm(ctx: AppContext, port: UsagePort, limits: UsageLimits, refre
             ctx.toast('Write a number of tokens, like 500K or 2M, or leave it empty for no limit.', true);
             return;
         }
-        void port.setLimits({ daily, monthly }).then((result) => {
+        const dailySpend = parseDollars(valueOf(form, 'dailySpend'));
+        const monthlySpend = parseDollars(valueOf(form, 'monthlySpend'));
+        if (dailySpend === undefined || monthlySpend === undefined) {
+            ctx.toast('Write a spend limit in dollars, like 100 or 12.50, or leave it empty for no limit.', true);
+            return;
+        }
+        void port.setLimits({ daily, monthly, dailySpend, monthlySpend }).then((result) => {
             ctx.toast(result.message, !result.ok);
             refresh();
         });
@@ -135,6 +204,8 @@ function counted(usage: Usage): HTMLElement[] {
     const parts = [
         spanMeter('Today', usage.spent.today, usage.limits.daily, 'midnight', summary(today)),
         spanMeter(monthName(usage.spent.monthOf), usage.spent.month, usage.limits.monthly, 'the 1st', null),
+        ...(usage.limits.dailySpend === null ? [] : [spendMeter('Spent today', usage.spent.costToday, usage.limits.dailySpend, 'midnight')]),
+        ...(usage.limits.monthlySpend === null ? [] : [spendMeter(`Spent in ${monthName(usage.spent.monthOf)}`, usage.spent.costMonth, usage.limits.monthlySpend, 'the 1st')]),
         bars(week),
         h('div', { class: 'usage-meter' }, h('div', { class: 'split-row' }, h('span', {}, `Last ${week.length} days`), h('span', { class: 'quota-used' }, plural(weekTokens, 'token', 'tokens'))), h('p', {}, summary(week))),
     ];

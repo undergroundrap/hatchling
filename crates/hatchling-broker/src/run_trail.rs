@@ -409,10 +409,11 @@ impl Trail {
         Some(budget)
     }
 
-    /// The owner's usage limit reached at `now` (Unix seconds), if one
-    /// is: a model call about to go is refused, and noted so.
-    pub fn over_limit(&mut self, now: i64) -> Option<crate::usage::Reached> {
-        let reached = crate::usage::reached(&self.usage, now)?;
+    /// The owner's usage limit reached at `now` (Unix seconds) for a model
+    /// call about to go, to a provider that charges when `paid`, if one
+    /// is: the call is refused, and noted so.
+    pub fn over_limit(&mut self, now: i64, paid: bool) -> Option<crate::usage::Reached> {
+        let reached = crate::usage::reached(&self.usage, now, paid)?;
         self.model_calls_refused = self.model_calls_refused.saturating_add(1);
         Some(reached)
     }
@@ -1637,7 +1638,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&usage);
         let mut trail = Trail::new(None, "session-1", "run-1").counting_in(&usage);
         let now = hatchling_scheduler::Timestamp::now().as_second();
-        assert_eq!(trail.over_limit(now), None, "no limit set");
+        assert_eq!(trail.over_limit(now, false), None, "no limit set");
         let request = hatchling_egress::EgressRequest {
             method: s("POST"),
             destination: s("localhost:11434"),
@@ -1657,11 +1658,14 @@ mod tests {
             &usage,
             &hatchling_core::ui::UsageLimits {
                 daily_tokens: Some(42),
-                monthly_tokens: None,
+                ..hatchling_core::ui::UsageLimits::default()
             },
         )
         .unwrap();
-        assert_eq!(trail.over_limit(now).map(|reached| reached.spent), Some(42));
+        assert_eq!(
+            trail.over_limit(now, false).map(|reached| reached.spent),
+            Some(42)
+        );
         assert_eq!(
             trail.summary(),
             Some(SubagentEvent::RunSummary {

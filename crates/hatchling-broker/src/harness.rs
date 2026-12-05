@@ -1062,6 +1062,8 @@ pub struct Harnesses {
     timeout: Duration,
     workspace: Option<PathBuf>,
     activity_log: Option<PathBuf>,
+    /// Where the owner's usage limits are kept ([`crate::usage`]).
+    usage: PathBuf,
     /// Where a harness cell's ids come from (`HATCHLING_CELL_IDS`).
     ids: CellIds,
 }
@@ -1199,6 +1201,7 @@ impl Harnesses {
                 .scheduler
                 .enabled()
                 .then(|| config.scheduler.activity_log()),
+            usage: config.scheduler.usage.clone(),
             ids,
         })
     }
@@ -1386,6 +1389,11 @@ impl Harnesses {
             }
             return report.stopped(stopped);
         }
+        // Its relay calls the vendor for the whole run: past one of the
+        // owner's limits, it doesn't start.
+        if let Some(reached) = self.limit_reached(harness, Timestamp::now().as_second()) {
+            return report.refused(reached.told());
+        }
         let code = match binary.verified() {
             Ok(code) => code,
             Err(reason) => return report.refused_for(BINARY_REFUSED, &reason),
@@ -1566,6 +1574,15 @@ impl Harnesses {
             .check()
             .map_err(|(told, detail)| ToolsRefused::Changed(told, detail))?;
         pinned.copy().map(Some)
+    }
+
+    /// The owner's usage limit reached at `now` (Unix seconds) for a run
+    /// of `harness`, if one is: only a harness with a vendor makes model
+    /// calls, and a spend limit holds it when its vendor charges (WO-066).
+    fn limit_reached(&self, harness: &Harness, now: i64) -> Option<crate::usage::Reached> {
+        let vendor = self.vendors.get(harness.name())?;
+        let paid = crate::prices::provider_of(&vendor.destination).is_some();
+        crate::usage::reached(&self.usage, now, paid)
     }
 
     /// A real CLI's network for one run: a fresh surrogate, its relay
@@ -3680,6 +3697,95 @@ mod tests {
             "{detail}"
         );
         assert_eq!(std::fs::read(&in_copy).unwrap(), b"the program");
+    }
+
+    /// A run with a vendor is held to the owner's limits before it
+    /// starts: a spend limit only when the vendor charges, and a run with
+    /// no vendor makes no model call to hold (WO-066).
+    #[test]
+    fn a_vendor_run_is_held_to_the_owners_limits() {
+        let scratch = Scratch::new("limit");
+        let mut config = config(&scratch);
+        config.scheduler.usage = scratch.join("usage");
+        let (binary, vars) = settings(&scratch);
+        let mut harnesses = parsed(&config, &vars).unwrap();
+        let now = 1_764_547_200;
+        let set = |limits: hatchling_core::ui::UsageLimits| {
+            crate::usage::set_limits(&config.scheduler.usage, &limits).unwrap();
+        };
+        set(hatchling_core::ui::UsageLimits {
+            monthly_spend_micro_usd: Some(0),
+            ..hatchling_core::ui::UsageLimits::default()
+        });
+        assert_eq!(harnesses.limit_reached(&CLAUDE, now), None, "no vendor");
+        let vendor = |destination: &str| Vendor {
+            wire: Wire::Anthropic,
+            allowlist: Arc::new(Allowlist::parse("local:localhost:1").unwrap()),
+            destination: destination.to_owned(),
+            tls: TlsClient::bundled().unwrap(),
+        };
+        harnesses
+            .vendors
+            .insert(String::from("claude-code"), vendor("localhost:1"));
+        assert_eq!(
+            harnesses.limit_reached(&CLAUDE, now),
+            None,
+            "a vendor that doesn't charge"
+        );
+        harnesses
+            .vendors
+            .insert(String::from("claude-code"), vendor("api.anthropic.com:443"));
+        let reached = harnesses.limit_reached(&CLAUDE, now).unwrap();
+        assert_eq!(
+            (reached.unit, reached.limit),
+            (crate::usage::Unit::MicroUsd, 0)
+        );
+        assert!(
+            reached.told().contains("spend limit of $0"),
+            "{}",
+            reached.told()
+        );
+        // The run is refused with it, before its binary is checked or its
+        // cell starts.
+        scratch.write("project/a", b"a\n");
+        let runtime = SkillRuntime::new(PathBuf::from("/nonexistent/hatchling-spawner"));
+        let input = r#"{"task":"Go.","root":"project","paths":["a"]}"#;
+        let report = harnesses.run(&CLAUDE, &binary, input, &runtime, &no_keys);
+        assert_eq!(
+            (report.outcome, report.reason),
+            (HarnessOutcome::Refused, Some(reached.told()))
+        );
+        // A token limit holds any vendor's run.
+        set(hatchling_core::ui::UsageLimits {
+            daily_tokens: Some(1),
+            ..hatchling_core::ui::UsageLimits::default()
+        });
+        crate::usage::count(
+            &config.scheduler.usage,
+            &hatchling_egress::EgressRequest {
+                method: String::from("POST"),
+                destination: String::from("localhost:1"),
+                path: String::from("/v1/messages"),
+                headers: Vec::new(),
+                body: Vec::new(),
+                surrogate_b64: String::new(),
+            },
+            &hatchling_egress::EgressResponse {
+                status: 200,
+                headers: Vec::new(),
+                body: br#"{"model":"m","usage":{"input_tokens":1,"output_tokens":1}}"#.to_vec(),
+            },
+            now,
+        );
+        harnesses
+            .vendors
+            .insert(String::from("claude-code"), vendor("localhost:1"));
+        assert_eq!(
+            harnesses
+                .limit_reached(&CLAUDE, now)
+                .map(|reached| reached.unit),
+            Some(crate::usage::Unit::Tokens)
+        );
     }
 
     /// WO-019: only a networked harness's run is given tools: the copy of

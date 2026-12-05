@@ -1277,6 +1277,9 @@ pub struct HubDelivery<'a> {
     feed: Option<&'a Path>,
     /// Where the broker counts model usage, and keeps the owner's limits.
     usage: Option<&'a Path>,
+    /// Whether the scheduled runs' model charges, so a spend limit reached
+    /// is why one failed.
+    paid: bool,
 }
 
 impl<'a> HubDelivery<'a> {
@@ -1288,17 +1291,24 @@ impl<'a> HubDelivery<'a> {
             model: None,
             feed: None,
             usage: None,
+            paid: false,
         }
     }
 
-    /// The delivery, naming `model` when a run fails for it.
+    /// The delivery for runs on `server`: naming its model when a run
+    /// fails for it, and a spend limit when it charges (WO-066).
     #[must_use]
-    pub const fn with_model(self, model: Option<&'a str>) -> Self {
-        Self { model, ..self }
+    pub fn on_server(self, server: &'a crate::model_choice::Server) -> Self {
+        Self {
+            model: server.name.as_deref(),
+            paid: crate::model_choice::paid(server.endpoint.as_deref()),
+            ..self
+        }
     }
 
     /// The delivery, naming a usage limit in `usage` that's reached when
-    /// a run fails for it.
+    /// a run fails for it: a spend limit only when the runs' server
+    /// charges ([`Self::on_server`]).
     #[must_use]
     pub const fn with_usage(self, usage: &'a Path) -> Self {
         Self {
@@ -1398,9 +1408,9 @@ impl Delivery for HubDelivery<'_> {
     }
 
     fn notify_failure(&self, channel: &str, failure: &FailureNotice) -> Result<(), String> {
-        let reached = self
-            .usage
-            .and_then(|usage| crate::usage::reached(usage, Timestamp::now().as_second()));
+        let reached = self.usage.and_then(|usage| {
+            crate::usage::reached(usage, Timestamp::now().as_second(), self.paid)
+        });
         // A run stopped for a secret is told in the chat, wherever its
         // answer was going: a Feed page or the log would keep it from them.
         let channel = if matches!(failure.ending, Some(Ending::Stopped(_))) {
@@ -1534,9 +1544,9 @@ pub fn dispatch_once<L: Launcher>(
     let held = owner_schedule_grants(config);
     let feed = config.scheduler.feed_log();
     // The model in use now: the owner may have chosen another since.
-    let model = crate::model_choice::in_use(&config.scheduler);
+    let server = crate::model_choice::server(&config.scheduler);
     let delivery = HubDelivery::new(hub)
-        .with_model(model.as_deref())
+        .on_server(&server)
         .with_feed_page(&feed)
         .with_usage(&config.scheduler.usage);
     let authenticated = hub.map_or_else(BTreeSet::new, |_| authenticated_channels(config));
@@ -1689,6 +1699,7 @@ mod tests {
         // A run the broker stopped at a usage limit is told as that limit.
         let reached = crate::usage::Reached {
             span: crate::usage::Span::Day,
+            unit: crate::usage::Unit::Tokens,
             spent: 5,
             limit: 5,
         };
@@ -1719,7 +1730,6 @@ mod tests {
             Ok(())
         }));
         HubDelivery::new(Some(&hub))
-            .with_model(Some("m"))
             .notify_failure("local", &failed(Some("Stretch"), true, None))
             .unwrap();
         let told = seen.lock().unwrap().first().cloned().unwrap_or_default();
@@ -1727,6 +1737,73 @@ mod tests {
             told.starts_with("Your scheduled work “Stretch” didn't finish."),
             "{told}"
         );
+    }
+
+    /// A spend limit is why a scheduled run failed only when its model
+    /// charges: a run on a model of the owner's own failed for something
+    /// else.
+    #[test]
+    fn a_spend_limit_is_told_only_for_a_model_that_charges() {
+        use hatchling_core::run_failure::RunFailure;
+        let usage =
+            std::env::temp_dir().join(format!("hatchling-sched-spend-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&usage);
+        crate::usage::set_limits(
+            &usage,
+            &hatchling_core::ui::UsageLimits {
+                monthly_spend_micro_usd: Some(0),
+                ..hatchling_core::ui::UsageLimits::default()
+            },
+        )
+        .unwrap();
+        let failure = FailureNotice {
+            schedule_id: String::from("sch-1"),
+            task: Some(String::from("t")),
+            started: true,
+            ending: Some(Ending::Exited(RunFailure::ModelUnavailable.code().into())),
+        };
+        let told = |endpoint: &str| {
+            let server = crate::model_choice::Server {
+                endpoint: Some(endpoint.to_owned()),
+                name: Some(String::from("gemma-of-their-own")),
+                reasoning: hatchling_core::ModelReasoning::ProviderDefault,
+                api: hatchling_core::ModelApi::ChatCompletions,
+                context_window: None,
+                other: false,
+            };
+            let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+            let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
+            let sink_seen = std::sync::Arc::clone(&seen);
+            let _ = hub.attach(Box::new(move |cleared: &hatchling_channel::Cleared| {
+                if let Ok(mut seen) = sink_seen.lock() {
+                    seen.push(cleared.message().text.clone());
+                }
+                Ok(())
+            }));
+            HubDelivery::new(Some(&hub))
+                .on_server(&server)
+                .with_usage(&usage)
+                .notify_failure("local", &failure)
+                .unwrap();
+            seen.lock().unwrap().first().cloned().unwrap_or_default()
+        };
+        let limit =
+            "You've set a monthly spend limit of $0, so Hatchling makes no paid model calls.";
+        let (paid, local) = (
+            told("https://api.openai.com/v1"),
+            told("http://localhost:11434/v1"),
+        );
+        assert!(paid.contains(limit), "{paid}");
+        assert!(
+            local.starts_with("Your scheduled work “t” didn't finish."),
+            "{local}"
+        );
+        assert!(
+            local.contains("gemma-of-their-own"),
+            "names its model: {local}"
+        );
+        assert!(!local.contains("spend limit"), "{local}");
+        let _ = std::fs::remove_dir_all(&usage);
     }
 
     /// A run stopped for a secret is told in the chat whatever its channel,
