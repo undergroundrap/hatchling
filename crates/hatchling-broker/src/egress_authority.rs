@@ -185,7 +185,9 @@ enum Reply {
     /// of its events so far, a number and nothing of what they say, sent
     /// at most twice a second while the upstream writes, before its
     /// `Answer` (WO-064). Each is a new wait for the next frame; the
-    /// upstream's `FORWARD_TIME` still bounds the whole.
+    /// upstream's `FORWARD_TIME` still bounds the whole. A `POST` sent
+    /// whole says 0 first, before any of its answer: one that fails after
+    /// it is counted as billed (WO-066).
     Progress { events: u64 },
     /// A mint or a request refused, or failed.
     Denied { refusal: Refusal },

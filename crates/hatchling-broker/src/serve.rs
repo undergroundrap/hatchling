@@ -4106,6 +4106,28 @@ mod gate_scope_tests {
             "{days}"
         );
         std::fs::remove_dir_all(&usage).unwrap();
+        // What it's counted as reading is held to the run's budget: a run
+        // whose paid calls keep breaking off is refused at it.
+        let broke = Cut {
+            said: vec![0],
+            refusal: Refusal::failed("broke off"),
+        };
+        let mut budgeted =
+            crate::run_trail::Trail::new(None, "session", "cell-cut-4a4").with_budget(Some(1_000));
+        let mut send = |trail: &mut crate::run_trail::Trail| {
+            handle_egress_op(
+                &broke,
+                &egress,
+                &call_to(&anthropic),
+                &cell_id,
+                1000,
+                &mut pages,
+                trail,
+            )
+            .unwrap()
+        };
+        assert_eq!(send(&mut budgeted), EgressResult::EgressError);
+        assert_eq!(send(&mut budgeted), EgressResult::Denied);
     }
 
     /// A paid call that asks for a dearer tier is refused before it goes,

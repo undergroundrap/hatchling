@@ -26,9 +26,11 @@
 //!   billed all the same, so it's counted ([`count_cut`]): as what it
 //!   sent, at a token for every three bytes, and the events its stream
 //!   had got to, about a token each, at its model's price, and marked
-//!   cut. What its model thought without saying, and what it wrote after
-//!   the last count, aren't seen. A call never sent whole counts nothing,
-//!   nor one cut off on a server that doesn't charge.
+//!   cut. It's an estimate, above the bill or below it: its input is
+//!   priced whole, cache and all, and what its model thought without
+//!   saying, and wrote after the last count, aren't seen. A call never
+//!   sent whole counts nothing, nor one cut off on a server that doesn't
+//!   charge.
 //!
 //! - **The counts are the server's.** The agent never sees a reply
 //!   before the broker has read it, so it can't change what's counted.
@@ -197,18 +199,25 @@ pub fn count(
 /// Only a counted call ([`is_counted`]) to a provider that charges is
 /// counted: as what it sent, at a token for every three bytes, and as
 /// writing the `events` its stream had got to, about a token each (an
-/// embedding writes nothing), priced at the model it asked for. Nothing is
-/// kept when `dir` is empty. Whether it was counted.
-pub fn count_cut(dir: &Path, request: &EgressRequest, events: u64, at: i64) -> bool {
-    let Some(call) = cut_call(request, events, at) else {
-        return false;
-    };
+/// embedding writes nothing), priced at the model it asked for
+/// (`OpenRouter`'s as [`prices::routed`] says). Nothing is kept when `dir`
+/// is empty. The tokens it's counted as reading and writing, when it was a
+/// model call counted, as [`count`] gives them.
+pub fn count_cut(
+    dir: &Path,
+    request: &EgressRequest,
+    events: u64,
+    at: i64,
+) -> Option<(u64, u64)> {
+    let call = cut_call(request, events, at)?;
     if !dir.as_os_str().is_empty() {
         if let Err(error) = append(dir, &call) {
             tracing::warn!(error = %error, "a model call cut off couldn't be counted");
         }
     }
-    true
+    is_model_call(&request.method, &request.path)
+        .then(|| Some((call.input?, call.output?)))
+        .flatten()
 }
 
 /// The call `request`, cut off after it was sent whole with its stream at
@@ -230,7 +239,11 @@ fn cut_call(request: &EgressRequest, events: u64, at: i64) -> Option<Call> {
         output: if embedding { 0 } else { events },
         ..Used::default()
     };
-    let cost = prices::priced(provider, &model, &used);
+    let cost = if provider == Provider::OpenRouter {
+        prices::routed(&model, &used)
+    } else {
+        prices::priced(provider, &model, &used)
+    };
     Some(Call {
         at,
         model,
@@ -1499,6 +1512,13 @@ mod tests {
         assert_eq!((call.output, call.cost), (Some(0), Some(20)));
         let call = cut_to("eu.api.openai.com:443", "/v1/embeddings", &embed, 9).unwrap();
         assert_eq!(call.cost, Some(22));
+        // OpenRouter's, at the model it asked for.
+        let free = format!("{:<3000}", r#"{"model":"nvidia/nemotron-3.5-super-vl:free"}"#);
+        let call = cut_to("openrouter.ai:443", "/api/v1/chat/completions", &free, 50).unwrap();
+        assert_eq!((call.cost, call.unlisted), (Some(0), false));
+        let routed = format!("{:<3000}", r#"{"model":"anthropic/claude-opus-5.5"}"#);
+        let call = cut_to("openrouter.ai:443", "/api/v1/chat/completions", &routed, 50).unwrap();
+        assert_eq!((call.cost, call.unlisted), (Some(5_000), false));
         // A server that doesn't charge, or a call that isn't counted.
         assert_eq!(
             cut_to("localhost:11434", "/v1/chat/completions", &body, 5),
@@ -1514,14 +1534,19 @@ mod tests {
         let mut asked = request("/v1/messages");
         asked.destination = String::from("api.anthropic.com:443");
         asked.body = body.into_bytes();
-        assert!(count_cut(&dir, &asked, 50, NOW));
-        assert!(!count_cut(&dir, &request("/v1/messages"), 50, NOW));
+        assert_eq!(count_cut(&dir, &asked, 50, NOW), Some((1_000, 50)));
+        assert_eq!(count_cut(&dir, &request("/v1/messages"), 50, NOW), None);
+        // An embedding is kept, but isn't a model call's tokens.
+        let mut embedding = request("/v1/embeddings");
+        embedding.destination = String::from("api.openai.com:443");
+        embedding.body = embed.into_bytes();
+        assert_eq!(count_cut(&dir, &embedding, 9, NOW), None);
         let today = std::fs::read_to_string(dir.join(format!(
             "{}.jsonl",
             recent_dates(NOW, Some("UTC"), 1).concat()
         )))
         .unwrap();
-        assert_eq!(today.lines().count(), 1, "{today}");
+        assert_eq!(today.lines().count(), 2, "{today}");
         assert!(today.contains(r#""cost":5000,"cut":true}"#), "{today}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
