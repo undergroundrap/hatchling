@@ -1586,7 +1586,8 @@ mod tests {
         assert_eq!((cost, unlisted), (Some(listed.micro_usd), false));
         let free = r#"{"model":"nvidia/nemotron-3.5-super-vl:free","usage":{"prompt_tokens":1000,"completion_tokens":50}}"#;
         assert_eq!(kept(Provider::OpenRouter, path, free).3, Some(0));
-        let other = r#"{"model":"meta/some-model","usage":{"prompt_tokens":1000,"completion_tokens":50}}"#;
+        let other =
+            r#"{"model":"meta/some-model","usage":{"prompt_tokens":1000,"completion_tokens":50}}"#;
         let (.., cost, unlisted) = kept(Provider::OpenRouter, path, other);
         assert_eq!((cost, unlisted), (Some(60_000 + 13_500), true));
         // A BYOK call that doesn't state the provider's bill isn't taken
