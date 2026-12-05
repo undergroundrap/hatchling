@@ -1004,7 +1004,17 @@ fn a_harness_relay_runs_in_the_authority_with_the_key_it_reads() {
         .unwrap();
     let handoff_path = dir.join("relay.sock");
     let handoff = UnixListener::bind(&handoff_path).unwrap();
-    let relay = pending.start(&handoff, Duration::from_secs(30)).unwrap();
+    // The run's calls are held to the owner's limits and kept in the
+    // ledger, which the broker writes, from what the authority tells it.
+    let usage = dir.join("usage");
+    let ledger = hatchling_broker::usage::Ledger::new(usage.clone(), false);
+    let relay = pending
+        .start(
+            &handoff,
+            Duration::from_secs(30),
+            std::sync::Arc::new(ledger),
+        )
+        .unwrap();
     // The cell hands its listener over; the CLI asks through it.
     let cell = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let cell_port = cell.local_addr().unwrap().port();
@@ -1024,6 +1034,14 @@ fn a_harness_relay_runs_in_the_authority_with_the_key_it_reads() {
     assert!(!seen.contains("sk-surrogate-qz"), "{seen}");
     let (count, problem) = relay.finish();
     assert_eq!((count.forwarded, count.refused, problem), (1, 0, None));
+    let days: Vec<PathBuf> = std::fs::read_dir(&usage)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(days.len(), 1, "{days:?}");
+    let kept = std::fs::read_to_string(days.first().unwrap()).unwrap();
+    assert_eq!(kept.lines().count(), 1, "{kept}");
+    assert!(kept.contains(r#""model":"unnamed model""#), "{kept}");
     drop((to_handoff, cell, authority, keeper));
     let log = std::fs::read_to_string(dir.join("vault").join(".access.log")).unwrap();
     let reads: Vec<&str> = log

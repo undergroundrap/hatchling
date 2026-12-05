@@ -51,7 +51,10 @@
 //!   ([`crate::harness_relay`]), swapping the surrogate for the key, until
 //!   the broker asks how it went ([`AuthorityRelay::finish`]) or the
 //!   connection closes. The broker never holds the key, or names where it
-//!   goes.
+//!   goes. While it serves, the relay asks the broker before each counted
+//!   model call goes, and tells it each call it counted (WO-066): the
+//!   broker holds the owner's limits and the usage ledger, and answers
+//!   on a thread of its own for the run.
 //!
 //! **What it holds against.** A compromised broker can't read a key the
 //! authority holds: the keeper releases it to the authority's channel
@@ -69,6 +72,7 @@ use std::os::unix::process::CommandExt as _;
 use std::process::{Child, Command, ExitCode};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, mpsc};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use hatchling_core::framing::{read_frame, read_frame_or_eof, write_frame};
@@ -86,6 +90,7 @@ use crate::egress_path::{EgressPath, Refusal, RefusalKind};
 use crate::harness_relay::{Relay, RelayCount, Vendor};
 use crate::keeper::Keeper;
 use crate::serve::{destination_to_secret_name, egress_tls};
+use crate::usage::{Call, Meter};
 use crate::web_ops::{FETCH_DEADLINE, SEARCH_KEY};
 use crate::{Config, Error};
 
@@ -117,6 +122,10 @@ const PART_BYTES: usize = 60 * 1024;
 /// The longest a harness run's relay serves: past any run's timeout and
 /// its grace.
 const MAX_RELAY: Duration = Duration::from_secs(2 * 3600);
+
+/// The longest a relay waits for the broker to say whether a counted call
+/// may go: past it, the call is refused (WO-066).
+const ASK_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// What the broker is told when the authority can't be reached, or
 /// answers out of step.
@@ -158,6 +167,9 @@ enum Request {
     Start { seconds: u64 },
     /// Stop the relay, and say what it did.
     Finish,
+    /// The answer to the relay's `Ask` numbered `ask`: `refused` says why
+    /// the call may not go, when it may not (WO-066).
+    Go { ask: u64, refused: Option<String> },
 }
 
 /// What the authority answers.
@@ -197,6 +209,11 @@ enum Reply {
         refused: u32,
         problem: Option<String>,
     },
+    /// A relay asks whether a counted model call may go now: the broker
+    /// answers `Go`, with the same `ask` (WO-066).
+    Ask { ask: u64 },
+    /// A model call a relay counted, for the broker to keep (WO-066).
+    Spent { call: Call },
 }
 
 /// One search result, as it crosses to the broker.
@@ -403,6 +420,8 @@ impl Connection {
                 | Reply::Answer { .. }
                 | Reply::Denied { .. }
                 | Reply::Relayed { .. }
+                | Reply::Ask { .. }
+                | Reply::Spent { .. }
                 | Reply::Progress { .. },
             ) => return Err(String::from(UNAVAILABLE)),
             Err(error) => {
@@ -444,6 +463,8 @@ impl Connection {
             | Reply::Answer { .. }
             | Reply::Denied { .. }
             | Reply::Relayed { .. }
+            | Reply::Ask { .. }
+            | Reply::Spent { .. }
             | Reply::Progress { .. } => Err(out_of_step()),
         }
     }
@@ -478,6 +499,8 @@ impl Connection {
             | Reply::Answer { .. }
             | Reply::Denied { .. }
             | Reply::Relayed { .. }
+            | Reply::Ask { .. }
+            | Reply::Spent { .. }
             | Reply::Progress { .. } => Err(out_of_step()),
         }
     }
@@ -491,13 +514,19 @@ pub struct PendingRelay {
 
 impl PendingRelay {
     /// Starts the relay: the authority takes the cell's listener from
-    /// `handoff` and serves it for `serving`.
+    /// `handoff` and serves it for `serving`. `meter` answers its asks,
+    /// and keeps the calls it counts.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Authority`] when the authority can't be reached,
     /// or couldn't start it.
-    pub fn start(self, handoff: &UnixListener, serving: Duration) -> Result<AuthorityRelay, Error> {
+    pub fn start(
+        self,
+        handoff: &UnixListener,
+        serving: Duration,
+        meter: Arc<dyn Meter>,
+    ) -> Result<AuthorityRelay, Error> {
         let stream = &self.connection.stream;
         send(
             stream,
@@ -507,9 +536,7 @@ impl PendingRelay {
         )?;
         hatchling_sys::net::send_fd(stream.as_fd(), handoff.as_fd()).map_err(gone)?;
         match receive(stream)? {
-            Reply::Ready => Ok(AuthorityRelay {
-                connection: self.connection,
-            }),
+            Reply::Ready => AuthorityRelay::metered(self.connection, meter),
             Reply::Failed { reason } => Err(Error::Authority { reason }),
             Reply::Results { .. }
             | Reply::Refused { .. }
@@ -517,30 +544,101 @@ impl PendingRelay {
             | Reply::Answer { .. }
             | Reply::Denied { .. }
             | Reply::Relayed { .. }
+            | Reply::Ask { .. }
+            | Reply::Spent { .. }
             | Reply::Progress { .. } => Err(out_of_step()),
         }
     }
 }
 
-/// A harness run's relay, serving in the authority.
+/// A harness run's relay, serving in the authority, and the thread that
+/// answers it for the run's meter (WO-066).
 #[derive(Debug)]
 pub struct AuthorityRelay {
     connection: Connection,
+    /// The broker's writes on the connection, a whole frame at a time.
+    writer: Arc<Mutex<UnixStream>>,
+    /// What the relay did, once the authority says.
+    told: mpsc::Receiver<(RelayCount, Option<String>)>,
+    metering: Option<JoinHandle<()>>,
 }
 
 impl AuthorityRelay {
-    /// Stops the relay and reports what it did, and the trouble it had.
+    /// The relay serving on `connection`: its asks answered, and the calls
+    /// it counts kept, by `meter`, on a thread of its own.
+    fn metered(connection: Connection, meter: Arc<dyn Meter>) -> Result<Self, Error> {
+        let reader = connection.stream.try_clone().map_err(gone)?;
+        // A run is long, and its relay quiet between calls: the thread
+        // waits for each frame without a bound. The run's end, or the
+        // authority's leaving, ends it.
+        reader.set_read_timeout(None).map_err(gone)?;
+        let writer = Arc::new(Mutex::new(connection.stream.try_clone().map_err(gone)?));
+        let (tell, told) = mpsc::channel();
+        let answering = Arc::clone(&writer);
+        let metering = std::thread::spawn(move || {
+            let _ = tell.send(meter_relay(&reader, &answering, meter.as_ref()));
+        });
+        Ok(Self {
+            connection,
+            writer,
+            told,
+            metering: Some(metering),
+        })
+    }
+
+    /// Stops the relay and reports what it did, and the trouble it had:
+    /// the calls it cut at the run's end are counted first.
     #[must_use]
-    pub fn finish(self) -> (RelayCount, Option<String>) {
-        let stream = &self.connection.stream;
-        let answer = send(stream, &Request::Finish).and_then(|()| receive(stream));
-        match answer {
+    pub fn finish(mut self) -> (RelayCount, Option<String>) {
+        let told = match send_locked(&self.writer, &Request::Finish) {
+            Ok(()) => self.told.recv_timeout(ANSWER_TIMEOUT).unwrap_or_else(|_| {
+                (
+                    RelayCount::default(),
+                    Some(String::from("it didn't say how the relay went")),
+                )
+            }),
+            Err(error) => (RelayCount::default(), Some(error.to_string())),
+        };
+        let _ = self.connection.stream.shutdown(std::net::Shutdown::Both);
+        if let Some(metering) = self.metering.take() {
+            let _ = metering.join();
+        }
+        told
+    }
+}
+
+impl Drop for AuthorityRelay {
+    /// Not finished: the authority hears its end close, and stops the
+    /// relay; the thread ends with it.
+    fn drop(&mut self) {
+        let _ = self.connection.stream.shutdown(std::net::Shutdown::Both);
+    }
+}
+
+/// Answers a relay's asks with `meter`, and keeps the calls it counted,
+/// reading `reader` and writing `writer`, until the authority says what
+/// the relay did (WO-066): that, or why it can't be told.
+fn meter_relay(
+    reader: &UnixStream,
+    writer: &Mutex<UnixStream>,
+    meter: &dyn Meter,
+) -> (RelayCount, Option<String>) {
+    let failed = |reason: String| (RelayCount::default(), Some(reason));
+    loop {
+        match receive(reader) {
+            Ok(Reply::Ask { ask }) => {
+                let refused = meter.allows().err();
+                if let Err(error) = send_locked(writer, &Request::Go { ask, refused }) {
+                    return failed(error.to_string());
+                }
+            }
+            Ok(Reply::Spent { call }) => meter.keep(call),
             Ok(Reply::Relayed {
                 forwarded,
                 refused,
                 problem,
-            }) => (RelayCount { forwarded, refused }, problem),
-            Ok(Reply::Failed { reason }) => (RelayCount::default(), Some(reason)),
+            }) => return (RelayCount { forwarded, refused }, problem),
+            Ok(Reply::Failed { reason }) => return failed(reason),
             Ok(
                 Reply::Results { .. }
                 | Reply::Refused { .. }
@@ -549,8 +647,61 @@ impl AuthorityRelay {
                 | Reply::Answer { .. }
                 | Reply::Denied { .. }
                 | Reply::Progress { .. },
-            ) => (RelayCount::default(), Some(out_of_step().to_string())),
-            Err(error) => (RelayCount::default(), Some(error.to_string())),
+            ) => return failed(out_of_step().to_string()),
+            Err(error) => return failed(error.to_string()),
+        }
+    }
+}
+
+/// Sends `message` on the stream `writer` holds, a whole frame at a time.
+fn send_locked(writer: &Mutex<UnixStream>, message: &impl Serialize) -> Result<(), Error> {
+    send(
+        &writer.lock().unwrap_or_else(PoisonError::into_inner),
+        message,
+    )
+}
+
+/// The broker's answer to a relay's ask: the ask's number, and why the call
+/// may not go, when it may not.
+type Go = (u64, Option<String>);
+
+/// The broker, as a relay serving in the authority asks it and tells it
+/// (WO-066): over the relay's connection, one ask at a time.
+struct BrokerMeter {
+    writer: Arc<Mutex<UnixStream>>,
+    /// The last ask's number, and where the broker's answers come.
+    asked: Mutex<(u64, mpsc::Receiver<Go>)>,
+}
+
+impl Meter for BrokerMeter {
+    /// Asks the broker, and waits up to [`ASK_TIMEOUT`] for its answer: a
+    /// broker that doesn't answer in time, or a run that has ended,
+    /// refuses the call.
+    fn allows(&self) -> Result<(), String> {
+        let unchecked = || String::from("the owner's usage limits couldn't be checked");
+        let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
+        asked.0 = asked.0.wrapping_add(1);
+        let ask = asked.0;
+        send_locked(&self.writer, &Reply::Ask { ask }).map_err(|_| unchecked())?;
+        let until = Instant::now() + ASK_TIMEOUT;
+        loop {
+            match asked
+                .1
+                .recv_timeout(until.saturating_duration_since(Instant::now()))
+            {
+                Ok((answered, refused)) if answered == ask => {
+                    return refused.map_or(Ok(()), Err);
+                }
+                // An answer to an earlier ask, come too late.
+                Ok(_) => {}
+                Err(_) => return Err(unchecked()),
+            }
+        }
+    }
+
+    fn keep(&self, call: Call) {
+        if let Err(error) = send_locked(&self.writer, &Reply::Spent { call }) {
+            tracing::warn!(%error, "a harness's model call couldn't be told to the broker");
         }
     }
 }
@@ -665,6 +816,8 @@ impl EgressPath for EgressLink {
                 | Reply::Failed { .. }
                 | Reply::Answer { .. }
                 | Reply::Relayed { .. }
+                | Reply::Ask { .. }
+                | Reply::Spent { .. }
                 | Reply::Progress { .. } => None,
             })
         })?
@@ -716,7 +869,9 @@ impl EgressPath for EgressLink {
                     | Reply::Ready
                     | Reply::Failed { .. }
                     | Reply::Surrogate { .. }
-                    | Reply::Relayed { .. } => None,
+                    | Reply::Relayed { .. }
+                    | Reply::Ask { .. }
+                    | Reply::Spent { .. } => None,
                 });
             }
         })?
@@ -901,24 +1056,18 @@ fn serve(broker: &UnixStream, shared: &Arc<Shared>) {
 fn serve_connection(stream: &UnixStream, shared: &Shared) -> Result<(), Error> {
     let mut proxy = None;
     let mut relay = Relaying::None;
+    // A relay serving writes its asks and counts from its own threads.
+    let writer = Arc::new(Mutex::new(stream.try_clone().map_err(gone)?));
     while let Some(frame) = read_frame_or_eof(stream).map_err(gone)? {
         let request: Request = serde_json::from_slice(&frame).map_err(|e| Error::Authority {
             reason: format!("a request that doesn't parse: {e}"),
         })?;
+        if out_of_turn(&relay, &request) {
+            refuse_out_of_turn(stream, &writer, &request)?;
+            continue;
+        }
         let reply = match request {
-            Request::Search { query } => match search(shared, &query) {
-                Ok(hits) => Reply::Results {
-                    hits: hits
-                        .into_iter()
-                        .map(|hit| Found {
-                            title: hit.title,
-                            url: hit.url.to_string(),
-                            snippet: hit.snippet,
-                        })
-                        .collect(),
-                },
-                Err(reason) => Reply::Refused { reason },
-            },
+            Request::Search { query } => searched(shared, &query),
             Request::Egress => match open_proxy(shared) {
                 Ok(opened) => {
                     proxy = Some(opened);
@@ -988,12 +1137,68 @@ fn serve_connection(stream: &UnixStream, shared: &Shared) -> Result<(), Error> {
                 relay = ready.map_or(Relaying::None, Relaying::Ready);
                 reply
             }
-            Request::Start { seconds } => start_relay(stream, &mut relay, seconds)?,
+            Request::Start { seconds } => start_relay(stream, &writer, &mut relay, seconds)?,
             Request::Finish => finish_relay(&mut relay),
+            Request::Go { ask, refused } => {
+                answered(&relay, (ask, refused));
+                continue;
+            }
         };
-        send(stream, &reply)?;
+        send_locked(&writer, &reply)?;
     }
     Ok(())
+}
+
+/// The reply to a search for `query`: its results, or why there are none.
+fn searched(shared: &Shared, query: &str) -> Reply {
+    match search(shared, query) {
+        Ok(hits) => Reply::Results {
+            hits: hits
+                .into_iter()
+                .map(|hit| Found {
+                    title: hit.title,
+                    url: hit.url.to_string(),
+                    snippet: hit.snippet,
+                })
+                .collect(),
+        },
+        Err(reason) => Reply::Refused { reason },
+    }
+}
+
+/// Whether `request` is out of turn: while a relay serves, the connection
+/// is its, and only the broker's answers to its asks, and its end, are
+/// read.
+const fn out_of_turn(relay: &Relaying, request: &Request) -> bool {
+    matches!(relay, Relaying::Serving(..))
+        && !matches!(request, Request::Go { .. } | Request::Finish)
+}
+
+/// Refuses `request`, out of turn, on `stream`, writing on `writer`. A
+/// `Start`'s handoff socket follows it: it's taken all the same, so the
+/// connection stays in step.
+fn refuse_out_of_turn(
+    stream: &UnixStream,
+    writer: &Mutex<UnixStream>,
+    request: &Request,
+) -> Result<(), Error> {
+    if matches!(request, Request::Start { .. }) {
+        drop(hatchling_sys::net::recv_fd(stream.as_fd()).map_err(gone)?);
+    }
+    send_locked(
+        writer,
+        &Reply::Failed {
+            reason: String::from("a relay is serving on this connection"),
+        },
+    )
+}
+
+/// Passes the broker's answer `go` to the ask waiting for it, if a relay
+/// serves; none waits once the run ends.
+fn answered(relay: &Relaying, go: Go) {
+    if let Relaying::Serving(_, answers) = relay {
+        let _ = answers.send(go);
+    }
 }
 
 /// Runs `forward` with a cut for its upstream, cut if the broker hangs up
@@ -1037,23 +1242,38 @@ fn watch_broker(broker: &UnixStream, done: &std::os::fd::OwnedFd, cut: &hatchlin
 }
 
 /// Starts the relay made ready, serving for `seconds`, with the handoff
-/// socket that follows on `stream`. The socket is taken whatever the
-/// relay's state, so the stream stays in step.
-fn start_relay(stream: &UnixStream, relay: &mut Relaying, seconds: u64) -> Result<Reply, Error> {
+/// socket that follows on `stream`; it asks the broker, and tells it,
+/// writing on `writer`. The socket is taken whatever the relay's state,
+/// so the stream stays in step.
+fn start_relay(
+    stream: &UnixStream,
+    writer: &Arc<Mutex<UnixStream>>,
+    relay: &mut Relaying,
+    seconds: u64,
+) -> Result<Reply, Error> {
     let handoff = hatchling_sys::net::recv_fd(stream.as_fd()).map_err(gone)?;
     Ok(match std::mem::replace(relay, Relaying::None) {
         Relaying::Ready(ready) => {
             let serving = Duration::from_secs(seconds).min(MAX_RELAY);
-            *relay = Relaying::Serving(Relay::start(
-                UnixListener::from(handoff),
-                ready.vendor,
-                ready.surrogate,
-                ready.key,
-                Instant::now() + serving,
-            ));
+            let (answers, asked) = mpsc::channel();
+            let meter = Arc::new(BrokerMeter {
+                writer: Arc::clone(writer),
+                asked: Mutex::new((0, asked)),
+            });
+            *relay = Relaying::Serving(
+                Relay::start(
+                    UnixListener::from(handoff),
+                    ready.vendor,
+                    ready.surrogate,
+                    ready.key,
+                    meter,
+                    Instant::now() + serving,
+                ),
+                answers,
+            );
             Reply::Ready
         }
-        Relaying::None | Relaying::Serving(_) => Reply::Failed {
+        Relaying::None | Relaying::Serving(..) => Reply::Failed {
             reason: String::from("no relay was made ready"),
         },
     })
@@ -1062,7 +1282,9 @@ fn start_relay(stream: &UnixStream, relay: &mut Relaying, seconds: u64) -> Resul
 /// Stops the relay started, and says what it did.
 fn finish_relay(relay: &mut Relaying) -> Reply {
     match std::mem::replace(relay, Relaying::None) {
-        Relaying::Serving(serving) => {
+        Relaying::Serving(serving, answers) => {
+            // An ask waiting now is refused at once: the run has ended.
+            drop(answers);
             let (count, problem) = serving.finish();
             Reply::Relayed {
                 forwarded: count.forwarded,
@@ -1076,11 +1298,12 @@ fn finish_relay(relay: &mut Relaying) -> Reply {
     }
 }
 
-/// A connection's harness relay, as far as it has got.
+/// A connection's harness relay, as far as it has got: serving, with where
+/// the broker's answers to its asks go.
 enum Relaying {
     None,
     Ready(ReadyRelay),
-    Serving(Relay),
+    Serving(Relay, mpsc::Sender<Go>),
 }
 
 /// A relay made ready: its vendor, the surrogate the cell holds, and the
@@ -1263,6 +1486,7 @@ fn search(shared: &Shared, query: &str) -> Result<Vec<Hit>, String> {
 
 #[cfg(test)]
 mod tests {
+    use crate::harness_relay::tests::Counting;
     use std::io::{Read as _, Write as _};
     use std::net::TcpListener;
     use std::sync::Mutex as StdMutex;
@@ -1368,7 +1592,7 @@ mod tests {
     }
 
     /// An authority serving `shared` over a pair, and the broker's end.
-    fn serving(shared: Shared) -> (Authority, std::thread::JoinHandle<()>) {
+    fn serving(shared: Shared) -> (Authority, JoinHandle<()>) {
         let (ours, theirs) = UnixStream::pair().unwrap();
         let shared = Arc::new(shared);
         let served = std::thread::spawn(move || serve(&theirs, &shared));
@@ -1515,7 +1739,7 @@ mod tests {
 
     /// A one-request upstream on loopback: it records what it was sent,
     /// and answers with `reply`.
-    fn upstream(reply: Vec<u8>) -> (u16, std::thread::JoinHandle<Vec<u8>>) {
+    fn upstream(reply: Vec<u8>) -> (u16, JoinHandle<Vec<u8>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let handle = std::thread::spawn(move || {
@@ -2207,7 +2431,7 @@ mod tests {
 
     /// A vendor upstream for one request: it answers `ok`, and returns
     /// what it was sent.
-    fn vendor_once() -> (u16, std::thread::JoinHandle<String>) {
+    fn vendor_once() -> (u16, JoinHandle<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let handle = std::thread::spawn(move || {
@@ -2275,7 +2499,10 @@ mod tests {
         let dir = crate::api_auth::tests::scratch("authority-relay");
         let handoff_path = dir.0.join("relay.sock");
         let handoff = UnixListener::bind(&handoff_path).unwrap();
-        let relay = pending.start(&handoff, Duration::from_secs(30)).unwrap();
+        let meter = Arc::new(Counting::default());
+        let relay = pending
+            .start(&handoff, Duration::from_secs(30), meter.clone())
+            .unwrap();
         // The cell hands its listener over; the CLI asks through it.
         let cell = TcpListener::bind("127.0.0.1:0").unwrap();
         let cell_port = cell.local_addr().unwrap().port();
@@ -2305,7 +2532,154 @@ mod tests {
             )
         );
         assert_eq!(*asked.lock().unwrap(), ["harness"]);
+        // The broker was asked before it went, and told it was counted.
+        assert_eq!(meter.asked.load(Ordering::SeqCst), 1);
+        let kept = meter.kept.lock().unwrap().clone();
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        let line = kept.first().unwrap();
+        assert!(line.contains(r#""model":"unnamed model""#), "{line}");
         drop((to_handoff, cell, authority));
+        served.join().unwrap();
+    }
+
+    /// Past the owner's limit, a relay in the authority refuses a counted
+    /// call the broker says may not go (WO-066), and it never reaches the
+    /// vendor. Counting tokens costs nothing: it isn't asked for.
+    #[test]
+    fn a_relay_in_the_authority_asks_the_broker_before_each_counted_call() {
+        let (port, vendor) = vendor_once();
+        let destination = format!("localhost:{port}");
+        let allowlist = hatchling_egress::Allowlist::parse(&format!("local:{destination}"));
+        let (mut shared, _) = shared_with(
+            crate::api_auth::tests::owner_config(None),
+            &[("harness", b" sk-real-zq-5\n")],
+            None,
+            FETCH_DEADLINE,
+        );
+        shared.vendors.insert(
+            String::from("claude-code"),
+            Vendor {
+                wire: crate::harness_relay::Wire::Anthropic,
+                destination,
+                allowlist: Arc::new(allowlist.unwrap()),
+                tls: TlsClient::bundled().unwrap(),
+            },
+        );
+        let (authority, served) = serving(shared);
+        let pending = authority
+            .connect()
+            .unwrap()
+            .relay("claude-code", "sk-surrogate-zq")
+            .unwrap()
+            .unwrap();
+        let dir = crate::api_auth::tests::scratch("authority-relay-meter");
+        let handoff_path = dir.0.join("relay.sock");
+        let handoff = UnixListener::bind(&handoff_path).unwrap();
+        let meter = Arc::new(Counting {
+            refusing: Some(String::from("You've reached the daily limit you set.")),
+            ..Counting::default()
+        });
+        let relay = pending
+            .start(&handoff, Duration::from_secs(30), meter.clone())
+            .unwrap();
+        let cell = TcpListener::bind("127.0.0.1:0").unwrap();
+        let cell_port = cell.local_addr().unwrap().port();
+        let to_handoff = UnixStream::connect(&handoff_path).unwrap();
+        hatchling_sys::net::send_fd(to_handoff.as_fd(), cell.as_fd()).unwrap();
+        let ask = |path: &str| {
+            let mut cli = std::net::TcpStream::connect(("127.0.0.1", cell_port)).unwrap();
+            cli.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            let head = format!(
+                "POST {path} HTTP/1.1\r\nx-api-key: sk-surrogate-zq\r\nContent-Length: 2\r\n\r\n{{}}"
+            );
+            cli.write_all(head.as_bytes()).unwrap();
+            let mut answer = String::new();
+            cli.read_to_string(&mut answer).unwrap();
+            answer
+        };
+        let refused = ask("/v1/messages");
+        assert!(refused.starts_with("HTTP/1.1 403 "), "{refused}");
+        assert!(refused.contains("reached the daily limit"), "{refused}");
+        let free = ask("/v1/messages/count_tokens");
+        assert!(free.starts_with("HTTP/1.1 200"), "{free}");
+        let seen = vendor.join().unwrap();
+        assert!(
+            seen.starts_with("POST /v1/messages/count_tokens "),
+            "{seen}"
+        );
+        assert_eq!(
+            relay.finish(),
+            (
+                RelayCount {
+                    forwarded: 1,
+                    refused: 1
+                },
+                None
+            )
+        );
+        assert_eq!(meter.asked.load(Ordering::SeqCst), 1);
+        assert!(meter.kept.lock().unwrap().is_empty());
+        drop((to_handoff, cell, authority));
+        served.join().unwrap();
+    }
+
+    /// A relay the broker drops unfinished is stopped by the authority,
+    /// which hears the relay's connection close: the cell's listener
+    /// closes with it.
+    #[test]
+    fn a_relay_dropped_unfinished_is_stopped_by_the_authority() {
+        let (mut shared, _) = shared_with(
+            crate::api_auth::tests::owner_config(None),
+            &[("harness", b" sk-real-zq-5\n")],
+            None,
+            FETCH_DEADLINE,
+        );
+        let allowlist = hatchling_egress::Allowlist::parse("local:localhost:1").unwrap();
+        shared.vendors.insert(
+            String::from("claude-code"),
+            Vendor {
+                wire: crate::harness_relay::Wire::Anthropic,
+                destination: String::from("localhost:1"),
+                allowlist: Arc::new(allowlist),
+                tls: TlsClient::bundled().unwrap(),
+            },
+        );
+        let (authority, served) = serving(shared);
+        let pending = authority
+            .connect()
+            .unwrap()
+            .relay("claude-code", "sk-surrogate-zq")
+            .unwrap()
+            .unwrap();
+        let dir = crate::api_auth::tests::scratch("authority-relay-dropped");
+        let handoff_path = dir.0.join("relay.sock");
+        let handoff = UnixListener::bind(&handoff_path).unwrap();
+        let relay = pending
+            .start(
+                &handoff,
+                Duration::from_secs(30),
+                Arc::new(Counting::default()),
+            )
+            .unwrap();
+        let cell = TcpListener::bind("127.0.0.1:0").unwrap();
+        let cell_port = cell.local_addr().unwrap().port();
+        let to_handoff = UnixStream::connect(&handoff_path).unwrap();
+        hatchling_sys::net::send_fd(to_handoff.as_fd(), cell.as_fd()).unwrap();
+        drop(cell);
+        // Serving: a call outside the vendor's API is answered, and refused.
+        let mut cli = std::net::TcpStream::connect(("127.0.0.1", cell_port)).unwrap();
+        cli.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        cli.write_all(b"GET /elsewhere HTTP/1.1\r\n\r\n").unwrap();
+        let mut answer = String::new();
+        cli.read_to_string(&mut answer).unwrap();
+        assert!(answer.starts_with("HTTP/1.1 404 "), "{answer}");
+        drop(relay);
+        let until = Instant::now() + Duration::from_secs(10);
+        while std::net::TcpStream::connect(("127.0.0.1", cell_port)).is_ok() {
+            assert!(Instant::now() < until, "the relay still serves");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        drop((to_handoff, authority));
         served.join().unwrap();
     }
 
@@ -2353,12 +2727,12 @@ mod tests {
         let handoff = UnixListener::bind(dir.0.join("relay.sock")).unwrap();
         let unready = PendingRelay { connection };
         assert!(matches!(
-            unready.start(&handoff, Duration::from_secs(1)),
+            unready.start(&handoff, Duration::from_secs(1), Arc::new(Counting::default())),
             Err(Error::Authority { reason }) if reason == "no relay was made ready"
         ));
-        let unstarted = AuthorityRelay {
-            connection: authority.connect().unwrap(),
-        };
+        let unstarted =
+            AuthorityRelay::metered(authority.connect().unwrap(), Arc::new(Counting::default()))
+                .unwrap();
         let (count, problem) = unstarted.finish();
         assert_eq!(count, RelayCount::default());
         assert!(problem.is_some_and(|problem| problem.contains("no relay was started")));
@@ -2376,11 +2750,136 @@ mod tests {
         let (ours, theirs) = UnixStream::pair().unwrap();
         hatchling_sys::net::send_fd(ours.as_fd(), handoff.as_fd()).unwrap();
         assert!(matches!(
-            start_relay(&theirs, &mut Relaying::None, 1).unwrap(),
+            start_relay(
+                &theirs,
+                &Arc::new(Mutex::new(theirs.try_clone().unwrap())),
+                &mut Relaying::None,
+                1
+            )
+            .unwrap(),
             Reply::Failed { reason } if reason == "no relay was made ready"
         ));
         drop(authority);
         served.join().unwrap();
+    }
+
+    /// While a relay serves, its connection is its: only the broker's
+    /// answers to its asks, and its end, are read. Anything else is
+    /// refused, and a `Start`'s handoff socket taken all the same, so the
+    /// connection stays in step.
+    #[test]
+    fn while_a_relay_serves_only_its_answers_and_its_end_are_read() {
+        assert!(!out_of_turn(&Relaying::None, &Request::Egress));
+        let dir = crate::api_auth::tests::scratch("authority-relay-turn");
+        let handoff = UnixListener::bind(dir.0.join("relay.sock")).unwrap();
+        let allowlist = hatchling_egress::Allowlist::parse("local:localhost:1").unwrap();
+        let relay = Relay::start(
+            handoff,
+            Vendor {
+                wire: crate::harness_relay::Wire::Anthropic,
+                destination: String::from("localhost:1"),
+                allowlist: Arc::new(allowlist),
+                tls: TlsClient::bundled().unwrap(),
+            },
+            Zeroizing::new(String::from("s")),
+            Zeroizing::new(String::from("k")),
+            Arc::new(Counting::default()),
+            Instant::now() + Duration::from_secs(1),
+        );
+        let (answers, _asked) = mpsc::channel();
+        let mut serving = Relaying::Serving(relay, answers);
+        assert!(out_of_turn(&serving, &Request::Egress));
+        assert!(out_of_turn(&serving, &Request::Start { seconds: 1 }));
+        assert!(!out_of_turn(&serving, &Request::Finish));
+        assert!(!out_of_turn(
+            &serving,
+            &Request::Go {
+                ask: 1,
+                refused: None
+            }
+        ));
+        assert!(matches!(
+            finish_relay(&mut serving),
+            Reply::Relayed {
+                forwarded: 0,
+                refused: 0,
+                ..
+            }
+        ));
+        // A `Start` out of turn: refused, its socket taken, the next
+        // request read in step.
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        ours.set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        theirs
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let socket = UnixListener::bind(dir.0.join("again.sock")).unwrap();
+        hatchling_sys::net::send_fd(ours.as_fd(), socket.as_fd()).unwrap();
+        send(&ours, &Request::Finish).unwrap();
+        let writer = Mutex::new(theirs.try_clone().unwrap());
+        refuse_out_of_turn(&theirs, &writer, &Request::Start { seconds: 1 }).unwrap();
+        assert!(matches!(
+            receive(&ours).unwrap(),
+            Reply::Failed { reason } if reason == "a relay is serving on this connection"
+        ));
+        let next = read_frame_or_eof(&theirs).unwrap().unwrap();
+        assert!(matches!(
+            serde_json::from_slice::<Request>(&next).unwrap(),
+            Request::Finish
+        ));
+        // Anything else is refused, and nothing taken.
+        send(&ours, &Request::Finish).unwrap();
+        refuse_out_of_turn(&theirs, &writer, &Request::Egress).unwrap();
+        assert!(matches!(receive(&ours).unwrap(), Reply::Failed { .. }));
+        let next = read_frame_or_eof(&theirs).unwrap().unwrap();
+        assert!(matches!(
+            serde_json::from_slice::<Request>(&next).unwrap(),
+            Request::Finish
+        ));
+    }
+
+    /// A relay in the authority asks the broker before each counted call,
+    /// and waits for the answer to that ask, past any to an earlier one
+    /// come too late. Once the run has ended, nobody answers, and the call
+    /// is refused at once. Each call counted is told to the broker.
+    #[test]
+    fn a_relay_asks_the_broker_and_waits_for_its_own_answer() {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        ours.set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let (answers, asked) = mpsc::channel();
+        let meter = BrokerMeter {
+            writer: Arc::new(Mutex::new(theirs)),
+            asked: Mutex::new((0, asked)),
+        };
+        answers.send((0, Some(String::from("late")))).unwrap();
+        answers.send((1, None)).unwrap();
+        assert_eq!(meter.allows(), Ok(()));
+        assert!(matches!(receive(&ours).unwrap(), Reply::Ask { ask: 1 }));
+        let reached = String::from("You've reached the daily limit you set.");
+        answers.send((2, Some(reached.clone()))).unwrap();
+        assert_eq!(meter.allows(), Err(reached));
+        assert!(matches!(receive(&ours).unwrap(), Reply::Ask { ask: 2 }));
+        drop(answers);
+        let since = Instant::now();
+        assert_eq!(
+            meter.allows(),
+            Err(String::from("the owner's usage limits couldn't be checked"))
+        );
+        assert!(since.elapsed() < ASK_TIMEOUT);
+        assert!(matches!(receive(&ours).unwrap(), Reply::Ask { ask: 3 }));
+        meter.keep(Call::default());
+        assert!(matches!(
+            receive(&ours).unwrap(),
+            Reply::Spent { call } if call == Call::default()
+        ));
+        // The broker gone: unchecked, and refused.
+        drop(ours);
+        assert_eq!(
+            meter.allows(),
+            Err(String::from("the owner's usage limits couldn't be checked"))
+        );
     }
 
     #[test]

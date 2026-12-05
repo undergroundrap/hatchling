@@ -33,6 +33,21 @@ pub enum Upstream {
     Plain(TcpStream),
 }
 
+impl Upstream {
+    /// Another handle to the connection's socket, so another thread can
+    /// shut it down: its run has ended, and nobody will read its answer.
+    ///
+    /// # Errors
+    ///
+    /// As [`TcpStream::try_clone`].
+    pub fn socket(&self) -> std::io::Result<TcpStream> {
+        match self {
+            Self::Tls(stream) => stream.sock.try_clone(),
+            Self::Plain(stream) => stream.try_clone(),
+        }
+    }
+}
+
 impl Read for Upstream {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         match self {

@@ -1451,7 +1451,8 @@ impl Harnesses {
         if let Err(reason) = trees(runtime, &cell, &scratch, TreeOp::Give) {
             return report.failed(&reason);
         }
-        let relay = relaying.map(|relaying| relaying.start(self.timeout + RELAY_GRACE));
+        let relay =
+            relaying.map(|relaying| relaying.start(self.timeout + RELAY_GRACE, &self.usage));
         let ran = run_cell(
             &runtime
                 .clone()
@@ -1792,11 +1793,15 @@ enum Ready {
 }
 
 impl Relaying {
-    /// Starts the relay, serving for `serving`: its destination, and the
-    /// relay, or why it couldn't start.
-    fn start(self, serving: Duration) -> (String, RunRelay) {
+    /// Starts the relay, serving for `serving`, its model calls held to
+    /// the owner's limits and counted in `usage` (WO-066): its
+    /// destination, and the relay, or why it couldn't start.
+    fn start(self, serving: Duration, usage: &Path) -> (String, RunRelay) {
+        let paid = crate::prices::provider_of(&self.destination).is_some();
+        let meter: Arc<dyn crate::usage::Meter> =
+            Arc::new(crate::usage::Ledger::new(usage.to_path_buf(), paid));
         let relay = match self.ready {
-            Ready::Authority(pending) => match pending.start(&self.handoff, serving) {
+            Ready::Authority(pending) => match pending.start(&self.handoff, serving, meter) {
                 Ok(relay) => RunRelay::Authority(relay),
                 Err(error) => RunRelay::Unstarted(error.to_string()),
             },
@@ -1805,6 +1810,7 @@ impl Relaying {
                 vendor,
                 surrogate,
                 key,
+                meter,
                 Instant::now() + serving,
             )),
         };
@@ -3279,6 +3285,7 @@ mod tests {
             vendor,
             Zeroizing::new(String::from("surrogate")),
             Zeroizing::new(String::from("key")),
+            Arc::new(crate::usage::Ledger::new(PathBuf::new(), false)),
             Instant::now(),
         );
         report.finish_relay(
