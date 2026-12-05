@@ -19,8 +19,9 @@
 //!   it asks the run's [`Meter`], the broker, which checks the owner's
 //!   limits as it checks its own egress's calls, and refuses it with a
 //!   403 once one is reached. A paid call that asks for more than its
-//!   count would see, a dearer tier or a longer-lived cache, is refused
-//!   with a 400, as the egress refuses the agent's ([`crate::metered`]).
+//!   count would see, a dearer tier, a longer-lived cache or input the
+//!   provider keeps, is refused with a 400, as the egress refuses the
+//!   agent's ([`crate::metered`]).
 //!   Once its answer has ended, the call is counted
 //!   ([`crate::usage::relayed`]). When the run ends, the calls
 //!   still in flight are cut, since nobody will read their answers, and
@@ -2778,11 +2779,11 @@ pub(crate) mod tests {
     }
 
     /// A paid call that asks for more than its count would see, a dearer
-    /// tier or a longer-lived cache, is refused before it goes, as the
-    /// egress refuses the agent's (WO-066). At the standard tier it goes;
+    /// tier, a longer-lived cache or input the provider keeps, is refused
+    /// before it goes, as the egress refuses the agent's (WO-066). At the standard tier it goes;
     /// to a vendor that charges nothing, it may ask for what it likes.
     #[test]
-    fn a_paid_call_asking_for_a_dearer_tier_is_refused_before_it_goes() {
+    fn a_paid_call_asking_for_more_than_its_count_sees_is_refused_before_it_goes() {
         let meter = Arc::new(Counting::default());
         // `header` is what comes before the run's key: `x-api-key: ` or
         // `Authorization: Bearer `.
@@ -2833,6 +2834,27 @@ pub(crate) mod tests {
                 "Authorization: Bearer ",
                 r#"{"max_output_tokens":8,"stream":true,"prompt_cache_options":{}}"#,
                 "cache's lifetime",
+            ),
+            (
+                &responses,
+                "/v1/responses",
+                "Authorization: Bearer ",
+                r#"{"stream":true,"previous_response_id":"resp_1"}"#,
+                "whole input",
+            ),
+            (
+                &responses,
+                "/v1/responses",
+                "Authorization: Bearer ",
+                r#"{"stream":true,"input":[{"type":"item_reference","id":"msg_1"}]}"#,
+                "whole input",
+            ),
+            (
+                &messages,
+                "/v1/messages",
+                "x-api-key: ",
+                r#"{"max_tokens":8,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"file","file_id":"file_1"}}]}]}"#,
+                "whole input",
             ),
         ] {
             let (forwarded, answer) = relay_once(context, call(path, header, body).as_bytes());
