@@ -428,7 +428,7 @@
               "type": "integer"
             },
             "model_calls_refused": {
-              "description": "Model calls the broker refused: past a usage limit the owner\nset.",
+              "description": "Model calls the broker held back: a usage limit reached, the\nlimits or their count unreadable, or the run's token budget\nspent.",
               "format": "uint32",
               "minimum": 0,
               "type": "integer"
@@ -3703,7 +3703,7 @@
         },
         {
           "const": "over_limit",
-          "description": "Refused: a model call past a usage limit the owner set.",
+          "description": "Refused: a model call held back by the owner's usage limits, one\nreached or they or their count not readable, or by the run's\ntoken budget.",
           "type": "string"
         }
       ]
@@ -18384,6 +18384,10 @@
           "$ref": "#/$defs/UsageLimits",
           "description": "The limits the owner set."
         },
+        "limits_unread": {
+          "description": "Whether the limits are there and couldn't be read (#1022).\n\n`limits` is then none, and the broker holds back every model call\nuntil they can be read. A client that sets limits mustn't send these\nback as the owner's: the others would be taken away.",
+          "type": "boolean"
+        },
         "models": {
           "description": "Each model's use over those days, the most tokens first.",
           "items": {
@@ -18399,6 +18403,10 @@
         "spent": {
           "$ref": "#/$defs/UsageSpent",
           "description": "The tokens counted against those limits."
+        },
+        "spent_unread": {
+          "description": "Whether what's been counted this month couldn't all be read\n(#1022).\n\n`spent` is then nothing, and the broker holds back the model calls a\nlimit needs the count for.",
+          "type": "boolean"
         }
       },
       "required": [
@@ -18846,7 +18854,7 @@
       "frontend_newer": "frontend v{frontend} needs broker ≥ v{frontend}; broker is v{backend} — restart the broker to update"
     },
     "session_protocol": 40,
-    "ui_schema_version": 33
+    "ui_schema_version": 34
   },
   "x-roots": {
     "ActivityEvent": {

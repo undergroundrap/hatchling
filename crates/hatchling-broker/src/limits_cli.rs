@@ -11,6 +11,11 @@
 //! on the same connection, and sends them back with the one changed, so a
 //! limit changed in the app in the instant between is replaced, as it
 //! would be by a second Settings window.
+//!
+//! Limits the broker couldn't read are never sent back (#1022): they'd
+//! read as none, so a change would take the others away. Setting one then
+//! needs `--afresh`, which sets it and no other; clearing one waits until
+//! they read, since clearing all of them would lift every hold.
 
 use std::io::Write as _;
 use std::os::unix::net::UnixStream;
@@ -35,8 +40,8 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 pub const USAGE: &str = "\
 Usage:
   hatchling-broker limits
-  hatchling-broker limits set day-spend | month-spend <dollars>
-  hatchling-broker limits set day-tokens | month-tokens <tokens>
+  hatchling-broker limits set day-spend | month-spend <dollars> [--afresh]
+  hatchling-broker limits set day-tokens | month-tokens <tokens> [--afresh]
   hatchling-broker limits clear day-spend | month-spend | day-tokens | month-tokens
 
 Run it as yourself, not with sudo. With nothing after it, it shows what model
@@ -44,7 +49,11 @@ calls have cost and used today and this month, against each limit you set.
 A spend limit is in US dollars, as 100 or 12.50, and holds only calls to
 OpenAI's, Anthropic's or OpenRouter's API; 0 allows none. A token limit is a
 number of tokens, as 2000000, 2M or 1.5K, and holds every model call. `clear`
-takes a limit away. These are the limits in Settings › Usage.";
+takes a limit away. These are the limits in Settings › Usage.
+
+If your limits can't be read, Hatchling makes no model call until they can.
+Setting one then needs --afresh: it sets that limit, and the others are none
+until you set them. Otherwise --afresh changes nothing.";
 
 /// One of the owner's four limits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,6 +143,9 @@ pub enum Command {
         limit: Limit,
         /// To what.
         to: u64,
+        /// Whether to set it when the limits can't be read, the others
+        /// none.
+        afresh: bool,
     },
     /// Take `limit` away.
     Clear {
@@ -149,6 +161,10 @@ pub enum Command {
 /// When they aren't a command, saying why.
 pub fn parse(args: &[String]) -> Result<Command, String> {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (words, afresh) = match words.split_last() {
+        Some((&"--afresh", rest)) => (rest, true),
+        _ => (words.as_slice(), false),
+    };
     let limit = |name: &str| {
         Limit::named(name).ok_or_else(|| {
             format!(
@@ -156,8 +172,8 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             )
         })
     };
-    match words.as_slice() {
-        [] => Ok(Command::Show),
+    match words {
+        [] if !afresh => Ok(Command::Show),
         ["set", name, amount] => {
             let limit = limit(name)?;
             let to = if limit.is_spend() {
@@ -175,8 +191,11 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
                     )
                 })?
             };
-            Ok(Command::Set { limit, to })
+            Ok(Command::Set { limit, to, afresh })
         }
+        ["clear", _] if afresh => Err(String::from(
+            "clear doesn't take --afresh: to start over when your limits can't be read, set one with --afresh",
+        )),
         ["clear", name] => Ok(Command::Clear {
             limit: limit(name)?,
         }),
@@ -372,6 +391,10 @@ pub fn usage_of(result: UiActionResult) -> Result<UsageReport, String> {
     }))
 }
 
+/// What the report shows in place of a limit, or of what was used, that
+/// couldn't be read (#1022).
+const UNREAD: &str = "couldn't be read";
+
 /// One line of the report: what's `used` against `limit`.
 fn against(name: &str, used: &str, limit: Option<String>) -> String {
     format!(
@@ -404,28 +427,53 @@ pub fn describe(report: &UsageReport) -> Vec<String> {
     // A $0 limit is said above as no paid calls: it doesn't turn.
     let reached =
         |used: u64, limit: Option<u64>| limit.is_some_and(|limit| limit > 0 && used >= limit);
+    // What couldn't be read is said so, never as nothing.
+    let limit = |shown: Option<String>| {
+        if report.limits_unread {
+            Some(String::from(UNREAD))
+        } else {
+            shown
+        }
+    };
+    let used = |shown: String| {
+        if report.spent_unread {
+            String::from(UNREAD)
+        } else {
+            shown
+        }
+    };
     let mut lines = vec![
         against(
             "Spend today:",
-            &dollars(spent.cost_today_micro_usd),
-            spend_limit(limits.daily_spend_micro_usd),
+            &used(dollars(spent.cost_today_micro_usd)),
+            limit(spend_limit(limits.daily_spend_micro_usd)),
         ),
         against(
             "Spend this month:",
-            &dollars(spent.cost_month_micro_usd),
-            spend_limit(limits.monthly_spend_micro_usd),
+            &used(dollars(spent.cost_month_micro_usd)),
+            limit(spend_limit(limits.monthly_spend_micro_usd)),
         ),
         against(
             "Tokens today:",
-            &grouped(spent.today),
-            limits.daily_tokens.map(grouped),
+            &used(grouped(spent.today)),
+            limit(limits.daily_tokens.map(grouped)),
         ),
         against(
             "Tokens this month:",
-            &grouped(spent.month),
-            limits.monthly_tokens.map(grouped),
+            &used(grouped(spent.month)),
+            limit(limits.monthly_tokens.map(grouped)),
         ),
     ];
+    if report.limits_unread {
+        lines.push(String::from(
+            "Your limits couldn't be read, so Hatchling makes no model call until they can. Its log says why: `journalctl -u hatchling`. To start over, set a limit with --afresh.",
+        ));
+    }
+    if report.spent_unread {
+        lines.push(String::from(
+            "What's been counted this month couldn't all be read, so Hatchling holds back the model calls a limit you set needs it for. Its log says why: `journalctl -u hatchling`.",
+        ));
+    }
     if reached(spent.cost_today_micro_usd, limits.daily_spend_micro_usd)
         || reached(spent.cost_month_micro_usd, limits.monthly_spend_micro_usd)
     {
@@ -470,15 +518,25 @@ fn run(
     mut ask: impl FnMut(UiAction) -> Result<UiActionResult, String>,
 ) -> Result<Vec<String>, String> {
     let report = usage_of(ask(UiAction::ReadUsage {})?)?;
-    let (limit, to) = match command {
+    let (limit, to, afresh) = match command {
         Command::Show => return Ok(describe(&report)),
-        Command::Set { limit, to } => (limit, Some(to)),
-        Command::Clear { limit } => (limit, None),
+        Command::Set { limit, to, afresh } => (limit, Some(to), afresh),
+        Command::Clear { limit } => (limit, None, false),
     };
     if !report.counted {
         return Err(describe(&report).concat());
     }
-    let mut limits = report.limits;
+    if report.limits_unread && !afresh {
+        return Err(String::from(
+            "your limits couldn't be read, so nothing changed: a change sends all four back, and the others would be taken away. Hatchling's log says why: `journalctl -u hatchling`. To start over, set a limit with --afresh: it sets that one, and the others are none until you set them",
+        ));
+    }
+    // Limits that couldn't be read are never sent back as the owner's.
+    let mut limits = if report.limits_unread {
+        UsageLimits::default()
+    } else {
+        report.limits
+    };
     *limit.of(&mut limits) = to;
     let now = usage_of(ask(UiAction::SetUsageLimits { limits }).map_err(|why| {
         format!("{why}. The change may or may not have been made: run this with nothing after `limits` to see")
@@ -493,6 +551,11 @@ fn run(
         Some(set) => format!("The {} is now {}.", limit.words(), limit.shown(set)),
     };
     let mut lines = vec![said];
+    if report.limits_unread {
+        lines.push(String::from(
+            "Your limits couldn't be read, so they're set afresh: any other limit is none until you set it.",
+        ));
+    }
     lines.extend(describe(&now));
     Ok(lines)
 }

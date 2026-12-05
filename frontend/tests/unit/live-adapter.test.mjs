@@ -546,13 +546,13 @@ test('a run\'s trail is a thread of its own: a row per tool by how its uses ende
     assert.ok(validThreadCopy(background.name, background.subtitle, background.statusTitle));
     assert.equal(background.summary, 'Used no tools: everything in its answer came from the model alone.');
     const model = background.lanes[0].rows[0];
-    assert.deepEqual([model.subtitle, model.status, model.icon], ['1 model call · largest prompt 5.4K tokens · 2 refused at your usage limit', 'partial', 'warning']);
-    assert.match(model.report, /Hatchling refused 2 calls past a usage limit you set\.$/);
+    assert.deepEqual([model.subtitle, model.status, model.icon], ['1 model call · largest prompt 5.4K tokens · 2 held back by a limit or budget', 'partial', 'warning']);
+    assert.match(model.report, /Hatchling held back 2 calls: a usage limit was reached, your limits or what's counted toward them couldn't be read, or the run's token budget was spent\.$/);
     const none = connected();
     replay(none.transport, [summary(3, false, [], 0, 1)]);
     const refusedOnly = none.adapter.getSnapshot().threads[0].lanes[0].rows[0];
-    assert.equal(refusedOnly.subtitle, 'No model call answered · 1 refused at your usage limit');
-    assert.equal(refusedOnly.report, 'The run made 0 model calls, as the model server reported them. Hatchling refused 1 call past a usage limit you set.');
+    assert.equal(refusedOnly.subtitle, 'No model call answered · 1 held back by a limit or budget');
+    assert.equal(refusedOnly.report, "The run made 0 model calls, as the model server reported them. Hatchling held back 1 call: a usage limit was reached, your limits or what's counted toward them couldn't be read, or the run's token budget was spent.");
     // v20 (#834): why a use was refused or failed, as Hatchling said it, under
     // its own tool's row only; a summary from before says none.
     const kept = "it's already kept: the agent is given it in every run";

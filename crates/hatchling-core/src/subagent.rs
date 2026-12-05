@@ -404,8 +404,9 @@ pub enum SubagentEvent {
         refusals: Vec<ToolRefusal>,
         /// Model calls answered.
         model_calls: u32,
-        /// Model calls the broker refused: past a usage limit the owner
-        /// set.
+        /// Model calls the broker held back: a usage limit reached, the
+        /// limits or their count unreadable, or the run's token budget
+        /// spent.
         model_calls_refused: u32,
         /// Tokens the largest model call read: how full the model's
         /// context got.

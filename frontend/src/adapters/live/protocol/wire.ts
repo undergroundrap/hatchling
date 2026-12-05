@@ -9489,6 +9489,9 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             "limits": {
                 "$ref": "#/$defs/UsageLimits"
             },
+            "limits_unread": {
+                "type": "boolean"
+            },
             "models": {
                 "items": {
                     "$ref": "#/$defs/UsageModel"
@@ -9500,6 +9503,9 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             },
             "spent": {
                 "$ref": "#/$defs/UsageSpent"
+            },
+            "spent_unread": {
+                "type": "boolean"
             }
         },
         "required": [
