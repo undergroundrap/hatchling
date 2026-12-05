@@ -409,16 +409,16 @@ impl Trail {
         Some(budget)
     }
 
-    /// The owner's usage limit reached at `now` (Unix seconds) for a
-    /// counted call about to go, to a provider that charges when `paid`, if
-    /// one is: the call is refused, and noted as a model call refused when
+    /// Why the owner's usage limits hold back a counted call about to go
+    /// at `now` (Unix seconds), to a provider that charges when `paid`, if
+    /// they do: the call is refused, and noted as a model call refused when
     /// it's a `model_call` (an embedding isn't one).
     pub fn over_limit(
         &mut self,
         now: i64,
         paid: bool,
         model_call: bool,
-    ) -> Option<crate::usage::Reached> {
+    ) -> Option<crate::usage::Held> {
         let reached = crate::usage::reached(&self.usage, now, paid)?;
         if model_call {
             self.model_calls_refused = self.model_calls_refused.saturating_add(1);
@@ -1687,9 +1687,27 @@ mod tests {
         assert_eq!(
             trail
                 .over_limit(now, false, true)
+                .and_then(crate::usage::Held::limit)
                 .map(|reached| reached.spent),
             Some(42)
         );
+        // Limits that can't be read hold the call back, and say why.
+        let limits = usage.join(crate::usage::LIMITS_FILE);
+        std::fs::write(&limits, "not json").unwrap();
+        let mut unread = Trail::new(None, "session-1", "run-3").counting_in(&usage);
+        assert_eq!(
+            unread.over_limit(now, false, true),
+            Some(crate::usage::Held::Unreadable)
+        );
+        assert!(unread.summary().is_some());
+        crate::usage::set_limits(
+            &usage,
+            &hatchling_core::ui::UsageLimits {
+                daily_tokens: Some(42),
+                ..hatchling_core::ui::UsageLimits::default()
+            },
+        )
+        .unwrap();
         // An embedding refused is refused, and isn't a model call refused.
         let mut other = Trail::new(None, "session-1", "run-2").counting_in(&usage);
         assert!(other.over_limit(now, false, false).is_some());

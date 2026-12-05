@@ -1577,10 +1577,10 @@ impl Harnesses {
         pinned.copy().map(Some)
     }
 
-    /// The owner's usage limit reached at `now` (Unix seconds) for a run
-    /// of `harness`, if one is: only a harness with a vendor makes model
+    /// Why the owner's usage limits hold a run of `harness` back at `now`
+    /// (Unix seconds), if they do: only a harness with a vendor makes model
     /// calls, and a spend limit holds it when its vendor charges (WO-066).
-    fn limit_reached(&self, harness: &Harness, now: i64) -> Option<crate::usage::Reached> {
+    fn limit_reached(&self, harness: &Harness, now: i64) -> Option<crate::usage::Held> {
         let vendor = self.vendors.get(harness.name())?;
         let paid = crate::prices::provider_of(&vendor.destination).is_some();
         crate::usage::reached(&self.usage, now, paid)
@@ -3742,7 +3742,10 @@ mod tests {
         harnesses
             .vendors
             .insert(String::from("claude-code"), vendor("api.anthropic.com:443"));
-        let reached = harnesses.limit_reached(&CLAUDE, now).unwrap();
+        let reached = harnesses
+            .limit_reached(&CLAUDE, now)
+            .and_then(crate::usage::Held::limit)
+            .unwrap();
         assert_eq!(
             (reached.unit, reached.limit),
             (crate::usage::Unit::MicroUsd, 0)
@@ -3790,6 +3793,7 @@ mod tests {
         assert_eq!(
             harnesses
                 .limit_reached(&CLAUDE, now)
+                .and_then(crate::usage::Held::limit)
                 .map(|reached| reached.unit),
             Some(crate::usage::Unit::Tokens)
         );

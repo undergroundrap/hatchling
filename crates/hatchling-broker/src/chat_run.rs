@@ -149,7 +149,8 @@ pub fn chat_failed(ending: Option<hatchling_scheduler::Ending>, model: Option<&s
 
 /// What the person is told when a run failed as `ending` says.
 ///
-/// `reached` is a usage limit the owner set, if one is reached now, and
+/// `reached` is why the owner's usage limits hold calls back now, if
+/// they do (a limit reached, or limits that can't be read), and
 /// `quiet` whether the broker's wait for the run's model ran out with the
 /// model still answering.
 ///
@@ -162,7 +163,7 @@ pub fn chat_failed(ending: Option<hatchling_scheduler::Ending>, model: Option<&s
 pub fn failed_with(
     ending: Option<hatchling_scheduler::Ending>,
     model: Option<&str>,
-    reached: Option<&crate::usage::Reached>,
+    reached: Option<&crate::usage::Held>,
     quiet: bool,
 ) -> String {
     use hatchling_core::run_failure::RunFailure;
@@ -548,9 +549,9 @@ impl<R: Run, K: Keeps> Chat<R, K> {
         self
     }
 
-    /// The usage limit the owner set that's reached at `now` for the
-    /// server in use, if one is: a spend limit only when it charges.
-    fn reached(&self, now: Timestamp) -> Option<crate::usage::Reached> {
+    /// Why the owner's usage limits hold a call at `now` to the server in
+    /// use back, if they do: a spend limit only when it charges.
+    fn reached(&self, now: Timestamp) -> Option<crate::usage::Held> {
         let paid = crate::model_choice::paid(
             crate::model_choice::endpoint(
                 self.choice.as_deref(),
@@ -752,7 +753,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
             return Step::Idle;
         };
         if let Some(reached) = self.reached(now) {
-            tracing::info!(span = ?reached.span, "a message wasn't answered: a usage limit is reached");
+            tracing::info!(held = ?reached, "a message wasn't answered: the owner's usage limits hold it back");
             return answer_with(delivery, &reached.told());
         }
         self.start(message, sent_in, notes, launcher, delivery, now)
@@ -3201,12 +3202,12 @@ mod tests {
     fn only_a_model_that_couldnt_be_reached_is_told_as_a_limit() {
         use hatchling_core::run_failure::RunFailure;
         use hatchling_scheduler::Ending;
-        let reached = crate::usage::Reached {
+        let reached = crate::usage::Held::Reached(crate::usage::Reached {
             span: crate::usage::Span::Month,
             unit: crate::usage::Unit::Tokens,
             spent: 20,
             limit: 10,
-        };
+        });
         let unreachable = Some(Ending::Exited(RunFailure::ModelUnavailable.code().into()));
         assert_eq!(
             failed_with(unreachable, Some("m"), Some(&reached), false),
@@ -3258,12 +3259,12 @@ mod tests {
         assert!(crate::egress_authority::ANSWER_TIMEOUT.as_secs() > 5 * 60);
         assert!(crate::egress_authority::ANSWER_TIMEOUT.as_secs() < 6 * 60);
         // A limit reached is why its calls were refused: that is told.
-        let reached = crate::usage::Reached {
+        let reached = crate::usage::Held::Reached(crate::usage::Reached {
             span: crate::usage::Span::Month,
             unit: crate::usage::Unit::Tokens,
             spent: 20,
             limit: 10,
-        };
+        });
         assert_eq!(
             failed_with(unreachable, Some("m"), Some(&reached), true),
             reached.told()

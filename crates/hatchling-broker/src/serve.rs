@@ -1616,11 +1616,8 @@ fn held_back(
     {
         tracing::warn!(
             cell_id = %cell_id,
-            span = ?reached.span,
-            unit = ?reached.unit,
-            spent = reached.spent,
-            limit = reached.limit,
-            "model call refused: the owner's usage limit is reached"
+            held = ?reached,
+            "model call refused: the owner's usage limits hold it back"
         );
         return Some(EgressVerdict::OverLimit);
     }

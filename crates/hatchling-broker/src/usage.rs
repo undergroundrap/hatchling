@@ -65,12 +65,18 @@
 //! so the call that crosses a limit finishes; the next one is refused.
 //! Calls sent whole whose server reports no usage count nothing toward a
 //! token limit; a paid one is priced from its bytes.
+//!
+//! Limits that are there and can't be read, or a day's count that can't
+//! be, hold back every call they'd govern ([`Held::Unreadable`]): a limit
+//! is never taken as none because it couldn't be read (#1022). No file is
+//! no limit, and a day with no file has no calls yet.
 
 use std::collections::BTreeMap;
 use std::fs::{DirBuilder, OpenOptions};
 use std::io::{BufRead as _, BufReader, Read as _, Seek as _, SeekFrom, Write as _};
 use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use hatchling_core::conversation::BYTES_PER_TOKEN;
@@ -115,6 +121,27 @@ const UNNAMED: &str = "unnamed model";
 /// Serializes the broker's writers: its sessions are threads of one
 /// process.
 static WRITES: Mutex<()> = Mutex::new(());
+
+/// Whether the limits not reading has been logged since they last read:
+/// a broken file is met on every call, and logged once.
+static LIMITS_UNREAD: AtomicBool = AtomicBool::new(false);
+
+/// Whether a day's count not reading has been logged since the counts
+/// last read.
+static COUNT_UNREAD: AtomicBool = AtomicBool::new(false);
+
+/// Logs, once until it reads again, that `what` can't be read, and why.
+fn log_unread(once: &AtomicBool, what: &str, why: &dyn std::fmt::Display) {
+    if !once.swap(true, Ordering::Relaxed) {
+        tracing::error!(why = %why, "{what} can't be read: the model calls it governs are held back until it can");
+    }
+}
+
+/// Whether `path`, not found when opened, is nothing at all, and not a
+/// link to nothing, which is there and can't be read.
+fn is_missing(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_err()
+}
 
 /// One model call, as kept: a line of its day's file.
 ///
@@ -517,7 +544,7 @@ impl Meter for Ledger {
     /// calls ([`reached`]), on this machine's clock.
     fn allows(&self) -> Result<(), String> {
         reached(&self.dir, Timestamp::now().as_second(), self.paid)
-            .map_or(Ok(()), |reached| Err(reached.told()))
+            .map_or(Ok(()), |held| Err(held.told()))
     }
 
     /// Kept as a call counted here is, on this machine's clock. One
@@ -958,34 +985,57 @@ const DAY_SECS: i64 = 86_400;
 /// whole number of them, so every day starts on one.
 const QUARTER_HOUR: i64 = 900;
 
-/// The limits the owner set in `dir`: none when there's no place, no
-/// file, or it doesn't read (logged).
+/// The limits the owner set in `dir`, as reported: none when there's no
+/// place or no file, or when they can't be read, which [`reached`] holds
+/// calls back for.
 #[must_use]
 pub fn limits(dir: &Path) -> UsageLimits {
+    read_limits(dir).unwrap_or_default()
+}
+
+/// The owner's limits, or what's been counted toward them, couldn't be
+/// read: none can be checked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unreadable;
+
+/// The limits the owner set in `dir`: none when there's no place or no
+/// file.
+///
+/// # Errors
+///
+/// [`Unreadable`], logged, when the file is there and can't be read
+/// whole, or isn't limits the broker keeps, an empty one included.
+pub fn read_limits(dir: &Path) -> Result<UsageLimits, Unreadable> {
     if dir.as_os_str().is_empty() {
-        return UsageLimits::default();
+        return Ok(UsageLimits::default());
     }
-    let file = match std::fs::File::open(dir.join(LIMITS_FILE)) {
+    let path = dir.join(LIMITS_FILE);
+    let file = match std::fs::File::open(&path) {
         Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return UsageLimits::default();
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && is_missing(&path) => {
+            LIMITS_UNREAD.store(false, Ordering::Relaxed);
+            return Ok(UsageLimits::default());
         }
         Err(error) => {
-            tracing::error!(error = %error, "the usage limits can't be read: none is enforced");
-            return UsageLimits::default();
+            log_unread(&LIMITS_UNREAD, "the usage limits", &error);
+            return Err(Unreadable);
         }
     };
     let mut text = Vec::new();
     let read = file.take(MAX_LIMITS_BYTES + 1).read_to_end(&mut text);
-    if read.is_ok() && text.is_empty() {
-        return UsageLimits::default();
-    }
     let whole = u64::try_from(text.len()).is_ok_and(|len| len <= MAX_LIMITS_BYTES);
     match serde_json::from_slice::<UsageLimits>(&text) {
-        Ok(limits) if read.is_ok() && whole && valid(&limits) => limits,
+        Ok(limits) if read.is_ok() && whole && valid(&limits) => {
+            LIMITS_UNREAD.store(false, Ordering::Relaxed);
+            Ok(limits)
+        }
         _ => {
-            tracing::error!("the usage limits don't read: none is enforced");
-            UsageLimits::default()
+            log_unread(
+                &LIMITS_UNREAD,
+                "the usage limits",
+                &"they aren't limits the broker keeps, whole",
+            );
+            Err(Unreadable)
         }
     }
 }
@@ -1016,9 +1066,11 @@ pub enum NotSet {
     Io(std::io::Error),
 }
 
-/// Sets the owner's limits in `dir` to `limits`, replacing what was set:
-/// written whole beside, then put in place, so a reader sees the old or
-/// the new.
+/// Sets the owner's limits in `dir` to `limits`, replacing what was set.
+///
+/// They're written whole beside and synced, then put in place, so a
+/// reader sees the old or the new, and a crash can't leave an empty file
+/// in their place.
 ///
 /// # Errors
 ///
@@ -1034,14 +1086,21 @@ pub fn set_limits(dir: &Path, limits: &UsageLimits) -> Result<(), NotSet> {
     let write = || -> std::io::Result<()> {
         DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
         let next = dir.join(format!("{LIMITS_FILE}.next"));
-        OpenOptions::new()
+        let mut file = OpenOptions::new()
             .create(true)
             .write(true)
             .truncate(true)
             .mode(0o600)
-            .open(&next)?
-            .write_all(&serde_json::to_vec(limits)?)?;
-        std::fs::rename(&next, dir.join(LIMITS_FILE))
+            .open(&next)?;
+        file.write_all(&serde_json::to_vec(limits)?)?;
+        file.sync_all()?;
+        std::fs::rename(&next, dir.join(LIMITS_FILE))?;
+        // They're in place: a directory that can't be synced, as some
+        // filesystems' can't, doesn't make that a failure.
+        if let Err(error) = std::fs::File::open(dir).and_then(|dir| dir.sync_all()) {
+            tracing::warn!(error = %error, "the usage directory couldn't be synced");
+        }
+        Ok(())
     };
     write().map_err(NotSet::Io)
 }
@@ -1066,19 +1125,39 @@ struct Quarter {
 /// reads only the calls added since the last.
 static TALLIES: Mutex<BTreeMap<PathBuf, Tally>> = Mutex::new(BTreeMap::new());
 
-/// The tokens and the cost counted in `dir` today and this month, up to
-/// `now` (Unix seconds), by the days of `tz` (this machine's when `None`):
-/// `None` when there's no place, or `now` is out of range.
+/// The tokens and the cost counted in `dir` today and this month.
+///
+/// Up to `now` (Unix seconds), by the days of `tz` (this machine's when
+/// `None`): `None` when there's no place, `now` is out of range, or a
+/// day's count can't be read.
 #[must_use]
 pub fn spent(dir: &Path, now: i64, tz: Option<&str>) -> Option<UsageSpent> {
+    counted(dir, now, tz, true).ok().flatten()
+}
+
+/// [`spent`], saying when a day's count it needs can't be read: every
+/// day's this month when `whole_month`, or only those that can hold
+/// today's calls, today's by UTC and the day's before.
+///
+/// The month's counts are only what could be read when not
+/// `whole_month`.
+fn counted(
+    dir: &Path,
+    now: i64,
+    tz: Option<&str>,
+    whole_month: bool,
+) -> Result<Option<UsageSpent>, Unreadable> {
     if dir.as_os_str().is_empty() {
-        return None;
+        return Ok(None);
     }
-    let start = day_and_month_start(now, tz)?;
+    let Some(start) = day_and_month_start(now, tz) else {
+        return Ok(None);
+    };
     // The month's days by UTC, and a day either side for the zone.
-    let days = usize::try_from(now.saturating_sub(start.month).div_euclid(DAY_SECS))
-        .ok()?
-        .saturating_add(3);
+    let Ok(days) = usize::try_from(now.saturating_sub(start.month).div_euclid(DAY_SECS)) else {
+        return Ok(None);
+    };
+    let days = days.saturating_add(3);
     let files: Vec<PathBuf> = recent_dates(now, Some("UTC"), days)
         .into_iter()
         .map(|day| dir.join(format!("{day}.jsonl")))
@@ -1090,9 +1169,14 @@ pub fn spent(dir: &Path, now: i64, tz: Option<&str>) -> Option<UsageSpent> {
         start.month.div_euclid(QUARTER_HOUR),
     );
     let (mut today, mut this_month) = (Quarter::default(), Quarter::default());
-    for path in files {
+    for (back, path) in files.into_iter().enumerate() {
         let tally = tallies.entry(path.clone()).or_default();
-        for (quarter, spent) in tally.catch_up(&path).range(month..) {
+        let quarters = match tally.catch_up(&path) {
+            Ok(quarters) => quarters,
+            Err(Unreadable) if !whole_month && back > 1 => continue,
+            Err(Unreadable) => return Err(Unreadable),
+        };
+        for (quarter, spent) in quarters.range(month..) {
             this_month.add(*spent);
             if *quarter >= day {
                 today.add(*spent);
@@ -1100,13 +1184,14 @@ pub fn spent(dir: &Path, now: i64, tz: Option<&str>) -> Option<UsageSpent> {
         }
     }
     drop(tallies);
-    Some(UsageSpent {
+    COUNT_UNREAD.store(false, Ordering::Relaxed);
+    Ok(Some(UsageSpent {
         today: today.tokens,
         month: this_month.tokens,
         month_of: start.month_of,
         cost_today_micro_usd: today.cost,
         cost_month_micro_usd: this_month.cost,
-    })
+    }))
 }
 
 impl Quarter {
@@ -1120,28 +1205,44 @@ impl Quarter {
 impl Tally {
     /// Reads the whole lines added to `path` since the last read, starting
     /// over if it's another file or shorter than what was read; the tokens
-    /// and cost by quarter hour, as now read.
-    fn catch_up(&mut self, path: &Path) -> &BTreeMap<i64, Quarter> {
-        let Ok(mut file) = std::fs::File::open(path) else {
-            *self = Self::default();
-            return &self.quarters;
+    /// and cost by quarter hour, as now read. No file is a day with no
+    /// calls yet.
+    ///
+    /// # Errors
+    ///
+    /// [`Unreadable`], logged, when the file is there and can't be read.
+    fn catch_up(&mut self, path: &Path) -> Result<&BTreeMap<i64, Quarter>, Unreadable> {
+        let unreadable = |error: std::io::Error| {
+            log_unread(&COUNT_UNREAD, "a day's usage", &error);
+            Unreadable
         };
-        let Ok(meta) = file.metadata() else {
-            return &self.quarters;
+        let mut file = match std::fs::File::open(path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && is_missing(path) => {
+                *self = Self::default();
+                return Ok(&self.quarters);
+            }
+            Err(error) => return Err(unreadable(error)),
         };
+        let meta = file.metadata().map_err(unreadable)?;
         if meta.ino() != self.inode || meta.len() < self.read {
             *self = Self {
                 inode: meta.ino(),
                 ..Self::default()
             };
         }
-        if meta.len() == self.read || file.seek(SeekFrom::Start(self.read)).is_err() {
-            return &self.quarters;
+        if meta.len() == self.read {
+            return Ok(&self.quarters);
         }
+        file.seek(SeekFrom::Start(self.read)).map_err(unreadable)?;
         let mut lines = BufReader::new(file.take(meta.len() - self.read));
         let mut line = Vec::new();
-        // A line still being written is read when it's whole.
-        while lines.read_until(b'\n', &mut line).is_ok() && line.last() == Some(&b'\n') {
+        loop {
+            lines.read_until(b'\n', &mut line).map_err(unreadable)?;
+            // A line still being written is read when it's whole.
+            if line.last() != Some(&b'\n') {
+                break;
+            }
             self.read = self
                 .read
                 .saturating_add(u64::try_from(line.len()).unwrap_or(u64::MAX));
@@ -1160,7 +1261,7 @@ impl Tally {
             }
             line.clear();
         }
-        &self.quarters
+        Ok(&self.quarters)
     }
 }
 
@@ -1222,20 +1323,55 @@ impl Reached {
     }
 }
 
-/// The limit the owner set in `dir` that's reached at `now` (Unix
-/// seconds) on this machine's clock, if one is.
+/// Why a model call is held back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Held {
+    /// A limit the owner set is reached.
+    Reached(Reached),
+    /// The owner's limits, or what's been counted toward them, can't be
+    /// read, so none can be checked.
+    Unreadable,
+}
+
+impl Held {
+    /// What the owner is told.
+    #[must_use]
+    pub fn told(&self) -> String {
+        match self {
+            Self::Reached(reached) => reached.told(),
+            Self::Unreadable => String::from(
+                "Hatchling can't read your usage limits, or what's been counted toward them, so it won't call the model until it can. The broker's log says why: `journalctl -u hatchling`.",
+            ),
+        }
+    }
+
+    /// The limit reached, when that's why.
+    #[must_use]
+    pub const fn limit(self) -> Option<Reached> {
+        match self {
+            Self::Reached(reached) => Some(reached),
+            Self::Unreadable => None,
+        }
+    }
+}
+
+/// Why a model call to be sent at `now` (Unix seconds) is held back by
+/// the owner's limits in `dir`, on this machine's clock, if it is.
 ///
 /// A spend limit holds only a call to a model that charges, when `paid`.
 /// The month's limits come first, since raising the day's wouldn't help,
-/// and tokens before cost.
+/// and tokens before cost. Limits, or a count they need, that can't be
+/// read hold it back too.
 #[must_use]
-pub fn reached(dir: &Path, now: i64, paid: bool) -> Option<Reached> {
+pub fn reached(dir: &Path, now: i64, paid: bool) -> Option<Held> {
     reached_on(dir, now, None, paid)
 }
 
 /// [`reached`] by the days of `tz`.
-fn reached_on(dir: &Path, now: i64, tz: Option<&str>, paid: bool) -> Option<Reached> {
-    let limits = limits(dir);
+fn reached_on(dir: &Path, now: i64, tz: Option<&str>, paid: bool) -> Option<Held> {
+    let Ok(limits) = read_limits(dir) else {
+        return Some(Held::Unreadable);
+    };
     let if_paid = |limit: Option<u64>| limit.filter(|_| paid);
     let (daily_spend, monthly_spend) = (
         if_paid(limits.daily_spend_micro_usd),
@@ -1252,7 +1388,12 @@ fn reached_on(dir: &Path, now: i64, tz: Option<&str>, paid: bool) -> Option<Reac
     {
         return None;
     }
-    let spent = spent(dir, now, tz)?;
+    // The day's limits need only today's count; the month's, every day's.
+    let whole_month = limits.monthly_tokens.is_some() || monthly_spend.is_some();
+    // A clock out of range counts nothing, and checks nothing either.
+    let Ok(Some(spent)) = counted(dir, now, tz, whole_month) else {
+        return Some(Held::Unreadable);
+    };
     let over = |span, unit, spent, limit: Option<u64>| {
         limit.filter(|limit| spent >= *limit).map(|limit| Reached {
             span,
@@ -1284,6 +1425,7 @@ fn reached_on(dir: &Path, now: i64, tz: Option<&str>, paid: bool) -> Option<Reac
             daily_spend,
         )
     })
+    .map(Held::Reached)
 }
 
 /// `micro` millionths of a dollar as the owner reads them: whole cents,
@@ -2537,11 +2679,20 @@ data: {"type":"response.completed","sequence_number":4,"response":{"id":"resp_1"
         let _ = std::fs::remove_file(&dir);
     }
 
+    /// The limit reached at `now`, of what holds a call back there: never
+    /// that the limits can't be read.
+    fn hit(dir: &Path, now: i64, tz: Option<&str>, paid: bool) -> Option<Reached> {
+        reached_on(dir, now, tz, paid).map(|held| held.limit().unwrap())
+    }
+
+    /// Limits that are there and don't read hold every model call back,
+    /// paid or not, and say why: they're never taken as none (#1022).
     #[test]
-    fn limits_that_dont_read_are_none() {
+    fn limits_that_dont_read_hold_every_call_back() {
         let dir = scratch("unread-limits");
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join(LIMITS_FILE);
+        let ledger = Ledger::new(dir.clone(), false);
         for text in [
             String::new(),
             String::from("not json"),
@@ -2550,13 +2701,168 @@ data: {"type":"response.completed","sequence_number":4,"response":{"id":"resp_1"
             format!(r#"{{"daily_tokens":5}}{}"#, " ".repeat(5000)),
         ] {
             std::fs::write(&file, &text).unwrap();
+            assert_eq!(read_limits(&dir), Err(Unreadable), "{text:?}");
             assert_eq!(limits(&dir), UsageLimits::default(), "{text:?}");
+            for paid in [false, true] {
+                assert_eq!(
+                    reached_on(&dir, NOW, Some("UTC"), paid),
+                    Some(Held::Unreadable),
+                    "{text:?}"
+                );
+            }
+            assert_eq!(ledger.allows(), Err(Held::Unreadable.told()));
         }
+        assert!(
+            Held::Unreadable
+                .told()
+                .starts_with("Hatchling can't read your usage limits")
+        );
+        assert_eq!(Held::Unreadable.limit(), None);
         std::fs::write(&file, r#"{"daily_tokens":5}"#).unwrap();
-        assert_eq!(limits(&dir), limited(Some(5), None));
+        assert_eq!(read_limits(&dir), Ok(limited(Some(5), None)));
+        assert_eq!(reached_on(&dir, NOW, Some("UTC"), false), None);
+        assert_eq!(ledger.allows(), Ok(()));
+        // One that can't be read, or opened: a directory, a link to
+        // itself, a link to nothing.
         std::fs::remove_file(&file).unwrap();
         std::fs::create_dir(&file).unwrap();
-        assert_eq!(limits(&dir), UsageLimits::default());
+        assert_eq!(read_limits(&dir), Err(Unreadable));
+        assert_eq!(
+            reached_on(&dir, NOW, Some("UTC"), false),
+            Some(Held::Unreadable)
+        );
+        std::fs::remove_dir(&file).unwrap();
+        for target in [file.clone(), dir.join("gone")] {
+            std::os::unix::fs::symlink(&target, &file).unwrap();
+            assert_eq!(read_limits(&dir), Err(Unreadable), "{target:?}");
+            assert_eq!(
+                reached_on(&dir, NOW, Some("UTC"), false),
+                Some(Held::Unreadable)
+            );
+            std::fs::remove_file(&file).unwrap();
+        }
+        // None at all is no limit.
+        assert_eq!(read_limits(&dir), Ok(UsageLimits::default()));
+        assert_eq!(reached_on(&dir, NOW, Some("UTC"), true), None);
+        assert_eq!(read_limits(Path::new("")), Ok(UsageLimits::default()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file that can't be read is logged with why, once until it reads
+    /// again: it's met on every call.
+    #[test]
+    fn what_cant_be_read_is_logged_once_until_it_reads() {
+        let once = AtomicBool::new(false);
+        let logged = crate::test_log::captured(|| {
+            log_unread(&once, "the usage limits", &"why one");
+            log_unread(&once, "the usage limits", &"why two");
+        });
+        assert_eq!(
+            logged.matches("the usage limits can't be read").count(),
+            1,
+            "{logged}"
+        );
+        assert!(logged.contains("why one"), "{logged}");
+        assert!(!logged.contains("why two"), "{logged}");
+        once.store(false, Ordering::Relaxed);
+        let again = crate::test_log::captured(|| log_unread(&once, "a day's usage", &"why three"));
+        assert!(again.contains("a day's usage can't be read"), "{again}");
+        assert!(again.contains("why three"), "{again}");
+    }
+
+    /// A day's count that can't be read holds back the calls a limit it
+    /// counts toward governs, and only those; read again, it counts.
+    #[test]
+    fn a_count_that_cant_be_read_holds_back_what_it_counts_toward() {
+        let dir = scratch("unread-count");
+        set_limits(&dir, &limited(Some(3000), None)).unwrap();
+        let today = dir.join(format!(
+            "{}.jsonl",
+            recent_dates(NOW, Some("UTC"), 1).pop().unwrap()
+        ));
+        // A link to itself can't be opened, on any filesystem, as anyone.
+        std::os::unix::fs::symlink(&today, &today).unwrap();
+        assert_eq!(counted(&dir, NOW, Some("UTC"), false), Err(Unreadable));
+        assert_eq!(spent(&dir, NOW, Some("UTC")), None);
+        assert_eq!(
+            reached_on(&dir, NOW, Some("UTC"), false),
+            Some(Held::Unreadable)
+        );
+        // A link to nothing is there, and can't be read.
+        std::fs::remove_file(&today).unwrap();
+        std::os::unix::fs::symlink(dir.join("gone"), &today).unwrap();
+        assert_eq!(
+            reached_on(&dir, NOW, Some("UTC"), false),
+            Some(Held::Unreadable)
+        );
+        // One opened that can't be read: a directory, where its size isn't
+        // 0 (btrfs reports 0, and so has nothing to read).
+        std::fs::remove_file(&today).unwrap();
+        std::fs::create_dir(&today).unwrap();
+        if std::fs::metadata(&today).unwrap().len() > 0 {
+            assert_eq!(counted(&dir, NOW, Some("UTC"), false), Err(Unreadable));
+        }
+        std::fs::remove_dir(&today).unwrap();
+        std::os::unix::fs::symlink(&today, &today).unwrap();
+        // A spend limit alone doesn't hold a free call, so needs no count.
+        set_limits(&dir, &spending(Some(1), None)).unwrap();
+        assert_eq!(reached_on(&dir, NOW, Some("UTC"), false), None);
+        assert_eq!(
+            reached_on(&dir, NOW, Some("UTC"), true),
+            Some(Held::Unreadable)
+        );
+        // Readable again, it's counted from its start.
+        std::fs::remove_file(&today).unwrap();
+        set_limits(&dir, &limited(Some(3000), None)).unwrap();
+        call_at(&dir, NOW);
+        call_at(&dir, NOW + 1);
+        assert_eq!(
+            hit(&dir, NOW + 2, Some("UTC"), false).map(|r| r.spent),
+            Some(3000)
+        );
+        // An earlier day this month that can't be read holds back what the
+        // month's limits govern, not the day's: the 1st, two days back.
+        let first = dir.join(format!(
+            "{}.jsonl",
+            recent_dates(NOW, Some("UTC"), 3).pop().unwrap()
+        ));
+        std::os::unix::fs::symlink(&first, &first).unwrap();
+        set_limits(&dir, &limited(Some(4000), None)).unwrap();
+        assert_eq!(hit(&dir, NOW + 2, Some("UTC"), false), None);
+        assert_eq!(
+            counted(&dir, NOW + 2, Some("UTC"), false).map(|s| s.map(|s| s.today)),
+            Ok(Some(3000))
+        );
+        set_limits(&dir, &limited(None, Some(4000))).unwrap();
+        assert_eq!(
+            reached_on(&dir, NOW + 2, Some("UTC"), false),
+            Some(Held::Unreadable)
+        );
+        set_limits(&dir, &spending(None, Some(1))).unwrap();
+        assert_eq!(reached_on(&dir, NOW + 2, Some("UTC"), false), None);
+        assert_eq!(
+            reached_on(&dir, NOW + 2, Some("UTC"), true),
+            Some(Held::Unreadable)
+        );
+        // The day before today's is today's too, by some zones' clocks.
+        std::fs::remove_file(&first).unwrap();
+        let yesterday = dir.join(format!(
+            "{}.jsonl",
+            recent_dates(NOW, Some("UTC"), 2).pop().unwrap()
+        ));
+        std::os::unix::fs::symlink(&yesterday, &yesterday).unwrap();
+        set_limits(&dir, &limited(Some(4000), None)).unwrap();
+        assert_eq!(
+            reached_on(&dir, NOW + 2, Some("UTC"), false),
+            Some(Held::Unreadable)
+        );
+        // A clock out of range checks nothing, so holds the call back.
+        std::fs::remove_file(&yesterday).unwrap();
+        assert_eq!(hit(&dir, NOW + 2, Some("UTC"), false), None);
+        assert_eq!(
+            reached_on(&dir, i64::MAX, Some("UTC"), false),
+            Some(Held::Unreadable)
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2627,11 +2933,11 @@ data: {"type":"response.completed","sequence_number":4,"response":{"id":"resp_1"
     fn a_limit_is_reached_at_it_and_the_months_is_told_first() {
         let dir = scratch("reached");
         call_at(&dir, NOW);
-        assert_eq!(reached_on(&dir, NOW, Some("UTC"), true), None, "no limits");
+        assert_eq!(hit(&dir, NOW, Some("UTC"), true), None, "no limits");
         set_limits(&dir, &limited(Some(3000), None)).unwrap();
-        assert_eq!(reached_on(&dir, NOW, Some("UTC"), true), None);
+        assert_eq!(hit(&dir, NOW, Some("UTC"), true), None);
         call_at(&dir, NOW + 1);
-        let day = reached_on(&dir, NOW + 2, Some("UTC"), false).unwrap();
+        let day = hit(&dir, NOW + 2, Some("UTC"), false).unwrap();
         assert_eq!(
             day,
             Reached {
@@ -2642,15 +2948,15 @@ data: {"type":"response.completed","sequence_number":4,"response":{"id":"resp_1"
             }
         );
         // The next day, the day's limit has turned.
-        assert_eq!(reached_on(&dir, NOW + DAY, Some("UTC"), false), None);
+        assert_eq!(hit(&dir, NOW + DAY, Some("UTC"), false), None);
         set_limits(&dir, &limited(Some(3000), Some(2999))).unwrap();
-        let month = reached_on(&dir, NOW + 2, Some("UTC"), false).unwrap();
+        let month = hit(&dir, NOW + 2, Some("UTC"), false).unwrap();
         assert_eq!(
             (month.span, month.spent, month.limit),
             (Span::Month, 3000, 2999)
         );
         assert_eq!(
-            reached_on(&dir, NOW + DAY, Some("UTC"), false).map(|r| r.span),
+            hit(&dir, NOW + DAY, Some("UTC"), false).map(|r| r.span),
             Some(Span::Month)
         );
         assert_eq!(
@@ -2664,7 +2970,9 @@ data: {"type":"response.completed","sequence_number":4,"response":{"id":"resp_1"
         assert!(day.told().contains("until midnight"));
         // On this machine's clock, both calls are November's too.
         assert_eq!(
-            reached(&dir, NOW + 2, false).map(|r| r.span),
+            reached(&dir, NOW + 2, false)
+                .and_then(Held::limit)
+                .map(|r| r.span),
             Some(Span::Month)
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -2686,11 +2994,11 @@ data: {"type":"response.completed","sequence_number":4,"response":{"id":"resp_1"
         );
         set_limits(&dir, &spending(Some(600_000), None)).unwrap();
         assert_eq!(
-            reached_on(&dir, NOW + 2, Some("UTC"), false),
+            hit(&dir, NOW + 2, Some("UTC"), false),
             None,
             "a free call goes"
         );
-        let day = reached_on(&dir, NOW + 2, Some("UTC"), true).unwrap();
+        let day = hit(&dir, NOW + 2, Some("UTC"), true).unwrap();
         assert_eq!(
             day,
             Reached {
@@ -2706,12 +3014,12 @@ data: {"type":"response.completed","sequence_number":4,"response":{"id":"resp_1"
         );
         // Under it by a millionth, a paid call goes; the next day, too.
         set_limits(&dir, &spending(Some(600_001), None)).unwrap();
-        assert_eq!(reached_on(&dir, NOW + 2, Some("UTC"), true), None);
+        assert_eq!(hit(&dir, NOW + 2, Some("UTC"), true), None);
         set_limits(&dir, &spending(Some(600_000), None)).unwrap();
-        assert_eq!(reached_on(&dir, NOW + DAY, Some("UTC"), true), None);
+        assert_eq!(hit(&dir, NOW + DAY, Some("UTC"), true), None);
         // The month's is told first, and a token limit before a spend one.
         set_limits(&dir, &spending(Some(1), Some(599_999))).unwrap();
-        let month = reached_on(&dir, NOW + DAY, Some("UTC"), true).unwrap();
+        let month = hit(&dir, NOW + DAY, Some("UTC"), true).unwrap();
         assert_eq!((month.span, month.unit), (Span::Month, Unit::MicroUsd));
         assert!(
             month
@@ -2728,18 +3036,18 @@ data: {"type":"response.completed","sequence_number":4,"response":{"id":"resp_1"
         )
         .unwrap();
         assert_eq!(
-            reached_on(&dir, NOW + 2, Some("UTC"), true).map(|r| r.unit),
+            hit(&dir, NOW + 2, Some("UTC"), true).map(|r| r.unit),
             Some(Unit::Tokens)
         );
         // Nothing allows no paid call, before any is made.
         set_limits(&dir, &spending(None, Some(0))).unwrap();
-        let none = reached_on(&dir, NOVEMBER - DAY, Some("UTC"), true).unwrap();
+        let none = hit(&dir, NOVEMBER - DAY, Some("UTC"), true).unwrap();
         assert_eq!((none.spent, none.limit), (0, 0));
         assert_eq!(
             none.told(),
             "You've set a monthly spend limit of $0, so Hatchling makes no paid model calls. To allow them, raise the limit in Settings, under Usage."
         );
-        assert_eq!(reached_on(&dir, NOVEMBER - DAY, Some("UTC"), false), None);
+        assert_eq!(hit(&dir, NOVEMBER - DAY, Some("UTC"), false), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
