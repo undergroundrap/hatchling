@@ -145,6 +145,7 @@ Each slice's record, as it lands. The acceptance criteria are ticked against the
 - Slice 3, second part, the Responses provider and the setting that chooses it, end to end: [wo066-slice3b-responses-provider.md](../evidence/wo066-slice3b-responses-provider.md).
 - Slice 4, first part, what each call costs, kept in the usage ledger and shown in Settings: [wo066-slice4a-cost-ledger.md](../evidence/wo066-slice4a-cost-ledger.md).
 - Slice 4, second part, a spend limit in dollars, a day's and a month's, set in Settings and checked before each paid call and each harness run: [wo066-slice4a2-spend-limit.md](../evidence/wo066-slice4a2-spend-limit.md).
+- Slice 4, third part, paid calls counted closer to the bill: embeddings counted, OpenAI's regional hosts priced and held to the model endpoints, a dearer tier refused or priced at the dearest: [wo066-slice4a3-metered-requests.md](../evidence/wo066-slice4a3-metered-requests.md).
 
 ## Notes
 

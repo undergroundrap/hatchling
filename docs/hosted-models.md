@@ -255,10 +255,24 @@ Hatchling counts what each call to OpenAI's, Anthropic's or OpenRouter's API cos
 - **A paid call whose reply says nothing of its usage** is priced from what was sent and what came back, at a token for every three bytes.
 - **A model the list doesn't have** is priced at its provider's dearest listed price, and Settings says so, so a missing price never counts a call as free. A newer Hatchling lists more.
 - **OpenRouter** states each call's cost in its reply, and that's what is counted. With your own provider key on OpenRouter (BYOK), the provider's charge it reports is added. A reply that doesn't state its cost is priced at the dearest price on the list.
+- **Embeddings** are counted too, OpenAI's at the model's input price and OpenRouter's at the cost it states. They count what they read and write nothing, however long their vectors. They're your usage, held to your limits, but not a turn of the chat, so they don't fill its context meter. A local embedding model's tokens are counted too, at no cost, so a token limit holds them as it holds a local chat model's.
+- **OpenAI's regional hosts** (`us.api.openai.com`, `eu.api.openai.com` and the others, for data residency) are OpenAI, at 1.1 times its price. OpenAI charges that for models released from 2026-03-05; Hatchling charges it for every model there, so its count isn't short.
 - **A cost is kept as it was worked out** when the call was counted, so a later price list never changes what was spent.
 - **Any other server**, a model on this machine or another hosted one, counts tokens only.
 
-The prices are the standard tier's, which is what Hatchling asks for. They're Hatchling's count, not the bill: your provider's bill is the record, and a tax, a credit or a discount on your account isn't in it.
+The prices are the standard tier's. They're Hatchling's count, not the bill: your provider's bill is the record, and a tax, a credit or a discount on your account isn't in it.
+
+### What a paid call may ask for
+
+A model call to OpenAI's, Anthropic's or OpenRouter's API is refused before it goes when it asks for something its count wouldn't see. Hatchling's own calls never do; this holds what the agent writes itself.
+
+- **A dearer tier:** a `service_tier` other than `default`, `standard_only` or the cheaper `flex`; a `speed` other than `standard`; an `inference_geo` other than `global`.
+- **A cache kept longer** at a higher price, set with `prompt_cache_options`.
+- **A chat-completions stream that leaves its usage out:** it must say `stream_options: {"include_usage": true}`, or its reply says nothing of the tokens its model thought with.
+
+A model on this machine, or any other server, may ask for what it likes.
+
+An account set to run calls at a dearer tier by default, as OpenAI's priority processing or Anthropic's Priority Tier, says so in each reply. Such a call is counted at the provider's dearest listed price, and Settings marks it, since its own price isn't on the list.
 
 ### A spend limit
 

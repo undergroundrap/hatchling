@@ -45,7 +45,8 @@
 //! **Where it applies.** Every request to a model endpoint, a `POST` to
 //! a path ending in one of [`MODEL_ENDPOINTS`], on any destination. A
 //! destination the allowlist names that is a known model vendor
-//! ([`MODEL_VENDORS`]) is open to those endpoints and its model list
+//! ([`MODEL_VENDORS`], and `OpenAI`'s regional hosts such as
+//! `eu.api.openai.com`) is open to those endpoints and its model list
 //! only: a vendor's batch, file and assistant APIs would carry a request
 //! this policy never reads. The harness relay already holds each vendor
 //! to its own API; it checks every body it relays.
@@ -96,6 +97,40 @@ pub const MODEL_VENDORS: [&str; 10] = [
     "api.together.xyz",
     "api.fireworks.ai",
 ];
+
+/// Whether `host` is a model vendor's: one of [`MODEL_VENDORS`], or one
+/// of `OpenAI`'s regional hosts ([`regional_openai`]), in any case and
+/// with or without trailing dots.
+fn vendor(host: &str) -> bool {
+    let host = host.trim_end_matches('.');
+    regional_openai(host)
+        || MODEL_VENDORS
+            .iter()
+            .any(|vendor| vendor.eq_ignore_ascii_case(host))
+}
+
+/// Whether `host` is one of `OpenAI`'s regional hosts, as `eu.api.openai.com`.
+///
+/// Any name of letters, digits, hyphens and dots before `api.openai.com`
+/// is one, in any case, with or without trailing dots, so a region
+/// `OpenAI` adds later is held as one.
+#[must_use]
+pub fn regional_openai(host: &str) -> bool {
+    const OPENAI: &str = ".api.openai.com";
+    let host = host.trim_end_matches('.');
+    let Some(at) = host.len().checked_sub(OPENAI.len()) else {
+        return false;
+    };
+    host.get(at..)
+        .is_some_and(|tail| tail.eq_ignore_ascii_case(OPENAI))
+        && host.get(..at).is_some_and(|name| {
+            !name.is_empty()
+                && !name.starts_with('.')
+                && name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'.')
+        })
+}
 
 /// Tool types the caller runs itself: a function, a free-form custom
 /// tool, Codex's local shell.
@@ -182,7 +217,7 @@ pub fn check(destination: &str, method: &str, path: &str, body: &[u8]) -> Result
     let host = destination
         .rsplit_once(':')
         .map_or(destination, |(host, _)| host);
-    if MODEL_VENDORS.contains(&host) && !model && !(method == "GET" && path.ends_with("/models")) {
+    if vendor(host) && !model && !(method == "GET" && path.ends_with("/models")) {
         return Err(ENDPOINT);
     }
     if !model {
@@ -1233,6 +1268,13 @@ mod tests {
             ("api.anthropic.com:443", "POST", "/v1/messages/count_tokens"),
             ("api.groq.com:443", "POST", "/openai/v1/chat/completions"),
             ("openrouter.ai:443", "POST", "/api/v1/chat/completions"),
+            ("eu.api.openai.com:443", "POST", "/v1/chat/completions"),
+            ("eu.api.openai.com:443", "GET", "/v1/models"),
+            // Not a vendor this list knows: open to what the allowlist lets.
+            (".api.openai.com:443", "POST", "/v1/files"),
+            ("eu_1.api.openai.com:443", "POST", "/v1/files"),
+            ("api.openai.com.example:443", "POST", "/v1/files"),
+            ("xapi.openai.com:443", "POST", "/v1/files"),
         ] {
             assert_eq!(
                 check(destination, method, path, &chat_body),
@@ -1248,6 +1290,17 @@ mod tests {
             ("api.openai.com:443", "GET", "/v1/chat/completions"),
             ("api.anthropic.com:443", "POST", "/v1/messages/batches"),
             ("api.anthropic.com:443", "DELETE", "/v1/models"),
+            // OpenAI's regional hosts, and any vendor's in another case
+            // or with a trailing dot, are held the same.
+            ("eu.api.openai.com:443", "POST", "/v1/batches"),
+            ("us.api.openai.com:443", "POST", "/v1/files"),
+            ("EU.API.OPENAI.COM:443", "POST", "/v1/files"),
+            ("jp.api.openai.com.:443", "POST", "/v1/files"),
+            ("jp.api.openai.com..:443", "POST", "/v1/files"),
+            ("a.b.api.openai.com:443", "POST", "/v1/files"),
+            ("eu-west-1.api.openai.com:443", "POST", "/v1/files"),
+            ("API.Anthropic.com:443", "POST", "/v1/messages/batches"),
+            ("openrouter.ai.:443", "POST", "/api/v1/files"),
             ("api.anthropic.com:443", "POST", "/v1/xmessages"),
             (
                 "generativelanguage.googleapis.com:443",
