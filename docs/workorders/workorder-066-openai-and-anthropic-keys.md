@@ -148,6 +148,7 @@ Each slice's record, as it lands. The acceptance criteria are ticked against the
 - Slice 4, third part, paid calls counted closer to the bill: embeddings counted, OpenAI's regional hosts priced and held to the model endpoints, a dearer tier refused or priced at the dearest: [wo066-slice4a3-metered-requests.md](../evidence/wo066-slice4a3-metered-requests.md).
 - Slice 4, fourth part, paid calls cut off after they were sent counted from what was sent and what came, OpenRouter's at their model, and held to the run's budget: [wo066-slice4a4-cut-off-calls.md](../evidence/wo066-slice4a4-cut-off-calls.md).
 - Slice 4, fourth part B, a Claude Code or Codex CLI run's calls counted as each ends and held to the owner's limits before each goes: [wo066-slice4a4-relay-counted.md](../evidence/wo066-slice4a4-relay-counted.md).
+- The usage limits from a shell, `hatchling-broker limits`, for a headless install: [wo066-limits-cli.md](../evidence/wo066-limits-cli.md).
 
 ## Notes
 
