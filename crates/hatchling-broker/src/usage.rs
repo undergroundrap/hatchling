@@ -1288,13 +1288,13 @@ fn reached_on(dir: &Path, now: i64, tz: Option<&str>, paid: bool) -> Option<Reac
 
 /// `micro` millionths of a dollar as the owner reads them: whole cents,
 /// rounded up, so what's spent is never shown as less: `$1,234.57`.
-fn dollars(micro: u64) -> String {
+pub(crate) fn dollars(micro: u64) -> String {
     let cents = micro.div_ceil(10_000);
     format!("${}.{:02}", grouped(cents / 100), cents % 100)
 }
 
 /// `n` with its thousands set apart: `1,234,567`.
-fn grouped(n: u64) -> String {
+pub(crate) fn grouped(n: u64) -> String {
     let digits = n.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
     for (at, digit) in digits.chars().enumerate() {
