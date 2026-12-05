@@ -327,7 +327,10 @@ fn an_openrouter_call_unstated_is_priced_at_its_model() {
         micro_usd,
         unlisted,
     };
-    assert_eq!(routed("nvidia/nemotron-3.5-super-vl:free", &used), at(0, false));
+    assert_eq!(
+        routed("nvidia/nemotron-3.5-super-vl:free", &used),
+        at(0, false)
+    );
     assert_eq!(
         routed("anthropic/claude-opus-5.5", &used),
         priced(Provider::Anthropic, "claude-opus-5-5", &used)

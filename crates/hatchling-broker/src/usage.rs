@@ -203,12 +203,7 @@ pub fn count(
 /// (`OpenRouter`'s as [`prices::routed`] says). Nothing is kept when `dir`
 /// is empty. The tokens it's counted as reading and writing, when it was a
 /// model call counted, as [`count`] gives them.
-pub fn count_cut(
-    dir: &Path,
-    request: &EgressRequest,
-    events: u64,
-    at: i64,
-) -> Option<(u64, u64)> {
+pub fn count_cut(dir: &Path, request: &EgressRequest, events: u64, at: i64) -> Option<(u64, u64)> {
     let call = cut_call(request, events, at)?;
     if !dir.as_os_str().is_empty() {
         if let Err(error) = append(dir, &call) {
@@ -1513,7 +1508,10 @@ mod tests {
         let call = cut_to("eu.api.openai.com:443", "/v1/embeddings", &embed, 9).unwrap();
         assert_eq!(call.cost, Some(22));
         // OpenRouter's, at the model it asked for.
-        let free = format!("{:<3000}", r#"{"model":"nvidia/nemotron-3.5-super-vl:free"}"#);
+        let free = format!(
+            "{:<3000}",
+            r#"{"model":"nvidia/nemotron-3.5-super-vl:free"}"#
+        );
         let call = cut_to("openrouter.ai:443", "/api/v1/chat/completions", &free, 50).unwrap();
         assert_eq!((call.cost, call.unlisted), (Some(0), false));
         let routed = format!("{:<3000}", r#"{"model":"anthropic/claude-opus-5.5"}"#);
