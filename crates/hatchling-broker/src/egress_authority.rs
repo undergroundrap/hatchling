@@ -185,7 +185,9 @@ enum Reply {
     /// of its events so far, a number and nothing of what they say, sent
     /// at most twice a second while the upstream writes, before its
     /// `Answer` (WO-064). Each is a new wait for the next frame; the
-    /// upstream's `FORWARD_TIME` still bounds the whole.
+    /// upstream's `FORWARD_TIME` still bounds the whole. A `POST` sent
+    /// whole says 0 first, before any of its answer: one that fails after
+    /// it is counted as billed (WO-066).
     Progress { events: u64 },
     /// A mint or a request refused, or failed.
     Denied { refusal: Refusal },
@@ -1772,7 +1774,10 @@ mod tests {
         );
         let heard = heard.into_inner().unwrap();
         let counts: Vec<u64> = heard.iter().map(|(events, _)| *events).collect();
-        assert!(counts.len() >= 3, "heard as it came: {counts:?}");
+        // Sent whole first (WO-066), then the events as they came.
+        assert_eq!(counts.first(), Some(&0), "{counts:?}");
+        let heard = heard.get(1..).unwrap_or_default();
+        assert!(counts.len() >= 4, "heard as it came: {counts:?}");
         assert!(counts.is_sorted(), "{counts:?}");
         assert_eq!(counts.last(), Some(&13), "twelve events and the echo");
         // Each but the last came about the wait after the one before, give

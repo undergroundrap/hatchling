@@ -312,3 +312,43 @@ fn a_stated_cost_is_read_exactly() {
     assert_eq!(usage(json!({"is_byok": "yes"})), None);
     assert_eq!(stated(&json!({"is_byok": false})), None);
 }
+
+/// An `OpenRouter` call whose reply never stated its cost is priced at the
+/// model it asked for: a free one at nothing, `OpenAI`'s and Anthropic's at
+/// their own list, any other at the dearest (WO-066).
+#[test]
+fn an_openrouter_call_unstated_is_priced_at_its_model() {
+    let used = Used {
+        input: 1_000,
+        output: 50,
+        ..Used::default()
+    };
+    let at = |micro_usd, unlisted| Cost {
+        micro_usd,
+        unlisted,
+    };
+    assert_eq!(
+        routed("nvidia/nemotron-3.5-super-vl:free", &used),
+        at(0, false)
+    );
+    assert_eq!(
+        routed("anthropic/claude-opus-5.5", &used),
+        priced(Provider::Anthropic, "claude-opus-5-5", &used)
+    );
+    assert_eq!(routed("anthropic/claude-opus-5.5", &used), at(5_000, false));
+    assert_eq!(
+        routed("openai/gpt-6-luna", &used),
+        priced(Provider::OpenAi, "gpt-6-luna", &used)
+    );
+    assert!(!routed("openai/gpt-6-luna", &used).unlisted);
+    let dearest = dearest(Provider::OpenRouter, &used);
+    assert!(dearest.unlisted);
+    for model in ["meta/some-model", "openrouter/auto", "no-slash", ""] {
+        assert_eq!(routed(model, &used), dearest, "{model}");
+    }
+    // Off its provider's list: that provider's dearest, marked.
+    assert_eq!(
+        routed("anthropic/claude-unknown", &used),
+        super::dearest(Provider::Anthropic, &used)
+    );
+}

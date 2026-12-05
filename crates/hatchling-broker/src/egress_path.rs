@@ -126,6 +126,11 @@ pub trait EgressPath {
     /// said to `progress` while it comes: a number, at most twice a second
     /// and once at the end, never a byte of the reply (WO-064).
     ///
+    /// A `POST` sent whole is said as 0 first, before a byte of its answer
+    /// is read: the broker counts a paid call that fails after it, as it's
+    /// billed (WO-066). A path that never says it leaves such a call
+    /// uncounted.
+    ///
     /// # Errors
     ///
     /// As [`Self::forward`].

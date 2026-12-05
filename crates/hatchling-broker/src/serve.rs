@@ -1651,27 +1651,39 @@ fn held_back(
 /// `model_call`: its step is told first, and its streamed reply's events
 /// so far are the chat's estimate of what its model has written, as they
 /// come (WO-064).
+///
+/// With its answer, whether it was sent whole, and if so the events its
+/// stream was last said to have got to, which only grow (WO-066): a call
+/// sent and then cut off may still be billed.
 fn forward_told(
     proxy: &dyn EgressPath,
     peer_uid: u32,
     request: &EgressRequest,
     model_call: bool,
     trail: &mut crate::run_trail::Trail,
-) -> Result<hatchling_egress::EgressResponse, Refusal> {
+) -> (
+    Result<hatchling_egress::EgressResponse, Refusal>,
+    Option<u64>,
+) {
     if model_call {
         trail.starting(None);
     }
     let trail = &*trail;
+    // The egress says 0 once the request has gone whole, then the
+    // stream's events as they come.
+    let sent = std::cell::Cell::new(None);
     let forwarded = proxy.forward_watched(peer_uid, request, &|events| {
-        if model_call {
+        sent.set(Some(events));
+        if model_call && events > 0 {
             trail.writing(events);
         }
     });
-    // A call that failed is counted by nobody: its estimate is taken back.
+    // A failed call's estimate on show is taken back: what it's counted
+    // as, if anything, isn't the chat's step.
     if forwarded.is_err() {
         trail.settle();
     }
-    forwarded
+    (forwarded, sent.get())
 }
 
 /// Authorizes and executes one egress op, producing the reply.
@@ -1773,7 +1785,7 @@ pub(crate) fn handle_egress_op(
                 return Ok(EgressResult::Denied);
             }
             let model_call = crate::usage::is_model_call(method, path);
-            let forwarded = forward_told(proxy, peer_uid, &request, model_call, trail);
+            let (forwarded, sent) = forward_told(proxy, peer_uid, &request, model_call, trail);
             crate::machine::decided(cell_id.as_str(), destination, egress_verdict(&forwarded));
             let ended = hatchling_scheduler::Timestamp::now().as_second();
             match forwarded {
@@ -1784,6 +1796,11 @@ pub(crate) fn handle_egress_op(
                 }
                 Err(refusal) => {
                     trail.traced(&request, None, now, ended);
+                    // Sent whole, then cut off or failed: a paid call is
+                    // billed all the same, so it's counted (WO-066).
+                    if let Some(events) = sent {
+                        trail.cut_off(&request, events, ended);
+                    }
                     Ok(refused_reply(&refusal, cell_id, &request))
                 }
             }
@@ -3971,6 +3988,189 @@ mod gate_scope_tests {
             })
         ));
         let _ = std::fs::remove_dir_all(&usage);
+    }
+
+    /// An egress path that says what it's given, then fails as `refusal`:
+    /// a call sent whole, or not, and then cut off.
+    struct CutPath {
+        said: Vec<u64>,
+        refusal: Refusal,
+    }
+
+    impl EgressPath for CutPath {
+        fn mint(&self, _: u32, _: &str, _: u64) -> Result<String, Refusal> {
+            Ok(String::from("s"))
+        }
+
+        fn forward_watched(
+            &self,
+            _: u32,
+            _: &EgressRequest,
+            progress: &dyn Fn(u64),
+        ) -> Result<hatchling_egress::EgressResponse, Refusal> {
+            for events in &self.said {
+                progress(*events);
+            }
+            Err(self.refusal.clone())
+        }
+    }
+
+    /// What a session is told of a call to claude-opus-5-5 at
+    /// `destination` through `path`, counted in `trail`: 3,000 bytes sent,
+    /// 1,000 tokens at its $4 a million.
+    fn cut_through(
+        path: &CutPath,
+        destination: &str,
+        trail: &mut crate::run_trail::Trail,
+    ) -> EgressResult {
+        let egress = EgressConfig {
+            allowlist: crate::EgressAllowlist::new(""),
+            grants: vec![destination.to_owned()],
+        };
+        let body = format!("{:<3000}", r#"{"model":"claude-opus-5-5","messages":[]}"#);
+        let op = EgressOp::Egress {
+            method: String::from("POST"),
+            destination: destination.to_owned(),
+            path: String::from("/v1/messages"),
+            headers: Vec::new(),
+            body_b64: encode_secret(body.as_bytes()),
+            surrogate_b64: String::from("c3Vycm9nYXRl"),
+            staged: 0,
+        };
+        let cell_id: CellId = "cell-cut-4a4".parse().unwrap();
+        let mut pages = crate::egress_pages::Pages::default();
+        handle_egress_op(path, &egress, &op, &cell_id, 1000, &mut pages, trail).unwrap()
+    }
+
+    /// A paid call sent whole and then cut off, or failed, is counted from
+    /// what it sent and the events its stream got to (WO-066). One never
+    /// sent whole isn't, nor one to a server that doesn't charge.
+    #[test]
+    fn a_paid_call_cut_off_after_it_was_sent_is_counted() {
+        let anthropic = "api.anthropic.com:443";
+        let usage =
+            std::env::temp_dir().join(format!("hatchling-serve-cut-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&usage);
+        let mut trail =
+            crate::run_trail::Trail::new(None, "session", "cell-cut-4a4").counting_in(&usage);
+        let cases = [
+            // Sent, its stream at 50 events, then its run ended.
+            (anthropic, vec![0, 30, 50], Refusal::ended(), true),
+            // Sent, then no answer in time.
+            (anthropic, vec![0], Refusal::no_answer(), true),
+            // Sent, then its answer broke off.
+            (anthropic, vec![0], Refusal::failed("broke off"), true),
+            // Never sent whole: nothing billed.
+            (anthropic, vec![], Refusal::failed("no connection"), false),
+            (anthropic, vec![], Refusal::ended(), false),
+            // Sent to a server that doesn't charge.
+            ("localhost:11434", vec![0, 50], Refusal::ended(), false),
+        ];
+        let days = || -> String {
+            std::fs::read_dir(&usage).map_or_else(
+                |_| String::new(),
+                |days| {
+                    days.filter_map(Result::ok)
+                        .filter(|day| day.path().extension().is_some_and(|ext| ext == "jsonl"))
+                        .map(|day| std::fs::read_to_string(day.path()).unwrap())
+                        .collect()
+                },
+            )
+        };
+        let mut kept = 0;
+        for (destination, said, refusal, counted) in cases {
+            let path = CutPath {
+                said,
+                refusal: refusal.clone(),
+            };
+            assert_eq!(
+                cut_through(&path, destination, &mut trail),
+                EgressResult::EgressError,
+                "{refusal:?}"
+            );
+            kept += usize::from(counted);
+            assert_eq!(days().lines().count(), kept, "{destination} {refusal:?}");
+        }
+        let days = days();
+        // 1,000 tokens read, and 50 written at $20 a million: $0.005.
+        assert!(
+            days.contains(r#""in":1000,"out":50,"cost":5000,"cut":true}"#),
+            "{days}"
+        );
+        assert_eq!(
+            days.matches(r#""in":1000,"out":0,"cost":4000,"cut":true}"#)
+                .count(),
+            2,
+            "{days}"
+        );
+        std::fs::remove_dir_all(&usage).unwrap();
+    }
+
+    /// The egress saying a call was sent whole tells the chat nothing of
+    /// what its model wrote: only a stream's events are an estimate of it
+    /// (WO-066).
+    #[test]
+    fn a_call_said_sent_is_no_estimate_of_what_was_written() {
+        use std::sync::Arc;
+        let app = Arc::new(crate::app_stream::AppStream::default());
+        let bus = Arc::new(crate::api_stream::Bus::starting_at(1));
+        app.attach(Arc::clone(&bus));
+        let mut trail = crate::run_trail::Trail::new(None, "run", "cell")
+            .of_chat(true)
+            .telling(app);
+        let request = EgressRequest {
+            method: String::from("POST"),
+            destination: String::from("localhost:11434"),
+            path: String::from("/v1/chat/completions"),
+            headers: Vec::new(),
+            body: Vec::new(),
+            surrogate_b64: String::new(),
+        };
+        let estimates = || {
+            bus.after(None)
+                .into_iter()
+                .filter(|event| {
+                    matches!(
+                        event.body,
+                        hatchling_core::ui::UiEventBody::AgentStep {
+                            estimated: true,
+                            ..
+                        }
+                    )
+                })
+                .count()
+        };
+        for (said, sent, told) in [(vec![0], Some(0), 0), (vec![0, 4], Some(4), 1)] {
+            let path = CutPath {
+                said,
+                refusal: Refusal::ended(),
+            };
+            let (forwarded, heard) = forward_told(&path, 1000, &request, true, &mut trail);
+            assert!(forwarded.is_err());
+            assert_eq!((heard, estimates()), (sent, told));
+        }
+    }
+
+    /// What a paid call cut off is counted as reading is held to the run's
+    /// budget: a run whose paid calls keep breaking off is refused at it
+    /// (WO-066).
+    #[test]
+    fn a_run_whose_paid_calls_break_off_is_held_to_its_budget() {
+        let broke = CutPath {
+            said: vec![0],
+            refusal: Refusal::failed("broke off"),
+        };
+        let mut trail =
+            crate::run_trail::Trail::new(None, "session", "cell-cut-4a4").with_budget(Some(1_000));
+        let anthropic = "api.anthropic.com:443";
+        assert_eq!(
+            cut_through(&broke, anthropic, &mut trail),
+            EgressResult::EgressError
+        );
+        assert_eq!(
+            cut_through(&broke, anthropic, &mut trail),
+            EgressResult::Denied
+        );
     }
 
     /// A paid call that asks for a dearer tier is refused before it goes,

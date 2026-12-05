@@ -467,6 +467,29 @@ pub fn priced(provider: Provider, model: &str, used: &Used) -> Cost {
     }
 }
 
+/// What `used` costs on `OpenRouter` at `model`, for a call whose reply
+/// never stated its cost: one cut off after it was sent (WO-066).
+///
+/// A `:free` model costs nothing. An `openai/` or `anthropic/` model is
+/// priced as its own provider lists it, which is what `OpenRouter` charges
+/// for it; an Anthropic id's dots are read as the hyphens its own API
+/// names it with (`anthropic/claude-opus-5.5` is `claude-opus-5-5`). Any
+/// other model, or one off the list, is priced at the dearest, marked.
+#[must_use]
+pub fn routed(model: &str, used: &Used) -> Cost {
+    if model.ends_with(":free") {
+        return Cost {
+            micro_usd: 0,
+            unlisted: false,
+        };
+    }
+    match model.split_once('/') {
+        Some(("openai", id)) => priced(Provider::OpenAi, id, used),
+        Some(("anthropic", id)) => priced(Provider::Anthropic, &id.replace('.', "-"), used),
+        _ => dearest(Provider::OpenRouter, used),
+    }
+}
+
 /// What `used` costs at `provider`'s dearest listed price, marked
 /// unlisted: for a call whose own price isn't known.
 #[must_use]

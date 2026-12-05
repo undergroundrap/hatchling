@@ -185,7 +185,8 @@ pub(crate) fn send(
 
 /// As [`send`], with its connection held for `cut` before a byte is sent:
 /// the answer to a `POST` when `posted`, which may be a streamed model
-/// reply, its count of events said to `progress`.
+/// reply. A `POST` sent whole is said to `progress` as 0, before a byte of
+/// its answer is read; then a stream's count of events.
 ///
 /// # Errors
 ///
@@ -218,6 +219,10 @@ fn send_or_cut(
             tracing::warn!(%error, %destination, "egress TLS request failed");
             Error::UpstreamFailed
         })?;
+    if posted {
+        // Sent whole: a paid call that fails from here was billed (WO-066).
+        progress(0);
+    }
     crate::local::read_watched(
         crate::local::within(stream, FORWARD_TIME),
         posted,
@@ -783,25 +788,26 @@ pub(crate) mod tests {
         )
         .into_bytes();
         answer.extend_from_slice(events);
-        for (method, heard) in [("POST", Some(2)), ("GET", None)] {
+        // A `POST` says it was sent, then how far its stream got.
+        for (method, heard) in [("POST", &[0, 2][..]), ("GET", &[][..])] {
             let (addr, _) = serve(&pki, answer.clone(), Ending::Notify);
             let destination = format!("localhost:{}", addr.port());
             let request = EgressRequest {
                 method: String::from(method),
                 ..get(&destination)
             };
-            let said = std::cell::Cell::new(None);
+            let said = std::cell::RefCell::new(Vec::new());
             let reply = super::forward(
                 &trusting(&pki),
                 &[addr],
                 &request,
                 None,
                 &crate::Cut::default(),
-                &|events| said.set(Some(events)),
+                &|events| said.borrow_mut().push(events),
             )
             .unwrap();
             assert_eq!(reply.body, events, "{method}");
-            assert_eq!(said.get(), heard, "{method}");
+            assert_eq!(said.take(), heard, "{method}");
         }
     }
 
