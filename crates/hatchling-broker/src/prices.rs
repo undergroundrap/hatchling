@@ -477,7 +477,7 @@ pub fn priced(provider: Provider, model: &str, used: &Used) -> Cost {
 /// other model, or one off the list, is priced at the dearest, marked.
 #[must_use]
 pub fn routed(model: &str, used: &Used) -> Cost {
-    if model.ends_with(":free") {
+    if is_free(Provider::OpenRouter, model) {
         return Cost {
             micro_usd: 0,
             unlisted: false,
@@ -503,6 +503,39 @@ pub fn dearest(provider: Provider, used: &Used) -> Cost {
         micro_usd: charge(&rates, used),
         unlisted: true,
     }
+}
+
+/// The most a listed model writes in one answer, in tokens (WO-066).
+///
+/// Each model the table lists that writes says 128K on its provider's
+/// model pages (as of [`PRICES_OF`]), read here as 131,072, the larger of
+/// 128,000 and 128 × 1,024. Anthropic's larger most is for its batches,
+/// which nothing here sends.
+pub const LISTED_MOST: u64 = 131_072;
+
+/// The most `provider`'s `model`, as its server names it, writes in one
+/// answer, when the table knows it.
+///
+/// It's [`LISTED_MOST`] for a model the table lists, `OpenRouter`'s
+/// `openai/` and `anthropic/` ids read as [`routed`] reads them; `None`
+/// for any other.
+#[must_use]
+pub fn most_written(provider: Provider, model: &str) -> Option<u64> {
+    let row = match (provider, model.split_once('/')) {
+        (Provider::OpenRouter, Some(("openai", id))) => listed(Provider::OpenAi, id),
+        (Provider::OpenRouter, Some(("anthropic", id))) => {
+            listed(Provider::Anthropic, &id.replace('.', "-"))
+        }
+        (Provider::OpenRouter, _) => None,
+        _ => listed(provider, model),
+    };
+    row.map(|_| LISTED_MOST)
+}
+
+/// Whether `provider`'s `model` costs nothing: `OpenRouter`'s `:free`.
+#[must_use]
+pub fn is_free(provider: Provider, model: &str) -> bool {
+    provider == Provider::OpenRouter && model.ends_with(":free")
 }
 
 /// `provider`'s row for `model`: by its id, or its id and a date, as a

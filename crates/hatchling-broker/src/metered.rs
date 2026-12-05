@@ -21,6 +21,12 @@
 //!   keeps by its id: a file (`file_id`), or a chat reply's audio. The
 //!   provider reads those into the call where its count can't see them: a
 //!   call cut short is counted from what it sent ([`crate::usage`]);
+//! - **may be answered by another model:** fallback models (`models`,
+//!   `fallbacks`, `route`) or a preset (`preset`, or a `model` named
+//!   `@preset/…`, or anything else beginning `@`). A call cut short is
+//!   priced at the model it named, which may not be the one billed;
+//! - **asks for more than one answer** (`n` other than 1): each is billed,
+//!   and a call cut short is counted as one;
 //! - **is a chat-completions stream that doesn't ask for its usage**
 //!   (`stream_options.include_usage: true`): without it, the reply says
 //!   nothing of the tokens a model thought with.
@@ -52,6 +58,13 @@ const NO_USAGE: Refusal =
     "a paid chat-completions stream must ask for its usage: stream_options.include_usage: true";
 const NOT_AN_OBJECT: Refusal = "a paid model call's body must be a JSON object";
 const NOT_CARRIED: Refusal = "a paid model call must carry its whole input: not previous_response_id or conversation, nor an input item, file or audio the provider keeps, by its id";
+
+const ROUTED: Refusal = "a paid model call must name the one model it's priced at: no fallback models (models, fallbacks, route) or preset";
+const CHOICES: Refusal = "a paid model call may ask for one answer: n must be 1";
+
+/// The root keys that let another model answer a call than the one it
+/// names: `OpenRouter`'s fallbacks and presets. `null` names none.
+const ROUTING_KEYS: [&str; 4] = ["models", "fallbacks", "route", "preset"];
 
 /// The root keys that name input the provider keeps: a stored response
 /// or conversation, read into the call unseen. `null` names none.
@@ -89,6 +102,22 @@ pub fn check(path: &str, body: &[u8]) -> Result<(), Refusal> {
     }
     if root.contains_key("prompt_cache_options") {
         return Err(CACHE_LIFETIME);
+    }
+    if ROUTING_KEYS
+        .iter()
+        .any(|key| root.get(*key).is_some_and(|value| !value.is_null()))
+        || root
+            .get("model")
+            .and_then(Value::as_str)
+            .is_some_and(|model| model.trim_start().starts_with('@'))
+    {
+        return Err(ROUTED);
+    }
+    if root
+        .get("n")
+        .is_some_and(|n| !n.is_null() && n.as_u64() != Some(1))
+    {
+        return Err(CHOICES);
     }
     let path = hatchling_egress::policy::endpoint_path(path);
     let referenced = path.ends_with("/responses")
@@ -272,6 +301,65 @@ mod tests {
         for options in [json!({"ttl": "12h"}), json!({"ttl": "30m"}), json!({})] {
             let asked = json!({"model": "m", "input": [], "prompt_cache_options": options});
             assert_eq!(check_json("/v1/responses", &asked), Err(CACHE_LIFETIME));
+        }
+    }
+
+    /// A call another model may answer is refused: fallback models, a
+    /// route, or a preset, by its key or its model's name. So is one that
+    /// asks for more than one answer. `null` asks for neither (WO-066).
+    #[test]
+    fn a_call_another_model_may_answer_or_with_several_answers_is_refused() {
+        let chat = json!({"model": "x/y:free", "messages": [], "stream": true, "stream_options": {"include_usage": true}});
+        for (key, value) in [
+            ("models", json!(["anthropic/claude-opus-5.5"])),
+            ("models", json!([])),
+            ("fallbacks", json!([{"model": "anthropic/claude-opus-5.5"}])),
+            ("route", json!("fallback")),
+            ("preset", json!("mine")),
+            ("model", json!("@preset/mine")),
+            ("model", json!(" @preset/mine:free")),
+        ] {
+            for path in [
+                "/api/v1/chat/completions",
+                "/api/v1/messages",
+                "/api/v1/responses",
+            ] {
+                let asked = with(chat.clone(), key, value.clone());
+                assert_eq!(
+                    check_json(path, &asked),
+                    Err(ROUTED),
+                    "{key}: {value} at {path}"
+                );
+            }
+        }
+        for (key, value) in [
+            ("n", json!(2)),
+            ("n", json!(0)),
+            ("n", json!(1.0)),
+            ("n", json!("1")),
+        ] {
+            let asked = with(chat.clone(), key, value.clone());
+            assert_eq!(
+                check_json("/v1/chat/completions", &asked),
+                Err(CHOICES),
+                "{key}: {value}"
+            );
+        }
+        for (key, value) in [
+            ("models", json!(null)),
+            ("fallbacks", json!(null)),
+            ("route", json!(null)),
+            ("preset", json!(null)),
+            ("n", json!(null)),
+            ("n", json!(1)),
+            ("model", json!("openai/gpt-6-luna")),
+        ] {
+            let asked = with(chat.clone(), key, value.clone());
+            assert_eq!(
+                check_json("/v1/chat/completions", &asked),
+                Ok(()),
+                "{key}: {value}"
+            );
         }
     }
 

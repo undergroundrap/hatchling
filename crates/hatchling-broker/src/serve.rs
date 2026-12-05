@@ -1797,7 +1797,8 @@ pub(crate) fn handle_egress_op(
                     // billed all the same, so it's counted, and any other
                     // in tokens, for the token limits (WO-066).
                     if let Some(events) = sent {
-                        trail.cut_off(&request, events, ended);
+                        let run_ended = refusal.kind == RefusalKind::Ended;
+                        trail.cut_off(&request, events, ended, run_ended);
                     }
                     Ok(refused_reply(&refusal, cell_id, &request))
                 }
@@ -4015,7 +4016,8 @@ mod gate_scope_tests {
 
     /// What a session is told of a call to claude-opus-5-5 at
     /// `destination` through `path`, counted in `trail`: 3,000 bytes sent,
-    /// 1,000 tokens at its $4 a million.
+    /// 1,000 tokens at its $4 a million. Its answer streams, so a cut call
+    /// is counted at its events.
     fn cut_through(
         path: &CutPath,
         destination: &str,
@@ -4025,7 +4027,10 @@ mod gate_scope_tests {
             allowlist: crate::EgressAllowlist::new(""),
             grants: vec![destination.to_owned()],
         };
-        let body = format!("{:<3000}", r#"{"model":"claude-opus-5-5","messages":[]}"#);
+        let body = format!(
+            "{:<3000}",
+            r#"{"model":"claude-opus-5-5","messages":[],"stream":true}"#
+        );
         let op = EgressOp::Egress {
             method: String::from("POST"),
             destination: destination.to_owned(),
@@ -4041,8 +4046,9 @@ mod gate_scope_tests {
     }
 
     /// A paid call sent whole and then cut off, or failed, is counted from
-    /// what it sent and the events its stream got to (WO-066). One never
-    /// sent whole isn't. One to a server that doesn't charge is counted in
+    /// what it sent (WO-066): dropped as its run ended, at the events its
+    /// stream got to; with no answer in time, or broken off, at the most
+    /// its model writes, since it says none. One never sent whole isn't. One to a server that doesn't charge is counted in
     /// tokens alone.
     #[test]
     fn a_paid_call_cut_off_after_it_was_sent_is_counted() {
@@ -4097,7 +4103,8 @@ mod gate_scope_tests {
             "{days}"
         );
         assert_eq!(
-            days.matches(r#""in":1000,"out":0,"cost":4000,"cut":true}"#)
+            // $0.004 in, and 131,072 written at $20 a million: $2.62144.
+            days.matches(r#""in":1000,"out":131072,"cost":2625440,"cut":true}"#)
                 .count(),
             2,
             "{days}"

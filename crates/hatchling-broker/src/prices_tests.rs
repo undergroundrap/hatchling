@@ -352,3 +352,94 @@ fn an_openrouter_call_unstated_is_priced_at_its_model() {
         super::dearest(Provider::Anthropic, &used)
     );
 }
+
+/// A listed model writes at most [`LISTED_MOST`] in one answer, by its id
+/// or a snapshot's, and `OpenRouter`'s `openai/` and `anthropic/` ids as
+/// they're priced; any other model's most isn't known. A model is known
+/// here just when it's priced as listed. Only `OpenRouter`'s `:free`
+/// costs nothing (WO-066).
+#[test]
+fn a_listed_model_writes_at_most_its_listed_most() {
+    assert_eq!(LISTED_MOST, 131_072);
+    for (provider, model) in [
+        (Provider::Anthropic, "claude-opus-5-5"),
+        (Provider::Anthropic, "claude-haiku-5-5-20261101"),
+        (Provider::OpenAi, "gpt-6-luna"),
+        (Provider::OpenAi, "gpt-6.2-astra-2026-10-01"),
+        (Provider::OpenRouter, "anthropic/claude-opus-5.5"),
+        (Provider::OpenRouter, "openai/gpt-6-luna"),
+    ] {
+        assert_eq!(most_written(provider, model), Some(LISTED_MOST), "{model}");
+    }
+    for (provider, model) in [
+        (Provider::Anthropic, "claude-unknown"),
+        (Provider::OpenAi, "gpt-unknown"),
+        (Provider::OpenAi, "anthropic/claude-opus-5-5"),
+        (Provider::OpenRouter, "claude-opus-5-5"),
+        (Provider::OpenRouter, "gpt-6-luna"),
+        (Provider::OpenRouter, "anthropic/claude-unknown"),
+        (Provider::OpenRouter, "meta/some-model"),
+        (Provider::OpenRouter, "openrouter/auto"),
+        (Provider::OpenRouter, ""),
+    ] {
+        assert_eq!(most_written(provider, model), None, "{model}");
+    }
+    let used = input(1_000);
+    for model in [
+        "anthropic/claude-opus-5.5",
+        "openai/gpt-6-luna",
+        "anthropic/claude-unknown",
+        "meta/some-model",
+    ] {
+        assert_eq!(
+            most_written(Provider::OpenRouter, model).is_some(),
+            !routed(model, &used).unlisted,
+            "{model}"
+        );
+    }
+    assert!(is_free(
+        Provider::OpenRouter,
+        "nvidia/nemotron-3.5-super-vl:free"
+    ));
+    assert!(!is_free(
+        Provider::OpenRouter,
+        "nvidia/nemotron-3.5-super-vl"
+    ));
+    assert!(!is_free(Provider::OpenAi, "gpt-6-luna:free"));
+    assert!(!is_free(Provider::Anthropic, "claude-opus-5-5:free"));
+}
+
+/// Every row that writes was checked to write at most [`LISTED_MOST`], on
+/// its provider's model page, as of [`PRICES_OF`]. A row added later
+/// fails this until its most is checked and it's named here (WO-066).
+#[test]
+fn every_row_that_writes_was_checked_for_its_most() {
+    const CHECKED: [&str; 19] = [
+        "gpt-6.2-astra",
+        "gpt-6.2-sol",
+        "gpt-6-astra",
+        "gpt-6.1-sol",
+        "gpt-6.1-terra",
+        "gpt-6-luna",
+        "gpt-6-sol",
+        "gpt-5.6-sol",
+        "gpt-5.6-terra",
+        "gpt-5.6-luna",
+        "gpt-5.5",
+        "gpt-5.5-pro",
+        "gpt-5.4",
+        "gpt-5.4-mini",
+        "gpt-5.4-nano",
+        "claude-fable-5-2",
+        "claude-opus-5-5",
+        "claude-sonnet-5-5",
+        "claude-haiku-5-5",
+    ];
+    assert_eq!(PRICES_OF, "2026-12-04", "check each row's most again");
+    let writing: Vec<&str> = TABLE
+        .iter()
+        .map(|row| row.id)
+        .filter(|id| !id.starts_with("text-embedding-"))
+        .collect();
+    assert_eq!(writing, CHECKED);
+}
