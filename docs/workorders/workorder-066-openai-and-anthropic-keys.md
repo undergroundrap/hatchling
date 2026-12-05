@@ -149,6 +149,7 @@ Each slice's record, as it lands. The acceptance criteria are ticked against the
 - Slice 4, fourth part, paid calls cut off after they were sent counted from what was sent and what came, OpenRouter's at their model, and held to the run's budget: [wo066-slice4a4-cut-off-calls.md](../evidence/wo066-slice4a4-cut-off-calls.md).
 - Slice 4, fourth part B, a Claude Code or Codex CLI run's calls counted as each ends and held to the owner's limits before each goes: [wo066-slice4a4-relay-counted.md](../evidence/wo066-slice4a4-relay-counted.md).
 - Slice 4, fourth part B, a Claude Code or Codex CLI run's paid calls held to the standard tier, as the agent's are: [wo066-slice4a4-relay-tier.md](../evidence/wo066-slice4a4-relay-tier.md).
+- Slice 4, fourth part B, a paid call refused unless it carries its whole input, so a call cut short is counted at what it sent: [wo066-slice4a4-relay-stored.md](../evidence/wo066-slice4a4-relay-stored.md).
 - The usage limits from a shell, `hatchling-broker limits`, for a headless install: [wo066-limits-cli.md](../evidence/wo066-limits-cli.md).
 
 ## Notes
