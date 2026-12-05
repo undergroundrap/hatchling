@@ -253,6 +253,9 @@ where
     /// second and once at the end, never a byte of the reply, which is
     /// scrubbed whole before it's handed back, as any other is (WO-064).
     ///
+    /// A `POST` sent whole is said as 0 first, before a byte of its answer
+    /// is read: one that fails after it may still be billed (WO-066).
+    ///
     /// # Errors
     ///
     /// As [`Proxy::forward_or_cut`].

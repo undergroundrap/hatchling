@@ -102,7 +102,8 @@ const UNCOMPRESSED_ONLY: [&str; 2] = ["accept-encoding", "te"];
 /// the response is malformed; [`Error::ResponseTooLarge`] past the
 /// body bound.
 ///
-/// A streamed reply's count of events goes to `progress` as it's read
+/// A `POST` sent whole is said to `progress` as 0, before a byte of its
+/// answer is read; then a streamed reply's count of events, as it's read
 /// ([`read_watched`]).
 pub(crate) fn forward(
     pinned: &[SocketAddr],
@@ -126,9 +127,14 @@ pub(crate) fn forward(
     stream
         .write_all(&bytes)
         .map_err(|_| Error::UpstreamFailed)?;
+    let posted = request.method == "POST";
+    if posted {
+        // Sent whole: a paid call that fails from here was billed (WO-066).
+        progress(0);
+    }
     read_watched(
         within(stream, FORWARD_TIME),
-        request.method == "POST",
+        posted,
         MAX_STREAM_RESPONSE_BYTES,
         progress,
     )
@@ -591,10 +597,14 @@ pub(crate) mod tests {
         });
         let started = std::time::Instant::now();
         let request = request("POST", &[], b"{}");
+        let said = std::cell::RefCell::new(Vec::new());
+        let told = |events: u64| said.borrow_mut().push(events);
         assert!(matches!(
-            super::forward(&[live], &request, None, &cut, &|_| {}),
+            super::forward(&[live], &request, None, &cut, &told),
             Err(Error::UpstreamFailed)
         ));
+        // It was sent whole before its cut, and said so (WO-066).
+        assert_eq!(said.take(), [0]);
         assert!(
             started.elapsed() < Duration::from_secs(5),
             "the forward waited {:?} after its cut",
@@ -612,13 +622,14 @@ pub(crate) mod tests {
         listener.set_nonblocking(true).unwrap();
         let live = listener.local_addr().unwrap();
         assert!(matches!(
-            super::forward(&[live], &request, None, &cut, &|_| {}),
+            super::forward(&[live], &request, None, &cut, &told),
             Err(Error::UpstreamFailed)
         ));
         assert!(
             matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock),
             "a cut forward connected"
         );
+        assert_eq!(said.take(), [], "a forward never sent said it was");
     }
 
     fn addr(text: &str) -> SocketAddr {

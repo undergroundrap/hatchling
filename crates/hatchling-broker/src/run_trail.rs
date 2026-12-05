@@ -426,6 +426,15 @@ impl Trail {
         Some(reached)
     }
 
+    /// Counts `request`, sent whole and then cut off or failed before its
+    /// answer came whole, at `at`: a paid counted call is kept in the
+    /// owner's usage, as what it sent and the `events` its stream got to
+    /// (WO-066). Nothing else is: it isn't the session's, or the run's
+    /// budget.
+    pub fn cut_off(&self, request: &hatchling_egress::EgressRequest, events: u64, at: i64) {
+        crate::usage::count_cut(&self.usage, request, events, at);
+    }
+
     /// Counts `request`'s answer `response`, at `at` (Unix seconds): a
     /// model call answered is the owner's usage, and the session's.
     pub fn count(

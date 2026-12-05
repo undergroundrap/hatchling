@@ -21,6 +21,14 @@
 //!   at its provider's dearest listed price, and marked so.
 //! - **Embeddings** are counted as what they read; they write nothing,
 //!   whatever their reply's size.
+//! - **A paid call cut off after it was sent** (its run stopped, no
+//!   answer came in time, its answer broke off or ran past its bound) is
+//!   billed all the same, so it's counted ([`count_cut`]): as what it
+//!   sent, at a token for every three bytes, and the events its stream
+//!   had got to, about a token each, at its model's price, and marked
+//!   cut. What its model thought without saying, and what it wrote after
+//!   the last count, aren't seen. A call never sent whole counts nothing,
+//!   nor one cut off on a server that doesn't charge.
 //!
 //! - **The counts are the server's.** The agent never sees a reply
 //!   before the broker has read it, so it can't change what's counted.
@@ -135,6 +143,10 @@ struct Call {
     /// say its cost.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     unlisted: bool,
+    /// Whether it was sent whole and cut off before its answer came
+    /// whole, and so counted from what it sent and what came ([`count_cut`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    cut: bool,
 }
 
 /// Counts `request`'s answer `response` in the usage directory `dir`.
@@ -173,6 +185,60 @@ pub fn count(
         }
     }
     is_model_call(&request.method, &request.path).then_some((call.input, call.output))
+}
+
+/// Counts `request` in the usage directory `dir` at `at` (Unix seconds),
+/// a call sent whole whose answer never came whole: cut off as its run
+/// ended, no answer in time, an answer that broke off or ran past its
+/// bound (WO-066). The provider bills it all the same.
+///
+/// Only a counted call ([`is_counted`]) to a provider that charges is
+/// counted: as what it sent, at a token for every three bytes, and as
+/// writing the `events` its stream had got to, about a token each (an
+/// embedding writes nothing), priced at the model it asked for. Nothing is
+/// kept when `dir` is empty. Whether it was counted.
+pub fn count_cut(dir: &Path, request: &EgressRequest, events: u64, at: i64) -> bool {
+    let Some(call) = cut_call(request, events, at) else {
+        return false;
+    };
+    if !dir.as_os_str().is_empty() {
+        if let Err(error) = append(dir, &call) {
+            tracing::warn!(error = %error, "a model call cut off couldn't be counted");
+        }
+    }
+    true
+}
+
+/// The call `request`, cut off after it was sent whole with its stream at
+/// `events`, is counted as at `at`; `None` when it isn't counted.
+fn cut_call(request: &EgressRequest, events: u64, at: i64) -> Option<Call> {
+    if !is_counted(&request.method, &request.path) {
+        return None;
+    }
+    let provider = prices::provider_of(&request.destination)?;
+    // The model it asked for, which is the one billed: no reply named one.
+    let model = serde_json::from_slice::<Value>(&request.body)
+        .ok()
+        .and_then(|body| body.get("model")?.as_str().map(named))
+        .filter(|model| !model.is_empty())
+        .unwrap_or_else(|| String::from(UNNAMED));
+    let embedding = hatchling_egress::policy::endpoint_path(&request.path).ends_with("/embeddings");
+    let used = Used {
+        input: estimated(request.body.len()),
+        output: if embedding { 0 } else { events },
+        ..Used::default()
+    };
+    let cost = prices::priced(provider, &model, &used);
+    Some(Call {
+        at,
+        model,
+        input: Some(used.input),
+        output: Some(used.output),
+        cost: Some(prices::at_destination(&request.destination, cost.micro_usd)),
+        unlisted: cost.unlisted,
+        cut: true,
+        ..Call::default()
+    })
 }
 
 /// Whether a request to `method` `path` is a model call: a turn of the
@@ -289,6 +355,7 @@ fn read_reply(asked: &Asked<'_>, body: &[u8], at: i64) -> Option<Call> {
         cache_write_long: some(cached.cache_write_long),
         cost: None,
         unlisted: false,
+        cut: false,
     };
     if let Some(provider) = asked.provider {
         // A paid call is priced from what it used. One whose reply says
@@ -1385,6 +1452,70 @@ mod tests {
             kept(Provider::Anthropic, "/v1/messages", &body),
             (None, None, [None; 3], Some(4_000 + 440), false)
         );
+    }
+
+    /// A paid call cut off after it was sent whole is counted from what it
+    /// sent and the events its stream got to, at the model it asked for,
+    /// and marked cut (WO-066). One to a server that doesn't charge, or
+    /// one that isn't counted, isn't.
+    #[test]
+    fn a_paid_call_cut_off_is_counted_from_what_it_sent() {
+        // claude-opus-5-5: $4 a million in, $20 out. 3,000 bytes sent are
+        // 1,000 tokens.
+        let body = format!("{:<3000}", r#"{"model":"claude-opus-5-5","messages":[]}"#);
+        let cut_to = |destination: &str, path: &str, body: &str, events: u64| {
+            let mut asked = request(path);
+            asked.destination = destination.to_owned();
+            asked.body = body.as_bytes().to_vec();
+            cut_call(&asked, events, NOW)
+        };
+        let call = cut_to("api.anthropic.com:443", "/v1/messages", &body, 50).unwrap();
+        assert_eq!(
+            (call.model.as_str(), call.input, call.output),
+            ("claude-opus-5-5", Some(1_000), Some(50))
+        );
+        assert_eq!((call.cost, call.unlisted, call.cut), (Some(5_000), false, true));
+        // Not sent a byte back: what it read is billed.
+        let call = cut_to("api.anthropic.com:443", "/v1/messages", &body, 0).unwrap();
+        assert_eq!((call.output, call.cost), (Some(0), Some(4_000)));
+        // A model off the list, or none named, at the dearest, marked.
+        let off = format!("{:<3000}", r#"{"model":"claude-unknown","messages":[]}"#);
+        let call = cut_to("api.anthropic.com:443", "/v1/messages", &off, 0).unwrap();
+        assert!(call.unlisted && call.cost.is_some_and(|cost| cost > 4_000));
+        let call = cut_to("api.anthropic.com:443", "/v1/messages", "not json", 0).unwrap();
+        assert_eq!((call.model.as_str(), call.unlisted), (UNNAMED, true));
+        // An embedding writes nothing, whatever came; a regional host
+        // costs a tenth more.
+        let embed = format!("{:<3000}", r#"{"model":"text-embedding-3-small","input":["a"]}"#);
+        let call = cut_to("api.openai.com:443", "/v1/embeddings", &embed, 9).unwrap();
+        assert_eq!((call.output, call.cost), (Some(0), Some(20)));
+        let call = cut_to("eu.api.openai.com:443", "/v1/embeddings", &embed, 9).unwrap();
+        assert_eq!(call.cost, Some(22));
+        // A server that doesn't charge, or a call that isn't counted.
+        assert_eq!(cut_to("localhost:11434", "/v1/chat/completions", &body, 5), None);
+        assert_eq!(cut_to("api.openai.com:443", "/v1/models", &body, 5), None);
+        let mut got = request("/v1/messages");
+        got.method = String::from("GET");
+        got.destination = String::from("api.anthropic.com:443");
+        assert_eq!(cut_call(&got, 5, NOW), None);
+        // Kept in the day's file, marked.
+        let dir = scratch("cut");
+        let mut asked = request("/v1/messages");
+        asked.destination = String::from("api.anthropic.com:443");
+        asked.body = body.into_bytes();
+        assert!(count_cut(&dir, &asked, 50, NOW));
+        assert!(!count_cut(&dir, &request("/v1/messages"), 50, NOW));
+        let today = std::fs::read_to_string(dir.join(format!(
+            "{}.jsonl",
+            recent_dates(NOW, Some("UTC"), 1).concat()
+        )))
+        .unwrap();
+        assert_eq!(today.lines().count(), 1, "{today}");
+        assert!(
+            today.contains(r#""cost":5000,"cut":true}"#),
+            "{today}"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// `OpenRouter`'s call counts at the cost its reply states, with the
