@@ -432,8 +432,18 @@ impl Trail {
     /// priced when its provider charges. A model call's tokens are the
     /// run's too, held to its budget: a run whose calls keep breaking off
     /// isn't let run on unheld. Its estimate isn't the run's largest prompt.
-    pub fn cut_off(&mut self, request: &hatchling_egress::EgressRequest, events: u64, at: i64) {
-        if let Some((input, output)) = crate::usage::count_cut(&self.usage, request, events, at) {
+    /// `run_ended` says it was dropped because its run ended
+    /// ([`crate::usage::count_cut`]).
+    pub fn cut_off(
+        &mut self,
+        request: &hatchling_egress::EgressRequest,
+        events: u64,
+        at: i64,
+        run_ended: bool,
+    ) {
+        if let Some((input, output)) =
+            crate::usage::count_cut(&self.usage, request, events, at, run_ended)
+        {
             self.model_calls = self.model_calls.saturating_add(1);
             self.input_tokens = self.input_tokens.saturating_add(input);
             self.output_tokens = self.output_tokens.saturating_add(output);
