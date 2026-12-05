@@ -398,6 +398,16 @@ impl Sent {
         self.streamed
     }
 
+    /// Why a call to a provider that charges may not go with `body`, its
+    /// body as sent: it asks for more than its count would see, a dearer
+    /// tier or a longer-lived cache, or a stream without its usage
+    /// ([`crate::metered`]). `None` for one that may, or isn't paid.
+    #[must_use]
+    pub fn asks_more(&self, body: &[u8]) -> Option<crate::metered::Refusal> {
+        prices::provider_of(&self.destination)?;
+        crate::metered::check(&self.path, body).err()
+    }
+
     /// Why the call couldn't be counted, when it couldn't (WO-066): it
     /// asks for its answer later (`background`), which nothing here reads;
     /// or, to a provider that charges, it says it may write more than

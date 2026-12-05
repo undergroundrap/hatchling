@@ -18,8 +18,11 @@
 //!   (WO-066): before a counted call ([`crate::usage::is_counted`]) goes,
 //!   it asks the run's [`Meter`], the broker, which checks the owner's
 //!   limits as it checks its own egress's calls, and refuses it with a
-//!   403 once one is reached. Once its answer has ended, the call is
-//!   counted ([`crate::usage::relayed`]). When the run ends, the calls
+//!   403 once one is reached. A paid call that asks for more than its
+//!   count would see, a dearer tier or a longer-lived cache, is refused
+//!   with a 400, as the egress refuses the agent's ([`crate::metered`]).
+//!   Once its answer has ended, the call is counted
+//!   ([`crate::usage::relayed`]). When the run ends, the calls
 //!   still in flight are cut, since nobody will read their answers, and
 //!   each is counted as cut off.
 //!
@@ -648,7 +651,7 @@ fn relay_one(client: &TcpStream, context: &Context) -> bool {
     let sent = usage::Sent::of(&vendor.destination, &request.method, &request.target, &body);
     if sent
         .as_ref()
-        .is_some_and(|sent| !admitted(client, context, sent))
+        .is_some_and(|sent| !admitted(client, context, sent, &body))
     {
         return false;
     }
@@ -713,12 +716,21 @@ fn relay_one(client: &TcpStream, context: &Context) -> bool {
     true
 }
 
-/// Whether the counted call `sent` may go; answered here when it may not
-/// (WO-066). One that couldn't be counted is refused
-/// ([`usage::Sent::uncountable`]); any other is held to the owner's
-/// limits.
-fn admitted(client: &TcpStream, context: &Context, sent: &usage::Sent) -> bool {
+/// Whether the counted call `sent`, with `body`, may go; answered here
+/// when it may not (WO-066). One that couldn't be counted is refused
+/// ([`usage::Sent::uncountable`]), and a paid one that asks for more than
+/// its count would see ([`usage::Sent::asks_more`]); any other is held to
+/// the owner's limits.
+fn admitted(client: &TcpStream, context: &Context, sent: &usage::Sent, body: &[u8]) -> bool {
     if let Some(reason) = sent.uncountable() {
+        let _ = answer(client, 400, reason);
+        return false;
+    }
+    if let Some(reason) = sent.asks_more(body) {
+        tracing::warn!(
+            reason,
+            "a harness's paid model call refused: it asks for what isn't counted"
+        );
         let _ = answer(client, 400, reason);
         return false;
     }
@@ -2763,6 +2775,92 @@ pub(crate) mod tests {
             assert!(answer.starts_with("HTTP/1.1 400 "), "{body}: {answer}");
         }
         assert_eq!(meter.asked.load(Ordering::SeqCst), 1);
+    }
+
+    /// A paid call that asks for more than its count would see, a dearer
+    /// tier or a longer-lived cache, is refused before it goes, as the
+    /// egress refuses the agent's (WO-066). At the standard tier it goes;
+    /// to a vendor that charges nothing, it may ask for what it likes.
+    #[test]
+    fn a_paid_call_asking_for_a_dearer_tier_is_refused_before_it_goes() {
+        let meter = Arc::new(Counting::default());
+        // `header` is what comes before the run's key: `x-api-key: ` or
+        // `Authorization: Bearer `.
+        let call = |path: &str, header: &str, body: &str| {
+            format!(
+                "POST {path} HTTP/1.1\r\n{header}sk-ant-hatchling-cell\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+        };
+        let mut anthropic = vendor(Wire::Anthropic, 1);
+        anthropic.destination = String::from("api.anthropic.com:443");
+        let messages = metered(anthropic, meter.clone());
+        let mut openai = vendor(Wire::OpenAi, 1);
+        openai.destination = String::from("api.openai.com:443");
+        let responses = metered(openai, meter.clone());
+        for (context, path, header, body, why) in [
+            (
+                &messages,
+                "/v1/messages",
+                "x-api-key: ",
+                r#"{"max_tokens":8,"speed":"fast"}"#,
+                "dearer tier",
+            ),
+            (
+                &messages,
+                "/v1/messages",
+                "x-api-key: ",
+                r#"{"max_tokens":8,"inference_geo":"us"}"#,
+                "dearer tier",
+            ),
+            (
+                &messages,
+                "/v1/messages",
+                "x-api-key: ",
+                r#"{"max_tokens":8,"service_tier":"priority"}"#,
+                "dearer tier",
+            ),
+            (
+                &responses,
+                "/v1/responses",
+                "Authorization: Bearer ",
+                r#"{"max_output_tokens":8,"stream":true,"service_tier":"priority"}"#,
+                "dearer tier",
+            ),
+            (
+                &responses,
+                "/v1/responses",
+                "Authorization: Bearer ",
+                r#"{"max_output_tokens":8,"stream":true,"prompt_cache_options":{}}"#,
+                "cache's lifetime",
+            ),
+        ] {
+            let (forwarded, answer) = relay_once(context, call(path, header, body).as_bytes());
+            assert!(!forwarded, "{body}");
+            assert!(answer.starts_with("HTTP/1.1 400 "), "{body}: {answer}");
+            assert!(answer.contains(why), "{body}: {answer}");
+        }
+        assert_eq!(meter.asked.load(Ordering::SeqCst), 0, "none was asked for");
+        assert!(meter.kept.lock().unwrap().is_empty(), "none was counted");
+        // At the standard tier: asked for, then (not on the allowlist) not
+        // reached.
+        let standard = r#"{"max_tokens":8,"speed":"standard","inference_geo":"global"}"#;
+        let (forwarded, answer) = relay_once(
+            &messages,
+            call("/v1/messages", "x-api-key: ", standard).as_bytes(),
+        );
+        assert!(!forwarded);
+        assert!(answer.starts_with("HTTP/1.1 502 "), "{answer}");
+        assert_eq!(meter.asked.load(Ordering::SeqCst), 1);
+        // A vendor that charges nothing isn't held to it.
+        let (port, requests) = mock_vendor(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+        let free = context(vendor(Wire::Anthropic, port));
+        let fast = r#"{"max_tokens":8,"speed":"fast"}"#;
+        let (forwarded, answer) =
+            relay_once(&free, call("/v1/messages", "x-api-key: ", fast).as_bytes());
+        assert!(forwarded, "{answer}");
+        assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}");
+        assert!(requests.recv_timeout(SOON).is_ok());
     }
 
     /// An answer read to its end is whole, whatever its client did after:
