@@ -2,7 +2,7 @@
 // generated from hatchling-core by `cargo run -p hatchling-dev -- protocol-schema --write`.
 // Do not edit: regenerate with `npm run protocol:generate`. `npm run protocol:check` fails on drift.
 /** The frontend protocol version this build speaks. */
-export const UI_SCHEMA_VERSION = 33;
+export const UI_SCHEMA_VERSION = 34;
 /** The broker session protocol version the schema was generated at. */
 export const SESSION_PROTOCOL_VERSION = 40;
 /** The mismatch sentence when this frontend is the newer side. */
@@ -268,8 +268,9 @@ export type ActivityEvent = {
      */
     readonly model_calls: number;
     /**
-     * Model calls the broker refused: past a usage limit the owner
-     * set.
+     * Model calls the broker held back: a usage limit reached, the
+     * limits or their count unreadable, or the run's token budget
+     * spent.
      */
     readonly model_calls_refused: number;
     /**
@@ -7505,6 +7506,14 @@ export type UsageReport = {
      */
     readonly limits: UsageLimits;
     /**
+     * Whether the limits are there and couldn't be read (#1022).
+     *
+     * `limits` is then none, and the broker holds back every model call
+     * until they can be read. A client that sets limits mustn't send these
+     * back as the owner's: the others would be taken away.
+     */
+    readonly limits_unread?: boolean;
+    /**
      * Each model's use over those days, the most tokens first.
      */
     readonly models: readonly (UsageModel)[];
@@ -7517,6 +7526,14 @@ export type UsageReport = {
      * The tokens counted against those limits.
      */
     readonly spent: UsageSpent;
+    /**
+     * Whether what's been counted this month couldn't all be read
+     * (#1022).
+     *
+     * `spent` is then nothing, and the broker holds back the model calls a
+     * limit needs the count for.
+     */
+    readonly spent_unread?: boolean;
 };
 /**
  * The tokens, and the cost, counted toward the owner's limits, read

@@ -248,10 +248,10 @@ function toolRow(trail: Trail, laneId: string, tally: ToolTally): ActivityRow {
 /** The model's row: its calls, the largest prompt, and any it was refused. */
 function modelRow(trail: Trail, laneId: string): ActivityRow {
     const calls = count(trail.modelCalls, 'model call', 'model calls');
-    const refused = trail.modelCallsRefused === 0 ? '' : ` · ${trail.modelCallsRefused} refused at your usage limit`;
+    const refused = trail.modelCallsRefused === 0 ? '' : ` · ${trail.modelCallsRefused} held back by a limit or budget`;
     const subtitle = trail.modelCalls === 0 ? `No model call answered${refused}` : `${calls} · largest prompt ${COMPACT.format(trail.peakInputTokens)} tokens${refused}`;
     const room = trail.modelCalls === 0 ? '' : ` Its largest prompt was ${trail.peakInputTokens} tokens, which is how full the model's context got; it wrote ${trail.outputTokens} tokens in all.`;
-    const limit = trail.modelCallsRefused === 0 ? '' : ` Hatchling refused ${count(trail.modelCallsRefused, 'call', 'calls')} past a usage limit you set.`;
+    const limit = trail.modelCallsRefused === 0 ? '' : ` Hatchling held back ${count(trail.modelCallsRefused, 'call', 'calls')}: a usage limit was reached, your limits or what's counted toward them couldn't be read, or the run's token budget was spent.`;
     const status: Verdict = trail.modelCallsRefused === 0 ? 'success' : 'partial';
     return { id: `${trail.id}:model`, workId: `${trail.id}:model`, laneId, title: 'Called the model', subtitle, icon: status === 'success' ? 'check' : 'warning', report: `The run made ${calls}, as the model server reported them.${room}${limit}`, startedAt: trail.startedAt, endedAt: trail.lastAt, durationMs: null, outputFailed: false, status, phase: 'action' };
 }

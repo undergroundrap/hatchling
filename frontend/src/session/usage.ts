@@ -60,6 +60,10 @@ export interface Usage {
     readonly spent: UsageSpent;
     /** When the prices costs are counted at were read, `YYYY-MM-DD`; empty from a broker that counts none. */
     readonly pricesOf: string;
+    /** Whether the limits are there and couldn't be read (#1022): `limits` is then none, and Hatchling holds back every model call. */
+    readonly limitsUnread: boolean;
+    /** Whether what's been counted this month couldn't all be read: `spent` is then nothing, and the calls a limit needs it for are held back. */
+    readonly spentUnread: boolean;
 }
 /** What filled a prompt (WO-056): the broker's split of the model server's count, by size. */
 export interface ContextParts {

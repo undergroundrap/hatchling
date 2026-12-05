@@ -3,7 +3,8 @@
 // meters when a limit is set; each of the last seven days is a bar, scaled to the
 // busiest; the week's total is written out, and each model's share. What paid
 // calls cost is written beside their tokens, and against a spend limit when one
-// is set. The limits form sets all four at once.
+// is set. The limits form sets all four at once. Limits, or a count, that
+// couldn't be read are said first: Hatchling holds calls back for them.
 import type { AppContext } from '../../app/context.js';
 import { h, valueOf } from '../../components/dom.js';
 import { field } from '../../components/ui.js';
@@ -119,8 +120,20 @@ export function monthName(month: string): string {
     const at = new Date(`${month}-15T12:00:00`);
     return Number.isNaN(at.getTime()) ? 'This month' : at.toLocaleDateString('en', { month: 'long' });
 }
-/** A span's tokens, and against its limit when one is set: a meter that says when it turns. */
-function spanMeter(label: string, spent: number, limit: number | null, turns: string, detail: string | null): HTMLElement {
+/** What a meter shows in place of what was used, when it couldn't be read (#1022). */
+const UNREAD = 'couldn’t be read';
+/** No limit at all: what the form shows for limits that couldn't be read. */
+const NO_LIMITS: UsageLimits = { daily: null, monthly: null, dailySpend: null, monthlySpend: null };
+/**
+ * A span's tokens, and against its limit when one is set: a meter that says
+ * when it turns. When what was spent couldn't be read it says so, with the
+ * limit, and draws no meter.
+ */
+function spanMeter(label: string, spent: number, limit: number | null, turns: string, detail: string | null, unread: boolean): HTMLElement {
+    if (unread) {
+        const used = limit === null ? UNREAD : `${UNREAD} · limit ${compact(limit)} tokens`;
+        return h('div', { class: 'usage-meter' }, h('div', { class: 'split-row' }, h('span', {}, label), h('span', { class: 'quota-used' }, used)), ...(detail === null ? [] : [h('p', {}, detail)]));
+    }
     const used = limit === null ? plural(spent, 'token', 'tokens') : `${compact(spent)} of ${compact(limit)} tokens`;
     const meter = h('div', { class: 'usage-meter' }, h('div', { class: 'split-row' }, h('span', {}, label), h('span', { class: 'quota-used' }, used)));
     if (detail !== null)
@@ -150,8 +163,10 @@ export function spendWords(spent: number, limit: number, turns: string): {
             : `The limit turns ${turns === 'midnight' ? 'at midnight' : 'on the 1st'}.`;
     return { used: `${dollars(spent)} of ${limitDollars(limit)}`, reached, said };
 }
-/** What paid calls cost in a span, against its spend limit: a meter that says when it turns. */
-function spendMeter(label: string, spent: number, limit: number, turns: string): HTMLElement {
+/** What paid calls cost in a span, against its spend limit: a meter that says when it turns, or that what was spent couldn't be read. */
+function spendMeter(label: string, spent: number, limit: number, turns: string, unread: boolean): HTMLElement {
+    if (unread)
+        return h('div', { class: 'usage-meter' }, h('div', { class: 'split-row' }, h('span', {}, label), h('span', { class: 'quota-used' }, `${UNREAD} · limit ${limitDollars(limit)}`)));
     const { used, reached, said } = spendWords(spent, limit, turns);
     const meter = h('div', { class: 'usage-meter' }, h('div', { class: 'split-row' }, h('span', {}, label), h('span', { class: 'quota-used' }, used)));
     meter.classList.toggle('reached', reached);
@@ -160,9 +175,20 @@ function spendMeter(label: string, spent: number, limit: number, turns: string):
     meter.append(h('meter', { min: 0, max: most, value: reached ? most : spent, 'aria-label': `${label}: ${used}` }), h('p', { role: reached ? 'status' : undefined }, said));
     return meter;
 }
-/** The limits form: all four at once, each empty for none. */
-function limitsForm(ctx: AppContext, port: UsagePort, limits: UsageLimits, refresh: () => void): HTMLElement {
-    const form = h('form', { class: 'stack usage-limits', 'aria-label': 'Usage limits' }, h('p', {}, 'Set the most tokens Hatchling may use, and the most its paid model calls may cost: OpenAI’s, Anthropic’s and OpenRouter’s. Past a token limit it refuses every model call, for chats and scheduled work alike, until the limit turns; past a spend limit, every paid one. A call already under way finishes. Write 500K or 2M tokens, and dollars like 100 or 12.50; a spend limit of 0 allows no paid call. Leave one empty for no limit.'), field('Most tokens a day', 'daily', tokensText(limits.daily), { placeholder: 'No limit' }), field('Most tokens a month', 'monthly', tokensText(limits.monthly), { placeholder: 'No limit' }), field('Most spent a day, in dollars', 'dailySpend', dollarsText(limits.dailySpend), { placeholder: 'No limit' }), field('Most spent a month, in dollars', 'monthlySpend', dollarsText(limits.monthlySpend), { placeholder: 'No limit' }), h('div', { class: 'feed-prompt-actions' }, h('button', { class: 'button primary', type: 'submit' }, 'Save limits')));
+/** What the owner is told of limits, or a count toward them, that couldn't be read (#1022). */
+export function unreadNote(usage: Usage): string | null {
+    const notes: string[] = [];
+    if (usage.limitsUnread)
+        notes.push('Your limits couldn’t be read, so Hatchling makes no model call until they can: its log says why. Saving limits below sets all four as you write them, and one left empty is no limit.');
+    if (usage.spentUnread)
+        notes.push('What’s been counted this month couldn’t all be read, so what’s used toward your limits isn’t shown, and the days below may be short. Hatchling holds back the model calls a limit needs it for: its log says why.');
+    return notes.length > 0 ? notes.join(' ') : null;
+}
+/** The limits form: all four at once, each empty for none. Limits that couldn't be read start empty, and say so. */
+function limitsForm(ctx: AppContext, port: UsagePort, read: UsageLimits, unread: boolean, refresh: () => void): HTMLElement {
+    // Never what the broker said it couldn't read, whatever it sent.
+    const limits = unread ? NO_LIMITS : read;
+    const form = h('form', { class: 'stack usage-limits', 'aria-label': 'Usage limits' }, ...(unread ? [h('p', { class: 'usage-note', role: 'status' }, 'Your limits couldn’t be read, so none is filled in here. Saving sets all four as you write them.')] : []), h('p', {}, 'Set the most tokens Hatchling may use, and the most its paid model calls may cost: OpenAI’s, Anthropic’s and OpenRouter’s. Past a token limit it refuses every model call, for chats and scheduled work alike, until the limit turns; past a spend limit, every paid one. A call already under way finishes. Write 500K or 2M tokens, and dollars like 100 or 12.50; a spend limit of 0 allows no paid call. Leave one empty for no limit.'), field('Most tokens a day', 'daily', tokensText(limits.daily), { placeholder: 'No limit' }), field('Most tokens a month', 'monthly', tokensText(limits.monthly), { placeholder: 'No limit' }), field('Most spent a day, in dollars', 'dailySpend', dollarsText(limits.dailySpend), { placeholder: 'No limit' }), field('Most spent a month, in dollars', 'monthlySpend', dollarsText(limits.monthlySpend), { placeholder: 'No limit' }), h('div', { class: 'feed-prompt-actions' }, h('button', { class: 'button primary', type: 'submit' }, 'Save limits')));
     form.addEventListener('submit', (event) => {
         event.preventDefault();
         const daily = parseTokens(valueOf(form, 'daily'));
@@ -201,11 +227,13 @@ function counted(usage: Usage): HTMLElement[] {
     const today = usage.days.slice(0, 1);
     const week = usage.days;
     const weekTokens = week.reduce((sum, day) => sum + tokensOf(day), 0);
+    // Never limits the broker said it couldn't read, whatever it sent.
+    const limits = usage.limitsUnread ? NO_LIMITS : usage.limits;
     const parts = [
-        spanMeter('Today', usage.spent.today, usage.limits.daily, 'midnight', summary(today)),
-        spanMeter(monthName(usage.spent.monthOf), usage.spent.month, usage.limits.monthly, 'the 1st', null),
-        ...(usage.limits.dailySpend === null ? [] : [spendMeter('Spent today', usage.spent.costToday, usage.limits.dailySpend, 'midnight')]),
-        ...(usage.limits.monthlySpend === null ? [] : [spendMeter(`Spent in ${monthName(usage.spent.monthOf)}`, usage.spent.costMonth, usage.limits.monthlySpend, 'the 1st')]),
+        spanMeter('Today', usage.spent.today, limits.daily, 'midnight', summary(today), usage.spentUnread),
+        spanMeter(monthName(usage.spent.monthOf), usage.spent.month, limits.monthly, 'the 1st', null, usage.spentUnread),
+        ...(limits.dailySpend === null ? [] : [spendMeter('Spent today', usage.spent.costToday, limits.dailySpend, 'midnight', usage.spentUnread)]),
+        ...(limits.monthlySpend === null ? [] : [spendMeter(`Spent in ${monthName(usage.spent.monthOf)}`, usage.spent.costMonth, limits.monthlySpend, 'the 1st', usage.spentUnread)]),
         bars(week),
         h('div', { class: 'usage-meter' }, h('div', { class: 'split-row' }, h('span', {}, `Last ${week.length} days`), h('span', { class: 'quota-used' }, plural(weekTokens, 'token', 'tokens'))), h('p', {}, summary(week))),
     ];
@@ -250,10 +278,14 @@ export function liveUsage(ctx: AppContext, refresh: () => void): HTMLElement {
         group.append(h('p', {}, `Hatchling couldn’t say what your model used: ${state.detail}`));
     else if (!state.usage.counted)
         group.append(h('p', {}, 'Hatchling counts model usage when scheduling is on (HATCHLING_SCHEDULER_DIR): every chat runs on it.'));
-    else
+    else {
+        const unread = unreadNote(state.usage);
+        if (unread !== null)
+            group.append(h('p', { class: 'usage-note', role: 'status' }, unread));
         group.append(...counted(state.usage), h('p', { class: 'usage-note' }, ['Counted by Hatchling from what your model server reports with each reply: chats, scheduled work and subagents. A call whose server reports no usage counts nothing toward a limit.', costNote(state.usage)].filter(Boolean).join(' ')));
+    }
     const section = h('section', { class: 'general-section' }, h('h3', {}, 'Usage'), group);
     if (port && state?.kind === 'read' && state.usage.counted)
-        section.append(h('h3', {}, 'Limits'), h('div', { class: 'settings-group usage-group' }, limitsForm(ctx, port, state.usage.limits, refresh)));
+        section.append(h('h3', {}, 'Limits'), h('div', { class: 'settings-group usage-group' }, limitsForm(ctx, port, state.usage.limits, state.usage.limitsUnread, refresh)));
     return section;
 }

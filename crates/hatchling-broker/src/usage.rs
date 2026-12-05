@@ -878,7 +878,21 @@ fn is_date(day: &str) -> bool {
 /// seconds), by the days of `tz` (this machine's when `None`).
 #[must_use]
 pub fn report(dir: &Path, now: i64, tz: Option<&str>) -> UsageReport {
-    let counted = !dir.as_os_str().is_empty();
+    // The limits, and what's counted toward them, each said when it
+    // couldn't be read (#1022).
+    let (limits, limits_unread) = match read_limits(dir) {
+        Ok(limits) => (limits, false),
+        Err(Unreadable) => (UsageLimits::default(), true),
+    };
+    let place = !dir.as_os_str().is_empty();
+    let (spent, spent_unread) = match counted(dir, now, tz, true) {
+        Ok(Some(spent)) => (spent, false),
+        // Where there's a place, a clock out of range counts nothing, and
+        // [`reached`] holds back what a limit governs.
+        Ok(None) => (UsageSpent::default(), place),
+        Err(Unreadable) => (UsageSpent::default(), true),
+    };
+    let counted = place;
     let mut days: Vec<UsageDay> = recent_dates(now, tz, REPORT_DAYS)
         .into_iter()
         .map(|date| UsageDay {
@@ -937,9 +951,11 @@ pub fn report(dir: &Path, now: i64, tz: Option<&str>) -> UsageReport {
         counted,
         days,
         models,
-        limits: limits(dir),
-        spent: spent(dir, now, tz).unwrap_or_default(),
+        limits,
+        spent,
         prices_of: String::from(prices::PRICES_OF),
+        limits_unread,
+        spent_unread,
     }
 }
 
@@ -985,9 +1001,9 @@ const DAY_SECS: i64 = 86_400;
 /// whole number of them, so every day starts on one.
 const QUARTER_HOUR: i64 = 900;
 
-/// The limits the owner set in `dir`, as reported: none when there's no
-/// place or no file, or when they can't be read, which [`reached`] holds
-/// calls back for.
+/// The limits the owner set in `dir`: none when there's no place or no
+/// file, or when they can't be read, which [`reached`] holds calls back
+/// for and [`report`] says.
 #[must_use]
 pub fn limits(dir: &Path) -> UsageLimits {
     read_limits(dir).unwrap_or_default()
@@ -2703,6 +2719,9 @@ data: {"type":"response.completed","sequence_number":4,"response":{"id":"resp_1"
             std::fs::write(&file, &text).unwrap();
             assert_eq!(read_limits(&dir), Err(Unreadable), "{text:?}");
             assert_eq!(limits(&dir), UsageLimits::default(), "{text:?}");
+            let shown = report(&dir, NOW, Some("UTC"));
+            assert!(shown.limits_unread && !shown.spent_unread, "{text:?}");
+            assert_eq!(shown.limits, UsageLimits::default(), "{text:?}");
             for paid in [false, true] {
                 assert_eq!(
                     reached_on(&dir, NOW, Some("UTC"), paid),
@@ -2721,6 +2740,7 @@ data: {"type":"response.completed","sequence_number":4,"response":{"id":"resp_1"
         std::fs::write(&file, r#"{"daily_tokens":5}"#).unwrap();
         assert_eq!(read_limits(&dir), Ok(limited(Some(5), None)));
         assert_eq!(reached_on(&dir, NOW, Some("UTC"), false), None);
+        assert!(!report(&dir, NOW, Some("UTC")).limits_unread);
         assert_eq!(ledger.allows(), Ok(()));
         // One that can't be read, or opened: a directory, a link to
         // itself, a link to nothing.
@@ -2744,6 +2764,7 @@ data: {"type":"response.completed","sequence_number":4,"response":{"id":"resp_1"
         // None at all is no limit.
         assert_eq!(read_limits(&dir), Ok(UsageLimits::default()));
         assert_eq!(reached_on(&dir, NOW, Some("UTC"), true), None);
+        assert!(!report(&dir, NOW, Some("UTC")).limits_unread);
         assert_eq!(read_limits(Path::new("")), Ok(UsageLimits::default()));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2788,6 +2809,11 @@ data: {"type":"response.completed","sequence_number":4,"response":{"id":"resp_1"
             reached_on(&dir, NOW, Some("UTC"), false),
             Some(Held::Unreadable)
         );
+        // The report says so, and shows nothing as spent.
+        let shown = report(&dir, NOW, Some("UTC"));
+        assert!(shown.spent_unread && !shown.limits_unread, "{shown:?}");
+        assert_eq!(shown.spent, UsageSpent::default());
+        assert_eq!(shown.limits, limited(Some(3000), None));
         // A link to nothing is there, and can't be read.
         std::fs::remove_file(&today).unwrap();
         std::os::unix::fs::symlink(dir.join("gone"), &today).unwrap();
@@ -2820,6 +2846,9 @@ data: {"type":"response.completed","sequence_number":4,"response":{"id":"resp_1"
             hit(&dir, NOW + 2, Some("UTC"), false).map(|r| r.spent),
             Some(3000)
         );
+        let shown = report(&dir, NOW + 2, Some("UTC"));
+        assert!(!shown.spent_unread, "{shown:?}");
+        assert_eq!(shown.spent.today, 3000);
         // An earlier day this month that can't be read holds back what the
         // month's limits govern, not the day's: the 1st, two days back.
         let first = dir.join(format!(
@@ -2829,6 +2858,8 @@ data: {"type":"response.completed","sequence_number":4,"response":{"id":"resp_1"
         std::os::unix::fs::symlink(&first, &first).unwrap();
         set_limits(&dir, &limited(Some(4000), None)).unwrap();
         assert_eq!(hit(&dir, NOW + 2, Some("UTC"), false), None);
+        // The report counts the month, so says it couldn't.
+        assert!(report(&dir, NOW + 2, Some("UTC")).spent_unread);
         assert_eq!(
             counted(&dir, NOW + 2, Some("UTC"), false).map(|s| s.map(|s| s.today)),
             Ok(Some(3000))
@@ -2856,13 +2887,27 @@ data: {"type":"response.completed","sequence_number":4,"response":{"id":"resp_1"
             reached_on(&dir, NOW + 2, Some("UTC"), false),
             Some(Held::Unreadable)
         );
-        // A clock out of range checks nothing, so holds the call back.
         std::fs::remove_file(&yesterday).unwrap();
         assert_eq!(hit(&dir, NOW + 2, Some("UTC"), false), None);
+        assert!(!report(&dir, NOW + 2, Some("UTC")).spent_unread);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A clock out of range checks nothing, so holds the call back, and the
+    /// report says what's spent couldn't be read (#1022).
+    #[test]
+    fn a_clock_out_of_range_holds_back_and_reads_as_unread() {
+        let dir = scratch("unread-clock");
+        set_limits(&dir, &limited(Some(4000), None)).unwrap();
         assert_eq!(
             reached_on(&dir, i64::MAX, Some("UTC"), false),
             Some(Held::Unreadable)
         );
+        let shown = report(&dir, i64::MAX, Some("UTC"));
+        assert!(shown.spent_unread && !shown.limits_unread, "{shown:?}");
+        assert!(!report(&dir, NOW, Some("UTC")).spent_unread);
+        // With no place, nothing is counted, and nothing is unread.
+        assert!(!report(Path::new(""), i64::MAX, Some("UTC")).spent_unread);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

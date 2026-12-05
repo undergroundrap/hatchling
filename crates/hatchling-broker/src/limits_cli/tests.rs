@@ -24,6 +24,8 @@ fn report(limits: UsageLimits, spent: UsageSpent) -> UsageReport {
         limits,
         spent,
         prices_of: String::from("2026-12-04"),
+        limits_unread: false,
+        spent_unread: false,
     }
 }
 
@@ -34,40 +36,44 @@ fn the_commands_parse_and_nothing_else_does() {
         parse(&words("set month-spend 100")),
         Ok(Command::Set {
             limit: Limit::MonthSpend,
-            to: 100 * DOLLAR
+            to: 100 * DOLLAR,
+            afresh: false
         })
     );
     assert_eq!(
         parse(&words("set day-spend $0")),
         Ok(Command::Set {
             limit: Limit::DaySpend,
-            to: 0
+            to: 0,
+            afresh: false
         })
     );
     assert_eq!(
         parse(&words("set day-tokens 2M")),
         Ok(Command::Set {
             limit: Limit::DayTokens,
-            to: 2_000_000
+            to: 2_000_000,
+            afresh: false
         })
     );
     assert_eq!(
         parse(&words("set month-tokens 1,500,000")),
         Ok(Command::Set {
             limit: Limit::MonthTokens,
-            to: 1_500_000
+            to: 1_500_000,
+            afresh: false
         })
     );
     assert_eq!(
         parse(&words("clear month-spend")),
         Ok(Command::Clear {
-            limit: Limit::MonthSpend
+            limit: Limit::MonthSpend,
         })
     );
     assert_eq!(
         parse(&words("clear day-tokens")),
         Ok(Command::Clear {
-            limit: Limit::DayTokens
+            limit: Limit::DayTokens,
         })
     );
     for refused in [
@@ -364,6 +370,7 @@ fn a_change_sends_the_limits_read_with_only_its_own_changed() {
             Command::Set {
                 limit: Limit::MonthSpend,
                 to: 20 * DOLLAR,
+                afresh: false,
             },
             UsageLimits {
                 monthly_spend_micro_usd: Some(20 * DOLLAR),
@@ -375,6 +382,7 @@ fn a_change_sends_the_limits_read_with_only_its_own_changed() {
             Command::Set {
                 limit: Limit::DaySpend,
                 to: 0,
+                afresh: false,
             },
             UsageLimits {
                 daily_spend_micro_usd: Some(0),
@@ -386,6 +394,7 @@ fn a_change_sends_the_limits_read_with_only_its_own_changed() {
             Command::Set {
                 limit: Limit::MonthTokens,
                 to: 3_000_000,
+                afresh: false,
             },
             UsageLimits {
                 monthly_tokens: Some(3_000_000),
@@ -452,6 +461,7 @@ fn what_was_set_is_said_from_the_brokers_answer() {
         Command::Set {
             limit: Limit::MonthSpend,
             to: 20 * DOLLAR,
+            afresh: false,
         },
         |action| broker.ask(action),
     )
@@ -473,6 +483,7 @@ fn what_was_set_is_said_from_the_brokers_answer() {
         Command::Set {
             limit: Limit::DayTokens,
             to: 5,
+            afresh: false,
         },
         |action| broker.ask(action),
     )
@@ -507,6 +518,7 @@ fn nothing_is_set_where_nothing_is_counted_or_the_broker_refuses() {
             Command::Set {
                 limit: Limit::DaySpend,
                 to: DOLLAR,
+                afresh: false,
             },
             |action| broker.ask(action),
         );
@@ -732,6 +744,7 @@ fn a_limit_is_shown_as_set_and_what_was_spent_rounded_up() {
         Command::Set {
             limit: Limit::DaySpend,
             to: 1_000,
+            afresh: false,
         },
         |action| broker.ask(action),
     )
@@ -755,4 +768,196 @@ fn a_set_unanswered_says_it_may_have_been_made() {
     let broker = Broker::new(Vec::new());
     let why = run(Command::Show, |action| broker.ask(action)).unwrap_err();
     assert!(!why.contains("may or may not"), "{why}");
+}
+
+#[test]
+fn afresh_is_read_after_a_change_and_nowhere_else() {
+    assert_eq!(
+        parse(&words("set day-spend 5 --afresh")),
+        Ok(Command::Set {
+            limit: Limit::DaySpend,
+            to: 5 * DOLLAR,
+            afresh: true
+        })
+    );
+    // Clearing limits that couldn't be read would lift every hold.
+    let clear = parse(&words("clear month-tokens --afresh")).unwrap_err();
+    assert!(clear.starts_with("clear doesn't take --afresh"), "{clear}");
+    for refused in [
+        "--afresh",
+        "--afresh clear day-spend",
+        "set --afresh day-spend 5",
+        "set day-spend --afresh 5",
+        "set day-spend 5 --afresh --afresh",
+        "clear --afresh day-spend",
+    ] {
+        assert!(parse(&words(refused)).is_err(), "{refused:?}");
+    }
+}
+
+/// A report of [`SET`], with something spent, whose limits or count
+/// couldn't be read.
+fn unread(limits_unread: bool, spent_unread: bool) -> UsageReport {
+    UsageReport {
+        limits_unread,
+        spent_unread,
+        ..report(
+            SET,
+            UsageSpent {
+                today: 7,
+                month: 9,
+                month_of: String::from("2026-12"),
+                cost_today_micro_usd: DOLLAR,
+                cost_month_micro_usd: 2 * DOLLAR,
+            },
+        )
+    }
+}
+
+#[test]
+fn what_couldnt_be_read_is_said_never_as_none_or_nothing() {
+    let shown = describe(&unread(true, false));
+    assert_eq!(
+        shown.get(..4),
+        Some(
+            &[
+                "Spend today:       $1.00, limit couldn't be read",
+                "Spend this month:  $2.00, limit couldn't be read",
+                "Tokens today:      7, limit couldn't be read",
+                "Tokens this month: 9, limit couldn't be read",
+            ]
+            .map(String::from)[..]
+        )
+    );
+    assert!(
+        shown.iter().any(|line| line.starts_with(
+            "Your limits couldn't be read, so Hatchling makes no model call until they can."
+        ) && line.contains("journalctl -u hatchling")
+            && line.contains("--afresh")),
+        "{shown:?}"
+    );
+    assert!(
+        !shown
+            .iter()
+            .any(|line| line.starts_with("What's been counted")),
+        "{shown:?}"
+    );
+    let shown = describe(&unread(false, true));
+    assert_eq!(
+        shown.get(..4),
+        Some(
+            &[
+                "Spend today:       couldn't be read, limit $5",
+                "Spend this month:  couldn't be read, limit $100",
+                "Tokens today:      couldn't be read, limit 50,000",
+                "Tokens this month: couldn't be read, no limit",
+            ]
+            .map(String::from)[..]
+        )
+    );
+    assert!(
+        shown.iter().any(|line| line
+            .starts_with("What's been counted this month couldn't all be read")
+            && line.contains("journalctl -u hatchling")),
+        "{shown:?}"
+    );
+    assert!(
+        !shown.iter().any(|line| line.starts_with("Your limits")),
+        "{shown:?}"
+    );
+    // Read whole, as before: nothing of it.
+    let shown = describe(&unread(false, false));
+    assert!(
+        !shown.iter().any(|line| line.contains("couldn't")),
+        "{shown:?}"
+    );
+}
+
+#[test]
+fn limits_that_couldnt_be_read_are_never_sent_back() {
+    // Without --afresh nothing is set, and the owner is told how.
+    for command in [
+        Command::Set {
+            limit: Limit::DayTokens,
+            to: 5,
+            afresh: false,
+        },
+        Command::Clear {
+            limit: Limit::DaySpend,
+        },
+    ] {
+        let broker = Broker::new(vec![usage(unread(true, false))]);
+        let refused = run(command, |action| broker.ask(action)).unwrap_err();
+        assert_eq!(
+            *broker.asked.borrow(),
+            [UiAction::ReadUsage {}],
+            "{command:?}"
+        );
+        assert!(
+            refused.starts_with("your limits couldn't be read, so nothing changed"),
+            "{refused}"
+        );
+        assert!(refused.contains("--afresh"), "{refused}");
+    }
+    // With it, that one alone is sent: never what the report showed, even
+    // from a broker that showed some.
+    let sent = UsageLimits {
+        daily_tokens: Some(5),
+        ..UsageLimits::default()
+    };
+    let broker = Broker::new(vec![
+        usage(unread(true, false)),
+        usage(report(sent, UsageSpent::default())),
+    ]);
+    let lines = run(
+        Command::Set {
+            limit: Limit::DayTokens,
+            to: 5,
+            afresh: true,
+        },
+        |action| broker.ask(action),
+    )
+    .unwrap();
+    assert_eq!(
+        *broker.asked.borrow(),
+        [
+            UiAction::ReadUsage {},
+            UiAction::SetUsageLimits { limits: sent }
+        ]
+    );
+    assert_eq!(line(&lines, 0), "The daily token limit is now 5 tokens.");
+    assert_eq!(
+        line(&lines, 1),
+        "Your limits couldn't be read, so they're set afresh: any other limit is none until you set it."
+    );
+    assert!(line(&lines, 2).starts_with("Spend today:"), "{lines:?}");
+    // Limits that read are kept, --afresh or not, and a count that couldn't
+    // be read doesn't stop a change.
+    for read in [report(SET, UsageSpent::default()), unread(false, true)] {
+        let sent = UsageLimits {
+            daily_tokens: Some(5),
+            ..SET
+        };
+        let broker = Broker::new(vec![
+            usage(read),
+            usage(report(sent, UsageSpent::default())),
+        ]);
+        let lines = run(
+            Command::Set {
+                limit: Limit::DayTokens,
+                to: 5,
+                afresh: true,
+            },
+            |action| broker.ask(action),
+        )
+        .unwrap();
+        assert_eq!(
+            *broker.asked.borrow(),
+            [
+                UiAction::ReadUsage {},
+                UiAction::SetUsageLimits { limits: sent }
+            ]
+        );
+        assert!(line(&lines, 1).starts_with("Spend today:"), "{lines:?}");
+    }
 }

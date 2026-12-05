@@ -150,7 +150,8 @@ pub use surfaces::{
 /// 33: a spend limit (WO-066 slice 4): the limits' `daily_spend_micro_usd`
 /// and `monthly_spend_micro_usd`, and what's spent's `cost_today_micro_usd`
 /// and `cost_month_micro_usd`.
-pub const UI_SCHEMA_VERSION: u16 = 33;
+/// 34: a usage report's `limits_unread` and `spent_unread` (#1022).
+pub const UI_SCHEMA_VERSION: u16 = 34;
 
 /// The incompatibility sentence when the frontend is newer than the
 /// backend. `{frontend}` and `{backend}` are replaced by the versions.
@@ -1232,6 +1233,20 @@ pub struct UsageReport {
     /// (WO-066).
     #[serde(default)]
     pub prices_of: String,
+    /// Whether the limits are there and couldn't be read (#1022).
+    ///
+    /// `limits` is then none, and the broker holds back every model call
+    /// until they can be read. A client that sets limits mustn't send these
+    /// back as the owner's: the others would be taken away.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub limits_unread: bool,
+    /// Whether what's been counted this month couldn't all be read
+    /// (#1022).
+    ///
+    /// `spent` is then nothing, and the broker holds back the model calls a
+    /// limit needs the count for.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub spent_unread: bool,
 }
 
 /// The most model tokens, and the most spent on paid model calls, the
@@ -3299,7 +3314,7 @@ mod tests {
                 &expected,
             );
         }
-        assert_eq!(UI_SCHEMA_VERSION, 33);
+        assert_eq!(UI_SCHEMA_VERSION, 34);
     }
 
     /// A batch card's items on the wire (WO-055, v15): each memory's fields
@@ -4904,6 +4919,34 @@ mod tests {
     }
 
     #[test]
+    fn a_usage_report_says_what_couldnt_be_read() {
+        // Limits, or a count, that couldn't be read are said (#1022). A
+        // report that read them says nothing of it (the next test pins
+        // one), and one from before it was said reads as read.
+        pinned(
+            &UsageReport {
+                counted: true,
+                days: Vec::new(),
+                models: Vec::new(),
+                limits: UsageLimits::default(),
+                spent: UsageSpent::default(),
+                prices_of: s("2026-12-04"),
+                limits_unread: true,
+                spent_unread: true,
+            },
+            &json!({"counted": true, "days": [], "models": [], "limits": {},
+                "spent": {"today": 0, "month": 0, "month_of": "", "cost_today_micro_usd": 0, "cost_month_micro_usd": 0},
+                "prices_of": "2026-12-04", "limits_unread": true, "spent_unread": true}),
+        );
+        let older = serde_json::from_value::<UsageReport>(json!({
+            "counted": true, "days": [], "models": [], "limits": {},
+            "spent": {"today": 0, "month": 0, "month_of": ""},
+        }))
+        .map(|report| (report.limits_unread, report.spent_unread));
+        assert_eq!(older.ok(), Some((false, false)));
+    }
+
+    #[test]
     fn usage_is_read_as_counted_days_and_models() {
         pinned(&UiAction::ReadUsage {}, &json!({"action": "read_usage"}));
         let day = |date: &str, calls| UsageDay {
@@ -4940,6 +4983,8 @@ mod tests {
                         cost_month_micro_usd: 25_000,
                     },
                     prices_of: s("2026-12-04"),
+                    limits_unread: false,
+                    spent_unread: false,
                 },
             },
             &json!({"result": "usage", "usage": {

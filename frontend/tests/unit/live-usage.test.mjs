@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { LiveUsage, SETTLE_MS, usageOf } from '../../dist/app/adapters/live/usage.js';
-import { compact, costNote, dollars, dollarsText, fitNote, modelLine, monthName, parseDollars, parseTokens, spendWords, summary, tokensText, unlistedNote, weekday } from '../../dist/app/features/settings/usage.js';
+import { compact, costNote, dollars, dollarsText, fitNote, modelLine, monthName, parseDollars, parseTokens, spendWords, summary, tokensText, unlistedNote, unreadNote, weekday } from '../../dist/app/features/settings/usage.js';
 /** A client that answers each request from a script, and records it. */
 class FakeClient {
     sent = [];
@@ -51,6 +51,8 @@ test('the broker\'s report reads in the app\'s words', () => {
         limits: { daily: 500000, monthly: null, dailySpend: null, monthlySpend: null },
         spent: { today: 1500, month: 9000, monthOf: '2026-11', costToday: 0, costMonth: 0 },
         pricesOf: '',
+        limitsUnread: false,
+        spentUnread: false,
     });
     assert.deepEqual(usageOf({ ...REPORT, limits: { daily_tokens: null, monthly_tokens: 7 } }).limits, { daily: null, monthly: 7, dailySpend: null, monthlySpend: null });
     // A spend limit of nothing is one, and what's spent is read (WO-066).
@@ -60,6 +62,19 @@ test('the broker\'s report reads in the app\'s words', () => {
     const costed = usageOf({ ...REPORT, days: [day('2026-11-03', 2, { cost_micro_usd: 42000 })], models: [{ ...REPORT.models[0], cost_micro_usd: 42000, unlisted: true }], prices_of: '2026-12-04' });
     assert.equal(costed.days[0].costMicroUsd, 42000);
     assert.deepEqual([costed.models[0].costMicroUsd, costed.models[0].unlisted, costed.pricesOf], [42000, true, '2026-12-04']);
+    // Limits, or a count, the broker couldn't read are read as said (#1022).
+    const unread = usageOf({ ...REPORT, limits: {}, spent: { today: 0, month: 0, month_of: '' }, limits_unread: true, spent_unread: true });
+    assert.deepEqual([unread.limitsUnread, unread.spentUnread], [true, true]);
+    assert.deepEqual(unread.limits, { daily: null, monthly: null, dailySpend: null, monthlySpend: null });
+});
+test('limits, or a count toward them, that couldn\'t be read are said, and nothing is said when they read (#1022)', () => {
+    const read = usageOf(REPORT);
+    assert.equal(unreadNote(read), null);
+    const limits = unreadNote({ ...read, limitsUnread: true });
+    assert.equal(limits, 'Your limits couldn’t be read, so Hatchling makes no model call until they can: its log says why. Saving limits below sets all four as you write them, and one left empty is no limit.');
+    const spent = unreadNote({ ...read, spentUnread: true });
+    assert.equal(spent, 'What’s been counted this month couldn’t all be read, so what’s used toward your limits isn’t shown, and the days below may be short. Hatchling holds back the model calls a limit needs it for: its log says why.');
+    assert.equal(unreadNote({ ...read, limitsUnread: true, spentUnread: true }), `${limits} ${spent}`);
 });
 test('a cost says dollars and cents, rounded up, and only where something cost anything (WO-066)', () => {
     assert.equal(dollars(0), '$0.00');

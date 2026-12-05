@@ -26,6 +26,8 @@ export function usageOf(report: UsageReport): Usage {
         limits: { daily: report.limits.daily_tokens ?? null, monthly: report.limits.monthly_tokens ?? null, dailySpend: report.limits.daily_spend_micro_usd ?? null, monthlySpend: report.limits.monthly_spend_micro_usd ?? null },
         spent: { today: report.spent.today, month: report.spent.month, monthOf: report.spent.month_of, costToday: report.spent.cost_today_micro_usd ?? 0, costMonth: report.spent.cost_month_micro_usd ?? 0 },
         pricesOf: report.prices_of ?? '',
+        limitsUnread: report.limits_unread ?? false,
+        spentUnread: report.spent_unread ?? false,
     };
 }
 /** How long a burst of run summaries is gathered before the composer repaints: a replay's arrive together. */

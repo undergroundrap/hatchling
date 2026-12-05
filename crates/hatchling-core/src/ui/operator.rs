@@ -154,7 +154,9 @@ pub enum EgressVerdict {
     Policy,
     /// Allowed, but the request failed upstream or on the way.
     Failed,
-    /// Refused: a model call past a usage limit the owner set.
+    /// Refused: a model call held back by the owner's usage limits, one
+    /// reached or they or their count not readable, or by the run's
+    /// token budget.
     OverLimit,
 }
 
