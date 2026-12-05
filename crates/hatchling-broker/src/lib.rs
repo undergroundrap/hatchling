@@ -183,6 +183,7 @@ pub mod confine;
 pub mod keeper;
 pub mod key_seen;
 pub mod key_setup;
+pub mod limits_cli;
 pub mod schedule_cli;
 pub mod schedule_ops;
 pub mod schedule_proposals;
