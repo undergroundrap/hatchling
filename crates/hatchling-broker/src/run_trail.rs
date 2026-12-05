@@ -427,11 +427,11 @@ impl Trail {
     }
 
     /// Counts `request`, sent whole and then cut off or failed before its
-    /// answer came whole, at `at`: a paid counted call is kept in the
-    /// owner's usage, as what it sent and the `events` its stream got to
-    /// (WO-066). A model call's tokens are the run's too, held to its
-    /// budget: a run whose paid calls keep breaking off isn't let run on
-    /// unheld. Its estimate isn't the run's largest prompt.
+    /// answer came whole, at `at`: a counted call is kept in the owner's
+    /// usage, as what it sent and the `events` its stream got to (WO-066),
+    /// priced when its provider charges. A model call's tokens are the
+    /// run's too, held to its budget: a run whose calls keep breaking off
+    /// isn't let run on unheld. Its estimate isn't the run's largest prompt.
     pub fn cut_off(&mut self, request: &hatchling_egress::EgressRequest, events: u64, at: i64) {
         if let Some((input, output)) = crate::usage::count_cut(&self.usage, request, events, at) {
             self.model_calls = self.model_calls.saturating_add(1);

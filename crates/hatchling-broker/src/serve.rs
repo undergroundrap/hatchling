@@ -1794,7 +1794,8 @@ pub(crate) fn handle_egress_op(
                 Err(refusal) => {
                     trail.traced(&request, None, now, ended);
                     // Sent whole, then cut off or failed: a paid call is
-                    // billed all the same, so it's counted (WO-066).
+                    // billed all the same, so it's counted, and any other
+                    // in tokens, for the token limits (WO-066).
                     if let Some(events) = sent {
                         trail.cut_off(&request, events, ended);
                     }
@@ -3817,7 +3818,7 @@ mod gate_scope_tests {
         assert_eq!(
             told(),
             [(None, None), (None, Some(0))],
-            "the model, told though its call failed; then, nothing counted, the estimate taken back"
+            "the model, told though its call failed; then, nothing read from a reply, the estimate taken back"
         );
     }
 
@@ -4041,7 +4042,8 @@ mod gate_scope_tests {
 
     /// A paid call sent whole and then cut off, or failed, is counted from
     /// what it sent and the events its stream got to (WO-066). One never
-    /// sent whole isn't, nor one to a server that doesn't charge.
+    /// sent whole isn't. One to a server that doesn't charge is counted in
+    /// tokens alone.
     #[test]
     fn a_paid_call_cut_off_after_it_was_sent_is_counted() {
         let anthropic = "api.anthropic.com:443";
@@ -4060,8 +4062,8 @@ mod gate_scope_tests {
             // Never sent whole: nothing billed.
             (anthropic, vec![], Refusal::failed("no connection"), false),
             (anthropic, vec![], Refusal::ended(), false),
-            // Sent to a server that doesn't charge.
-            ("localhost:11434", vec![0, 50], Refusal::ended(), false),
+            // Sent to a server that doesn't charge: its tokens alone.
+            ("localhost:11434", vec![0, 50], Refusal::ended(), true),
         ];
         let days = || -> String {
             std::fs::read_dir(&usage).map_or_else(
@@ -4100,6 +4102,7 @@ mod gate_scope_tests {
             2,
             "{days}"
         );
+        assert!(days.contains(r#""in":1000,"out":50,"cut":true}"#), "{days}");
         std::fs::remove_dir_all(&usage).unwrap();
     }
 
@@ -4168,6 +4171,16 @@ mod gate_scope_tests {
             cut_through(&broke, anthropic, &mut trail),
             EgressResult::Denied
         );
+        // So is one whose calls to a model on this machine break off: its
+        // tokens count, at no cost.
+        let mut trail =
+            crate::run_trail::Trail::new(None, "session", "cell-cut-4a4").with_budget(Some(1_000));
+        let local = "localhost:11434";
+        assert_eq!(
+            cut_through(&broke, local, &mut trail),
+            EgressResult::EgressError
+        );
+        assert_eq!(cut_through(&broke, local, &mut trail), EgressResult::Denied);
     }
 
     /// A paid call that asks for a dearer tier is refused before it goes,
