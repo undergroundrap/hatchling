@@ -34,7 +34,7 @@ These stay as they are, and are said here:
 
 ## The gate
 
-The gate ran on tree `b3694868`, on top of main at `9a244717`, from a `cargo clean`, with `sbx-job --cgroup`, `HATCHLING_REQUIRE_CELL=1`, `REQUIRE_BROWSER=1` and `REQUIRE_CGROUP=1`. The tree was staged with `git archive`, and the sandbox's tree id is the commit's. The only change after the gate is this record and the work order's link to it. No frontend file changed.
+The gate ran on tree `ae88735f`, on top of main at `9a244717`, from a `cargo clean`, with `sbx-job --cgroup`, `HATCHLING_REQUIRE_CELL=1`, `REQUIRE_BROWSER=1` and `REQUIRE_CGROUP=1`. The tree was staged with `git archive`, and the sandbox's tree id is the commit's. The only change after the gate is this record and the work order's link to it. No frontend file changed.
 
 | Check | Result |
 |---|---|
@@ -46,11 +46,11 @@ The gate ran on tree `b3694868`, on top of main at `9a244717`, from a `cargo cle
 | `hatchling-broker` | 2,588 passed, 0 failed |
 | `hatchling-dev` | 236 passed, 0 failed |
 
-Earlier quick checks failed on a test's type inference, two lints (a long first doc paragraph, a test over 100 lines) and the authority's progress test; each was fixed and checked again. An earlier full gate on tree `144cefb8` was green; its mutation run found the guard that keeps the sent report from being told as an estimate untested, and `a_call_said_sent_is_no_estimate_of_what_was_written` was added before this gate.
+Earlier quick checks failed on a test's type inference, two lints (a long first doc paragraph, a test over 100 lines) and the authority's progress test; each was fixed and checked again. An earlier full gate on tree `144cefb8` was green; its mutation run found the guard that keeps the sent report from being told as an estimate untested, and `a_call_said_sent_is_no_estimate_of_what_was_written` was added. A gate on tree `b3694868` was green too. Pricing an OpenRouter reply that leaves its cost out at its model came after it; its gate on tree `89d9e2b7` failed only `cargo fmt --check`, on one test's line, which was wrapped for this gate.
 
 ## Hand-breaks
 
-Each guard was broken alone against the gated tree. All 14 breaks failed a test, and the tree was then restored.
+Each guard was broken alone against tree `89d9e2b7`, which differs from the gated tree by that one wrapped line. All 14 breaks failed a test, and the tree was then restored.
 
 | Guard | Broken to | Caught by |
 |---|---|---|
@@ -63,7 +63,7 @@ Each guard was broken alone against the gated tree. All 14 breaks failed a test,
 | a cut embedding writes nothing (`usage.rs`) | its events | `a_paid_call_cut_off_is_counted_from_what_it_sent` |
 | a cut call is marked (`usage.rs`) | not | the same |
 | a regional host's 1.1x (`usage.rs`) | its list price | the same |
-| OpenRouter's at its model (`usage.rs`) | as any provider's | the same |
+| OpenRouter's unstated cost at its model, cut or answered (`usage.rs`) | as any provider's | the same, and `an_openrouter_call_counts_at_its_stated_cost` |
 | only a model call's tokens are the run's (`usage.rs`) | an embedding's too | the same |
 | a `:free` model costs nothing (`prices.rs`) | the dearest | `an_openrouter_call_unstated_is_priced_at_its_model` |
 | an Anthropic id's dots are its hyphens (`prices.rs`) | not | the same |
@@ -71,14 +71,14 @@ Each guard was broken alone against the gated tree. All 14 breaks failed a test,
 
 ## Mutation
 
-`cargo mutants --in-diff` ran on each crate's part of the diff, in place on the hand-breaks' tree, with `--timeout 300`, against the library tests of the modules the diff touches.
+`cargo mutants --in-diff` ran on each crate's part of the diff, in place on the hand-breaks' tree (`89d9e2b7`), with `--timeout 300`, against the library tests of the modules the diff touches.
 
 | Crate | Mutants | Caught | Missed | Unviable |
 |---|---|---|---|---|
 | `hatchling-egress` | 3 | 1 | 0 | 2 |
-| `hatchling-broker` | 34 | 29 | 0 | 5 |
+| `hatchling-broker` | 35 | 29 | 0 | 6 |
 
-- **The unviable mutants** each replace a result with `Default::default()`, which its type doesn't have: `local::forward`, `https::send_or_cut`, `prices::routed`, `handle_egress_op`, and three of `forward_told`'s.
+- **The unviable mutants** each replace a result with `Default::default()`, which its type doesn't have: `local::forward`, `https::send_or_cut`, `prices::routed`, `usage::price`, `handle_egress_op`, and three of `forward_told`'s.
 - A caught mutant that deletes `count_cut`'s check for an empty usage directory wrote a ledger line beside the crate, in the sandbox's copy; it was removed. The unmutated tests leave the tree clean.
-- `outcomes.json`: the egress run's SHA-256 is `25a23b5532efd7adea6a3341beab8ee77747f83adf14a180b127bb8df7564501`, the broker's `50c947e5b42d76dfc42dab415b531b66f2bf83ee4f200e4c09e64cc749cbe27e`.
+- `outcomes.json`: the egress run's SHA-256 is `613be12b394ca23531e4293619f86cc61d60d99e6ae07364ae3e6a2fa9194109`, the broker's `ff7fc9e172d972962b33ab31d7d1e896b65479499991a9704d636c7d50948dbb`.
 - After mutation, the sandbox's build output was removed with `cargo clean`.
