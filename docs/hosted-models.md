@@ -269,6 +269,7 @@ A model call to OpenAI's, Anthropic's or OpenRouter's API is refused before it g
 
 - **A dearer tier:** a `service_tier` other than `auto`, `default`, `standard_only` or the cheaper `flex`; a `speed` other than `standard`; an `inference_geo` other than `global`.
 - **A cache kept longer** at a higher price, set with `prompt_cache_options`.
+- **Input the provider keeps:** a `previous_response_id` or `conversation`; an item of a Responses call's `input` other than a message, a function, custom tool or local shell call, a call's output, or a reasoning or compaction item with its `encrypted_content` (so no `item_reference`, nor an item given back by its `id` alone); or content given by its id, a file's `file_id` or a chat reply's `audio`. A tool's definition, or the arguments of a tool call, may name a `file_id`. A call cut short is counted from what it sent, which these leave out, so each call must carry its whole input.
 - **A chat-completions stream that leaves its usage out:** it must say `stream_options: {"include_usage": true}`, or its reply says nothing of the tokens its model thought with.
 
 A model on this machine, or any other server, may ask for what it likes.
