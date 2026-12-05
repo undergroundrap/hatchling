@@ -234,11 +234,7 @@ fn cut_call(request: &EgressRequest, events: u64, at: i64) -> Option<Call> {
         output: if embedding { 0 } else { events },
         ..Used::default()
     };
-    let cost = if provider == Provider::OpenRouter {
-        prices::routed(&model, &used)
-    } else {
-        prices::priced(provider, &model, &used)
-    };
+    let cost = price(provider, &model, &used);
     Some(Call {
         at,
         model,
@@ -391,7 +387,7 @@ fn read_reply(asked: &Asked<'_>, body: &[u8], at: i64) -> Option<Call> {
             None
         };
         let cost = stated.map_or_else(
-            || prices::priced(provider, &call.model, &used),
+            || price(provider, &call.model, &used),
             |micro_usd| Cost {
                 micro_usd,
                 unlisted: false,
@@ -401,6 +397,17 @@ fn read_reply(asked: &Asked<'_>, body: &[u8], at: i64) -> Option<Call> {
         call.unlisted = cost.unlisted;
     }
     Some(call)
+}
+
+/// What `used` costs at `model`, by its provider's price: `OpenRouter`'s,
+/// whose reply didn't state it, by the model it names ([`prices::routed`]),
+/// so a free model never counts as costing.
+fn price(provider: Provider, model: &str, used: &Used) -> Cost {
+    if provider == Provider::OpenRouter {
+        prices::routed(model, used)
+    } else {
+        prices::priced(provider, model, used)
+    }
 }
 
 /// `n`, when it's some.
@@ -1564,9 +1571,23 @@ mod tests {
             kept(Provider::OpenRouter, path, free),
             (Some(1000), Some(50), [None; 3], Some(0), false)
         );
-        // Unsaid: the dearest of both providers', $60 in and $270 out.
+        // Unsaid: at the model it names (WO-066), OpenAI's at OpenAI's
+        // list, a free one at nothing, any other at the dearest of both
+        // providers', $60 in and $270 out.
+        let used = Used {
+            input: 1000,
+            output: 50,
+            ..Used::default()
+        };
         let unsaid = r#"{"model":"openai/gpt-6.2-astra","usage":{"prompt_tokens":1000,"completion_tokens":50}}"#;
         let (.., cost, unlisted) = kept(Provider::OpenRouter, path, unsaid);
+        let listed = prices::priced(Provider::OpenAi, "gpt-6.2-astra", &used);
+        assert!(!listed.unlisted);
+        assert_eq!((cost, unlisted), (Some(listed.micro_usd), false));
+        let free = r#"{"model":"nvidia/nemotron-3.5-super-vl:free","usage":{"prompt_tokens":1000,"completion_tokens":50}}"#;
+        assert_eq!(kept(Provider::OpenRouter, path, free).3, Some(0));
+        let other = r#"{"model":"meta/some-model","usage":{"prompt_tokens":1000,"completion_tokens":50}}"#;
+        let (.., cost, unlisted) = kept(Provider::OpenRouter, path, other);
         assert_eq!((cost, unlisted), (Some(60_000 + 13_500), true));
         // A BYOK call that doesn't state the provider's bill isn't taken
         // at OpenRouter's fee alone.

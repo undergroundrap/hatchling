@@ -10,7 +10,7 @@
   - its input is what it sent, at a token for every three bytes; its output is the events its stream got to, about a token each (an embedding writes nothing);
   - it's priced at the model its request named, at 1.1x on OpenAI's regional hosts, and marked `cut` in the ledger;
   - a model call's tokens are the run's too: held to its token budget, and in its totals.
-- **OpenRouter's price for a call whose reply never stated it** (`prices::routed`, new). A `:free` model costs nothing; an `openai/` or `anthropic/` model is priced at that provider's own list price (an Anthropic id's dots read as its hyphens); any other at the dearest, marked unlisted.
+- **OpenRouter's price for a call whose cost wasn't stated** (`prices::routed`, new): a call cut off, or a reply that leaves its cost out. A `:free` model costs nothing; an `openai/` or `anthropic/` model is priced at that provider's own list price (an Anthropic id's dots read as its hyphens); any other at the dearest, marked unlisted. A reply that states its cost, as OpenRouter's do, a free model's `0` included, is counted at it as before.
 - **Only a stream's events are an estimate on show.** The 0 that says a call was sent isn't told to the chat as what its model wrote.
 - **Docs:** `docs/hosted-models.md` says how a cut call is counted, OpenRouter's case, and that it's an estimate, above or below the bill. The changelog entry is `changelog.d/changed-534-cutoffs.md`. It's **breaking for `hatchling-egress`**: `Proxy::forward_watched` says 0 to its `progress` before any of a `POST`'s answer. `hatchling-broker`'s `EgressPath::forward_watched` and the authority's `Progress` frame document the same promise.
 
