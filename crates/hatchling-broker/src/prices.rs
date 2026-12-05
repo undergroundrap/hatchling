@@ -16,6 +16,14 @@
 //!   is counted. With the owner's own key (BYOK), the provider's bill for
 //!   it is counted too. A reply that doesn't state it is priced at the
 //!   dearest price the table lists.
+//! - **`OpenAI`'s regional hosts** (`eu.api.openai.com`, `us.api.openai.com`
+//!   and the like, its data residency) are `OpenAI`, at 1.1x its price: its
+//!   page charges that for models released from 2026-03-05, and a call to
+//!   one is priced so whatever its model's date ([`at_destination`]).
+//! - **A call the provider says ran at a dearer tier** than the standard
+//!   one (an account that runs at priority by default) is priced at its
+//!   dearest listed price, and marked so ([`dearest`]).
+//! - **Embeddings** are priced at their input price; they write nothing.
 //! - **Any other server** is priced at nothing: a local model, or one the
 //!   table can't know. Its tokens are still counted.
 
@@ -25,7 +33,7 @@ pub const PRICES_OF: &str = "2026-12-04";
 /// A provider whose calls cost money.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Provider {
-    /// `OpenAI`'s API, `api.openai.com`.
+    /// `OpenAI`'s API, `api.openai.com`, or one of its regional hosts.
     OpenAi,
     /// Anthropic's API, `api.anthropic.com`.
     Anthropic,
@@ -37,10 +45,10 @@ pub enum Provider {
 /// names it) goes to, when it's one that charges.
 #[must_use]
 pub fn provider_of(destination: &str) -> Option<Provider> {
-    let host = destination
-        .rsplit_once(':')
-        .map_or(destination, |(host, _)| host);
-    let host = host.strip_suffix('.').unwrap_or(host);
+    let host = host_of(destination);
+    if regional(host) {
+        return Some(Provider::OpenAi);
+    }
     [
         ("api.openai.com", Provider::OpenAi),
         ("api.anthropic.com", Provider::Anthropic),
@@ -49,6 +57,34 @@ pub fn provider_of(destination: &str) -> Option<Provider> {
     .into_iter()
     .find(|(name, _)| host.eq_ignore_ascii_case(name))
     .map(|(_, provider)| provider)
+}
+
+/// The host `destination` (`host:port`) names, without trailing dots.
+fn host_of(destination: &str) -> &str {
+    let host = destination
+        .rsplit_once(':')
+        .map_or(destination, |(host, _)| host);
+    host.trim_end_matches('.')
+}
+
+/// Whether `host` is one of `OpenAI`'s regional hosts: a name before
+/// `api.openai.com` (`eu.api.openai.com`). Any name is, so a host `OpenAI`
+/// adds later is priced as one rather than as free.
+fn regional(host: &str) -> bool {
+    hatchling_egress::policy::regional_openai(host)
+}
+
+/// What a call to `destination` that costs `micro_usd` at the list price
+/// costs there: at one of `OpenAI`'s regional hosts, 1.1x, rounded up.
+#[must_use]
+pub fn at_destination(destination: &str, micro_usd: u64) -> u64 {
+    if regional(host_of(destination)) {
+        micro_usd
+            .checked_mul(11)
+            .map_or(u64::MAX, |tenths| tenths.div_ceil(10))
+    } else {
+        micro_usd
+    }
 }
 
 /// What one call used, in tokens, as its server reported it.
@@ -106,8 +142,9 @@ const fn usd(dollars: u64, millionths: u64) -> u64 {
     dollars * 1_000_000 + millionths
 }
 
-/// `OpenAI`'s prices: a cache write in place of input; none longer than
-/// the 30 minutes the egress lets a call ask for.
+/// `OpenAI`'s prices: a cache write in place of input, at one price
+/// however long it's kept (its page states no charge for keeping one
+/// for 24 hours).
 const fn openai(input: u64, cache_read: u64, cache_write: u64, output: u64) -> Rates {
     Rates {
         input,
@@ -135,6 +172,11 @@ const fn anthropic(
     }
 }
 
+/// `OpenAI`'s price for an embedding model: input alone, uncached.
+const fn embedding(input: u64) -> Rates {
+    openai(input, input, input, 0)
+}
+
 /// Where `OpenAI` prices a call as long: above 272K input tokens. Its page
 /// doesn't say how the length is judged, so the whole input counts.
 const OPENAI_LONG: u64 = 272_000;
@@ -148,7 +190,25 @@ const HAIKU_LONG: u64 = 100_000;
 /// write price is priced at its input price for one. A pro model has no
 /// cache price, so its cached input is priced as input. Anthropic's are
 /// from `platform.claude.com/docs/en/about-claude/pricing`.
-const TABLE: [Row; 19] = [
+const TABLE: [Row; 22] = [
+    Row {
+        provider: Provider::OpenAi,
+        id: "text-embedding-3-small",
+        rates: embedding(usd(0, 20_000)),
+        long: None,
+    },
+    Row {
+        provider: Provider::OpenAi,
+        id: "text-embedding-3-large",
+        rates: embedding(usd(0, 130_000)),
+        long: None,
+    },
+    Row {
+        provider: Provider::OpenAi,
+        id: "text-embedding-ada-002",
+        rates: embedding(usd(0, 100_000)),
+        long: None,
+    },
     Row {
         provider: Provider::OpenAi,
         id: "gpt-6.2-astra",
@@ -393,17 +453,9 @@ const ANY_UNLISTED: Rates = OPENAI_UNLISTED;
 /// dearest the table lists.
 #[must_use]
 pub fn priced(provider: Provider, model: &str, used: &Used) -> Cost {
-    let unlisted = match provider {
-        Provider::OpenAi => OPENAI_UNLISTED,
-        Provider::Anthropic => ANTHROPIC_UNLISTED,
-        Provider::OpenRouter => ANY_UNLISTED,
-    };
     // No row is `OpenRouter`'s, so its calls are never priced as listed.
     let Some(row) = listed(provider, model) else {
-        return Cost {
-            micro_usd: charge(&unlisted, used),
-            unlisted: true,
-        };
+        return dearest(provider, used);
     };
     let rates = match row.long {
         Some((above, long)) if used.input > above => long,
@@ -412,6 +464,21 @@ pub fn priced(provider: Provider, model: &str, used: &Used) -> Cost {
     Cost {
         micro_usd: charge(&rates, used),
         unlisted: false,
+    }
+}
+
+/// What `used` costs at `provider`'s dearest listed price, marked
+/// unlisted: for a call whose own price isn't known.
+#[must_use]
+pub fn dearest(provider: Provider, used: &Used) -> Cost {
+    let rates = match provider {
+        Provider::OpenAi => OPENAI_UNLISTED,
+        Provider::Anthropic => ANTHROPIC_UNLISTED,
+        Provider::OpenRouter => ANY_UNLISTED,
+    };
+    Cost {
+        micro_usd: charge(&rates, used),
+        unlisted: true,
     }
 }
 

@@ -74,9 +74,74 @@ fn a_provider_is_known_by_its_host_alone() {
         ("api.anthropic.co:443", None),
         ("eu.openrouter.ai:443", None),
         ("", None),
+        // OpenAI's regional hosts are OpenAI.
+        ("eu.api.openai.com:443", Some(Provider::OpenAi)),
+        ("US.API.OPENAI.COM:443", Some(Provider::OpenAi)),
+        ("jp.api.openai.com.:443", Some(Provider::OpenAi)),
+        ("au1.api.openai.com", Some(Provider::OpenAi)),
+        ("a.b.api.openai.com:443", Some(Provider::OpenAi)),
+        ("eu-1.api.openai.com:443", Some(Provider::OpenAi)),
+        ("eu.api.openai.com..:443", Some(Provider::OpenAi)),
+        (".api.openai.com:443", None),
+        ("eu_1.api.openai.com:443", None),
+        ("eu.api.openai.com.example:443", None),
+        ("eu.api.anthropic.com:443", None),
     ] {
         assert_eq!(provider_of(destination), provider, "{destination}");
     }
+}
+
+/// A call to one of `OpenAI`'s regional hosts costs a tenth more, rounded
+/// up; one anywhere else costs its price.
+#[test]
+fn a_regional_host_costs_a_tenth_more() {
+    for (destination, list, there) in [
+        ("eu.api.openai.com:443", 100, 110),
+        ("eu.api.openai.com:443", 101, 112),
+        ("eu.api.openai.com:443", 1, 2),
+        ("eu.api.openai.com:443", 0, 0),
+        ("EU.api.openai.com.:443", 10, 11),
+        (
+            "eu.api.openai.com:443",
+            u64::MAX / 11,
+            (u64::MAX / 11 * 11).div_ceil(10),
+        ),
+        ("eu.api.openai.com:443", u64::MAX / 11 + 1, u64::MAX),
+        ("eu.api.openai.com:443", u64::MAX, u64::MAX),
+        ("api.openai.com:443", 101, 101),
+        ("api.anthropic.com:443", 101, 101),
+        ("openrouter.ai:443", 101, 101),
+        ("a.b.api.openai.com:443", 101, 112),
+        ("eu_1.api.openai.com:443", 101, 101),
+        ("localhost:11434", 101, 101),
+    ] {
+        assert_eq!(
+            at_destination(destination, list),
+            there,
+            "{destination} {list}"
+        );
+    }
+}
+
+/// An embedding model is priced at its input price, and writes nothing.
+#[test]
+fn an_embedding_is_priced_at_its_input() {
+    let used = Used {
+        input: 1_000_000,
+        output: 5_000_000,
+        ..Used::default()
+    };
+    for (model, micro_usd) in [
+        ("text-embedding-3-small", 20_000),
+        ("text-embedding-3-large", 130_000),
+        ("text-embedding-ada-002", 100_000),
+    ] {
+        let cost = priced(Provider::OpenAi, model, &used);
+        assert_eq!(cost.micro_usd, micro_usd, "{model}");
+        assert!(!cost.unlisted, "{model}");
+    }
+    let embedding = embedding(7);
+    assert_eq!(parts(&embedding), [7, 7, 7, 7, 0]);
 }
 
 /// A model is listed by its id, or its id and a snapshot's date; a name

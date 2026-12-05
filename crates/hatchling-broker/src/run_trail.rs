@@ -409,12 +409,20 @@ impl Trail {
         Some(budget)
     }
 
-    /// The owner's usage limit reached at `now` (Unix seconds) for a model
-    /// call about to go, to a provider that charges when `paid`, if one
-    /// is: the call is refused, and noted so.
-    pub fn over_limit(&mut self, now: i64, paid: bool) -> Option<crate::usage::Reached> {
+    /// The owner's usage limit reached at `now` (Unix seconds) for a
+    /// counted call about to go, to a provider that charges when `paid`, if
+    /// one is: the call is refused, and noted as a model call refused when
+    /// it's a `model_call` (an embedding isn't one).
+    pub fn over_limit(
+        &mut self,
+        now: i64,
+        paid: bool,
+        model_call: bool,
+    ) -> Option<crate::usage::Reached> {
         let reached = crate::usage::reached(&self.usage, now, paid)?;
-        self.model_calls_refused = self.model_calls_refused.saturating_add(1);
+        if model_call {
+            self.model_calls_refused = self.model_calls_refused.saturating_add(1);
+        }
         Some(reached)
     }
 
@@ -1638,7 +1646,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&usage);
         let mut trail = Trail::new(None, "session-1", "run-1").counting_in(&usage);
         let now = hatchling_scheduler::Timestamp::now().as_second();
-        assert_eq!(trail.over_limit(now, false), None, "no limit set");
+        assert_eq!(trail.over_limit(now, false, true), None, "no limit set");
         let request = hatchling_egress::EgressRequest {
             method: s("POST"),
             destination: s("localhost:11434"),
@@ -1663,9 +1671,15 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            trail.over_limit(now, false).map(|reached| reached.spent),
+            trail
+                .over_limit(now, false, true)
+                .map(|reached| reached.spent),
             Some(42)
         );
+        // An embedding refused is refused, and isn't a model call refused.
+        let mut other = Trail::new(None, "session-1", "run-2").counting_in(&usage);
+        assert!(other.over_limit(now, false, false).is_some());
+        assert_eq!(other.summary(), None);
         assert_eq!(
             trail.summary(),
             Some(SubagentEvent::RunSummary {

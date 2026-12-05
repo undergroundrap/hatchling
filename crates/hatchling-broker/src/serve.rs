@@ -1595,6 +1595,58 @@ pub(crate) fn destination_to_secret_name(destination: &str) -> String {
     format!("egress-{sanitized}")
 }
 
+/// Why `request`, about to go at `now`, is held back, if it is: the
+/// owner's usage limit reached, for a counted call (a spend limit only for
+/// one to a provider that charges); the run's token budget spent, for a
+/// model call; or a paid counted call that asks for what its count
+/// wouldn't see (WO-066). Each is logged.
+fn held_back(
+    trail: &mut crate::run_trail::Trail,
+    cell_id: &CellId,
+    request: &EgressRequest,
+    now: i64,
+) -> Option<EgressVerdict> {
+    let (method, path, destination) = (&request.method, &request.path, &request.destination);
+    let counted = crate::usage::is_counted(method, path);
+    let model_call = crate::usage::is_model_call(method, path);
+    let paid = crate::prices::provider_of(destination).is_some();
+    if let Some(reached) = counted
+        .then(|| trail.over_limit(now, paid, model_call))
+        .flatten()
+    {
+        tracing::warn!(
+            cell_id = %cell_id,
+            span = ?reached.span,
+            unit = ?reached.unit,
+            spent = reached.spent,
+            limit = reached.limit,
+            "model call refused: the owner's usage limit is reached"
+        );
+        return Some(EgressVerdict::OverLimit);
+    }
+    if let Some(budget) = model_call.then(|| trail.over_budget()).flatten() {
+        tracing::warn!(
+            cell_id = %cell_id,
+            budget,
+            "model call refused: the run's token budget is spent"
+        );
+        return Some(EgressVerdict::OverLimit);
+    }
+    if let Some(reason) = (paid && counted)
+        .then(|| crate::metered::check(path, &request.body).err())
+        .flatten()
+    {
+        tracing::warn!(
+            cell_id = %cell_id,
+            destination = ?destination,
+            reason,
+            "egress request refused: a paid model call asks for what isn't counted"
+        );
+        return Some(EgressVerdict::Policy);
+    }
+    None
+}
+
 /// Forwards `request` through `proxy`, a chat's model call when
 /// `model_call`: its step is told first, and its streamed reply's events
 /// so far are the chat's estimate of what its model has written, as they
@@ -1716,33 +1768,8 @@ pub(crate) fn handle_egress_op(
                 surrogate_b64: surrogate_b64.clone(),
             };
             let now = hatchling_scheduler::Timestamp::now().as_second();
-            // A spend limit holds a call to a provider that charges.
-            let paid = crate::prices::provider_of(destination).is_some();
-            if let Some(reached) = crate::usage::is_model_call(method, path)
-                .then(|| trail.over_limit(now, paid))
-                .flatten()
-            {
-                tracing::warn!(
-                    cell_id = %cell_id,
-                    span = ?reached.span,
-                    unit = ?reached.unit,
-                    spent = reached.spent,
-                    limit = reached.limit,
-                    "model call refused: the owner's usage limit is reached"
-                );
-                crate::machine::decided(cell_id.as_str(), destination, EgressVerdict::OverLimit);
-                return Ok(EgressResult::Denied);
-            }
-            if let Some(budget) = crate::usage::is_model_call(method, path)
-                .then(|| trail.over_budget())
-                .flatten()
-            {
-                tracing::warn!(
-                    cell_id = %cell_id,
-                    budget,
-                    "model call refused: the run's token budget is spent"
-                );
-                crate::machine::decided(cell_id.as_str(), destination, EgressVerdict::OverLimit);
+            if let Some(verdict) = held_back(trail, cell_id, &request, now) {
+                crate::machine::decided(cell_id.as_str(), destination, verdict);
                 return Ok(EgressResult::Denied);
             }
             let model_call = crate::usage::is_model_call(method, path);
@@ -3943,6 +3970,111 @@ mod gate_scope_tests {
                 ..
             })
         ));
+        let _ = std::fs::remove_dir_all(&usage);
+    }
+
+    /// A paid call that asks for a dearer tier is refused before it goes,
+    /// by the request's policy; the same call to a server on this machine
+    /// goes, as does a paid call at the standard price. Embeddings are
+    /// held to the same, and to the owner's spend limit (WO-066).
+    #[test]
+    fn a_paid_call_asks_for_nothing_its_count_wont_see() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let local = format!("localhost:{port}");
+        let openai = String::from("api.openai.com:443");
+        let allowlist = format!("local-keyless:{local}");
+        let proxy = Proxy::new(&allowlist, |_: &str| None::<Zeroizing<Vec<u8>>>).unwrap();
+        let egress = EgressConfig {
+            allowlist: crate::EgressAllowlist::new(&allowlist),
+            grants: vec![local.clone(), openai.clone()],
+        };
+        let cell_id: CellId = "cell-metered-4a3".parse().unwrap();
+        let mut pages = crate::egress_pages::Pages::default();
+        let call_to =
+            |destination: &str, path: &str, body: &[u8], surrogate_b64: String| EgressOp::Egress {
+                method: String::from("POST"),
+                destination: destination.to_owned(),
+                path: path.to_owned(),
+                headers: Vec::new(),
+                body_b64: encode_secret(body),
+                surrogate_b64,
+                staged: 0,
+            };
+        let chat = "/v1/chat/completions";
+        let embeddings = "/v1/embeddings";
+        let priority = br#"{"model":"m","messages":[],"service_tier":"priority"}"#;
+        let standard = br#"{"model":"m","messages":[],"service_tier":"default"}"#;
+        let embed_fast =
+            br#"{"model":"text-embedding-3-small","input":["a"],"service_tier":"priority"}"#;
+        let embed = br#"{"model":"text-embedding-3-small","input":["a"]}"#;
+        let fake = || String::from("c3Vycm9nYXRl");
+        let verdicts = || -> Vec<EgressVerdict> {
+            crate::machine::decisions()
+                .into_iter()
+                .filter(|decision| decision.cell_id == cell_id.as_str())
+                .map(|decision| decision.verdict)
+                .collect()
+        };
+        let mut trail = crate::run_trail::Trail::new(None, "session", "cell-metered-4a3");
+        let mut send = |op: &EgressOp, trail: &mut crate::run_trail::Trail| {
+            handle_egress_op(&proxy, &egress, op, &cell_id, 1000, &mut pages, trail).unwrap()
+        };
+        assert_eq!(
+            send(&call_to(&openai, chat, priority, fake()), &mut trail),
+            EgressResult::Denied
+        );
+        assert_eq!(
+            send(
+                &call_to(&openai, embeddings, embed_fast, fake()),
+                &mut trail
+            ),
+            EgressResult::Denied
+        );
+        assert_eq!(verdicts(), [EgressVerdict::Policy, EgressVerdict::Policy]);
+        // At the standard price it goes on to the proxy, which refuses
+        // the surrogate it was never given.
+        send(&call_to(&openai, chat, standard, fake()), &mut trail);
+        send(&call_to(&openai, embeddings, embed, fake()), &mut trail);
+        let seen = verdicts();
+        assert_eq!(seen.len(), 4);
+        assert!(
+            seen.iter()
+                .skip(2)
+                .all(|verdict| *verdict != EgressVerdict::Policy),
+            "{seen:?}"
+        );
+        // A server on this machine charges nothing: its tier is its own.
+        let surrogate = proxy.mint_surrogate(1000, &local, 60).unwrap();
+        assert_eq!(
+            send(&call_to(&local, chat, priority, surrogate), &mut trail),
+            EgressResult::EgressError
+        );
+        // Under a spend limit of $0, an embedding to OpenAI is refused for
+        // the limit.
+        let usage =
+            std::env::temp_dir().join(format!("hatchling-serve-metered-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&usage);
+        crate::usage::set_limits(
+            &usage,
+            &hatchling_core::ui::UsageLimits {
+                monthly_spend_micro_usd: Some(0),
+                ..hatchling_core::ui::UsageLimits::default()
+            },
+        )
+        .unwrap();
+        let mut limited =
+            crate::run_trail::Trail::new(None, "session", "cell-metered-4a3").counting_in(&usage);
+        assert_eq!(
+            send(&call_to(&openai, embeddings, embed, fake()), &mut limited),
+            EgressResult::Denied
+        );
+        assert_eq!(verdicts().last(), Some(&EgressVerdict::OverLimit));
+        // An embedding refused isn't a model call refused.
+        assert_eq!(limited.summary(), None);
         let _ = std::fs::remove_dir_all(&usage);
     }
 }

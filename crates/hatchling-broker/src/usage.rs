@@ -16,6 +16,11 @@
 //!   usage is priced from what was sent and what came back, at a token
 //!   for every three bytes. Anthropic's cache writes that don't say how
 //!   long they're kept are priced as kept for the hour, the dearer.
+//!   A call to one of `OpenAI`'s regional hosts costs 1.1x. One whose
+//!   reply says it ran at a dearer tier than the standard one is priced
+//!   at its provider's dearest listed price, and marked so.
+//! - **Embeddings** are counted as what they read; they write nothing,
+//!   whatever their reply's size.
 //!
 //! - **The counts are the server's.** The agent never sees a reply
 //!   before the broker has read it, so it can't change what's counted.
@@ -61,9 +66,20 @@ use serde_json::Value;
 
 use crate::prices::{self, Cost, Provider, Used};
 
-/// The model endpoints whose replies carry usage, as the end of their
-/// path: chat completions, `OpenAI`'s responses, Anthropic's messages.
-pub const COUNTED_ENDPOINTS: [&str; 3] = ["/chat/completions", "/responses", "/messages"];
+/// The endpoints a model writes at, as the end of their path: chat
+/// completions, `OpenAI`'s responses, Anthropic's messages. A call to one
+/// is a model call ([`is_model_call`]).
+pub const MODEL_CALL_ENDPOINTS: [&str; 3] = ["/chat/completions", "/responses", "/messages"];
+
+/// The endpoints whose replies carry usage, as the end of their path: the
+/// [`MODEL_CALL_ENDPOINTS`], and embeddings (WO-066). A call to one is
+/// counted, and held to the owner's limits ([`is_counted`]).
+pub const COUNTED_ENDPOINTS: [&str; 4] = [
+    "/chat/completions",
+    "/responses",
+    "/messages",
+    "/embeddings",
+];
 
 /// How many days of usage are kept.
 pub const KEEP_DAYS: usize = 40;
@@ -123,11 +139,12 @@ struct Call {
 
 /// Counts `request`'s answer `response` in the usage directory `dir`.
 ///
-/// Only a model call answered with success counts, at `at` (Unix seconds),
-/// and nothing is kept when `dir` is empty. A count that can't be written
-/// is logged, and the answer goes on to the cell all the same. The tokens
-/// the call read and wrote, as its server reported them, when it was a
-/// model call answered with success.
+/// Only a counted call ([`is_counted`]) answered with success counts, at
+/// `at` (Unix seconds), and nothing is kept when `dir` is empty. A count
+/// that can't be written is logged, and the answer goes on to the cell all
+/// the same. The tokens the call read and wrote, as its server reported
+/// them, when it was a model call answered with success: an embedding is
+/// the owner's usage, not a turn of the session's conversation.
 pub fn count(
     dir: &Path,
     request: &EgressRequest,
@@ -137,7 +154,7 @@ pub fn count(
     if !(200..=299).contains(&response.status) {
         return None;
     }
-    let call = read_reply(
+    let mut call = read_reply(
         &Asked {
             method: &request.method,
             path: &request.path,
@@ -147,24 +164,59 @@ pub fn count(
         &response.body,
         at,
     )?;
+    call.cost = call
+        .cost
+        .map(|cost| prices::at_destination(&request.destination, cost));
     if !dir.as_os_str().is_empty() {
         if let Err(error) = append(dir, &call) {
             tracing::warn!(error = %error, "a model call's usage couldn't be counted");
         }
     }
-    Some((call.input, call.output))
+    is_model_call(&request.method, &request.path).then_some((call.input, call.output))
 }
 
-/// Whether a request to `method` `path` is a model call: what's counted,
-/// and what a limit refuses.
+/// Whether a request to `method` `path` is a model call: a turn of the
+/// conversation, traced and told as the model's step, and held to the
+/// run's token budget.
 ///
 /// Its path is matched as the request policy matches it, so a call the
 /// policy reads as a model call is counted and held to the owner's
 /// limits as one (#1008).
 #[must_use]
 pub fn is_model_call(method: &str, path: &str) -> bool {
+    posted_to(method, path, &MODEL_CALL_ENDPOINTS)
+}
+
+/// Whether a request to `method` `path` is counted: a model call, or
+/// embeddings (WO-066). What's counted is what the owner's limits hold.
+#[must_use]
+pub fn is_counted(method: &str, path: &str) -> bool {
+    posted_to(method, path, &COUNTED_ENDPOINTS)
+}
+
+/// Whether `method` `path` is a `POST` to one of `ends`, its path matched
+/// as the request policy matches it.
+fn posted_to(method: &str, path: &str, ends: &[&str]) -> bool {
     let path = hatchling_egress::policy::endpoint_path(path);
-    method == "POST" && COUNTED_ENDPOINTS.iter().any(|end| path.ends_with(end))
+    method == "POST" && ends.iter().any(|end| path.ends_with(end))
+}
+
+/// The tiers a reply may say it ran at that are priced at the standard
+/// price or below: `OpenAI`'s `default` and `flex`, Anthropic's
+/// `standard`. A reply that says none ran at the standard tier.
+const STANDARD_TIERS: [&str; 3] = ["default", "flex", "standard"];
+
+/// Whether `reply` ran at the standard tier, or a cheaper one: its
+/// `service_tier` (`OpenAI`'s at its root, Anthropic's in its usage) is
+/// one of [`STANDARD_TIERS`], or it says none.
+fn standard_tier(reply: &Value) -> bool {
+    let tier = reply
+        .get("service_tier")
+        .or_else(|| reply.get("usage")?.get("service_tier"));
+    tier.is_none_or(|tier| {
+        tier.as_str()
+            .is_some_and(|tier| STANDARD_TIERS.contains(&tier))
+    })
 }
 
 /// What a reply answered: the request's method, path and size in bytes,
@@ -177,9 +229,9 @@ struct Asked<'a> {
 }
 
 /// The call a reply `body` to `asked` reports, at `at`; `None` when it
-/// isn't a model call.
+/// isn't counted.
 fn read_reply(asked: &Asked<'_>, body: &[u8], at: i64) -> Option<Call> {
-    if !is_model_call(asked.method, asked.path) {
+    if !is_counted(asked.method, asked.path) {
         return None;
     }
     // A streamed reply is read as the reply it makes put back together
@@ -219,8 +271,13 @@ fn read_reply(asked: &Asked<'_>, body: &[u8], at: i64) -> Option<Call> {
         "cache_creation_input_tokens",
     ])
     .or_else(|| streamed.then(|| estimated(asked.bytes)));
-    let output =
-        tokens(&["completion_tokens", "output_tokens"]).or_else(|| streamed.then(|| events(body)));
+    // An embedding's reply is its vectors: it wrote nothing.
+    let embedding = hatchling_egress::policy::endpoint_path(asked.path).ends_with("/embeddings");
+    let output = if embedding {
+        Some(0)
+    } else {
+        tokens(&["completion_tokens", "output_tokens"]).or_else(|| streamed.then(|| events(body)))
+    };
     let cached = usage.map(cached).unwrap_or_default();
     let mut call = Call {
         at,
@@ -242,6 +299,15 @@ fn read_reply(asked: &Asked<'_>, body: &[u8], at: i64) -> Option<Call> {
             output: output.unwrap_or_else(|| estimated(body.len())),
             ..cached
         };
+        // The tier the provider says it ran at: one dearer than the
+        // standard (an account set to run at priority) is priced at the
+        // dearest, and marked unlisted. OpenRouter states its own cost.
+        if provider != Provider::OpenRouter && !standard_tier(&reply) {
+            let cost = prices::dearest(provider, &used);
+            call.cost = Some(cost.micro_usd);
+            call.unlisted = cost.unlisted;
+            return Some(call);
+        }
         let stated = if provider == Provider::OpenRouter {
             usage.and_then(prices::stated)
         } else {
@@ -877,18 +943,25 @@ mod tests {
         for end in COUNTED_ENDPOINTS {
             for tail in ["", "/", "//", "?beta=true", "/?beta=true"] {
                 let path = format!("/v1{end}{tail}");
-                assert!(is_model_call("POST", &path), "{path}");
+                let model = MODEL_CALL_ENDPOINTS.contains(&end);
+                assert_eq!(is_model_call("POST", &path), model, "{path}");
+                assert!(is_counted("POST", &path), "{path}");
                 assert!(!is_model_call("GET", &path), "{path}");
+                assert!(!is_counted("GET", &path), "{path}");
             }
         }
+        // Embeddings are counted, and aren't a model call.
+        assert!(is_counted("POST", "/api/v1/embeddings/"));
+        assert!(!is_model_call("POST", "/api/v1/embeddings/"));
         for path in [
             "/v1/models/",
             "/v1/messages/count_tokens/",
-            "/v1/embeddings/",
+            "/v1/embeddingsx/",
             "/v1/responsesx/",
             "/v1/responses/x",
         ] {
             assert!(!is_model_call("POST", path), "{path}");
+            assert!(!is_counted("POST", path), "{path}");
         }
     }
 
@@ -1142,6 +1215,162 @@ mod tests {
             kept(Provider::Anthropic, "/v1/messages", unnamed).3,
             Some(15_000)
         );
+    }
+
+    /// An embedding counts what it read, and wrote nothing, however long
+    /// its vectors; it's priced at its input price, `OpenRouter`'s at the
+    /// cost it states. A local one is counted at no cost.
+    #[test]
+    fn an_embedding_counts_what_it_read_and_writes_nothing() {
+        let vectors = format!("[{}]", vec!["0.0123"; 3000].join(","));
+        let openai = format!(
+            r#"{{"object":"list","data":[{{"index":0,"embedding":{vectors}}}],"model":"text-embedding-3-small","usage":{{"prompt_tokens":1000000,"total_tokens":1000000}}}}"#
+        );
+        assert_eq!(
+            kept(Provider::OpenAi, "/v1/embeddings", &openai),
+            (Some(1_000_000), Some(0), [None; 3], Some(20_000), false)
+        );
+        // One that says nothing of its usage: priced from what was sent,
+        // 3,000 bytes as 1,000 tokens, never from its vectors.
+        let silent =
+            format!(r#"{{"data":[{{"embedding":{vectors}}}],"model":"text-embedding-3-large"}}"#);
+        assert_eq!(
+            kept(Provider::OpenAi, "/v1/embeddings", &silent),
+            (None, Some(0), [None; 3], Some(130), false)
+        );
+        let path = "/api/v1/embeddings";
+        let stated = r#"{"model":"openai/text-embedding-3-small","usage":{"prompt_tokens":1000,"total_tokens":1000,"cost":0.00002,"is_byok":false}}"#;
+        assert_eq!(
+            kept(Provider::OpenRouter, path, stated),
+            (Some(1000), Some(0), [None; 3], Some(20), false)
+        );
+        let byok = r#"{"model":"google/gemini-embedding-001","usage":{"prompt_tokens":1000,"total_tokens":1000,"cost":0,"is_byok":true,"cost_details":{"upstream_inference_prompt_cost":0.00015,"upstream_inference_completions_cost":0,"upstream_inference_cost":0.00015}}}"#;
+        assert_eq!(kept(Provider::OpenRouter, path, byok).3, Some(150));
+        // Unsaid: the dearest input price, $60 a million; nothing written.
+        let unsaid = r#"{"model":"qwen/qwen3-embedding-8b","usage":{"prompt_tokens":1000,"total_tokens":1000}}"#;
+        let (.., cost, unlisted) = kept(Provider::OpenRouter, path, unsaid);
+        assert_eq!((cost, unlisted), (Some(60_000), true));
+        let local = read_reply("POST", "/v1/embeddings", 3000, openai.as_bytes(), NOW).unwrap();
+        assert_eq!(
+            (local.input, local.output, local.cost),
+            (Some(1_000_000), Some(0), None)
+        );
+    }
+
+    /// A counted call's tokens go back to the session only when it was a
+    /// model call: an embedding is kept as the owner's usage alone.
+    #[test]
+    fn an_embedding_is_kept_but_isnt_the_sessions() {
+        let dir = scratch("embedding-kept");
+        let body =
+            r#"{"model":"text-embedding-3-small","usage":{"prompt_tokens":40,"total_tokens":40}}"#;
+        let mut asked = request("/v1/embeddings");
+        asked.destination = String::from("api.openai.com:443");
+        assert_eq!(count(&dir, &asked, &reply(200, body), NOW), None);
+        let chat = r#"{"model":"gpt-6-luna","usage":{"prompt_tokens":40,"completion_tokens":2}}"#;
+        let mut said = request("/v1/chat/completions");
+        said.destination = String::from("api.openai.com:443");
+        assert_eq!(
+            count(&dir, &said, &reply(200, chat), NOW),
+            Some((Some(40), Some(2)))
+        );
+        let report = report(&dir, NOW, Some("UTC"));
+        let models: Vec<(&str, u32)> = report
+            .models
+            .iter()
+            .map(|model| (model.model.as_str(), model.calls))
+            .collect();
+        assert!(
+            models.contains(&("text-embedding-3-small", 1)),
+            "{models:?}"
+        );
+        assert!(models.contains(&("gpt-6-luna", 1)), "{models:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A call the provider says ran at a dearer tier is priced at its
+    /// dearest listed price, and marked so; one at the standard tier, or
+    /// one that doesn't say, at its own. `OpenRouter` states its own cost.
+    #[test]
+    fn a_dearer_tier_in_the_reply_is_priced_at_the_dearest() {
+        // gpt-6-luna, 100,000 in: $0.01 listed, $6 at the dearest.
+        let reply = |tier: &str| {
+            format!(
+                r#"{{"model":"gpt-6-luna","service_tier":{tier},"usage":{{"prompt_tokens":100000,"completion_tokens":0}}}}"#
+            )
+        };
+        for tier in [r#""priority""#, r#""scale""#, r#""auto""#, "null", "7"] {
+            let (.., cost, unlisted) = kept(Provider::OpenAi, "/v1/chat/completions", &reply(tier));
+            assert_eq!((cost, unlisted), (Some(6_000_000), true), "{tier}");
+        }
+        for tier in [r#""default""#, r#""flex""#] {
+            assert_eq!(
+                kept(Provider::OpenAi, "/v1/chat/completions", &reply(tier)),
+                (Some(100_000), Some(0), [None; 3], Some(10_000), false),
+                "{tier}"
+            );
+        }
+        // One that doesn't say is the standard tier's.
+        let unsaid =
+            r#"{"model":"gpt-6-luna","usage":{"prompt_tokens":100000,"completion_tokens":0}}"#;
+        assert_eq!(
+            kept(Provider::OpenAi, "/v1/chat/completions", unsaid).3,
+            Some(10_000)
+        );
+        // Anthropic says it in its usage: Opus 5.5, 1,000 in at $4.
+        let anthropic = |tier: &str| {
+            format!(
+                r#"{{"model":"claude-opus-5-5","usage":{{"input_tokens":1000,"output_tokens":0,"service_tier":"{tier}"}}}}"#
+            )
+        };
+        assert_eq!(
+            kept(Provider::Anthropic, "/v1/messages", &anthropic("standard")).3,
+            Some(4_000)
+        );
+        let (.., cost, unlisted) =
+            kept(Provider::Anthropic, "/v1/messages", &anthropic("priority"));
+        assert!(unlisted);
+        assert!(cost > Some(4_000), "{cost:?}");
+        // OpenRouter echoes the tier it was asked for, and states its cost.
+        let openrouter = r#"{"model":"openai/gpt-6-luna","service_tier":"auto","usage":{"prompt_tokens":1000,"completion_tokens":0,"cost":0.0001}}"#;
+        assert_eq!(
+            kept(Provider::OpenRouter, "/api/v1/chat/completions", openrouter).3,
+            Some(100)
+        );
+        // A server that charges nothing is priced at nothing, whatever it says.
+        let local = read_reply(
+            "POST",
+            "/v1/chat/completions",
+            0,
+            reply(r#""priority""#).as_bytes(),
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(local.cost, None);
+    }
+
+    /// A call to one of `OpenAI`'s regional hosts is kept at a tenth more
+    /// than its price.
+    #[test]
+    fn a_regional_call_is_kept_at_a_tenth_more() {
+        let dir = scratch("regional");
+        // gpt-6-luna: $0.10 a million in, short of its long price.
+        let body = r#"{"model":"gpt-6-luna","usage":{"input_tokens":100000,"output_tokens":0}}"#;
+        for destination in ["eu.api.openai.com:443", "api.openai.com:443"] {
+            let mut asked = request("/v1/responses");
+            asked.destination = destination.to_owned();
+            assert!(count(&dir, &asked, &reply(200, body), NOW).is_some());
+        }
+        let today = std::fs::read_to_string(dir.join(format!(
+            "{}.jsonl",
+            recent_dates(NOW, Some("UTC"), 1).concat()
+        )))
+        .unwrap();
+        assert!(
+            today.contains(r#""cost":11000}"#) && today.contains(r#""cost":10000}"#),
+            "{today}"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A paid call whose reply says nothing of its usage is priced from
@@ -1477,7 +1706,7 @@ data: {"type":"response.completed","sequence_number":4,"response":{"id":"resp_1"
         for (method, path) in [
             ("GET", "/v1/chat/completions"),
             ("POST", "/v1/messages/count_tokens"),
-            ("POST", "/v1/embeddings"),
+            ("POST", "/v1/embeddings/x"),
             ("POST", "/v1/models"),
         ] {
             assert_eq!(
