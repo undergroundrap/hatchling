@@ -1,5 +1,5 @@
 //! What the broker logs while a test runs `f` on this thread, as the
-//! broker's own subscriber writes it.
+//! broker's own subscriber writes it, but without the time.
 #![allow(
     clippy::redundant_pub_crate,
     reason = "crate-visible on purpose: test modules across the crate share the capture"
@@ -44,10 +44,15 @@ impl std::io::Write for Capture {
 static SUBSCRIBER: Once = Once::new();
 
 /// A subscriber that wants every line, and writes a capturing thread's.
+///
+/// It writes no time. A test reads its log for what was said, never when,
+/// and a time to the microsecond can hold a secret made of digits: a line
+/// logged at `…:23.481516Z` holds the code `481516` (#1014).
 fn everything() -> impl tracing::Subscriber + Send + Sync {
     tracing_subscriber::fmt()
         .with_max_level(tracing::Level::TRACE)
         .with_ansi(false)
+        .without_time()
         .with_writer(|| Capture)
         .finish()
 }
@@ -81,4 +86,20 @@ pub(crate) fn assert_no_forged_line(logged: &str, marker: &str) {
         !logged.lines().any(|line| line.starts_with(marker)),
         "a client forged a log line: {logged}"
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::captured;
+
+    #[test]
+    fn a_captured_line_holds_only_what_was_logged() {
+        let logged = captured(|| tracing::info!(said = "a code", "a line"));
+        assert!(logged.contains("a line"), "the line was captured: {logged}");
+        // No time, nor any other digit the broker didn't log.
+        assert!(
+            !logged.chars().any(|c| c.is_ascii_digit()),
+            "a captured line holds a digit: {logged}"
+        );
+    }
 }
