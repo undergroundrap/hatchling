@@ -31,6 +31,12 @@
 //!   saying, and wrote after the last count, aren't seen. A call never
 //!   sent whole counts nothing, nor one cut off on a server that doesn't
 //!   charge.
+//! - **A harness run's calls** (Claude Code's, Codex's) go to their vendor
+//!   through its relay ([`crate::harness_relay`]), not the egress. The
+//!   relay asks its [`Meter`] before each counted call goes, and counts
+//!   it once its answer has ended ([`relayed`]): from the answer, as a
+//!   reply here is, or, cut off, from what it sent. An answer too large
+//!   to keep is counted from what it sent and its events.
 //!
 //! - **The counts are the server's.** The agent never sees a reply
 //!   before the broker has read it, so it can't change what's counted.
@@ -70,7 +76,7 @@ use std::sync::{Mutex, PoisonError};
 use hatchling_core::conversation::BYTES_PER_TOKEN;
 use hatchling_core::ui::{UsageDay, UsageLimits, UsageModel, UsageReport, UsageSpent};
 use hatchling_egress::{EgressRequest, EgressResponse};
-use hatchling_scheduler::{day_and_month_start, recent_dates};
+use hatchling_scheduler::{Timestamp, day_and_month_start, recent_dates};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -110,9 +116,12 @@ const UNNAMED: &str = "unnamed model";
 /// process.
 static WRITES: Mutex<()> = Mutex::new(());
 
-/// One model call, as kept.
+/// One model call, as kept: a line of its day's file.
+///
+/// A harness run's relay counts one where it serves, in the egress
+/// authority, and the broker keeps it ([`Meter::keep`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-struct Call {
+pub struct Call {
     /// When it was answered, Unix seconds.
     at: i64,
     /// The model, as its server named it.
@@ -199,12 +208,20 @@ pub fn count(
 /// Only a counted call ([`is_counted`]) to a provider that charges is
 /// counted: as what it sent, at a token for every three bytes, and as
 /// writing the `events` its stream had got to, about a token each (an
-/// embedding writes nothing), priced at the model it asked for
+/// embedding writes nothing), or, when its answer doesn't stream, the
+/// most it said it may write, when that's more, since such an answer is
+/// written whole before it's sent; priced at the model it asked for
 /// (`OpenRouter`'s as [`prices::routed`] says). Nothing is kept when `dir`
 /// is empty. The tokens it's counted as reading and writing, when it was a
 /// model call counted, as [`count`] gives them.
 pub fn count_cut(dir: &Path, request: &EgressRequest, events: u64, at: i64) -> Option<(u64, u64)> {
-    let call = cut_call(request, events, at)?;
+    let sent = Sent::of(
+        &request.destination,
+        &request.method,
+        &request.path,
+        &request.body,
+    )?;
+    let call = cut_call(&sent, events, at)?;
     if !dir.as_os_str().is_empty() {
         if let Err(error) = append(dir, &call) {
             tracing::warn!(error = %error, "a model call cut off couldn't be counted");
@@ -215,36 +232,310 @@ pub fn count_cut(dir: &Path, request: &EgressRequest, events: u64, at: i64) -> O
         .flatten()
 }
 
-/// The call `request`, cut off after it was sent whole with its stream at
-/// `events`, is counted as at `at`; `None` when it isn't counted.
-fn cut_call(request: &EgressRequest, events: u64, at: i64) -> Option<Call> {
-    if !is_counted(&request.method, &request.path) {
-        return None;
-    }
-    let provider = prices::provider_of(&request.destination)?;
-    // The model it asked for, which is the one billed: no reply named one.
-    let model = serde_json::from_slice::<Value>(&request.body)
-        .ok()
-        .and_then(|body| body.get("model")?.as_str().map(named))
-        .filter(|model| !model.is_empty())
-        .unwrap_or_else(|| String::from(UNNAMED));
-    let embedding = hatchling_egress::policy::endpoint_path(&request.path).ends_with("/embeddings");
+/// The call `sent`, cut off after it was sent whole with its stream at
+/// `events`, is counted as at `at`; `None` when its provider doesn't
+/// charge. An answer that doesn't stream is written whole before it's
+/// sent, and billed whole: it's counted at the most it may write, when its
+/// request said.
+fn cut_call(sent: &Sent, events: u64, at: i64) -> Option<Call> {
+    prices::provider_of(&sent.destination)?;
+    let output = if sent.streamed {
+        events
+    } else {
+        events.max(sent.most.unwrap_or(0))
+    };
+    Some(Call {
+        cut: true,
+        ..estimated_call(sent, output, at)
+    })
+}
+
+/// Whether `path` asks for embeddings, which write nothing.
+fn is_embedding(path: &str) -> bool {
+    hatchling_egress::policy::endpoint_path(path).ends_with("/embeddings")
+}
+
+/// The call `sent` is counted as at `at` when its answer can't be read:
+/// what it sent, at a token for every three bytes, and `output` tokens
+/// written (an embedding writes nothing), priced at the model it asked
+/// for when its provider charges.
+fn estimated_call(sent: &Sent, output: u64, at: i64) -> Call {
     let used = Used {
-        input: estimated(request.body.len()),
-        output: if embedding { 0 } else { events },
+        input: estimated(sent.bytes),
+        output: if is_embedding(&sent.path) { 0 } else { output },
         ..Used::default()
     };
-    let cost = price(provider, &model, &used);
-    Some(Call {
+    // The model it asked for, which is the one billed: no reply named one.
+    let mut call = Call {
         at,
-        model,
+        model: sent.model.clone().unwrap_or_else(|| String::from(UNNAMED)),
         input: Some(used.input),
         output: Some(used.output),
-        cost: Some(prices::at_destination(&request.destination, cost.micro_usd)),
-        unlisted: cost.unlisted,
-        cut: true,
         ..Call::default()
-    })
+    };
+    if let Some(provider) = prices::provider_of(&sent.destination) {
+        let cost = price(provider, &call.model, &used);
+        call.cost = Some(prices::at_destination(&sent.destination, cost.micro_usd));
+        call.unlisted = cost.unlisted;
+    }
+    call
+}
+
+/// The most a paid call may say it writes, in tokens: past any model's
+/// most, so one that says more is refused rather than counted at it
+/// (WO-066).
+pub const MOST_WRITTEN: u64 = 1 << 20;
+
+/// A counted request as it was sent: where to, how, its body's size in
+/// bytes, the model it asked for, whether its answer streams, the most it
+/// said it may write, and whether it asked for its answer later.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sent {
+    destination: String,
+    method: String,
+    path: String,
+    bytes: usize,
+    model: Option<String>,
+    streamed: bool,
+    most: Option<u64>,
+    misbound: bool,
+    deferred: bool,
+}
+
+/// The fields of a request's body that are read: the model it asks for,
+/// whether its answer streams, and the most it may write, as each API
+/// names it. One that doesn't read as its kind is as if it weren't there.
+#[derive(Deserialize)]
+struct Asking {
+    model: Option<Value>,
+    stream: Option<Value>,
+    max_tokens: Option<Value>,
+    max_completion_tokens: Option<Value>,
+    max_output_tokens: Option<Value>,
+    background: Option<Value>,
+}
+
+impl Sent {
+    /// A request to `destination`, `method` `path`, sent with `body`;
+    /// `None` when it isn't counted ([`is_counted`]).
+    #[must_use]
+    pub fn of(destination: &str, method: &str, path: &str, body: &[u8]) -> Option<Self> {
+        if !is_counted(method, path) {
+            return None;
+        }
+        let parsed = serde_json::from_slice::<Asking>(body).ok();
+        let asking = parsed.as_ref();
+        let model = asking
+            .and_then(|asking| asking.model.as_ref()?.as_str())
+            .map(named)
+            .filter(|model| !model.is_empty());
+        let streamed = asking
+            .and_then(|asking| asking.stream.as_ref()?.as_bool())
+            .unwrap_or(false);
+        let bounds = asking.map_or([None; 3], |asking| {
+            [
+                &asking.max_tokens,
+                &asking.max_completion_tokens,
+                &asking.max_output_tokens,
+            ]
+            .map(|most| most.as_ref().filter(|most| !most.is_null()))
+        });
+        // The largest, should it say more than one. One that isn't a whole
+        // number of tokens is none this reads, though a vendor might.
+        let most = bounds
+            .iter()
+            .flatten()
+            .filter_map(|most| most.as_u64())
+            .max();
+        let misbound = bounds.iter().flatten().any(|most| most.as_u64().is_none());
+        // Anything but no, as the vendor might read it.
+        let deferred = asking
+            .and_then(|asking| asking.background.as_ref())
+            .is_some_and(|background| *background != Value::Bool(false));
+        Some(Self {
+            destination: destination.to_owned(),
+            method: method.to_owned(),
+            path: path.to_owned(),
+            bytes: body.len(),
+            model,
+            streamed,
+            most,
+            misbound,
+            deferred,
+        })
+    }
+
+    /// Whether its answer streams.
+    #[must_use]
+    pub const fn streamed(&self) -> bool {
+        self.streamed
+    }
+
+    /// Why the call couldn't be counted, when it couldn't (WO-066): it
+    /// asks for its answer later (`background`), which nothing here reads;
+    /// or, to a provider that charges, it says it may write more than
+    /// [`MOST_WRITTEN`], or its answer doesn't stream and it doesn't say
+    /// the most it may write, so nothing would say what it was billed were
+    /// it cut off. An embedding writes nothing.
+    #[must_use]
+    pub fn uncountable(&self) -> Option<&'static str> {
+        if self.deferred {
+            return Some(
+                "the relay can't count a model call whose answer comes later (background)",
+            );
+        }
+        if self.misbound {
+            return Some("a model call's most it may write (max_tokens) must be a whole number");
+        }
+        let paid = prices::provider_of(&self.destination).is_some() && !is_embedding(&self.path);
+        match self.most {
+            Some(most) if paid && most > MOST_WRITTEN => {
+                Some("a paid model call may say it writes at most 1048576 tokens")
+            }
+            None if paid && !self.streamed => Some(
+                "a paid model call whose answer doesn't stream must say the most it may write (max_tokens)",
+            ),
+            _ => None,
+        }
+    }
+}
+
+/// How a call's answer ended, as a harness run's relay saw it (WO-066).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Answer<'a> {
+    /// It came whole, with `status`: its `body` as passed on, or `None`
+    /// when it was too large to keep; its `length` in bytes, and the
+    /// `events` its stream carried.
+    Whole {
+        /// Its status.
+        status: u16,
+        /// Its body, when it was kept.
+        body: Option<&'a [u8]>,
+        /// Its body's length, in bytes.
+        length: usize,
+        /// Its stream's events.
+        events: u64,
+    },
+    /// It was cut off after the request was sent whole, its stream at
+    /// `events`: when its status came, a success.
+    Cut {
+        /// Its stream's events so far.
+        events: u64,
+    },
+}
+
+/// The call `sent` through a harness run's relay comes to, its answer
+/// having ended as `answer`, at `at` (Unix seconds); `None` when it isn't
+/// counted (WO-066).
+///
+/// An answer that came whole with success is read as any reply is
+/// ([`count`]); one too large to keep is counted from what was sent and
+/// its events, about a token each (or its bytes, at a token for every
+/// three, when it carried none). One cut off is counted as [`count_cut`]
+/// counts one, but at the most it said it may write, when that's more
+/// than its events: the CLI decides when its call ends, and nothing here
+/// sees what its model thought without writing, so a call it cuts short
+/// is counted at what it may have been billed. An answer that isn't a
+/// success counts nothing.
+#[must_use]
+pub fn relayed(sent: &Sent, answer: Answer<'_>, at: i64) -> Option<Call> {
+    match answer {
+        Answer::Cut { events } => {
+            cut_call(sent, sent.most.map_or(events, |most| events.max(most)), at)
+        }
+        Answer::Whole { status, .. } if !(200..=299).contains(&status) => None,
+        Answer::Whole {
+            body: Some(body), ..
+        } => {
+            let mut call = read_reply(
+                &Asked {
+                    method: &sent.method,
+                    path: &sent.path,
+                    bytes: sent.bytes,
+                    provider: prices::provider_of(&sent.destination),
+                },
+                body,
+                at,
+            )?;
+            call.cost = call
+                .cost
+                .map(|cost| prices::at_destination(&sent.destination, cost));
+            Some(call)
+        }
+        Answer::Whole {
+            body: None,
+            length,
+            events,
+            ..
+        } => {
+            let output = if events > 0 {
+                events
+            } else {
+                estimated(length)
+            };
+            // Its usage unread, it may have written up to its most.
+            let output = sent.most.map_or(output, |most| output.max(most));
+            Some(estimated_call(sent, output, at))
+        }
+    }
+}
+
+/// What a harness run's relay answers to for each call it counts
+/// (WO-066): the owner's limits, before the call goes, and the usage
+/// ledger, once its answer has ended.
+pub trait Meter: Send + Sync {
+    /// Whether a counted call may go now.
+    ///
+    /// # Errors
+    ///
+    /// What the owner is told, when one of their limits is reached, or
+    /// the limits can't be checked.
+    fn allows(&self) -> Result<(), String>;
+
+    /// Keeps `call`.
+    fn keep(&self, call: Call);
+}
+
+/// The owner's limits and usage ledger in `dir`, for calls to a vendor
+/// that charges when `paid`.
+#[derive(Debug, Clone)]
+pub struct Ledger {
+    dir: PathBuf,
+    paid: bool,
+}
+
+impl Ledger {
+    /// The ledger in `dir`, for a vendor that charges when `paid`.
+    #[must_use]
+    pub const fn new(dir: PathBuf, paid: bool) -> Self {
+        Self { dir, paid }
+    }
+}
+
+impl Meter for Ledger {
+    /// Held to the owner's limits as the broker's egress holds its own
+    /// calls ([`reached`]), on this machine's clock.
+    fn allows(&self) -> Result<(), String> {
+        reached(&self.dir, Timestamp::now().as_second(), self.paid)
+            .map_or(Ok(()), |reached| Err(reached.told()))
+    }
+
+    /// Kept as a call counted here is, on this machine's clock. One
+    /// counted in the egress authority crossed to the broker: its model is
+    /// bounded again here, and it's dated here, so a date from there can't
+    /// put the days kept behind it.
+    fn keep(&self, mut call: Call) {
+        call.at = Timestamp::now().as_second();
+        call.model = Some(named(&call.model))
+            .filter(|model| !model.is_empty())
+            .unwrap_or_else(|| String::from(UNNAMED));
+        if self.dir.as_os_str().is_empty() {
+            return;
+        }
+        if let Err(error) = append(&self.dir, &call) {
+            tracing::warn!(error = %error, "a harness run's model call couldn't be counted");
+        }
+    }
 }
 
 /// Whether a request to `method` `path` is a model call: a turn of the
@@ -1481,10 +1772,8 @@ mod tests {
         // 1,000 tokens.
         let body = format!("{:<3000}", r#"{"model":"claude-opus-5-5","messages":[]}"#);
         let cut_to = |destination: &str, path: &str, body: &str, events: u64| {
-            let mut asked = request(path);
-            asked.destination = destination.to_owned();
-            asked.body = body.as_bytes().to_vec();
-            cut_call(&asked, events, NOW)
+            Sent::of(destination, "POST", path, body.as_bytes())
+                .and_then(|sent| cut_call(&sent, events, NOW))
         };
         let call = cut_to("api.anthropic.com:443", "/v1/messages", &body, 50).unwrap();
         assert_eq!(
@@ -1530,10 +1819,15 @@ mod tests {
             None
         );
         assert_eq!(cut_to("api.openai.com:443", "/v1/models", &body, 5), None);
-        let mut got = request("/v1/messages");
-        got.method = String::from("GET");
-        got.destination = String::from("api.anthropic.com:443");
-        assert_eq!(cut_call(&got, 5, NOW), None);
+        assert_eq!(
+            Sent::of(
+                "api.anthropic.com:443",
+                "GET",
+                "/v1/messages",
+                body.as_bytes()
+            ),
+            None
+        );
         // Kept in the day's file, marked.
         let dir = scratch("cut");
         let mut asked = request("/v1/messages");
@@ -2514,5 +2808,310 @@ data: {"type":"response.completed","sequence_number":4,"response":{"id":"resp_1"
         assert_eq!(none.limits, UsageLimits::default());
         assert_eq!(none.spent, UsageSpent::default());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A harness run's call is counted as its answer ended (WO-066): read
+    /// from its answer when it came whole with success and was kept; from
+    /// what was sent and its events, or its bytes, when too large to keep;
+    /// as cut off when it broke off. An answer that isn't a success counts
+    /// nothing, nor a call to an endpoint that isn't counted.
+    #[test]
+    fn a_relayed_call_is_counted_as_its_answer_ended() {
+        const fn whole(status: u16, body: Option<&[u8]>, length: usize, events: u64) -> Answer<'_> {
+            Answer::Whole {
+                status,
+                body,
+                length,
+                events,
+            }
+        }
+        // claude-opus-5-5: $4 a million in, $20 out; 3,000 bytes sent are
+        // 1,000 tokens.
+        let body = format!("{:<3000}", r#"{"model":"claude-opus-5-5","messages":[]}"#);
+        let anthropic = "api.anthropic.com:443";
+        let sent = Sent::of(anthropic, "POST", "/v1/messages?beta=true", body.as_bytes()).unwrap();
+        for (method, path) in [
+            ("POST", "/v1/messages/count_tokens"),
+            ("GET", "/v1/models"),
+            ("GET", "/v1/messages"),
+        ] {
+            assert_eq!(
+                Sent::of(anthropic, method, path, body.as_bytes()),
+                None,
+                "{method} {path}"
+            );
+        }
+        let reply =
+            br#"{"model":"claude-opus-5-5","usage":{"input_tokens":1000,"output_tokens":50}}"#;
+        let read = relayed(&sent, whole(200, Some(reply), reply.len(), 0), NOW).unwrap();
+        assert_eq!(
+            (read.at, read.model.as_str(), read.input, read.output),
+            (NOW, "claude-opus-5-5", Some(1_000), Some(50))
+        );
+        assert_eq!((read.cost, read.cut), (Some(5_000), false));
+        assert!(relayed(&sent, whole(299, Some(reply), reply.len(), 0), NOW).is_some());
+        for status in [199, 300, 429, 529] {
+            assert_eq!(
+                relayed(&sent, whole(status, Some(reply), reply.len(), 0), NOW),
+                None,
+                "{status}"
+            );
+        }
+        // Too large to keep: from what was sent, and its events, or, with
+        // none, its bytes.
+        let large = relayed(&sent, whole(200, None, 3_000_000, 40), NOW).unwrap();
+        assert_eq!(
+            (large.model.as_str(), large.input, large.output),
+            ("claude-opus-5-5", Some(1_000), Some(40))
+        );
+        assert_eq!((large.cost, large.cut), (Some(4_800), false));
+        let quiet = relayed(&sent, whole(200, None, 3_000, 0), NOW).unwrap();
+        assert_eq!(quiet.output, Some(1_000));
+        // Cut off: as a call cut off in the egress is counted.
+        let cut = relayed(&sent, Answer::Cut { events: 50 }, NOW).unwrap();
+        assert_eq!(
+            (cut.input, cut.output, cut.cost, cut.cut),
+            (Some(1_000), Some(50), Some(5_000), true)
+        );
+        // Cut short, it's counted at the most it said it may write.
+        let bounded = Sent::of(
+            anthropic,
+            "POST",
+            "/v1/messages",
+            br#"{"max_tokens":400,"stream":true}"#,
+        )
+        .unwrap();
+        for (events, output) in [(50, 400), (900, 900)] {
+            let cut = relayed(&bounded, Answer::Cut { events }, NOW).unwrap();
+            assert_eq!(cut.output, Some(output), "{events}");
+        }
+        // Too large to keep, the same: its usage was never read.
+        for (events, output) in [(40, 400), (900, 900)] {
+            let large = relayed(&bounded, whole(200, None, 3_000_000, events), NOW).unwrap();
+            assert_eq!(large.output, Some(output), "{events}");
+        }
+        // A local vendor's: counted when answered, at no cost; cut off,
+        // nothing.
+        let local = Sent::of("localhost:11434", "POST", "/v1/messages", body.as_bytes()).unwrap();
+        let answered = relayed(&local, whole(200, Some(reply), reply.len(), 0), NOW).unwrap();
+        assert_eq!((answered.input, answered.cost), (Some(1_000), None));
+        assert_eq!(relayed(&local, Answer::Cut { events: 5 }, NOW), None);
+        let large = relayed(&local, whole(200, None, 30, 0), NOW).unwrap();
+        assert_eq!((large.output, large.cost), (Some(10), None));
+        // A regional host costs a tenth more, however the answer ended.
+        let asked = format!("{:<3000}", r#"{"model":"gpt-6.2-astra","input":"hi"}"#);
+        let abroad = Sent::of(
+            "eu.api.openai.com:443",
+            "POST",
+            "/v1/responses",
+            asked.as_bytes(),
+        );
+        let home = Sent::of(
+            "api.openai.com:443",
+            "POST",
+            "/v1/responses",
+            asked.as_bytes(),
+        );
+        let (abroad, home) = (abroad.unwrap(), home.unwrap());
+        let reply =
+            br#"{"model":"gpt-6.2-astra","usage":{"input_tokens":1000,"output_tokens":50}}"#;
+        for answer in [
+            whole(200, Some(reply), reply.len(), 0),
+            whole(200, None, 3_000, 50),
+            Answer::Cut { events: 50 },
+        ] {
+            let there = relayed(&abroad, answer, NOW).unwrap().cost.unwrap();
+            let here = relayed(&home, answer, NOW).unwrap().cost.unwrap();
+            assert!(here > 0, "{answer:?}");
+            assert_eq!(there, (here * 11).div_ceil(10), "{answer:?}");
+        }
+    }
+
+    /// A harness run's calls are held to the owner's limits and kept in
+    /// the ledger (WO-066); a spend limit holds only a vendor that
+    /// charges. A call that crossed from the egress authority has its
+    /// model bounded here.
+    #[test]
+    fn a_ledger_holds_a_harness_runs_calls_and_keeps_them() {
+        let dir = scratch("ledger");
+        let now = Timestamp::now().as_second();
+        let paid = Ledger::new(dir.clone(), true);
+        assert_eq!(paid.allows(), Ok(()));
+        paid.keep(Call {
+            at: now,
+            model: String::from("claude\u{7}-opus"),
+            input: Some(10),
+            output: Some(5),
+            cost: Some(2_000_000),
+            ..Call::default()
+        });
+        paid.keep(Call {
+            at: now,
+            model: String::from(" \u{1b} "),
+            ..Call::default()
+        });
+        let day = recent_dates(now, Some("UTC"), 1).pop().unwrap();
+        let kept = std::fs::read_to_string(dir.join(format!("{day}.jsonl"))).unwrap();
+        let lines: Vec<&str> = kept.lines().collect();
+        assert_eq!(lines.len(), 2, "{kept}");
+        let (first, second) = (lines.first().unwrap(), lines.get(1).unwrap());
+        assert!(
+            first.contains(r#""model":"claude-opus","in":10,"out":5"#),
+            "{kept}"
+        );
+        assert!(second.contains(r#""model":"unnamed model""#), "{kept}");
+        set_limits(&dir, &spending(Some(1_000_000), None)).unwrap();
+        let told = paid.allows().unwrap_err();
+        assert!(told.contains("spend limit"), "{told}");
+        assert_eq!(Ledger::new(dir.clone(), false).allows(), Ok(()));
+        set_limits(&dir, &limited(Some(15), None)).unwrap();
+        let told = Ledger::new(dir.clone(), false).allows().unwrap_err();
+        assert!(told.contains("tokens"), "{told}");
+        // A date from elsewhere: kept on this machine's clock, so it can't
+        // put the days kept behind it.
+        paid.keep(Call {
+            at: now + 400 * 86_400,
+            ..Call::default()
+        });
+        let kept = std::fs::read_to_string(dir.join(format!("{day}.jsonl"))).unwrap();
+        assert_eq!(kept.lines().count(), 3, "{kept}");
+        // No ledger: nothing held, nothing kept.
+        let none = Ledger::new(PathBuf::new(), true);
+        assert_eq!(none.allows(), Ok(()));
+        none.keep(Call::default());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A counted request says whether its answer streams, and the most it
+    /// may write, whichever name its API gives that: the largest, when it
+    /// gives more than one. Cut off, one that streams is counted at its
+    /// events; one that doesn't, at that most, or its events, when more.
+    /// One that can't be counted says why: its answer asked for later, or,
+    /// to a provider that charges, a most past [`MOST_WRITTEN`], or none
+    /// when it doesn't stream (WO-066).
+    #[test]
+    fn a_sent_call_says_whether_it_streams_and_the_most_it_may_write() {
+        let anthropic = "api.anthropic.com:443";
+        let openai = "api.openai.com:443";
+        let sent = |destination: &str, path: &str, body: &str| {
+            Sent::of(destination, "POST", path, body.as_bytes()).unwrap()
+        };
+        let streamed = sent(
+            anthropic,
+            "/v1/messages",
+            r#"{"model":"claude-opus-5-5","stream":true}"#,
+        );
+        assert_eq!(
+            (streamed.streamed(), streamed.most, streamed.uncountable()),
+            (true, None, None)
+        );
+        assert_eq!(streamed.model.as_deref(), Some("claude-opus-5-5"));
+        let bounded = sent(
+            anthropic,
+            "/v1/messages",
+            r#"{"max_tokens":64,"stream":false}"#,
+        );
+        assert_eq!(
+            (bounded.streamed(), bounded.most, bounded.uncountable()),
+            (false, Some(64), None)
+        );
+        let both = sent(
+            openai,
+            "/v1/chat/completions",
+            r#"{"max_tokens":8,"max_completion_tokens":900}"#,
+        );
+        assert_eq!(both.most, Some(900));
+        let first = sent(
+            openai,
+            "/v1/chat/completions",
+            r#"{"max_tokens":900,"max_completion_tokens":8}"#,
+        );
+        assert_eq!(first.most, Some(900));
+        let responses = sent(openai, "/v1/responses", r#"{"max_output_tokens":30}"#);
+        assert_eq!(responses.most, Some(30));
+        for body in [
+            r#"{"model":"claude-opus-5-5"}"#,
+            r#"{"max_tokens":-1}"#,
+            r#"{"max_tokens":"64"}"#,
+            r#"{"stream":"true"}"#,
+            "not json",
+        ] {
+            let unread = sent(anthropic, "/v1/messages", body);
+            assert!(
+                !unread.streamed() && unread.most.is_none() && unread.uncountable().is_some(),
+                "{body}"
+            );
+        }
+        assert_eq!(
+            sent("localhost:11434", "/v1/messages", "{}").uncountable(),
+            None
+        );
+        assert_eq!(
+            sent(openai, "/v1/embeddings", r#"{"input":"hi"}"#).uncountable(),
+            None
+        );
+        assert!(sent(openai, "/v1/responses", "{}").uncountable().is_some());
+        let cut = |sent: &Sent, events| cut_call(sent, events, NOW).unwrap().output;
+        assert_eq!(cut(&streamed, 7), Some(7));
+        assert_eq!(cut(&bounded, 7), Some(64));
+        assert_eq!(cut(&bounded, 100), Some(100));
+        assert_eq!(cut(&sent(anthropic, "/v1/messages", "{}"), 5), Some(5));
+    }
+
+    /// A call the relay can't count says why (WO-066): its answer asked
+    /// for later, wherever it goes; a most that isn't a whole number of
+    /// tokens; or, to a provider that charges, a most past [`MOST_WRITTEN`].
+    #[test]
+    fn a_call_that_cant_be_counted_says_why() {
+        let anthropic = "api.anthropic.com:443";
+        let openai = "api.openai.com:443";
+        let sent = |destination: &str, path: &str, body: &str| {
+            Sent::of(destination, "POST", path, body.as_bytes()).unwrap()
+        };
+        // Its answer later: nothing here would read it, wherever it goes.
+        for body in [
+            r#"{"background":true,"stream":true}"#,
+            r#"{"background":"yes","max_output_tokens":9}"#,
+        ] {
+            let later = sent("localhost:11434", "/v1/responses", body);
+            assert!(later.uncountable().is_some(), "{body}");
+        }
+        let now = sent(
+            openai,
+            "/v1/responses",
+            r#"{"background":false,"stream":true}"#,
+        );
+        assert_eq!(now.uncountable(), None);
+        // A most past any model's: refused, not counted at.
+        let most = format!(r#"{{"max_tokens":{MOST_WRITTEN},"stream":true}}"#);
+        assert_eq!(sent(anthropic, "/v1/messages", &most).uncountable(), None);
+        let past = format!(r#"{{"max_tokens":{},"stream":true}}"#, MOST_WRITTEN + 1);
+        assert!(
+            sent(anthropic, "/v1/messages", &past)
+                .uncountable()
+                .is_some()
+        );
+        assert_eq!(
+            sent("localhost:11434", "/v1/messages", &past).uncountable(),
+            None
+        );
+        assert_eq!(MOST_WRITTEN, 1_048_576);
+        // A most that isn't a whole number of tokens isn't taken for none.
+        for body in [
+            r#"{"max_tokens":64000.0,"stream":true}"#,
+            r#"{"max_tokens":"64000","stream":true}"#,
+            r#"{"max_output_tokens":1e6,"stream":true}"#,
+            r#"{"max_completion_tokens":-1,"stream":true}"#,
+            r#"{"max_tokens":8,"max_output_tokens":true,"stream":true}"#,
+        ] {
+            let odd = sent("localhost:11434", "/v1/messages", body);
+            assert!(odd.uncountable().is_some(), "{body}");
+        }
+        let null = sent(
+            anthropic,
+            "/v1/messages",
+            r#"{"max_tokens":null,"max_completion_tokens":8}"#,
+        );
+        assert_eq!((null.most, null.uncountable()), (Some(8), None));
     }
 }

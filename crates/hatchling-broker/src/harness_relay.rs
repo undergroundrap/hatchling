@@ -13,25 +13,39 @@
 //!   vault for this run, which never enters the cell, so a harness that
 //!   sends its key anywhere sends a value that works nowhere else;
 //! - **forwards to the vendor's one destination**, at the addresses pinned
-//!   at startup, and streams the answer back as it arrives.
+//!   at startup, and streams the answer back as it arrives;
+//! - **holds each model call to the owner's usage limits, and counts it**
+//!   (WO-066): before a counted call ([`crate::usage::is_counted`]) goes,
+//!   it asks the run's [`Meter`], the broker, which checks the owner's
+//!   limits as it checks its own egress's calls, and refuses it with a
+//!   403 once one is reached. Once its answer has ended, the call is
+//!   counted ([`crate::usage::relayed`]). When the run ends, the calls
+//!   still in flight are cut, since nobody will read their answers, and
+//!   each is counted as cut off.
 //!
 //! This is a carve-out from the egress confirmation rails, decided in
 //! a CLI makes hundreds of calls to one API per task, so they are
 //! not confirmed one by one. They go to its vendor's API host and nowhere
 //! else, and each run's count is in its `harness_run` activity event.
 
+use std::collections::BTreeMap;
 use std::io::{BufRead as _, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::os::unix::net::UnixListener;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use hatchling_egress::events::EventCount;
+use hatchling_egress::relay::Upstream;
 use hatchling_egress::scrub::{Scrubber, is_identity, scrub_text};
 use hatchling_egress::{Allowlist, TlsClient};
+use hatchling_scheduler::Timestamp;
 use subtle::ConstantTimeEq as _;
 use zeroize::Zeroizing;
+
+use crate::usage::{self, Meter};
 
 /// The port of a harness cell's relay, on its own loopback: each cell has
 /// its own network, so one fixed port serves every run.
@@ -61,6 +75,20 @@ const MAX_LIVE: u32 = 16;
 const MAX_HELD_BYTES: usize = 67_108_864;
 /// How often the accept loop looks at its deadline and stop flag.
 const POLL: Duration = Duration::from_millis(20);
+
+/// The most of one answer kept to count its call (WO-066): past it, the
+/// call is counted from what it sent and its events.
+const MAX_KEPT_BYTES: usize = 8 << 20;
+
+/// The most the taps of a run's calls keep between them, to count them
+/// (WO-066): an answer past it is counted from its length and its events.
+const MAX_TAPPED_BYTES: usize = 64 << 20;
+
+/// The most interim (`1xx`) heads read before an answer's own.
+const MAX_INTERIM: usize = 8;
+
+/// The longest a run's end waits for its calls, once cut, to be counted.
+const CUT_WAIT: Duration = Duration::from_secs(5);
 
 /// The two vendor APIs the relay speaks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -145,8 +173,7 @@ pub struct RelayCount {
 /// A relay serving one run.
 #[derive(Debug)]
 pub struct Relay {
-    stop: Arc<AtomicBool>,
-    counts: Arc<(AtomicU32, AtomicU32)>,
+    context: Arc<Context>,
     serving: Option<JoinHandle<Result<(), String>>>,
 }
 
@@ -154,58 +181,58 @@ impl Relay {
     /// Starts the relay for one run: it waits on `handoff` for the cell's
     /// listener, then serves it until [`Relay::finish`] or `deadline`.
     /// `surrogate` is what the cell holds; `key` is the vendor key.
+    /// `meter` holds the run's model calls to the owner's limits, and
+    /// keeps them.
     #[must_use]
     pub fn start(
         handoff: UnixListener,
         vendor: Vendor,
         surrogate: Zeroizing<String>,
         key: Zeroizing<String>,
+        meter: Arc<dyn Meter>,
         deadline: Instant,
     ) -> Self {
-        let stop = Arc::new(AtomicBool::new(false));
-        let counts = Arc::new((AtomicU32::new(0), AtomicU32::new(0)));
-        let context = Arc::new(Context {
-            vendor,
-            surrogate,
-            key,
-            counts: Arc::clone(&counts),
-            live: AtomicU32::new(0),
-            held: AtomicUsize::new(0),
-        });
-        let flag = Arc::clone(&stop);
+        let context = Arc::new(Context::new(vendor, surrogate, key, meter));
+        let serves = Arc::clone(&context);
         let serving = std::thread::spawn(move || {
             let listener = receive(
                 &handoff,
                 deadline.min(Instant::now() + HANDOFF_TIMEOUT),
-                &flag,
+                &serves.stop,
             )?;
-            serve(&listener, &context, deadline, &flag);
+            serve(&listener, &serves, deadline);
             Ok(())
         });
         Self {
-            stop,
-            counts,
+            context,
             serving: Some(serving),
         }
     }
 
-    /// Stops the relay and reports what it did. A connection still open
-    /// ends on its own bounds.
+    /// Stops the relay and reports what it did, once the run has ended.
+    ///
+    /// No call goes after it, and the calls still in flight are cut:
+    /// nobody will read their answers. Each is counted as cut off
+    /// (WO-066), within [`CUT_WAIT`], before the count is told.
     pub fn finish(mut self) -> (RelayCount, Option<String>) {
-        self.stop.store(true, Ordering::SeqCst);
+        self.context.end();
         let problem = self
             .serving
             .take()
             .and_then(|serving| serving.join().ok())
             .and_then(Result::err);
+        let until = Instant::now() + CUT_WAIT;
+        while self.context.live.load(Ordering::SeqCst) > 0 && Instant::now() < until {
+            std::thread::sleep(POLL);
+        }
         (self.count(), problem)
     }
 
     /// The counts so far.
     fn count(&self) -> RelayCount {
         RelayCount {
-            forwarded: self.counts.0.load(Ordering::SeqCst),
-            refused: self.counts.1.load(Ordering::SeqCst),
+            forwarded: self.context.counts.0.load(Ordering::SeqCst),
+            refused: self.context.counts.1.load(Ordering::SeqCst),
         }
     }
 }
@@ -236,8 +263,10 @@ impl RunRelay {
 }
 
 impl Drop for Relay {
+    /// Unfinished, it ends its run as finishing does: its calls in flight
+    /// are cut.
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
+        self.context.end();
     }
 }
 
@@ -251,6 +280,19 @@ struct Context {
     live: AtomicU32,
     /// Request-body bytes the run's connections hold now (see [`Share`]).
     held: AtomicUsize,
+    /// Answer bytes the run's taps keep now, to count their calls (see
+    /// [`Tap`]).
+    tapped: AtomicUsize,
+    /// Holds the run's counted calls to the owner's limits, and keeps
+    /// them (WO-066).
+    meter: Arc<dyn Meter>,
+    /// Set once the run has ended: no call goes after it.
+    stop: AtomicBool,
+    /// The upstream and client connections of the calls in flight, by
+    /// number, so the run's end can cut them.
+    upstreams: Mutex<BTreeMap<u64, [TcpStream; 2]>>,
+    /// The next call's number.
+    next: AtomicU64,
 }
 
 impl std::fmt::Debug for Context {
@@ -262,7 +304,94 @@ impl std::fmt::Debug for Context {
             .field("counts", &self.counts)
             .field("live", &self.live)
             .field("held", &self.held)
-            .finish()
+            .field("tapped", &self.tapped)
+            .field("stop", &self.stop)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Context {
+    /// A run's context: its vendor, the surrogate its cell holds, the
+    /// vendor key, and its meter.
+    fn new(
+        vendor: Vendor,
+        surrogate: Zeroizing<String>,
+        key: Zeroizing<String>,
+        meter: Arc<dyn Meter>,
+    ) -> Self {
+        Self {
+            vendor,
+            surrogate,
+            key,
+            counts: Arc::new((AtomicU32::new(0), AtomicU32::new(0))),
+            live: AtomicU32::new(0),
+            held: AtomicUsize::new(0),
+            tapped: AtomicUsize::new(0),
+            meter,
+            stop: AtomicBool::new(false),
+            upstreams: Mutex::new(BTreeMap::new()),
+            next: AtomicU64::new(0),
+        }
+    }
+
+    /// Puts a call's `upstream`, and its `client`, among the run's calls
+    /// in flight, so its end can cut them: a call it ends is then bounded,
+    /// whichever side it waits on. Refused, and the call isn't sent, once
+    /// the run has ended, or when it couldn't be cut.
+    fn in_flight(&self, upstream: &Upstream, client: &TcpStream) -> Result<InFlight<'_>, Refusal> {
+        let sockets = upstream
+            .socket()
+            .and_then(|upstream| client.try_clone().map(|client| [upstream, client]))
+            .map_err(|error| {
+                tracing::warn!(%error, "a relayed call couldn't be made cuttable");
+                (502, "the vendor could not be reached")
+            })?;
+        let number = self.next.fetch_add(1, Ordering::SeqCst);
+        // The run's end sets its stop and cuts under this lock: a call is
+        // either here to be cut, or sees the stop and isn't sent.
+        let mut upstreams = self
+            .upstreams
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if self.stop.load(Ordering::SeqCst) {
+            return Err((503, "the run has ended"));
+        }
+        upstreams.insert(number, sockets);
+        drop(upstreams);
+        Ok(InFlight {
+            context: self,
+            number,
+        })
+    }
+
+    /// Ends the run: no call goes after it, and those in flight are cut,
+    /// upstream and client.
+    fn end(&self) {
+        let upstreams = self
+            .upstreams
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.stop.store(true, Ordering::SeqCst);
+        for socket in upstreams.values().flatten() {
+            let _ = socket.shutdown(Shutdown::Both);
+        }
+        drop(upstreams);
+    }
+}
+
+/// A call's upstream among its run's in flight, taken out when dropped.
+struct InFlight<'a> {
+    context: &'a Context,
+    number: u64,
+}
+
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        self.context
+            .upstreams
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.number);
     }
 }
 
@@ -276,27 +405,39 @@ impl Drop for Live {
     }
 }
 
-/// A connection's share of its run's [`MAX_HELD_BYTES`]: what it holds of
-/// a request body, given back when it's dropped.
+/// A connection's share of a budget of its run's: of [`MAX_HELD_BYTES`],
+/// what it holds of a request body, or of [`MAX_TAPPED_BYTES`], what its
+/// tap keeps of an answer; given back when it's dropped.
 struct Share<'a> {
     held: &'a AtomicUsize,
+    most: usize,
     bytes: usize,
 }
 
 impl<'a> Share<'a> {
-    /// A share of nothing yet, of the run's `held`.
+    /// A share of nothing yet, of the run's `held`, within
+    /// [`MAX_HELD_BYTES`].
     const fn new(held: &'a AtomicUsize) -> Self {
-        Self { held, bytes: 0 }
+        Self::within(held, MAX_HELD_BYTES)
+    }
+
+    /// A share of nothing yet, of the run's `held`, within `most`.
+    const fn within(held: &'a AtomicUsize, most: usize) -> Self {
+        Self {
+            held,
+            most,
+            bytes: 0,
+        }
     }
 
     /// Takes `more` bytes of the run's budget, or refuses, taking
-    /// nothing, if the run's connections would hold more than
-    /// [`MAX_HELD_BYTES`] between them.
+    /// nothing, if the run's connections would hold more than its most
+    /// between them.
     fn grow(&mut self, more: usize) -> Result<(), Refusal> {
+        let most = self.most;
         self.held
             .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |held| {
-                held.checked_add(more)
-                    .filter(|total| *total <= MAX_HELD_BYTES)
+                held.checked_add(more).filter(|total| *total <= most)
             })
             .map_err(|_| (503, "the run's requests hold too much at once"))?;
         self.bytes += more;
@@ -307,6 +448,82 @@ impl<'a> Share<'a> {
 impl Drop for Share<'_> {
     fn drop(&mut self) {
         self.held.fetch_sub(self.bytes, Ordering::SeqCst);
+    }
+}
+
+/// Counts nothing it's told: a tap's events are read when its answer ends.
+const fn unreported(_: u64) {}
+
+/// What the relay keeps of a counted call's answer, to count the call
+/// (WO-066): its status, its body as passed on, within [`MAX_KEPT_BYTES`]
+/// and the run's [`MAX_TAPPED_BYTES`], its length, and its events.
+struct Tap<'a> {
+    status: Option<u16>,
+    /// The body so far, while it's kept.
+    kept: Option<Vec<u8>>,
+    share: Share<'a>,
+    length: usize,
+    events: EventCount<'static>,
+    /// Whether the answer was read to its end, whatever its client did.
+    read_whole: bool,
+}
+
+impl<'a> Tap<'a> {
+    /// A tap that keeps an answer's body, out of the run's `tapped`, when
+    /// its call is `counted`.
+    fn new(counted: bool, tapped: &'a AtomicUsize) -> Self {
+        Self {
+            status: None,
+            kept: counted.then(Vec::new),
+            share: Share::within(tapped, MAX_TAPPED_BYTES),
+            length: 0,
+            events: EventCount::new(&unreported),
+            read_whole: false,
+        }
+    }
+
+    /// Reads the answer's status from its status `line`.
+    fn status(&mut self, line: &str) {
+        self.status = status_code(line);
+    }
+
+    /// Reads the next `bytes` of the answer's body, as passed on. What's
+    /// kept grows as a vector grows, and its share is what it takes.
+    fn feed(&mut self, bytes: &[u8]) {
+        self.length = self.length.saturating_add(bytes.len());
+        self.events.feed(bytes);
+        let Some(kept) = &mut self.kept else {
+            return;
+        };
+        let needed = kept.len().saturating_add(bytes.len());
+        if needed > kept.capacity() {
+            let room = needed
+                .max(kept.capacity().saturating_mul(2))
+                .min(MAX_KEPT_BYTES);
+            if needed > MAX_KEPT_BYTES || self.share.grow(room - kept.capacity()).is_err() {
+                // Too large to keep: what was kept goes, and its share.
+                self.kept = None;
+                self.share = Share::within(self.share.held, MAX_TAPPED_BYTES);
+                return;
+            }
+            kept.reserve_exact(room - kept.len());
+        }
+        kept.extend_from_slice(bytes);
+    }
+
+    /// How the answer ended: `whole`, or cut off.
+    fn ended(&self, whole: bool) -> usage::Answer<'_> {
+        match self.status {
+            Some(status) if whole || !(200..=299).contains(&status) => usage::Answer::Whole {
+                status,
+                body: self.kept.as_deref(),
+                length: self.length,
+                events: self.events.events(),
+            },
+            _ => usage::Answer::Cut {
+                events: self.events.events(),
+            },
+        }
     }
 }
 
@@ -348,13 +565,13 @@ pub(crate) fn receive(
     }
 }
 
-/// Serves `listener` until `stop` or `deadline`: each connection on its
-/// own thread, at most [`MAX_LIVE`] at once.
-fn serve(listener: &TcpListener, context: &Arc<Context>, deadline: Instant, stop: &AtomicBool) {
+/// Serves `listener` until the run ends or `deadline`: each connection on
+/// its own thread, at most [`MAX_LIVE`] at once.
+fn serve(listener: &TcpListener, context: &Arc<Context>, deadline: Instant) {
     if listener.set_nonblocking(true).is_err() {
         return;
     }
-    while !stop.load(Ordering::SeqCst) && Instant::now() < deadline {
+    while !context.stop.load(Ordering::SeqCst) && Instant::now() < deadline {
         match listener.accept() {
             Ok((client, _)) => {
                 if context.live.load(Ordering::SeqCst) >= MAX_LIVE {
@@ -426,6 +643,19 @@ fn relay_one(client: &TcpStream, context: &Context) -> bool {
         let _ = answer(client, 403, reason);
         return false;
     }
+    // A counted call is held to the owner's limits before it goes, and
+    // counted once its answer has ended (WO-066).
+    let sent = usage::Sent::of(&vendor.destination, &request.method, &request.target, &body);
+    if sent
+        .as_ref()
+        .is_some_and(|sent| !admitted(client, context, sent))
+    {
+        return false;
+    }
+    if context.stop.load(Ordering::SeqCst) {
+        let _ = answer(client, 503, "the run has ended");
+        return false;
+    }
     let head = upstream_head(&request, body.len(), vendor, &context.key);
     let opened = hatchling_egress::relay::open(
         &vendor.allowlist,
@@ -436,6 +666,13 @@ fn relay_one(client: &TcpStream, context: &Context) -> bool {
     let Ok(mut upstream) = opened else {
         let _ = answer(client, 502, "the vendor could not be reached");
         return false;
+    };
+    let in_flight = match context.in_flight(&upstream, client) {
+        Ok(in_flight) => in_flight,
+        Err((status, reason)) => {
+            let _ = answer(client, status, reason);
+            return false;
+        }
     };
     if upstream
         .write_all(&head)
@@ -450,13 +687,118 @@ fn relay_one(client: &TcpStream, context: &Context) -> bool {
     // before the answer streams, which can take minutes.
     drop(body);
     drop(share);
-    if matches!(
-        stream_back(&mut upstream, client, context.key.as_bytes()),
-        Ok(true)
-    ) {
+    let mut tap = Tap::new(sent.is_some(), &context.tapped);
+    // An answer that doesn't stream is billed whole, however soon the CLI
+    // hangs up: it's read to its end, to count it.
+    let drained = sent.as_ref().is_some_and(|sent| !sent.streamed());
+    let streamed = stream_back(
+        &mut upstream,
+        &mut Sink::new(client, drained),
+        context.key.as_bytes(),
+        &mut tap,
+    );
+    drop(in_flight);
+    if matches!(streamed, Ok(true)) {
         tracing::warn!("the vendor echoed its key; it was scrubbed from the answer");
     }
+    // Read to its end, it's whole, whatever its client did. Otherwise it
+    // was sent whole: an answer that broke off, or ran past its bound, or
+    // was cut at the run's end, was billed all the same.
+    let ended = tap.ended(tap.read_whole);
+    if let Some(call) =
+        sent.and_then(|sent| usage::relayed(&sent, ended, Timestamp::now().as_second()))
+    {
+        context.meter.keep(call);
+    }
     true
+}
+
+/// Whether the counted call `sent` may go; answered here when it may not
+/// (WO-066). One that couldn't be counted is refused
+/// ([`usage::Sent::uncountable`]); any other is held to the owner's
+/// limits.
+fn admitted(client: &TcpStream, context: &Context, sent: &usage::Sent) -> bool {
+    if let Some(reason) = sent.uncountable() {
+        let _ = answer(client, 400, reason);
+        return false;
+    }
+    if let Err(reached) = context.meter.allows() {
+        tracing::info!("a harness's model call refused: the owner's usage limit");
+        let _ = answer(client, 403, &reached);
+        return false;
+    }
+    true
+}
+
+/// Where an answer goes: its client, until it hangs up. One that hangs up
+/// on an answer that's `drained` is let go, and the rest is read all the
+/// same, to count it (WO-066); otherwise the answer stops there.
+struct Sink<'a> {
+    client: &'a TcpStream,
+    drained: bool,
+    gone: bool,
+}
+
+impl<'a> Sink<'a> {
+    /// The answer's way to `client`, `drained` past its hanging up or not.
+    const fn new(client: &'a TcpStream, drained: bool) -> Self {
+        Self {
+            client,
+            drained,
+            gone: false,
+        }
+    }
+
+    /// Passes on `data`, unless the client has gone.
+    fn write_all(&mut self, data: &[u8]) -> std::io::Result<()> {
+        let mut client = self.client;
+        self.passed(|| client.write_all(data))
+    }
+
+    /// Flushes what's passed on, unless the client has gone.
+    fn flush(&mut self) -> std::io::Result<()> {
+        let mut client = self.client;
+        self.passed(|| client.flush())
+    }
+
+    /// `pass`, unless the client has gone; a failure lets it go, when
+    /// the answer is drained.
+    fn passed(&mut self, pass: impl FnOnce() -> std::io::Result<()>) -> std::io::Result<()> {
+        if self.gone {
+            return Ok(());
+        }
+        match pass() {
+            Err(_) if self.drained => {
+                self.gone = true;
+                Ok(())
+            }
+            passed => passed,
+        }
+    }
+}
+
+/// The status code a status `line` says.
+fn status_code(line: &str) -> Option<u16> {
+    line.split(' ').nth(1).and_then(|code| code.parse().ok())
+}
+
+/// The status line of the answer's own head, past at most
+/// [`MAX_INTERIM`] interim (`1xx`) heads, which aren't passed on: the
+/// client asked for none.
+fn final_status(reader: &mut impl std::io::BufRead) -> std::io::Result<String> {
+    for _ in 0..=MAX_INTERIM {
+        let status = read_line(reader).map_err(|_| std::io::Error::other("no status line"))?;
+        if !status_code(&status).is_some_and(|code| (100..=199).contains(&code)) {
+            return Ok(status);
+        }
+        let ended = (0..=MAX_HEADERS)
+            .map(|_| read_line(reader).map(|line| line.is_empty()))
+            .find(|line| !matches!(line, Ok(false)));
+        if !matches!(ended, Some(Ok(true))) {
+            return Err(std::io::Error::other("an interim head that doesn't end"));
+        }
+    }
+    Err(std::io::Error::other("too many interim heads"))
 }
 
 /// A parsed request head.
@@ -719,12 +1061,19 @@ fn upstream_head(
 /// as it streams, through any chunked framing, so a vendor that echoes
 /// the key never hands it to the cell. An answer the scrub can't read,
 /// compressed or in another transfer coding, is refused with a 502.
-/// Whether the key was anywhere in the answer.
-fn stream_back(upstream: &mut impl Read, client: &TcpStream, key: &[u8]) -> std::io::Result<bool> {
+/// `tap` reads the answer's status and its body as passed on. Whether the
+/// key was anywhere in the answer.
+fn stream_back(
+    upstream: &mut impl Read,
+    client: &mut Sink<'_>,
+    key: &[u8],
+    tap: &mut Tap<'_>,
+) -> std::io::Result<bool> {
     let mut reader = BufReader::new(upstream);
     let mut head = Vec::new();
-    let mut status = read_line(&mut reader).map_err(|_| std::io::Error::other("no status line"))?;
+    let mut status = final_status(&mut reader)?;
     let mut found = scrub_text(&mut status, key);
+    tap.status(&status);
     head.extend_from_slice(status.as_bytes());
     head.extend_from_slice(b"\r\n");
     let mut chunked = false;
@@ -733,14 +1082,18 @@ fn stream_back(upstream: &mut impl Read, client: &TcpStream, key: &[u8]) -> std:
             read_line(&mut reader).map_err(|_| std::io::Error::other("no header line"))?;
         if line.is_empty() {
             head.extend_from_slice(b"Connection: close\r\n\r\n");
-            let mut client = client;
             client.write_all(&head)?;
             let mut body = reader.take(MAX_RESPONSE_BYTES);
-            let echoed = if chunked {
-                stream_chunked(&mut body, client, key)?
+            let streamed = if chunked {
+                stream_chunked(&mut body, client, key, tap)
             } else {
-                stream_raw(&mut body, client, key)?
+                stream_raw(&mut body, client, key, tap)
             };
+            // At its bound, what's past it was never read: cut, not whole.
+            if body.limit() == 0 {
+                tap.read_whole = false;
+            }
+            let echoed = streamed?;
             client.flush()?;
             return Ok(found || echoed);
         }
@@ -752,7 +1105,7 @@ fn stream_back(upstream: &mut impl Read, client: &TcpStream, key: &[u8]) -> std:
             || (name == "transfer-encoding" && !value.eq_ignore_ascii_case("chunked"));
         if unreadable {
             let _ = answer(
-                client,
+                client.client,
                 502,
                 "the vendor's answer is encoded so it can't be checked for its key",
             );
@@ -771,9 +1124,14 @@ fn stream_back(upstream: &mut impl Read, client: &TcpStream, key: &[u8]) -> std:
 /// The size of each read of an answer's body.
 const PIECE: usize = 8192;
 
-/// Passes on a body read to its end, scrubbed for `key` as it goes.
-/// Whether the key was in it.
-fn stream_raw(body: &mut impl Read, mut client: &TcpStream, key: &[u8]) -> std::io::Result<bool> {
+/// Passes on a body read to its end, scrubbed for `key` as it goes, and
+/// fed to `tap`. Whether the key was in it.
+fn stream_raw(
+    body: &mut impl Read,
+    client: &mut Sink<'_>,
+    key: &[u8],
+    tap: &mut Tap<'_>,
+) -> std::io::Result<bool> {
     let mut scrubber = Scrubber::new(key);
     let mut piece = [0_u8; PIECE];
     loop {
@@ -783,27 +1141,34 @@ fn stream_raw(body: &mut impl Read, mut client: &TcpStream, key: &[u8]) -> std::
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(error) => return Err(error),
         };
-        client.write_all(&scrubber.push(piece.get(..read).unwrap_or_default()))?;
+        let passed = scrubber.push(piece.get(..read).unwrap_or_default());
+        tap.feed(&passed);
+        client.write_all(&passed)?;
     }
+    tap.read_whole = true;
     let found = scrubber.found();
-    client.write_all(&scrubber.finish())?;
+    let passed = scrubber.finish();
+    tap.feed(&passed);
+    client.write_all(&passed)?;
     Ok(found)
 }
 
 /// Passes on a chunked body: decoded as it arrives, scrubbed for `key`,
 /// and chunked again. A key the vendor split across chunks is put back
 /// together before the scrub, as the client would put it together.
-/// Trailers are dropped. Whether the key was in it.
+/// Trailers are dropped. What's passed on is fed to `tap`, without its
+/// framing. Whether the key was in it.
 fn stream_chunked(
     body: &mut impl Read,
-    mut client: &TcpStream,
+    client: &mut Sink<'_>,
     key: &[u8],
+    tap: &mut Tap<'_>,
 ) -> std::io::Result<bool> {
-    fn chunk(client: &mut &TcpStream, data: &[u8]) -> std::io::Result<()> {
+    fn chunk(client: &mut Sink<'_>, data: &[u8]) -> std::io::Result<()> {
         if data.is_empty() {
             return Ok(());
         }
-        write!(client, "{:x}\r\n", data.len())?;
+        client.write_all(format!("{:x}\r\n", data.len()).as_bytes())?;
         client.write_all(data)?;
         client.write_all(b"\r\n")
     }
@@ -829,10 +1194,9 @@ fn stream_chunked(
                 Err(error) => return Err(error),
             };
             left = left.saturating_sub(u64::try_from(read).unwrap_or(u64::MAX));
-            chunk(
-                &mut client,
-                &scrubber.push(piece.get(..read).unwrap_or_default()),
-            )?;
+            let passed = scrubber.push(piece.get(..read).unwrap_or_default());
+            tap.feed(&passed);
+            chunk(client, &passed)?;
         }
         if !read_line(&mut reader).map_err(framing)?.is_empty() {
             return Err(std::io::Error::other(
@@ -843,8 +1207,11 @@ fn stream_chunked(
     // Trailers could carry anything; they aren't passed on.
     for _ in 0..=MAX_HEADERS {
         if read_line(&mut reader).map_err(framing)?.is_empty() {
+            tap.read_whole = true;
             let found = scrubber.found();
-            chunk(&mut client, &scrubber.finish())?;
+            let passed = scrubber.finish();
+            tap.feed(&passed);
+            chunk(client, &passed)?;
             client.write_all(b"0\r\n\r\n")?;
             return Ok(found);
         }
@@ -878,7 +1245,11 @@ fn answer(client: &TcpStream, status: u16, reason: &str) -> std::io::Result<()> 
 }
 
 #[cfg(test)]
-mod tests {
+#[allow(
+    clippy::redundant_pub_crate,
+    reason = "crate-visible on purpose: the egress authority's tests share the test meter"
+)]
+pub(crate) mod tests {
     use std::io::Cursor;
     use std::os::fd::AsFd as _;
     use std::sync::mpsc;
@@ -886,6 +1257,24 @@ mod tests {
     use super::*;
 
     const SOON: Duration = Duration::from_secs(5);
+
+    /// The run's budget of a tap that keeps nothing.
+    static NOWHERE: AtomicUsize = AtomicUsize::new(0);
+
+    fn back(upstream: &mut impl Read, client: &TcpStream, key: &[u8]) -> std::io::Result<bool> {
+        let mut sink = Sink::new(client, false);
+        stream_back(upstream, &mut sink, key, &mut Tap::new(false, &NOWHERE))
+    }
+
+    fn raw(body: &mut impl Read, client: &TcpStream, key: &[u8]) -> std::io::Result<bool> {
+        let mut sink = Sink::new(client, false);
+        stream_raw(body, &mut sink, key, &mut Tap::new(false, &NOWHERE))
+    }
+
+    fn chunked(body: &mut impl Read, client: &TcpStream, key: &[u8]) -> std::io::Result<bool> {
+        let mut sink = Sink::new(client, false);
+        stream_chunked(body, &mut sink, key, &mut Tap::new(false, &NOWHERE))
+    }
 
     /// Both ends of a loopback TCP connection: (client, server).
     fn pair() -> (TcpStream, TcpStream) {
@@ -971,13 +1360,39 @@ mod tests {
     }
 
     fn context(vendor: Vendor) -> Context {
-        Context {
+        metered(vendor, Arc::new(Counting::default()))
+    }
+
+    /// A run's context, its calls held and kept by `meter`.
+    fn metered(vendor: Vendor, meter: Arc<dyn Meter>) -> Context {
+        Context::new(
             vendor,
-            surrogate: Zeroizing::new(String::from("sk-ant-hatchling-cell")),
-            key: Zeroizing::new(String::from("real-vendor-key")),
-            counts: Arc::new((AtomicU32::new(0), AtomicU32::new(0))),
-            live: AtomicU32::new(0),
-            held: AtomicUsize::new(0),
+            Zeroizing::new(String::from("sk-ant-hatchling-cell")),
+            Zeroizing::new(String::from("real-vendor-key")),
+            meter,
+        )
+    }
+
+    /// A meter that refuses with `refusing`, when it's some, and keeps
+    /// each call as its ledger line.
+    #[derive(Default)]
+    pub(crate) struct Counting {
+        pub(crate) refusing: Option<String>,
+        pub(crate) asked: AtomicU32,
+        pub(crate) kept: Mutex<Vec<String>>,
+    }
+
+    impl Meter for Counting {
+        fn allows(&self) -> Result<(), String> {
+            self.asked.fetch_add(1, Ordering::SeqCst);
+            self.refusing.clone().map_or(Ok(()), Err)
+        }
+
+        fn keep(&self, call: usage::Call) {
+            self.kept
+                .lock()
+                .unwrap()
+                .push(serde_json::to_string(&call).unwrap());
         }
     }
 
@@ -985,8 +1400,9 @@ mod tests {
     /// whether it forwarded, and what the client got back.
     fn relay_once(context: &Context, bytes: &[u8]) -> (bool, String) {
         let (mut client, server) = pair();
+        client.set_read_timeout(Some(SOON)).unwrap();
         client.write_all(bytes).unwrap();
-        client.shutdown(std::net::Shutdown::Write).unwrap();
+        client.shutdown(Shutdown::Write).unwrap();
         let forwarded = relay_one(&server, context);
         drop(server);
         let mut answer = String::new();
@@ -1342,7 +1758,7 @@ mod tests {
             b"HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nKeep-Alive: 5\r\nX-A: 1\r\n\r\nbody"
                 .to_vec(),
         );
-        stream_back(&mut upstream, &server, b"real-vendor-key").unwrap();
+        back(&mut upstream, &server, b"real-vendor-key").unwrap();
         drop(server);
         let mut got = String::new();
         client.read_to_string(&mut got).unwrap();
@@ -1351,9 +1767,9 @@ mod tests {
             "HTTP/1.1 200 OK\r\nX-A: 1\r\nConnection: close\r\n\r\nbody"
         );
         let (_client, server) = pair();
-        assert!(stream_back(&mut Cursor::new(b"".to_vec()), &server, b"k").is_err());
+        assert!(back(&mut Cursor::new(b"".to_vec()), &server, b"k").is_err());
         assert!(
-            stream_back(
+            back(
                 &mut Cursor::new(b"HTTP/1.1 200 OK\r\nX: 1".to_vec()),
                 &server,
                 b"k"
@@ -1393,7 +1809,7 @@ mod tests {
     /// that sends `bytes`, with `key` as the vendor key.
     fn streamed(bytes: &[u8], key: &[u8]) -> (std::io::Result<bool>, Vec<u8>) {
         let (mut client, server) = pair();
-        let result = stream_back(&mut Cursor::new(bytes.to_vec()), &server, key);
+        let result = back(&mut Cursor::new(bytes.to_vec()), &server, key);
         drop(server);
         let mut got = Vec::new();
         client.read_to_end(&mut got).unwrap();
@@ -1426,7 +1842,7 @@ mod tests {
     fn a_body_streams_scrubbed_and_says_whether_the_key_was_in_it() {
         let raw = |steps: Vec<std::io::Result<Vec<u8>>>| {
             let (mut client, server) = pair();
-            let found = stream_raw(&mut Scripted(steps.into()), &server, b"key");
+            let found = raw(&mut Scripted(steps.into()), &server, b"key");
             drop(server);
             let mut got = Vec::new();
             client.read_to_end(&mut got).unwrap();
@@ -1453,7 +1869,7 @@ mod tests {
 
         let chunked = |steps: Vec<std::io::Result<Vec<u8>>>| {
             let (mut client, server) = pair();
-            let found = stream_chunked(&mut Scripted(steps.into()), &server, b"key");
+            let found = chunked(&mut Scripted(steps.into()), &server, b"key");
             drop(server);
             let mut got = Vec::new();
             client.read_to_end(&mut got).unwrap();
@@ -1655,7 +2071,7 @@ mod tests {
             }
             bytes.extend_from_slice(b"\r\n");
             let (_client, server) = pair();
-            stream_back(&mut Cursor::new(bytes), &server, b"k")
+            back(&mut Cursor::new(bytes), &server, b"k")
         };
         assert!(answer(MAX_HEADERS).is_ok());
         assert!(answer(MAX_HEADERS + 1).is_err());
@@ -1671,7 +2087,7 @@ mod tests {
             sink.len()
         });
         let mut endless = (&b"HTTP/1.1 200 OK\r\n\r\n"[..]).chain(std::io::repeat(b'x'));
-        stream_back(&mut endless, &server, b"real-vendor-key").unwrap();
+        back(&mut endless, &server, b"real-vendor-key").unwrap();
         drop(server);
         let sent = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".len();
         assert_eq!(
@@ -1773,6 +2189,15 @@ mod tests {
 
     /// A relay started on a fresh handoff socket, and the cell's side.
     fn started(vendor: Vendor, deadline: Instant) -> (Relay, std::path::PathBuf) {
+        started_with(vendor, deadline, Arc::new(Counting::default()))
+    }
+
+    /// [`started`], its calls held and kept by `meter`.
+    fn started_with(
+        vendor: Vendor,
+        deadline: Instant,
+        meter: Arc<dyn Meter>,
+    ) -> (Relay, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!(
             "hatchling-relay-test-{}-{:?}",
             std::process::id(),
@@ -1787,6 +2212,7 @@ mod tests {
             vendor,
             Zeroizing::new(String::from("sk-ant-hatchling-cell")),
             Zeroizing::new(String::from("real-vendor-key")),
+            meter,
             deadline,
         );
         (relay, path)
@@ -1810,8 +2236,9 @@ mod tests {
 
     fn ask(port: u16, bytes: &[u8]) -> String {
         let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        client.set_read_timeout(Some(SOON)).unwrap();
         client.write_all(bytes).unwrap();
-        client.shutdown(std::net::Shutdown::Write).unwrap();
+        client.shutdown(Shutdown::Write).unwrap();
         let mut answer = String::new();
         client.read_to_string(&mut answer).unwrap();
         answer
@@ -1963,12 +2390,7 @@ mod tests {
         let broken = TcpListener::from(std::os::fd::OwnedFd::from(stream));
         let context = Arc::new(context(vendor(Wire::OpenAi, 1)));
         bounded(move || {
-            serve(
-                &broken,
-                &context,
-                Instant::now() + Duration::from_secs(20),
-                &AtomicBool::new(false),
-            );
+            serve(&broken, &context, Instant::now() + Duration::from_secs(20));
         });
     }
 
@@ -2039,24 +2461,597 @@ mod tests {
         let context = Arc::new(context(vendor(Wire::OpenAi, 1)));
         let shared = Arc::clone(&context);
         let ((), took) = bounded(move || {
-            serve(
-                &cell,
-                &shared,
-                Instant::now() + Duration::from_millis(200),
-                &AtomicBool::new(false),
-            );
+            serve(&cell, &shared, Instant::now() + Duration::from_millis(200));
         });
         assert!(took >= Duration::from_millis(200));
         let cell = TcpListener::bind("127.0.0.1:0").unwrap();
+        context.end();
         let shared = Arc::clone(&context);
         bounded(move || {
-            serve(
-                &cell,
-                &shared,
-                Instant::now() + Duration::from_secs(20),
-                &AtomicBool::new(true),
-            );
+            serve(&cell, &shared, Instant::now() + Duration::from_secs(20));
         });
         assert_eq!(context.counts.1.load(Ordering::SeqCst), 0);
+    }
+
+    /// A model call, as the cell sends it: Anthropic's messages.
+    const MESSAGE: &[u8] =
+        b"POST /v1/messages HTTP/1.1\r\nx-api-key: sk-ant-hatchling-cell\r\nContent-Length: 2\r\n\r\n{}";
+
+    /// `body` answered with `status`, as a vendor writes it: kept for the
+    /// test's run, as [`mock_vendor`] takes it.
+    fn answered(status: &str, body: &str) -> &'static [u8] {
+        let answer = format!(
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        Box::leak(answer.into_bytes().into_boxed_slice())
+    }
+
+    /// Past the owner's limit, a counted call is refused before it goes,
+    /// in the owner's words (WO-066); counting tokens costs nothing, so it
+    /// isn't asked for.
+    #[test]
+    fn a_counted_call_past_the_owners_limit_is_refused_before_it_goes() {
+        let refusing = Arc::new(Counting {
+            refusing: Some(String::from("You've reached the daily limit you set.")),
+            ..Counting::default()
+        });
+        // Port 1: a call let through would fail to connect, and say 502.
+        let held = metered(vendor(Wire::Anthropic, 1), refusing.clone());
+        let (forwarded, answer) = relay_once(&held, MESSAGE);
+        assert!(!forwarded);
+        assert!(answer.starts_with("HTTP/1.1 403 "), "{answer}");
+        assert!(answer.contains("reached the daily limit"), "{answer}");
+        assert_eq!(refusing.asked.load(Ordering::SeqCst), 1);
+        let (port, got) = mock_vendor(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+        let free = metered(vendor(Wire::Anthropic, port), refusing.clone());
+        let tokens = b"POST /v1/messages/count_tokens HTTP/1.1\r\n\
+                       x-api-key: sk-ant-hatchling-cell\r\nContent-Length: 2\r\n\r\n{}";
+        let (forwarded, answer) = relay_once(&free, tokens);
+        assert!(forwarded, "{answer}");
+        got.recv_timeout(SOON).unwrap();
+        assert_eq!(refusing.asked.load(Ordering::SeqCst), 1);
+        assert!(refusing.kept.lock().unwrap().is_empty());
+    }
+
+    /// A relayed call is counted from its answer once it has ended
+    /// (WO-066), and gives back what it held: its share of the run's
+    /// budget, and its place among the calls in flight. One that isn't a
+    /// success counts nothing.
+    #[test]
+    fn a_relayed_call_is_counted_from_its_answer() {
+        let reply = r#"{"model":"claude-opus-5-5","usage":{"input_tokens":7,"output_tokens":3}}"#;
+        let (port, got) = mock_vendor(answered("200 OK", reply));
+        let meter = Arc::new(Counting::default());
+        let context = metered(vendor(Wire::Anthropic, port), meter.clone());
+        let (forwarded, answer) = relay_once(&context, MESSAGE);
+        assert!(forwarded, "{answer}");
+        assert!(answer.ends_with(reply), "{answer}");
+        got.recv_timeout(SOON).unwrap();
+        assert_eq!(meter.asked.load(Ordering::SeqCst), 1);
+        let kept = meter.kept.lock().unwrap().clone();
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        let line = kept.first().unwrap();
+        // A local vendor charges nothing: the tokens alone.
+        assert!(
+            line.ends_with(r#","model":"claude-opus-5-5","in":7,"out":3}"#),
+            "{line}"
+        );
+        assert_eq!(context.held.load(Ordering::SeqCst), 0);
+        assert_eq!(context.tapped.load(Ordering::SeqCst), 0);
+        assert!(context.upstreams.lock().unwrap().is_empty());
+        let (port, got) = mock_vendor(answered("529 Overloaded", reply));
+        let meter = Arc::new(Counting::default());
+        let busy = metered(vendor(Wire::Anthropic, port), meter.clone());
+        let (forwarded, answer) = relay_once(&busy, MESSAGE);
+        assert!(forwarded && answer.starts_with("HTTP/1.1 529 "), "{answer}");
+        got.recv_timeout(SOON).unwrap();
+        assert!(meter.kept.lock().unwrap().is_empty());
+    }
+
+    /// A streamed answer is counted as the stream it passed on, its chunked
+    /// framing aside: one that says nothing of its usage, from what was
+    /// sent and its events.
+    #[test]
+    fn a_streamed_answer_is_counted_from_what_it_passed_on() {
+        let (port, got) = mock_vendor(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n\
+              c\r\ndata: {}\n\nda\r\n8\r\nta: {}\n\n\r\n0\r\n\r\n",
+        );
+        let meter = Arc::new(Counting::default());
+        let context = metered(vendor(Wire::Anthropic, port), meter.clone());
+        let (forwarded, answer) = relay_once(&context, MESSAGE);
+        assert!(forwarded, "{answer}");
+        got.recv_timeout(SOON).unwrap();
+        let kept = meter.kept.lock().unwrap().clone();
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        let line = kept.first().unwrap();
+        assert!(
+            line.ends_with(r#","model":"unnamed model","in":1,"out":2}"#),
+            "{line}"
+        );
+    }
+
+    /// A tap keeps a counted call's answer within its bound and the run's
+    /// budget, and gives its share back once it can't: the call is then
+    /// counted from its length and its events. An answer whose status
+    /// isn't a success stays whole, so it counts nothing, cut off or not;
+    /// one that broke off, or never said its status, is cut.
+    #[test]
+    fn a_tap_keeps_an_answer_within_its_bound_and_the_runs_budget() {
+        const fn whole(body: Option<&[u8]>, length: usize, events: u64) -> usage::Answer<'_> {
+            usage::Answer::Whole {
+                status: 200,
+                body,
+                length,
+                events,
+            }
+        }
+        let held = AtomicUsize::new(0);
+        let mut tap = Tap::new(true, &held);
+        tap.status("HTTP/1.1 200 OK");
+        tap.feed(b"data: 1\n");
+        assert_eq!(held.load(Ordering::SeqCst), 8);
+        assert_eq!(tap.ended(true), whole(Some(&b"data: 1\n"[..]), 8, 1));
+        tap.feed(&vec![b'x'; MAX_KEPT_BYTES - 8]);
+        assert_eq!(held.load(Ordering::SeqCst), MAX_KEPT_BYTES);
+        assert!(matches!(
+            tap.ended(true),
+            usage::Answer::Whole { body: Some(_), .. }
+        ));
+        tap.feed(b"y");
+        assert_eq!(held.load(Ordering::SeqCst), 0, "its share went back");
+        assert_eq!(tap.ended(true), whole(None, MAX_KEPT_BYTES + 1, 1));
+        tap.feed(b"z");
+        assert_eq!(held.load(Ordering::SeqCst), 0);
+        assert_eq!(tap.ended(false), usage::Answer::Cut { events: 1 });
+        for status in [199, 300, 500] {
+            tap.status(&format!("HTTP/1.1 {status} X"));
+            assert!(
+                matches!(tap.ended(false), usage::Answer::Whole { status: said, .. } if said == status),
+                "{status}"
+            );
+        }
+        tap.status("HTTP/1.1 299 X");
+        assert_eq!(tap.ended(false), usage::Answer::Cut { events: 1 });
+        assert_eq!(
+            Tap::new(true, &held).ended(false),
+            usage::Answer::Cut { events: 0 }
+        );
+        // A call that isn't counted keeps nothing.
+        let mut free = Tap::new(false, &held);
+        free.status("HTTP/1.1 200 OK");
+        free.feed(b"abc");
+        assert_eq!(held.load(Ordering::SeqCst), 0);
+        assert_eq!(free.ended(true), whole(None, 3, 0));
+        assert_eq!(MAX_KEPT_BYTES, 8 << 20);
+        assert_eq!(MAX_TAPPED_BYTES, 64 << 20);
+    }
+
+    /// A tap keeps an answer out of its run's own budget for taps, apart
+    /// from its requests': nothing once it's full, and to the byte within
+    /// it. What's kept grows as a vector grows, and its share is what it
+    /// takes.
+    #[test]
+    fn a_taps_share_of_its_runs_budget_is_what_it_takes() {
+        const fn whole(body: Option<&[u8]>, length: usize, events: u64) -> usage::Answer<'_> {
+            usage::Answer::Whole {
+                status: 200,
+                body,
+                length,
+                events,
+            }
+        }
+        // The run's budget, full: nothing is kept.
+        let full = AtomicUsize::new(MAX_TAPPED_BYTES);
+        let mut tap = Tap::new(true, &full);
+        tap.status("HTTP/1.1 200 OK");
+        tap.feed(b"a");
+        assert_eq!(tap.ended(true), whole(None, 1, 0));
+        assert_eq!(full.load(Ordering::SeqCst), MAX_TAPPED_BYTES);
+        // Within one byte of it: kept, its share what it takes.
+        let nearly = AtomicUsize::new(MAX_TAPPED_BYTES - 1);
+        let mut tap = Tap::new(true, &nearly);
+        tap.feed(b"a");
+        assert_eq!(nearly.load(Ordering::SeqCst), MAX_TAPPED_BYTES);
+        drop(tap);
+        assert_eq!(nearly.load(Ordering::SeqCst), MAX_TAPPED_BYTES - 1);
+        // Grown as a vector grows: its share is what it takes.
+        let doubling = AtomicUsize::new(0);
+        let mut tap = Tap::new(true, &doubling);
+        tap.feed(b"12345678");
+        tap.feed(b"9");
+        assert_eq!(doubling.load(Ordering::SeqCst), 16);
+        assert_eq!(tap.kept.as_ref().map(Vec::capacity), Some(16));
+        // Filled to the byte, it doesn't grow.
+        tap.feed(b"abcdefg");
+        assert_eq!(doubling.load(Ordering::SeqCst), 16);
+        assert_eq!(tap.kept.as_ref().map(Vec::capacity), Some(16));
+        tap.feed(&[b'x'; 20]);
+        assert_eq!(doubling.load(Ordering::SeqCst), 36);
+        assert_eq!(tap.kept.as_ref().map(Vec::capacity), Some(36));
+    }
+
+    /// Writes with `write` until it fails, as a write does once its peer's
+    /// reset has come, however late: within [`SOON`].
+    fn until_reset(mut write: impl FnMut() -> std::io::Result<()>) {
+        let deadline = Instant::now() + SOON;
+        while write().is_ok() {
+            assert!(Instant::now() < deadline, "no reset came");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// A client that hangs up is let go from an answer that's drained, and
+    /// the rest goes nowhere; from any other, its failure ends the answer.
+    #[test]
+    fn a_client_that_hangs_up_is_let_go_only_from_a_drained_answer() {
+        let (client, server) = pair();
+        let mut drained = Sink::new(&server, true);
+        drained.write_all(b"here").unwrap();
+        assert!(!drained.gone);
+        drop(client);
+        let piece = [0_u8; PIECE];
+        let mut stopped = Sink::new(&server, false);
+        until_reset(|| stopped.write_all(&piece));
+        assert!(!stopped.gone);
+        assert!((0..64).all(|_| drained.write_all(&piece).is_ok()));
+        assert!(drained.gone);
+        drained.flush().unwrap();
+    }
+
+    /// A CLI that hangs up on an answer that doesn't stream is let go, and
+    /// the answer read to its end all the same, and counted from it: its
+    /// vendor wrote it whole, and bills it whole (WO-066).
+    #[test]
+    fn an_answer_the_cli_hung_up_on_is_counted_whole() {
+        let reply = format!(
+            r#"{{"model":"claude-opus-5-5","usage":{{"input_tokens":7,"output_tokens":3}},"text":"{}"}}"#,
+            "x".repeat(200_000)
+        );
+        let (port, got) = mock_vendor(answered("200 OK", &reply));
+        let meter = Arc::new(Counting::default());
+        let context = metered(vendor(Wire::Anthropic, port), meter.clone());
+        let (mut client, server) = pair();
+        client.write_all(MESSAGE).unwrap();
+        drop(client);
+        assert!(relay_one(&server, &context));
+        got.recv_timeout(SOON).unwrap();
+        let kept = meter.kept.lock().unwrap().clone();
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        let line = kept.first().unwrap();
+        assert!(
+            line.ends_with(r#","model":"claude-opus-5-5","in":7,"out":3}"#),
+            "{line}"
+        );
+        assert_eq!(context.tapped.load(Ordering::SeqCst), 0);
+    }
+
+    /// A paid call whose answer doesn't stream, and says no most it may
+    /// write, is refused before it goes: cut off, nothing would say what it
+    /// was billed (WO-066). Bounded, it's held to the owner's limits.
+    #[test]
+    fn a_paid_call_that_cant_be_counted_if_cut_off_is_refused() {
+        let meter = Arc::new(Counting::default());
+        let mut paid = vendor(Wire::Anthropic, 1);
+        paid.destination = String::from("api.anthropic.com:443");
+        let context = metered(paid, meter.clone());
+        let (forwarded, answer) = relay_once(&context, MESSAGE);
+        assert!(!forwarded);
+        assert!(answer.starts_with("HTTP/1.1 400 "), "{answer}");
+        assert!(answer.contains("the most it may write"), "{answer}");
+        assert_eq!(meter.asked.load(Ordering::SeqCst), 0);
+        // Bounded: asked for, then (not on the allowlist) not reached.
+        let bounded = b"POST /v1/messages HTTP/1.1\r\nx-api-key: sk-ant-hatchling-cell\r\n\
+                        Content-Length: 16\r\n\r\n{\"max_tokens\":8}";
+        let (forwarded, answer) = relay_once(&context, bounded);
+        assert!(!forwarded);
+        assert!(answer.starts_with("HTTP/1.1 502 "), "{answer}");
+        assert_eq!(meter.asked.load(Ordering::SeqCst), 1);
+        // The same on the Responses API, and an answer asked for later.
+        let mut openai = vendor(Wire::OpenAi, 1);
+        openai.destination = String::from("api.openai.com:443");
+        let responses = metered(openai, meter.clone());
+        for body in ["{}", r#"{"background":true,"stream":true}"#] {
+            let call = format!(
+                "POST /v1/responses HTTP/1.1\r\nAuthorization: Bearer sk-ant-hatchling-cell\r\n\
+                 Content-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            let (forwarded, answer) = relay_once(&responses, call.as_bytes());
+            assert!(!forwarded);
+            assert!(answer.starts_with("HTTP/1.1 400 "), "{body}: {answer}");
+        }
+        assert_eq!(meter.asked.load(Ordering::SeqCst), 1);
+    }
+
+    /// An answer read to its end is whole, whatever its client did after:
+    /// its vendor wrote it all, and its usage is in it (WO-066). One that
+    /// broke off isn't.
+    #[test]
+    fn an_answer_read_to_its_end_is_whole_whatever_its_client_did() {
+        let (client, server) = pair();
+        let mut probe = &server;
+        probe.write_all(b"here").unwrap();
+        // Hung up with what it was sent unread: a reset.
+        drop(client);
+        until_reset(|| probe.write_all(&[0_u8; PIECE]));
+        // Shorter than the key, each answer is held back to its end, and
+        // only its last write meets the client gone.
+        let key = b"sk-a-key-longer-than-the-answer";
+        let tapped = AtomicUsize::new(0);
+        let mut tap = Tap::new(true, &tapped);
+        tap.status("HTTP/1.1 200 OK");
+        let mut sink = Sink::new(&server, false);
+        assert!(stream_raw(&mut Cursor::new(b"ok".to_vec()), &mut sink, key, &mut tap).is_err());
+        assert!(tap.read_whole);
+        assert_eq!(
+            tap.ended(tap.read_whole),
+            usage::Answer::Whole {
+                status: 200,
+                body: Some(&b"ok"[..]),
+                length: 2,
+                events: 0
+            }
+        );
+        let mut tap = Tap::new(true, &tapped);
+        let mut whole = Cursor::new(b"2\r\nok\r\n0\r\n\r\n".to_vec());
+        assert!(stream_chunked(&mut whole, &mut sink, key, &mut tap).is_err());
+        assert!(tap.read_whole);
+        let mut tap = Tap::new(true, &tapped);
+        let mut broken = Cursor::new(b"2\r\nok".to_vec());
+        assert!(stream_chunked(&mut broken, &mut sink, key, &mut tap).is_err());
+        assert!(!tap.read_whole);
+    }
+
+    /// A plain answer that runs past its bound is cut there, not whole;
+    /// within it, it's whole.
+    #[test]
+    fn a_plain_answer_past_its_bound_is_cut_there() {
+        let (client, server) = pair();
+        drop(client);
+        let tapped = AtomicUsize::new(0);
+        let mut sink = Sink::new(&server, true);
+        let mut tap = Tap::new(false, &tapped);
+        let mut endless =
+            Cursor::new(b"HTTP/1.1 200 OK\r\n\r\n".to_vec()).chain(std::io::repeat(b'x'));
+        assert!(stream_back(&mut endless, &mut sink, b"k3y", &mut tap).is_ok());
+        assert_eq!(tap.length, usize::try_from(MAX_RESPONSE_BYTES).unwrap());
+        assert!(!tap.read_whole);
+        assert_eq!(tap.ended(tap.read_whole), usage::Answer::Cut { events: 0 });
+        let mut tap = Tap::new(false, &tapped);
+        let mut short = Cursor::new(b"HTTP/1.1 200 OK\r\n\r\nok".to_vec());
+        assert!(stream_back(&mut short, &mut sink, b"k3y", &mut tap).is_ok());
+        assert!(tap.read_whole);
+    }
+
+    /// Finishing waits for the calls still in flight to end, so each is
+    /// counted before the count is told, and no longer than [`CUT_WAIT`]
+    /// for one that doesn't.
+    #[test]
+    fn finishing_waits_for_its_calls_in_flight_within_its_bound() {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let (relay, path) = started(vendor(Wire::Anthropic, 1), deadline);
+        let context = Arc::clone(&relay.context);
+        context.live.fetch_add(1, Ordering::SeqCst);
+        let ending = Arc::clone(&context);
+        let ended = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            ending.live.fetch_sub(1, Ordering::SeqCst);
+        });
+        let since = Instant::now();
+        let _ = relay.finish();
+        let waited = since.elapsed();
+        assert!(
+            waited >= Duration::from_millis(250) && waited < CUT_WAIT,
+            "{waited:?}"
+        );
+        assert_eq!(context.live.load(Ordering::SeqCst), 0);
+        ended.join().unwrap();
+        let (stuck, _) = started(vendor(Wire::Anthropic, 1), deadline);
+        stuck.context.live.fetch_add(1, Ordering::SeqCst);
+        let since = Instant::now();
+        let _ = stuck.finish();
+        let waited = since.elapsed();
+        assert!(waited >= CUT_WAIT && waited < CUT_WAIT + SOON, "{waited:?}");
+        assert_eq!(CUT_WAIT, Duration::from_secs(5));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// A relay dropped unfinished ends its run as finishing does: its
+    /// calls in flight are cut.
+    #[test]
+    fn a_relay_dropped_unfinished_cuts_its_calls_in_flight() {
+        let (relay, path) = started(
+            vendor(Wire::Anthropic, 1),
+            Instant::now() + Duration::from_secs(20),
+        );
+        let context = Arc::clone(&relay.context);
+        let (mut vendor_end, upstream) = pair();
+        let (_client, server) = pair();
+        let in_flight = context
+            .in_flight(&Upstream::Plain(upstream), &server)
+            .unwrap();
+        drop(relay);
+        vendor_end.set_read_timeout(Some(SOON)).unwrap();
+        assert_eq!(vendor_end.read(&mut [0_u8; 1]).unwrap(), 0);
+        drop(in_flight);
+        assert!(context.stop.load(Ordering::SeqCst));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// Interim heads (`1xx`) aren't passed on: the answer's own is, and
+    /// counted. At most [`MAX_INTERIM`] are read past.
+    #[test]
+    fn interim_heads_are_read_past_and_not_passed_on() {
+        let (mut client, server) = pair();
+        let mut upstream = Cursor::new(
+            b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </a>\r\n\r\n\
+              HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+                .to_vec(),
+        );
+        let tapped = AtomicUsize::new(0);
+        let mut tap = Tap::new(true, &tapped);
+        let mut sink = Sink::new(&server, false);
+        assert!(!stream_back(&mut upstream, &mut sink, b"sk-absent-zq", &mut tap).unwrap());
+        assert_eq!(
+            tap.ended(true),
+            usage::Answer::Whole {
+                status: 200,
+                body: Some(&b"ok"[..]),
+                length: 2,
+                events: 0
+            }
+        );
+        drop(server);
+        let mut passed = String::new();
+        client.read_to_string(&mut passed).unwrap();
+        assert!(passed.starts_with("HTTP/1.1 200 OK\r\n"), "{passed}");
+        assert!(
+            !passed.contains("Continue") && !passed.contains("Link"),
+            "{passed}"
+        );
+        let interim = "HTTP/1.1 100 Continue\r\nX: y\r\n\r\n";
+        let most = format!("{}HTTP/1.1 200 OK\r\n", interim.repeat(MAX_INTERIM));
+        assert_eq!(
+            final_status(&mut reader(most.as_bytes())).unwrap(),
+            "HTTP/1.1 200 OK"
+        );
+        let more = format!("{}HTTP/1.1 200 OK\r\n", interim.repeat(MAX_INTERIM + 1));
+        assert!(final_status(&mut reader(more.as_bytes())).is_err());
+        // An interim head that never ends, or breaks off.
+        let endless = format!(
+            "HTTP/1.1 100 Continue\r\n{}",
+            "X: y\r\n".repeat(MAX_HEADERS + 1)
+        );
+        assert!(final_status(&mut reader(endless.as_bytes())).is_err());
+        let longest = format!(
+            "HTTP/1.1 100 Continue\r\n{}\r\nHTTP/1.1 204 No Content\r\n",
+            "X: y\r\n".repeat(MAX_HEADERS)
+        );
+        assert_eq!(
+            final_status(&mut reader(longest.as_bytes())).unwrap(),
+            "HTTP/1.1 204 No Content"
+        );
+        assert!(final_status(&mut reader(b"HTTP/1.1 100 Continue\r\nX: y")).is_err());
+        assert_eq!(
+            final_status(&mut reader(b"HTTP/1.1 200 OK\r\n")).unwrap(),
+            "HTTP/1.1 200 OK"
+        );
+        assert_eq!(status_code("HTTP/1.1 418 Teapot"), Some(418));
+        assert_eq!(status_code("HTTP/1.1"), None);
+    }
+
+    /// The run's end cuts a call in flight at both ends, its client as
+    /// well as its upstream, so a call waiting on either ends; none is
+    /// let in after it.
+    #[test]
+    fn the_runs_end_cuts_a_call_at_both_ends() {
+        let context = context(vendor(Wire::Anthropic, 1));
+        let (mut vendor_end, upstream) = pair();
+        let (mut client, server) = pair();
+        let upstream = Upstream::Plain(upstream);
+        let in_flight = context.in_flight(&upstream, &server).unwrap();
+        context.end();
+        for end in [&mut vendor_end, &mut client] {
+            end.set_read_timeout(Some(SOON)).unwrap();
+            assert_eq!(end.read(&mut [0_u8; 1]).unwrap(), 0);
+        }
+        drop(in_flight);
+        assert!(context.upstreams.lock().unwrap().is_empty());
+        assert_eq!(
+            context.in_flight(&upstream, &server).err(),
+            Some((503, "the run has ended"))
+        );
+    }
+
+    /// Once its run has ended, no call goes: it's refused before it's sent.
+    #[test]
+    fn no_call_goes_once_its_run_has_ended() {
+        let (port, got) = mock_vendor(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+        let context = context(vendor(Wire::Anthropic, port));
+        context.end();
+        let (forwarded, answer) = relay_once(&context, MESSAGE);
+        assert!(!forwarded);
+        assert!(answer.starts_with("HTTP/1.1 503 "), "{answer}");
+        assert!(answer.contains("the run has ended"), "{answer}");
+        assert!(got.recv_timeout(Duration::from_millis(300)).is_err());
+        assert!(context.upstreams.lock().unwrap().is_empty());
+    }
+
+    /// A local vendor that answers its one call's head and first event, then
+    /// holds the answer open: it says when its connection is cut.
+    fn hanging_vendor() -> (u16, mpsc::Receiver<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            stream
+                .set_read_timeout(Some(Duration::from_secs(20)))
+                .unwrap();
+            let mut got = BufReader::new(stream.try_clone().unwrap());
+            loop {
+                let mut line = String::new();
+                if got.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+            }
+            stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n\
+                      31\r\ndata: 1                                        \n\n\r\n",
+                )
+                .unwrap();
+            let mut rest = Vec::new();
+            let _ = got.read_to_end(&mut rest);
+            let _ = tx.send(());
+        });
+        (port, rx)
+    }
+
+    /// When the run ends, its calls in flight are cut, since nobody will
+    /// read their answers, and the relay waits for them before it says
+    /// what it did (WO-066).
+    #[test]
+    fn the_runs_end_cuts_its_calls_in_flight() {
+        let (vendor_port, cut) = hanging_vendor();
+        let meter = Arc::new(Counting::default());
+        let (relay, path) = started_with(
+            vendor(Wire::Anthropic, vendor_port),
+            Instant::now() + Duration::from_secs(20),
+            meter.clone(),
+        );
+        let cell = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = cell.local_addr().unwrap().port();
+        hand_over(&path, &cell);
+        drop(cell);
+        let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        client.set_read_timeout(Some(SOON)).unwrap();
+        client
+            .write_all(b"POST /v1/messages HTTP/1.1\r\nx-api-key: sk-ant-hatchling-cell\r\n\r\n")
+            .unwrap();
+        let mut seen = Vec::new();
+        while !String::from_utf8_lossy(&seen).contains("data: 1") {
+            let mut piece = [0_u8; 256];
+            let read = client.read(&mut piece).unwrap();
+            assert!(read > 0, "{}", String::from_utf8_lossy(&seen));
+            seen.extend_from_slice(piece.get(..read).unwrap_or_default());
+        }
+        let (count, problem) = finish_soon(relay);
+        cut.recv_timeout(SOON)
+            .expect("the vendor's connection was cut");
+        assert_eq!(
+            count,
+            RelayCount {
+                forwarded: 1,
+                refused: 0
+            }
+        );
+        assert_eq!(problem, None);
+        assert_eq!(meter.asked.load(Ordering::SeqCst), 1);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }
