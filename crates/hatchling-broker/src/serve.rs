@@ -1673,7 +1673,9 @@ fn forward_told(
     // stream's events as they come.
     let sent = std::cell::Cell::new(None);
     let forwarded = proxy.forward_watched(peer_uid, request, &|events| {
-        sent.set(Some(sent.get().map_or(events, |seen: u64| seen.max(events))));
+        sent.set(Some(
+            sent.get().map_or(events, |seen: u64| seen.max(events)),
+        ));
         if model_call && events > 0 {
             trail.writing(events);
         }
@@ -4093,8 +4095,16 @@ mod gate_scope_tests {
             .map(|day| std::fs::read_to_string(day.path()).unwrap())
             .collect();
         // 1,000 tokens read, and 50 written at $20 a million: $0.005.
-        assert!(days.contains(r#""in":1000,"out":50,"cost":5000,"cut":true}"#), "{days}");
-        assert_eq!(days.matches(r#""in":1000,"out":0,"cost":4000,"cut":true}"#).count(), 2, "{days}");
+        assert!(
+            days.contains(r#""in":1000,"out":50,"cost":5000,"cut":true}"#),
+            "{days}"
+        );
+        assert_eq!(
+            days.matches(r#""in":1000,"out":0,"cost":4000,"cut":true}"#)
+                .count(),
+            2,
+            "{days}"
+        );
         std::fs::remove_dir_all(&usage).unwrap();
     }
 

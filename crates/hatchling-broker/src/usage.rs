@@ -187,10 +187,12 @@ pub fn count(
     is_model_call(&request.method, &request.path).then_some((call.input, call.output))
 }
 
-/// Counts `request` in the usage directory `dir` at `at` (Unix seconds),
-/// a call sent whole whose answer never came whole: cut off as its run
-/// ended, no answer in time, an answer that broke off or ran past its
-/// bound (WO-066). The provider bills it all the same.
+/// Counts `request`, sent whole and cut off, in the usage directory `dir`
+/// at `at` (Unix seconds).
+///
+/// Its answer never came whole: its run ended, no answer came in time,
+/// or the answer broke off or ran past its bound (WO-066). The provider
+/// bills it all the same.
 ///
 /// Only a counted call ([`is_counted`]) to a provider that charges is
 /// counted: as what it sent, at a token for every three bytes, and as
@@ -1474,7 +1476,10 @@ mod tests {
             (call.model.as_str(), call.input, call.output),
             ("claude-opus-5-5", Some(1_000), Some(50))
         );
-        assert_eq!((call.cost, call.unlisted, call.cut), (Some(5_000), false, true));
+        assert_eq!(
+            (call.cost, call.unlisted, call.cut),
+            (Some(5_000), false, true)
+        );
         // Not sent a byte back: what it read is billed.
         let call = cut_to("api.anthropic.com:443", "/v1/messages", &body, 0).unwrap();
         assert_eq!((call.output, call.cost), (Some(0), Some(4_000)));
@@ -1486,13 +1491,19 @@ mod tests {
         assert_eq!((call.model.as_str(), call.unlisted), (UNNAMED, true));
         // An embedding writes nothing, whatever came; a regional host
         // costs a tenth more.
-        let embed = format!("{:<3000}", r#"{"model":"text-embedding-3-small","input":["a"]}"#);
+        let embed = format!(
+            "{:<3000}",
+            r#"{"model":"text-embedding-3-small","input":["a"]}"#
+        );
         let call = cut_to("api.openai.com:443", "/v1/embeddings", &embed, 9).unwrap();
         assert_eq!((call.output, call.cost), (Some(0), Some(20)));
         let call = cut_to("eu.api.openai.com:443", "/v1/embeddings", &embed, 9).unwrap();
         assert_eq!(call.cost, Some(22));
         // A server that doesn't charge, or a call that isn't counted.
-        assert_eq!(cut_to("localhost:11434", "/v1/chat/completions", &body, 5), None);
+        assert_eq!(
+            cut_to("localhost:11434", "/v1/chat/completions", &body, 5),
+            None
+        );
         assert_eq!(cut_to("api.openai.com:443", "/v1/models", &body, 5), None);
         let mut got = request("/v1/messages");
         got.method = String::from("GET");
@@ -1511,10 +1522,7 @@ mod tests {
         )))
         .unwrap();
         assert_eq!(today.lines().count(), 1, "{today}");
-        assert!(
-            today.contains(r#""cost":5000,"cut":true}"#),
-            "{today}"
-        );
+        assert!(today.contains(r#""cost":5000,"cut":true}"#), "{today}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

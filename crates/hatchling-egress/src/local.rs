@@ -629,7 +629,7 @@ pub(crate) mod tests {
             matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock),
             "a cut forward connected"
         );
-        assert_eq!(said.take(), [], "a forward never sent said it was");
+        assert!(said.take().is_empty(), "a forward never sent said it was");
     }
 
     fn addr(text: &str) -> SocketAddr {

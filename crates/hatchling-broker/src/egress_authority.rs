@@ -1772,7 +1772,10 @@ mod tests {
         );
         let heard = heard.into_inner().unwrap();
         let counts: Vec<u64> = heard.iter().map(|(events, _)| *events).collect();
-        assert!(counts.len() >= 3, "heard as it came: {counts:?}");
+        // Sent whole first (WO-066), then the events as they came.
+        assert_eq!(counts.first(), Some(&0), "{counts:?}");
+        let heard = heard.get(1..).unwrap_or_default();
+        assert!(counts.len() >= 4, "heard as it came: {counts:?}");
         assert!(counts.is_sorted(), "{counts:?}");
         assert_eq!(counts.last(), Some(&13), "twelve events and the echo");
         // Each but the last came about the wait after the one before, give
