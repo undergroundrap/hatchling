@@ -24,13 +24,13 @@ wsl -d hatchling-wsl -u root -- apt-get update
 wsl -d hatchling-wsl -u root -- apt-get install cryptsetup-bin
 ```
 
-Setup asks which model Hatchling thinks with: one on this PC, with Ollama, or a hosted one, from OpenRouter, OpenAI's own API or Anthropic's. A hosted one asks for its key in Setup's console; OpenAI's and Anthropic's are paid, and set a spend limit of $100 a month ([hosted models](hosted-models.md#the-quick-way-on-a-service-install)). For a fresh local-model install, have Ollama running with `qwen3.5:9b` already available. An update keeps the existing model. Hosted model use needs its own network access. Setup includes the Room image and installs it without a download.
+Setup asks which model Hatchling thinks with: one on this PC, with Ollama, or a hosted one, from OpenRouter, OpenAI's own API or Anthropic's. A hosted one asks for its key in Setup's console; OpenAI's and Anthropic's are paid, and set a spend limit of $100 a month ([hosted models](hosted-models.md#the-quick-way-on-a-service-install)). The next page sets up more hosted providers beside it, to switch between in the app: once Hatchling is installed, Setup asks for each one's key in turn. Press Enter with no key to skip one; Hatchling still runs, and Setup ends with the command that sets it up later. For a fresh local-model install, have Ollama running with `qwen3.5:9b` already available. An update keeps the existing model. Hosted model use needs its own network access. Setup includes the Room image and installs it without a download.
 
 ## Do I need a terminal, or sudo?
 
 After verification and installation, the Start menu covers everyday use. You won't need `sudo` inside Hatchling's distro.
 
-A few advanced commands, such as switching to a hosted model, are in Settings for you to copy. They go in PowerShell, which is on every Windows PC: open the Start menu, type `PowerShell`, press Enter, then paste the command and press Enter again.
+A few advanced commands, such as setting up another model, are in Settings for you to copy. They go in PowerShell, which is on every Windows PC: open the Start menu, type `PowerShell`, press Enter, then paste the command and press Enter again.
 
 You'll see `sudo` elsewhere in these docs. That's for people who installed Hatchling from a Linux or WSL terminal, which is a different way to install it. [If you'd rather use a terminal](#if-youd-rather-use-a-terminal) shows the same commands for this setup.
 
