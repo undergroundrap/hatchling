@@ -28,9 +28,22 @@ A fresh-context review read the change before the gate. It found no deadlock: th
 
 Mutation then found two more, both fixed: the torn-line check had a guard that changed nothing, now removed, and the log-once had no test that could see it, now `log_unwritten`, tested with a flag of its own.
 
+## Found by CI
+
+CI's gate failed `a_call_written_again_after_a_torn_line_is_counted_once` on both toolchains: a call counted 20 tokens where it was 10. The test ran its cases one after another in the same directory, removed and made again. The day's count is read through a cache that knows a file by its path and inode. CI runs each test in a process of its own (nextest), on a runner whose `/tmp` is ext4, and ext4 hands a freed inode straight back. So a case's new file could be read as the last case's, from where that one was read up to. The sandbox's `/tmp` is tmpfs, which never reuses an inode, and the first gate below ran `cargo test`, many tests to a process, so it passed there.
+
+The fix gives each case a directory of its own (commit `eb0758f2`); only the test changed. Run under nextest with its temporary directory on ext4, three times on the tree CI failed and five on the fix:
+
+| Tree | Runs | Failed |
+|---|---|---|
+| `109d73fd` (CI's, before the fix) | 3 | 2 |
+| `207dc6ae` (the fix) | 5 | 0 |
+
+The cache itself is unchanged. A day's file is made again at the same path only when someone removes it by hand, and anyone who can do that can take its counts away directly.
+
 ## The gate
 
-The gate ran on tree `2ca3ce43`, merge commit `0e19d245`: the change, commit `4efd39fe`, merged with main at `70fffd47`. It started from a `cargo clean`, ran under `sbx-job --cgroup` with `HATCHLING_REQUIRE_CELL=1`, `REQUIRE_BROWSER=1` and `REQUIRE_CGROUP=1`, and was staged with `git archive`. The sandbox's tree id is the commit's. The only changes after the gate are this record and its link from the work order.
+The gate ran on tree `207dc6ae`, commit `eb0758f2`: the change, commit `4efd39fe`, merged with main at `70fffd47` (merge commit `0e19d245`), and the test's fix. It ran as CI's `scripts/check.sh` does, with nextest over the workspace, then the doc tests. It started from a `cargo clean`, ran under `sbx-job --cgroup` with `HATCHLING_REQUIRE_CELL=1`, `REQUIRE_BROWSER=1` and `REQUIRE_CGROUP=1`, and was staged with `git archive`. The sandbox's tree id is the commit's. The only changes after the gate are this record and its link from the work order.
 
 | Check | Result |
 |---|---|
@@ -38,19 +51,17 @@ The gate ran on tree `2ca3ce43`, merge commit `0e19d245`: the change, commit `4e
 | clippy, `-D warnings`, 1.98.1 and 1.85.0 | 0 and 0 |
 | `hatchling-dev audit` | ok |
 | workspace build | ok |
-| `hatchling-core` (all features) | 332 passed, 0 failed |
-| `hatchling-egress` | 184 passed, 0 failed |
-| `hatchling-broker` | 2,661 passed, 0 failed |
-| `hatchling-dev` | 236 passed, 0 failed |
+| `cargo nextest run --workspace` | 5,341 passed, 0 failed |
+| `cargo test --workspace --doc` | none to run |
 | `hatchling-dev protocol-schema` (drift) | ok |
 
 No frontend file changed.
 
-The first run of this gate, beside the mutation run, failed one test this change doesn't touch: `room_disk::tests::the_stop_steps_close_waits_for_a_mapping_in_use_and_no_more`, whose failing close took 6.0 seconds against its bound of 5. The gate run alone on the same tree, above, passed it. The change on its own, before the merge (tree `b658e83f`, on main `7e499c12`), passed the same gate with the broker at 2,659.
+Before the fix, the gate ran with `cargo test` on tree `2ca3ce43`, merge commit `0e19d245`: core 332, egress 184, broker 2,661 and dev 236 passed. Its first run, beside the mutation run, failed one test this change doesn't touch: `room_disk::tests::the_stop_steps_close_waits_for_a_mapping_in_use_and_no_more`, whose failing close took 6.0 seconds against its bound of 5. The run alone passed it.
 
 ## Hand-breaks
 
-Each guard was broken alone on the gated tree, and every break failed a test. The tree was then restored. Unbroken, the 143 `usage::`, `run_trail::` and `harness_relay::` library tests passed.
+Each guard was broken alone on tree `2ca3ce43`, before the test's fix, and every break failed a test. The tree was then restored. Unbroken, the 143 `usage::`, `run_trail::` and `harness_relay::` library tests passed.
 
 | Guard | Broken to | Caught by |
 |---|---|---|
@@ -70,7 +81,7 @@ Each guard was broken alone on the gated tree, and every break failed a test. Th
 
 ## Mutation
 
-`cargo mutants --in-diff` ran on the change's diff from main, on the gated tree, in a checkout of its own, with `--jobs 2` and `--timeout 300`, against the `usage::`, `run_trail::` and `harness_relay::` library tests.
+`cargo mutants --in-diff` ran on the change's diff from main, on tree `2ca3ce43`, before the test's fix, in a checkout of its own, with `--jobs 2` and `--timeout 300`, against the `usage::`, `run_trail::` and `harness_relay::` library tests.
 
 | Tree | Mutants | Caught | Missed | Timeouts | Unviable |
 |---|---|---|---|---|---|
