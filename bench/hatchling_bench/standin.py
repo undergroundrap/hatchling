@@ -1,6 +1,7 @@
 """A scripted stand-in model, for proving the harness's own checkers.
 
-It speaks enough of the OpenAI chat-completions API for an agent run, as
+It speaks enough of each API an agent run may speak (`wire`: chat
+completions, Anthropic's Messages and OpenAI's Responses) for one, as
 docs/examples/stand-in-model.py does, and answers from a script: the
 fixture under test sets one that does the task right, or one that makes
 exactly that fixture's mistake. Nothing here is a model, and no fixture's
@@ -9,13 +10,22 @@ score in a published table comes from it.
 A script is a list of moves, one per model turn of the run, each a
 function of what the run has seen so far (`Seen`) that returns `call(...)`
 or `answer(...)`. Past its last move it repeats the last. On a run's last
-step, when the agent offers no tools, it plays `last` instead.
+step it plays `last` instead.
 """
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import trace as tracing
+from . import wire
+
+# What each of the agent's notes on a run's last step says, whether it's out
+# of steps, tokens, time or room (hatchling-agent's cell.rs). Chat
+# completions is then offered no tools; the others are offered the run's
+# again, so only the note says.
+LAST_STEP = "you have no tool calls left in this reply"
+# Where each API's calls go.
+PATHS = {"/v1/chat/completions": "chat-completions", "/v1/messages": "messages", "/v1/responses": "responses"}
 
 
 def call(*calls):
@@ -60,12 +70,14 @@ class Script:
     def reply(self, messages, offered_tools):
         start = None
         for index, message in enumerate(messages):
-            if message.get("role") == "user" and self.task in tracing._text(message.get("content")):
+            if message.get("role") == "user" and self.task in wire.text_of(message.get("content")):
                 start = index + 1
         if start is None:
             return answer("I'm the harness's stand-in model; this request isn't the fixture's.")
-        turn, results, pending = 0, [], {}
+        turn, results, pending, noted = 0, [], {}, False
         for message in messages[start:]:
+            if message.get("role") == "user":
+                noted = noted or LAST_STEP in wire.text_of(message.get("content"))
             if message.get("role") == "assistant":
                 turn += 1
                 for c in message.get("tool_calls") or []:
@@ -76,7 +88,7 @@ class Script:
                 parsed = tracing.parse_result(message.get("content"))
                 if parsed:
                     results.append((name, args, parsed[1], parsed[2]))
-        seen = Seen(results, last_step=not offered_tools)
+        seen = Seen(results, last_step=noted or not offered_tools)
         if seen.last_step and turn > 0:
             move = self.last(seen)
         else:
@@ -93,6 +105,7 @@ class StandIn:
     def __init__(self, port):
         self.script = None
         self.requests = 0
+        self.spoken = set()  # the APIs asked for
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -103,18 +116,22 @@ class StandIn:
                 self._json({"object": "list", "data": [{"id": "stand-in", "object": "model"}]})
 
             def do_POST(self):
-                if self.path.rstrip("/") != "/v1/chat/completions":
+                api = PATHS.get(self.path.rstrip("/"))
+                if api is None:
                     self.send_error(404)
                     return
                 body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
                 request = json.loads(body)
                 outer.requests += 1
-                self._json(outer.complete(request, len(body)))
+                outer.spoken.add(api)
+                self._send(*wire.write_reply(api, outer.move(request), outer.requests, max(1, len(body) // 4)))
 
             def _json(self, obj):
-                data = json.dumps(obj).encode()
+                self._send(json.dumps(obj).encode(), "application/json")
+
+            def _send(self, data, kind):
                 self.send_response(200)
-                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Type", kind)
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)
@@ -127,30 +144,15 @@ class StandIn:
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
 
-    def complete(self, request, size):
-        tools = request.get("tools") or []
-        if request.get("tool_choice") == "required" and tools:
+    def move(self, request):
+        """What the stand-in does, asked `request`."""
+        tools = wire.tools_of(request)
+        if tools and wire.is_probe(request):
             # The agent's check that the model calls tools: call the first.
-            move = call((tools[0]["function"]["name"], {"ready": True}))
-        elif self.script is None:
-            move = answer("I'm the harness's stand-in model, with no script set.")
-        else:
-            move = self.script.reply(request.get("messages") or [], tools)
-        if "calls" in move:
-            tool_calls = [{"id": f"call-{i}", "type": "function",
-                           "function": {"name": name,
-                                        "arguments": move.get("raw") if move.get("raw") is not None
-                                        else json.dumps(args)}}
-                          for i, (name, args) in enumerate(move["calls"])]
-            message = {"role": "assistant", "content": None, "tool_calls": tool_calls}
-            finish = "tool_calls"
-        else:
-            message = {"role": "assistant", "content": move["text"]}
-            finish = "stop"
-        return {"id": "stand-in", "object": "chat.completion", "model": "stand-in",
-                "choices": [{"index": 0, "message": message, "finish_reason": finish}],
-                "usage": {"prompt_tokens": max(1, size // 4), "completion_tokens": 16,
-                          "total_tokens": max(1, size // 4) + 16}}
+            return call((next(iter(tools)), {"ready": True}))
+        if self.script is None:
+            return answer("I'm the harness's stand-in model, with no script set.")
+        return self.script.reply(wire.conversation(request), tools)
 
     def close(self):
         self.server.shutdown()
