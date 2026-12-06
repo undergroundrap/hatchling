@@ -61,4 +61,16 @@ The first run of these caught 14: the name's check compared without case, as Pow
 
 ## The install drill
 
-The work order's gate asks the installer slice for the install drill: Windows Setup's script run in a throwaway WSL distro, from the release this PR builds. It needs the PR's release files and a fresh distro, both downloads, so it waits for the maintainer's yes, and this record says what it found when it's run.
+The work order's gate asks the installer slice for the install drill. On 2026-12-06, with the maintainer's yes for the downloads, Windows Setup's own script ran in a throwaway WSL distro, `hatchling-drill`, which it made from Microsoft's Ubuntu. Its release folder held the programs and app from this PR's release run (`47611687932`; Linux build and `ui-a`), and `hatchling-installer.tar.gz` and `SHA256SUMS` made from this branch at `cf611445` as the release workflow makes them, without the Room image. The keys were stand-ins, so no call was paid for; the distro was unregistered after, and its keep-running process stopped.
+
+| Step | What happened |
+|---|---|
+| `setup.ps1 -Distro hatchling-drill -Hosted openai -Unattended`, with no key to give | It made the distro, sealed it from Windows, said "Using a hosted model, from OpenAI's own API", installed, sealed the vault, asked for the key for `api.openai.com:443`, got none, and stopped: "the hosted model wasn't set up, and nothing was started: run this again". The settings' model and egress lines stayed empty, no spend limit was written, and the broker wasn't started. |
+| A stand-in key sealed for `api.openai.com:443` (`secret add`), then the same `setup.ps1` again | It carried on, as it says: it kept the configuration, used the key the vault held without asking again, set a spend limit of $100 a month, said what one chat run could cost ($22.72 sent at most on `gpt-6.2-astra`) and who sees what's sent, found nothing wrong (the model "skipped" as hosted), and started the broker and the app's host. Exit 0. |
+| What it left | `https://api.openai.com/v1`, `gpt-6.2-astra`, `responses`, a window of 272,000; egress `api.openai.com:443` alone, in the allowlist, the grants and the app's grants; `limits.json` `{"monthly_spend_micro_usd":100000000}`, mode 600, in a directory of mode 700, both the broker's user's; the key nowhere outside the vault. |
+| `install.sh --windows-setup --hosted anthropic --force`, as Setup runs it (`SUDO_UID` the owner's), the usage directory removed first, a stand-in key piped to the prompt | It wrote the configuration again, sealed the key for `api.anthropic.com:443`, made the usage directory and set the limit as the broker's user, said a run could cost $24.00 sent at most on `claude-opus-5-5`, found nothing wrong, and started both services. Exit 0. |
+| What it left | `https://api.anthropic.com/v1`, `claude-opus-5-5`, `messages`, a window of 1,000,000; egress `api.anthropic.com:443` alone; the same limit, owned the same way; the key nowhere outside the vault. |
+
+Anthropic went through `install.sh` as Setup calls it, not through `setup.ps1` a second time. On a distro that has Hatchling, `setup.ps1` updates it and keeps its model, so a second Setup run can't change the provider. What's particular to Setup for Anthropic, the wizard's choice and `-Hosted anthropic`, is in the Windows script tests above.
+
+Seen on the way, as it was before this change: an install's `use-hosted` says "Restart the broker to use it", and the installer starts the broker a moment later.
