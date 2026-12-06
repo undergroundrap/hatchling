@@ -193,9 +193,10 @@ fn a_seat_runs_as_a_scheduled_run_reaching_only_its_model() {
     let model = hatchling_core::ScheduleGrant::Egress {
         destination: String::from("localhost:11434"),
     };
+    let server = crate::model_choice::server(&config.scheduler);
     // Not granted by the operator: nothing.
     assert!(
-        crate::run_launcher::seat_request(&config, LOOP, true)
+        crate::run_launcher::seat_request(&config, LOOP, true, &server)
             .grants
             .is_empty()
     );
@@ -203,7 +204,7 @@ fn a_seat_runs_as_a_scheduled_run_reaching_only_its_model() {
         String::from("example.com:443"),
         String::from("localhost:11434"),
     ];
-    let request = crate::run_launcher::seat_request(&config, LOOP, true);
+    let request = crate::run_launcher::seat_request(&config, LOOP, true, &server);
     assert_eq!(request.grants, [model]);
     assert_eq!(request.schedule_id, "background-memory");
     assert_eq!(request.task, "memory");
@@ -223,6 +224,7 @@ fn a_seat_runs_as_a_scheduled_run_reaching_only_its_model() {
     let seat = crate::run_launcher::seat_config(
         &config,
         &request,
+        &server,
         "run-token",
         "/run/broker.sock".parse().unwrap(),
     );
@@ -234,7 +236,8 @@ fn a_seat_runs_as_a_scheduled_run_reaching_only_its_model() {
     assert!(seat.channels.is_empty());
     // With no model server, nothing.
     config.scheduler.model_endpoint = None;
-    assert!(crate::run_launcher::seat_grants(&config).is_empty());
+    let server = crate::model_choice::server(&config.scheduler);
+    assert!(crate::run_launcher::seat_grants(&config, &server).is_empty());
 }
 
 #[test]

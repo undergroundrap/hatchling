@@ -125,6 +125,24 @@ pub fn destination(endpoint: &str) -> Option<String> {
     crate::model_switch::destination_of(endpoint, endpoint.starts_with("http://")).ok()
 }
 
+/// Where the operator's model servers are reached: the first's and the
+/// other's `host:port`. A run is granted only its own model's of these.
+#[must_use]
+pub fn destinations(scheduler: &SchedulerConfig) -> std::collections::BTreeSet<String> {
+    scheduler
+        .model_endpoint
+        .as_deref()
+        .into_iter()
+        .chain(
+            scheduler
+                .other_model
+                .as_ref()
+                .map(|other| other.endpoint.as_str()),
+        )
+        .filter_map(destination)
+        .collect()
+}
+
 /// What `file` in `owner_dir` keeps, read whole: none when it isn't
 /// there, or doesn't read (logged as `what`).
 fn kept<T: serde::de::DeserializeOwned>(owner_dir: &Path, file: &str, what: &str) -> Option<T> {

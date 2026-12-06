@@ -352,10 +352,31 @@ fn deadline_after(timeout: Duration) -> i64 {
 /// Its one scheduler surface is the follow-up scope: asking
 /// for one follow-up of itself, within `request`'s grants and depth,
 /// claimed under the run's `token`.
+///
+/// Its model is the one a run started now calls ([`crate::model_choice::server`]).
+/// A launch resolves it once and calls [`scoped_config_with`], so its cell
+/// and its session agree on it.
 #[must_use]
 pub fn scoped_config(
     config: &Config,
     request: &RunRequest,
+    token: &str,
+    socket: SocketPath,
+) -> Config {
+    let model = crate::model_choice::server(&config.scheduler);
+    scoped_config_with(config, request, &model, token, socket)
+}
+
+/// [`scoped_config`], for a run that calls `model`.
+///
+/// Of the model servers the operator set up, the run reaches `model`'s
+/// alone (WO-066): another's host is taken out of its egress grants,
+/// whatever its request holds. Any other host it was granted stays.
+#[must_use]
+pub(crate) fn scoped_config_with(
+    config: &Config,
+    request: &RunRequest,
+    model: &crate::model_choice::Server,
     token: &str,
     socket: SocketPath,
 ) -> Config {
@@ -388,16 +409,7 @@ pub fn scoped_config(
             | ScheduleGrant::ChannelSend { .. } => None,
         })
         .collect();
-    run.egress.grants = grants
-        .iter()
-        .filter_map(|grant| match grant {
-            ScheduleGrant::Egress { destination } => Some(destination.clone()),
-            ScheduleGrant::Vault { .. }
-            | ScheduleGrant::Memory { .. }
-            | ScheduleGrant::Goals { .. }
-            | ScheduleGrant::ChannelSend { .. } => None,
-        })
-        .collect();
+    run.egress.grants = run_egress(&config.scheduler, grants, model);
     run.memory.grants = grants
         .iter()
         .filter_map(|grant| match grant {
@@ -442,12 +454,11 @@ pub fn scoped_config(
     run.skills = SkillConfig::disabled();
     run.artifacts = run_artifacts(config, request);
     run.spaces = run_spaces(config, request);
-    let model = crate::model_choice::server(&config.scheduler);
     run.scheduler = SchedulerConfig {
         // The model the run calls, named so its trail can ask the
         // model's server the window it gives it when the run ends.
-        model_endpoint: model.endpoint,
-        model_name: model.name,
+        model_endpoint: model.endpoint.clone(),
+        model_name: model.name.clone(),
         model_reasoning: model.reasoning,
         model_api: model.api,
         model_context_window: model.context_window,
@@ -476,13 +487,19 @@ pub fn scoped_config(
 pub const SEAT_STEPS: u32 = 24;
 
 /// The request a background loop's seat runs as: the loop's name as its
-/// task, no grants, nothing of the conversation, due now.
+/// task, no grants but its `model`'s server, nothing of the conversation,
+/// due now.
 #[must_use]
-pub fn seat_request(config: &Config, name: &str, missed: bool) -> RunRequest {
+pub fn seat_request(
+    config: &Config,
+    name: &str,
+    missed: bool,
+    model: &crate::model_choice::Server,
+) -> RunRequest {
     RunRequest {
         schedule_id: format!("background-{name}"),
         task: name.to_owned(),
-        grants: seat_grants(config),
+        grants: seat_grants(config, model),
         due: Timestamp::now(),
         missed,
         channel: hatchling_channel::ChannelId::local().0,
@@ -497,13 +514,14 @@ pub fn seat_request(config: &Config, name: &str, missed: bool) -> RunRequest {
     }
 }
 
-/// What a seat's run may do (#831): reach its model's server, and nothing else.
+/// What a seat's run may do (#831): reach its `model`'s server, and nothing
+/// else.
 ///
 /// Only when the operator's egress grants that server. No vault, memory,
 /// goals or channel: a seat reads what it's handed and calls its model.
 #[must_use]
-pub fn seat_grants(config: &Config) -> Vec<ScheduleGrant> {
-    crate::model_choice::server(&config.scheduler)
+pub fn seat_grants(config: &Config, model: &crate::model_choice::Server) -> Vec<ScheduleGrant> {
+    model
         .endpoint
         .as_deref()
         .and_then(crate::model_choice::destination)
@@ -512,15 +530,17 @@ pub fn seat_grants(config: &Config) -> Vec<ScheduleGrant> {
         .unwrap_or_default()
 }
 
-/// A seat's session: a scheduled run's for `request`, with no follow-up.
+/// A seat's session: a scheduled run's for `request`, calling `model`, with
+/// no follow-up.
 #[must_use]
 pub fn seat_config(
     config: &Config,
     request: &RunRequest,
+    model: &crate::model_choice::Server,
     token: &str,
     socket: SocketPath,
 ) -> Config {
-    let mut run = scoped_config(config, request, token, socket);
+    let mut run = scoped_config_with(config, request, model, token, socket);
     run.scheduler.followup = None;
     run
 }
@@ -664,16 +684,28 @@ impl std::fmt::Debug for CellRun<'_> {
     }
 }
 
+/// A launch's run cell for `request`, and what makes its session's
+/// configuration, from one reading of its model ([`run_model`]): a switch
+/// the owner makes after it is the next run's, never half of this one's.
+fn launch_parts<'a>(
+    config: &'a Config,
+    request: &'a RunRequest,
+) -> (ScheduledRun, impl FnOnce(&str, SocketPath) -> Config + 'a) {
+    let (model, probed) = run_model(&config.scheduler);
+    let run = scheduled_run_with(config, request, model.clone(), probed);
+    let scoped = move |token: &str, socket: SocketPath| {
+        scoped_config_with(config, request, &model, token, socket)
+    };
+    (run, scoped)
+}
+
 impl<'scope> Launcher for CellLauncher<'scope, '_> {
     type Run = CellRun<'scope>;
 
     fn launch(&self, request: RunRequest) -> Result<CellRun<'scope>, String> {
-        let run = scheduled_run(self.config, &request);
+        let (run, scoped) = launch_parts(self.config, &request);
         let hit = HeldHit::default();
-        let mut started =
-            self.launch_cell(&request.schedule_id, run, hit.clone(), |token, socket| {
-                scoped_config(self.config, &request, token, socket)
-            })?;
+        let mut started = self.launch_cell(&request.schedule_id, run, hit.clone(), scoped)?;
         // A chat run's owner is there, and can stop it (WO-051).
         if request.chat {
             started.stoppable = Some(Stoppable::new(&started.token, &hit));
@@ -688,7 +720,8 @@ impl<'scope> Launcher for CellLauncher<'scope, '_> {
 
 impl<'scope> CellLauncher<'scope, '_> {
     /// Starts the seat of the background loop `name` (WO-058) in a fresh
-    /// cell, its `packet` in its cell config, ended by `hit`.
+    /// cell, its `packet` in its cell config, ended by `hit`, calling the
+    /// model [`run_model`] resolved for it, which sized its packet.
     ///
     /// Its session is a scheduled run's with no grants, and it can't ask
     /// for a follow-up: the seat reads what it's given and hands back one
@@ -699,13 +732,14 @@ impl<'scope> CellLauncher<'scope, '_> {
         packet: hatchling_core::seat::Packet,
         missed: bool,
         hit: HeldHit,
+        (model, probed): (crate::model_choice::Server, Option<bool>),
     ) -> Result<CellRun<'scope>, String> {
-        let request = seat_request(self.config, name, missed);
-        let mut run = scheduled_run(self.config, &request);
+        let request = seat_request(self.config, name, missed, &model);
+        let mut run = scheduled_run_with(self.config, &request, model.clone(), probed);
         run.seat = Some(packet);
         run.max_steps = Some(SEAT_STEPS);
         self.launch_cell(&request.schedule_id, run, hit, |token, socket| {
-            seat_config(self.config, &request, token, socket)
+            seat_config(self.config, &request, &model, token, socket)
         })
     }
 
@@ -1120,8 +1154,20 @@ pub(crate) fn run_model(
 /// The run cell's part of `request`, under the scheduler's model
 /// settings in `config`: what its agent is told about the run, a chat
 /// turn included.
+#[cfg(test)]
 fn scheduled_run(config: &Config, request: &RunRequest) -> ScheduledRun {
     let (model, model_probed) = run_model(&config.scheduler);
+    scheduled_run_with(config, request, model, model_probed)
+}
+
+/// [`scheduled_run`], calling `model`, which passed the capability probe
+/// as `model_probed` says: as a launch resolved it, once.
+fn scheduled_run_with(
+    config: &Config,
+    request: &RunRequest,
+    model: crate::model_choice::Server,
+    model_probed: Option<bool>,
+) -> ScheduledRun {
     // What the run is given of the conversation, within the bounds of the
     // window it's told (#595): those its agent reads it by. The records of
     // the runs it continues (WO-053) are fitted first, to their share of
@@ -1256,6 +1302,32 @@ fn run_library(config: &Config, request: &RunRequest) -> PathBuf {
     } else {
         PathBuf::new()
     }
+}
+
+/// The hosts a run calling `model` may reach of its `grants`: of the
+/// operator's model servers ([`crate::model_choice::destinations`]),
+/// `model`'s alone, and any other host as granted.
+fn run_egress(
+    scheduler: &SchedulerConfig,
+    grants: &[ScheduleGrant],
+    model: &crate::model_choice::Server,
+) -> Vec<String> {
+    let own = model
+        .endpoint
+        .as_deref()
+        .and_then(crate::model_choice::destination);
+    let models = crate::model_choice::destinations(scheduler);
+    grants
+        .iter()
+        .filter_map(|grant| match grant {
+            ScheduleGrant::Egress { destination } => Some(destination.clone()),
+            ScheduleGrant::Vault { .. }
+            | ScheduleGrant::Memory { .. }
+            | ScheduleGrant::Goals { .. }
+            | ScheduleGrant::ChannelSend { .. } => None,
+        })
+        .filter(|destination| own.as_ref() == Some(destination) || !models.contains(destination))
+        .collect()
 }
 
 /// A run's build store (WO-032): for a chat run, when the operator named
@@ -2288,6 +2360,149 @@ mod tests {
         );
         assert!(!run_artifacts(&broker, &chat).enabled());
         assert!(run_artifacts(&config(), &chat).builders.is_empty());
+    }
+
+    /// WO-066: of the operator's model servers, a run reaches its own
+    /// model's alone, whatever its request was granted, so it can't spend
+    /// on a provider the owner didn't choose. Its other hosts stay.
+    #[test]
+    fn a_run_reaches_its_own_models_server_and_not_the_others() {
+        let mut config = config();
+        config.scheduler.model_endpoint = Some(String::from("http://localhost:11434/v1"));
+        config.scheduler.model_name = Some(String::from("m"));
+        config.scheduler.other_model = Some(crate::config::OtherModel {
+            endpoint: String::from("https://api.openai.com/v1"),
+            name: String::from("o"),
+            reasoning: hatchling_core::ModelReasoning::Disabled,
+            api: hatchling_core::ModelApi::Responses,
+            context_window: None,
+        });
+        let egress = |destination: &str| ScheduleGrant::Egress {
+            destination: destination.to_owned(),
+        };
+        let request = request(vec![
+            egress("localhost:11434"),
+            egress("api.openai.com:443"),
+            egress("api.example.com:443"),
+        ]);
+        let reached = |run: &Config| run.egress.grants.clone();
+        // On the first server, as the owner left it.
+        let first = scoped_config(&config, &request, "run-1", run_socket());
+        assert_eq!(reached(&first), ["localhost:11434", "api.example.com:443"]);
+        assert_eq!(
+            crate::held_grants(&first),
+            std::collections::BTreeSet::from([
+                egress("localhost:11434"),
+                egress("api.example.com:443")
+            ])
+        );
+        // Switched to the other.
+        let other = crate::model_choice::Server {
+            endpoint: Some(String::from("https://api.openai.com/v1")),
+            name: Some(String::from("o")),
+            reasoning: hatchling_core::ModelReasoning::Disabled,
+            api: hatchling_core::ModelApi::Responses,
+            context_window: None,
+            other: true,
+        };
+        let switched = scoped_config_with(&config, &request, &other, "run-1", run_socket());
+        assert_eq!(
+            reached(&switched),
+            ["api.openai.com:443", "api.example.com:443"]
+        );
+        assert_eq!(
+            switched.scheduler.model_endpoint.as_deref(),
+            Some("https://api.openai.com/v1")
+        );
+        // With no server, no model's host.
+        let none = crate::model_choice::Server {
+            endpoint: None,
+            ..other
+        };
+        let bare = scoped_config_with(&config, &request, &none, "run-1", run_socket());
+        assert_eq!(reached(&bare), ["api.example.com:443"]);
+        // What it may ask a follow-up for is still its request's: that
+        // run is narrowed to its own model when it starts.
+        assert_eq!(
+            switched.scheduler.followup.map(|scope| scope.grants),
+            Some(request.grants)
+        );
+    }
+
+    /// A seat's one grant is the server it was resolved on, so its request
+    /// and its session agree.
+    #[test]
+    fn a_seat_reaches_the_server_it_was_resolved_on() {
+        let mut config = config();
+        config.scheduler.model_endpoint = Some(String::from("http://localhost:11434/v1"));
+        config.scheduler.other_model = Some(crate::config::OtherModel {
+            endpoint: String::from("https://api.anthropic.com/v1"),
+            name: String::from("o"),
+            reasoning: hatchling_core::ModelReasoning::Disabled,
+            api: hatchling_core::ModelApi::Messages,
+            context_window: None,
+        });
+        config.egress.grants = vec![
+            String::from("localhost:11434"),
+            String::from("api.anthropic.com:443"),
+        ];
+        let other = crate::model_choice::Server {
+            endpoint: Some(String::from("https://api.anthropic.com/v1")),
+            name: Some(String::from("o")),
+            reasoning: hatchling_core::ModelReasoning::Disabled,
+            api: hatchling_core::ModelApi::Messages,
+            context_window: None,
+            other: true,
+        };
+        let request = seat_request(&config, "memory", false, &other);
+        let seat = seat_config(&config, &request, &other, "run-1", run_socket());
+        assert_eq!(seat.egress.grants, ["api.anthropic.com:443"]);
+        assert_eq!(
+            seat.scheduler.model_endpoint.as_deref(),
+            Some("https://api.anthropic.com/v1")
+        );
+    }
+
+    /// A launch reads its model once: the owner switching between its
+    /// cell being made and its session leaves both on the model it read.
+    #[test]
+    fn a_switch_mid_launch_is_the_next_runs() {
+        let mut config = config();
+        let root =
+            std::env::temp_dir().join(format!("hatchling-launch-switch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        config.scheduler.root = root.join("schedules");
+        config.scheduler.model_endpoint = Some(String::from("http://localhost:11434/v1"));
+        config.scheduler.model_name = Some(String::from("m"));
+        config.scheduler.other_model = Some(crate::config::OtherModel {
+            endpoint: String::from("https://api.openai.com/v1"),
+            name: String::from("o"),
+            reasoning: hatchling_core::ModelReasoning::Disabled,
+            api: hatchling_core::ModelApi::Responses,
+            context_window: None,
+        });
+        assert!(config.scheduler.enabled());
+        let request = request(vec![
+            ScheduleGrant::Egress {
+                destination: String::from("localhost:11434"),
+            },
+            ScheduleGrant::Egress {
+                destination: String::from("api.openai.com:443"),
+            },
+        ]);
+        let (run, scoped) = launch_parts(&config, &request);
+        crate::model_choice::switch(&config.scheduler, true, &|_| true).unwrap();
+        // The next run's is the other.
+        assert!(crate::model_choice::server(&config.scheduler).other);
+        let session = scoped("run-1", run_socket());
+        assert_eq!(
+            run.model_endpoint.as_deref(),
+            Some("http://localhost:11434/v1")
+        );
+        assert_eq!(session.scheduler.model_endpoint, run.model_endpoint);
+        assert_eq!(session.scheduler.model_api, run.model_api);
+        assert_eq!(session.egress.grants, ["localhost:11434"]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

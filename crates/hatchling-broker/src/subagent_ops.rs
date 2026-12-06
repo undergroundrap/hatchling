@@ -55,7 +55,7 @@ use hatchling_vault::OpensStores;
 use crate::cell::ScheduledRun;
 use crate::held_check::HeldHit;
 use crate::run_launcher::{CellRun, RunEnd, captured};
-use crate::{CellLauncher, Config, RunEnv, SchedulerConfig, held_grants, scoped_config};
+use crate::{CellLauncher, Config, RunEnv, SchedulerConfig, held_grants};
 
 /// What a withheld answer reads as.
 pub const WITHHELD: &str = "[withheld: the child's answer would expose a secret its grants reach]";
@@ -151,6 +151,19 @@ pub fn child_config(
     token: &str,
     socket: SocketPath,
 ) -> Config {
+    let model = crate::model_choice::server(&parent.scheduler);
+    child_config_with(parent, capabilities, &model, token, socket)
+}
+
+/// [`child_config`], for a child that calls `model`: as its spawn
+/// resolved it, once, for its cell and its session both.
+fn child_config_with(
+    parent: &Config,
+    capabilities: &[ScheduleGrant],
+    model: &crate::model_choice::Server,
+    token: &str,
+    socket: SocketPath,
+) -> Config {
     let request = RunRequest {
         schedule_id: token.to_owned(),
         task: String::new(),
@@ -167,14 +180,14 @@ pub fn child_config(
         earlier: Vec::new(),
         records: Vec::new(),
     };
-    let mut child = scoped_config(parent, &request, token, socket);
+    let mut child = crate::run_launcher::scoped_config_with(parent, &request, model, token, socket);
     child.scheduler = SchedulerConfig {
         // How hard its model thinks: as its parent's run was told, or, in a
         // session where scheduling is on, as the owner chose (WO-063).
-        model_reasoning: crate::model_choice::server(&parent.scheduler).reasoning,
+        model_reasoning: model.reasoning,
         // And the API its server speaks, which the server it's on decides
         // (WO-066).
-        model_api: crate::model_choice::server(&parent.scheduler).api,
+        model_api: model.api,
         subagent_depth: parent.scheduler.subagent_depth.saturating_add(1),
         // A child's model calls are the owner's usage too.
         usage: parent.scheduler.usage.clone(),
@@ -438,9 +451,12 @@ impl<'scope, 'env> Subagents<'scope, 'env> {
         };
         // The secrets the child's grants reach, for withholding its
         // answer: known before anything is spent, or nothing starts.
-        let scope = child_config(
+        // Its model, read once, for its cell, its session and this scope.
+        let model = crate::run_launcher::run_model(&self.config.scheduler);
+        let scope = child_config_with(
             self.config,
             capabilities,
+            &model.0,
             "scope",
             self.config.socket.clone(),
         );
@@ -449,10 +465,11 @@ impl<'scope, 'env> Subagents<'scope, 'env> {
         };
         self.ledger.spend(budget)?;
         let depth = self.config.scheduler.subagent_depth.saturating_add(1);
-        let run = child_run(self.config, task, budget, capabilities);
+        let server = model.0.clone();
+        let run = child_run_with(self.config, task, budget, capabilities, model);
         let config = self.config;
         let started = launcher.launch_cell("subagent", run, self.hit.clone(), |token, socket| {
-            child_config(config, capabilities, token, socket)
+            child_config_with(config, capabilities, &server, token, socket)
         });
         let run = match started {
             Ok(run) => run,
@@ -591,13 +608,25 @@ impl Drop for Subagents<'_, '_> {
 /// `task`, its step `budget` and its `capabilities`. Its model is the one
 /// any run started now calls (`run_launcher::run_model`): the server in
 /// use, its model, and how hard the owner chose it to think (WO-063, #921).
+#[cfg(test)]
 fn child_run(
     config: &Config,
     task: &str,
     budget: u32,
     capabilities: &[ScheduleGrant],
 ) -> ScheduledRun {
-    let (model, model_probed) = crate::run_launcher::run_model(&config.scheduler);
+    let model = crate::run_launcher::run_model(&config.scheduler);
+    child_run_with(config, task, budget, capabilities, model)
+}
+
+/// [`child_run`], calling `model`, as its spawn resolved it.
+fn child_run_with(
+    config: &Config,
+    task: &str,
+    budget: u32,
+    capabilities: &[ScheduleGrant],
+    (model, model_probed): (crate::model_choice::Server, Option<bool>),
+) -> ScheduledRun {
     ScheduledRun {
         task: task.to_owned(),
         missed: false,
@@ -804,8 +833,34 @@ mod tests {
         assert!(run.subagent);
         assert_eq!(run.max_steps, Some(3));
         let socket: SocketPath = "/tmp/hatchling-child/broker.sock".parse().unwrap();
-        let child = child_config(&parent, &[], "run-model", socket);
+        let child = child_config(&parent, &[], "run-model", socket.clone());
         assert_eq!(child.scheduler.model_reasoning, High);
+        // A spawn that read the first server, before the switch, keeps its
+        // child on it, cell and session: the first's host alone.
+        let first = crate::model_choice::Server {
+            endpoint: Some(String::from("https://models.example/v1")),
+            name: Some(String::from("first-model")),
+            reasoning: Disabled,
+            api: hatchling_core::ModelApi::ChatCompletions,
+            context_window: Some(16384),
+            other: false,
+        };
+        let capabilities = [
+            ScheduleGrant::Egress {
+                destination: String::from("models.example:443"),
+            },
+            ScheduleGrant::Egress {
+                destination: String::from("localhost:11434"),
+            },
+        ];
+        let child = child_config_with(&parent, &capabilities, &first, "run-first", socket);
+        assert_eq!(child.egress.grants, ["models.example:443"]);
+        assert_eq!(child.scheduler.model_reasoning, Disabled);
+        let run = child_run_with(&parent, "t", 3, &capabilities, (first, None));
+        assert_eq!(
+            run.model_endpoint.as_deref(),
+            Some("https://models.example/v1")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -837,7 +892,7 @@ mod tests {
             records: Vec::new(),
         };
         let socket: SocketPath = "/tmp/hatchling-child/broker.sock".parse().unwrap();
-        let run = scoped_config(&broker, &request, "run-messages", socket.clone());
+        let run = crate::scoped_config(&broker, &request, "run-messages", socket.clone());
         assert_eq!(run.scheduler.model_api, Messages);
         assert_eq!(child_run(&run, "t", 3, &[]).model_api, Messages);
         let child = child_config(&run, &[], "child-messages", socket);
@@ -872,7 +927,7 @@ mod tests {
             records: Vec::new(),
         };
         let socket: SocketPath = "/tmp/hatchling-child/broker.sock".parse().unwrap();
-        let run = scoped_config(&broker, &request, "run-window", socket.clone());
+        let run = crate::scoped_config(&broker, &request, "run-window", socket.clone());
         assert_eq!(run.scheduler.model_context_window, Some(65536));
         assert_eq!(
             child_run(&run, "t", 3, &[]).model_context_window,
