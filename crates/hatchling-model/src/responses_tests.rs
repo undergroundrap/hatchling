@@ -256,11 +256,36 @@ fn output_of(id: &str, tool: &str, ok: bool, output: &Value) -> Value {
            "output": hatchling_prompt::wrap_tool_result(tool, ok, output)})
 }
 
+/// Another server that speaks the Responses API, `OpenRouter`'s or one on
+/// another port, isn't asked for a tier: it may not take the field.
+#[test]
+fn another_responses_server_is_asked_for_no_tier() {
+    for endpoint in [
+        "https://openrouter.ai/api/v1",
+        "https://api.openai.com:8443/v1",
+    ] {
+        let other = ResponsesProvider::new(
+            ProviderConfig {
+                endpoint: String::from(endpoint),
+                ..config(None)
+            },
+            Scripted::answering(stream(&[message("Hi.")])),
+        )
+        .unwrap();
+        other.next_action(&opening(), &[tool("ls")]).unwrap();
+        assert_eq!(
+            other.transport.last().get("service_tier"),
+            None,
+            "{endpoint}"
+        );
+    }
+}
+
 /// A request goes to the Responses path with the surrogate as a bearer
 /// token, and asks for nothing to be kept on `OpenAI`'s side: `store:
 /// false`, the whole conversation in its input, and no key that names
 /// kept state. It asks for a stream, the default effort, sealed reasoning
-/// and a bound, and forces no tool.
+/// and a bound, the standard tier, and forces no tool.
 #[test]
 fn a_request_is_shaped_as_the_responses_api_takes_it() {
     let asking = provider(Scripted::answering(stream(&[message("Hi.")])));
@@ -302,6 +327,7 @@ fn a_request_is_shaped_as_the_responses_api_takes_it() {
             "reasoning": {"effort": "high"},
             "include": ["reasoning.encrypted_content"],
             "max_output_tokens": RESPONSES_MAX_OUTPUT_TOKENS,
+            "service_tier": "default",
             "store": false,
             "stream": true,
         })
@@ -874,6 +900,7 @@ fn the_probe_passes_only_a_model_that_calls_its_tool() {
     let body = calls.transport.last();
     assert_eq!(body.get("tool_choice"), None);
     assert_eq!(body.get("store"), Some(&json!(false)));
+    assert_eq!(body.get("service_tier"), Some(&json!("default")));
     assert_eq!(
         body.get("input"),
         Some(&json!([{"role": "user", "content": PROBE_INSTRUCTION}]))

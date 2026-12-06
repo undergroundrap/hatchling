@@ -482,8 +482,18 @@ impl<T: Transport> ChatCompletionsProvider<T> {
         });
         if let Some(fields) = body.as_object_mut() {
             self.bound(fields);
+            self.tiered(fields);
         }
         body
+    }
+
+    /// Names the standard tier in `fields` where the endpoint's provider
+    /// takes one ([`Endpoint::standard_tier`]), not the account's
+    /// (WO-066): the probe's request and a task's alike.
+    fn tiered(&self, fields: &mut serde_json::Map<String, Value>) {
+        if let Some(tier) = self.endpoint.standard_tier() {
+            fields.insert(String::from("service_tier"), Value::from(tier));
+        }
     }
 
     /// Whether requests carry `max_tokens`.
@@ -725,6 +735,7 @@ impl<T: Transport> ChatCompletionsProvider<T> {
             fields.insert(String::from("cache_control"), json!({"type": "ephemeral"}));
         }
         self.bound(&mut fields);
+        self.tiered(&mut fields);
         if self.streams() {
             fields.insert(String::from("stream"), Value::Bool(true));
             fields.insert(
@@ -1266,6 +1277,42 @@ mod tests {
             .next_action(&[Message::User(String::from("hi"))], &no_tools())
             .unwrap();
         vec![probe, provider.transport.seen().unwrap().headers]
+    }
+
+    /// A chat-completions call to `OpenAI`'s own API names its standard
+    /// tier, so the account's default doesn't choose a dearer one, its
+    /// probe included; one to any other server leaves the field out.
+    #[test]
+    fn a_call_to_openai_asks_for_its_standard_tier() {
+        for (endpoint, want) in [
+            ("https://api.openai.com/v1", Some(json!("default"))),
+            ("https://eu.api.openai.com/v1", Some(json!("default"))),
+            ("https://openrouter.ai/api/v1", None),
+            ("https://models.example.com/v1", None),
+        ] {
+            let provider = ChatCompletionsProvider::new(
+                ProviderConfig {
+                    endpoint: String::from(endpoint),
+                    model: String::from("m"),
+                    bearer: Some(String::from("surrogate-token")),
+                    context_window: None,
+                },
+                Canned::ok(&text_reply("done")),
+            )
+            .unwrap();
+            let tier_sent = || {
+                let sent = provider.transport.seen().unwrap();
+                let body: Value = serde_json::from_slice(&sent.body).unwrap();
+                body.get("service_tier").cloned()
+            };
+            // The probe, which builds its own request, and a task's.
+            let _ = provider.verify_capabilities();
+            assert_eq!(tier_sent(), want, "the probe to {endpoint}");
+            let _ = provider
+                .next_action(&[Message::User(String::from("hi"))], &no_tools())
+                .unwrap();
+            assert_eq!(tier_sent(), want, "a task's call to {endpoint}");
+        }
     }
 
     #[test]

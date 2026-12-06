@@ -417,6 +417,10 @@ impl<T: Transport> MessagesProvider<T> {
         // The conversation so far, cached through its last block: each
         // call of a run reads the one before it from the cache.
         fields.insert(String::from("cache_control"), cached());
+        // The standard tier, by name, not the account's (WO-066).
+        if let Some(tier) = self.endpoint.standard_tier() {
+            fields.insert(String::from("service_tier"), Value::from(tier));
+        }
         fields.insert(String::from("stream"), Value::Bool(true));
         Value::Object(fields)
     }

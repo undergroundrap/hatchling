@@ -305,6 +305,10 @@ impl<T: Transport> ResponsesProvider<T> {
             String::from("max_output_tokens"),
             Value::from(RESPONSES_MAX_OUTPUT_TOKENS),
         );
+        // The standard tier, by name, not the account's (WO-066).
+        if let Some(tier) = self.endpoint.standard_tier() {
+            fields.insert(String::from("service_tier"), Value::from(tier));
+        }
         // Nothing of the call is kept on OpenAI's side (WO-066).
         fields.insert(String::from("store"), Value::Bool(false));
         fields.insert(String::from("stream"), Value::Bool(true));

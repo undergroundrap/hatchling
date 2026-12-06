@@ -98,6 +98,41 @@ impl Endpoint {
         &self.destination
     }
 
+    /// The `service_tier` that asks this provider for its standard tier.
+    ///
+    /// It's named for `OpenAI`'s API (`default`, at `api.openai.com` or a
+    /// regional host under it) and Anthropic's (`standard_only`), each on
+    /// port 443; `None` for any other server, which may not take the field.
+    ///
+    /// Left out, the tier is the account's: an account set to a dearer
+    /// one by default would run every call at it, and a call cut short,
+    /// whose reply never says its tier, is counted at the standard price
+    /// (WO-066).
+    #[must_use]
+    pub fn standard_tier(&self) -> Option<&'static str> {
+        let (host, port) = self.destination.rsplit_once(':')?;
+        if self.local || port != "443" {
+            return None;
+        }
+        let host = host.trim_end_matches('.').to_ascii_lowercase();
+        // A regional host as the egress holds one: a name of letters,
+        // digits, hyphens and dots before `api.openai.com`.
+        let regional = host.strip_suffix(".api.openai.com").is_some_and(|name| {
+            !name.is_empty()
+                && !name.starts_with('.')
+                && name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'.')
+        });
+        if host == "api.openai.com" || regional {
+            Some("default")
+        } else if host == "api.anthropic.com" {
+            Some("standard_only")
+        } else {
+            None
+        }
+    }
+
     /// Full request path for chat completions, e.g.
     /// `/v1/chat/completions`.
     #[must_use]
@@ -210,6 +245,32 @@ mod tests {
         assert_eq!(endpoint.chat_completions_path(), "/v1/chat/completions");
         assert_eq!(endpoint.messages_path(), "/v1/messages");
         assert_eq!(endpoint.responses_path(), "/v1/responses");
+    }
+
+    #[test]
+    fn only_openai_and_anthropic_are_asked_for_their_standard_tier() {
+        let tier = |input: &str| Endpoint::parse(input).unwrap().standard_tier();
+        for (input, want) in [
+            ("https://api.openai.com/v1", Some("default")),
+            ("https://API.OpenAI.com:443/v1", Some("default")),
+            ("https://api.openai.com./v1", Some("default")),
+            ("https://eu.api.openai.com/v1", Some("default")),
+            ("https://us-east.data.api.openai.com/v1", Some("default")),
+            ("https://eu_1.api.openai.com/v1", None),
+            ("https://api.anthropic.com/v1", Some("standard_only")),
+            ("https://Api.Anthropic.Com/v1", Some("standard_only")),
+            ("https://api.openai.com:8443/v1", None),
+            ("https://api.anthropic.com:8443/v1", None),
+            ("https://openrouter.ai/api/v1", None),
+            ("https://models.example.com/v1", None),
+            ("https://notapi.openai.com/v1", None),
+            ("https://api.openai.com.example/v1", None),
+            ("https://eu.api.anthropic.com/v1", None),
+            ("https://[fd00::1]/v1", None),
+            ("http://localhost:11434/v1", None),
+        ] {
+            assert_eq!(tier(input), want, "{input}");
+        }
     }
 
     #[test]
