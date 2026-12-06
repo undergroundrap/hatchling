@@ -152,6 +152,7 @@ Each slice's record, as it lands. The acceptance criteria are ticked against the
 - Slice 4, fourth part B, a paid call refused unless it carries its whole input, so a call cut short is counted at what it sent: [wo066-slice4a4-relay-stored.md](../evidence/wo066-slice4a4-relay-stored.md).
 - Slice 4, fourth part B, a call cut short on a server that doesn't charge counted in tokens, and a paid one's most capped: [wo066-slice4a4-local-cut.md](../evidence/wo066-slice4a4-local-cut.md).
 - Slice 4, fourth part B, a paid call cut short that says no most counted at its model's most, and fallback models, presets and several answers refused: [wo066-slice4a4-unbounded-cut.md](../evidence/wo066-slice4a4-unbounded-cut.md).
+- Slice 4, fourth part B, a dearer-tier reply counted at its tier: [wo066-slice4a4-tier-multiples.md](../evidence/wo066-slice4a4-tier-multiples.md).
 - The usage limits from a shell, `hatchling-broker limits`, for a headless install: [wo066-limits-cli.md](../evidence/wo066-limits-cli.md).
 
 ## Notes
