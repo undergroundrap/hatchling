@@ -155,6 +155,7 @@ Each slice's record, as it lands. The acceptance criteria are ticked against the
 - Slice 4, fourth part B, calls in flight held against the usage limits: [wo066-slice4a4-in-flight-holds.md](../evidence/wo066-slice4a4-in-flight-holds.md).
 - Slice 4, fourth part B, a dearer-tier reply counted at its tier: [wo066-slice4a4-tier-multiples.md](../evidence/wo066-slice4a4-tier-multiples.md).
 - Slice 4, fourth part B, a call whose count can't be written holds the limits: [wo066-slice4a4-unwritten-counts.md](../evidence/wo066-slice4a4-unwritten-counts.md).
+- Slice 4, second part, `use-hosted openai` and `use-hosted anthropic`, the spend limit a switch to a paid model sets, and what one run could cost: [wo066-slice4b-presets.md](../evidence/wo066-slice4b-presets.md).
 - The usage limits from a shell, `hatchling-broker limits`, for a headless install: [wo066-limits-cli.md](../evidence/wo066-limits-cli.md).
 
 ## Notes
