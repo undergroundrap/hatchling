@@ -31,7 +31,9 @@
 //! vault's, exactly as for any other destination; a server that needs
 //! none is written `local-keyless:localhost:port`, so going without a
 //! credential is always the operator's explicit choice, never what a
-//! missing secret silently turns into.
+//! missing secret silently turns into. It is asked for a model's answer
+//! or its list of models, and for nothing else
+//! ([`check_local`](crate::policy::check_local)).
 //!
 //! **Internal addresses.** Every other destination must resolve, at
 //! startup, only to addresses on the public internet. One that resolves

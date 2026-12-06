@@ -949,8 +949,14 @@ fn forget(dir: &Path, name: &str, owners: &[u32]) -> bool {
 }
 
 /// Whether the local server `target` names has its model: before
-/// anything changes, a model it hasn't is refused.
+/// anything changes, a model it hasn't, or runs somewhere else, is refused.
 pub(crate) fn has_model(target: &Target) -> Result<(), String> {
+    if hatchling_egress::policy::cloud_model(&target.model) {
+        return Err(format!(
+            "{} doesn't run on this machine: the server at {} sends what it's asked to another. Choose a model that runs here, or a hosted one with use-hosted; nothing was changed",
+            target.model, target.endpoint
+        ));
+    }
     let models = crate::model_choice::available(&target.endpoint).ok_or_else(|| {
         format!(
             "nothing at {} lists its models: start the model's server (for Ollama, `sudo systemctl start ollama`); nothing was changed",
@@ -1789,6 +1795,28 @@ mod tests {
                 .map(String::as_str),
             Some("llama3.2")
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A model Ollama runs on its own servers isn't switched to as a local
+    /// one: it's refused by its name, and nothing is changed.
+    #[test]
+    fn a_model_that_runs_elsewhere_is_not_switched_to_as_local() {
+        let (dir, path) = service("elsewhere");
+        let before = std::fs::read_to_string(&path).unwrap();
+        let steps = Steps {
+            owner: hatchling_sys::euid(),
+            ask_key: &|_| Err(String::from("no key is asked for")),
+            spend_limit: &|_| Err(String::from("no limit is set")),
+            restart: &|| Err(String::from("nothing is restarted")),
+        };
+        let cloud = target(USE_LOCAL, &["--model", "gpt-oss:120b-cloud"]).unwrap();
+        let why = switch_with(&cloud, &path, &steps, &mut Vec::new()).unwrap_err();
+        assert!(
+            why.starts_with("gpt-oss:120b-cloud doesn't run on this machine"),
+            "{why}"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

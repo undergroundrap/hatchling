@@ -1855,13 +1855,11 @@ mod tests {
         let (authority, served) = serving(shared);
         let link = authority.connect().unwrap().egress().unwrap();
         let surrogate_b64 = link.mint(1000, &destination, 60).unwrap();
-        let body: Vec<u8> = (0..130 * 1024_u32)
-            .map(|n| b'x' + u8::try_from(n % 3).unwrap())
-            .collect();
+        let body = format!(r#"{{"model":"{}"}}"#, "xyz".repeat(130 * 1024 / 3)).into_bytes();
         let request = EgressRequest {
             method: String::from("POST"),
             destination,
-            path: String::from("/v1/chat"),
+            path: String::from("/v1/chat/completions"),
             // A header the agent may set (WO-066), carried as it was set.
             headers: vec![(String::from("Accept"), String::from("p-7"))],
             body: body.clone(),

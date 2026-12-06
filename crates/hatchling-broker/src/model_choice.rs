@@ -614,13 +614,19 @@ pub fn switch_to(
 ///
 /// The same bounded `GET <endpoint>/models` with no credential that doctor
 /// makes. None for a hosted endpoint, or a server that doesn't list them.
+/// A model the server runs somewhere else isn't listed: the owner chooses
+/// from the ones on this machine, where the app says their words stay.
 #[must_use]
 pub fn available(endpoint: &str) -> Option<Vec<String>> {
     let (authority, path) = crate::doctor::plain_http(endpoint)?;
     let models_path = format!("/{}/models", path.trim_end_matches('/')).replace("//", "/");
     let answer = crate::doctor::ask_within(authority, &models_path, CONNECT, ANSWER).ok()??;
     let mut ids = crate::doctor::model_ids(Some(&answer))?;
-    ids.retain(|id| valid_name(id));
+    ids.retain(|id| valid_name(id) && !hatchling_egress::policy::cloud_model(id));
+    if !ids.is_empty() {
+        let elsewhere = crate::model_window::elsewhere_at(authority, CONNECT, ANSWER);
+        ids.retain(|id| !elsewhere.contains(id));
+    }
     ids.sort();
     ids.dedup();
     Some(ids)
@@ -1459,6 +1465,47 @@ mod tests {
         assert_eq!(available("https://models.example/v1"), None);
         let refusing = crate::test_port::RefusingPort::new();
         assert_eq!(available(&format!("http://{}/v1", refusing.addr())), None);
+    }
+
+    /// A model the server runs somewhere else isn't listed: by its name,
+    /// or, when it's called something else here, by what the server says.
+    #[test]
+    fn a_model_the_server_runs_elsewhere_is_not_listed() {
+        let models = r#"{"data":[{"id":"qwen3.5:9b"},{"id":"gpt-oss:120b-cloud"},{"id":"mine:latest"},{"id":"qwen3.5:cloud"}]}"#;
+        let tags = r#"{"models":[{"name":"qwen3.5:9b","model":"qwen3.5:9b"},{"name":"mine:latest","model":"mine:latest","remote_host":"https://ollama.com:443","remote_model":"gpt-oss:120b"}]}"#;
+        let (address, served) = crate::model_window::answering(vec![
+            format!("HTTP/1.0 200 OK\r\n\r\n{models}"),
+            format!("HTTP/1.0 200 OK\r\n\r\n{tags}"),
+        ]);
+        assert_eq!(
+            available(&format!("http://{address}/v1")),
+            Some(vec![String::from("qwen3.5:9b")])
+        );
+        let heads = served.join().unwrap();
+        assert!(
+            heads
+                .get(1)
+                .is_some_and(|head| head.starts_with("GET /api/tags HTTP/1.0")),
+            "{heads:?}"
+        );
+    }
+
+    /// With none left to list, the server isn't asked more.
+    #[test]
+    fn a_server_with_only_models_elsewhere_lists_none() {
+        let (address, served) = crate::model_window::answering(vec![
+            String::from("HTTP/1.0 200 OK\r\n\r\n{\"data\":[{\"id\":\"qwen3.5:cloud\"}]}"),
+            String::from("HTTP/1.0 404 Not Found\r\n\r\n"),
+        ]);
+        assert_eq!(available(&format!("http://{address}/v1")), Some(Vec::new()));
+        let _ = crate::doctor::ask_within(&address, "/last", CONNECT, ANSWER);
+        let heads = served.join().unwrap();
+        assert!(
+            heads
+                .get(1)
+                .is_some_and(|head| head.starts_with("GET /last ")),
+            "{heads:?}"
+        );
     }
 
     /// The state says the server, both models, the list and the window:

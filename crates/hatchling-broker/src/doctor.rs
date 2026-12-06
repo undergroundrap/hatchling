@@ -155,6 +155,7 @@ pub fn doctor_main(args: &[String]) -> ExitCode {
             let endpoint = lookup(env::HATCHLING_SCHEDULER_MODEL_ENDPOINT.name);
             let name = lookup(env::HATCHLING_SCHEDULER_MODEL_NAME.name);
             let found = check_model(endpoint.as_deref(), name.as_deref());
+            let found = kept_here(found, endpoint.as_deref(), name.as_deref());
             with_window(found, endpoint.as_deref(), name.as_deref())
         }),
         ("other model", check_other(&lookup)),
@@ -1846,6 +1847,34 @@ pub fn plain_http(endpoint: &str) -> Option<(&str, &str)> {
         .filter(|(authority, _)| !authority.is_empty() && !authority.contains('@'))
 }
 
+/// What's wrong with `name`, a model the server at `endpoint`, on this
+/// machine, runs on another.
+fn runs_elsewhere(endpoint: &str, name: &str) -> Finding {
+    Finding::problem(
+        format!(
+            "{name} at {endpoint} doesn't run on this machine: its server sends what it's asked to another"
+        ),
+        "Choose a model that runs here (`sudo hatchling-broker use-local --model <name>`), or a hosted one (docs/hosted-models.md).",
+    )
+}
+
+/// `found`, unless the server at `endpoint` says it runs the model `name`
+/// on another server: a name made here for such a model says nothing.
+fn kept_here(found: Finding, endpoint: Option<&str>, name: Option<&str>) -> Finding {
+    let (Finding::Fine(_), Some(endpoint), Some(name)) = (&found, endpoint, name) else {
+        return found;
+    };
+    let Some((authority, _)) = plain_http(endpoint) else {
+        return found;
+    };
+    let latest = format!("{name}:latest");
+    let elsewhere = crate::model_window::elsewhere_at(authority, CONNECT_TIMEOUT, ANSWER_TIMEOUT);
+    if elsewhere.iter().any(|id| id == name || *id == latest) {
+        return runs_elsewhere(endpoint, name);
+    }
+    found
+}
+
 /// Whether the model's server at `endpoint` answers, and has the model
 /// `name`.
 fn check_model(endpoint: Option<&str>, name: Option<&str>) -> Finding {
@@ -1866,6 +1895,9 @@ fn check_model(endpoint: Option<&str>, name: Option<&str>) -> Finding {
             "Set HATCHLING_SCHEDULER_MODEL_ENDPOINT to the API's base, such as http://localhost:11434/v1.",
         );
     };
+    if hatchling_egress::policy::cloud_model(name) {
+        return runs_elsewhere(endpoint, name);
+    }
     let models_path = format!("/{}/models", path.trim_end_matches('/'));
     let models_path = models_path.replace("//", "/");
     let answer = match ask(authority, &models_path) {
@@ -3615,6 +3647,61 @@ interpreter /init
                 "{request}"
             );
         }
+    }
+
+    /// A model its server runs somewhere else is a problem: by its name,
+    /// with nothing asked, or by what the server says of it.
+    #[test]
+    fn a_model_that_doesnt_run_here_is_a_problem() {
+        use crate::model_window::answering;
+        let refusing = RefusingPort::new();
+        let (what, fix) = problem(check_model(
+            Some(&format!("http://{}/v1", refusing.addr())),
+            Some("gpt-oss:120b-cloud"),
+        ));
+        assert!(
+            what.starts_with("gpt-oss:120b-cloud at http://")
+                && what.contains("doesn't run on this machine"),
+            "{what}"
+        );
+        assert!(fix.contains("use-local"), "{fix}");
+        let tags = |name: &str, more: &str| {
+            format!(
+                r#"HTTP/1.0 200 OK{}{{"models":[{{"name":"{name}"{more}}}]}}"#,
+                "\r\n\r\n"
+            )
+        };
+        let remote = r#","remote_host":"https://ollama.com:443""#;
+        for (name, listed, more, here) in [
+            ("mine", "mine:latest", remote, false),
+            ("mine:latest", "mine:latest", remote, false),
+            ("mine", "other:latest", remote, true),
+            ("mine", "mine:latest", "", true),
+        ] {
+            let (address, served) = answering(vec![tags(listed, more)]);
+            let endpoint = format!("http://{address}/v1");
+            let fine = Finding::Fine(String::from("as it was"));
+            let found = kept_here(fine, Some(&endpoint), Some(name));
+            served.join().unwrap();
+            if here {
+                assert_eq!(found, Finding::Fine(String::from("as it was")));
+            } else {
+                let start = format!("{name} at {endpoint} ");
+                assert!(problem(found).0.starts_with(&start));
+            }
+        }
+        // A hosted model, or one already wrong, isn't asked about.
+        let hosted = Finding::Fine(String::from("hosted"));
+        assert_eq!(
+            kept_here(hosted, Some("https://models.example/v1"), Some("m")),
+            Finding::Fine(String::from("hosted"))
+        );
+        let (what, _) = problem(kept_here(
+            Finding::problem("wrong", "fix"),
+            Some("http://localhost:1/v1"),
+            Some("m"),
+        ));
+        assert_eq!(what, "wrong");
     }
 
     #[test]
