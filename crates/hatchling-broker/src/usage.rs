@@ -77,11 +77,21 @@
 //! be, hold back every call they'd govern ([`Held::Unreadable`]): a limit
 //! is never taken as none because it couldn't be read (#1022). No file is
 //! no limit, and a day with no file has no calls yet.
+//!
+//! A call whose count can't be written (a full disk, a filesystem gone
+//! read-only) is kept in memory and written before any later call is.
+//! While one waits and any limit is set, every model call is held back
+//! ([`Held::Unwritten`]), a call no limit governs too, so few pile up, and
+//! each check tries to write it again: a limit is never passed by calls
+//! nobody could count. A line a write left torn is finished when it's the
+//! start of the same call's, and ended otherwise, so the next is read
+//! whole.
 
-use std::collections::BTreeMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs::{DirBuilder, OpenOptions};
 use std::io::{BufRead as _, BufReader, Read as _, Seek as _, SeekFrom, Write as _};
-use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _};
+use std::os::unix::fs::{DirBuilderExt as _, FileExt as _, MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -136,6 +146,20 @@ static LIMITS_UNREAD: AtomicBool = AtomicBool::new(false);
 /// Whether a day's count not reading has been logged since the counts
 /// last read.
 static COUNT_UNREAD: AtomicBool = AtomicBool::new(false);
+
+/// The calls whose line couldn't be added to their day's file, by usage
+/// directory, oldest first. Each is written before any later call is
+/// ([`append`]).
+static UNWRITTEN: Mutex<BTreeMap<PathBuf, VecDeque<Line>>> = Mutex::new(BTreeMap::new());
+
+/// The most calls kept waiting to be written in one usage directory.
+/// Past it, the oldest is let go. While one waits and any limit is set,
+/// every model call is held back, so only calls already in flight join
+/// it; the most is reached only with no limit set.
+const MAX_UNWRITTEN: usize = 1024;
+
+/// Whether a count not writing has been logged since one last wrote.
+static COUNT_UNWRITTEN: AtomicBool = AtomicBool::new(false);
 
 /// Logs, once until it reads again, that `what` can't be read, and why.
 fn log_unread(once: &AtomicBool, what: &str, why: &dyn std::fmt::Display) {
@@ -198,8 +222,8 @@ pub struct Call {
 ///
 /// Only a counted call ([`is_counted`]) answered with success counts, at
 /// `at` (Unix seconds), and nothing is kept when `dir` is empty. A count
-/// that can't be written is logged, and the answer goes on to the cell all
-/// the same. The tokens the call read and wrote, as its server reported
+/// that can't be written waits to be, and the answer goes on to the cell
+/// all the same. The tokens the call read and wrote, as its server reported
 /// them, when it was a model call answered with success: an embedding is
 /// the owner's usage, not a turn of the session's conversation.
 pub fn count(
@@ -226,7 +250,7 @@ pub fn count(
         .map(|cost| prices::at_destination(&request.destination, cost));
     if !dir.as_os_str().is_empty() {
         if let Err(error) = append(dir, &call) {
-            tracing::warn!(error = %error, "a model call's usage couldn't be counted");
+            tracing::warn!(error = %error, "a model call's usage couldn't be written yet: it waits to be");
         }
     }
     is_model_call(&request.method, &request.path).then_some((call.input, call.output))
@@ -267,7 +291,7 @@ pub fn count_cut(
     let call = cut_call(&sent, events, at, run_ended);
     if !dir.as_os_str().is_empty() {
         if let Err(error) = append(dir, &call) {
-            tracing::warn!(error = %error, "a model call cut off couldn't be counted");
+            tracing::warn!(error = %error, "a model call cut off couldn't be written yet: it waits to be");
         }
     }
     is_model_call(&request.method, &request.path)
@@ -653,7 +677,7 @@ impl Ledger {
             return;
         }
         if let Err(error) = append(&self.dir, &call) {
-            tracing::warn!(error = %error, "a harness run's model call couldn't be counted");
+            tracing::warn!(error = %error, "a harness run's model call couldn't be written yet: it waits to be");
         }
     }
 }
@@ -929,28 +953,152 @@ fn named(model: &str) -> String {
         .to_owned()
 }
 
-/// Adds `call` to its day's file in `dir`, and on a day's first line,
-/// removes the days past keeping.
+/// A call's line, made ready to add to its day's file.
+#[derive(Debug, Clone)]
+struct Line {
+    /// Its day, by UTC.
+    day: String,
+    /// When it was answered, in Unix seconds.
+    at: i64,
+    /// Its JSON, and its end.
+    text: String,
+}
+
+impl Line {
+    /// `call`'s line, or why it can't have one: a call that can never be
+    /// written doesn't wait to be.
+    fn of(call: &Call) -> std::io::Result<Self> {
+        let Some(day) = recent_dates(call.at, Some("UTC"), 1).pop() else {
+            return Err(std::io::Error::other("the call's time is out of range"));
+        };
+        let mut text = serde_json::to_string(call)?;
+        text.push('\n');
+        Ok(Self {
+            day,
+            at: call.at,
+            text,
+        })
+    }
+}
+
+/// Adds `call` to its day's file in `dir`, after any calls still waiting
+/// to be written there.
+///
+/// One that can't be written waits, in memory, to be written before the
+/// next ([`UNWRITTEN`]); while one does, any limit holds every model call
+/// back.
 fn append(dir: &Path, call: &Call) -> std::io::Result<()> {
+    let line = Line::of(call)?;
     let _held = WRITES.lock().unwrap_or_else(PoisonError::into_inner);
-    DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
-    let Some(day) = recent_dates(call.at, Some("UTC"), 1).pop() else {
-        return Err(std::io::Error::other("the call's time is out of range"));
+    let mut unwritten = UNWRITTEN.lock().unwrap_or_else(PoisonError::into_inner);
+    let waiting = unwritten.entry(dir.to_path_buf()).or_default();
+    waiting.push_back(line);
+    if waiting.len() > MAX_UNWRITTEN {
+        waiting.pop_front();
+        tracing::error!(
+            "more model calls than Hatchling keeps couldn't be counted: the oldest is let go"
+        );
+    }
+    let written = write_waiting(dir, waiting);
+    if waiting.is_empty() {
+        unwritten.remove(dir);
+    }
+    written
+}
+
+/// Writes the lines `waiting` in `dir`, oldest first, until one can't be.
+fn write_waiting(dir: &Path, waiting: &mut VecDeque<Line>) -> std::io::Result<()> {
+    while let Some(line) = waiting.front() {
+        if let Err(error) = write_line(dir, line) {
+            log_unwritten(&COUNT_UNWRITTEN, &error);
+            return Err(error);
+        }
+        waiting.pop_front();
+    }
+    COUNT_UNWRITTEN.store(false, Ordering::Relaxed);
+    Ok(())
+}
+
+/// Logs, once until a count writes again, that one can't be, and why:
+/// it's tried again on every check.
+fn log_unwritten(once: &AtomicBool, why: &dyn std::fmt::Display) {
+    if !once.swap(true, Ordering::Relaxed) {
+        tracing::error!(why = %why, "a model call's usage can't be written: model calls are held back by the limits until it can");
+    }
+}
+
+/// Whether no call waits to be written in `dir`, once those that wait
+/// have been tried again.
+fn all_written(dir: &Path) -> bool {
+    let _held = WRITES.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut unwritten = UNWRITTEN.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(waiting) = unwritten.get_mut(dir) else {
+        return true;
     };
-    let file = dir.join(format!("{day}.jsonl"));
-    let first = !file.exists();
-    let mut line = serde_json::to_string(call)?;
-    line.push('\n');
-    OpenOptions::new()
+    if write_waiting(dir, waiting).is_err() {
+        return false;
+    }
+    unwritten.remove(dir);
+    true
+}
+
+/// Adds `line` to its day's file in `dir`.
+///
+/// On a day's first line, or while its file is still empty (a full disk
+/// may have let it be made but not written), the days past keeping are
+/// removed first, which may make room.
+fn write_line(dir: &Path, line: &Line) -> std::io::Result<()> {
+    DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    let file = dir.join(format!("{}.jsonl", line.day));
+    if std::fs::metadata(&file)
+        .ok()
+        .is_none_or(|meta| meta.len() == 0)
+    {
+        prune(dir, line.at);
+    }
+    let mut day_file = OpenOptions::new()
         .create(true)
+        .read(true)
         .append(true)
         .mode(0o600)
-        .open(&file)?
-        .write_all(line.as_bytes())?;
-    if first {
-        prune(dir, call.at);
+        .open(&file)?;
+    let text = left_to_write(&day_file, &line.text)?;
+    day_file.write_all(text.as_bytes())
+}
+
+/// What's left of `text` to add to `file`, after what a write that failed
+/// partway left at its end.
+///
+/// All of it when the last line ended. The rest of it when the last line
+/// is its start: the same call, written again, is counted once. Otherwise
+/// all of it on a line of its own, so it's read whole, after a torn line
+/// that isn't read.
+fn left_to_write<'text>(
+    file: &std::fs::File,
+    text: &'text str,
+) -> std::io::Result<Cow<'text, str>> {
+    let len = file.metadata()?.len();
+    let span = u64::try_from(text.len()).unwrap_or(u64::MAX).min(len);
+    let mut end = vec![0; usize::try_from(span).unwrap_or(0)];
+    file.read_exact_at(&mut end, len.saturating_sub(span))?;
+    // What follows the last line's end, or with none in reach, all that's
+    // read: the whole file, or a torn line at least as long as `text`,
+    // which ends in a line's end, so it's never `text`'s start.
+    let torn = end
+        .iter()
+        .rposition(|byte| *byte == b'\n')
+        .map_or(end.as_slice(), |at| {
+            end.get(at.saturating_add(1)..).unwrap_or_default()
+        });
+    if torn.is_empty() {
+        return Ok(Cow::Borrowed(text));
     }
-    Ok(())
+    if text.as_bytes().starts_with(torn) {
+        if let Some(rest) = text.get(torn.len()..) {
+            return Ok(Cow::Borrowed(rest));
+        }
+    }
+    Ok(Cow::Owned(format!("\n{text}")))
 }
 
 /// Removes the day files in `dir` older than [`KEEP_DAYS`] before `at`.
@@ -1498,6 +1646,9 @@ pub enum Held {
     /// The owner's limits, or what's been counted toward them, can't be
     /// read, so none can be checked.
     Unreadable,
+    /// A call's count can't be written, so the limits can't hold the
+    /// calls after it.
+    Unwritten,
 }
 
 impl Held {
@@ -1510,6 +1661,9 @@ impl Held {
             Self::Unreadable => String::from(
                 "Hatchling can't read your usage limits, or what's been counted toward them, so it won't call the model until it can. The broker's log says why: `journalctl -u hatchling`.",
             ),
+            Self::Unwritten => String::from(
+                "Hatchling can't write down what a model call used, so it won't call the model until it can, and your usage limits hold. The broker's log says why: `journalctl -u hatchling`.",
+            ),
         }
     }
 
@@ -1519,7 +1673,7 @@ impl Held {
     pub const fn limit(self) -> Option<Reached> {
         match self {
             Self::Reached(reached) => Some(reached),
-            Self::InFlight(_) | Self::Unreadable => None,
+            Self::InFlight(_) | Self::Unreadable | Self::Unwritten => None,
         }
     }
 }
@@ -1664,6 +1818,19 @@ fn held_by(dir: &Path, now: i64, tz: Option<&str>, paid: bool, flying: Quarter) 
     let Ok(limits) = read_limits(dir) else {
         return Some(Held::Unreadable);
     };
+    // A call that waits to be written no limit can see: while one does,
+    // every call is held back, one no limit governs too, so few wait.
+    let any_limit = [
+        limits.daily_tokens,
+        limits.monthly_tokens,
+        limits.daily_spend_micro_usd,
+        limits.monthly_spend_micro_usd,
+    ]
+    .iter()
+    .any(Option::is_some);
+    if any_limit && !all_written(dir) {
+        return Some(Held::Unwritten);
+    }
     let if_paid = |limit: Option<u64>| limit.filter(|_| paid);
     let (daily_spend, monthly_spend) = (
         if_paid(limits.daily_spend_micro_usd),
@@ -2815,8 +2982,10 @@ data: {"type":"response.completed","sequence_number":4,"response":{"id":"resp_1"
         assert!(usage.models.is_empty());
     }
 
+    /// A count that can't be written waits to be; one that never can be,
+    /// a call answered at a time out of range, doesn't.
     #[test]
-    fn a_count_that_cant_be_written_leaves_nothing() {
+    fn a_count_that_cant_be_written_waits_unless_it_never_can_be() {
         let dir = scratch("unwritable");
         std::fs::write(&dir, "a file, not a directory").unwrap();
         count(
@@ -2839,6 +3008,16 @@ data: {"type":"response.completed","sequence_number":4,"response":{"id":"resp_1"
         };
         let fine = scratch("range");
         assert!(append(&fine, &out_of_range).is_err());
+        let mut unwritten = UNWRITTEN.lock().unwrap();
+        assert_eq!(unwritten.get(&dir).map(VecDeque::len), Some(1));
+        assert_eq!(
+            unwritten.get(&dir.join("usage")).map(VecDeque::len),
+            Some(1)
+        );
+        assert!(!unwritten.contains_key(&fine));
+        unwritten.remove(&dir);
+        unwritten.remove(&dir.join("usage"));
+        drop(unwritten);
         let _ = std::fs::remove_file(&dir);
         let _ = std::fs::remove_dir_all(&fine);
     }
@@ -3048,6 +3227,242 @@ data: {"type":"response.completed","sequence_number":4,"response":{"id":"resp_1"
         reached_on(dir, now, tz, paid).map(|held| held.limit().unwrap())
     }
 
+    /// Today's file in `dir`, by UTC.
+    fn today(dir: &Path) -> PathBuf {
+        dir.join(format!(
+            "{}.jsonl",
+            recent_dates(NOW, Some("UTC"), 1).concat()
+        ))
+    }
+
+    /// Counts [`OLLAMA`]'s reply, 1,500 tokens, at [`NOW`].
+    fn count_one(dir: &Path) {
+        assert_eq!(
+            count(
+                dir,
+                &request("/v1/chat/completions"),
+                &reply(200, OLLAMA),
+                NOW
+            ),
+            Some((Some(1200), Some(300)))
+        );
+    }
+
+    /// A call whose count can't be written waits to be, and while one
+    /// does, the limits hold back every call they govern, and say why.
+    /// Once it can be, it's written, and counted.
+    #[test]
+    fn a_count_that_cant_be_written_holds_the_limits_until_it_is() {
+        let dir = scratch("unwritten");
+        set_limits(&dir, &limited(Some(5_000), None)).unwrap();
+        // Today's file can't be opened to write.
+        std::fs::create_dir(today(&dir)).unwrap();
+        let ledger = Ledger::new(dir.clone(), false);
+        count_one(&dir);
+        for paid in [false, true] {
+            assert_eq!(
+                reached_on(&dir, NOW, Some("UTC"), paid),
+                Some(Held::Unwritten)
+            );
+        }
+        let refused = ledger.allows(&Call::default()).unwrap_err();
+        assert_eq!(refused, Refused::from(&Held::Unwritten));
+        // A spend limit alone holds back a call it doesn't govern too, a
+        // free one.
+        let spend = UsageLimits {
+            daily_spend_micro_usd: Some(5_000_000),
+            ..UsageLimits::default()
+        };
+        set_limits(&dir, &spend).unwrap();
+        assert_eq!(
+            reached_on(&dir, NOW, Some("UTC"), false),
+            Some(Held::Unwritten)
+        );
+        set_limits(&dir, &limited(Some(5_000), None)).unwrap();
+        assert!(!refused.in_flight);
+        assert!(
+            refused
+                .told
+                .starts_with("Hatchling can't write down what a model call used")
+        );
+        assert_eq!(Held::Unwritten.limit(), None);
+        // A second waits behind the first.
+        count_one(&dir);
+        assert_eq!(
+            UNWRITTEN.lock().unwrap().get(&dir).map(VecDeque::len),
+            Some(2)
+        );
+        // Once the file can be written, the next check writes both.
+        std::fs::remove_dir(today(&dir)).unwrap();
+        assert_eq!(reached_on(&dir, NOW, Some("UTC"), false), None);
+        assert!(!UNWRITTEN.lock().unwrap().contains_key(&dir));
+        assert_eq!(
+            spent(&dir, NOW, Some("UTC")).map(|spent| spent.today),
+            Some(3_000)
+        );
+        let ticket = ledger.allows(&Call::default()).unwrap();
+        ledger.ended(ticket, None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// With no limit, a count that can't be written holds nothing back,
+    /// and waits to be written with the next call, before it.
+    #[test]
+    fn a_count_that_cant_be_written_is_written_before_the_next() {
+        let dir = scratch("unwritten-unlimited");
+        std::fs::create_dir_all(today(&dir)).unwrap();
+        count_one(&dir);
+        assert_eq!(reached_on(&dir, NOW, Some("UTC"), true), None);
+        std::fs::remove_dir(today(&dir)).unwrap();
+        let later = r#"{"model":"later","usage":{"prompt_tokens":1,"completion_tokens":1}}"#;
+        assert!(
+            count(
+                &dir,
+                &request("/v1/chat/completions"),
+                &reply(200, later),
+                NOW
+            )
+            .is_some()
+        );
+        let written = std::fs::read_to_string(today(&dir)).unwrap();
+        let models: Vec<String> = written
+            .lines()
+            .map(|line| serde_json::from_str::<Call>(line).unwrap().model)
+            .collect();
+        assert_eq!(models, ["qwen3.5:9b", "later"]);
+        assert!(!UNWRITTEN.lock().unwrap().contains_key(&dir));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// At most [`MAX_UNWRITTEN`] calls wait in one place: past that, the
+    /// oldest is let go.
+    #[test]
+    fn at_most_max_unwritten_calls_wait() {
+        let dir = scratch("unwritten-most");
+        std::fs::create_dir_all(today(&dir)).unwrap();
+        let oldest = Call {
+            at: NOW,
+            model: String::from("the oldest"),
+            input: Some(7),
+            ..Call::default()
+        };
+        assert!(append(&dir, &oldest).is_err());
+        for _ in 0..MAX_UNWRITTEN {
+            count_one(&dir);
+        }
+        assert_eq!(
+            UNWRITTEN.lock().unwrap().get(&dir).map(VecDeque::len),
+            Some(MAX_UNWRITTEN)
+        );
+        std::fs::remove_dir(today(&dir)).unwrap();
+        assert!(all_written(&dir));
+        let calls = u64::try_from(MAX_UNWRITTEN).unwrap();
+        assert_eq!(
+            spent(&dir, NOW, Some("UTC")).map(|spent| spent.today),
+            Some(calls * 1_500)
+        );
+        let written = std::fs::read_to_string(today(&dir)).unwrap();
+        assert!(!written.contains("the oldest"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A call whose line a failed write left torn, written again, is
+    /// counted once: its line is finished, however far it got.
+    #[test]
+    fn a_call_written_again_after_a_torn_line_is_counted_once() {
+        let call = Call {
+            at: NOW,
+            model: String::from("m"),
+            input: Some(10),
+            ..Call::default()
+        };
+        let text = serde_json::to_string(&call).unwrap();
+        // Each in a place of its own: a file made again at a path just
+        // emptied can get the inode it had, and be read as the same file.
+        for (at, torn) in [
+            text.as_str(),
+            text.get(..9).unwrap(),
+            text.get(..1).unwrap(),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let dir = scratch(&format!("torn-again-{at}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(today(&dir), format!("{text}\n{torn}")).unwrap();
+            append(&dir, &call).unwrap();
+            let written = std::fs::read_to_string(today(&dir)).unwrap();
+            assert_eq!(written, format!("{text}\n{text}\n"), "{torn}");
+            assert_eq!(
+                spent(&dir, NOW, Some("UTC")).map(|spent| spent.today),
+                Some(20),
+                "{torn}"
+            );
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+        // A file that's all one torn line, and one whose torn line is
+        // longer than the call's.
+        for (at, torn) in [
+            text.get(..5).unwrap().to_owned(),
+            "x".repeat(text.len() + 5),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let dir = scratch(&format!("torn-alone-{at}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(today(&dir), &torn).unwrap();
+            append(&dir, &call).unwrap();
+            let written = std::fs::read_to_string(today(&dir)).unwrap();
+            let lines = written.lines().count();
+            assert_eq!(lines, usize::from(!text.starts_with(&torn)) + 1, "{torn}");
+            assert_eq!(
+                spent(&dir, NOW, Some("UTC")).map(|spent| spent.today),
+                Some(10),
+                "{torn}"
+            );
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    /// A day's file a full disk let be made but not written still has the
+    /// days past keeping removed when it's first written, which may make
+    /// the room.
+    #[test]
+    fn an_empty_days_file_still_removes_the_days_past_keeping() {
+        let dir = scratch("empty-day");
+        std::fs::create_dir_all(&dir).unwrap();
+        let back = DAY * i64::try_from(KEEP_DAYS + 1).unwrap();
+        let past = recent_dates(NOW - back, Some("UTC"), 1).concat();
+        let past = dir.join(format!("{past}.jsonl"));
+        std::fs::write(&past, "").unwrap();
+        std::fs::write(today(&dir), "").unwrap();
+        count_one(&dir);
+        assert!(!past.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A last line a failed write left without its end is ended before
+    /// the next call's is added, so that call is read and counted; a whole
+    /// last line gets no empty one after it.
+    #[test]
+    fn a_call_after_a_torn_line_is_counted() {
+        let dir = scratch("torn");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(today(&dir), r#"{"at":1793715200,"model":"torn","in"#).unwrap();
+        count_one(&dir);
+        count_one(&dir);
+        assert_eq!(
+            spent(&dir, NOW, Some("UTC")).map(|spent| spent.today),
+            Some(3_000)
+        );
+        let written = std::fs::read_to_string(today(&dir)).unwrap();
+        assert_eq!(written.lines().count(), 3, "{written}");
+        assert!(!written.contains("\n\n"), "{written}");
+        assert!(written.ends_with('\n'), "{written}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// Limits that are there and don't read hold every model call back,
     /// paid or not, and say why: they're never taken as none (#1022).
     #[test]
@@ -3139,6 +3554,27 @@ data: {"type":"response.completed","sequence_number":4,"response":{"id":"resp_1"
         once.store(false, Ordering::Relaxed);
         let again = crate::test_log::captured(|| log_unread(&once, "a day's usage", &"why three"));
         assert!(again.contains("a day's usage can't be read"), "{again}");
+        assert!(again.contains("why three"), "{again}");
+    }
+
+    /// A count that can't be written is logged with why, once until one
+    /// writes again: it's tried again on every check.
+    #[test]
+    fn what_cant_be_written_is_logged_once_until_it_writes() {
+        let once = AtomicBool::new(false);
+        let logged = crate::test_log::captured(|| {
+            log_unwritten(&once, &"why one");
+            log_unwritten(&once, &"why two");
+        });
+        assert_eq!(
+            logged.matches("usage can't be written").count(),
+            1,
+            "{logged}"
+        );
+        assert!(logged.contains("why one"), "{logged}");
+        assert!(!logged.contains("why two"), "{logged}");
+        once.store(false, Ordering::Relaxed);
+        let again = crate::test_log::captured(|| log_unwritten(&once, &"why three"));
         assert!(again.contains("why three"), "{again}");
     }
 
