@@ -93,6 +93,7 @@ Filename: "wsl.exe"; Parameters: "--terminate {#Distro}"; Flags: runhidden; RunO
 [Code]
 var
   ModelPage: TInputOptionWizardPage;
+  MorePage: TInputOptionWizardPage;
   WasInstalled: Boolean;
   WslInstalled: Boolean;
 
@@ -115,12 +116,19 @@ procedure InitializeWizard;
 begin
   ModelPage := CreateInputOptionPage(wpSelectTasks, 'Choose a model',
     'What Hatchling thinks with.',
-    'You can set up another and switch to it later. Either way, Hatchling runs on this PC.', True, False);
+    'The next page can set up more, to switch between. Either way, Hatchling runs on this PC.', True, False);
   ModelPage.Add('On this PC, with Ollama: private, and needs a good GPU and about 7 GB');
   ModelPage.Add('Hosted, with OpenRouter: no GPU needed, and your messages go to a provider. You''ll need a key; a free one works');
   ModelPage.Add('Hosted, with OpenAI''s own API: no GPU needed, and your messages go to OpenAI. Paid: a key, and a $100-a-month spend limit is set');
   ModelPage.Add('Hosted, with Anthropic''s own API: no GPU needed, and your messages go to Anthropic. Paid: a key, and a $100-a-month spend limit is set');
   ModelPage.Values[0] := True;
+  // The hosted ones, in the same order.
+  MorePage := CreateInputOptionPage(ModelPage.ID, 'Set up more models',
+    'To switch between in the app, whenever you like.',
+    'Tick any you have a key for. Setup asks for each key in turn, in its console. You can also set these up later.', False, False);
+  MorePage.Add('OpenRouter: your messages go to a provider while you use it. A free key works');
+  MorePage.Add('OpenAI''s own API: your messages go to OpenAI while you use it. Paid, with a $100-a-month spend limit');
+  MorePage.Add('Anthropic''s own API: your messages go to Anthropic while you use it. Paid, with a $100-a-month spend limit');
 end;
 
 function Updating: Boolean;
@@ -130,7 +138,18 @@ end;
 
 function ShouldSkipPage(PageID: Integer): Boolean;
 begin
-  Result := Updating and (PageID = ModelPage.ID);
+  Result := Updating and ((PageID = ModelPage.ID) or (PageID = MorePage.ID));
+end;
+
+// The providers ticked to set up beside the model chosen, as setup.ps1 takes
+// them. The one chosen is never among them.
+function MoreArguments: String;
+begin
+  Result := '';
+  if MorePage.Values[0] and not ModelPage.Values[1] then Result := Result + ',openrouter';
+  if MorePage.Values[1] and not ModelPage.Values[2] then Result := Result + ',openai';
+  if MorePage.Values[2] and not ModelPage.Values[3] then Result := Result + ',anthropic';
+  if Result <> '' then Result := ' -Add ' + Copy(Result, 2, Length(Result) - 1);
 end;
 
 function SetupArguments: String;
@@ -138,10 +157,10 @@ begin
   if Updating then begin
     if WizardIsTaskSelected('backupfirst') then Result := '-Backup' else Result := '';
   end
-  else if ModelPage.Values[1] then Result := '-Hosted openrouter'
-  else if ModelPage.Values[2] then Result := '-Hosted openai'
-  else if ModelPage.Values[3] then Result := '-Hosted anthropic'
-  else Result := '';
+  else if ModelPage.Values[1] then Result := '-Hosted openrouter' + MoreArguments
+  else if ModelPage.Values[2] then Result := '-Hosted openai' + MoreArguments
+  else if ModelPage.Values[3] then Result := '-Hosted anthropic' + MoreArguments
+  else Result := MoreArguments;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
@@ -165,7 +184,15 @@ begin
 end;
 
 procedure CurPageChanged(CurPageID: Integer);
+var
+  I: Integer;
 begin
+  // The model chosen can't be ticked again.
+  if CurPageID = MorePage.ID then
+    for I := 0 to 2 do begin
+      if ModelPage.Values[I + 1] then MorePage.Values[I] := False;
+      MorePage.CheckListBox.ItemEnabled[I] := not ModelPage.Values[I + 1];
+    end;
   if (CurPageID = wpFinished) and not WslInstalled then begin
     WizardForm.FinishedHeadingLabel.Caption := 'Hatchling setup did not finish';
     WizardForm.FinishedLabel.Caption := 'Check the WSL setup message, fix the problem, and run this Setup again.';

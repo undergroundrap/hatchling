@@ -3,12 +3,16 @@
 #
 #   setup.ps1 [-Distro hatchling-wsl] [-Release <dir>] [-Version <x.y.z>] [-Backup]
 #             [-Hosted openrouter|openai|anthropic | -ModelEndpoint <url> -ModelName <name>]
+#             [-Add <providers>]
 #
 # With neither, the model runs on this machine, with Ollama: one already running
 # that has the model is used, and otherwise it asks before installing it. -Hosted uses that provider's API, and the broker asks
 # for its key at its own prompt in this console. OpenAI's and Anthropic's are paid, and set a spend limit of $100 a month
 # when none is set. -ModelEndpoint is a model server already
-# running, at an address WSL can reach as localhost.
+# running, at an address WSL can reach as localhost. -Add sets up more hosted
+# providers beside that model, comma-separated, for the owner to switch to: once
+# Hatchling is installed, each asks for its key in turn, and one with no key is
+# skipped.
 #
 # On a distro that has Hatchling already, it updates it: settings, model and
 # data stay, and none of the model options apply. -Backup makes a backup first,
@@ -23,15 +27,19 @@
 # The distro is sealed from Windows: no drives mounted, and no starting Windows
 # programs, so an account in it that isn't root can't reach this PC. Windows can
 # still reach in, and that's how the release files get there.
+#
+# Every parameter by its name: a stray word is refused, not taken for a distro's.
+[CmdletBinding(PositionalBinding = $false)]
 param(
     [string] $Distro = 'hatchling-wsl',
-    [string] $Release = (Join-Path $PSScriptRoot 'release'),
+    [string] $Release = '',
     [string] $Version = '',
     [switch] $Backup,
     [ValidateSet('openrouter', 'openai', 'anthropic')]
     [string] $Hosted = '',
     [string] $ModelEndpoint = '',
     [string] $ModelName = 'qwen3.5:9b',
+    [string[]] $Add = @(),
     [switch] $BundledRoom,
     [switch] $Unattended
 )
@@ -42,11 +50,15 @@ $ErrorActionPreference = 'Continue'
 
 function Say([string] $Words) { Write-Host "== $Words" -ForegroundColor Cyan }
 
+# Not in the parameters, where Windows PowerShell doesn't know it yet.
+if (-not $Release) { $Release = Join-Path $PSScriptRoot 'release' }
 if ($Distro -notmatch '^[A-Za-z0-9._-]+$') { Stop-Setup "That isn't a distro's name: $Distro" }
 if (-not (Test-Path -LiteralPath (Join-Path $Release 'SHA256SUMS'))) { Stop-Setup "No release files in $Release." }
 if ($BundledRoom -and ([IO.Path]::GetFullPath($Release) -ne [IO.Path]::GetFullPath((Join-Path $PSScriptRoot 'release')))) {
     Stop-Setup 'Room uses the payload embedded in verified Windows Setup.'
 }
+try { $more = @(Get-MoreModels $Add $Hosted) }
+catch { Stop-Setup "$_" }
 
 Say 'Checking WSL'
 & wsl.exe --status *> $null
@@ -186,7 +198,11 @@ try {
         $linuxOnly = 'hatchling-ui=|^Open the app in a browser|^Each start of the broker|^\s*hatchling-host url|^A hosted model too|^which asks for its key|^After that, switch|^Hatchling is up to date, and locked|^\s*sudo hatchling-broker unlock'
         & wsl.exe @install | ForEach-Object { if ($_ -notmatch $linuxOnly) { $_ } }
     }
-    if ($LASTEXITCODE -ne 0) { Stop-Setup 'Hatchling didn''t install. The lines above say why, and running this again carries on.' }
+    if ($LASTEXITCODE -ne 0) {
+        # Run again, it may find a model set up, and update: nothing more is added.
+        if (-not $updating) { Get-MoreModelsSaid $Distro @() $more | ForEach-Object { Write-Host $_ } }
+        Stop-Setup 'Hatchling didn''t install. The lines above say why, and running this again carries on.'
+    }
 }
 finally {
     & wsl.exe -d $Distro -u root --exec rm -rf --one-file-system -- $from
@@ -196,8 +212,21 @@ finally {
 Say 'Keeping it running after this window closes'
 Start-KeepRunning $Distro
 Set-KeepRunningMark $Distro
+
+# After the install, so one that isn't set up leaves Hatchling running.
+$missed = New-Object Collections.Generic.List[object]
+if ($updating) { foreach ($model in $more) { $missed.Add($model) } }
+else { Add-MoreModels $Distro $more $missed }
+$up = $true
+if ($missed.Count -lt $more.Count) {
+    Say 'Restarting Hatchling, to offer them'
+    $up = Restart-Broker $Distro
+}
+
 Write-Host ''
-Write-Host 'Done. Open Hatchling from the Start menu.' -ForegroundColor Green
+if ($up) { Write-Host 'Done. Open Hatchling from the Start menu.' -ForegroundColor Green }
+Get-MoreModelsSaid $Distro $more $missed | ForEach-Object { Write-Host $_ }
+if (-not $up) { Stop-Setup "Hatchling is installed, but didn't start again. To see why, in PowerShell: wsl -d $Distro -u root -- hatchling-broker doctor" }
 if ((Get-FromWsl $Distro @('sh', '-c', 'hatchling-broker vault-keyring status 2>/dev/null | grep -c "tier hardware key"')) -ne '0') {
     Write-Host 'It restarted, so it''s locked: Hatchling asks for your key when you open it.'
 }
