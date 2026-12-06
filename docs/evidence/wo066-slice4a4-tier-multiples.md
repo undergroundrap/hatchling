@@ -26,7 +26,7 @@ A fresh-context review read the change before the gate. It found no path the cha
 
 ## The gate
 
-The gate ran on tree `907e3ac8`, commit `f96219d6`, on main at `84040f18`. It started from a `cargo clean`, ran under `sbx-job --cgroup` with `HATCHLING_REQUIRE_CELL=1`, `REQUIRE_BROWSER=1` and `REQUIRE_CGROUP=1`, and was staged with `git archive`. The sandbox's tree id is the commit's. The only changes after the gate are this record and its link from the work order.
+The gate ran on tree `97469618`, commit `c7b5e0dc`: the change merged with main at `7e499c12`, after #1029 landed. It started from a `cargo clean`, ran under `sbx-job --cgroup` with `HATCHLING_REQUIRE_CELL=1`, `REQUIRE_BROWSER=1` and `REQUIRE_CGROUP=1`, and was staged with `git archive`. The sandbox's tree id is the commit's. The change on its own (tree `907e3ac8`, commit `f96219d6`, on main at `84040f18`) passed the same gate first, with the broker at 2,644 tests. The only changes after the gate are this record and its link from the work order.
 
 | Check | Result |
 |---|---|
@@ -36,7 +36,7 @@ The gate ran on tree `907e3ac8`, commit `f96219d6`, on main at `84040f18`. It st
 | workspace build | ok |
 | `hatchling-core` (all features) | 332 passed, 0 failed |
 | `hatchling-egress` | 184 passed, 0 failed |
-| `hatchling-broker` | 2,644 passed, 0 failed |
+| `hatchling-broker` | 2,654 passed, 0 failed |
 | `hatchling-dev` | 236 passed, 0 failed |
 | `hatchling-dev protocol-schema` (drift) | ok |
 
@@ -44,7 +44,7 @@ No frontend file changed.
 
 ## Hand-breaks
 
-Each guard was broken alone on the gated tree, and every break failed a test. The tree was then restored. Unbroken, the 65 `usage::` and `prices::` broker library tests and the 8 `chat_stream::` core tests passed.
+Each guard was broken alone on both gated trees, and every break failed a test on each. The tree was then restored. Unbroken, the 70 `usage::` and `prices::` broker library tests and the 8 `chat_stream::` core tests passed.
 
 | Guard | Broken to | Caught by |
 |---|---|---|
@@ -62,7 +62,7 @@ Each guard was broken alone on the gated tree, and every break failed a test. Th
 
 ## Mutation
 
-`cargo mutants --in-diff` ran on the gated tree's diff from main, in a checkout of its own beside the gate, with `--jobs 2` and `--timeout 300`: on the broker against the `usage::` and `prices::` library tests, and on the core against the `chat_stream::` tests.
+`cargo mutants --in-diff` ran on the change's own diff from main (tree `907e3ac8`); the merge with main brought in no line of it, in a checkout of its own beside the gate, with `--jobs 2` and `--timeout 300`: on the broker against the `usage::` and `prices::` library tests, and on the core against the `chat_stream::` tests.
 
 | Crate | Mutants | Caught | Missed | Timeouts | Unviable |
 |---|---|---|---|---|---|
