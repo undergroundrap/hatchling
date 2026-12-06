@@ -140,7 +140,9 @@ class GetTest(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("checking every file against the release's SHA256SUMS", done.stdout)
         self.assertIn("the installer ran", done.stdout)
-        self.assertIn("sudo hatchling-broker use-hosted openrouter", done.stdout)
+        for provider in ["openrouter", "openai", "anthropic"]:
+            self.assertIn(f"  sudo hatchling-broker use-hosted {provider}\n", done.stdout)
+        self.assertNotIn("use-local", done.stdout)
         sudo = self.recorded()
         self.assertRegex(
             sudo,
@@ -334,9 +336,32 @@ class GetTest(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertRegex(self.recorded(), r"(?m)--hosted openrouter --model qwen/qwen3-coder:free$")
 
+    def test_each_hosted_provider_goes_to_the_installer_and_the_others_are_named(self) -> None:
+        providers = ["openrouter", "openai", "anthropic"]
+        for provider in providers:
+            with self.subTest(provider=provider):
+                if self.log.exists():
+                    self.log.unlink()
+                done = self.run_get("--hosted", provider)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertIn(f"using a hosted model, from {provider}", done.stdout)
+                self.assertRegex(
+                    self.recorded(),
+                    rf"(?m)sudo sh \S+/install\.sh --from \S+ --unverified --hosted {provider}$",
+                )
+                self.assertIn("  sudo hatchling-broker use-local --model qwen3.5:9b", done.stdout)
+                for other in providers:
+                    line = f"  sudo hatchling-broker use-hosted {other}\n"
+                    if other == provider:
+                        self.assertNotIn(line, done.stdout)
+                    else:
+                        self.assertIn(line, done.stdout)
+                self.assertIn("switch between the two in the app", done.stdout)
+
     def test_without_ollama_a_hosted_model_is_offered(self) -> None:
         done = self.run_get()
-        self.assertIn("sh get-hatchling.sh --hosted openrouter", done.stderr)
+        for offer in ["sh get-hatchling.sh --hosted openrouter", "--hosted openai", "--hosted anthropic"]:
+            self.assertIn(offer, done.stderr)
 
     def test_what_isnt_asked_for_properly_is_refused(self) -> None:
         for args, said in [
@@ -344,8 +369,10 @@ class GetTest(unittest.TestCase):
             (["--version", "main"], "--version is a release's tag"),
             (["--version", "v1;rm"], "--version is a release's tag"),
             (["--bogus"], "usage:"),
-            (["--hosted", "elsewhere"], "--hosted names a provider Hatchling knows"),
+            (["--hosted", "elsewhere"], "--hosted names a provider Hatchling knows: openrouter, openai or anthropic"),
+            (["--hosted", "OpenAI"], "--hosted names a provider Hatchling knows"),
             (["--hosted", "openrouter", "--model-endpoint", "http://localhost:1/v1"], "two models"),
+            (["--hosted", "anthropic", "--model-endpoint", "http://localhost:1/v1"], "two models"),
         ]:
             with self.subTest(args=args):
                 done = self.run_get(*args)

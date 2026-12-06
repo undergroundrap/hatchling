@@ -115,9 +115,11 @@ procedure InitializeWizard;
 begin
   ModelPage := CreateInputOptionPage(wpSelectTasks, 'Choose a model',
     'What Hatchling thinks with.',
-    'You can switch later, in the app. Either way, Hatchling runs on this PC.', True, False);
+    'You can set up another and switch to it later. Either way, Hatchling runs on this PC.', True, False);
   ModelPage.Add('On this PC, with Ollama: private, and needs a good GPU and about 7 GB');
-  ModelPage.Add('Hosted, with OpenRouter: no GPU needed, and your messages go to a provider. You''ll need a key');
+  ModelPage.Add('Hosted, with OpenRouter: no GPU needed, and your messages go to a provider. You''ll need a key; a free one works');
+  ModelPage.Add('Hosted, with OpenAI''s own API: no GPU needed, and your messages go to OpenAI. Paid: a key, and a $100-a-month spend limit is set');
+  ModelPage.Add('Hosted, with Anthropic''s own API: no GPU needed, and your messages go to Anthropic. Paid: a key, and a $100-a-month spend limit is set');
   ModelPage.Values[0] := True;
 end;
 
@@ -136,7 +138,9 @@ begin
   if Updating then begin
     if WizardIsTaskSelected('backupfirst') then Result := '-Backup' else Result := '';
   end
-  else if ModelPage.Values[1] then Result := '-Hosted'
+  else if ModelPage.Values[1] then Result := '-Hosted openrouter'
+  else if ModelPage.Values[2] then Result := '-Hosted openai'
+  else if ModelPage.Values[3] then Result := '-Hosted anthropic'
   else Result := '';
 end;
 

@@ -46,5 +46,25 @@ finally {
     Remove-Item -LiteralPath $startup -Recurse -Force -ErrorAction SilentlyContinue
 }
 
+Test-Case 'each hosted provider goes to install.sh by its own name, and is said' {
+    foreach ($case in @(
+            @('openrouter', 'OpenRouter'),
+            @('openai', 'OpenAI''s own API'),
+            @('anthropic', 'Anthropic''s own API'),
+            @('OpenAI', 'OpenAI''s own API'))) {
+        $model = Get-HostedModel $case[0]
+        # In its case: install.sh takes the name only as it's written.
+        if ($model.Name -cne $case[0].ToLowerInvariant()) { throw "$($case[0])'s name is '$($model.Name)'" }
+        Assert-Same $case[1] $model.Said "$($case[0]) said"
+    }
+}
+Test-Case 'a provider Hatchling doesn''t know is refused' {
+    foreach ($other in @('elsewhere', '', 'openai ')) {
+        $refused = $false
+        try { $null = Get-HostedModel $other } catch { $refused = "$_" -like '*names a provider Hatchling knows*' }
+        if (-not $refused) { throw "'$other' wasn't refused" }
+    }
+}
+
 Write-Host "$script:passed passed, $script:failed failed"
 if ($script:failed -gt 0) { exit 1 }

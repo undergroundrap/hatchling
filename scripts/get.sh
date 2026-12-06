@@ -19,15 +19,19 @@
 #      the model (qwen3.5:9b unless --model names another), which it offers
 #      to pull. Without Ollama it says how to install it, or to use a hosted
 #      model, and stops: it doesn't install other people's software for you.
-#      With --hosted openrouter there's no model on this machine at all:
-#      the installer asks for the provider's key at its own prompt;
+#      With --hosted there's no model on this machine at all: the
+#      installer asks for the provider's key at its own prompt;
 #   4. runs the release's scripts/install.sh with sudo, which checks the
 #      files again, installs the service, and prints the app's address.
 #
 # Options:
-#   --hosted openrouter     a hosted model, with no GPU or Ollama needed:
-#                           OpenRouter's free 1,000,000-token one, unless
-#                           --model names another of its models
+#   --hosted <provider>     a hosted model, with no GPU or Ollama needed:
+#                           openrouter, OpenRouter's free 1,000,000-token
+#                           one; openai, OpenAI's gpt-6.2-astra; or
+#                           anthropic, Anthropic's claude-opus-5-5, each
+#                           unless --model names another of theirs. OpenAI's
+#                           and Anthropic's are paid, and set a spend limit
+#                           of $100 a month when none is set
 #   --model <name>          the model, on Ollama (default qwen3.5:9b)
 #   --model-endpoint <url>  a model server on this machine other than
 #                           Ollama's: it must already have the model
@@ -38,7 +42,7 @@
 #
 # This file, as the release publishes it, names its own version below, so
 # the files it downloads are the ones released with it. Installed with one
-# model, the other is one command after (use-hosted or use-local), and then
+# model, another is one command after (use-hosted or use-local), and then
 # a switch in the app: docs/hosted-models.md.
 set -eu
 
@@ -62,7 +66,7 @@ DEFAULT_MODEL=qwen3.5:9b
 say() { echo "== $*"; }
 fail() { echo "get-hatchling: $*" >&2; exit 1; }
 usage() {
-  echo "usage: sh get-hatchling.sh [--hosted openrouter] [--model <name>] [--model-endpoint <url>] [--yes] [--version <tag>] [--from-url <url>]" >&2
+  echo "usage: sh get-hatchling.sh [--hosted openrouter|openai|anthropic] [--model <name>] [--model-endpoint <url>] [--yes] [--version <tag>] [--from-url <url>]" >&2
   exit 64
 }
 
@@ -81,8 +85,8 @@ while [ $# -gt 0 ]; do
 done
 case "$HOSTED" in
   '') [ -n "$MODEL" ] || MODEL=$DEFAULT_MODEL ;;
-  openrouter) [ -z "$ENDPOINT" ] || fail "--hosted and --model-endpoint are two models: install with one, then switch" ;;
-  *) fail "--hosted names a provider Hatchling knows: openrouter" ;;
+  openrouter|openai|anthropic) [ -z "$ENDPOINT" ] || fail "--hosted and --model-endpoint are two models: install with one, then switch" ;;
+  *) fail "--hosted names a provider Hatchling knows: openrouter, openai or anthropic" ;;
 esac
 case "$MODEL" in
   *[!A-Za-z0-9._:/-]*) fail "--model has a character a model's name doesn't: $MODEL" ;;
@@ -200,7 +204,7 @@ else
     echo "   No NVIDIA GPU found: a local model may run on the CPU, slowly. A hosted model is one command after: docs/hosted-models.md"
   fi
   if ! command -v ollama > /dev/null; then
-    fail "Hatchling needs a model to answer, and Ollama isn't installed. Install it from https://ollama.com/download (on Linux, its own script: curl -fsSL https://ollama.com/install.sh | sh), then run this again. Or use a hosted model, with no GPU needed: sh get-hatchling.sh --hosted openrouter (an OpenRouter key; a free one works)."
+    fail "Hatchling needs a model to answer, and Ollama isn't installed. Install it from https://ollama.com/download (on Linux, its own script: curl -fsSL https://ollama.com/install.sh | sh), then run this again. Or use a hosted model, with no GPU needed: sh get-hatchling.sh --hosted openrouter (an OpenRouter key; a free one works), or --hosted openai or --hosted anthropic (a paid key from them)."
   fi
   TAGS=$(curl -fsS --max-time 5 "${ENDPOINT%/v1}/api/tags" 2> /dev/null) \
     || fail "Ollama is installed but doesn't answer at ${ENDPOINT%/v1}: start it (sudo systemctl start ollama), then run this again."
@@ -229,15 +233,16 @@ if [ -n "$HOSTED" ]; then
   else
     sudo sh "$DIR/installer/scripts/install.sh" --from "$DIR" --unverified --hosted "$HOSTED"
   fi
-  echo
-  echo "A model on this machine too, for private work or offline? With Ollama and a model,"
-  echo "in your own terminal:  sudo hatchling-broker use-local --model qwen3.5:9b"
 else
   sudo sh "$DIR/installer/scripts/install.sh" --from "$DIR" --unverified --model-endpoint "$ENDPOINT" --model "$MODEL"
-  echo
-  echo "A hosted model too, with a far larger window? Switch to one in your own terminal,"
-  echo "which asks for its key there:  sudo hatchling-broker use-hosted openrouter"
 fi
+# Any of the four can be switched to later: each other one is a command.
+echo
+echo "Another model too? Set one of these up in your own terminal, where a hosted one asks for its key:"
+[ -z "$HOSTED" ] || echo "  sudo hatchling-broker use-local --model qwen3.5:9b   (on this machine, with Ollama)"
+for provider in openrouter openai anthropic; do
+  [ "$provider" = "$HOSTED" ] || echo "  sudo hatchling-broker use-hosted $provider"
+done
 echo "After that, switch between the two in the app, under Settings, General, Model."
 
 # WSL stops a distro soon after its last terminal closes, and Hatchling with

@@ -548,6 +548,49 @@ jobs:
           if grep -q "hatchling-ui=" "$RUNNER_TEMP/install-windows-setup.log"; then exit 1; fi
           # A provider it doesn't know is refused.
           if sudo sh "$RUNNER_TEMP/release-installer/scripts/install.sh" --from "$RUNNER_TEMP/release" --unverified --hosted elsewhere < /dev/null; then exit 1; fi
+
+      - name: OpenAI's and Anthropic's own APIs, each installed with its key piped to use-hosted's prompt
+        run: |
+          # Each a configuration written again (--force), as a fresh install
+          # writes it: its own API, model and window, its host alone in
+          # egress, its key sealed for that host, and a spend limit of $100 a
+          # month set as the broker's user, since none was, in a usage
+          # directory made for it, as on a first install. Nothing calls the
+          # provider here. The install left as it was found: OpenRouter's.
+          usage=/var/lib/hatchling/schedules.usage
+          limits=$usage/limits.json
+          for preset in openai anthropic; do
+            case $preset in
+              openai) host=api.openai.com:443 endpoint=https://api.openai.com/v1 model=gpt-6.2-astra api=responses window=272000 ;;
+              anthropic) host=api.anthropic.com:443 endpoint=https://api.anthropic.com/v1 model=claude-opus-5-5 api=messages window=1000000 ;;
+            esac
+            log="$RUNNER_TEMP/install-$preset.log"
+            sudo rm -rf "$usage"
+            # The install's own exit, not tee's: this shell has no pipefail.
+            if ! echo "stand-in-key-for-ci-$preset" | sudo sh "$RUNNER_TEMP/release-installer/scripts/install.sh" --from "$RUNNER_TEMP/release" --unverified --hosted "$preset" --force > "$log" 2>&1; then
+              cat "$log"; exit 1
+            fi
+            cat "$log"
+            grep -q "setting up $preset" "$log"
+            grep -q "^Nothing found wrong.$" "$log"
+            sudo grep -qx "HATCHLING_SCHEDULER_MODEL_ENDPOINT=$endpoint" /etc/hatchling/hatchling.env
+            sudo grep -qx "HATCHLING_SCHEDULER_MODEL_NAME=$model" /etc/hatchling/hatchling.env
+            sudo grep -qx "HATCHLING_SCHEDULER_MODEL_API=$api" /etc/hatchling/hatchling.env
+            sudo grep -qx "HATCHLING_SCHEDULER_MODEL_CONTEXT_WINDOW=$window" /etc/hatchling/hatchling.env
+            sudo grep -qx "HATCHLING_EGRESS_ALLOWLIST=$host" /etc/hatchling/hatchling.env
+            sudo grep -qx "HATCHLING_EGRESS_GRANTS=$host" /etc/hatchling/hatchling.env
+            sudo grep -q "^HATCHLING_API_GRANTS=channel-send:local,.*,egress:$host\$" /etc/hatchling/hatchling.env
+            sudo hatchling-broker secret add --for "$host" --if-missing < /dev/null > "$RUNNER_TEMP/secrets-$preset.log" 2>&1
+            cat "$RUNNER_TEMP/secrets-$preset.log"
+            grep -q "is in the vault already" "$RUNNER_TEMP/secrets-$preset.log"
+            if sudo grep -rq "stand-in-key-for-ci-$preset" /etc/hatchling /var/lib/hatchling; then exit 1; fi
+            sudo grep -q '"monthly_spend_micro_usd": *100000000' "$limits"
+            test "$(sudo stat -c %U "$limits")" = hatchling-broker
+            test "$(sudo stat -c %U:%G "$usage")" = hatchling-broker:hatchling-broker
+          done
+          sudo rm -f "$limits"
+          echo 'sk-or-v1-stand-in-key-for-ci' | sudo sh "$RUNNER_TEMP/release-installer/scripts/install.sh" --from "$RUNNER_TEMP/release" --unverified --hosted openrouter --force > "$RUNNER_TEMP/install-hosted-back.log"
+          sudo grep -qx 'HATCHLING_EGRESS_ALLOWLIST=openrouter.ai:443' /etc/hatchling/hatchling.env
           # #627: a release whose builder can't be checked (gh here isn't
           # signed in) stops the install unless asked, and nothing changes.
           installed=$(hatchling-broker --version | head -n 1)
@@ -1275,3 +1318,7 @@ jobs:
       - name: common.ps1's tests
         shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File installer\windows\tests\common.tests.ps1
+
+      - name: setup.ps1's choice of model
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File installer\windows\tests\setup.tests.ps1
