@@ -80,6 +80,22 @@ sudo hatchling-broker use-hosted openrouter
 
 That's OpenRouter's free `nvidia/nemotron-3-ultra-550b-a55b:free`, with its 1,000,000-token window and thinking off. Another of its models is `--model <id>` (add `--window <tokens>` to see the context meter against it); another provider is `--endpoint https://<host>/<path> --model <id>`. A key not given stops it before anything changes.
 
+**OpenAI's or Anthropic's own API**, with a key from them:
+
+```bash
+sudo hatchling-broker use-hosted openai
+sudo hatchling-broker use-hosted anthropic
+```
+
+- **`openai`** is OpenAI's `gpt-6.2-astra`, through its Responses API, with a 272,000-token window. The model takes 922,000 tokens in, but a call that sends more than 272,000 costs twice as much for what it sends and half as much again for what it writes, so the window stops there. `--window <tokens>` gives it more.
+- **`anthropic`** is Anthropic's `claude-opus-5-5`, through its Messages API, with its 1,000,000-token window.
+
+Each is the model its maker's documentation says to start with (2026-12-05). `--model <id>` uses another of theirs, and `--window <tokens>` gives that one's window. Thinking stays on. `--thinking off` turns it off only for a model that allows it: neither default model does, and a call to one that doesn't is refused by its API. Each switch grants egress to its own host alone, and seals the key for that host.
+
+Every call is paid. If no spend limit is set, the switch sets one of $100 a month ([A spend limit](#a-spend-limit)); a limit you set stays as it is. The switch also says what one chat run could cost at the model's standard price. A chat run's calls stop once they've sent 2,000,000 tokens, and the call that passes that finishes, so a run sends at most that and one window more. At the prices of 2026-12-04, that's at most $24 on `claude-opus-5-5` (3,000,000 tokens) and $22.72 on `gpt-6.2-astra` (2,272,000, its window held at 272,000), plus what it writes, at $20 and $40 a million. An account set to a faster, dearer tier pays more ([What calls cost](#what-calls-cost)). A switch by `--endpoint` to OpenAI's or Anthropic's API, or to a model OpenRouter charges for, sets the limit too. The limit needs somewhere to count what calls cost, beside the scheduler's store (`HATCHLING_SCHEDULER_DIR`, an absolute path). With none, the switch is refused before it asks for the key, and nothing changes. When the limit can't be set, the settings aren't changed.
+
+**Who sees what you send.** Direct to OpenAI or Anthropic, your prompts go to that company and no one else, under its API's data terms, with the key you got from it. Through OpenRouter, OpenRouter sees each prompt too and passes it on to the provider. With your own provider key on OpenRouter (its BYOK), the provider charges that key, and one OpenRouter key reaches many providers. Either is a fair choice; direct is one party fewer.
+
 **From Windows, with Hatchling in WSL2**, give it the key from the clipboard: open PowerShell yourself, paste this command and don't press Enter yet, copy the key from your provider's page, then press Enter.
 
 ```powershell
@@ -214,7 +230,7 @@ What the agent sends each call:
 
 Nothing is forced and nothing is prefilled. A model that declines a request is said as that in the chat, not as one Hatchling couldn't reach.
 
-Every call is paid, and Settings shows what each cost ([What calls cost](#what-calls-cost)). A run's token budget holds, as for any model; a spending limit in dollars comes with WO-066's presets. `use-hosted` doesn't set this API up yet, and `doctor` can't list Anthropic's models, since it holds no key.
+Every call is paid, and Settings shows what each cost ([What calls cost](#what-calls-cost)). A run's token budget holds, as for any model, and so does a spend limit ([A spend limit](#a-spend-limit)). `sudo hatchling-broker use-hosted anthropic` sets all of this up in one step ([The quick way](#the-quick-way-on-a-service-install)). `doctor` can't list Anthropic's models, since it holds no key.
 
 ## OpenAI's own API, by hand
 
@@ -242,7 +258,7 @@ What the agent sends each call:
 
 Nothing is forced. A model that declines a request is said as that in the chat.
 
-This is checked against OpenAI's API reference and a stand-in server, through the egress proxy. A run against OpenAI's API itself is part of WO-066's last step. Every call is paid, as for Anthropic's, and `use-hosted` doesn't set this API up yet.
+This is checked against OpenAI's API reference and a stand-in server, through the egress proxy. A run against OpenAI's API itself is part of WO-066's last step. Every call is paid, as for Anthropic's, and `sudo hatchling-broker use-hosted openai` sets this up in one step ([The quick way](#the-quick-way-on-a-service-install)).
 
 ## What calls cost
 
@@ -285,6 +301,8 @@ An account set to run calls at a dearer tier by default, as OpenAI's Fast or Ult
 ### A spend limit
 
 You can set the most paid calls may cost in a day and in a month, in Settings under Usage, beside the token limits, or from a shell, as yourself (not `sudo`): `hatchling-broker limits set month-spend 100`, and `hatchling-broker limits` to see them against what's been spent. Past one, Hatchling refuses every call to OpenAI's, Anthropic's or OpenRouter's API, for chats and scheduled work alike, until the day or the month turns on this machine's clock, or you raise it. A model on this machine, or any other server, isn't held by it. A limit of $0 allows no paid call at all.
+
+- **A switch to a paid model sets one when none is set:** $100 a month, beside any token limits, by `use-hosted openai` or `use-hosted anthropic`, or a switch to another model they or OpenRouter charge for. A day's or a month's spend limit you've set stays as it is. The switch writes it as the broker's own user, as the broker would.
 
 - **A call is checked before it goes,** and its cost is known only from its reply. So until a call ends, it's counted at the most it may cost: what it sends, at a token for every three bytes, and the most it may write (its `max_tokens`, or, when it doesn't say, the most its model writes). A call doesn't go while what's been counted and the calls under way together reach a limit. It may go once they've ended, if the limit isn't reached by then. Hatchling's own call is refused, as one past a limit is. A Claude Code or Codex CLI call is answered `429` with a `Retry-After` of 10 seconds, which its client may wait out and ask again; how many times it asks before the CLI reports a failed call is the CLI's own retry setting. A chat or a CLI run isn't turned away before it starts for calls under way: each of its calls is checked as it goes. A call on its own still goes while what's been counted is under the limit, whatever it may cost, so a limit can be passed by about what one call costs, but not by many made at once. Only about: the estimate isn't the bill, since a cache write costs more than its input and some text is more tokens than a third of its bytes. The token limits hold calls under way the same way, a model on this machine included, at what they send and the `max_tokens` they say.
 - **A Claude Code or Codex CLI run is held call by call**, as Hatchling's own calls are. Its relay asks before each model call goes, and once a limit is reached it answers the CLI with your limit's words instead of forwarding it. Each call is counted as it ends: from its answer, when it was read to its end, even if the CLI had hung up; or, cut off, or too large to read its usage from, from what it sent and, to a paid provider, the most it said it may write (`max_tokens`), or, when it didn't say, the most its model writes: 131,072 tokens for a model on the list, 1,048,576 for any other. The relay can't see what a model thought before the CLI stopped it, and no provider says it stops billing a call its client left. A `:free` OpenRouter model costs nothing, so its call is counted at what its stream got to. On a model off the list that's at its provider's dearest price, so a cut call to one that doesn't say its `max_tokens` can count for up to about $283 on OpenAI or OpenRouter, or $52 on Anthropic: set its `max_tokens`, or use a model on the list. An answer that doesn't stream is billed whole however soon the CLI hangs up, so it's always read to its end. A call the relay couldn't count is refused with a 400: one that asks for its answer later (`background`), one whose most it may write isn't a whole number, and a paid one that says it may write more than 1,048,576 tokens, or whose answer doesn't stream and doesn't say the most it may write. A paid call that asks for what its count wouldn't see is refused with a 400 too ([What a paid call may ask for](#what-a-paid-call-may-ask-for)). When the run ends, the calls still under way are cut, at both ends, and counted. Counting tokens and listing models cost nothing, so they aren't held.

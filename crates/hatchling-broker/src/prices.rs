@@ -500,14 +500,61 @@ pub fn routed(model: &str, used: &Used) -> Cost {
 /// unlisted: for a call whose own price isn't known.
 #[must_use]
 pub fn dearest(provider: Provider, used: &Used) -> Cost {
-    let rates = match provider {
+    Cost {
+        micro_usd: charge(&unlisted(provider), used),
+        unlisted: true,
+    }
+}
+
+/// `provider`'s price for a model the table doesn't list.
+const fn unlisted(provider: Provider) -> Rates {
+    match provider {
         Provider::OpenAi => OPENAI_UNLISTED,
         Provider::Anthropic => ANTHROPIC_UNLISTED,
         Provider::OpenRouter => ANY_UNLISTED,
-    };
-    Cost {
-        micro_usd: charge(&rates, used),
-        unlisted: true,
+    }
+}
+
+/// The most a million tokens may cost on a model, in millionths of a
+/// dollar: what one run could cost, before it runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PerMillion {
+    /// Read: the dearest way a token is read, as input, from the cache,
+    /// or written to it.
+    pub read: u64,
+    /// Written.
+    pub written: u64,
+    /// Whether it's the provider's dearest, for want of the model's own
+    /// price.
+    pub unlisted: bool,
+}
+
+/// What a million tokens may cost on `provider`'s `model`, in a call that
+/// reads at most `input` tokens.
+///
+/// It's at the model's long price when it has one and `input` passes
+/// where it starts. A model the table doesn't list is at its provider's
+/// dearest, marked unlisted.
+#[must_use]
+pub fn per_million(provider: Provider, model: &str, input: u64) -> PerMillion {
+    let (rates, unlisted) = listed(provider, model).map_or_else(
+        || (unlisted(provider), true),
+        |row| {
+            let rates = match row.long {
+                Some((above, long)) if input > above => long,
+                _ => row.rates,
+            };
+            (rates, false)
+        },
+    );
+    PerMillion {
+        read: rates
+            .input
+            .max(rates.cache_read)
+            .max(rates.cache_write)
+            .max(rates.cache_write_long),
+        written: rates.output,
+        unlisted,
     }
 }
 

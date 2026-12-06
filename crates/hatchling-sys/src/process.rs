@@ -1365,6 +1365,85 @@ pub fn drop_to(uid: u32, gid: u32) -> Result<(), Error> {
     Ok(())
 }
 
+/// What [`as_user`]'s child exits with when it couldn't become the user.
+const NOT_BECOME: i32 = 255;
+
+/// What [`as_user`]'s child exits with when what it ran panicked.
+const PANICKED: i32 = 254;
+
+/// What [`as_user`]'s child exits with when what it ran answered more
+/// than [`AS_USER_MOST`].
+const PAST_MOST: i32 = 253;
+
+/// The most [`as_user`]'s `work` may answer: the exit codes above it are
+/// the child's own.
+pub const AS_USER_MOST: u8 = 252;
+
+/// Runs `work` as the user `uid` and group `gid`, from root: in a child
+/// that drops to them for good ([`drop_to`]) and exits with `work`'s
+/// answer, at most [`AS_USER_MOST`].
+///
+/// What root does in a directory another user owns, done as that user,
+/// so that a link planted there reaches only what the user may, never
+/// what root may. The child allocates: call it while this process has one
+/// thread.
+///
+/// # Errors
+///
+/// [`Error::Process`] when the fork fails, the child couldn't become the
+/// user (as when this process isn't root, or `uid` or `gid` is root's),
+/// `work` panicked or answered more than [`AS_USER_MOST`], or the child
+/// ended by a signal, without an answer; [`Error::ProcessTimeout`] when it
+/// hasn't ended by `deadline`, and is killed.
+pub fn as_user(
+    uid: u32,
+    gid: u32,
+    deadline: Duration,
+    work: impl FnOnce() -> u8,
+) -> Result<u8, Error> {
+    match fork()? {
+        ForkResult::Child => {
+            let code = if drop_to(uid, gid).is_err() {
+                NOT_BECOME
+            } else {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).map_or(
+                    PANICKED,
+                    |answer| {
+                        if answer <= AS_USER_MOST {
+                            i32::from(answer)
+                        } else {
+                            PAST_MOST
+                        }
+                    },
+                )
+            };
+            exit_child(code)
+        }
+        ForkResult::Parent { child } => answer_of(child.wait_deadline(deadline)?),
+    }
+}
+
+/// [`as_user`]'s answer from its child's wait `status`: what it exited
+/// with, or why there's none.
+fn answer_of(status: i32) -> Result<u8, Error> {
+    let failed = |why: &str| Error::Process {
+        operation: "act as another user",
+        source: io::Error::other(why.to_owned()),
+    };
+    if !libc::WIFEXITED(status) {
+        return Err(failed("the child ended without an answer"));
+    }
+    match libc::WEXITSTATUS(status) {
+        NOT_BECOME => Err(failed("the child couldn't become the user")),
+        PANICKED => Err(failed("what the child ran panicked")),
+        PAST_MOST => Err(failed("what the child ran answered more than it may")),
+        code => u8::try_from(code)
+            .ok()
+            .filter(|code| *code <= AS_USER_MOST)
+            .ok_or_else(|| failed("the child ended without an answer")),
+    }
+}
+
 /// Which ids [`resids`] reads.
 #[derive(Clone, Copy)]
 enum Ids {
@@ -3254,6 +3333,41 @@ mod tests {
         exited(0);
         exited(1);
         exited(42);
+    }
+
+    /// `as_user`'s answer is what its child exited with, up to the most it
+    /// may be; each of the child's own codes, and an end by a signal, is
+    /// told apart as no answer.
+    #[test]
+    fn as_users_answer_is_its_childs_exit_and_no_more() {
+        let ended = |code: Option<i32>| {
+            let child = match fork().expect("fork") {
+                ForkResult::Parent { child } => child,
+                ForkResult::Child => {
+                    if let Some(code) = code {
+                        exit_child(code);
+                    }
+                    std::process::abort()
+                }
+            };
+            answer_of(child.wait_deadline(REAP).expect("wait"))
+        };
+        assert_eq!(ended(Some(0)).unwrap(), 0);
+        assert_eq!(ended(Some(i32::from(AS_USER_MOST))).unwrap(), AS_USER_MOST);
+        for (code, says) in [
+            (PAST_MOST, "answered more than it may"),
+            (PANICKED, "panicked"),
+            (NOT_BECOME, "couldn't become the user"),
+        ] {
+            let refused = ended(Some(code)).unwrap_err().to_string();
+            assert!(refused.contains(says), "{code}: {refused}");
+        }
+        assert_eq!(
+            (PAST_MOST, PANICKED, NOT_BECOME),
+            (i32::from(AS_USER_MOST) + 1, 254, 255)
+        );
+        let signalled = ended(None).unwrap_err().to_string();
+        assert!(signalled.contains("without an answer"), "{signalled}");
     }
 
     #[test]

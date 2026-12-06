@@ -547,3 +547,47 @@ fn every_row_that_writes_was_checked_for_its_most() {
         .collect();
     assert_eq!(writing, CHECKED);
 }
+
+/// What a million tokens may cost is the dearest way a token is read, and
+/// the price of one written: at a model's long price only past where it
+/// starts, and at its provider's dearest, marked, for one not listed.
+#[test]
+fn a_million_tokens_costs_at_most_its_dearest_read_and_its_output() {
+    let opus = per_million(Provider::Anthropic, "claude-opus-5-5", 1_000_000);
+    // Its hour's cache write, $8, is dearer than its input, $4.
+    assert_eq!(
+        opus,
+        PerMillion {
+            read: usd(8, 0),
+            written: usd(20, 0),
+            unlisted: false
+        }
+    );
+    // Astra's cache write, $10, at its standard price up to 272K.
+    let astra = |input| per_million(Provider::OpenAi, "gpt-6.2-astra", input);
+    assert_eq!(
+        (astra(OPENAI_LONG).read, astra(OPENAI_LONG).written),
+        (usd(10, 0), usd(40, 0))
+    );
+    assert_eq!(
+        (astra(OPENAI_LONG + 1).read, astra(OPENAI_LONG + 1).written),
+        (usd(20, 0), usd(60, 0))
+    );
+    // A dated snapshot is its model.
+    assert_eq!(
+        per_million(Provider::OpenAi, "gpt-6.2-astra-2026-11-20", 1),
+        astra(1)
+    );
+    for provider in [Provider::OpenAi, Provider::Anthropic, Provider::OpenRouter] {
+        let rates = unlisted(provider);
+        assert_eq!(
+            per_million(provider, "not-a-listed-model", 1),
+            PerMillion {
+                read: parts(&rates)[..4].iter().copied().max().unwrap(),
+                written: rates.output,
+                unlisted: true
+            },
+            "{provider:?}"
+        );
+    }
+}
