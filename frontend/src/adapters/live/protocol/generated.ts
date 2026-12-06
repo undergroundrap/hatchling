@@ -2,7 +2,7 @@
 // generated from hatchling-core by `cargo run -p hatchling-dev -- protocol-schema --write`.
 // Do not edit: regenerate with `npm run protocol:generate`. `npm run protocol:check` fails on drift.
 /** The frontend protocol version this build speaks. */
-export const UI_SCHEMA_VERSION = 34;
+export const UI_SCHEMA_VERSION = 35;
 /** The broker session protocol version the schema was generated at. */
 export const SESSION_PROTOCOL_VERSION = 40;
 /** The mismatch sentence when this frontend is the newer side. */
@@ -2867,6 +2867,12 @@ export type ModelServer = {
      */
     readonly endpoint?: string | null;
     /**
+     * The name the operator gave it: `first` for the one in the
+     * service's settings, `other` for the other there, and a file's
+     * name for one in their directory of servers.
+     */
+    readonly label?: string | null;
+    /**
      * The model's id on it.
      */
     readonly name?: string | null;
@@ -2916,6 +2922,17 @@ export type ModelState = {
      * provider's default.
      */
     readonly reasoning_configured?: ModelReasoning;
+    /**
+     * The name of the server in use, one of [`ModelState::servers`]';
+     * none when they're left out.
+     */
+    readonly server?: string | null;
+    /**
+     * Every server the operator set up, the first first, each by its
+     * name: the owner may switch to any of them. Left out when there's
+     * one, or none.
+     */
+    readonly servers?: readonly (ModelServer)[];
     /**
      * All the model in use takes, in bytes, when it's loaded and its
      * server says.
@@ -6467,9 +6484,21 @@ export type UiAction = {
 } | {
     readonly action: 'switch_model_server';
     /**
-     * To the other server; false goes back to the first.
+     * Where the owner was told `server` answers, its
+     * [`ModelServer::endpoint`]: a server the operator has since moved
+     * elsewhere is refused, so words go only where the owner agreed.
+     */
+    readonly endpoint?: string | null;
+    /**
+     * To the other server; false goes back to the first. Ignored
+     * when `server` names one.
      */
     readonly other: boolean;
+    /**
+     * The server to switch to, by its [`ModelServer::label`]: `first`
+     * goes back to the first.
+     */
+    readonly server?: string | null;
 } | {
     readonly action: 'read_feed';
 } | {

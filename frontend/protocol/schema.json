@@ -6960,6 +6960,13 @@
             "null"
           ]
         },
+        "label": {
+          "description": "The name the operator gave it: `first` for the one in the\nservice's settings, `other` for the other there, and a file's\nname for one in their directory of servers.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "name": {
           "description": "The model's id on it.",
           "type": [
@@ -7038,6 +7045,20 @@
         "reasoning_configured": {
           "$ref": "#/$defs/ModelReasoning",
           "description": "How hard the operator set the server in use to think (#877): what\nruns send unless the owner chose otherwise. Left out when it's the\nprovider's default."
+        },
+        "server": {
+          "description": "The name of the server in use, one of [`ModelState::servers`]';\nnone when they're left out.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "servers": {
+          "description": "Every server the operator set up, the first first, each by its\nname: the owner may switch to any of them. Left out when there's\none, or none.",
+          "items": {
+            "$ref": "#/$defs/ModelServer"
+          },
+          "type": "array"
         },
         "size": {
           "description": "All the model in use takes, in bytes, when it's loaded and its\nserver says.",
@@ -15901,15 +15922,29 @@
           "type": "object"
         },
         {
-          "description": "Switch to the other model's server the operator set up, or back to\ntheir first, from the next run on, answered with the model as it\nthen stands: the owner's alone. Where the owner's words go changes,\nso the app asks them first.",
+          "description": "Switch to another model's server the operator set up, or back to\ntheir first, from the next run on, answered with the model as it\nthen stands: the owner's alone. Where the owner's words go changes,\nso the app asks them first.",
           "properties": {
             "action": {
               "const": "switch_model_server",
               "type": "string"
             },
+            "endpoint": {
+              "description": "Where the owner was told `server` answers, its\n[`ModelServer::endpoint`]: a server the operator has since moved\nelsewhere is refused, so words go only where the owner agreed.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "other": {
-              "description": "To the other server; false goes back to the first.",
+              "description": "To the other server; false goes back to the first. Ignored\nwhen `server` names one.",
               "type": "boolean"
+            },
+            "server": {
+              "description": "The server to switch to, by its [`ModelServer::label`]: `first`\ngoes back to the first.",
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [
@@ -18854,7 +18889,7 @@
       "frontend_newer": "frontend v{frontend} needs broker ≥ v{frontend}; broker is v{backend} — restart the broker to update"
     },
     "session_protocol": 40,
-    "ui_schema_version": 34
+    "ui_schema_version": 35
   },
   "x-roots": {
     "ActivityEvent": {

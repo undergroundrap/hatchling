@@ -293,19 +293,34 @@ pub fn parse_tokens(text: &str) -> Option<u64> {
 pub struct Session<'a> {
     stream: &'a UnixStream,
     asked: u32,
+    /// The command asking, which names the client and its requests.
+    command: &'static str,
 }
 
 impl<'a> Session<'a> {
-    /// Says hello on `stream`.
+    /// Says hello on `stream`, as `limits`.
     ///
     /// # Errors
     ///
     /// What went wrong, in a sentence.
     pub fn open(stream: &'a UnixStream) -> Result<Self, String> {
-        let session = Self { stream, asked: 0 };
+        Self::open_as(stream, "limits")
+    }
+
+    /// Says hello on `stream`, as the owner's `command`.
+    ///
+    /// # Errors
+    ///
+    /// What went wrong, in a sentence.
+    pub fn open_as(stream: &'a UnixStream, command: &'static str) -> Result<Self, String> {
+        let session = Self {
+            stream,
+            asked: 0,
+            command,
+        };
         session.send(&UiRequest::Hello {
             schema_version: UI_SCHEMA_VERSION,
-            client: String::from("hatchling-broker limits"),
+            client: format!("hatchling-broker {command}"),
             token: None,
         })?;
         match session.receive()? {
@@ -324,7 +339,7 @@ impl<'a> Session<'a> {
     /// What went wrong, in a sentence.
     pub fn ask(&mut self, action: UiAction) -> Result<UiActionResult, String> {
         self.asked += 1;
-        let request_id = format!("limits-{}", self.asked);
+        let request_id = format!("{}-{}", self.command, self.asked);
         self.send(&UiRequest::Action {
             request_id: request_id.clone(),
             action,

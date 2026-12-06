@@ -40,21 +40,27 @@ const findAll = (node, predicate, out = []) => {
             findAll(child, predicate, out);
     return out;
 };
-const MODEL = { endpoint: 'https://openrouter.ai/api/v1', configured: 'gpt-x', chosen: null, available: null, window: null, size: null, onCpu: null, other: null, switched: false, reasoningConfigured: 'disabled', reasoningChosen: null };
-/** The Model section for `model`, over a port that records each thinking choice. */
-function section(model) {
+const MODEL = { endpoint: 'https://openrouter.ai/api/v1', configured: 'gpt-x', chosen: null, available: null, window: null, size: null, onCpu: null, other: null, switched: false, servers: [], server: null, reasoningConfigured: 'disabled', reasoningChosen: null };
+/** The Model section for `model`, over a port that records each thinking choice; the owner answers each ask with `yes`. */
+function section(model, yes = true) {
     const sent = [];
     const toasts = [];
+    const switched = [];
+    const asked = [];
     const port = {
         current: () => ({ kind: 'read', model }),
         refresh: () => Promise.resolve(),
         choose: () => Promise.resolve({ ok: true, message: '' }),
-        switchServer: () => Promise.resolve({ ok: true, message: '' }),
+        switchServer: (server, endpoint) => { switched.push([server, endpoint]); return Promise.resolve({ ok: true, message: 'Switched.' }); },
         chooseReasoning: (reasoning) => { sent.push(reasoning); return Promise.resolve({ ok: true, message: 'Done.' }); },
     };
-    const ctx = { model: port, toast: (message, failed) => { toasts.push([message, failed]); }, dialogs: { confirm: () => { } } };
+    const ctx = { model: port, toast: (message, failed) => { toasts.push([message, failed]); }, dialogs: { confirm: (title, description, confirmed) => {
+                asked.push(title);
+                if (yes)
+                    confirmed();
+            } } };
     let redrawn = 0;
-    return { root: liveModel(ctx, () => { redrawn++; }), sent, toasts, redrawn: () => redrawn };
+    return { root: liveModel(ctx, () => { redrawn++; }), sent, toasts, switched, asked, redrawn: () => redrawn };
 }
 const thinkingForm = root => findAll(root, element => element.tagName === 'form' && element.getAttribute('aria-label') === 'Choose how hard the model thinks')[0];
 const backButton = root => findAll(root, element => element.tagName === 'button' && text(element) === 'Back to Hatchling’s setting');
@@ -108,4 +114,42 @@ test('with no model or server set there is nothing to choose for', () => {
         const { root } = section(model);
         assert.equal(thinkingForm(root), undefined);
     }
+});
+const switchButtons = root => findAll(root, element => element.tagName === 'button' && text(element).startsWith('Switch to'));
+test('every other server the operator set up is offered by name, each switch asked first and sent by name', async () => {
+    const servers = [
+        { label: 'first', endpoint: 'http://localhost:11434/v1', name: 'qwen3.5:9b' },
+        { label: 'other', endpoint: 'https://openrouter.ai/api/v1', name: 'gpt-x' },
+        { label: 'openai', endpoint: 'https://api.openai.com/v1', name: 'gpt-x' },
+        { label: 'spare', endpoint: null, name: null },
+    ];
+    const { root, switched, asked, toasts, redrawn } = section({ ...MODEL, servers, server: 'other', switched: true });
+    const buttons = switchButtons(root);
+    // A name two servers share is told apart by the server's own.
+    assert.deepEqual(buttons.map(text), ['Switch to qwen3.5:9b', 'Switch to gpt-x (openai)', 'Switch to another model']);
+    assert.match(text(root), /qwen3\.5:9b, on this machine\./);
+    for (const each of buttons)
+        each.fire('click');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(asked, ['Switch to qwen3.5:9b, on this machine?', 'Send your words to api.openai.com?', 'Send your words to its server?']);
+    // Each to where its ask said the words go.
+    assert.deepEqual(switched, [['first', 'http://localhost:11434/v1'], ['openai', 'https://api.openai.com/v1'], ['spare', null]]);
+    assert.ok(toasts.every(([message, failed]) => message === 'Switched.' && !failed));
+    assert.equal(redrawn(), 3);
+});
+test('a switch the owner doesn’t agree to is never sent', async () => {
+    const servers = [
+        { label: 'first', endpoint: 'http://localhost:11434/v1', name: 'qwen3.5:9b' },
+        { label: 'openai', endpoint: 'https://api.openai.com/v1', name: 'gpt-x' },
+    ];
+    const { root, switched, asked, toasts } = section({ ...MODEL, servers, server: 'first' }, false);
+    for (const each of switchButtons(root))
+        each.fire('click');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(asked, ['Send your words to api.openai.com?']);
+    assert.deepEqual(switched, []);
+    assert.deepEqual(toasts, []);
+});
+test('with no servers listed, there is nothing to switch to', () => {
+    assert.deepEqual(switchButtons(section(MODEL).root), []);
 });

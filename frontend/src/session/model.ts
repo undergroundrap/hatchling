@@ -23,6 +23,10 @@ export interface ModelView {
     readonly other: ModelServerView | null;
     /** Whether the owner switched to the operator's other server. */
     readonly switched: boolean;
+    /** Every server the operator set up, the first first, each by its name: empty when there's one (WO-066). */
+    readonly servers: readonly ModelServerView[];
+    /** The name of the server in use, one of `servers`': none when they're empty. */
+    readonly server: string | null;
     /** How hard the operator set the server in use to think (#877). */
     readonly reasoningConfigured: Reasoning;
     /** How hard the owner chose the model in use to think, used over the operator's (WO-063): none when they haven't. */
@@ -45,6 +49,8 @@ export const THINKING: Readonly<Record<Reasoning, string>> = {
 };
 /** A model's server the operator set up, and the model on it. */
 export interface ModelServerView {
+    /** The name the operator gave it: `first`, `other`, or its file's. */
+    readonly label: string | null;
     readonly endpoint: string | null;
     readonly name: string | null;
 }
@@ -64,8 +70,8 @@ export interface ModelPort {
     refresh(): Promise<void>;
     /** Use `name` from the next run on; null goes back to the installed model. */
     choose(name: string | null): Promise<CommandResult>;
-    /** Switch to the other server the operator set up, or back to the first. */
-    switchServer(other: boolean): Promise<CommandResult>;
+    /** Switch to the server the operator set up named `server`, `first` back to the first (WO-066); `endpoint` is where the owner was told it answers, and the broker refuses a server that has moved since. */
+    switchServer(server: string, endpoint: string | null): Promise<CommandResult>;
     /** Ask the model in use to think as `reasoning` says from the next run on; null goes back to the operator's setting (WO-063). */
     chooseReasoning(reasoning: Reasoning | null): Promise<CommandResult>;
 }

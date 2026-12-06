@@ -183,6 +183,7 @@ The rest of these docs show commands for Linux, with `sudo`. On Windows, type th
 | `hatchling-broker sign-in add https://site name` | `wsl -d hatchling-wsl -u owner -- hatchling-broker sign-in add https://site name` |
 | `hatchling-broker skills list` | `wsl -d hatchling-wsl -u owner -- hatchling-broker skills list` |
 | `hatchling-broker limits` | `wsl -d hatchling-wsl -u owner -- hatchling-broker limits` |
+| `hatchling-broker models` | `wsl -d hatchling-wsl -u owner -- hatchling-broker models` |
 
 Everything still works: this isn't a smaller version of Hatchling.
 
