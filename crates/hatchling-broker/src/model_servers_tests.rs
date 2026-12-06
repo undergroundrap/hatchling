@@ -237,17 +237,21 @@ fn a_refusal_says_whose_the_files_may_be() {
 /// and the process's own are taken when no one else may write them.
 #[test]
 fn only_root_or_the_process_owns_a_server() {
-    for (uid, mode, trust) in [
-        (0, 0o644, true),
-        (1000, 0o600, true),
-        (1001, 0o644, false),
-        (1001, 0o600, false),
-        (0, 0o664, false),
-        (1000, 0o646, false),
+    // The process runs as 1000; each case is said in words.
+    for (case, uid, mode, trust) in [
+        ("root's, written by root alone", 0, 0o644, true),
+        ("the process's own, private", 1000, 0o600, true),
+        ("another user's", 1001, 0o644, false),
+        ("another user's, private", 1001, 0o600, false),
+        ("root's, group-writable", 0, 0o664, false),
+        ("the process's own, world-writable", 1000, 0o646, false),
     ] {
-        assert_eq!(trusted(uid, mode, 1000), trust, "uid {uid} mode {mode:o}");
+        assert_eq!(trusted(uid, mode, 1000), trust, "{case}");
     }
-    assert!(!trusted(1000, 0o644, 0));
+    assert!(
+        !trusted(1000, 0o644, 0),
+        "a user's, when the process is root's"
+    );
 }
 
 /// A link at the directory's name isn't the directory, with a trailing
