@@ -3,7 +3,7 @@
 import type { AppContext } from '../../app/context.js';
 import { h } from '../../components/dom.js';
 import { button } from '../../components/ui.js';
-import { KEEP_COMMANDS, KEY_COMMANDS, MODEL_COMMANDS, RESET_COMMANDS } from '../../session/data-commands.js';
+import { KEEP_COMMANDS, KEY_COMMANDS, modelCommands, RESET_COMMANDS } from '../../session/data-commands.js';
 import { onWindows } from '../../session/data-commands.js';
 import type { DataCommand } from '../../session/data-commands.js';
 import { roomDiskLines } from '../../session/room-disk.js';
@@ -40,10 +40,11 @@ function commandGroup(ctx: AppContext, title: string, items: readonly DataComman
 /** Setting Hatchling up: where the model runs, and who can open the vault. */
 export function liveSetup(ctx: AppContext): HTMLElement[] {
     const checklist = (): void => { ctx.dialogs.closeAll(); ctx.navigate('setup'); };
+    const models = modelCommands(ctx.model?.current());
     return [
         h('div', { class: 'settings-group' }, h('div', { class: 'data-row' }, h('div', {}, h('strong', {}, 'Setup checklist'), h('p', { class: 'data-description' }, 'What’s done, and what’s left.')), button('Open', checklist, { variant: 'ghost' }))),
-        h('p', { class: 'settings-note' }, `${onWindowsSetup(ctx) ? 'You don’t need these for everyday use. To protect your vault or make a backup, open the Start menu and type its name. If you want one of these, open PowerShell from the Start menu yourself, paste it there and press Enter. You don’t need Linux or sudo.' : 'Run these in a terminal you opened yourself.'} Anything secret you type there goes to Hatchling, and to nothing else. Set up one model, or both: with both, you switch between them above.`),
-        commandGroup(ctx, 'Where your model runs', MODEL_COMMANDS),
+        h('p', { class: 'settings-note' }, `${onWindowsSetup(ctx) ? 'You don’t need these for everyday use. To protect your vault or make a backup, open the Start menu and type its name. If you want one of these, open PowerShell from the Start menu yourself, paste it there and press Enter. You don’t need Linux or sudo.' : 'Run these in a terminal you opened yourself.'} Anything secret you type there goes to Hatchling, and to nothing else. Set up as many models as you like, and switch between them above.`),
+        commandGroup(ctx, models.title, models.commands),
         commandGroup(ctx, 'Who can open your vault', KEY_COMMANDS),
     ];
 }

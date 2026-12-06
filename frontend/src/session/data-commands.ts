@@ -1,6 +1,7 @@
 // What keeps and clears your data, for Settings to show. These are commands
 // on the machine, not buttons, on purpose: they're root's alone, so no agent
 // and no stolen app address can reach them.
+import type { ModelState } from './model.js';
 export interface DataCommand {
     readonly title: string;
     readonly note: string;
@@ -23,6 +24,37 @@ export const MODEL_COMMANDS: readonly DataCommand[] = [
         command: 'sudo hatchling-broker use-local --model <name>',
     },
 ];
+/** More models, each set up beside the one in use, which stays as it is. */
+export const MORE_MODEL_COMMANDS: readonly DataCommand[] = [
+    {
+        title: 'OpenRouter',
+        note: 'Hosted. One key reaches many models, some of them free. Your words go to OpenRouter and the model’s host.',
+        command: 'sudo hatchling-broker use-hosted openrouter --add',
+    },
+    {
+        title: 'OpenAI’s own API',
+        note: 'Hosted, and paid: a spend limit of $100 a month is set if you have none. Your words go to OpenAI.',
+        command: 'sudo hatchling-broker use-hosted openai --add',
+    },
+    {
+        title: 'Anthropic’s own API',
+        note: 'Hosted, and paid: a spend limit of $100 a month is set if you have none. Your words go to Anthropic.',
+        command: 'sudo hatchling-broker use-hosted anthropic --add',
+    },
+    {
+        title: 'Another model on this machine',
+        note: 'Private, and works offline. Needs a model running here, such as one from Ollama.',
+        command: 'sudo hatchling-broker use-local --model <name> --add',
+    },
+];
+/** The models to set up, as Settings lists them: the first, or with one in use, more to switch between. */
+export function modelCommands(state: ModelState | undefined): {
+    readonly title: string;
+    readonly commands: readonly DataCommand[];
+} {
+    const none = state?.kind === 'read' && (state.model.endpoint === null || (state.model.chosen ?? state.model.configured) === null);
+    return none ? { title: 'Where your model runs', commands: MODEL_COMMANDS } : { title: 'More models to switch between', commands: MORE_MODEL_COMMANDS };
+}
 /** Protecting the vault: guided, whatever's plugged in. */
 export const PROTECT_COMMAND: DataCommand = {
     title: 'Protect it with a security key',
