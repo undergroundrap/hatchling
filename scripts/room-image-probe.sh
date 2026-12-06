@@ -118,6 +118,10 @@ entries = [entry for entry in sbom["components"] if entry["name"] == "hatchling-
 assert len(entries) == 1 and entries[0]["type"] == "application"
 assert entries[0]["hashes"] == [{"alg": "SHA-256", "content": digest}]
 
+# As long as an installed spawner waits for a Room. A start takes
+# milliseconds, and the time is printed; this only outlasts a stalled
+# runner (#1002).
+READY = 30
 peer, endpoint = socket.socketpair()
 # The supervisor's stderr is kept, and printed with its exit status if it
 # fails to say it's ready or to exit cleanly (#1002).
@@ -147,12 +151,12 @@ with peer, endpoint, tempfile.TemporaryFile() as log:
 
     try:
         endpoint.close()
-        peer.settimeout(4)
+        peer.settimeout(READY)
         try:
             with peer.makefile("rb") as frames:
                 frame = frames.read(9)
         except TimeoutError:
-            failed("no ready frame within 4 s")
+            failed(f"no ready frame within {READY} s")
         ready = time.monotonic() - started
         if frame != b"\0\0\0\x05ready":
             failed(f"its first frame was {frame!r}, not ready")
