@@ -145,12 +145,13 @@ The time is real, counted from the event that began the task (`elapsedSince` in 
 
 ### The composer's context ring
 
-Under the composer, a small ring says how full the chat's last answer got, and the model that answered sits beside it as a chip (WO-056).
+Under the composer, a small ring says how full the chat's last answer got, and the model sits beside it as a chip (WO-056, #766).
 
 - **The ring:** its arc is the share of the model's window used, and its label is that percentage. It turns to `--attention` at 90%. It's a `details.menu` like every popup: the floating layer places its panel, and Escape or Tab closes it back to the ring. Its accessible name, and its tooltip, are the exact numbers ("8.3K of 64K tokens of context (13%) used on the last answer").
 - **The panel:** the headline ("13% used · 8.3K of 64K") and a bar. Then what filled the window (Conversation, Tools, Memory, System), each marked **about**, since the broker splits the model's exact total by size. Then **Free**, which is exact, and one line saying how the numbers are made.
-- **The chip** opens the model setting.
-- **Each chat shows its own last answer**, never another chat's.
+- **The chip** says the model your next message goes to, and how hard it thinks when that isn't left to the model ("gemma4:12b · high"). Its tooltip says where that model answers, and which one answered last when it was another. Its menu has the one action-menu style, with checked rows as the chat-preferences list has: the server's models, the other servers set up, how hard to think (the five usual levels, and the one in use when it's another), and **Model settings**. The model and level in use are checked. Switching to another server asks first, in Settings' own words, so the chip never makes it easier for words to leave the machine. It's there before a chat's first answer. Until the app has read the model, the chip is the model that answered, and opens the model setting.
+- **The ring's panel and the chip's menu stay open through a redraw**, on the same row, without arriving again: an answer being written redraws the chat about twice a second. Nor does a redraw land between a press and its release, so a click always reaches what was pressed.
+- **Each chat's ring shows its own last answer**, never another chat's.
 
 Every number is the broker's, never the app's estimate. Without a known window there's no ring arc, no bar and no Free row; without the broker's split, the panel says what filled it isn't known. The local preview shows a sample in every chat, with no scenario to choose.
 

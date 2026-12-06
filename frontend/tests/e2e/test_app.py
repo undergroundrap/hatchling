@@ -502,10 +502,74 @@ class FrontendTests(TouchupCases, ReleaseCases, NavigationCases, PolishCases, Co
         self.assertEqual(rows.locator('dd').all_inner_texts(), ['about 2.1K', 'about 2.4K', 'about 720', 'about 3.1K', '57.2K'])
         expect(panel.locator('meter')).to_have_attribute('aria-label', 'Context used: 13%')
         self.assert_no_overflow()
-        # Escape closes it, and the chip opens the model setting.
+        # Escape closes it.
         self.page.keyboard.press('Escape')
         expect(panel).to_be_hidden()
+
+    def test_29c_model_chip_switches_the_model_and_its_thinking_from_the_chat(self):
+        # #766: one click from the chat, and asked before words go anywhere new.
+        chip = self.page.locator('#model-menu-trigger')
+        menu = self.page.locator('#model-menu > .menu-popover')
+        row = lambda name: menu.get_by_role('menuitemradio', name=name, exact=True)
         chip.click()
+        expect(menu).to_be_visible()
+        self.assertEqual(menu.locator('.menu-heading').all_inner_texts(), ['Model', 'Switch to', 'Thinking'])
+        expect(row('gemma4:12b')).to_have_attribute('aria-checked', 'true')
+        expect(row('qwen3.5:9b')).to_have_attribute('aria-checked', 'false')
+        self.assert_no_overflow()
+        # A redraw, as each piece of an answer makes, leaves it open on the same row.
+        row('Low').focus()
+        before = self.page.locator('#model-menu').element_handle()
+        self.page.evaluate("window.dispatchEvent(new Event('hashchange'))")
+        self.assertFalse(before.evaluate('(element) => element.isConnected'))
+        expect(menu).to_be_visible()
+        expect(row('Low')).to_be_focused()
+        # A choice closes it, back to the chip, which says it.
+        row('High').click()
+        expect(menu).to_be_hidden()
+        expect(chip).to_have_text('gemma4:12b · high')
+        expect(chip).to_be_focused()
+        chip.click()
+        row('qwen3.5:9b').click()
+        expect(chip).to_have_text('qwen3.5:9b')
+        # A hosted server is asked about first, and Cancel sends nothing there.
+        hosted = menu.get_by_role('menuitem', name='sample/hosted-model, hosted at openrouter.ai', exact=True)
+        dialog = self.page.get_by_role('dialog', name='Send your words to openrouter.ai?')
+        chip.click()
+        hosted.click()
+        expect(dialog).to_be_visible()
+        dialog.get_by_role('button', name='Cancel', exact=True).click()
+        expect(chip).to_have_text('qwen3.5:9b')
+        chip.click()
+        hosted.click()
+        dialog.get_by_role('button', name='Switch', exact=True).click()
+        expect(chip).to_have_text('sample/hosted-model')
+        # The keyboard: arrows move, Escape closes it back to the chip.
+        chip.press('ArrowDown')
+        expect(row('sample/hosted-model')).to_be_focused()
+        self.page.keyboard.press('Escape')
+        expect(menu).to_be_hidden()
+        expect(chip).to_be_focused()
+        # The ring's panel never comes back over a dialog opened since.
+        self.page.locator('#window-use-trigger').click()
+        expect(self.page.locator('.window-use-panel')).to_be_visible()
+        self.page.evaluate("document.body.append(Object.assign(document.createElement('dialog'), {id: 'over'})); document.getElementById('over').showModal(); window.dispatchEvent(new Event('hashchange'))")
+        expect(self.page.locator('.window-use-panel')).to_be_hidden()
+        self.page.evaluate("document.getElementById('over').remove()")
+        # A long name is cut short, not let off the side.
+        self.page.locator('.model-chip-label').evaluate("(element) => { element.textContent = 'hf.co/some-organization/a-very-long-model-name-GGUF:Q4_K_M · thinking off'; }")
+        self.assert_no_overflow()
+        bar = self.page.locator('.context-bar').bounding_box()
+        box = chip.bounding_box()
+        self.assertLessEqual(box['x'] + box['width'], bar['x'] + bar['width'] + 1)
+        # On a phone it fits, and the rest is in Settings.
+        self.page.set_viewport_size({'width': 320, 'height': 844})
+        chip.click()
+        self.assert_no_overflow()
+        bounds = menu.bounding_box()
+        self.assertGreaterEqual(bounds['x'], 0)
+        self.assertLessEqual(bounds['x'] + bounds['width'], 320)
+        menu.get_by_role('menuitem', name='Model settings', exact=True).click()
         expect(self.page.get_by_role('dialog')).to_be_visible()
 
     def test_30_per_chat_drafts_and_scroll_restore(self):
