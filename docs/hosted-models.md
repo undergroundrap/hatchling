@@ -261,7 +261,7 @@ Hatchling counts what each call to OpenAI's, Anthropic's or OpenRouter's API cos
 - **A cost is kept as it was worked out** when the call was counted, so a later price list never changes what was spent.
 - **Any other server**, a model on this machine or another hosted one, counts tokens only. A call to one cut off after it was sent counts what it sent, at a token for every three bytes, and what its stream had got to, so your token limits and a run's token budget hold it too. Such a server bills nothing and stops when its client goes, so the most a call said it may write isn't counted.
 
-The prices are the standard tier's. They're Hatchling's count, not the bill: your provider's bill is the record, and a tax, a credit or a discount on your account isn't in it.
+The prices are the standard tier's, but for a reply that says it ran at a dearer one ([below](#what-a-paid-call-may-ask-for)). They're Hatchling's count, not the bill: your provider's bill is the record, and a tax, a credit or a discount on your account isn't in it.
 
 ### What a paid call may ask for
 
@@ -276,7 +276,11 @@ A model call to OpenAI's, Anthropic's or OpenRouter's API is refused before it g
 
 A model on this machine, or any other server, may ask for what it likes.
 
-An account set to run calls at a dearer tier by default, as OpenAI's priority processing or Anthropic's Priority Tier, says so in each reply. Such a call is counted at the provider's dearest listed price, and Settings marks it, since its own price isn't on the list.
+An account set to run calls at a dearer tier by default, as OpenAI's Fast or Ultrafast or Anthropic's Priority Tier, says so in each reply, and a reply that says so is counted at that tier:
+
+- **OpenAI's Fast** (named Priority before) at twice its model's price.
+- **OpenAI's Ultrafast** at six times. That's its price from 2027-03-01; until then it's three times, so Hatchling counts more than the bill, never less.
+- **A tier whose price Hatchling doesn't know**, Anthropic's Priority Tier among them, at its provider's dearest listed price, and at six times that for OpenAI. Settings marks it, since its own price isn't on the list. Anthropic's Priority Tier draws on a commitment bought ahead and states no price of its own.
 
 ### A spend limit
 

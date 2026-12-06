@@ -18,7 +18,9 @@
 //!   long they're kept are priced as kept for the hour, the dearer.
 //!   A call to one of `OpenAI`'s regional hosts costs 1.1x. One whose
 //!   reply says it ran at a dearer tier than the standard one is priced
-//!   at its provider's dearest listed price, and marked so.
+//!   at that tier ([`prices::at_tier`]): `OpenAI`'s Fast at 2x and its
+//!   Ultrafast at 6x, and a tier whose price isn't known at its
+//!   provider's dearest listed price, marked so.
 //! - **Embeddings** are counted as what they read; they write nothing,
 //!   whatever their reply's size.
 //! - **A paid call cut off after it was sent** (its run stopped, no
@@ -730,17 +732,19 @@ fn posted_to(method: &str, path: &str, ends: &[&str]) -> bool {
 /// `standard`. A reply that says none ran at the standard tier.
 const STANDARD_TIERS: [&str; 3] = ["default", "flex", "standard"];
 
-/// Whether `reply` ran at the standard tier, or a cheaper one: its
-/// `service_tier` (`OpenAI`'s at its root, Anthropic's in its usage) is
-/// one of [`STANDARD_TIERS`], or it says none.
-fn standard_tier(reply: &Value) -> bool {
+/// The tier `reply` ran at, when it's dearer than the standard one: its
+/// `service_tier` (`OpenAI`'s at its root, Anthropic's in its usage),
+/// unless that's one of [`STANDARD_TIERS`] or it says none. One that
+/// isn't a string is a tier no price is known for, read as empty.
+fn dearer_tier(reply: &Value) -> Option<&str> {
     let tier = reply
         .get("service_tier")
-        .or_else(|| reply.get("usage")?.get("service_tier"));
-    tier.is_none_or(|tier| {
-        tier.as_str()
-            .is_some_and(|tier| STANDARD_TIERS.contains(&tier))
-    })
+        .or_else(|| reply.get("usage")?.get("service_tier"))?;
+    match tier.as_str() {
+        Some(tier) if STANDARD_TIERS.contains(&tier) => None,
+        Some(tier) => Some(tier),
+        None => Some(""),
+    }
 }
 
 /// What a reply answered: the request's method, path and size in bytes,
@@ -825,10 +829,10 @@ fn read_reply(asked: &Asked<'_>, body: &[u8], at: i64) -> Option<Call> {
             ..cached
         };
         // The tier the provider says it ran at: one dearer than the
-        // standard (an account set to run at priority) is priced at the
-        // dearest, and marked unlisted. OpenRouter states its own cost.
-        if provider != Provider::OpenRouter && !standard_tier(&reply) {
-            let cost = prices::dearest(provider, &used);
+        // standard (an account set to run at a dearer tier) is priced at
+        // that tier. OpenRouter states its own cost.
+        if let Some(tier) = dearer_tier(&reply).filter(|_| provider != Provider::OpenRouter) {
+            let cost = prices::at_tier(provider, &call.model, tier, &used);
             call.cost = Some(cost.micro_usd);
             call.unlisted = cost.unlisted;
             return Some(call);
@@ -2274,21 +2278,55 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// A call the provider says ran at a dearer tier is priced at its
-    /// dearest listed price, and marked so; one at the standard tier, or
-    /// one that doesn't say, at its own. `OpenRouter` states its own cost.
+    /// A call the provider says ran at a dearer tier is priced at that
+    /// tier: `OpenAI`'s Fast at twice its model's price and Ultrafast at
+    /// six times, and one whose price isn't known at the dearest, marked
+    /// so. One at the standard tier, or one that doesn't say, is priced at
+    /// its own. `OpenRouter` states its own cost.
     #[test]
-    fn a_dearer_tier_in_the_reply_is_priced_at_the_dearest() {
+    fn a_dearer_tier_in_the_reply_is_priced_at_that_tier() {
         // gpt-6-luna, 100,000 in: $0.01 listed, $6 at the dearest.
         let reply = |tier: &str| {
             format!(
                 r#"{{"model":"gpt-6-luna","service_tier":{tier},"usage":{{"prompt_tokens":100000,"completion_tokens":0}}}}"#
             )
         };
-        for tier in [r#""priority""#, r#""scale""#, r#""auto""#, "null", "7"] {
-            let (.., cost, unlisted) = kept(Provider::OpenAi, "/v1/chat/completions", &reply(tier));
-            assert_eq!((cost, unlisted), (Some(6_000_000), true), "{tier}");
+        for (tier, cost) in [
+            (r#""fast""#, 20_000),
+            (r#""priority""#, 20_000),
+            (r#""ultrafast""#, 60_000),
+        ] {
+            assert_eq!(
+                kept(Provider::OpenAi, "/v1/chat/completions", &reply(tier)),
+                (Some(100_000), Some(0), [None; 3], Some(cost), false),
+                "{tier}"
+            );
         }
+        for tier in [r#""scale""#, r#""auto""#, "null", "7"] {
+            let (.., cost, unlisted) = kept(Provider::OpenAi, "/v1/chat/completions", &reply(tier));
+            assert_eq!((cost, unlisted), (Some(36_000_000), true), "{tier}");
+        }
+        // The Responses API says it the same way: gpt-6.2-astra, 1,000 in
+        // at $8, at Fast.
+        let responses = r#"{"model":"gpt-6.2-astra","service_tier":"fast","usage":{"input_tokens":1000,"output_tokens":0}}"#;
+        assert_eq!(
+            kept(Provider::OpenAi, "/v1/responses", responses).3,
+            Some(16_000)
+        );
+        // A streamed reply says it in its chunks.
+        let streamed = concat!(
+            r#"data: {"model":"gpt-6.2-astra","service_tier":"fast","choices":[{"index":0,"delta":{"content":"Hi"},"finish_reason":"stop"}]}"#,
+            "\n\n",
+            r#"data: {"service_tier":"fast","choices":[],"usage":{"prompt_tokens":1000,"completion_tokens":0}}"#,
+            "\n\ndata: [DONE]\n\n",
+        );
+        assert_eq!(
+            kept(Provider::OpenAi, "/v1/chat/completions", streamed).3,
+            Some(16_000)
+        );
+        // The tier at its root is the one it ran at, whatever its usage says.
+        let both = r#"{"model":"gpt-6.2-astra","service_tier":"default","usage":{"input_tokens":1000,"output_tokens":0,"service_tier":"priority"}}"#;
+        assert_eq!(kept(Provider::OpenAi, "/v1/responses", both).3, Some(8_000));
         for tier in [r#""default""#, r#""flex""#] {
             assert_eq!(
                 kept(Provider::OpenAi, "/v1/chat/completions", &reply(tier)),
@@ -2347,13 +2385,20 @@ mod tests {
             asked.destination = destination.to_owned();
             assert!(count(&dir, &asked, &reply(200, body), NOW).is_some());
         }
+        // At Fast, twice that, and a tenth more again.
+        let fast = r#"{"model":"gpt-6-luna","service_tier":"fast","usage":{"input_tokens":100000,"output_tokens":0}}"#;
+        let mut asked = request("/v1/responses");
+        asked.destination = String::from("eu.api.openai.com:443");
+        assert!(count(&dir, &asked, &reply(200, fast), NOW).is_some());
         let today = std::fs::read_to_string(dir.join(format!(
             "{}.jsonl",
             recent_dates(NOW, Some("UTC"), 1).concat()
         )))
         .unwrap();
         assert!(
-            today.contains(r#""cost":11000}"#) && today.contains(r#""cost":10000}"#),
+            today.contains(r#""cost":11000}"#)
+                && today.contains(r#""cost":10000}"#)
+                && today.contains(r#""cost":22000}"#),
             "{today}"
         );
         std::fs::remove_dir_all(&dir).unwrap();

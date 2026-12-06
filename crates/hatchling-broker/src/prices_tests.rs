@@ -216,6 +216,110 @@ fn a_long_prompt_is_priced_long_past_its_bound() {
     );
 }
 
+/// A call at `OpenAI`'s Fast tier, or Priority as it was named, costs
+/// twice its model's price, and one at Ultrafast six times, long or not.
+/// A model off the list is that times its dearest. A tier with no known
+/// price is `OpenAI`'s dearest at six times, and any other provider's
+/// dearest, each marked unlisted.
+#[test]
+fn a_dearer_tier_is_priced_at_its_multiple() {
+    let at = |provider, model, tier, used: Used| {
+        let cost = at_tier(provider, model, tier, &used);
+        (cost.micro_usd, cost.unlisted)
+    };
+    let short = Used {
+        input: 1_000,
+        output: 100,
+        ..Used::default()
+    };
+    // gpt-6.2-astra: 1,000 in at $8 and 100 out at $40, $0.012.
+    for tier in ["fast", "priority"] {
+        assert_eq!(
+            at(Provider::OpenAi, "gpt-6.2-astra", tier, short),
+            (24_000, false),
+            "{tier}"
+        );
+    }
+    assert_eq!(
+        at(Provider::OpenAi, "gpt-6.2-astra", "ultrafast", short),
+        (72_000, false)
+    );
+    // Each part is multiplied, the cache's too: gpt-6.2-astra, 1,000
+    // read at $0.40 and 1,000 written at $10, $0.0104.
+    let cached = Used {
+        input: 2_000,
+        cache_read: 1_000,
+        cache_write: 1_000,
+        ..Used::default()
+    };
+    assert_eq!(
+        at(Provider::OpenAi, "gpt-6.2-astra", "fast", cached),
+        (20_800, false)
+    );
+    // gpt-6.2-sol: 1,000 in at $2 and 100 out at $10, $0.003.
+    assert_eq!(
+        at(Provider::OpenAi, "gpt-6.2-sol", "fast", short),
+        (6_000, false)
+    );
+    assert_eq!(
+        at(Provider::OpenAi, "gpt-6.2-sol", "ultrafast", short),
+        (18_000, false)
+    );
+    // Past 272K, gpt-6.2-astra is $16 in and $60 out: $4.806.
+    let long = Used {
+        input: 300_000,
+        output: 100,
+        ..Used::default()
+    };
+    assert_eq!(
+        at(Provider::OpenAi, "gpt-6.2-astra", "fast", long),
+        (9_612_000, false)
+    );
+    assert_eq!(
+        at(Provider::OpenAi, "gpt-6.2-astra", "ultrafast", long),
+        (28_836_000, false)
+    );
+    // A model off the list: its dearest, times its tier's multiple.
+    let dear = |provider| dearest(provider, &short).micro_usd;
+    assert_eq!(
+        at(Provider::OpenAi, "gpt-7-unheard", "fast", short),
+        (dear(Provider::OpenAi) * 2, true)
+    );
+    assert_eq!(
+        at(Provider::OpenAi, "gpt-7-unheard", "ultrafast", short),
+        (dear(Provider::OpenAi) * 6, true)
+    );
+    // A tier no price is known for.
+    for tier in ["scale", "auto", "Fast", ""] {
+        assert_eq!(
+            at(Provider::OpenAi, "gpt-6.2-sol", tier, short),
+            (dear(Provider::OpenAi) * 6, true),
+            "{tier}"
+        );
+    }
+    for tier in ["priority", "fast", "ultrafast"] {
+        assert_eq!(
+            at(Provider::Anthropic, "claude-opus-5-5", tier, short),
+            (dear(Provider::Anthropic), true),
+            "{tier}"
+        );
+        assert_eq!(
+            at(Provider::OpenRouter, "openai/gpt-6.2-sol", tier, short),
+            (dear(Provider::OpenRouter), true),
+            "{tier}"
+        );
+    }
+    // A count past any bill saturates.
+    let most = Used {
+        input: u64::MAX,
+        ..Used::default()
+    };
+    assert_eq!(
+        at(Provider::OpenAi, "gpt-6.2-astra", "ultrafast", most),
+        (u64::MAX, false)
+    );
+}
+
 /// Each part is priced at its own rate, the sum rounded up to a
 /// millionth; counts that don't add up never price input below nothing,
 /// and a count past any bill saturates.
