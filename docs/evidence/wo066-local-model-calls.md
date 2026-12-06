@@ -6,18 +6,17 @@ What changed is in [the trust boundary](../arch/trust-boundary.md#the-model-requ
 
 ## Tested
 
-The tree tested is `3e930fed`, the change on `main` at `e3910980`. What `main`
-gained since is the app's and a CI script's; none of it is Rust.
+The tree tested is `03d2059d`, the change on `main` at `cd468c11`.
 
 - **Gate:** fmt, clippy `-D warnings` on 1.98.1 and 1.85.0, the audit, and no
   schema drift. nextest: 5,417 passed, 0 skipped, with
   `HATCHLING_REQUIRE_CELL=1` and `HATCHLING_REQUIRE_CGROUP=1`.
-- **Review:** a fresh-context review before the gate. What it found is fixed
-  and tested, or is listed below. What changed after it had the tests here.
-- **Hand-breaks:** 31 guards, each broken alone on the tested tree, failed a
+- **Review:** a fresh-context review, and another of what changed after it.
+  What they found is fixed and tested, or is listed below.
+- **Hand-breaks:** 34 guards, each broken alone on the tested tree, failed a
   test.
 - **Mutation** (`--in-diff`): egress, 54 mutants, 53 caught, 1 unviable.
-  Broker, 58 mutants, 49 caught, 8 unviable, 1 timed out: with every model call
+  Broker, 64 mutants, 54 caught, 9 unviable, 1 timed out: with every model call
   refused, a test's server waits for one that never comes.
 
 ## Not tested
