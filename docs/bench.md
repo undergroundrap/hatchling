@@ -49,6 +49,7 @@ Each fixture has two scripts for a stand-in model (`bench/hatchling_bench/standi
 - **CI runs the scripts twice.**
   - CI's *install as a service* job runs `bench/tests` on every change. It plays every script on an offline twin of an agent run, and tests the trace reader, the stand-in and the results file.
   - The release workflow's *evaluation harness self-test* job runs on main and on pull requests that change the harness or the release. It installs that commit's release builds on a runner, with the real Room image, and plays every script against it.
+- **On each API a run may speak.** Hatchling speaks chat completions, Anthropic's Messages or OpenAI's Responses to its model, and a run's trace is in whichever it spoke. The harness reads all three alike. The offline twin plays every script over each. The self-test job plays every script over chat completions, and the conformance fixtures and two tasks over the other two (`selftest --api messages`).
 
 ## Running a model
 
@@ -69,7 +70,9 @@ sudo python3 -m hatchling_bench run --release ~/hatchling-release --out ~/result
 
   A changed configuration is a new basis: compare scores only within one.
 - **A hosted model**, such as one on OpenRouter: use `--hosted openrouter --model <id> --server openrouter`. The installer asks for the key, and you type it into its prompt. The key goes into the throwaway install's vault, and is gone when the install is removed. The results then say the fixtures were seen by that provider.
-- **It takes time.** A local model takes minutes a fixture. `tasks.out_of_steps` is a run of 200 steps, or up to the chat's 30-minute clock.
+- **A paid model** (any from `--hosted openai` or `anthropic`, or an OpenRouter one that isn't `:free`) needs `--spend-limit`, the most it may cost in dollars. The harness sets it as the install's monthly spend limit before the first call, so the broker refuses every paid call past it. The harness stops there too: the runs so far are kept, the one that reached the limit isn't counted, and the results say so. They say what it cost, as Hatchling counts it at list prices, and how much of what was read came from the provider's cache. As with any spend limit, [the last call can pass it](hosted-models.md#a-spend-limit) by about what one call costs.
+- **A hosted provider that turns a call away** (a rate limit, or an account with no credit left) isn't the model failing. A run it ended isn't counted: the harness waits a minute and runs it again, and stops after three in a row.
+- **It takes time.** A local model takes minutes a fixture. `tasks.out_of_steps` goes on for 200 steps, 2,000,000 tokens read or the chat's 30 minutes, whichever comes first. It's the dearest fixture too, so it runs last.
 - **To debug**, use these options:
   - `--fixture <id>` runs one fixture.
   - `--keep` leaves the install in place after.

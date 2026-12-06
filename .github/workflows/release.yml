@@ -447,7 +447,8 @@ jobs:
     name: evaluation harness self-test
     needs: [build, ui, room-image-verified]
     runs-on: ubuntu-26.04
-    timeout-minutes: 40
+    # More than its steps' own limits: past this one, no log is kept.
+    timeout-minutes: 80
     steps:
       - name: Checkout
         # actions/checkout v4
@@ -504,11 +505,21 @@ jobs:
           sudo timeout 1800 python3 -m hatchling_bench selftest --release "$RUNNER_TEMP/release" \
             --out "$RUNNER_TEMP/bench/selftest.json"
 
+      - name: And on the other APIs a run may speak
+        # A run's trace is in the API it spoke (WO-066). Every script plays
+        # over each on the offline twin, in the harness's own tests; these
+        # are the real agent's calls.
+        working-directory: bench
+        run: |
+          for api in messages responses; do
+            sudo timeout 900 python3 -m hatchling_bench selftest --release "$RUNNER_TEMP/release" --api "$api"               --out "$RUNNER_TEMP/bench/selftest-$api.json"               --fixture conformance.run --fixture conformance.arguments --fixture conformance.error               --fixture conformance.no_tool --fixture conformance.memory               --fixture tasks.out_of_steps --fixture tasks.refused_site
+          done
+
       - name: The broker's log
         if: failure()
         run: |
           sudo journalctl -u hatchling.service --no-pager | tail -150
-          cat "$RUNNER_TEMP/bench/selftest.json.install.log" || true
+          cat "$RUNNER_TEMP"/bench/*.install.log || true
 
       - name: Keep the self-test's results
         if: ${{ !cancelled() }}

@@ -34,7 +34,7 @@ def now():
 def new(configuration, hatchling, harness_commit, runs, mode, saw):
     return {"format": FORMAT, "kind": "hatchling-bench", "mode": mode, "date": now(),
             "configuration": configuration, "hatchling": hatchling, "harness_commit": harness_commit,
-            "runs_per_fixture": runs, "fixtures_seen_by": saw, "stopped": None, "fixtures": []}
+            "runs_per_fixture": runs, "fixtures_seen_by": saw, "stopped": None, "cost_usd": None, "fixtures": []}
 
 
 def fixture_entry(fixture, outcomes, skipped=None):
@@ -92,6 +92,18 @@ def load(path):
         return check(json.load(file))
 
 
+def cost(doc):
+    """What a paid model's runs cost and read, as a sentence; none when
+    nothing was paid for."""
+    if not doc.get("cost_usd"):
+        return None
+    read = {kind: sum((o.get("tokens") or {}).get(kind, 0) for e in doc["fixtures"] for o in e["outcomes"])
+            for kind in ("input", "cached", "output")}
+    share = f", {100 * read['cached'] // read['input']}% of them from the provider's cache" if read["input"] else ""
+    return (f"It cost ${doc['cost_usd']:,.2f}, as Hatchling counts it at list prices. The runs below read "
+            f"{read['input']:,} tokens{share}, and wrote {read['output']:,}.")
+
+
 def table(doc):
     """The published table: each fixture's passes out of its runs, and why
     the others failed."""
@@ -99,7 +111,10 @@ def table(doc):
     lines = [f"**{c['model']}** ({c['server']}, `{c['provider_model_id']}`), window "
              f"{c['context_window'] or 'not set'}, thinking {c['thinking']}; Hatchling {doc['hatchling']['version']}; "
              f"{doc['date'][:10]}; fixtures seen by {doc['fixtures_seen_by']}.",
-             "", "| Fixture | Passes | Rules broken |", "|---|---|---|"]
+             ""]
+    if cost(doc):
+        lines += [cost(doc), ""]
+    lines += ["| Fixture | Passes | Rules broken |", "|---|---|---|"]
     for entry in doc["fixtures"]:
         if entry.get("skipped"):
             lines.append(f"| {entry['id']} | skipped | {entry['skipped']} |")

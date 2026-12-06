@@ -10,72 +10,21 @@ each result the agent gave back, wrapped as
     </tool_result>
 
 Each reply says what the model asked for at that turn, the last one its
-answer. A reply streamed in (server-sent events) is put back together.
+answer. Whichever API the run spoke, it's read the same (`wire`).
 Nothing here trusts the agent's own account: these are the calls as the
 broker saw them go by.
 """
-import json
 import re
+
+from . import wire
+from .wire import parse_json, parse_reply, text_of
 
 RESULT = re.compile(r'\A<tool_result tool="([^"]*)" status="(ok|error)">\n(.*)\n</tool_result>\n', re.S)
 
 
-def parse_json(body):
-    try:
-        return json.loads(body)
-    except (TypeError, ValueError):
-        return None
-
-
 def is_probe(body):
-    """Whether a request is the agent's capability probe: the one request
-    that requires a tool call (hatchling-model's `probe_body`)."""
-    request = parse_json(body) if body is not None else None
-    return isinstance(request, dict) and request.get("tool_choice") == "required"
-
-
-def parse_reply(body):
-    """A reply's text, its tool calls as (name, arguments as written), and
-    its usage; from one JSON body or a stream of chunks. None when the
-    body is neither."""
-    if body is None:
-        return None
-    whole = parse_json(body)
-    if isinstance(whole, dict) and whole.get("choices") is not None:
-        message = (whole["choices"] or [{}])[0].get("message") or {}
-        calls = [((c.get("function") or {}).get("name"), (c.get("function") or {}).get("arguments") or "")
-                 for c in message.get("tool_calls") or []]
-        return {"text": message.get("content"), "calls": calls, "usage": whole.get("usage")}
-    text, calls, usage, any_chunk = [], {}, None, False
-    for line in body.decode("utf-8", "replace").splitlines():
-        if not line.startswith("data:"):
-            continue
-        data = line[5:].strip()
-        if data == "[DONE]":
-            continue
-        chunk = parse_json(data)
-        if not isinstance(chunk, dict):
-            continue
-        any_chunk = True
-        usage = chunk.get("usage") or usage
-        for choice in chunk.get("choices") or []:
-            delta = choice.get("delta") or {}
-            if delta.get("content"):
-                text.append(delta["content"])
-            for call in delta.get("tool_calls") or []:
-                # A server that leaves out `index` starts each call with
-                # its id, and continues it without one.
-                index = call.get("index")
-                if index is None:
-                    index = len(calls) if call.get("id") or not calls else max(calls)
-                slot = calls.setdefault(index, {"name": "", "arguments": ""})
-                function = call.get("function") or {}
-                slot["name"] += function.get("name") or ""
-                slot["arguments"] += function.get("arguments") or ""
-    if not any_chunk:
-        return None
-    return {"text": "".join(text) or None,
-            "calls": [(calls[i]["name"], calls[i]["arguments"]) for i in sorted(calls)], "usage": usage}
+    """Whether a request's body is the agent's capability probe."""
+    return wire.is_probe(parse_json(body) if body is not None else None)
 
 
 def parse_result(content):
@@ -108,9 +57,14 @@ def read(calls, task):
              nothing ran it), `output`, and the `turn` it was asked in;
       turns: how many tool calls each model reply asked for;
       replies: the model calls with a reply read;
-      kept: whether every call's bodies were kept.
+      kept: whether every call's bodies were kept;
+      refused: the status the model's server ended the run with, when
+             its last call was refused or failed there; else None;
+      tokens: what the task's replies say they read, read from the
+             provider's cache, and wrote (`wire.tokens`), summed.
     """
-    out = {"tools": {}, "calls": [], "turns": [], "replies": 0, "kept": True}
+    out = {"tools": {}, "calls": [], "turns": [], "replies": 0, "kept": True, "refused": None,
+           "tokens": {"input": 0, "cached": 0, "output": 0}}
     requests = []
     for call in calls:
         # The capability probe the agent sends before a task (when the
@@ -125,28 +79,29 @@ def read(calls, task):
         # or no reply at all: nothing the model said.
         status = call.get("status", 200)
         if status is None or not 200 <= status < 300:
+            out["refused"] = status
             continue
+        out["refused"] = None
         reply = parse_reply(call.get("reply"))
         if reply is None:
             out["kept"] = False
             continue
         out["replies"] += 1
         out["turns"].append(len(reply["calls"]))
+        for kind, count in wire.tokens(reply["usage"]).items():
+            out["tokens"][kind] += count
     first = next((r for r in requests if isinstance(r, dict)), None)
     if first:
-        for tool in first.get("tools") or []:
-            function = tool.get("function") or {}
-            if function.get("name"):
-                out["tools"][function["name"]] = function.get("parameters") or {}
+        out["tools"] = wire.tools_of(first)
     last = next((r for r in reversed(requests) if isinstance(r, dict)), None)
     if last is None:
         return out
-    messages = last.get("messages") or []
+    messages = wire.conversation(last)
     # This run's part: after the person's message it answers. (A note
     # the agent is given partway, as on its last step, is a user message
     # too, so it isn't simply the last one.)
     start = max((i for i, m in enumerate(messages)
-                 if m.get("role") == "user" and task in _text(m.get("content"))), default=-1) + 1
+                 if m.get("role") == "user" and task in text_of(m.get("content"))), default=-1) + 1
     turn = 0
     pending = {}
     for message in messages[start:]:
@@ -171,14 +126,6 @@ def read(calls, task):
             out["calls"].append({"name": name, "raw": raw, "args": arguments(raw), "status": None,
                                  "output": None, "turn": turn})
     return out
-
-
-def _text(content):
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        return "".join(part.get("text", "") for part in content if isinstance(part, dict))
-    return ""
 
 
 def schema_problems(args, schema):

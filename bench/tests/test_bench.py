@@ -303,7 +303,7 @@ class Fakes(unittest.TestCase):
             {"role": "assistant", "tool_calls": [{"id": "c", "function": {"name": "read",
                                                                          "arguments": "{\"path\": \"a.txt\"}"}}]},
             {"role": "tool", "tool_call_id": "c", "content": twin.wrap("read", True, {"text": "hi"})}])
-        raw = [{"status": 200, "request": json.dumps(twin.PROBE).encode(), "reply": json.dumps(twin.PROBE_REPLY).encode()},
+        raw = [twin.probe(),
                {"status": 429, "request": json.dumps(request).encode(), "reply": b'{"error":{"message":"busy"}}'},
                {"status": 200, "request": json.dumps(request).encode(), "reply": json.dumps(call_read).encode()},
                {"status": 200, "request": json.dumps(last).encode(), "reply": json.dumps(done).encode()}]
@@ -902,7 +902,8 @@ class Settings(unittest.TestCase):
             out = os.path.join(folder, "r.json")
             args = cli.argparse.Namespace(state=None, hosted=None, endpoint="http://m", model="m", out=out, runs=1,
                                           wait=1, dump=None, keep=True, provider_model_id=None, server="s",
-                                          context_window=None, thinking="default", fits_machine=None)
+                                          context_window=None, thinking="default", fits_machine=None,
+                                          spend_limit=None)
             with mock.patch.object(cli, "open_install", return_value=Control()), \
                     mock.patch.object(cli, "Api", FakeApi), mock.patch.object(cli, "chosen", return_value=chosen), \
                     mock.patch.object(cli, "run_fixture", return_value=(dict(outcome), [])) as ran, \
