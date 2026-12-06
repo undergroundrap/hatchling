@@ -29,7 +29,7 @@ import { icon } from '../components/icons.js';
 import { setContextOpen } from '../features/context/presence.js';
 import { openShortcuts } from './support.js';
 import { ArtifactDock } from '../components/dock.js';
-import { installTooltips, installFloatingMenus } from '../components/floating.js';
+import { installTooltips, installFloatingMenus, keepOpenMenu } from '../components/floating.js';
 import { openMemoryViewer } from '../features/library/memory-viewer.js';
 import { disposeIconMotion } from '../components/motion.js';
 import { applyAppearance } from '../features/settings/appearance.js';
@@ -162,6 +162,9 @@ export class App implements AppContext {
         window.addEventListener('resize', this.onResize);
         window.addEventListener('keydown', this.onKeyboard);
         window.addEventListener('focus', this.onFocus);
+        window.addEventListener('pointerdown', this.pressed, true);
+        window.addEventListener('pointerup', this.frame.release, true);
+        window.addEventListener('pointercancel', this.frame.release, true);
         document.addEventListener('click', this.closeMenus);
         this.ui.navOpen = window.innerWidth > 800 && this.state.settings.keepChatPanelVisible;
         this.colorScheme.addEventListener('change', this.render);
@@ -173,8 +176,16 @@ export class App implements AppContext {
             this.networkChanged();
     }
     get state(): ReturnType<ProtocolAdapter['getSnapshot']> { return this.adapter.getSnapshot(); }
-    /** Back from a terminal, the checklist reads what's changed. */
+    private pressTimer = 0;
+    /** Nothing is drawn under a press; for a second at most, since a native list or menu can take the release. */
+    private readonly pressed = (): void => {
+        this.frame.hold();
+        window.clearTimeout(this.pressTimer);
+        this.pressTimer = window.setTimeout(this.frame.release, 1000);
+    };
+    /** Back from a terminal or another tab, the chip and the checklist read what's changed. */
     private readonly onFocus = (): void => {
+        void this.adapter.model?.refresh();
         if (this.ui.route === 'setup')
             void this.adapter.setup?.refresh();
     };
@@ -266,7 +277,10 @@ export class App implements AppContext {
         if (previous && previousKey)
             this.chatScrolls.set(previousKey, { top: previous.scrollTop, bottom: previous.scrollHeight - previous.scrollTop - previous.clientHeight < 40, height: previous.scrollHeight });
         disposeIconMotion(this.root);
+        // The chat's open menu stays open, unless it's another chat's now.
+        const reopenMenu = previousChat === this.ui.chatId ? keepOpenMenu(this.root) : (): void => undefined;
         replacePreservingFocus(this.root, shell);
+        reopenMenu();
         animateChatNavigation(this.root, previousChat, previousSidebar);
         const stream = this.root.querySelector<HTMLElement>('.chat-scroll');
         const streamKey = stream?.dataset['scroll'];
@@ -638,6 +652,11 @@ export class App implements AppContext {
         this.delivery.dispose();
         this.approvals.dispose();
         this.frame.cancel();
+        window.clearTimeout(this.pressTimer);
+        window.removeEventListener('focus', this.onFocus);
+        window.removeEventListener('pointerdown', this.pressed, true);
+        window.removeEventListener('pointerup', this.frame.release, true);
+        window.removeEventListener('pointercancel', this.frame.release, true);
         window.removeEventListener('beforeunload', this.beforeUnload);
         window.removeEventListener('online', this.networkChanged);
         window.removeEventListener('offline', this.networkChanged);

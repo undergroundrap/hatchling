@@ -866,6 +866,13 @@ button { background-color: transparent; color: inherit; }
 .context-ring-used { stroke: var(--text); stroke-linecap: round; }
 .context-ring.nearly-full .context-ring-used { stroke: var(--attention); }
 .model-chip.button { min-height: 28px; padding: 0 var(--space-2); border-radius: var(--radius-pill); font-size: var(--text-xs); color: var(--muted); }
+.model-menu { flex: 0 1 auto; min-width: 0; }
+.model-menu > summary.model-chip { display: inline-flex; align-items: center; gap: var(--space-1); max-width: 100%; cursor: pointer; list-style: none; }
+.model-menu > summary.model-chip::-webkit-details-marker { display: none; }
+.model-menu > summary.model-chip:hover, .model-menu[open] > summary.model-chip { background: var(--surface-control); color: var(--text); }
+.model-chip-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-menu .unchecked-mark { opacity: 0; }
+.model-menu > summary.model-chip > svg { flex: none; transform: rotate(90deg); }
 .window-use-panel { width: min(300px, calc(100vw - 32px)); padding: var(--space-3); display: grid; gap: var(--space-2); font-size: var(--text-sm); text-align: left; }
 .window-use-panel p { margin: 0; }
 .window-use-panel-title { color: var(--muted); font-size: var(--text-xs); }

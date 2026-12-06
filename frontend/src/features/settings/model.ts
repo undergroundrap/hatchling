@@ -100,18 +100,24 @@ export function switchAsk(other: ModelServerView): {
     const host = other.endpoint === null ? 'its server' : hostOf(other.endpoint);
     return { title: `Send your words to ${host}?`, description: `From your next message, what you say to Hatchling, and what it reads for you, goes to ${host} for ${name} to answer, under its provider’s terms. ${kept}` };
 }
-/** Every other server the operator set up, by name, each with the switch to it (WO-066). */
-function otherServers(ctx: AppContext, port: ModelPort, model: ModelView, refresh: () => void): HTMLElement {
-    const others = model.servers.filter((server): server is ModelServerView & {
+/** The servers the operator set up besides the one in use: those with a name to switch by. */
+export function otherServersOf(model: ModelView): (ModelServerView & {
+    label: string;
+})[] {
+    return model.servers.filter((server): server is ModelServerView & {
         label: string;
     } => server.label !== null && server.label !== model.server);
-    // A name two servers share is told apart by the server's own.
-    const titleOf = (server: ModelServerView): string => {
-        const name = server.name ?? 'another model';
-        const shared = model.servers.filter(each => each.name === server.name).length > 1;
-        return shared ? `${name} (${server.label ?? 'unnamed'})` : name;
-    };
-    const rows = others.map((server) => {
+}
+/** What `server` is called: its model, and the server's own name when two share it. */
+export function serverTitle(model: ModelView, server: ModelServerView): string {
+    const name = server.name ?? 'another model';
+    const shared = model.servers.filter(each => each.name === server.name).length > 1;
+    return shared ? `${name} (${server.label ?? 'unnamed'})` : name;
+}
+/** Every other server the operator set up, by name, each with the switch to it (WO-066). */
+function otherServers(ctx: AppContext, port: ModelPort, model: ModelView, refresh: () => void): HTMLElement {
+    const titleOf = (server: ModelServerView): string => serverTitle(model, server);
+    const rows = otherServersOf(model).map((server) => {
         const ask = switchAsk(server);
         return h('div', { class: 'stack' }, h('p', {}, `${titleOf(server)}, ${whereShort(server.endpoint)}.`), h('div', { class: 'feed-prompt-actions' }, button(`Switch to ${titleOf(server)}`, () => ctx.dialogs.confirm(ask.title, ask.description, () => {
             // To the server where the dialog said the words go, and only there.

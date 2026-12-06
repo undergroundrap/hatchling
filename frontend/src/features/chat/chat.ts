@@ -22,6 +22,7 @@ import { afterQuiet, elapsedSince } from '../../components/elapsed.js';
 import { icon } from '../../components/icons.js';
 import { setFloatingMenuOpen } from '../../components/floating.js';
 import { button, emptyState, iconButton, markdown, menu, pill } from '../../components/ui.js';
+import { modelChip } from './model-chip.js';
 import { purchaseCard } from './purchase-card.js';
 export function renderChat(ctx: AppContext): HTMLElement {
     const chat = ctx.state.chats.find((item) => item.id === ctx.ui.chatId);
@@ -263,8 +264,10 @@ function renderComposer(ctx: AppContext, readOnly: boolean): HTMLElement {
     area.append(form);
     // The chat in view's own last answer (WO-056), never another chat's.
     const context = ctx.usage?.context(ctx.ui.chatId) ?? null;
+    const bar = contextBar(ctx, context);
+    if (bar)
+        area.append(bar);
     if (context) {
-        area.append(contextBar(ctx, context));
         const note = fitNote(context);
         if (note)
             area.append(h('p', { class: 'composer-caption context-fit', role: 'status' }, note));
@@ -353,12 +356,17 @@ function contextPanel(context: ContextUse): HTMLElement {
     const rows = contextRows(context);
     return h('div', { class: 'menu-popover window-use-panel', id: 'window-use-panel', role: 'group', 'aria-label': 'Context window' }, h('p', { class: 'window-use-panel-title' }, 'Context window'), h('p', { class: 'window-use-panel-headline' }, headline(context)), share === null || context.window === null ? null : h('meter', { min: 0, max: context.window, value: Math.min(context.tokens, context.window), 'aria-label': `Context used: ${share}%` }), rows.length ? h('dl', { class: 'window-use-panel-rows' }, ...rows.map(row => h('div', { class: `window-use-panel-row${row.about ? '' : ' exact'}` }, h('dt', {}, row.label), h('dd', {}, row.about ? `about ${row.tokens}` : row.tokens)))) : null, h('p', { class: 'window-use-panel-note' }, countedNote(context)));
 }
-/** Under the composer (WO-056): a ring for how full the chat's last answer got, opening its panel, and the model that answered, opening the model setting. */
-export function contextBar(ctx: AppContext, context: ContextUse): HTMLElement {
+/** Under the composer (WO-056): a ring for how full the chat's last answer got, once it has one, and the model's chip (#766). */
+export function contextBar(ctx: AppContext, context: ContextUse | null): HTMLElement | null {
+    const parts = [context === null ? null : contextMenu(context), modelChip(ctx, context?.model ?? null)].filter(part => part !== null);
+    return parts.length === 0 ? null : h('div', { class: 'composer-caption context-bar' }, ...parts);
+}
+/** The ring, and the panel it opens. */
+function contextMenu(context: ContextUse): HTMLElement {
     const share = shareOf(context);
     const exact = exactWords(context);
-    const summary = h('summary', { class: 'context-ring-trigger', 'aria-label': `${exact}. Show what filled it.`, 'aria-expanded': 'false', 'aria-controls': 'window-use-panel', 'data-tooltip': exact }, contextRing(share), h('span', { class: 'context-ring-label' }, share === null ? `${context.tokens.toLocaleString('en')} tokens` : `${share}%`));
-    const ring = h('details', { class: 'menu context-menu' }, summary, contextPanel(context));
+    const summary = h('summary', { class: 'context-ring-trigger', id: 'window-use-trigger', 'aria-label': `${exact}. Show what filled it.`, 'aria-expanded': 'false', 'aria-controls': 'window-use-panel', 'data-tooltip': exact }, contextRing(share), h('span', { class: 'context-ring-label' }, share === null ? `${context.tokens.toLocaleString('en')} tokens` : `${share}%`));
+    const ring = h('details', { class: 'menu context-menu', id: 'window-use-menu' }, summary, contextPanel(context));
     // As every menu: the floating layer places it, and Escape or Tab closes it back to the ring.
     summary.addEventListener('click', (event) => {
         event.preventDefault();
@@ -374,8 +382,7 @@ export function contextBar(ctx: AppContext, context: ContextUse): HTMLElement {
         setFloatingMenuOpen(ring, false);
         summary.focus({ preventScroll: true });
     });
-    const model = context.model === null ? null : button(context.model, () => ctx.openSettings('general'), { variant: 'ghost', className: 'model-chip', title: `The model that answered: ${context.model}. Change it in Settings.` });
-    return h('div', { class: 'composer-caption context-bar' }, ring, model);
+    return ring;
 }
 function dataUrl(file: File): Promise<string> {
     return new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => typeof reader.result === 'string' ? resolve(reader.result) : reject(new Error('The file could not be read.')); reader.onerror = () => reject(new Error('The file could not be read.')); reader.readAsDataURL(file); });

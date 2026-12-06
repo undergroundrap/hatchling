@@ -161,6 +161,34 @@ export function setFloatingMenuOpen(details: HTMLDetailsElement, open: boolean):
         content.hidePopover();
     }
 }
+/**
+ * Remembers `root`'s open menu, before a redraw replaces it, and returns what
+ * opens it again after. Only a menu with an id of its own is kept: a row's menu
+ * may belong to a row that has gone. Without this, each redraw of an answer
+ * being written closes the menu the owner is choosing from (#766).
+ */
+export function keepOpenMenu(root: HTMLElement): () => void {
+    const open = root.querySelector<HTMLDetailsElement>('details.menu[open][id]');
+    if (!open)
+        return () => undefined;
+    const before = open.querySelector<HTMLElement>('.menu-popover');
+    const top = before?.scrollTop ?? 0;
+    const active = document.activeElement;
+    const focused = active instanceof HTMLButtonElement && before?.contains(active) ? active.textContent : null;
+    return () => {
+        const details = [...root.querySelectorAll<HTMLDetailsElement>('details.menu[id]')].find(each => each.id === open.id);
+        const content = details?.querySelector<HTMLElement>('.menu-popover');
+        // Never over a dialog opened since: a popover shown now would cover it.
+        if (!details || !content || document.querySelector('dialog:modal'))
+            return;
+        // It never closed, as the owner sees it: it doesn't arrive again.
+        content.style.animation = 'none';
+        setFloatingMenuOpen(details, true);
+        content.scrollTop = top;
+        if (focused !== null)
+            [...content.querySelectorAll('button')].find(each => each.textContent === focused)?.focus({ preventScroll: true });
+    };
+}
 export function installFloatingMenus(): () => void {
     // Labels and asynchronously populated actions can change an open menu's size.
     // Re-anchor after layout, not just when opening, so it stays inside the viewport.
