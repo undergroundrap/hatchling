@@ -163,6 +163,7 @@ Each slice's record, as it lands. The acceptance criteria are ticked against the
 - Slice 5, third part, switching to any server by its name, in Settings and from a terminal: [wo066-slice5c-switch-by-name.md](../evidence/wo066-slice5c-switch-by-name.md).
 - Slice 5, fourth part, more providers set up beside the model in use, from a command and at install: [wo066-slice5d-several-at-install.md](../evidence/wo066-slice5d-several-at-install.md).
 - Slice 5, fifth part, more providers set up in Windows Setup, and the app's commands for it: [wo066-slice5e-windows-several.md](../evidence/wo066-slice5e-windows-several.md).
+- Slice 6, first part, the evaluation harness reads a run on each API, and caps what a paid one costs: [wo066-slice6a-bench-apis.md](../evidence/wo066-slice6a-bench-apis.md).
 - The usage limits from a shell, `hatchling-broker limits`, for a headless install: [wo066-limits-cli.md](../evidence/wo066-limits-cli.md).
 
 ## Notes

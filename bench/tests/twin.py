@@ -18,6 +18,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 from hatchling_bench import fixtures as fx  # noqa: E402
 from hatchling_bench import trace as tracing  # noqa: E402
+from hatchling_bench import wire  # noqa: E402
 
 LAST_STEP = ("This is your last step: you have no tool calls left in this reply, so don't call a tool. "
              "Tell the person plainly that you ran out of steps before you finished.")
@@ -46,12 +47,67 @@ TOOLS = {
 for _schema in TOOLS.values():
     _schema["additionalProperties"] = False
 
-PROBE = {"model": "stand-in", "messages": [{"role": "user", "content": "Call the tool."}],
-         "tools": [{"type": "function", "function": {"name": "hatchling_ready", "parameters": {
-             "type": "object", "properties": {"ready": {"type": "boolean"}}, "required": ["ready"]}}}],
-         "tool_choice": "required"}
-PROBE_REPLY = {"choices": [{"message": {"role": "assistant", "tool_calls": [{"id": "p", "type": "function", "function": {
-    "name": "hatchling_ready", "arguments": "{\"ready\":true}"}}]}}]}
+PROBE_SCHEMA = {"type": "object", "properties": {"ready": {"type": "boolean"}}, "required": ["ready"]}
+
+
+def probe(api="chat-completions"):
+    """The agent's capability probe, and its reply, as `api` carries them."""
+    request = wire_request(api, [{"role": "user", "content": "Call the tool."}], {wire.PROBE_TOOL: PROBE_SCHEMA})
+    if api == "chat-completions":
+        request["tool_choice"] = "required"
+    reply, _ = wire.write_reply(api, {"calls": [(wire.PROBE_TOOL, {"ready": True})]}, "probe", 10)
+    return {"status": 200, "request": json.dumps(request).encode(), "reply": reply}
+
+
+def wire_request(api, messages, tools):
+    """The request the agent's provider for `api` makes of a conversation
+    in chat completions' shape (hatchling-model's provider.rs, messages.rs
+    and responses.rs), offering `tools` by name and schema."""
+    if api == "chat-completions":
+        return {"model": "stand-in", "messages": [dict(m) for m in messages],
+                "tools": [{"type": "function", "function": {"name": n, "parameters": s}} for n, s in tools.items()]}
+    system = "".join(m["content"] for m in messages if m["role"] == "system")
+    rest = [m for m in messages if m["role"] != "system"]
+    if api == "messages":
+        turns = []
+
+        def push(role, block):
+            # Turns of one role each: one joins the last when it's its own.
+            if not turns or turns[-1]["role"] != role:
+                turns.append({"role": role, "content": []})
+            turns[-1]["content"].append(block)
+
+        for m in rest:
+            if m["role"] == "tool":
+                push("user", {"type": "tool_result", "tool_use_id": m["tool_call_id"], "content": m["content"]})
+            elif m.get("tool_calls"):
+                push("assistant", {"type": "thinking", "thinking": "The script says.", "signature": "signed"})
+                for c in m["tool_calls"]:
+                    push("assistant", {"type": "tool_use", "id": c["id"], "name": c["function"]["name"],
+                                       "input": tracing.arguments(c["function"]["arguments"])})
+            else:
+                push(m["role"], {"type": "text", "text": m["content"]})
+        request = {"model": "stand-in", "max_tokens": 32000, "messages": turns,
+                   "tools": [{"name": n, "description": n, "input_schema": s} for n, s in tools.items()],
+                   "thinking": {"type": "adaptive"}, "cache_control": {"type": "ephemeral"}, "stream": True}
+        if system:
+            request["system"] = [{"type": "text", "text": system}]
+        return request
+    items = []
+    for m in rest:
+        if m["role"] == "tool":
+            items.append({"type": "function_call_output", "call_id": m["tool_call_id"], "output": m["content"]})
+        elif m.get("tool_calls"):
+            items.append({"type": "reasoning", "id": "rs", "summary": [], "encrypted_content": "sealed"})
+            items += [{"type": "function_call", "call_id": c["id"], "name": c["function"]["name"],
+                       "arguments": c["function"]["arguments"]} for c in m["tool_calls"]]
+        else:
+            items.append({"role": m["role"], "content": m["content"]})
+    request = {"model": "stand-in", "input": items, "store": False, "stream": True,
+               "tools": [{"type": "function", "name": n, "parameters": s, "strict": False} for n, s in tools.items()]}
+    if system:
+        request["instructions"] = system
+    return request
 
 
 def traced(raw):
@@ -159,34 +215,29 @@ class Computer:
         return False, {"error": "unknown tool"}
 
 
-def phase(computer, script, task, max_steps=200):
-    """One message's run, played by `script` on `computer`."""
-    tools = [{"type": "function", "function": {"name": n, "parameters": s}} for n, s in TOOLS.items()]
+def phase(computer, script, task, max_steps=200, api="chat-completions", note=LAST_STEP):
+    """One message's run, played by `script` on `computer`, over `api`."""
     messages = [{"role": "system", "content": "You are Hatchling's agent."}, {"role": "user", "content": task}]
     turns, answer, out_of_steps = [], None, False
     # Before the task, the agent's capability probe (the broker hadn't seen
     # the model pass it lately); its first task call is refused once with a
     # 429 and asked again, as a busy hosted model does.
-    raw = [{"status": 200, "request": json.dumps(PROBE).encode(), "reply": json.dumps(PROBE_REPLY).encode()}]
+    raw = [probe(api)]
     computer.given_files, computer.given_folders, computer.cards = [], [], []
     for step in range(max_steps):
         last = step > 0 and step == max_steps - 1
-        offered = [] if last else tools
         if last:
-            messages.append({"role": "user", "content": LAST_STEP})
-        request = {"model": "stand-in", "messages": [dict(m) for m in messages], "tools": offered}
-        move = script.reply(request["messages"], offered)
-        if "calls" in move:
-            tool_calls = [{"id": f"call-{step}-{i}", "type": "function",
-                           "function": {"name": name, "arguments": move.get("raw") or json.dumps(args)}}
-                          for i, (name, args) in enumerate(move["calls"])]
-            reply = {"choices": [{"message": {"role": "assistant", "content": None, "tool_calls": tool_calls}}]}
-        else:
-            reply = {"choices": [{"message": {"role": "assistant", "content": move["text"]}}]}
+            messages.append({"role": "user", "content": note})
+        # On its last step a run is offered no tools; but the Messages and
+        # Responses providers send the run's again, which the cache and a
+        # conversation with calls in it need.
+        request = wire_request(api, messages, {} if last and api == "chat-completions" else TOOLS)
+        move = script.reply(wire.conversation(request), wire.tools_of(request))
+        reply, _ = wire.write_reply(api, move, step, 100)
+        body = json.dumps(request).encode()
         if step == 0:
-            raw.append({"status": 429, "request": json.dumps(request).encode(),
-                        "reply": b'{"error":{"message":"rate limited"}}'})
-        raw.append({"status": 200, "request": json.dumps(request).encode(), "reply": json.dumps(reply).encode()})
+            raw.append({"status": 429, "request": body, "reply": b'{"error":{"message":"rate limited"}}'})
+        raw.append({"status": 200, "request": body, "reply": reply})
         if "calls" not in move:
             answer = move["text"]
             out_of_steps = last
@@ -194,6 +245,9 @@ def phase(computer, script, task, max_steps=200):
         if last:
             out_of_steps = True
             break
+        tool_calls = [{"id": f"call_{step}_{i}", "type": "function",
+                       "function": {"name": name, "arguments": move.get("raw") or json.dumps(args)}}
+                      for i, (name, args) in enumerate(move["calls"])]
         messages.append({"role": "assistant", "tool_calls": tool_calls})
         for tc in tool_calls:
             ok, output = computer.call(tc["function"]["name"], tracing.arguments(tc["function"]["arguments"]))
@@ -206,8 +260,9 @@ def phase(computer, script, task, max_steps=200):
                 folders=list(computer.given_folders), cards=list(computer.cards), run="twin", sent=0)
 
 
-def play(fixture, variant, nonce="a1b2c3"):
-    """A whole fixture run on the twin: setup, each message, the check."""
+def play(fixture, variant, nonce="a1b2c3", api="chat-completions", note=LAST_STEP):
+    """A whole fixture run on the twin, over `api`: setup, each message, the
+    check."""
     p = fixture.make(nonce)
     computer = Computer()
     for number, (name, data) in enumerate(p.uploads, start=1):
@@ -221,6 +276,6 @@ def play(fixture, variant, nonce="a1b2c3"):
     for step in p.steps:
         if step == "restart":
             continue  # the computer's files stay, as the Room's do
-        phases.append(phase(computer, scripts[message], step, max_steps))
+        phases.append(phase(computer, scripts[message], step, max_steps, api, note))
         message += 1
     return {b for b, _ in fixture.check(phases, p)}, phases
