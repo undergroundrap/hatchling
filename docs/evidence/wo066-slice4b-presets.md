@@ -38,7 +38,7 @@ Not changed: `paid` looks at the switch's own target, not at the other server a 
 
 ## The gate
 
-The gate ran on tree `d65b8404`, commit `7512b2cb`: the change on main at `70fffd47`. It ran as CI's `scripts/check.sh` does, with nextest over the workspace, then the doc tests. It started from a `cargo clean`, ran under `sbx-job --cgroup` with `HATCHLING_REQUIRE_CELL=1`, `REQUIRE_BROWSER=1` and `REQUIRE_CGROUP=1`, and was staged with `git archive`. Since then, two test cases were added (the refusal's reason, and a directory another user's with the user's group), and the change was moved onto main at `35c07435`. The gate runs again on the final tree before merge, and this record is updated with it.
+The gate ran on the final tree, `20ffd79666a2ea8b7b34a33b958b4e9a1263e4ce` (commit `277cbc1f`): the change with main merged in at `8ab10c5e`, after the standard tier fix. It ran as CI's `scripts/check.sh` does, with nextest over the workspace, then the doc tests. It started from a `cargo clean`, ran under `sbx-job --cgroup` with `HATCHLING_REQUIRE_CELL=1`, `REQUIRE_BROWSER=1` and `REQUIRE_CGROUP=1`, and was staged with `git archive`. It first ran on tree `d65b8404` (commit `7512b2cb`, 5,347 passed). Since then, two test cases were added (the refusal's reason, and a directory another user's with the user's group), a root test's failure message names its case in words rather than by its ids, main was merged in, and the docs say a preset's run asks for the standard tier. Only this record changed after the gate.
 
 | Check | Result |
 |---|---|
@@ -46,7 +46,7 @@ The gate ran on tree `d65b8404`, commit `7512b2cb`: the change on main at `70fff
 | clippy, `-D warnings`, 1.98.1 and 1.85.0 | 0 and 0 |
 | `hatchling-dev audit` | ok |
 | workspace build | ok |
-| `cargo nextest run --workspace` | 5,347 passed, 0 failed |
+| `cargo nextest run --workspace` | 5,358 passed, 0 failed, 0 skipped |
 | `cargo test --workspace --doc` | none to run |
 | `hatchling-dev protocol-schema` (drift) | ok |
 
