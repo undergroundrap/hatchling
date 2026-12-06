@@ -1348,7 +1348,9 @@ pub enum NotSet {
 ///
 /// They're written whole beside and synced, then put in place, so a
 /// reader sees the old or the new, and a crash can't leave an empty file
-/// in their place.
+/// in their place. Each process writes beside under a name of its own, so
+/// two writing at once, the broker and `use-hosted`, can't mix their
+/// writes in one file: the last put in place is what's set.
 ///
 /// # Errors
 ///
@@ -1363,7 +1365,7 @@ pub fn set_limits(dir: &Path, limits: &UsageLimits) -> Result<(), NotSet> {
     let _held = WRITES.lock().unwrap_or_else(PoisonError::into_inner);
     let write = || -> std::io::Result<()> {
         DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
-        let next = dir.join(format!("{LIMITS_FILE}.next"));
+        let next = dir.join(format!("{LIMITS_FILE}.next-{}", std::process::id()));
         let mut file = OpenOptions::new()
             .create(true)
             .write(true)
@@ -3185,12 +3187,40 @@ data: {"type":"response.completed","sequence_number":4,"response":{"id":"resp_1"
         assert_eq!(limits(&dir), limited(None, Some(MAX_LIMIT_TOKENS)));
         set_limits(&dir, &UsageLimits::default()).unwrap();
         assert_eq!(limits(&dir), UsageLimits::default());
-        assert!(!dir.join(format!("{LIMITS_FILE}.next")).exists());
+        // Nothing is left beside, under this process's name or any.
+        let beside = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with(LIMITS_FILE))
+            .count();
+        assert_eq!(beside, 1, "only {LIMITS_FILE}");
         let mode = std::fs::metadata(dir.join(LIMITS_FILE))
             .unwrap()
             .permissions()
             .mode();
         assert_eq!(mode & 0o777, 0o600);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Another process writing the limits at once, the broker or
+    /// `use-hosted`, writes beside under a name of its own: this one's
+    /// write neither writes into it nor puts it in place.
+    #[test]
+    fn another_processs_write_beside_is_left_as_it_is() {
+        let dir = scratch("limits-beside");
+        std::fs::create_dir_all(&dir).unwrap();
+        let theirs = [
+            format!("{LIMITS_FILE}.next"),
+            format!("{LIMITS_FILE}.next-1"),
+        ];
+        for name in &theirs {
+            std::fs::write(dir.join(name), b"theirs").unwrap();
+        }
+        set_limits(&dir, &limited(Some(5000), None)).unwrap();
+        assert_eq!(limits(&dir), limited(Some(5000), None));
+        for name in &theirs {
+            assert_eq!(std::fs::read(dir.join(name)).unwrap(), b"theirs", "{name}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

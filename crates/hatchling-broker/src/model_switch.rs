@@ -12,7 +12,10 @@
 //! 2. For a hosted one, it makes sure the vault holds the server's key,
 //!    asking for it at `secret add`'s prompt when it doesn't (a key typed
 //!    or piped, never an argument). A key not given stops it: nothing
-//!    else changes.
+//!    else changes. For a paid one, `OpenAI`'s, Anthropic's or a model
+//!    `OpenRouter` charges for, it sets a spend limit of $100 a month when
+//!    none is set ([`DEFAULT_SPEND_MICRO_USD`]), as the broker's user, and
+//!    says what one chat run could cost at the model's price.
 //! 3. It backs the file up, beside it, and writes it whole, the model's
 //!    and egress's lines changed and every other line as it was. The old
 //!    server stays allowed, so switching back is this command again.
@@ -32,6 +35,7 @@ use std::process::ExitCode;
 use hatchling_core::cli::EX_USAGE;
 
 use crate::environment as env;
+use crate::prices::Provider;
 
 /// The command to use a hosted model.
 pub const USE_HOSTED: &str = "use-hosted";
@@ -45,11 +49,78 @@ const OPENROUTER: &str = "https://openrouter.ai/api/v1";
 const OPENROUTER_MODEL: &str = "nvidia/nemotron-3-ultra-550b-a55b:free";
 const OPENROUTER_WINDOW: u32 = 1_000_000;
 
+/// `OpenAI`'s own API, through its Responses API, and the model its model
+/// pages say to start with (2026-12-05). It takes 922,000 tokens in, but
+/// above 272,000 a call costs twice as much to read and half as much again
+/// to write, so its window is held there; `--window` gives it more.
+const OPENAI: &str = "https://api.openai.com/v1";
+const OPENAI_MODEL: &str = "gpt-6.2-astra";
+const OPENAI_WINDOW: u32 = 272_000;
+
+/// Anthropic's own API, through Messages, and the model its models page
+/// says to start with, with its million-token window (2026-12-05).
+const ANTHROPIC: &str = "https://api.anthropic.com/v1";
+const ANTHROPIC_MODEL: &str = "claude-opus-5-5";
+const ANTHROPIC_WINDOW: u32 = 1_000_000;
+
+/// A hosted model's server, its API and the model used on it unless the
+/// owner names another.
+struct Preset {
+    /// What `use-hosted` calls it.
+    name: &'static str,
+    endpoint: &'static str,
+    /// The API it speaks; none for chat completions, or what an earlier
+    /// switch to it set.
+    api: Option<&'static str>,
+    model: &'static str,
+    /// The model's window, used only with that model.
+    window: u32,
+    /// Whether the model is used with thinking off.
+    thinking_off: bool,
+}
+
+/// The presets.
+const PRESETS: [Preset; 3] = [
+    Preset {
+        name: "openrouter",
+        endpoint: OPENROUTER,
+        api: None,
+        model: OPENROUTER_MODEL,
+        window: OPENROUTER_WINDOW,
+        thinking_off: true,
+    },
+    Preset {
+        name: "openai",
+        endpoint: OPENAI,
+        api: Some("responses"),
+        model: OPENAI_MODEL,
+        window: OPENAI_WINDOW,
+        thinking_off: false,
+    },
+    Preset {
+        name: "anthropic",
+        endpoint: ANTHROPIC,
+        api: Some("messages"),
+        model: ANTHROPIC_MODEL,
+        window: ANTHROPIC_WINDOW,
+        thinking_off: false,
+    },
+];
+
+/// The preset `name` names.
+fn preset_named(name: &str) -> Option<&'static Preset> {
+    PRESETS.iter().find(|preset| preset.name == name)
+}
+
+/// The spend limit a switch to a paid model sets when none is set: $100
+/// a month (the maintainer, 2026-12-03), in millionths of a dollar.
+pub const DEFAULT_SPEND_MICRO_USD: u64 = 100_000_000;
+
 /// Ollama's API on this machine, a local model's server by default.
 const OLLAMA: &str = "http://localhost:11434/v1";
 
 /// How the commands are used.
-const USAGE: &str = "usage: sudo hatchling-broker use-hosted openrouter [--model <id>] [--window <tokens>] [--thinking off|on] [--no-restart]\n       sudo hatchling-broker use-hosted --endpoint https://<host>[:<port>]/<path> --model <id> [--window <tokens>] [--thinking off|on] [--no-restart]\n       sudo hatchling-broker use-local --model <name> [--endpoint http://localhost:<port>/<path>] [--window <tokens>] [--thinking off|on] [--no-restart]";
+const USAGE: &str = "usage: sudo hatchling-broker use-hosted openrouter|openai|anthropic [--model <id>] [--window <tokens>] [--thinking off|on] [--no-restart]\n       sudo hatchling-broker use-hosted --endpoint https://<host>[:<port>]/<path> --model <id> [--window <tokens>] [--thinking off|on] [--no-restart]\n       sudo hatchling-broker use-local --model <name> [--endpoint http://localhost:<port>/<path>] [--window <tokens>] [--thinking off|on] [--no-restart]";
 
 /// What to switch to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,6 +129,9 @@ pub struct Target {
     pub endpoint: String,
     /// Its `host:port`: what egress allows and grants.
     pub destination: String,
+    /// The API it speaks, when a preset says: `None` is the one a server
+    /// already set up speaks, or chat completions.
+    pub api: Option<&'static str>,
     /// The model's id on it.
     pub model: String,
     /// Its window in tokens, when known; none is learned (Ollama says
@@ -79,7 +153,9 @@ pub struct Target {
 /// What's wrong, in a sentence, for a usage error.
 pub fn target(command: &str, args: &[&str]) -> Result<Target, String> {
     let (preset, rest) = match (command, args) {
-        (USE_HOSTED, ["openrouter", rest @ ..]) => (Some("openrouter"), rest),
+        (USE_HOSTED, [name, rest @ ..]) if preset_named(name).is_some() => {
+            (preset_named(name), rest)
+        }
         (USE_HOSTED | USE_LOCAL, rest) => (None, rest),
         _ => return Err(String::from("not a model switch")),
     };
@@ -104,22 +180,28 @@ pub fn target(command: &str, args: &[&str]) -> Result<Target, String> {
     }
     let local = command == USE_LOCAL;
     let endpoint = match (preset, endpoint) {
-        (Some(_), Some(_)) => return Err(String::from("openrouter names its endpoint already")),
-        (Some(_), None) => String::from(OPENROUTER),
+        (Some(preset), Some(_)) => {
+            return Err(format!("{} names its endpoint already", preset.name));
+        }
+        (Some(preset), None) => String::from(preset.endpoint),
         (None, Some(endpoint)) => endpoint,
         (None, None) if local => String::from(OLLAMA),
-        (None, None) => return Err(String::from("say which: openrouter, or --endpoint")),
+        (None, None) => {
+            return Err(String::from(
+                "say which: openrouter, openai, anthropic, or --endpoint",
+            ));
+        }
     };
     let destination = destination_of(&endpoint, local)?;
     let model = match (preset, model) {
         (_, Some(model)) => model,
-        (Some(_), None) => String::from(OPENROUTER_MODEL),
+        (Some(preset), None) => String::from(preset.model),
         (None, None) => return Err(String::from("--model names the model")),
     };
     if !crate::model_choice::valid_name(&model) {
         return Err(format!("{model:?} can't be a model's id"));
     }
-    let preset_model = preset.is_some() && model == OPENROUTER_MODEL;
+    let preset_model = preset.filter(|preset| model == preset.model);
     let window = match window {
         Some(window) => Some(
             window
@@ -133,18 +215,18 @@ pub fn target(command: &str, args: &[&str]) -> Result<Target, String> {
                     )
                 })?,
         ),
-        None if preset_model => Some(OPENROUTER_WINDOW),
-        None => None,
+        None => preset_model.map(|preset| preset.window),
     };
     let thinking_off = match thinking.as_deref() {
         Some("off") => true,
         Some("on") => false,
         Some(other) => return Err(format!("--thinking is off or on, not {other:?}")),
-        None => preset_model,
+        None => preset_model.is_some_and(|preset| preset.thinking_off),
     };
     Ok(Target {
         endpoint,
         destination,
+        api: preset.and_then(|preset| preset.api),
         model,
         window,
         thinking_off,
@@ -247,11 +329,14 @@ pub fn changes(
             env::HATCHLING_SCHEDULER_MODEL_REASONING.name,
             target.thinking_off.then(|| String::from("disabled")),
         ),
-        // The API: the one a server already set up speaks, the current or
-        // the other, and chat completions for any other (WO-066).
+        // The API: the preset's, the one a server already set up speaks,
+        // the current or the other, or chat completions (WO-066).
         (
             env::HATCHLING_SCHEDULER_MODEL_API.name,
-            api_of(settings, target),
+            target
+                .api
+                .map(String::from)
+                .or_else(|| api_of(settings, target)),
         ),
         (
             env::HATCHLING_SCHEDULER_MODEL_CONTEXT_WINDOW.name,
@@ -334,8 +419,8 @@ fn switched_from(settings: &BTreeMap<String, String>, target: &Target) -> Option
 }
 
 /// The API `target` speaks, when it's a server `settings` already set up:
-/// the current one's, or the other's. Any other speaks chat completions,
-/// as every preset's does (WO-066): `None`, the default.
+/// the current one's, or the other's. Any other speaks chat completions
+/// (WO-066): `None`, the default.
 fn api_of(settings: &BTreeMap<String, String>, target: &Target) -> Option<String> {
     let set = |key: &str| {
         settings
@@ -441,18 +526,23 @@ fn switch(target: &Target, path: &Path) -> Result<(), String> {
     let steps = Steps {
         owner: 0,
         ask_key: &|destination| ask_key(&program, destination),
+        spend_limit: &default_spend_limit_as_broker,
         restart: &|| restart(Path::new("systemctl")),
     };
     switch_with(target, path, &steps, &mut std::io::stdout().lock())
 }
 
 /// What a switch does outside the settings file, so each can be told
-/// apart: the file's owner, asking for a key, restarting the broker.
+/// apart: the file's owner, asking for a key, the spend limit, restarting
+/// the broker.
 struct Steps<'a> {
     /// Whose the settings file must be.
     owner: u32,
     /// Makes sure the vault holds the key for a `host:port`.
     ask_key: &'a dyn Fn(&str) -> Result<(), String>,
+    /// Sets the spend limit in a usage directory when none is set
+    /// ([`default_spend_limit`]).
+    spend_limit: &'a dyn Fn(&Path) -> Result<Defaulted, String>,
     /// Restarts the broker.
     restart: &'a dyn Fn() -> Result<(), String>,
 }
@@ -468,11 +558,17 @@ fn switch_with(
     let text = crate::service_settings::read_trusted_text(path, steps.owner)
         .map_err(|unread| format!("{}\n{}", unread.what, unread.fix))?;
     let settings = crate::doctor::parse_settings(&text);
+    let paid = paid(target)
+        .map(|provider| usage_dir(&settings, target).map(|usage| (provider, usage)))
+        .transpose()?;
     if target.local {
         has_model(target)?;
     } else {
         let _ = writeln!(out, "The key for {}:", target.destination);
         (steps.ask_key)(&target.destination)?;
+    }
+    if let Some((provider, usage)) = paid {
+        limit_spend(target, provider, &usage, steps, out)?;
     }
     let backup = rewrite(path, &text, &changes(&settings, target))?;
     let _ = writeln!(
@@ -528,6 +624,255 @@ fn switch_with(
     );
     Ok(())
 }
+
+/// The provider that charges for `target`'s calls: a hosted server the
+/// broker prices, but not for a model `OpenRouter` gives free.
+fn paid(target: &Target) -> Option<Provider> {
+    if target.local {
+        return None;
+    }
+    crate::prices::provider_of(&target.destination)
+        .filter(|provider| !crate::prices::is_free(*provider, &target.model))
+}
+
+/// Where `settings` count what model calls cost: beside the scheduler's
+/// store, as the broker does ([`crate::config`]). A switch to a model
+/// `target`'s provider charges for needs it, to set a spend limit there,
+/// so with none, or one not absolute, which the broker refuses, it's
+/// refused before anything is asked for or changed.
+fn usage_dir(
+    settings: &BTreeMap<String, String>,
+    target: &Target,
+) -> Result<std::path::PathBuf, String> {
+    let root = settings
+        .get(env::HATCHLING_SCHEDULER_DIR.name)
+        .map(|root| Path::new(root.trim()))
+        .filter(|root| root.is_absolute())
+        .ok_or_else(|| {
+            format!(
+                "{} calls cost money, and Hatchling counts what they cost beside the scheduler's store, which the settings don't name as an absolute path ({}), so no spend limit could hold them: nothing was changed",
+                target.model,
+                env::HATCHLING_SCHEDULER_DIR.name
+            )
+        })?;
+    Ok(root.with_extension("usage"))
+}
+
+/// Before a switch to a model `provider` charges for: sets the spend
+/// limit in `usage` by `steps` when none is set, and says what one chat
+/// run could cost, and who sees what's sent. When no limit could be set,
+/// the settings aren't changed.
+fn limit_spend(
+    target: &Target,
+    provider: Provider,
+    usage: &Path,
+    steps: &Steps<'_>,
+    out: &mut dyn std::io::Write,
+) -> Result<(), String> {
+    let unchanged = |why: &str| format!("{why}; the settings weren't changed");
+    match (steps.spend_limit)(usage).map_err(|why| unchanged(&why))? {
+        Defaulted::Set => {
+            let _ = writeln!(
+                out,
+                "A spend limit of {} a month is set, as none was: change it under Settings, Usage, or with `hatchling-broker limits`.",
+                crate::usage::dollars(DEFAULT_SPEND_MICRO_USD)
+            );
+        }
+        Defaulted::Kept => {
+            let _ = writeln!(out, "Your spend limit stays as you set it.");
+        }
+        Defaulted::Unreadable => {
+            return Err(unchanged(
+                "your usage limits can't be read, so no spend limit could be set: set them again under Settings, Usage, or with `hatchling-broker limits set month-spend 100 --afresh`",
+            ));
+        }
+        Defaulted::NotWritten => {
+            return Err(unchanged(
+                "no spend limit could be written: see `journalctl -u hatchling`, or set one under Settings, Usage",
+            ));
+        }
+    }
+    let _ = writeln!(out, "{}", run_cost(target, provider));
+    let _ = writeln!(
+        out,
+        "{} sees what Hatchling sends the model, and keeps it as its API's terms say: docs/hosted-models.md says what each provider keeps.",
+        match provider {
+            Provider::OpenAi => "OpenAI",
+            Provider::Anthropic => "Anthropic",
+            Provider::OpenRouter => "OpenRouter, and the provider it routes to,",
+        }
+    );
+    Ok(())
+}
+
+/// What one chat run could cost on `target`, at `provider`'s standard
+/// price ([`crate::prices::PRICES_OF`]), 1.1x at one of `OpenAI`'s
+/// regional hosts.
+///
+/// A run's calls stop once they've sent
+/// [`crate::run_launcher::CHAT_RUN_TOKENS`], and the call that passes it
+/// finishes, so a run sends at most that and one window more, each token
+/// at most the model's dearest way of sending one. With no window known,
+/// that last call is said apart, and the model's long price is used.
+/// What a run writes is priced apart. `OpenRouter` states each call's
+/// cost, which the limit counts.
+fn run_cost(target: &Target, provider: Provider) -> String {
+    let budget = crate::run_launcher::CHAT_RUN_TOKENS;
+    if provider == Provider::OpenRouter {
+        return format!(
+            "One chat run stops once its calls have sent {} tokens. OpenRouter says what each call cost, and the limit counts that: {}'s price is on its page.",
+            crate::usage::grouped(budget),
+            target.model
+        );
+    }
+    let price = crate::prices::per_million(
+        provider,
+        &target.model,
+        target.window.map_or(u64::MAX, u64::from),
+    );
+    let here = |micro| crate::prices::at_destination(&target.destination, micro);
+    let (read, written) = (here(price.read), here(price.written));
+    let (most, last) = target.window.map_or((budget, None), |window| {
+        (budget.saturating_add(u64::from(window)), Some(window))
+    });
+    let whose = if price.unlisted {
+        format!(
+            "{} isn't among Hatchling's prices of {}, so it's counted at its provider's dearest:",
+            target.model,
+            crate::prices::PRICES_OF
+        )
+    } else {
+        format!(
+            "At {}'s standard prices of {},",
+            target.model,
+            crate::prices::PRICES_OF
+        )
+    };
+    let sent = last.map_or_else(
+        || {
+            format!(
+                "its calls send up to {}, and one more",
+                crate::usage::grouped(budget)
+            )
+        },
+        |window| {
+            format!(
+                "its calls send at most {}, its last at its {}-token window",
+                crate::usage::grouped(most),
+                crate::usage::grouped(u64::from(window))
+            )
+        },
+    );
+    format!(
+        "One chat run stops once its calls have sent {} tokens, so {sent}. {whose} that's at most {}{} ({} a million, its dearest for sending), and {} a million it writes.",
+        crate::usage::grouped(budget),
+        crate::usage::dollars(most.saturating_mul(read) / 1_000_000),
+        if last.is_some() {
+            ""
+        } else {
+            " and that last call"
+        },
+        crate::usage::dollars(read),
+        crate::usage::dollars(written)
+    )
+}
+
+/// What [`default_spend_limit`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Defaulted {
+    /// No spend limit was set: it's [`DEFAULT_SPEND_MICRO_USD`] a month.
+    Set,
+    /// One was, and stays.
+    Kept,
+    /// The limits can't be read.
+    Unreadable,
+    /// It couldn't be written.
+    NotWritten,
+}
+
+impl Defaulted {
+    /// Each, in the order its child answers it.
+    const ALL: [Self; 4] = [Self::Set, Self::Kept, Self::Unreadable, Self::NotWritten];
+
+    /// How a child answers it.
+    fn code(self) -> u8 {
+        Self::ALL
+            .iter()
+            .position(|known| *known == self)
+            .and_then(|at| u8::try_from(at).ok())
+            .unwrap_or(u8::MAX)
+    }
+
+    /// What a child's answer says.
+    fn of(code: u8) -> Option<Self> {
+        Self::ALL.get(usize::from(code)).copied()
+    }
+}
+
+/// Sets the owner's spend limit in the usage directory `dir` to
+/// [`DEFAULT_SPEND_MICRO_USD`] a month when no spend limit, a day's or a
+/// month's, is set, keeping their token limits.
+fn default_spend_limit(dir: &Path) -> Defaulted {
+    let Ok(limits) = crate::usage::read_limits(dir) else {
+        return Defaulted::Unreadable;
+    };
+    if limits.daily_spend_micro_usd.is_some() || limits.monthly_spend_micro_usd.is_some() {
+        return Defaulted::Kept;
+    }
+    let limits = hatchling_core::ui::UsageLimits {
+        monthly_spend_micro_usd: Some(DEFAULT_SPEND_MICRO_USD),
+        ..limits
+    };
+    match crate::usage::set_limits(dir, &limits) {
+        Ok(()) => Defaulted::Set,
+        Err(_) => Defaulted::NotWritten,
+    }
+}
+
+/// [`default_spend_limit_as`] the broker's user.
+fn default_spend_limit_as_broker(usage: &Path) -> Result<Defaulted, String> {
+    let (uid, gid) = crate::broker_user::broker_user()
+        .map_err(|err| err.to_string())?
+        .ok_or_else(|| String::from("there's no broker user to set the spend limit as"))?;
+    default_spend_limit_as(usage, uid, gid)
+}
+
+/// Sets the default spend limit in `usage` from root, as `uid` and `gid`.
+///
+/// The limit is written as the user whose directory it is, so a link
+/// planted there reaches only what that user may
+/// ([`hatchling_sys::as_user`]).
+///
+/// A directory that isn't that user's yet is made, or handed to it, as
+/// the broker does when it starts ([`crate::keeper::hand_to`]). One that
+/// is already its is left as it is: that user may be acting in it, so
+/// root changes nothing there.
+///
+/// # Errors
+///
+/// Why the directory couldn't be handed over, or the user's child gave
+/// no answer.
+pub fn default_spend_limit_as(usage: &Path, uid: u32, gid: u32) -> Result<Defaulted, String> {
+    use std::os::unix::fs::MetadataExt as _;
+    let theirs = std::fs::symlink_metadata(usage)
+        .is_ok_and(|meta| meta.is_dir() && meta.uid() == uid && meta.gid() == gid);
+    if !theirs {
+        crate::keeper::hand_to(
+            crate::broker_user::BROKER_USER,
+            &[usage.to_path_buf()],
+            uid,
+            gid,
+        )?;
+    }
+    let code = hatchling_sys::as_user(uid, gid, SPEND_LIMIT_DEADLINE, || {
+        default_spend_limit(usage).code()
+    })
+    .map_err(|err| format!("the spend limit couldn't be set: {err}"))?;
+    Defaulted::of(code).ok_or_else(|| String::from("the spend limit couldn't be set"))
+}
+
+/// How long setting the spend limit may take: a file read and written.
+const SPEND_LIMIT_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Whether the owner's choice `name` in `dir` went: run as root, in a
 /// directory the broker's user owns, only a file of `owners`' does.
@@ -721,6 +1066,7 @@ mod tests {
             Target {
                 endpoint: s(OPENROUTER),
                 destination: s("openrouter.ai:443"),
+                api: None,
                 model: s(OPENROUTER_MODEL),
                 window: Some(1_000_000),
                 thinking_off: true,
@@ -848,11 +1194,25 @@ mod tests {
             (USE_HOSTED, &["openrouter", "--window", "many"]),
             (USE_HOSTED, &["openrouter", "--thinking", "maybe"]),
             (USE_HOSTED, &["openrouter", "--fast"]),
-            (USE_HOSTED, &["anthropic"]),
+            (
+                USE_HOSTED,
+                &["anthropic", "--endpoint", "https://x.example/v1"],
+            ),
+            (USE_HOSTED, &["openai", "--window", "8191"]),
+            (USE_HOSTED, &["gemini"]),
             (USE_LOCAL, &[]),
             ("use-other", &["openrouter"]),
         ] {
             assert!(target(command, args).is_err(), "{command} {args:?}");
+        }
+        // A hosted model with no preset or endpoint is asked which, not
+        // sent to the local server's.
+        for args in [&[][..], &["--model", "m"]] {
+            assert_eq!(
+                target(USE_HOSTED, args).unwrap_err(),
+                "say which: openrouter, openai, anthropic, or --endpoint",
+                "{args:?}"
+            );
         }
     }
 
@@ -1185,6 +1545,7 @@ mod tests {
                 asked.borrow_mut().push(destination.to_owned());
                 Ok(())
             },
+            spend_limit: &|_| Err(String::from("a free model sets no spend limit")),
             restart: &|| {
                 restarted.set(restarted.get().saturating_add(1));
                 Ok(())
@@ -1266,6 +1627,7 @@ mod tests {
                     "the key wasn't stored, so nothing was changed",
                 ))
             },
+            spend_limit: &|_| Err(String::from("a free model sets no spend limit")),
             restart: &|| Err(String::from("restarted")),
         };
         let openrouter = target(USE_HOSTED, &["openrouter"]).unwrap();
@@ -1347,6 +1709,7 @@ mod tests {
         let steps = Steps {
             owner: hatchling_sys::euid(),
             ask_key: &|_| Err(String::from("a local model needs no key")),
+            spend_limit: &|_| Err(String::from("a local model sets no spend limit")),
             restart: &|| Ok(()),
         };
         let mut local = target(USE_LOCAL, &["--model", "llama3.2"]).unwrap();
@@ -1360,6 +1723,447 @@ mod tests {
                 .map(String::as_str),
             Some("llama3.2")
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `OpenAI`'s and Anthropic's own APIs: each its endpoint, API, the
+    /// model its maker says to start with and that model's window, thinking
+    /// as the provider has it. Another model is theirs to say the window of.
+    #[test]
+    fn openai_and_anthropic_are_their_own_apis_and_starting_models() {
+        assert_eq!(
+            target(USE_HOSTED, &["openai"]).unwrap(),
+            Target {
+                endpoint: s("https://api.openai.com/v1"),
+                destination: s("api.openai.com:443"),
+                api: Some("responses"),
+                model: s("gpt-6.2-astra"),
+                window: Some(272_000),
+                thinking_off: false,
+                local: false,
+                restart: true,
+            }
+        );
+        assert_eq!(
+            target(USE_HOSTED, &["anthropic"]).unwrap(),
+            Target {
+                endpoint: s("https://api.anthropic.com/v1"),
+                destination: s("api.anthropic.com:443"),
+                api: Some("messages"),
+                model: s("claude-opus-5-5"),
+                window: Some(1_000_000),
+                thinking_off: false,
+                local: false,
+                restart: true,
+            }
+        );
+        let other = target(USE_HOSTED, &["openai", "--model", "gpt-6.2-sol"]).unwrap();
+        assert_eq!(
+            (other.api, other.window, other.thinking_off),
+            (Some("responses"), None, false)
+        );
+        let said = target(
+            USE_HOSTED,
+            &["anthropic", "--window", "200000", "--thinking", "off"],
+        )
+        .unwrap();
+        assert_eq!((said.window, said.thinking_off), (Some(200_000), true));
+        // An endpoint named by hand is no preset's.
+        let by_hand = target(
+            USE_HOSTED,
+            &["--endpoint", "https://api.openai.com/v1", "--model", "m"],
+        )
+        .unwrap();
+        assert_eq!((by_hand.api, by_hand.window), (None, None));
+        assert_eq!(
+            target(
+                USE_HOSTED,
+                &["openai", "--endpoint", "https://x.example/v1"]
+            )
+            .unwrap_err(),
+            "openai names its endpoint already"
+        );
+    }
+
+    /// A preset's API is written, whatever the settings had; with none,
+    /// the API is the one a server set up speaks.
+    #[test]
+    fn a_presets_api_is_the_one_written() {
+        let had = settings(&[
+            (
+                "HATCHLING_SCHEDULER_MODEL_ENDPOINT",
+                "https://api.anthropic.com/v1",
+            ),
+            ("HATCHLING_SCHEDULER_MODEL_API", "chat-completions"),
+        ]);
+        let api = |target: &Target| {
+            changes(&had, target)
+                .into_iter()
+                .find(|(key, _)| *key == "HATCHLING_SCHEDULER_MODEL_API")
+                .and_then(|(_, value)| value)
+        };
+        let anthropic = target(USE_HOSTED, &["anthropic"]).unwrap();
+        assert_eq!(api(&anthropic).as_deref(), Some("messages"));
+        assert_eq!(
+            api(&target(USE_HOSTED, &["openai"]).unwrap()).as_deref(),
+            Some("responses")
+        );
+        let by_hand = Target {
+            api: None,
+            ..anthropic
+        };
+        assert_eq!(api(&by_hand).as_deref(), Some("chat-completions"));
+    }
+
+    /// A paid model's calls are charged for by its provider: a hosted
+    /// server the broker prices, but not a free `OpenRouter` model.
+    #[test]
+    fn a_paid_model_is_one_its_provider_charges_for() {
+        let hosted = |args: &[&str]| paid(&target(USE_HOSTED, args).unwrap());
+        assert_eq!(hosted(&["openai"]), Some(Provider::OpenAi));
+        assert_eq!(hosted(&["anthropic"]), Some(Provider::Anthropic));
+        assert_eq!(
+            hosted(&["--endpoint", "https://api.openai.com/v1", "--model", "m"]),
+            Some(Provider::OpenAi)
+        );
+        assert_eq!(hosted(&["openrouter"]), None);
+        assert_eq!(
+            hosted(&["openrouter", "--model", "anthropic/claude-opus-5.5"]),
+            Some(Provider::OpenRouter)
+        );
+        assert_eq!(
+            hosted(&["--endpoint", "https://api.example.com/v1", "--model", "m"]),
+            None
+        );
+        let mut local = target(USE_LOCAL, &["--model", "m"]).unwrap();
+        assert_eq!(paid(&local), None);
+        // A local server is never paid, whatever its address.
+        local.destination = s("api.openai.com:443");
+        assert_eq!(paid(&local), None);
+    }
+
+    /// What one chat run could cost: its most read at the model's dearest
+    /// for reading, at its long price when its window passes where that
+    /// starts or isn't known, and what it writes; a model with no listed
+    /// price at its provider's dearest, said so; `OpenRouter`'s as stated.
+    #[test]
+    fn what_one_run_could_cost_is_said_at_the_models_price() {
+        let at = |args: &[&str]| {
+            let target = target(USE_HOSTED, args).unwrap();
+            run_cost(&target, paid(&target).unwrap())
+        };
+        // Its budget and one window more: 3,000,000 at $8.00 a million.
+        assert_eq!(
+            at(&["anthropic"]),
+            "One chat run stops once its calls have sent 2,000,000 tokens, so its calls send at most 3,000,000, its last at its 1,000,000-token window. At claude-opus-5-5's standard prices of 2026-12-04, that's at most $24.00 ($8.00 a million, its dearest for sending), and $20.00 a million it writes."
+        );
+        // 2,272,000 at $10.00 a million.
+        assert_eq!(
+            at(&["openai"]),
+            "One chat run stops once its calls have sent 2,000,000 tokens, so its calls send at most 2,272,000, its last at its 272,000-token window. At gpt-6.2-astra's standard prices of 2026-12-04, that's at most $22.72 ($10.00 a million, its dearest for sending), and $40.00 a million it writes."
+        );
+        assert!(
+            at(&["openai", "--window", "272001"]).contains("at most $45.45 ($20.00 a million"),
+            "past 272K, the long price"
+        );
+        // A regional host is 1.1x.
+        assert!(
+            at(&[
+                "--endpoint",
+                "https://eu.api.openai.com/v1",
+                "--model",
+                "gpt-6.2-astra",
+                "--window",
+                "272000"
+            ])
+            .contains("at most $25.00 ($11.00 a million, its dearest for sending), and $44.00"),
+        );
+        assert_eq!(
+            at(&["openai", "--model", "gpt-6.2-sol"]),
+            "One chat run stops once its calls have sent 2,000,000 tokens, so its calls send up to 2,000,000, and one more. At gpt-6.2-sol's standard prices of 2026-12-04, that's at most $10.00 and that last call ($5.00 a million, its dearest for sending), and $15.00 a million it writes."
+        );
+        assert_eq!(
+            at(&["anthropic", "--model", "claude-next", "--window", "200000"]),
+            "One chat run stops once its calls have sent 2,000,000 tokens, so its calls send at most 2,200,000, its last at its 200,000-token window. claude-next isn't among Hatchling's prices of 2026-12-04, so it's counted at its provider's dearest: that's at most $44.00 ($20.00 a million, its dearest for sending), and $50.00 a million it writes."
+        );
+        assert!(
+            at(&["openrouter", "--model", "anthropic/claude-opus-5.5"]).ends_with(
+                "the limit counts that: anthropic/claude-opus-5.5's price is on its page."
+            ),
+        );
+    }
+
+    /// The usage directory a test's service counts in, and its limits.
+    fn usage_of(dir: &Path) -> std::path::PathBuf {
+        dir.join("schedules.usage")
+    }
+
+    /// With no spend limit set, one of $100 a month is, beside the token
+    /// limits; one set, a day's or a month's, stays. Limits that can't be
+    /// read stay as they are.
+    #[test]
+    fn the_default_spend_limit_is_set_only_where_none_is() {
+        use hatchling_core::ui::UsageLimits;
+        let dir = std::env::temp_dir().join(format!("hatchling-spend-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let usage = usage_of(&dir);
+        assert_eq!(default_spend_limit(&usage), Defaulted::Set);
+        assert_eq!(
+            crate::usage::read_limits(&usage).unwrap(),
+            UsageLimits {
+                monthly_spend_micro_usd: Some(DEFAULT_SPEND_MICRO_USD),
+                ..UsageLimits::default()
+            }
+        );
+        assert_eq!(DEFAULT_SPEND_MICRO_USD, 100_000_000);
+        let tokens = UsageLimits {
+            daily_tokens: Some(9_000),
+            monthly_tokens: Some(90_000),
+            ..UsageLimits::default()
+        };
+        crate::usage::set_limits(&usage, &tokens).unwrap();
+        assert_eq!(default_spend_limit(&usage), Defaulted::Set);
+        assert_eq!(
+            crate::usage::read_limits(&usage).unwrap(),
+            UsageLimits {
+                monthly_spend_micro_usd: Some(DEFAULT_SPEND_MICRO_USD),
+                ..tokens
+            }
+        );
+        for set in [
+            UsageLimits {
+                daily_spend_micro_usd: Some(0),
+                ..tokens
+            },
+            UsageLimits {
+                monthly_spend_micro_usd: Some(5_000_000),
+                ..tokens
+            },
+        ] {
+            crate::usage::set_limits(&usage, &set).unwrap();
+            assert_eq!(default_spend_limit(&usage), Defaulted::Kept);
+            assert_eq!(crate::usage::read_limits(&usage).unwrap(), set);
+        }
+        let file = usage.join(crate::usage::LIMITS_FILE);
+        std::fs::write(&file, b"{").unwrap();
+        assert_eq!(default_spend_limit(&usage), Defaulted::Unreadable);
+        assert_eq!(std::fs::read(&file).unwrap(), b"{");
+        // A directory it can't write in, as when the disk is read-only.
+        if hatchling_sys::euid() != 0 {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::remove_file(&file).unwrap();
+            std::fs::set_permissions(&usage, std::fs::Permissions::from_mode(0o500)).unwrap();
+            assert_eq!(default_spend_limit(&usage), Defaulted::NotWritten);
+            std::fs::set_permissions(&usage, std::fs::Permissions::from_mode(0o700)).unwrap();
+            assert!(!file.exists());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What a child answers is what it did, each told apart.
+    #[test]
+    fn what_was_done_is_answered_and_read_back() {
+        for done in Defaulted::ALL {
+            assert_eq!(Defaulted::of(done.code()), Some(done));
+        }
+        assert_eq!(
+            Defaulted::ALL.map(Defaulted::code),
+            [0, 1, 2, 3],
+            "each its own answer"
+        );
+        assert_eq!(Defaulted::of(4), None);
+        assert!(u8::try_from(Defaulted::ALL.len()).unwrap() <= hatchling_sys::AS_USER_MOST);
+    }
+
+    /// A switch to a paid model sets the spend limit in the service's usage
+    /// directory, after the key and before the settings, and says what one
+    /// run could cost and who sees what's sent; the next keeps it.
+    #[test]
+    fn a_paid_switch_sets_the_spend_limit_and_says_what_a_run_could_cost() {
+        let (dir, path) = service("paid");
+        let usage = usage_of(&dir);
+        let order = std::cell::RefCell::new(Vec::new());
+        let steps = Steps {
+            owner: hatchling_sys::euid(),
+            ask_key: &|destination| {
+                order.borrow_mut().push(format!("key {destination}"));
+                Ok(())
+            },
+            spend_limit: &|at| {
+                order.borrow_mut().push(format!("limit {}", at.display()));
+                Ok(default_spend_limit(at))
+            },
+            restart: &|| Ok(()),
+        };
+        let mut said = Vec::new();
+        let anthropic = target(USE_HOSTED, &["anthropic"]).unwrap();
+        switch_with(&anthropic, &path, &steps, &mut said).unwrap();
+        let said = String::from_utf8(said).unwrap();
+        assert_eq!(
+            *order.borrow(),
+            [
+                s("key api.anthropic.com:443"),
+                format!("limit {}", usage.display())
+            ]
+        );
+        assert_eq!(
+            crate::usage::read_limits(&usage)
+                .unwrap()
+                .monthly_spend_micro_usd,
+            Some(DEFAULT_SPEND_MICRO_USD)
+        );
+        assert!(
+            said.starts_with(
+                "The key for api.anthropic.com:443:\nA spend limit of $100.00 a month is set, as none was: change it under Settings, Usage, or with `hatchling-broker limits`.\nOne chat run stops once its calls have sent 2,000,000 tokens, so its calls send at most 3,000,000, its last at its 1,000,000-token window. At claude-opus-5-5's standard prices of 2026-12-04, that's at most $24.00 "
+            ),
+            "{said}"
+        );
+        assert!(
+            said.contains("\nAnthropic sees what Hatchling sends the model, and keeps it as its API's terms say"),
+            "{said}"
+        );
+        let settings = crate::doctor::parse_settings(&std::fs::read_to_string(&path).unwrap());
+        let setting = |key: &str| settings.get(key).map(String::as_str);
+        assert_eq!(
+            (
+                setting("HATCHLING_SCHEDULER_MODEL_ENDPOINT"),
+                setting("HATCHLING_SCHEDULER_MODEL_API"),
+                setting("HATCHLING_SCHEDULER_MODEL_NAME"),
+                setting("HATCHLING_SCHEDULER_MODEL_CONTEXT_WINDOW"),
+                setting("HATCHLING_SCHEDULER_MODEL_REASONING"),
+                setting("HATCHLING_EGRESS_GRANTS"),
+            ),
+            (
+                Some("https://api.anthropic.com/v1"),
+                Some("messages"),
+                Some("claude-opus-5-5"),
+                Some("1000000"),
+                None,
+                Some("localhost:11434,api.anthropic.com:443"),
+            )
+        );
+        // The next paid switch keeps the limit the owner has.
+        crate::usage::set_limits(
+            &usage,
+            &hatchling_core::ui::UsageLimits {
+                monthly_spend_micro_usd: Some(0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut said = Vec::new();
+        let openai = target(USE_HOSTED, &["openai", "--no-restart"]).unwrap();
+        switch_with(&openai, &path, &steps, &mut said).unwrap();
+        let said = String::from_utf8(said).unwrap();
+        assert!(
+            said.contains("\nYour spend limit stays as you set it.\nOne chat run stops once its calls have sent 2,000,000 tokens"),
+            "{said}"
+        );
+        assert!(
+            said.contains("\nOpenAI sees what Hatchling sends"),
+            "{said}"
+        );
+        assert_eq!(
+            crate::usage::read_limits(&usage)
+                .unwrap()
+                .monthly_spend_micro_usd,
+            Some(0)
+        );
+        let settings = crate::doctor::parse_settings(&std::fs::read_to_string(&path).unwrap());
+        assert_eq!(
+            settings
+                .get("HATCHLING_SCHEDULER_MODEL_API")
+                .map(String::as_str),
+            Some("responses")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A paid switch with no spend limit that could hold it changes
+    /// nothing: no scheduler's store to count beside, limits that can't
+    /// be read or written, or a step that fails. A key not given stops it
+    /// before the limit.
+    #[test]
+    fn a_paid_switch_no_limit_could_hold_changes_nothing() {
+        let (dir, path) = service("unheld");
+        let anthropic = target(USE_HOSTED, &["anthropic"]).unwrap();
+        let (asked, limited) = (std::cell::Cell::new(0_u32), std::cell::Cell::new(0_u32));
+        let refused_with = |answer: Result<Defaulted, String>, path: &Path| {
+            let steps = Steps {
+                owner: hatchling_sys::euid(),
+                ask_key: &|_| {
+                    asked.set(asked.get().saturating_add(1));
+                    Ok(())
+                },
+                spend_limit: &|_| {
+                    limited.set(limited.get().saturating_add(1));
+                    answer.clone()
+                },
+                restart: &|| Ok(()),
+            };
+            switch_with(&anthropic, path, &steps, &mut Vec::new()).unwrap_err()
+        };
+        let before = std::fs::read_to_string(&path).unwrap();
+        for (answer, says) in [
+            (Ok(Defaulted::Unreadable), "can't be read"),
+            (Ok(Defaulted::NotWritten), "no spend limit could be written"),
+            (Err(s("no broker user")), "no broker user"),
+        ] {
+            let refused = refused_with(answer, &path);
+            assert!(refused.contains(says), "{refused}");
+            assert!(
+                refused.ends_with("; the settings weren't changed"),
+                "{refused}"
+            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+        }
+        assert_eq!((asked.get(), limited.get()), (3, 3));
+        // No scheduler's store, or one not absolute: refused before the
+        // key is asked for, and no limit is tried.
+        let unscheduled = dir.join("unscheduled.env");
+        for root in [None, Some("HATCHLING_SCHEDULER_DIR=schedules\n")] {
+            std::fs::write(
+                &unscheduled,
+                before
+                    .split_inclusive('\n')
+                    .map(|line| {
+                        if line.starts_with("HATCHLING_SCHEDULER_DIR=") {
+                            root.unwrap_or_default()
+                        } else {
+                            line
+                        }
+                    })
+                    .collect::<String>(),
+            )
+            .unwrap();
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                std::fs::set_permissions(&unscheduled, std::fs::Permissions::from_mode(0o600))
+                    .unwrap();
+            }
+            let refused = refused_with(Ok(Defaulted::Set), &unscheduled);
+            assert!(
+                refused.contains(
+                    "which the settings don't name as an absolute path (HATCHLING_SCHEDULER_DIR)"
+                ),
+                "{root:?}: {refused}"
+            );
+            assert!(refused.ends_with(": nothing was changed"), "{refused}");
+        }
+        assert_eq!((asked.get(), limited.get()), (3, 3));
+        // The key comes first: not given, no limit is set.
+        let steps = Steps {
+            owner: hatchling_sys::euid(),
+            ask_key: &|_| Err(s("the key wasn't stored, so nothing was changed")),
+            spend_limit: &|_| {
+                limited.set(limited.get().saturating_add(1));
+                Ok(Defaulted::Set)
+            },
+            restart: &|| Ok(()),
+        };
+        assert!(switch_with(&anthropic, &path, &steps, &mut Vec::new()).is_err());
+        assert_eq!(limited.get(), 3);
+        assert_eq!(backups(&path), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
