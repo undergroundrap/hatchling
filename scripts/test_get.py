@@ -141,8 +141,9 @@ class GetTest(unittest.TestCase):
         self.assertIn("checking every file against the release's SHA256SUMS", done.stdout)
         self.assertIn("the installer ran", done.stdout)
         for provider in ["openrouter", "openai", "anthropic"]:
-            self.assertIn(f"  sudo hatchling-broker use-hosted {provider}\n", done.stdout)
+            self.assertIn(f"  sudo hatchling-broker use-hosted {provider} --add\n", done.stdout)
         self.assertNotIn("use-local", done.stdout)
+        self.assertIn("Switch between them in the app", done.stdout)
         sudo = self.recorded()
         self.assertRegex(
             sudo,
@@ -327,7 +328,7 @@ class GetTest(unittest.TestCase):
         done = self.run_get("--hosted", "openrouter")
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("using a hosted model, from openrouter", done.stdout)
-        self.assertIn("sudo hatchling-broker use-local --model qwen3.5:9b", done.stdout)
+        self.assertIn("sudo hatchling-broker use-local --model qwen3.5:9b --add", done.stdout)
         sudo = self.recorded()
         self.assertRegex(sudo, r"(?m)sudo sh \S+/install\.sh --from \S+ --unverified --hosted openrouter$")
         self.assertNotIn("--model", sudo)
@@ -349,14 +350,36 @@ class GetTest(unittest.TestCase):
                     self.recorded(),
                     rf"(?m)sudo sh \S+/install\.sh --from \S+ --unverified --hosted {provider}$",
                 )
-                self.assertIn("  sudo hatchling-broker use-local --model qwen3.5:9b", done.stdout)
+                self.assertIn("  sudo hatchling-broker use-local --model qwen3.5:9b --add", done.stdout)
                 for other in providers:
-                    line = f"  sudo hatchling-broker use-hosted {other}\n"
+                    line = f"  sudo hatchling-broker use-hosted {other} --add\n"
                     if other == provider:
                         self.assertNotIn(line, done.stdout)
                     else:
                         self.assertIn(line, done.stdout)
-                self.assertIn("switch between the two in the app", done.stdout)
+                self.assertIn("Switch between them in the app", done.stdout)
+
+    def test_more_providers_go_to_the_installer_and_arent_offered_again(self) -> None:
+        done = self.run_get("--hosted", "openrouter", "--add", "openai,anthropic")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertRegex(
+            self.recorded(),
+            r"(?m)sudo sh \S+/install\.sh --from \S+ --unverified --hosted openrouter --add openai,anthropic$",
+        )
+        self.assertNotIn("use-hosted", done.stdout)
+        self.assertIn("  sudo hatchling-broker use-local --model qwen3.5:9b --add", done.stdout)
+        # Beside a model server named, too.
+        self.log.unlink()
+        done = self.run_get(
+            "--model-endpoint", "http://localhost:18089/v1", "--model", "stand-in", "--add", "anthropic"
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertRegex(
+            self.recorded(),
+            r"(?m)--model-endpoint http://localhost:18089/v1 --model stand-in --add anthropic$",
+        )
+        self.assertIn("  sudo hatchling-broker use-hosted openai --add\n", done.stdout)
+        self.assertNotIn("use-hosted anthropic", done.stdout)
 
     def test_without_ollama_a_hosted_model_is_offered(self) -> None:
         done = self.run_get()
@@ -373,6 +396,13 @@ class GetTest(unittest.TestCase):
             (["--hosted", "OpenAI"], "--hosted names a provider Hatchling knows"),
             (["--hosted", "openrouter", "--model-endpoint", "http://localhost:1/v1"], "two models"),
             (["--hosted", "anthropic", "--model-endpoint", "http://localhost:1/v1"], "two models"),
+            (["--hosted", "openrouter", "--add", "openai;rm"], "--add names providers Hatchling knows"),
+            (["--hosted", "openrouter", "--add", "gemini"], "--add names providers Hatchling knows"),
+            (["--hosted", "openrouter", "--add", "openai,,anthropic"], "--add names providers Hatchling knows"),
+            (["--hosted", "openrouter", "--add", "openai,"], "--add names providers Hatchling knows"),
+            (["--hosted", "openrouter", "--add", "openrouter"], "--add names openrouter, which is set up already"),
+            (["--hosted", "anthropic", "--add", "openai,openai"], "--add names openai, which is set up already"),
+            (["--hosted", "openrouter", "--add", "OpenAI"], "--add names providers Hatchling knows"),
         ]:
             with self.subTest(args=args):
                 done = self.run_get(*args)

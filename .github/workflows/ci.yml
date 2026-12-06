@@ -611,6 +611,66 @@ jobs:
           [ "$(hatchling-broker --version | head -n 1)" = "$installed" ]
           systemctl is-active --quiet hatchling.service
 
+      - name: More providers set up beside the model used, to switch to in the app (WO-066)
+        run: |
+          # OpenRouter's model, with OpenAI's and Anthropic's set up beside it:
+          # each a file in the servers' directory, root's and readable by all,
+          # its host in egress, and the model in use as it was. Their keys are
+          # in the vault from the step before, so none is asked for here.
+          env=/etc/hatchling/hatchling.env
+          servers=/etc/hatchling/models
+          log="$RUNNER_TEMP/install-add.log"
+          if ! sudo sh "$RUNNER_TEMP/release-installer/scripts/install.sh" --from "$RUNNER_TEMP/release" --unverified --hosted openrouter --add openai,anthropic --force < /dev/null > "$log" 2>&1; then
+            cat "$log"; exit 1
+          fi
+          cat "$log"
+          grep -q "setting up openai beside it" "$log"
+          grep -q "setting up anthropic beside it" "$log"
+          grep -q "^Set up to switch to, from your next message: openai anthropic\. " "$log"
+          grep -q "^Nothing found wrong.$" "$log"
+          sudo grep -qx 'HATCHLING_SCHEDULER_MODEL_ENDPOINT=https://openrouter.ai/api/v1' "$env"
+          sudo grep -qx "HATCHLING_SCHEDULER_MODEL_SERVERS=$servers" "$env"
+          if sudo grep -q '^HATCHLING_SCHEDULER_MODEL_OTHER' "$env"; then exit 1; fi
+          test "$(sudo stat -c %U:%G:%a "$servers")" = root:root:755
+          for server in openai anthropic; do
+            test "$(sudo stat -c %U:%G:%a "$servers/$server.json")" = root:root:644
+          done
+          sudo grep -q '"endpoint":"https://api.openai.com/v1"' "$servers/openai.json"
+          sudo grep -q '"model":"gpt-6.2-astra"' "$servers/openai.json"
+          sudo grep -q '"endpoint":"https://api.anthropic.com/v1"' "$servers/anthropic.json"
+          sudo grep -q '"model":"claude-opus-5-5"' "$servers/anthropic.json"
+          for host in openrouter.ai:443 api.openai.com:443 api.anthropic.com:443; do
+            sudo grep -q "^HATCHLING_EGRESS_ALLOWLIST=\(.*,\)\?$host\(,.*\)\?\$" "$env"
+            sudo grep -q "^HATCHLING_EGRESS_GRANTS=\(.*,\)\?$host\(,.*\)\?\$" "$env"
+            sudo grep -q "^HATCHLING_API_GRANTS=.*,egress:$host\(,.*\)\?\$" "$env"
+          done
+          systemctl is-active --quiet hatchling.service
+          # The broker offers them: the owner (the runner, who installed with
+          # sudo) lists them by name from a terminal, as Settings does.
+          listed="$RUNNER_TEMP/models.log"
+          for attempt in 1 2 3 4 5 6; do
+            if timeout 30 hatchling-broker models < /dev/null > "$listed" 2>&1; then break; fi
+            sleep 5
+          done
+          cat "$listed"
+          grep -q "^\* first: .* at https://openrouter.ai/api/v1 (in use)$" "$listed"
+          grep -qx "  openai: gpt-6.2-astra at https://api.openai.com/v1" "$listed"
+          grep -qx "  anthropic: claude-opus-5-5 at https://api.anthropic.com/v1" "$listed"
+          # A provider named twice, or the one used, is refused before
+          # anything is installed.
+          for twice in openrouter openai,openai; do
+            if sudo sh "$RUNNER_TEMP/release-installer/scripts/install.sh" --from "$RUNNER_TEMP/release" --unverified --hosted openrouter --add "$twice" --force < /dev/null > "$RUNNER_TEMP/install-twice.log" 2>&1; then exit 1; fi
+            cat "$RUNNER_TEMP/install-twice.log"
+            grep -q "which is set up already" "$RUNNER_TEMP/install-twice.log"
+          done
+          # Left as it was found: OpenRouter's alone.
+          if ! sudo sh "$RUNNER_TEMP/release-installer/scripts/install.sh" --from "$RUNNER_TEMP/release" --unverified --hosted openrouter --force < /dev/null > "$RUNNER_TEMP/install-hosted-back.log" 2>&1; then
+            cat "$RUNNER_TEMP/install-hosted-back.log"; exit 1
+          fi
+          sudo rm -rf "$servers"
+          sudo grep -qx 'HATCHLING_EGRESS_ALLOWLIST=openrouter.ai:443' "$env"
+          if sudo grep -q '^HATCHLING_SCHEDULER_MODEL_SERVERS' "$env"; then exit 1; fi
+
       # WO-038: a release with the agent's computer's image installs it, as a
       # Linux install from a release does. The image here is a stand-in with
       # a real hash tree (the release workflow's installer proof uses the real

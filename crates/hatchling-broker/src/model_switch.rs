@@ -24,6 +24,9 @@
 //!
 //! It runs as root, before the service's settings are taken on, since it
 //! writes the file they're read from and restarts the service.
+//!
+//! With `--add`, a server is set up beside the one in use instead, for the
+//! owner to switch to ([`crate::model_add`]).
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -120,7 +123,7 @@ pub const DEFAULT_SPEND_MICRO_USD: u64 = 100_000_000;
 const OLLAMA: &str = "http://localhost:11434/v1";
 
 /// How the commands are used.
-const USAGE: &str = "usage: sudo hatchling-broker use-hosted openrouter|openai|anthropic [--model <id>] [--window <tokens>] [--thinking off|on] [--no-restart]\n       sudo hatchling-broker use-hosted --endpoint https://<host>[:<port>]/<path> --model <id> [--window <tokens>] [--thinking off|on] [--no-restart]\n       sudo hatchling-broker use-local --model <name> [--endpoint http://localhost:<port>/<path>] [--window <tokens>] [--thinking off|on] [--no-restart]";
+const USAGE: &str = "usage: sudo hatchling-broker use-hosted openrouter|openai|anthropic [--model <id>] [--window <tokens>] [--thinking off|on] [--add [--name <name>]] [--no-restart]\n       sudo hatchling-broker use-hosted --endpoint https://<host>[:<port>]/<path> --model <id> [--window <tokens>] [--thinking off|on] [--add --name <name>] [--no-restart]\n       sudo hatchling-broker use-local --model <name> [--endpoint http://localhost:<port>/<path>] [--window <tokens>] [--thinking off|on] [--add [--name <name>]] [--no-restart]\n--add sets the server up beside the one in use, for the owner to switch to, and changes nothing else.";
 
 /// What to switch to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,6 +146,10 @@ pub struct Target {
     pub local: bool,
     /// Whether to restart the broker after.
     pub restart: bool,
+    /// With `--add`, the name it's set up under, beside the server in use,
+    /// for the owner to switch to: `--name`, else the preset's, else
+    /// `local` for a local server. None switches to it.
+    pub add: Option<String>,
 }
 
 /// What's asked for, read from `args` (after the command), or what's
@@ -161,6 +168,7 @@ pub fn target(command: &str, args: &[&str]) -> Result<Target, String> {
     };
     let (mut endpoint, mut model, mut window, mut thinking, mut restart) =
         (None, None, None, None, true);
+    let (mut add, mut label) = (false, None);
     let mut words = rest.iter();
     while let Some(flag) = words.next() {
         let mut value = || {
@@ -175,10 +183,13 @@ pub fn target(command: &str, args: &[&str]) -> Result<Target, String> {
             "--window" => window = Some(value()?),
             "--thinking" => thinking = Some(value()?),
             "--no-restart" => restart = false,
+            "--add" => add = true,
+            "--name" => label = Some(value()?),
             other => return Err(format!("{other} isn't an option of {command}")),
         }
     }
     let local = command == USE_LOCAL;
+    let add = server_label(add, label, preset, local)?;
     let endpoint = match (preset, endpoint) {
         (Some(preset), Some(_)) => {
             return Err(format!("{} names its endpoint already", preset.name));
@@ -232,7 +243,32 @@ pub fn target(command: &str, args: &[&str]) -> Result<Target, String> {
         thinking_off,
         local,
         restart,
+        add,
     })
+}
+
+/// The name a server `--add` sets up goes by: `label` (`--name`), else
+/// `preset`'s, else `local` for a local server. Only with `--add`.
+fn server_label(
+    add: bool,
+    label: Option<String>,
+    preset: Option<&Preset>,
+    local: bool,
+) -> Result<Option<String>, String> {
+    if !add {
+        return match label {
+            Some(_) => Err(String::from(
+                "--name names a server --add sets up beside the one in use",
+            )),
+            None => Ok(None),
+        };
+    }
+    let label = label
+        .or_else(|| preset.map(|preset| String::from(preset.name)))
+        .or_else(|| local.then(|| String::from("local")))
+        .ok_or_else(|| String::from("--add with --endpoint needs --name <name>, the server's"))?;
+    crate::model_servers::check_name(&label)?;
+    Ok(Some(label))
 }
 
 /// The `host:port` of `endpoint`: `https` for a hosted server (port 443
@@ -310,12 +346,6 @@ pub fn changes(
     settings: &BTreeMap<String, String>,
     target: &Target,
 ) -> Vec<(&'static str, Option<String>)> {
-    let destination = target.destination.as_str();
-    let entry = if target.local {
-        format!("local-keyless:{destination}")
-    } else {
-        destination.to_owned()
-    };
     let mut changes = vec![
         (
             env::HATCHLING_SCHEDULER_MODEL_ENDPOINT.name,
@@ -342,6 +372,32 @@ pub fn changes(
             env::HATCHLING_SCHEDULER_MODEL_CONTEXT_WINDOW.name,
             target.window.map(|window| window.to_string()),
         ),
+    ];
+    changes.extend(reaching(settings, target));
+    // The server switched from stays set up, as the other one the owner
+    // may switch back to from the app ([`crate::model_choice::switch`]).
+    changes.extend(
+        switched_from(settings, target).map_or_else(Vec::new, |(endpoint, name)| {
+            moved_to_other(settings, endpoint, name)
+        }),
+    );
+    changes
+}
+
+/// The settings to change, from `settings`, so the service reaches
+/// `target`'s server: egress allows and grants it, to runs and, where the
+/// app has grants, to the chat.
+pub(crate) fn reaching(
+    settings: &BTreeMap<String, String>,
+    target: &Target,
+) -> Vec<(&'static str, Option<String>)> {
+    let destination = target.destination.as_str();
+    let entry = if target.local {
+        format!("local-keyless:{destination}")
+    } else {
+        destination.to_owned()
+    };
+    let mut changes = vec![
         (
             env::HATCHLING_EGRESS_ALLOWLIST.name,
             Some(with_item(
@@ -370,36 +426,41 @@ pub fn changes(
             })),
         ));
     }
-    // The server switched from stays set up, as the other one the owner
-    // may switch back to from the app ([`crate::model_choice::switch`]).
-    if let Some((endpoint, name)) = switched_from(settings, target) {
-        let old = |key: &str| {
-            settings
-                .get(key)
-                .filter(|value| !value.trim().is_empty())
-                .cloned()
-        };
-        changes.extend([
-            (
-                env::HATCHLING_SCHEDULER_MODEL_OTHER_ENDPOINT.name,
-                Some(endpoint),
-            ),
-            (env::HATCHLING_SCHEDULER_MODEL_OTHER_NAME.name, Some(name)),
-            (
-                env::HATCHLING_SCHEDULER_MODEL_OTHER_REASONING.name,
-                old(env::HATCHLING_SCHEDULER_MODEL_REASONING.name),
-            ),
-            (
-                env::HATCHLING_SCHEDULER_MODEL_OTHER_API.name,
-                old(env::HATCHLING_SCHEDULER_MODEL_API.name),
-            ),
-            (
-                env::HATCHLING_SCHEDULER_MODEL_OTHER_CONTEXT_WINDOW.name,
-                old(env::HATCHLING_SCHEDULER_MODEL_CONTEXT_WINDOW.name),
-            ),
-        ]);
-    }
     changes
+}
+
+/// The settings that keep the server in use, `name` at `endpoint`, set up
+/// as the other, from `settings`.
+fn moved_to_other(
+    settings: &BTreeMap<String, String>,
+    endpoint: String,
+    name: String,
+) -> Vec<(&'static str, Option<String>)> {
+    let old = |key: &str| {
+        settings
+            .get(key)
+            .filter(|value| !value.trim().is_empty())
+            .cloned()
+    };
+    vec![
+        (
+            env::HATCHLING_SCHEDULER_MODEL_OTHER_ENDPOINT.name,
+            Some(endpoint),
+        ),
+        (env::HATCHLING_SCHEDULER_MODEL_OTHER_NAME.name, Some(name)),
+        (
+            env::HATCHLING_SCHEDULER_MODEL_OTHER_REASONING.name,
+            old(env::HATCHLING_SCHEDULER_MODEL_REASONING.name),
+        ),
+        (
+            env::HATCHLING_SCHEDULER_MODEL_OTHER_API.name,
+            old(env::HATCHLING_SCHEDULER_MODEL_API.name),
+        ),
+        (
+            env::HATCHLING_SCHEDULER_MODEL_OTHER_CONTEXT_WINDOW.name,
+            old(env::HATCHLING_SCHEDULER_MODEL_CONTEXT_WINDOW.name),
+        ),
+    ]
 }
 
 /// The server, and model, `settings` use, when a switch to `target` moves
@@ -535,26 +596,30 @@ fn switch(target: &Target, path: &Path) -> Result<(), String> {
 /// What a switch does outside the settings file, so each can be told
 /// apart: the file's owner, asking for a key, the spend limit, restarting
 /// the broker.
-struct Steps<'a> {
+pub(crate) struct Steps<'a> {
     /// Whose the settings file must be.
-    owner: u32,
+    pub(crate) owner: u32,
     /// Makes sure the vault holds the key for a `host:port`.
-    ask_key: &'a dyn Fn(&str) -> Result<(), String>,
+    pub(crate) ask_key: &'a dyn Fn(&str) -> Result<(), String>,
     /// Sets the spend limit in a usage directory when none is set
     /// ([`default_spend_limit`]).
-    spend_limit: &'a dyn Fn(&Path) -> Result<Defaulted, String>,
+    pub(crate) spend_limit: &'a dyn Fn(&Path) -> Result<Defaulted, String>,
     /// Restarts the broker.
-    restart: &'a dyn Fn() -> Result<(), String>,
+    pub(crate) restart: &'a dyn Fn() -> Result<(), String>,
 }
 
 /// Switches the settings at `path` to `target`, with `steps`, saying what
-/// it did on `out`.
-fn switch_with(
+/// it did on `out`; or, with `--add`, sets `target` up beside the server
+/// in use.
+pub(crate) fn switch_with(
     target: &Target,
     path: &Path,
     steps: &Steps<'_>,
     out: &mut dyn std::io::Write,
 ) -> Result<(), String> {
+    if target.add.is_some() {
+        return crate::model_add::add_with(target, path, steps, out);
+    }
     let text = crate::service_settings::read_trusted_text(path, steps.owner)
         .map_err(|unread| format!("{}\n{}", unread.what, unread.fix))?;
     let settings = crate::doctor::parse_settings(&text);
@@ -627,7 +692,7 @@ fn switch_with(
 
 /// The provider that charges for `target`'s calls: a hosted server the
 /// broker prices, but not for a model `OpenRouter` gives free.
-fn paid(target: &Target) -> Option<Provider> {
+pub(crate) fn paid(target: &Target) -> Option<Provider> {
     if target.local {
         return None;
     }
@@ -640,7 +705,7 @@ fn paid(target: &Target) -> Option<Provider> {
 /// `target`'s provider charges for needs it, to set a spend limit there,
 /// so with none, or one not absolute, which the broker refuses, it's
 /// refused before anything is asked for or changed.
-fn usage_dir(
+pub(crate) fn usage_dir(
     settings: &BTreeMap<String, String>,
     target: &Target,
 ) -> Result<std::path::PathBuf, String> {
@@ -662,7 +727,7 @@ fn usage_dir(
 /// limit in `usage` by `steps` when none is set, and says what one chat
 /// run could cost, and who sees what's sent. When no limit could be set,
 /// the settings aren't changed.
-fn limit_spend(
+pub(crate) fn limit_spend(
     target: &Target,
     provider: Provider,
     usage: &Path,
@@ -885,7 +950,7 @@ fn forget(dir: &Path, name: &str, owners: &[u32]) -> bool {
 
 /// Whether the local server `target` names has its model: before
 /// anything changes, a model it hasn't is refused.
-fn has_model(target: &Target) -> Result<(), String> {
+pub(crate) fn has_model(target: &Target) -> Result<(), String> {
     let models = crate::model_choice::available(&target.endpoint).ok_or_else(|| {
         format!(
             "nothing at {} lists its models: start the model's server (for Ollama, `sudo systemctl start ollama`); nothing was changed",
@@ -1072,6 +1137,7 @@ mod tests {
                 thinking_off: true,
                 local: false,
                 restart: true,
+                add: None,
             }
         );
         // Another of its models: its window and thinking are as said.
@@ -1742,6 +1808,7 @@ mod tests {
                 thinking_off: false,
                 local: false,
                 restart: true,
+                add: None,
             }
         );
         assert_eq!(
@@ -1755,6 +1822,7 @@ mod tests {
                 thinking_off: false,
                 local: false,
                 restart: true,
+                add: None,
             }
         );
         let other = target(USE_HOSTED, &["openai", "--model", "gpt-6.2-sol"]).unwrap();
