@@ -50,6 +50,16 @@
 //! only: a vendor's batch, file and assistant APIs would carry a request
 //! this policy never reads. The harness relay already holds each vendor
 //! to its own API; it checks every body it relays.
+//!
+//! **A model server on this machine** ([`check_local`]) is open to the
+//! same endpoints and its model list only, and a call to it names nothing
+//! at its root but [`LOCAL_CALL_KEYS`]. It runs outside every cell and can
+//! do more than answer. Nor is it asked for a model that Ollama runs on
+//! its own servers ([`cloud_model`]): a model on this machine is one that
+//! runs on it. Some local servers read a key in any case (Go's JSON does),
+//! so a key this policy reads must be written in lower case, as every one
+//! of these APIs writes it. A coding harness relayed to such a server is
+//! held to the last two ([`check_local_body`]).
 
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value};
@@ -192,6 +202,37 @@ const RESPONSES_KEYS: [&str; 19] = [
     "safety_identifier",
 ];
 
+/// What a call to a model server on this machine may name at its root:
+/// what the agent's calls do, and how the model is sampled. Any other
+/// could be a feature of the server's own, such as a search. A Responses
+/// call may name [`RESPONSES_KEYS`] too.
+const LOCAL_CALL_KEYS: [&str; 24] = [
+    "model",
+    "messages",
+    "system",
+    "input",
+    "tools",
+    "tool_choice",
+    "parallel_tool_calls",
+    "max_tokens",
+    "max_completion_tokens",
+    "temperature",
+    "top_p",
+    "seed",
+    "stop",
+    "response_format",
+    "reasoning",
+    "reasoning_effort",
+    "thinking",
+    "output_config",
+    "cache_control",
+    "service_tier",
+    "store",
+    "stream",
+    "stream_options",
+    "dimensions",
+];
+
 const NOT_JSON: Refusal = "a model request's body must be JSON, each key named once";
 const URL_CONTENT: Refusal = "a model request may not give content by URL";
 const FILE_CONTENT: Refusal = "a model request may not give content by a file the vendor holds";
@@ -204,6 +245,13 @@ const SERVER_TOOL: Refusal = "a model request may not use a tool the vendor runs
 const REMOTE: Refusal = "a model request may not reach a remote tool server or search the web";
 const ENDPOINT: Refusal =
     "a model vendor is open to its chat, responses, messages, embeddings and model list only";
+const LOCAL_ENDPOINT: Refusal = "a model server on this machine is open to its chat, responses, messages, embeddings and model list only";
+const LOCAL_CALL: Refusal =
+    "a call to a model server on this machine may ask for a model's answer and nothing else";
+const LOCAL_KEYS: Refusal =
+    "a request to a model server on this machine must name its keys in lower case";
+const LOCAL_CLOUD: Refusal =
+    "a model server on this machine may not be asked for a model it runs somewhere else";
 
 /// Checks a request to `destination` (`host:port`): a model vendor's
 /// endpoint, then, for a model request, its body.
@@ -213,15 +261,169 @@ const ENDPOINT: Refusal =
 /// The [`Refusal`] that stopped it.
 pub fn check(destination: &str, method: &str, path: &str, body: &[u8]) -> Result<(), Refusal> {
     let path = endpoint_path(path);
-    let model = method == "POST" && MODEL_ENDPOINTS.iter().any(|end| path.ends_with(end));
     let host = destination
         .rsplit_once(':')
         .map_or(destination, |(host, _)| host);
-    if vendor(host) && !model && !(method == "GET" && path.ends_with("/models")) {
+    if vendor(host) && !model_route(method, path) {
         return Err(ENDPOINT);
     }
-    if !model {
+    check_call(method, path, body).map(drop)
+}
+
+/// Checks a request to a model server on this machine: what [`check`]
+/// does, and what such a server is held to (see the [module docs](self)).
+///
+/// # Errors
+///
+/// The [`Refusal`] that stopped it.
+pub fn check_local(method: &str, path: &str, body: &[u8]) -> Result<(), Refusal> {
+    let path = endpoint_path(path);
+    if !model_route(method, path) || relayed(path) {
+        return Err(LOCAL_ENDPOINT);
+    }
+    let Some(request) = check_call(method, path, body)? else {
         return Ok(());
+    };
+    answered_here(&request)?;
+    let known = |key: &String| {
+        LOCAL_CALL_KEYS.contains(&key.as_str())
+            || (path.ends_with("/responses") && RESPONSES_KEYS.contains(&key.as_str()))
+    };
+    if request
+        .as_object()
+        .is_some_and(|root| root.keys().all(known))
+    {
+        Ok(())
+    } else {
+        Err(LOCAL_CALL)
+    }
+}
+
+/// Checks a request a coding harness is relayed to a model server on this
+/// machine: what [`check_body`] does, and that such a server reads the
+/// request this policy read, for a model that runs here.
+///
+/// # Errors
+///
+/// The [`Refusal`] that stopped it.
+pub fn check_local_body(body: &[u8]) -> Result<(), Refusal> {
+    scan_body(body, Reach::Harness)?
+        .as_ref()
+        .map_or(Ok(()), answered_here)
+}
+
+/// Checks that a server on this machine reads `request` as this policy
+/// did ([`plainly_keyed`]), and isn't asked for a [`cloud_model`].
+fn answered_here(request: &Value) -> Result<(), Refusal> {
+    if !plainly_keyed(request) {
+        return Err(LOCAL_KEYS);
+    }
+    if request
+        .get("model")
+        .and_then(Value::as_str)
+        .is_some_and(cloud_model)
+    {
+        return Err(LOCAL_CLOUD);
+    }
+    Ok(())
+}
+
+/// Whether `method` on `path` ([`endpoint_path`]) is a model request, or
+/// a read of the list of models.
+fn model_route(method: &str, path: &str) -> bool {
+    model_call(method, path) || (method == "GET" && path.ends_with("/models"))
+}
+
+/// Whether `method` on `path` ([`endpoint_path`]) is a model request.
+fn model_call(method: &str, path: &str) -> bool {
+    method == "POST" && MODEL_ENDPOINTS.iter().any(|end| path.ends_with(end))
+}
+
+/// Whether `path` is one where a local server does more than answer: one
+/// of its own `/api/` routes, or an endpoint under `codex` or `mcp`, where
+/// some pass calls on to other services. An API kept at `/api` itself, or
+/// under its version (`/api/v1`), isn't one.
+fn relayed(path: &str) -> bool {
+    if path.split('/').any(|part| matches!(part, "codex" | "mcp")) {
+        return true;
+    }
+    let Some((first, _)) = path
+        .strip_prefix("/api/")
+        .and_then(|rest| rest.split_once('/'))
+    else {
+        return false;
+    };
+    let version = first
+        .strip_prefix('v')
+        .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()));
+    !version && !matches!(first, "chat" | "messages")
+}
+
+/// Whether Ollama, on this machine, runs the model `name` on its own
+/// servers: its tag is `cloud`, or ends in `-cloud`.
+#[must_use]
+pub fn cloud_model(name: &str) -> bool {
+    name.trim().rsplit_once(':').is_some_and(|(_, tag)| {
+        let tag = tag.trim().to_lowercase();
+        tag == "cloud" || (tag.ends_with("-cloud") && !tag.contains('/'))
+    })
+}
+
+/// Whether each key the policy reads in a model request is in plain lower
+/// case, so that a server which reads a key in any case reads the request
+/// this policy read: the root's, its tools' and all of its conversation's.
+/// A tool's schema and the arguments of an earlier call are its own.
+fn plainly_keyed(request: &Value) -> bool {
+    let Value::Object(root) = request else {
+        return true;
+    };
+    plain(root)
+        && root.iter().all(|(key, value)| match key.as_str() {
+            "tools" => value.as_array().is_none_or(|tools| {
+                tools.iter().all(|tool| {
+                    [Some(tool), tool.get("function")]
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_object)
+                        .all(plain)
+                })
+            }),
+            "messages" | "input" | "system" => plain_within(value),
+            _ => true,
+        })
+}
+
+/// Whether every key in `value`, a conversation's, is [`plain`].
+fn plain_within(value: &Value) -> bool {
+    match value {
+        Value::Array(items) => items.iter().all(plain_within),
+        Value::Object(object) => {
+            let tool_call = object.get("type").and_then(Value::as_str) == Some("tool_use")
+                && matches!(object.get("input"), Some(Value::Object(_)));
+            plain(object)
+                && object
+                    .iter()
+                    .filter(|(key, _)| !(tool_call && key.as_str() == "input"))
+                    .all(|(_, value)| plain_within(value))
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => true,
+    }
+}
+
+/// Whether no key of `object` is another's in a different case: each is
+/// ASCII with no capital.
+fn plain(object: &Map<String, Value>) -> bool {
+    object
+        .keys()
+        .all(|key| key.is_ascii() && !key.bytes().any(|byte| byte.is_ascii_uppercase()))
+}
+
+/// Checks a request's body when it's a model request on `path`
+/// ([`endpoint_path`]): the request read, or `None` for another, or an
+/// empty body.
+fn check_call(method: &str, path: &str, body: &[u8]) -> Result<Option<Value>, Refusal> {
+    if !model_call(method, path) {
+        return Ok(None);
     }
     let request = scan_body(body, Reach::Agent)?;
     if path.ends_with("/responses") {
@@ -237,7 +439,7 @@ pub fn check(destination: &str, method: &str, path: &str, body: &[u8]) -> Result
     {
         return Err(STORED);
     }
-    Ok(())
+    Ok(request)
 }
 
 /// Checks the agent's own Responses request keeps no state on the
@@ -1342,6 +1544,290 @@ mod tests {
         ] {
             assert_eq!(endpoint_path(path), matched, "{path}");
         }
+    }
+
+    /// A model server on this machine is open to model calls and its list
+    /// of models, at whichever base it keeps them, and to nothing else.
+    #[test]
+    fn a_local_server_is_open_to_its_model_endpoints_only() {
+        let call = br#"{"model":"qwen3.5:9b"}"#;
+        for (method, path) in [
+            ("POST", "/v1/chat/completions"),
+            ("POST", "/v1/chat/completions/"),
+            ("POST", "/chat/completions"),
+            ("POST", "/v1/messages"),
+            ("POST", "/v1/messages/count_tokens"),
+            ("POST", "/v1/embeddings"),
+            ("POST", "/engines/llama.cpp/v1/chat/completions"),
+            ("POST", "/api/chat/completions"),
+            ("POST", "/api/messages"),
+            ("POST", "/api/messages/count_tokens"),
+            ("POST", "/api/embeddings"),
+            ("POST", "/api/v1/chat/completions"),
+            ("POST", "/api/v0/chat/completions"),
+            ("POST", "/apis/x/chat/completions"),
+            ("POST", "/codexes/v1/chat/completions"),
+            ("GET", "/v1/models"),
+            ("GET", "/v1/models/"),
+            ("GET", "/models"),
+            ("GET", "/api/models"),
+            ("GET", "/api/v1/models"),
+        ] {
+            assert_eq!(check_local(method, path, call), Ok(()), "{method} {path}");
+        }
+        for (method, path) in [
+            ("POST", "/api/pull"),
+            ("POST", "/api/push"),
+            ("POST", "/api/create"),
+            ("POST", "/api/copy"),
+            ("POST", "/api/chat"),
+            ("POST", "/api/generate"),
+            ("POST", "/api/signout"),
+            ("POST", "/api/blobs/sha256-0"),
+            ("POST", "/api/experimental/web_fetch"),
+            ("POST", "/api/experimental/web_search"),
+            ("DELETE", "/api/delete"),
+            ("DELETE", "/v1/models"),
+            ("POST", "/v1/models"),
+            ("GET", "/api/tags"),
+            ("GET", "/"),
+            ("GET", "/v1/chat/completions"),
+            ("PUT", "/v1/chat/completions"),
+            // Where Ollama passes a call on to another service.
+            ("POST", "/api/codex/v1/responses"),
+            ("POST", "/api/codex/responses"),
+            ("POST", "/api/codex/chat/completions"),
+            ("GET", "/api/codex/models"),
+            ("POST", "/x/api/codex/v1/responses"),
+            ("POST", "/mcp/v1/chat/completions"),
+            ("POST", "/v1/mcp/chat/completions"),
+            ("POST", "/api/v/chat/completions"),
+            ("POST", "/api/v1x/chat/completions"),
+            ("POST", "/api/x1/chat/completions"),
+        ] {
+            assert_eq!(
+                check_local(method, path, call),
+                Err(LOCAL_ENDPOINT),
+                "{method} {path}"
+            );
+        }
+    }
+
+    /// [`messages`], naming only what the agent's own does.
+    fn plain_messages() -> Value {
+        let mut request = messages();
+        request.as_object_mut().unwrap().remove("metadata");
+        request
+    }
+
+    /// A harness relayed to a server on this machine is held to a model
+    /// that runs here, its request read as the policy read it; what else
+    /// it asks is its own.
+    #[test]
+    fn a_harness_on_a_local_server_asks_for_a_model_that_runs_here() {
+        for request in [chat(), messages(), responses()] {
+            assert_eq!(check_local_body(&body(&request)), Ok(()), "{request}");
+        }
+        assert_eq!(check_local_body(b""), Ok(()));
+        for (request, refusal) in [
+            (put(responses(), "", "model", json!("m:cloud")), LOCAL_CLOUD),
+            (
+                put(messages(), "", "Tools", json!([{"type": "web_search"}])),
+                LOCAL_KEYS,
+            ),
+            (
+                with(chat(), "/tools/0", json!({"type": "web_search"})),
+                SERVER_TOOL,
+            ),
+        ] {
+            assert_eq!(check_local_body(&body(&request)), Err(refusal), "{request}");
+        }
+    }
+
+    /// What every model request is held to holds on this machine too.
+    #[test]
+    fn a_local_servers_model_request_is_read_as_any_other() {
+        for (path, request) in [
+            ("/v1/chat/completions", chat()),
+            ("/v1/messages", plain_messages()),
+            ("/v1/responses", responses()),
+            ("/api/responses", responses()),
+            ("/v1/embeddings", json!({"model": "m", "input": ["a"]})),
+        ] {
+            assert_eq!(check_local("POST", path, &body(&request)), Ok(()), "{path}");
+        }
+        assert_eq!(check_local("POST", "/v1/chat/completions", b""), Ok(()));
+        // A feature of the server's own isn't a model's answer, nor is a
+        // Responses call's key one of another's.
+        for (path, request) in [
+            (
+                "/v1/chat/completions",
+                put(chat(), "", "features", json!({"web_search": true})),
+            ),
+            (
+                "/v1/chat/completions",
+                put(chat(), "", "tool_ids", json!([])),
+            ),
+            (
+                "/v1/chat/completions",
+                put(chat(), "", "include", json!([])),
+            ),
+            ("/v1/messages", messages()),
+            ("/v1/chat/completions", json!([])),
+        ] {
+            assert_eq!(
+                check_local("POST", path, &body(&request)),
+                Err(LOCAL_CALL),
+                "{path} {request}"
+            );
+        }
+        for (path, request, refusal) in [
+            (
+                "/v1/chat/completions",
+                body(&with(chat(), "/tools/0", json!({"type": "web_search"}))),
+                SERVER_TOOL,
+            ),
+            (
+                "/v1/chat/completions",
+                body(&put(chat(), "", "store", json!(true))),
+                STORED,
+            ),
+            ("/v1/responses", b"{}".to_vec(), KEPT),
+            ("/v1/chat/completions", b"not json".to_vec(), NOT_JSON),
+        ] {
+            assert_eq!(check_local("POST", path, &request), Err(refusal), "{path}");
+        }
+    }
+
+    /// A model Ollama runs on its own servers isn't asked for as one on
+    /// this machine. The same name is fine anywhere else.
+    #[test]
+    fn a_local_server_is_not_asked_for_a_model_it_runs_elsewhere() {
+        for name in [
+            "gpt-oss:120b-cloud",
+            "qwen3.5:cloud",
+            "qwen3.5:CLOUD",
+            "qwen3.5:120B-Cloud",
+            " qwen3.5:cloud ",
+            "qwen3.5: cloud",
+            "library/qwen3.5:cloud",
+            "a:b:cloud",
+        ] {
+            assert!(cloud_model(name), "{name:?}");
+            let request = body(&put(chat(), "", "model", json!(name)));
+            let path = "/v1/chat/completions";
+            assert_eq!(
+                check_local("POST", path, &request),
+                Err(LOCAL_CLOUD),
+                "{name:?}"
+            );
+            assert_eq!(
+                check("models.example:443", "POST", path, &request),
+                Ok(()),
+                "{name:?}"
+            );
+        }
+        for name in [
+            "qwen3.5:9b",
+            "cloud",
+            "my-cloud",
+            "cloud:9b",
+            "qwen3.5:clouds",
+            "qwen3.5:9bcloud",
+            "host:5000/my-cloud",
+            "qwen3.5:cloud:local",
+            "",
+        ] {
+            assert!(!cloud_model(name), "{name:?}");
+            let request = body(&put(chat(), "", "model", json!(name)));
+            assert_eq!(
+                check_local("POST", "/v1/chat/completions", &request),
+                Ok(()),
+                "{name:?}"
+            );
+        }
+    }
+
+    /// A local server that reads a key in any case reads the request the
+    /// policy read. A schema's and a past call's keys are the tool's own.
+    #[test]
+    fn a_local_request_names_its_keys_in_lower_case() {
+        let local = |request: Value| check_local_body(&body(&request));
+        for refused in [
+            put(messages(), "", "Model", json!("qwen3.5:cloud")),
+            put(messages(), "", "MODEL", json!("m")),
+            // A long s: Go's JSON reads this as `messages`.
+            put(messages(), "", "me\u{17f}sages", json!([])),
+            put(messages(), "", "Tools", json!([{"type": "web_search"}])),
+            put(messages(), "/tools/0", "Type", json!("web_search")),
+            put(
+                chat(),
+                "/tools/0/function",
+                "Name",
+                json!("another function"),
+            ),
+            put(messages(), "/messages/0", "Content", json!("x")),
+            put(
+                messages(),
+                "/messages/0/content/1/source",
+                "Type",
+                json!("url"),
+            ),
+            put(messages(), "/system/0", "Type", json!("url")),
+            put(responses(), "/input/0/content/1", "Image_URL", json!("x")),
+            // Only a call's arguments are its own, not the call.
+            put(messages(), "/messages/1/content/1", "Type", json!("text")),
+            // Nor is an `input` that isn't a call's, or isn't arguments.
+            put(
+                messages(),
+                "/messages/0/content/0",
+                "input",
+                json!({"Type": "url"}),
+            ),
+            put(
+                messages(),
+                "/messages/1/content/1",
+                "input",
+                json!([{"Type": "url"}]),
+            ),
+        ] {
+            assert_eq!(local(refused.clone()), Err(LOCAL_KEYS), "{refused}");
+        }
+        for fine in [
+            put(
+                messages(),
+                "/messages/1/content/1/input",
+                "filePath",
+                json!("/a"),
+            ),
+            put(
+                messages(),
+                "/tools/0/input_schema/properties",
+                "filePath",
+                json!({"type": "string"}),
+            ),
+            put(
+                chat(),
+                "/tools/0/function/parameters/properties",
+                "filePath",
+                json!({"type": "string"}),
+            ),
+            put(
+                chat(),
+                "/response_format/json_schema/schema/properties",
+                "filePath",
+                json!({"type": "string"}),
+            ),
+            put(messages(), "", "tools", json!("none")),
+        ] {
+            assert_eq!(local(fine.clone()), Ok(()), "{fine}");
+        }
+        // Anywhere else, a key is as its vendor reads it.
+        let elsewhere = body(&put(messages(), "", "Model", json!("m")));
+        assert_eq!(
+            check("api.anthropic.com:443", "POST", "/v1/messages", &elsewhere),
+            Ok(())
+        );
     }
 
     #[test]

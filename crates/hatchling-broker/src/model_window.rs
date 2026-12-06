@@ -184,6 +184,46 @@ pub fn file_size_in(answer: &[u8], name: &str) -> Option<u64> {
         .filter(|size| *size > 0)
 }
 
+/// The models in Ollama's list of the ones it has, `answer`, that it runs
+/// on another server, by each name it gives them.
+///
+/// Such a model, or one made here from it, says which:
+/// `{"models": [{"name", "remote_host", "remote_model"}]}`.
+#[must_use]
+pub fn elsewhere_in(answer: &[u8]) -> Vec<String> {
+    let Ok(list) = serde_json::from_slice::<serde_json::Value>(answer) else {
+        return Vec::new();
+    };
+    let said = |model: &serde_json::Value, key: &str| {
+        model
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned)
+    };
+    list.get("models")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|model| {
+            said(model, "remote_host").is_some() || said(model, "remote_model").is_some()
+        })
+        .flat_map(|model| [said(model, "name"), said(model, "model")])
+        .flatten()
+        .collect()
+}
+
+/// The models the server at `authority` says it runs on another
+/// ([`elsewhere_in`]): none, when it doesn't say.
+#[must_use]
+pub fn elsewhere_at(authority: &str, connect: Duration, answer: Duration) -> Vec<String> {
+    crate::doctor::ask_within(authority, MODEL_FILES, connect, answer)
+        .ok()
+        .flatten()
+        .map(|list| elsewhere_in(&list))
+        .unwrap_or_default()
+}
+
 /// `loaded`, unless what its server says of its size can't be so.
 ///
 /// A loaded model takes at least its file's size, so a server that says
@@ -508,6 +548,19 @@ mod tests {
             None
         );
         assert_eq!(file_size_in(b"not json", "z"), None);
+    }
+
+    /// A model its server runs on another says which, by either key.
+    #[test]
+    fn a_model_run_elsewhere_is_known_by_what_its_server_says() {
+        assert_eq!(
+            elsewhere_in(
+                br#"{"models":[{"name":"here","model":"here"},{"name":"a","model":"b","remote_host":"https://h"},{"name":"c","remote_model":"m"},{"name":"d","remote_host":"","remote_model":""},{"name":"e","remote_host":7}]}"#
+            ),
+            ["a", "b", "c"]
+        );
+        assert!(elsewhere_in(br#"{"models":7}"#).is_empty());
+        assert!(elsewhere_in(b"not json").is_empty());
     }
 
     /// The computer's memory is read from meminfo's own words, in kB.

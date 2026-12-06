@@ -309,13 +309,15 @@ where
         validate_request(request)?;
 
         // 6. The model request policy: a model API is not asked to fetch
-        // anything on the cell's behalf.
-        crate::policy::check(
-            &request.destination,
-            &request.method,
-            &request.path,
-            &request.body,
-        )
+        // anything on the cell's behalf, and a model server on this machine
+        // is asked for nothing but a model's answer.
+        let local = self.allowlist.local(&request.destination);
+        let (method, path, body) = (&request.method, &request.path, &request.body);
+        if local.is_some() {
+            crate::policy::check_local(method, path, body)
+        } else {
+            crate::policy::check(&request.destination, method, path, body)
+        }
         .map_err(|reason| {
             tracing::warn!(
                 destination = %request.destination,
@@ -333,7 +335,7 @@ where
         // a local model endpoint over its verified loopback connection,
         // anything else over HTTPS.
         let credential = credential.as_deref().map(Vec::as_slice);
-        let mut response = if let Some(local) = self.allowlist.local(&request.destination) {
+        let mut response = if let Some(local) = local {
             crate::local::forward(local.addrs(), request, credential, cut, progress)?
         } else {
             let pinned = self
@@ -733,7 +735,7 @@ mod tests {
         EgressRequest {
             method: String::from("GET"),
             destination: destination.to_owned(),
-            path: String::from("/"),
+            path: String::from("/v1/models"),
             headers: vec![],
             body: vec![],
             surrogate_b64: proxy.mint_surrogate(1000, destination, 3600).unwrap(),
@@ -788,9 +790,47 @@ mod tests {
         assert_eq!(lookups.load(std::sync::atomic::Ordering::SeqCst), 0);
         let seen = String::from_utf8(server.join().unwrap()).unwrap();
         let expected = format!(
-            "GET / HTTP/1.1\r\nHost: {destination}\r\nConnection: close\r\nAccept-Encoding: identity\r\nContent-Length: 0\r\n\r\n"
+            "GET /v1/models HTTP/1.1\r\nHost: {destination}\r\nConnection: close\r\nAccept-Encoding: identity\r\nContent-Length: 0\r\n\r\n"
         );
         assert_eq!(seen, expected);
+    }
+
+    /// A model server on this machine does more than answer, and only a
+    /// model call reaches it.
+    #[test]
+    fn a_local_model_server_is_asked_nothing_but_model_calls() {
+        let (live, server) = crate::local::tests::serve_once(OK_REPLY);
+        let destination = format!("localhost:{}", live.port());
+        let lookups = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let proxy = local_proxy(
+            &format!("local-keyless:{destination}"),
+            b"test-credential",
+            &lookups,
+        );
+        let pull = EgressRequest {
+            method: String::from("POST"),
+            path: String::from("/api/pull"),
+            body: br#"{"model":"m"}"#.to_vec(),
+            ..get(&proxy, &destination)
+        };
+        assert!(matches!(
+            proxy.forward(1000, &pull),
+            Err(Error::PolicyRefused { .. })
+        ));
+        // Nothing was sent: the server's one answer is still there for a
+        // model call.
+        let call = EgressRequest {
+            method: String::from("POST"),
+            path: String::from("/v1/chat/completions"),
+            body: br#"{"model":"m","messages":[]}"#.to_vec(),
+            ..get(&proxy, &destination)
+        };
+        assert_eq!(proxy.forward(1000, &call).unwrap().status, 200);
+        let seen = String::from_utf8(server.join().unwrap()).unwrap();
+        assert!(
+            seen.starts_with("POST /v1/chat/completions HTTP/1.1\r\n"),
+            "{seen}"
+        );
     }
 
     #[test]

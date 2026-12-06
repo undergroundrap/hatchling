@@ -607,6 +607,16 @@ fn serve(listener: &TcpListener, context: &Arc<Context>, deadline: Instant) {
     }
 }
 
+/// Checks `body`, a request to `vendor`, against the model request policy,
+/// as a server on this machine is held to it when `vendor` is one.
+fn within_policy(vendor: &Vendor, body: &[u8]) -> Result<(), &'static str> {
+    if vendor.allowlist.local(&vendor.destination).is_some() {
+        hatchling_egress::policy::check_local_body(body)
+    } else {
+        hatchling_egress::policy::check_body(body)
+    }
+}
+
 /// One request: checked, then forwarded, or answered here. Whether it was
 /// forwarded.
 fn relay_one(client: &TcpStream, context: &Context) -> bool {
@@ -646,7 +656,7 @@ fn relay_one(client: &TcpStream, context: &Context) -> bool {
     };
     // The model request policy: the vendor is not asked to fetch anything
     // on the cell's behalf (see `hatchling_egress::policy`).
-    if let Err(reason) = hatchling_egress::policy::check_body(&body) {
+    if let Err(reason) = within_policy(vendor, &body) {
         tracing::warn!(reason, "relay request refused by the model request policy");
         let _ = answer(client, 403, reason);
         return false;
@@ -2115,6 +2125,28 @@ pub(crate) mod tests {
         assert!(!forwarded);
         assert!(answer.starts_with("HTTP/1.1 403 Forbidden\r\n"), "{answer}");
         assert!(answer.contains("a tool the vendor runs"), "{answer}");
+        assert!(
+            requests.recv_timeout(SOON).is_err(),
+            "nothing reached the vendor"
+        );
+    }
+
+    /// A vendor on this machine isn't asked for a model it runs elsewhere.
+    #[test]
+    fn a_vendor_on_this_machine_is_asked_for_a_model_that_runs_here() {
+        let (port, requests) = mock_vendor(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+        let context = context(vendor(Wire::Anthropic, port));
+        let body = br#"{"model":"m:cloud","max_tokens":1,"messages":[]}"#;
+        let mut sent = format!(
+            "POST /v1/messages HTTP/1.1\r\nx-api-key: sk-ant-hatchling-cell\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        sent.extend_from_slice(body);
+        let (forwarded, answer) = relay_once(&context, &sent);
+        assert!(!forwarded);
+        assert!(answer.starts_with("HTTP/1.1 403 Forbidden\r\n"), "{answer}");
+        assert!(answer.contains("it runs somewhere else"), "{answer}");
         assert!(
             requests.recv_timeout(SOON).is_err(),
             "nothing reached the vendor"

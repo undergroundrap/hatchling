@@ -182,6 +182,10 @@ fn child_config_with(
     };
     let mut child = crate::run_launcher::scoped_config_with(parent, &request, model, token, socket);
     child.scheduler = SchedulerConfig {
+        // The model it calls: on this machine, its session asks that
+        // server for no other.
+        model_endpoint: model.endpoint.clone(),
+        model_name: model.name.clone(),
         // How hard its model thinks: as its parent's run was told, or, in a
         // session where scheduling is on, as the owner chose (WO-063).
         model_reasoning: model.reasoning,
@@ -857,6 +861,8 @@ mod tests {
         let child = child_config_with(&parent, &capabilities, &first, "run-first", socket);
         assert_eq!(child.egress.grants, ["models.example:443"]);
         assert_eq!(child.scheduler.model_reasoning, Disabled);
+        assert_eq!(child.scheduler.model_endpoint, first.endpoint);
+        assert_eq!(child.scheduler.model_name, first.name);
         let run = child_run_with(&parent, "t", 3, &capabilities, (first, None));
         assert_eq!(
             run.model_endpoint.as_deref(),
@@ -942,6 +948,8 @@ mod tests {
     fn a_childs_session_holds_its_capabilities_and_its_depth_only() {
         let mut parent = config();
         parent.scheduler.model_reasoning = hatchling_core::ModelReasoning::Disabled;
+        parent.scheduler.model_endpoint = Some(String::from("http://localhost:11434/v1"));
+        parent.scheduler.model_name = Some(String::from("mine:9b"));
         parent.web.profiles = std::path::PathBuf::from("/srv/h/profiles");
         parent.web.credentials = std::path::PathBuf::from("/srv/h/sign-ins");
         parent.scheduler.usage = std::path::PathBuf::from("/srv/h/schedules.usage");
@@ -954,6 +962,12 @@ mod tests {
             child.scheduler.model_reasoning,
             hatchling_core::ModelReasoning::Disabled
         );
+        // Its session holds it to the model it was started with.
+        assert_eq!(
+            child.scheduler.model_endpoint,
+            parent.scheduler.model_endpoint
+        );
+        assert_eq!(child.scheduler.model_name, parent.scheduler.model_name);
         assert!(child.scheduler.followup.is_none());
         assert!(!child.scheduler.enabled());
         // Its model calls are counted with the owner's.

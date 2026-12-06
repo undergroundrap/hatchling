@@ -1017,6 +1017,10 @@ fn serve_session(
         config.scheduler.model_endpoint.as_deref(),
         config.scheduler.model_name.as_deref(),
     )
+    // A run's configuration names the model it was started with, and does
+    // no scheduling. The broker's own names the operator's, which an agent
+    // started by hand needn't call.
+    .own_model(!config.scheduler.enabled())
     .thinking(config.scheduler.model_reasoning)
     .speaking(config.scheduler.model_api)
     .telling(crate::app_stream::stream(config))
@@ -1611,6 +1615,14 @@ fn held_back(
     now: i64,
 ) -> Result<Option<crate::usage::Admitted>, EgressVerdict> {
     let (method, path, destination) = (&request.method, &request.path, &request.destination);
+    if trail.other_model(request) {
+        tracing::warn!(
+            cell_id = %cell_id,
+            destination = ?destination,
+            "egress request refused: a model on this machine that isn't the run's"
+        );
+        return Err(EgressVerdict::Policy);
+    }
     let counted = crate::usage::is_counted(method, path);
     let model_call = crate::usage::is_model_call(method, path);
     let paid = crate::prices::provider_of(destination).is_some();
@@ -2965,10 +2977,111 @@ mod gate_scope_tests {
             .collect()
     }
 
-    /// The chat's run in flight is given what its owner sent since, by
-    /// its session, and their app is told how many it took, each time it
-    /// took any. A session the chat didn't name is given nothing, and the
-    /// messages stay where they wait.
+    /// A run's session asks its model's server, on this machine, for the
+    /// run's model and no other, and so does a subagent's. The broker's
+    /// own session isn't held to one. Nothing listens, so a call forwarded fails.
+    #[test]
+    fn a_runs_session_asks_its_local_server_for_its_own_model() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let destination = format!("localhost:{port}");
+        for (name, own, other) in [
+            ("run", EgressResult::EgressError, EgressResult::Denied),
+            ("subagent", EgressResult::EgressError, EgressResult::Denied),
+            (
+                "broker",
+                EgressResult::EgressError,
+                EgressResult::EgressError,
+            ),
+        ] {
+            let root = std::env::temp_dir().join(format!(
+                "hatchling-serve-own-model-{name}-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(&root).unwrap();
+            let mut config = chat_run_config(&root);
+            config.egress = EgressConfig {
+                allowlist: crate::EgressAllowlist::new(format!("local-keyless:{destination}")),
+                grants: vec![destination.clone()],
+            };
+            config.scheduler.model_endpoint = Some(format!("http://{destination}/v1"));
+            config.scheduler.model_name = Some(String::from("mine:9b"));
+            if name == "broker" {
+                config.scheduler.followup = None;
+                config.scheduler.root = root.join("schedules");
+            }
+            if name == "subagent" {
+                let reach = [hatchling_core::ScheduleGrant::Egress {
+                    destination: destination.clone(),
+                }];
+                let socket = config.socket.clone();
+                config = crate::subagent_ops::child_config(&config, &reach, "run-1", socket);
+            }
+            let key = MasterKey::generate().unwrap();
+            let skills = Skills::default();
+            let (agent, broker) = UnixStream::pair().unwrap();
+            agent
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            let creds = peer_credentials(&broker).unwrap();
+            let cell_id: CellId = format!("cell-own-model-{name}").parse().unwrap();
+            let ask = |op: EgressOp| {
+                let request = SessionRequest::Egress(op);
+                write_frame(&agent, &serde_json::to_vec(&request).unwrap()).unwrap();
+                let response: SessionResponse =
+                    serde_json::from_slice(&read_frame(&agent).unwrap()).unwrap();
+                let SessionResponse::Egress(result) = response else {
+                    unreachable!("not an egress reply: {response:?}");
+                };
+                result
+            };
+            let answers = std::thread::scope(|scope| {
+                let served = scope.spawn(|| {
+                    serve_session(
+                        &broker,
+                        &config,
+                        &key,
+                        &skills,
+                        &cell_id,
+                        false,
+                        creds,
+                        None,
+                        None,
+                        &HeldHit::default(),
+                        None,
+                        SkillReach::WithHarnesses,
+                    )
+                });
+                let answers = ["mine:9b", "other:9b"].map(|model| {
+                    let EgressResult::Surrogate { surrogate_b64 } = ask(EgressOp::MintSurrogate {
+                        destination: destination.clone(),
+                        ttl_secs: 60,
+                    }) else {
+                        unreachable!("no surrogate");
+                    };
+                    ask(EgressOp::Egress {
+                        method: String::from("POST"),
+                        destination: destination.clone(),
+                        path: String::from("/v1/chat/completions"),
+                        headers: Vec::new(),
+                        body_b64: encode_secret(format!(r#"{{"model":"{model}"}}"#).as_bytes()),
+                        surrogate_b64,
+                        staged: 0,
+                    })
+                });
+                agent.shutdown(std::net::Shutdown::Both).unwrap();
+                served.join().unwrap().unwrap();
+                answers
+            });
+            let _ = std::fs::remove_dir_all(&root);
+            assert_eq!(answers, [own, other], "{name}");
+        }
+    }
+
     /// #794: a further message the owner pastes while the chat's run is in
     /// flight is held for that run, as its first message's paste would be.
     #[test]
@@ -3030,6 +3143,10 @@ mod gate_scope_tests {
         assert!(held);
     }
 
+    /// The chat's run in flight is given what its owner sent since, by
+    /// its session, and their app is told how many it took, each time it
+    /// took any. A session the chat didn't name is given nothing, and the
+    /// messages stay where they wait.
     #[test]
     fn the_chats_run_in_flight_is_given_the_owners_further_messages() {
         let asked = |named: bool, cell: &str| {

@@ -56,6 +56,9 @@ pub struct Trail {
     /// The model's endpoint and name, to ask its server the window when
     /// the session ends.
     model: Option<(String, String)>,
+    /// The model's endpoint and name again, when the session is a run's,
+    /// held to its own model.
+    own_model: Option<(String, String)>,
     /// The model's thinking setting, as the run was launched with it: a
     /// capability probe that passed is noted for it (WO-061).
     thinking: hatchling_core::ModelReasoning,
@@ -128,6 +131,7 @@ impl Trail {
             usage: PathBuf::new(),
             context_window: None,
             model: None,
+            own_model: None,
             thinking: hatchling_core::ModelReasoning::ProviderDefault,
             api: hatchling_core::ModelApi::ChatCompletions,
             model_on_cpu: None,
@@ -339,6 +343,32 @@ impl Trail {
             .zip(name)
             .map(|(endpoint, name)| (endpoint.to_owned(), name.to_owned()));
         self
+    }
+
+    /// The trail, `on` when it's a run's: the server it's [`Self::asking`],
+    /// when that's on this machine, is asked for that model alone
+    /// ([`Self::other_model`]).
+    #[must_use]
+    pub fn own_model(mut self, on: bool) -> Self {
+        self.own_model = self.model.clone().filter(|_| on);
+        self
+    }
+
+    /// Whether `request` asks the run's model's server, on this machine,
+    /// for a model that isn't the run's: its agent asks for its own alone.
+    #[must_use]
+    pub fn other_model(&self, request: &hatchling_egress::EgressRequest) -> bool {
+        let Some((endpoint, name)) = &self.own_model else {
+            return false;
+        };
+        request.method == "POST"
+            && endpoint.starts_with("http://")
+            && crate::model_choice::destination(endpoint).as_ref() == Some(&request.destination)
+            && serde_json::from_slice::<serde_json::Value>(&request.body)
+                .ok()
+                .as_ref()
+                .and_then(|body| body.get("model")?.as_str())
+                != Some(name)
     }
 
     /// The trail, its model asked with `reasoning` (WO-061).
@@ -1416,6 +1446,54 @@ mod tests {
         background.writing(5);
         assert!(estimates_told(&bus).is_empty());
         let _ = std::fs::remove_dir_all(&usage);
+    }
+
+    /// A run's call to its own server on this machine is for its model; a
+    /// call to any other server isn't held to one, nor is a listing, nor
+    /// any call in a session that isn't a run's.
+    #[test]
+    fn a_runs_local_server_is_asked_for_the_runs_model_alone() {
+        let call = |method: &str, destination: &str, body: &str| hatchling_egress::EgressRequest {
+            method: s(method),
+            destination: s(destination),
+            path: s("/v1/chat/completions"),
+            headers: Vec::new(),
+            body: body.as_bytes().to_vec(),
+            surrogate_b64: String::new(),
+        };
+        let here = "localhost:11434";
+        let run = |endpoint: &str| {
+            Trail::new(None, "r", "c")
+                .asking(Some(endpoint), Some("gemma4:12b"))
+                .own_model(true)
+        };
+        let local = run("http://localhost:11434/v1");
+        for body in [
+            r#"{"model":"other"}"#,
+            r#"{"model":"gemma4"}"#,
+            r#"{"model":"gemma4:12b "}"#,
+            r#"{"model":"sha256:0000"}"#,
+            r#"{"model":7}"#,
+            r#"{"Model":"gemma4:12b"}"#,
+            "[]",
+            "not json",
+            "",
+        ] {
+            assert!(local.other_model(&call("POST", here, body)), "{body}");
+        }
+        let (own, other) = (r#"{"model":"gemma4:12b"}"#, r#"{"model":"other"}"#);
+        assert!(!local.other_model(&call("POST", here, own)));
+        assert!(!local.other_model(&call("GET", here, "")));
+        assert!(!local.other_model(&call("POST", "localhost:8080", other)));
+        let no_port = run("http://localhost/v1");
+        assert!(no_port.other_model(&call("POST", "localhost:80", other)));
+        assert!(!no_port.other_model(&call("POST", "localhost:80", own)));
+        let hosted = run("https://models.example/v1");
+        assert!(!hosted.other_model(&call("POST", "models.example:443", other)));
+        let by_hand = run("http://localhost:11434/v1").own_model(false);
+        assert!(!by_hand.other_model(&call("POST", here, other)));
+        let unnamed = Trail::new(None, "r", "c").own_model(true);
+        assert!(!unnamed.other_model(&call("POST", here, other)));
     }
 
     /// An estimate of a call that counted nothing is taken back: the app
