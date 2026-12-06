@@ -219,7 +219,7 @@ def main(argv=None):
         p.add_argument("--dump", help="append each run's calls, outputs and answer to this file (JSON lines): "
                                       "what the model wrote and was given, so keep it as private as the run")
         p.add_argument("--verified", action="store_true", help="check the release's attestations as it installs")
-        p.add_argument("--hosted", help="a hosted provider install.sh knows (openrouter): its key is typed "
+        p.add_argument("--hosted", help="a hosted provider install.sh knows (openrouter, openai or anthropic): its key is typed "
                                         "into the installer's prompt")
         p.add_argument("--ollama-context", type=int)
 

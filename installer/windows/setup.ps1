@@ -2,11 +2,12 @@
 # this script. Run by the installer in a console the owner can see, or by hand:
 #
 #   setup.ps1 [-Distro hatchling-wsl] [-Release <dir>] [-Version <x.y.z>] [-Backup]
-#             [-Hosted | -ModelEndpoint <url> -ModelName <name>]
+#             [-Hosted openrouter|openai|anthropic | -ModelEndpoint <url> -ModelName <name>]
 #
 # With neither, the model runs on this machine, with Ollama: one already running
-# that has the model is used, and otherwise it asks before installing it. -Hosted uses OpenRouter, and the broker asks for its key
-# at its own prompt in this console. -ModelEndpoint is a model server already
+# that has the model is used, and otherwise it asks before installing it. -Hosted uses that provider's API, and the broker asks
+# for its key at its own prompt in this console. OpenAI's and Anthropic's are paid, and set a spend limit of $100 a month
+# when none is set. -ModelEndpoint is a model server already
 # running, at an address WSL can reach as localhost.
 #
 # On a distro that has Hatchling already, it updates it: settings, model and
@@ -27,7 +28,8 @@ param(
     [string] $Release = (Join-Path $PSScriptRoot 'release'),
     [string] $Version = '',
     [switch] $Backup,
-    [switch] $Hosted,
+    [ValidateSet('openrouter', 'openai', 'anthropic')]
+    [string] $Hosted = '',
     [string] $ModelEndpoint = '',
     [string] $ModelName = 'qwen3.5:9b',
     [switch] $BundledRoom,
@@ -127,8 +129,9 @@ try {
         $model = @('--keep-model')
     }
     elseif ($Hosted) {
-        Say 'Using a hosted model, from OpenRouter. The next step asks for its key, here'
-        $model = @('--hosted', 'openrouter')
+        $hostedModel = Get-HostedModel $Hosted
+        Say "Using a hosted model, from $($hostedModel.Said). The next step asks for its key, here"
+        $model = @('--hosted', $hostedModel.Name)
     }
     elseif ($ModelEndpoint) {
         Say "Using the model server at $ModelEndpoint"

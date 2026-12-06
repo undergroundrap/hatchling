@@ -24,7 +24,7 @@ wsl -d hatchling-wsl -u root -- apt-get update
 wsl -d hatchling-wsl -u root -- apt-get install cryptsetup-bin
 ```
 
-For a fresh local-model install, have Ollama running with `qwen3.5:9b` already available. An update keeps the existing model. Hosted model use needs its own network access. Setup includes the Room image and installs it without a download.
+Setup asks which model Hatchling thinks with: one on this PC, with Ollama, or a hosted one, from OpenRouter, OpenAI's own API or Anthropic's. A hosted one asks for its key in Setup's console; OpenAI's and Anthropic's are paid, and set a spend limit of $100 a month ([hosted models](hosted-models.md#the-quick-way-on-a-service-install)). For a fresh local-model install, have Ollama running with `qwen3.5:9b` already available. An update keeps the existing model. Hosted model use needs its own network access. Setup includes the Room image and installs it without a download.
 
 ## Do I need a terminal, or sudo?
 

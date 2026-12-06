@@ -102,6 +102,15 @@ function Wait-Broker([string] $Distro) {
     return $false
 }
 
+# The hosted model setup.ps1 -Hosted names: the provider as install.sh takes
+# it (its own name, in lower case) and as Setup says it. Throws for any other.
+function Get-HostedModel([string] $Hosted) {
+    $name = "$Hosted".ToLowerInvariant()
+    $said = @{ openrouter = 'OpenRouter'; openai = 'OpenAI''s own API'; anthropic = 'Anthropic''s own API' }[$name]
+    if (-not $said) { throw "-Hosted names a provider Hatchling knows: openrouter, openai or anthropic, not '$Hosted'" }
+    return [pscustomobject] @{ Name = $name; Said = $said }
+}
+
 # Whether Windows keeps Hatchling running while the owner is logged in, as the
 # broker reads it: 'on' when the Startup shortcut Setup makes is in $Startup.
 function Get-KeepRunningSaid([string] $Startup = [Environment]::GetFolderPath('Startup')) {

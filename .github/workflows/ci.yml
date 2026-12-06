@@ -548,6 +548,41 @@ jobs:
           if grep -q "hatchling-ui=" "$RUNNER_TEMP/install-windows-setup.log"; then exit 1; fi
           # A provider it doesn't know is refused.
           if sudo sh "$RUNNER_TEMP/release-installer/scripts/install.sh" --from "$RUNNER_TEMP/release" --unverified --hosted elsewhere < /dev/null; then exit 1; fi
+
+      - name: OpenAI's and Anthropic's own APIs, each installed with its key piped to use-hosted's prompt
+        run: |
+          # Each a configuration written again (--force), as a fresh install
+          # writes it: its own API, model and window, its host alone in
+          # egress, its key sealed for that host, and a spend limit of $100 a
+          # month set as the broker's user, since none was, in a usage
+          # directory made for it, as on a first install. Nothing calls the
+          # provider here. The install left as it was found: OpenRouter's.
+          usage=/var/lib/hatchling/schedules.usage
+          limits=$usage/limits.json
+          for preset in "openai api.openai.com:443 https://api.openai.com/v1 gpt-6.2-astra responses 272000" \
+                        "anthropic api.anthropic.com:443 https://api.anthropic.com/v1 claude-opus-5-5 messages 1000000"; do
+            set -- $preset
+            sudo rm -rf "$usage"
+            echo "stand-in-key-for-ci-$1" | sudo sh "$RUNNER_TEMP/release-installer/scripts/install.sh" --from "$RUNNER_TEMP/release" --unverified --hosted "$1" --force | tee "$RUNNER_TEMP/install-$1.log"
+            grep -q "setting up $1" "$RUNNER_TEMP/install-$1.log"
+            grep -q "^Nothing found wrong.$" "$RUNNER_TEMP/install-$1.log"
+            sudo grep -qx "HATCHLING_SCHEDULER_MODEL_ENDPOINT=$3" /etc/hatchling/hatchling.env
+            sudo grep -qx "HATCHLING_SCHEDULER_MODEL_NAME=$4" /etc/hatchling/hatchling.env
+            sudo grep -qx "HATCHLING_SCHEDULER_MODEL_API=$5" /etc/hatchling/hatchling.env
+            sudo grep -qx "HATCHLING_SCHEDULER_MODEL_CONTEXT_WINDOW=$6" /etc/hatchling/hatchling.env
+            sudo grep -qx "HATCHLING_EGRESS_ALLOWLIST=$2" /etc/hatchling/hatchling.env
+            sudo grep -qx "HATCHLING_EGRESS_GRANTS=$2" /etc/hatchling/hatchling.env
+            sudo grep -q "^HATCHLING_API_GRANTS=channel-send:local,.*,egress:$2\$" /etc/hatchling/hatchling.env
+            sudo hatchling-broker secret add --for "$2" --if-missing < /dev/null 2>&1 | tee "$RUNNER_TEMP/secrets-$1.log"
+            grep -q "is in the vault already" "$RUNNER_TEMP/secrets-$1.log"
+            if sudo grep -rq "stand-in-key-for-ci-$1" /etc/hatchling /var/lib/hatchling; then exit 1; fi
+            sudo grep -q '"monthly_spend_micro_usd": *100000000' "$limits"
+            test "$(sudo stat -c %U "$limits")" = hatchling-broker
+            test "$(sudo stat -c %U:%G "$usage")" = hatchling-broker:hatchling-broker
+          done
+          sudo rm -f "$limits"
+          echo 'sk-or-v1-stand-in-key-for-ci' | sudo sh "$RUNNER_TEMP/release-installer/scripts/install.sh" --from "$RUNNER_TEMP/release" --unverified --hosted openrouter --force > "$RUNNER_TEMP/install-hosted-back.log"
+          sudo grep -qx 'HATCHLING_EGRESS_ALLOWLIST=openrouter.ai:443' /etc/hatchling/hatchling.env
           # #627: a release whose builder can't be checked (gh here isn't
           # signed in) stops the install unless asked, and nothing changes.
           installed=$(hatchling-broker --version | head -n 1)
@@ -1275,3 +1310,7 @@ jobs:
       - name: common.ps1's tests
         shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File installer\windows\tests\common.tests.ps1
+
+      - name: setup.ps1's choice of model
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File installer\windows\tests\setup.tests.ps1

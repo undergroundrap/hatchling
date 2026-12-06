@@ -3,7 +3,8 @@
 #
 #   sudo scripts/install.sh --from <dir> --model-endpoint <url> --model <name>
 #                           [--ollama-context <tokens>] [--force]
-#   sudo scripts/install.sh --from <dir> --hosted openrouter [--model <id>] [--force]
+#   sudo scripts/install.sh --from <dir> --hosted openrouter|openai|anthropic
+#                           [--model <id>] [--force]
 #   sudo scripts/install.sh --from <dir> --keep-model
 #
 # Each takes [--unverified] and [--allow-older]: see below.
@@ -28,7 +29,9 @@
 # no model on this machine at all: `hatchling-broker use-hosted` sets it up
 # once the vault is sealed, and asks for its key at its own prompt, here (a
 # key typed or piped, never an argument). A key not given stops the
-# install before anything starts. docs/hosted-models.md has the rest.
+# install before anything starts. OpenAI's and Anthropic's are paid: with no
+# spend limit set, use-hosted sets one of $100 a month. docs/hosted-models.md
+# has the rest.
 #
 # --keep-model updates an install, leaving its model and its server as they
 # are: it needs the configuration of the install it updates.
@@ -75,7 +78,7 @@ set -eu
 
 usage() {
   echo "usage: sudo scripts/install.sh --from <dir> --model-endpoint <url> --model <name> [--ollama-context <tokens>] [--force]" >&2
-  echo "       sudo scripts/install.sh --from <dir> --hosted openrouter [--model <id>] [--force]" >&2
+  echo "       sudo scripts/install.sh --from <dir> --hosted openrouter|openai|anthropic [--model <id>] [--force]" >&2
   echo "       sudo scripts/install.sh --from <dir> --keep-model" >&2
   echo "       each also takes --unverified (install a release whose builder can't be checked)" >&2
   echo "       and --allow-older (install a release older than the one installed)" >&2
@@ -121,8 +124,8 @@ elif [ -n "$HOSTED" ]; then
   # A provider use-hosted knows by name: it has the endpoint, model and
   # window.
   case "$HOSTED" in
-    openrouter) ;;
-    *) fail "--hosted names a provider Hatchling knows: openrouter (for another, install with a local model, then docs/hosted-models.md)" ;;
+    openrouter|openai|anthropic) ;;
+    *) fail "--hosted names a provider Hatchling knows: openrouter, openai or anthropic (for another, install with a local model, then docs/hosted-models.md)" ;;
   esac
   [ -z "$ENDPOINT" ] || fail "--hosted and --model-endpoint are two models: install with one, then switch (docs/hosted-models.md)"
   [ -z "$OLLAMA_CONTEXT" ] || fail "--ollama-context is for a local model, not --hosted"
@@ -147,7 +150,7 @@ HOSTPORT=
 if [ -z "$HOSTED$KEEP_MODEL" ]; then
   case "$ENDPOINT" in
     http://localhost:*|http://127.0.0.1:*) ;;
-    *) fail "--model-endpoint must be http://localhost:<port>/...: for a hosted model, --hosted openrouter (docs/hosted-models.md)" ;;
+    *) fail "--model-endpoint must be http://localhost:<port>/...: for a hosted model, --hosted openrouter, openai or anthropic (docs/hosted-models.md)" ;;
   esac
   HOSTPORT=${ENDPOINT#http://}
   HOSTPORT=${HOSTPORT%%/*}
