@@ -42,7 +42,7 @@ def phase(api, text, wait=WAIT):
         except ApiError:
             calls = []
     read = tracing.read(calls, text) if calls else {"tools": {}, "calls": [], "turns": [], "replies": 0,
-                                                     "kept": False}
+                                                     "kept": False, "tokens": {}, "refused": None}
     files = []
     for offered in out["offered_files"]:
         _, data = api.download(offered["id"])
@@ -99,12 +99,21 @@ def run_fixture(api, control, fixture, standin=None, variant=None, wait=WAIT, no
         "seconds": round(sum(p["seconds"] or 0 for p in phases), 1),
         "model_calls": sum((p["summary"] or {}).get("model_calls") or 0 for p in phases) or None,
         "output_tokens": sum((p["summary"] or {}).get("output_tokens") or 0 for p in phases) or None,
+        # As the provider's replies counted them, the capability probe's
+        # left out.
+        "tokens": {kind: sum(p["tokens"].get(kind, 0) for p in phases) for kind in ("input", "cached", "output")},
         "tool_calls": sum(len(p["calls"]) for p in phases),
         "calls_per_turn": [n for p in phases for n in p["turns"]],
         "invalid_arguments": invalid,
         "out_of_steps": bool(last["out_of_steps"]),
         "trace_kept": all(p["kept"] for p in phases),
     }
+    # Why a hosted model's run may say nothing of the model: its provider
+    # turned its last call away (a rate limit, no credit left), or the
+    # broker did, and it ended with no answer.
+    ended = [p for p in phases if not p["answer"] and not p["timed_out"]]
+    outcome["provider_refused"] = next((p["refused"] for p in ended if p["refused"]), None)
+    outcome["calls_held_back"] = sum((p["summary"] or {}).get("model_calls_refused") or 0 for p in ended)
     return outcome, phases
 
 

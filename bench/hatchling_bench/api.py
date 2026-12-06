@@ -369,6 +369,33 @@ class Api:
             part += 1
         return body
 
+    def usage(self):
+        """The model usage the broker counts, and the owner's limits."""
+        return self._usage(self.ask({"action": "read_usage"}))
+
+    @staticmethod
+    def _usage(result):
+        usage = result.get("usage")
+        if result.get("result") != "usage" or not isinstance(usage, dict):
+            raise ApiError(f"usage not read: {result}")
+        if not usage.get("counted") or usage.get("limits_unread") or usage.get("spent_unread"):
+            raise ApiError("the broker isn't counting what model calls cost, or can't read its count")
+        return usage
+
+    def spent(self):
+        """What paid model calls have cost this month, in millionths of a
+        dollar, as the broker counts it."""
+        return self.usage()["spent"]["cost_month_micro_usd"]
+
+    def limit_spend(self, micro):
+        """Holds the install to `micro` millionths of a dollar a month: past
+        it, the broker refuses every paid call. Read back before it's
+        trusted."""
+        limits = dict(self.usage()["limits"], monthly_spend_micro_usd=micro)
+        now = self._usage(self.ask({"action": "set_usage_limits", "limits": limits}))
+        if now["limits"].get("monthly_spend_micro_usd") != micro:
+            raise ApiError("the broker didn't take the spend limit")
+
     def library(self):
         result = self.ask({"action": "list_library"})
         if result.get("result") != "library":

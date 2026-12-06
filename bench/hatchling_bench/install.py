@@ -66,6 +66,9 @@ class Install:
     as a release is: the programs, the app, the installer, the Room image
     and SHA256SUMS)."""
 
+    # Settings it runs under throughout, whatever a fixture's own are.
+    always = {}
+
     def __init__(self, release, model_endpoint=None, model=None, hosted=None, verified=False,
                  ollama_context=None, log=None):
         if os.geteuid() != 0:
@@ -146,7 +149,9 @@ class Install:
     def configure(self, settings):
         """Runs the install under `settings` (names and values for its
         settings file, after what install.sh wrote, so they win), or with
-        none as it was installed, and restarts the broker so they hold."""
+        none as it was installed, and restarts the broker so they hold.
+        Those in `always` hold either way."""
+        settings = {**self.always, **settings}
         for key, value in settings.items():
             if not re.fullmatch(r"HATCHLING_[A-Z_]+", key) or not re.fullmatch(r"[\w.,:-]*", value):
                 raise InstallError(f"not a setting the harness writes: {key}={value!r}")

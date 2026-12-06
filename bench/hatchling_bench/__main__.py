@@ -8,6 +8,7 @@
   sudo python3 -m hatchling_bench run --release DIR --out FILE \\
       --model NAME --endpoint URL --server ollama [--runs 5] [...]
       A real model: a throwaway install, each fixture N times, removed after.
+      A paid one needs --spend-limit.
 
   python3 -m hatchling_bench table FILE
       A results file as the published table.
@@ -19,9 +20,10 @@ import argparse
 import os
 import subprocess
 import sys
+import time
 
 from . import fixtures as fx
-from . import results
+from . import results, wire
 from .api import Api, ApiError
 from .install import Existing, Install, InstallError
 from .runner import WAIT, dump, run_fixture, selftest_problems
@@ -76,13 +78,66 @@ def restored(api, control, fixture):
     return None
 
 
+# A call is held against the limit, until it ends, at the most it may cost. So
+# with two under way, one can be refused this near to the limit, in
+# millionths of a dollar: more than any one call is held at.
+NEAR = 5_000_000
+# How many runs in a row a hosted provider may turn away before the harness
+# stops, and how long it waits after each, in seconds.
+TRIES, PAUSE = 3, 60
+
+
+def paid(args):
+    """Whether the model may be paid for: any hosted one but OpenRouter's
+    free ones."""
+    return bool(args.hosted) and not (args.hosted == "openrouter" and args.model.endswith(":free"))
+
+
+def spend_limit(args):
+    """`--spend-limit` in millionths of a dollar, or None. A paid provider
+    needs one, and it's only for an install the harness made: it replaces
+    the owner's own monthly limit."""
+    if args.spend_limit is None:
+        if paid(args):
+            raise SystemExit(f"{args.model} from {args.hosted} is paid for: --spend-limit says the most this may cost, "
+                             "in dollars")
+        return None
+    if args.state:
+        raise SystemExit("--spend-limit is for an install the harness makes: --state's limits are its owner's")
+    if not args.spend_limit > 0 or args.spend_limit > 1000:
+        raise SystemExit("--spend-limit is in dollars, more than 0 and at most 1000")
+    return round(args.spend_limit * 1_000_000)
+
+
+def over(limit, before, spent, outcome):
+    """Why the harness stops after a run that took the month's spend from
+    `before` to `spent`, against `limit`: calls may have been refused, which
+    isn't the model's failing, so the run isn't counted. None to go on."""
+    if spent < before:
+        return "the month turned, and the spend limit began again"
+    if spent >= limit or (outcome["calls_held_back"] and spent + NEAR >= limit):
+        return f"the spend limit of ${limit / 1_000_000:,.2f} was reached"
+    return None
+
+
+def speak(control, api_spoken):
+    """Sets the install to speak `api_spoken` to its model."""
+    if api_spoken == wire.APIS[0]:
+        return
+    control.always = {"HATCHLING_SCHEDULER_MODEL_API": api_spoken}
+    control.configure({})
+
+
 def cmd_selftest(args):
+    if args.state and args.api != wire.APIS[0]:
+        raise SystemExit("--api is for an install the harness makes")
     standin = StandIn(args.port)
     log = open(args.out + ".install.log", "w", encoding="utf-8")
     control = api = stopped = None
     problems, entries = [], []
     try:
         control = open_install(args, f"http://localhost:{standin.port}/v1", "stand-in", log)
+        speak(control, args.api)
         api = Api(control.state_dir)
         version = control.version() or str(api.welcome.get("version"))
         say(f"installed: {version}")
@@ -116,6 +171,9 @@ def cmd_selftest(args):
                                       {b["rule"] for b in outcomes[1]["broken"]})
             problems += found
             entries.append(results.fixture_entry(fixture, outcomes))
+        # A setting that didn't hold would prove another API twice.
+        if standin.spoken - {args.api} or (entries and not standin.spoken and not stopped):
+            problems.append(f"the install spoke {sorted(standin.spoken)}, not only {args.api}")
     finally:
         if api:
             api.close()
@@ -141,29 +199,54 @@ def cmd_selftest(args):
 def cmd_run(args):
     if not args.state and not args.hosted and not args.endpoint:
         raise SystemExit("--endpoint (or --hosted) names the model's server")
+    limit = spend_limit(args)
     log = open(args.out + ".install.log", "w", encoding="utf-8")
-    control = api = stopped = None
-    entries = []
+    control = api = stopped = spent = None
+    entries, cost = [], 0
     try:
         control = open_install(args, args.endpoint, args.model, log)
         api = Api(control.state_dir)
+        if limit is not None:
+            # Held by the broker, before the first call.
+            api.limit_spend(limit)
+            spent = api.spent()
         version = control.version() or str(api.welcome.get("version"))
         say(f"installed: {version}")
-        for fixture in chosen(args):
+        # The longest fixture last: a limit reached in it costs no other.
+        for fixture in sorted(chosen(args), key=lambda f: f.wait or 0):
             reason = skip_reason(fixture, control)
             if reason:
                 entries.append(results.fixture_entry(fixture, [], skipped=reason))
                 say(f"{fixture.id}: skipped, {reason}")
                 continue
-            outcomes = []
+            outcomes, turned_away = [], 0
             try:
                 settle(api, control, fixture, fixture.settings)
-                for n in range(args.runs):
+                while len(outcomes) < args.runs:
                     outcome, phases = run_fixture(api, control, fixture, wait=args.wait)
-                    outcomes.append(outcome)
                     if args.dump:
                         dump(args.dump, fixture, outcome, phases)
-                    say(f"{fixture.id} {n + 1}/{args.runs}: " + ("pass" if outcome["pass"] else "broke " + ", ".join(
+                    if limit is not None:
+                        before, spent = spent, api.spent()
+                        cost += max(0, spent - before)
+                        outcome["cost_usd"] = (spent - before) / 1_000_000
+                        why = over(limit, before, spent, outcome)
+                        if why:
+                            stopped = f"{fixture.id}: {why}"
+                            break
+                    if args.hosted and outcome["provider_refused"]:
+                        # Nor is this the model's failing: it's run again.
+                        turned_away += 1
+                        say(f"{fixture.id}: {args.hosted} refused a call ({outcome['provider_refused']}): not counted")
+                        if turned_away == TRIES:
+                            stopped = (f"{fixture.id}: {args.hosted} refused {TRIES} runs in a row, the last with "
+                                       f"{outcome['provider_refused']}")
+                            break
+                        time.sleep(PAUSE)
+                        continue
+                    turned_away = 0
+                    outcomes.append(outcome)
+                    say(f"{fixture.id} {len(outcomes)}/{args.runs}: " + ("pass" if outcome["pass"] else "broke " + ", ".join(
                         b["rule"] for b in outcome["broken"])) + f" ({outcome['seconds']}s)")
             except (ApiError, InstallError) as error:
                 # The harness lost the broker, not the model a run: the runs
@@ -190,6 +273,7 @@ def cmd_run(args):
                        "fits_machine": {"yes": True, "no": False}.get(args.fits_machine)},
                       {"version": version}, harness_commit(), args.runs, "models",
                       args.hosted or "nobody: a model on this machine")
+    doc["cost_usd"] = None if spent is None else cost / 1_000_000
     doc["fixtures"] = entries
     doc["stopped"] = stopped
     results.write(args.out, doc)
@@ -226,6 +310,8 @@ def main(argv=None):
     selftest = sub.add_parser("selftest", help="prove the checkers with the stand-in")
     common(selftest)
     selftest.add_argument("--port", type=int, default=18089)
+    selftest.add_argument("--api", choices=wire.APIS, default=wire.APIS[0],
+                          help="the API the install speaks to the stand-in")
     selftest.set_defaults(func=cmd_selftest)
 
     run = sub.add_parser("run", help="run a model through the suites")
@@ -238,6 +324,8 @@ def main(argv=None):
     run.add_argument("--thinking", default="default", choices=["on", "off", "default"])
     run.add_argument("--fits-machine", choices=["yes", "no"])
     run.add_argument("--runs", type=int, default=5)
+    run.add_argument("--spend-limit", type=float, metavar="DOLLARS",
+                     help="the most a paid model may cost, which the install's broker holds it to; the harness stops there")
     run.set_defaults(func=cmd_run)
 
     table = sub.add_parser("table", help="print a results file as the published table")
