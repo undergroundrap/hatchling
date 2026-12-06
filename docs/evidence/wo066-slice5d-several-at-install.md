@@ -27,7 +27,7 @@ A fresh-context review read the change before the gate. It found `reaching` only
 
 ## The gate
 
-The gate ran on the final tree, `c48b0d1bcb22495c2fb05586f12aec7dd356ab53`: the change on `main` at #1037's merge, `3b6a358a`. It ran as CI's `scripts/check.sh` does, with nextest over the workspace, then the doc tests. It started from a `cargo clean`, ran under `sbx-job --cgroup` with `HATCHLING_REQUIRE_CELL=1`, `REQUIRE_BROWSER=1` and `REQUIRE_CGROUP=1`, and was staged with `git archive`. Only this record and the work order's link to it changed after the gate.
+The gate ran on the final tree, `c48b0d1bcb22495c2fb05586f12aec7dd356ab53`: the change on `main` at #1037's merge, `3b6a358a`. It ran as CI's `scripts/check.sh` does, with nextest over the workspace, then the doc tests. It started from a `cargo clean`, ran under `sbx-job --cgroup` with `HATCHLING_REQUIRE_CELL=1`, `REQUIRE_BROWSER=1` and `REQUIRE_CGROUP=1`, and was staged with `git archive`. Only this record, the work order's link to it, and one line of CI's new step changed after the gate: its retry loop's unused counter, which the workflow lint refused, became `_`.
 
 | Check | Result |
 |---|---|

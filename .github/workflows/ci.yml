@@ -648,7 +648,7 @@ jobs:
           # The broker offers them: the owner (the runner, who installed with
           # sudo) lists them by name from a terminal, as Settings does.
           listed="$RUNNER_TEMP/models.log"
-          for attempt in 1 2 3 4 5 6; do
+          for _ in $(seq 6); do
             if timeout 30 hatchling-broker models < /dev/null > "$listed" 2>&1; then break; fi
             sleep 5
           done
