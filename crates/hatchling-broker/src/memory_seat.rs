@@ -197,7 +197,11 @@ impl<'scope, 'env> MemoryLauncher<'scope, 'env> {
     /// The snapshot the seat reads now, of what's new since `state`, what
     /// it was made of, and whether any exchange unread is from a
     /// conversation that read from outside: one set aside may be (#797).
-    fn snapshot(&self, state: &LoopState) -> Result<(Snapshot, Given, bool), String> {
+    fn snapshot(
+        &self,
+        state: &LoopState,
+        window: Option<u32>,
+    ) -> Result<(Snapshot, Given, bool), String> {
         let memories = crate::memory_keep::recalled(self.config, unix_now())?;
         let exchanges =
             match crate::conversation_store::ConversationStore::of(self.config, self.key) {
@@ -211,7 +215,6 @@ impl<'scope, 'env> MemoryLauncher<'scope, 'env> {
             .map(|(number, read)| (number, read.exchange))
             .collect();
         // Sized to the window of the model the seat runs on (#807).
-        let window = crate::model_choice::server(&self.config.scheduler).context_window;
         let Some(budget) = crate::memory_loop::snapshot_bytes(window, brief_bytes()) else {
             tracing::warn!(
                 ?window,
@@ -256,7 +259,10 @@ impl<'scope, 'env> background::Launcher for MemoryLauncher<'scope, 'env> {
         // Whether the conversation it reads had read from outside, as it
         // reads it: a new conversation started before it ends doesn't clean it.
         let tainted_now = self.tainted();
-        let (snapshot, given, unread_tainted) = self.snapshot(&state)?;
+        // Its model, read once: the one its packet is sized for is the one
+        // it runs on.
+        let model = crate::run_launcher::run_model(&self.config.scheduler);
+        let (snapshot, given, unread_tainted) = self.snapshot(&state, model.0.context_window)?;
         let tainted_at_start = tainted_now || unread_tainted;
         let cell = if snapshot.records().next().is_none() {
             None
@@ -266,7 +272,9 @@ impl<'scope, 'env> background::Launcher for MemoryLauncher<'scope, 'env> {
                 .env()
                 .map_err(|error| format!("its packet can't be handed over: {error}"))?;
             let hit = HeldHit::default();
-            let run = self.cells.launch_seat(LOOP, packet, missed, hit.clone())?;
+            let run = self
+                .cells
+                .launch_seat(LOOP, packet, missed, hit.clone(), model)?;
             Some((run, hit))
         };
         Ok(MemoryRun {
