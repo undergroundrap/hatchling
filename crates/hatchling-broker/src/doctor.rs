@@ -158,6 +158,7 @@ pub fn doctor_main(args: &[String]) -> ExitCode {
             with_window(found, endpoint.as_deref(), name.as_deref())
         }),
         ("other model", check_other(&lookup)),
+        ("model servers", check_servers(&lookup)),
         ("vault", check_vault(&lookup, &Machine::here())),
         ("stores", check_stores(&lookup)),
         (
@@ -261,22 +262,7 @@ fn check_other(lookup: &dyn Fn(&str) -> Option<String>) -> Finding {
             "Set HATCHLING_SCHEDULER_MODEL_OTHER_ENDPOINT to an https:// API's base, or http://localhost:<port>/<path>.",
         );
     };
-    let listed = |key: &str, item: &str| {
-        set(key).is_some_and(|list| list.split(',').map(str::trim).any(|entry| entry == item))
-    };
-    let chat = set(env::HATCHLING_API_GRANTS.name).is_some_and(|grants| {
-        grants
-            .split(',')
-            .map(str::trim)
-            .any(|grant| grant == "channel-send:local")
-    });
-    let granted = listed(env::HATCHLING_EGRESS_GRANTS.name, &destination)
-        && (!chat
-            || listed(
-                env::HATCHLING_API_GRANTS.name,
-                &format!("egress:{destination}"),
-            ));
-    if !granted {
+    if !granted_to_both(lookup, &destination) {
         return Finding::problem(
             format!(
                 "{name} at {endpoint} is set up, but egress doesn't grant {destination}: the app can't switch to it"
@@ -289,6 +275,65 @@ fn check_other(lookup: &dyn Fn(&str) -> Option<String>) -> Finding {
     Finding::Fine(format!(
         "{name} at {endpoint}: switch to it in the app, under Settings, General, Model"
     ))
+}
+
+/// Whether egress grants `destination` to runs, and to the chat when
+/// there is one: where a model the owner may switch to must be reached.
+fn granted_to_both(lookup: &dyn Fn(&str) -> Option<String>, destination: &str) -> bool {
+    let set = |key: &str| lookup(key).filter(|value| !value.trim().is_empty());
+    let listed = |key: &str, item: &str| {
+        set(key).is_some_and(|list| list.split(',').map(str::trim).any(|entry| entry == item))
+    };
+    let chat = set(env::HATCHLING_API_GRANTS.name).is_some_and(|grants| {
+        grants
+            .split(',')
+            .map(str::trim)
+            .any(|grant| grant == "channel-send:local")
+    });
+    listed(env::HATCHLING_EGRESS_GRANTS.name, destination)
+        && (!chat
+            || listed(
+                env::HATCHLING_API_GRANTS.name,
+                &format!("egress:{destination}"),
+            ))
+}
+
+/// Whether the model servers set up in `HATCHLING_SCHEDULER_MODEL_SERVERS`
+/// read, and egress grants each, so the owner can switch to it.
+fn check_servers(lookup: &dyn Fn(&str) -> Option<String>) -> Finding {
+    let servers = match crate::model_servers::load(
+        lookup(env::HATCHLING_SCHEDULER_MODEL_SERVERS.name).as_deref(),
+    ) {
+        Ok(servers) => servers,
+        Err(error) => {
+            return Finding::problem(
+                error.to_string(),
+                "Correct the file it names, or take it out: `hatchling-broker --help` describes HATCHLING_SCHEDULER_MODEL_SERVERS.",
+            );
+        }
+    };
+    if servers.is_empty() {
+        return Finding::Fine(String::from("none set up"));
+    }
+    let ungranted: Vec<String> = servers
+        .iter()
+        .filter_map(|server| {
+            let destination = crate::model_choice::destination(&server.endpoint)?;
+            (!granted_to_both(lookup, &destination))
+                .then(|| format!("{} ({destination})", server.label))
+        })
+        .collect();
+    if ungranted.is_empty() {
+        let names: Vec<&str> = servers.iter().map(|server| server.label.as_str()).collect();
+        return Finding::Fine(format!("{}: egress grants each", names.join(", ")));
+    }
+    Finding::problem(
+        format!(
+            "egress doesn't grant {}: the owner can't switch to it",
+            ungranted.join(", ")
+        ),
+        "Add each host:port to HATCHLING_EGRESS_ALLOWLIST and HATCHLING_EGRESS_GRANTS, and egress:<host:port> to HATCHLING_API_GRANTS.",
+    )
 }
 
 /// What [`check_vault`] looks at on this machine, apart from the settings.
@@ -2751,6 +2796,66 @@ mod tests {
         let (what, _) = problem(found());
         assert!(what.contains("doesn't load"), "{what}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The servers in their directory are each checked for their grants,
+    /// and one that's wrong is a problem that names it; none is fine.
+    #[test]
+    fn the_model_servers_are_checked_for_their_grants() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let servers = |pairs: &[(&str, &str)]| {
+            let map: BTreeMap<String, String> = pairs
+                .iter()
+                .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+                .collect();
+            check_servers(&|key: &str| map.get(key).cloned())
+        };
+        assert!(matches!(servers(&[]), Finding::Fine(seen) if seen == "none set up"));
+        let dir =
+            std::env::temp_dir().join(format!("hatchling-doctor-servers-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let file = dir.join("openai.json");
+        std::fs::write(
+            &file,
+            r#"{"version": 1, "endpoint": "https://api.openai.com/v1", "model": "gpt-6.2-astra"}"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let named = ("HATCHLING_SCHEDULER_MODEL_SERVERS", dir.to_str().unwrap());
+        assert!(matches!(
+            servers(&[named]),
+            Finding::Problem { what, .. } if what.contains("egress doesn't grant openai (api.openai.com:443)")
+        ));
+        let egress = ("HATCHLING_EGRESS_GRANTS", "api.openai.com:443");
+        assert!(matches!(
+            servers(&[named, egress]),
+            Finding::Fine(seen) if seen == "openai: egress grants each"
+        ));
+        // With a chat, its grants must reach it too.
+        let chat = ("HATCHLING_API_GRANTS", "channel-send:local");
+        assert!(matches!(
+            servers(&[named, egress, chat]),
+            Finding::Problem { .. }
+        ));
+        assert!(matches!(
+            servers(&[
+                named,
+                egress,
+                (
+                    "HATCHLING_API_GRANTS",
+                    "channel-send:local,egress:api.openai.com:443"
+                )
+            ]),
+            Finding::Fine(_)
+        ));
+        std::fs::write(&file, "[]").unwrap();
+        assert!(matches!(
+            servers(&[named, egress]),
+            Finding::Problem { what, .. } if what.contains("openai.json")
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The other model's server is one the app can switch to when egress

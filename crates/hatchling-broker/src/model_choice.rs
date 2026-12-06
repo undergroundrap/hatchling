@@ -14,15 +14,17 @@
 //! before it's kept ([`valid_name`]), and, when the server lists its
 //! models, must be one of them.
 //!
-//! **Two servers.** The operator may set up a second model's server too
-//! ([`OtherModel`]): a local one and a hosted one, say. The owner may then
-//! switch between the two from the app ([`switch`]), as the work needs,
-//! again with no file to edit and no restart. Which one the owner uses
-//! is kept beside the model's choice ([`SERVER_FILE`]), by its endpoint.
+//! **More servers.** The operator may set up other model servers too
+//! ([`OtherModel`]): a second in the service's settings, and any number
+//! more in [`crate::model_servers`]: a local one and hosted ones, say.
+//! The owner may then switch between them from the app ([`switch_to`]),
+//! as the work needs, again with no file to edit and no restart. Which
+//! one the owner uses is kept beside the model's choice ([`SERVER_FILE`]),
+//! by its name and endpoint.
 //!
 //! The threat is the owner's words going somewhere the operator didn't
-//! allow. So the owner chooses between the two servers the operator set
-//! up, in the root-owned settings, and no other; a switch is refused
+//! allow. So the owner chooses between the servers the operator set up,
+//! in root-owned settings and files, and no other; a switch is refused
 //! unless egress grants the server, for runs and for the chat both; and
 //! the app asks the owner before a switch, saying where their words will
 //! go. A model chosen on one server is one of its own, so a switch
@@ -42,8 +44,9 @@ use crate::config::{OtherModel, SchedulerConfig};
 /// The file in the owner directory that holds the choice.
 pub const MODEL_FILE: &str = "model.json";
 
-/// The file in the owner directory that says the owner switched to the
-/// other server: its endpoint. None, and the operator's first one is used.
+/// The file in the owner directory that says the owner switched to
+/// another server: its name and endpoint. None, and the operator's first
+/// one is used.
 pub const SERVER_FILE: &str = "server.json";
 
 /// The file in the owner directory that holds how hard the owner chose
@@ -102,6 +105,10 @@ struct ReasoningChoice {
 #[serde(deny_unknown_fields)]
 struct KeptServer {
     endpoint: String,
+    /// Its name ([`OtherModel::label`]); none in a file kept before there
+    /// was more than one other, which names the one at its endpoint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    label: Option<String>,
 }
 
 /// Whether `name` is one a model's id can be.
@@ -125,7 +132,7 @@ pub fn destination(endpoint: &str) -> Option<String> {
     crate::model_switch::destination_of(endpoint, endpoint.starts_with("http://")).ok()
 }
 
-/// Where the operator's model servers are reached: the first's and the
+/// Where the operator's model servers are reached: the first's and each
 /// other's `host:port`. A run is granted only its own model's of these.
 #[must_use]
 pub fn destinations(scheduler: &SchedulerConfig) -> std::collections::BTreeSet<String> {
@@ -135,8 +142,8 @@ pub fn destinations(scheduler: &SchedulerConfig) -> std::collections::BTreeSet<S
         .into_iter()
         .chain(
             scheduler
-                .other_model
-                .as_ref()
+                .other_models
+                .iter()
                 .map(|other| other.endpoint.as_str()),
         )
         .filter_map(destination)
@@ -211,14 +218,22 @@ pub fn reasoning_chosen(
         .map(|choice| choice.reasoning)
 }
 
-/// The other server, when the owner switched to it: the one `other` is,
-/// when `owner_dir` keeps its endpoint. A kept endpoint the operator no
-/// longer sets up is none: the first server is used.
+/// The other server the owner switched to, of `others`.
+///
+/// It's the one `owner_dir` keeps the name and endpoint of. A server the
+/// operator no longer sets up, or now sets up at another endpoint, is
+/// none: the first server is used.
 #[must_use]
-pub fn switched<'a>(owner_dir: &Path, other: Option<&'a OtherModel>) -> Option<&'a OtherModel> {
-    let other = other?;
+pub fn switched<'a>(owner_dir: &Path, others: &'a [OtherModel]) -> Option<&'a OtherModel> {
+    if others.is_empty() {
+        return None;
+    }
     let kept = kept::<KeptServer>(owner_dir, SERVER_FILE, "the server switched to")?;
-    (kept.endpoint == other.endpoint).then_some(other)
+    others.iter().find(|other| {
+        // A switch kept before servers had names was to the other.
+        other.endpoint == kept.endpoint
+            && kept.label.as_deref().unwrap_or(crate::model_servers::OTHER) == other.label
+    })
 }
 
 /// The model's server runs use, and how: the operator's first one, or the
@@ -247,7 +262,7 @@ pub fn server(scheduler: &SchedulerConfig) -> Server {
     let chosen = owner.as_deref().and_then(chosen);
     let mut server = match owner
         .as_deref()
-        .and_then(|dir| switched(dir, scheduler.other_model.as_ref()))
+        .and_then(|dir| switched(dir, &scheduler.other_models))
     {
         Some(other) => Server {
             endpoint: Some(other.endpoint.clone()),
@@ -297,14 +312,14 @@ pub fn paid(endpoint: Option<&str>) -> bool {
 }
 
 /// The endpoint of the server in use, found as [`named`] finds its model:
-/// the other's when the owner switched to it, else `configured`.
+/// the other's the owner switched to, of `others`, else `configured`.
 #[must_use]
 pub fn endpoint(
     owner_dir: Option<&Path>,
     configured: Option<&str>,
-    other: Option<&OtherModel>,
+    others: &[OtherModel],
 ) -> Option<String> {
-    owner_dir.and_then(|dir| switched(dir, other)).map_or_else(
+    owner_dir.and_then(|dir| switched(dir, others)).map_or_else(
         || configured.map(str::to_owned),
         |other| Some(other.endpoint.clone()),
     )
@@ -312,15 +327,15 @@ pub fn endpoint(
 
 /// The model the chat names when a run fails: as [`in_use`] says, from
 /// the owner directory `owner_dir` (none when scheduling keeps nothing),
-/// the operator's first model `configured`, and their `other`.
+/// the operator's first model `configured`, and their `others`.
 #[must_use]
 pub fn named(
     owner_dir: Option<&Path>,
     configured: Option<&str>,
-    other: Option<&OtherModel>,
+    others: &[OtherModel],
 ) -> Option<String> {
     let chosen = owner_dir.and_then(chosen);
-    match owner_dir.and_then(|dir| switched(dir, other)) {
+    match owner_dir.and_then(|dir| switched(dir, others)) {
         Some(other) => chosen.or_else(|| Some(other.name.clone())),
         None => chosen.or_else(|| configured.map(str::to_owned)),
     }
@@ -330,16 +345,15 @@ pub fn named(
 /// chat sizes the conversation it keeps by (#595).
 ///
 /// The server is found as [`named`] finds it, from the owner directory
-/// `owner_dir`, the first server's window `configured`, and the `other`
-/// server.
+/// `owner_dir`, the first server's window `configured`, and the `others`.
 #[must_use]
 pub fn window(
     owner_dir: Option<&Path>,
     configured: Option<u32>,
-    other: Option<&OtherModel>,
+    others: &[OtherModel],
 ) -> Option<u32> {
     owner_dir
-        .and_then(|dir| switched(dir, other))
+        .and_then(|dir| switched(dir, others))
         .map_or(configured, |other| other.context_window)
 }
 
@@ -348,7 +362,8 @@ pub fn window(
 pub enum NotSet {
     /// Scheduling is off: there's no place to keep it.
     Off,
-    /// The operator set up no other server to switch to.
+    /// The operator set up no other server to switch to, or none by the
+    /// name asked for.
     NoOther,
     /// Egress doesn't grant the server: runs, or the chat, couldn't
     /// reach it.
@@ -483,12 +498,12 @@ pub fn set_reasoning(
     write().map_err(NotSet::Io)
 }
 
-/// Switches to the operator's other server with `to_other`, or back to
-/// their first, from the next run on; `granted` says whether egress
-/// grants a `host:port`, for runs and for the chat both.
+/// Switches to another of the operator's servers with `to_other`, or
+/// back to their first, from the next run on; `granted` says whether
+/// egress grants a `host:port`, for runs and for the chat both.
 ///
-/// The model chosen on the old server is forgotten: it was one of its
-/// own. Switching to the server in use changes nothing.
+/// Another is the one the owner switched to already, else the first of
+/// the others: the app switches between two until it names any of them.
 ///
 /// # Errors
 ///
@@ -502,14 +517,52 @@ pub fn switch(
     if !scheduler.enabled() {
         return Err(NotSet::Off);
     }
-    let Some(other) = scheduler.other_model.as_ref() else {
+    let Some(first) = scheduler.other_models.first() else {
         return Err(NotSet::NoOther);
     };
-    let endpoint = if to_other {
-        Some(other.endpoint.as_str())
-    } else {
-        scheduler.model_endpoint.as_deref()
+    let label = to_other.then(|| {
+        switched(&scheduler.owner_dir(), &scheduler.other_models)
+            .unwrap_or(first)
+            .label
+            .clone()
+    });
+    switch_to(scheduler, label.as_deref(), granted)
+}
+
+/// Switches to the operator's server named `label`, from the next run on.
+///
+/// With no `label`, to their first ([`OtherModel::label`] names the
+/// others). `granted` says whether egress grants a `host:port`, for runs
+/// and for the chat both.
+///
+/// The model chosen on the old server is forgotten: it was one of its
+/// own. Switching to the server in use changes nothing.
+///
+/// # Errors
+///
+/// [`NotSet`] says why not: there's no server by that name, or egress
+/// doesn't grant it.
+pub fn switch_to(
+    scheduler: &SchedulerConfig,
+    label: Option<&str>,
+    granted: &dyn Fn(&str) -> bool,
+) -> Result<(), NotSet> {
+    if !scheduler.enabled() {
+        return Err(NotSet::Off);
+    }
+    let target = match label {
+        None => None,
+        Some(label) => Some(
+            scheduler
+                .other_models
+                .iter()
+                .find(|other| other.label == label)
+                .ok_or(NotSet::NoOther)?,
+        ),
     };
+    let endpoint = target.map_or(scheduler.model_endpoint.as_deref(), |other| {
+        Some(other.endpoint.as_str())
+    });
     let reached = endpoint
         .and_then(destination)
         .is_some_and(|destination| granted(&destination));
@@ -518,7 +571,8 @@ pub fn switch(
     }
     let dir = scheduler.owner_dir();
     let _held = WRITES.lock().unwrap_or_else(PoisonError::into_inner);
-    if switched(&dir, Some(other)).is_some() == to_other {
+    let now = switched(&dir, &scheduler.other_models).map(|other| other.label.as_str());
+    if now == target.map(|other| other.label.as_str()) {
         return Ok(());
     }
     let gone = |file: &str| match std::fs::remove_file(dir.join(file)) {
@@ -526,9 +580,9 @@ pub fn switch(
         _ => Ok(()),
     };
     gone(MODEL_FILE)?;
-    if !to_other {
+    let Some(target) = target else {
         return gone(SERVER_FILE);
-    }
+    };
     let write = || -> std::io::Result<()> {
         DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
         let next = dir.join(format!("{SERVER_FILE}.next"));
@@ -539,7 +593,8 @@ pub fn switch(
             .mode(0o600)
             .open(&next)?
             .write_all(&serde_json::to_vec(&KeptServer {
-                endpoint: other.endpoint.clone(),
+                endpoint: target.endpoint.clone(),
+                label: Some(target.label.clone()),
             })?)?;
         std::fs::rename(&next, dir.join(SERVER_FILE))
     };
@@ -576,17 +631,21 @@ pub fn state(scheduler: &SchedulerConfig, available: Option<Vec<String>>) -> Mod
         endpoint: scheduler.model_endpoint.clone(),
         name: scheduler.model_name.clone(),
     };
-    let other = scheduler.other_model.as_ref().map(|other| ModelServer {
+    let shown = |other: &OtherModel| ModelServer {
         endpoint: Some(other.endpoint.clone()),
         name: Some(other.name.clone()),
-    });
-    // The one not in use is the one the owner may switch to.
-    let (in_use, switch_to) = if server.other {
-        (other, Some(first))
-    } else {
-        (Some(first), other)
     };
-    let in_use = in_use.unwrap_or_default();
+    // The other in use, when the owner switched to one.
+    let current = scheduler
+        .enabled()
+        .then(|| scheduler.owner_dir())
+        .and_then(|dir| switched(&dir, &scheduler.other_models));
+    // The one the owner may switch to: the first, from another; else the
+    // first of the others.
+    let (in_use, switch_to) = match current {
+        Some(other) => (shown(other), Some(first)),
+        None => (first, scheduler.other_models.first().map(shown)),
+    };
     ModelState {
         endpoint: in_use.endpoint,
         configured: in_use.name,
@@ -606,14 +665,7 @@ pub fn state(scheduler: &SchedulerConfig, available: Option<Vec<String>>) -> Mod
         switched: server.other,
         // The operator's, for the server in use, and the owner's for the
         // model in use (WO-063).
-        reasoning_configured: if server.other {
-            scheduler
-                .other_model
-                .as_ref()
-                .map_or(scheduler.model_reasoning, |other| other.reasoning)
-        } else {
-            scheduler.model_reasoning
-        },
+        reasoning_configured: current.map_or(scheduler.model_reasoning, |other| other.reasoning),
         reasoning_chosen: scheduler
             .enabled()
             .then(|| scheduler.owner_dir())
@@ -646,6 +698,7 @@ mod tests {
     /// The operator's other server: a local one, beside the hosted first.
     fn local() -> OtherModel {
         OtherModel {
+            label: String::from("other"),
             endpoint: String::from("http://localhost:11434/v1"),
             name: String::from("gemma4:12b"),
             reasoning: hatchling_core::ModelReasoning::ProviderDefault,
@@ -702,7 +755,7 @@ mod tests {
         set(&config, None, None).unwrap();
         assert_eq!(server(&config).reasoning, High, "each model keeps its own");
         // The other server: its operator's, then its own.
-        config.other_model = Some(local());
+        config.other_models = vec![local()];
         switch(&config, true, &|_| true).unwrap();
         let switched = state(&config, None);
         assert_eq!(
@@ -818,17 +871,159 @@ mod tests {
         let dir = scratch("api");
         let mut config = scheduler(&dir);
         config.model_api = ModelApi::Messages;
-        config.other_model = Some(local());
+        config.other_models = vec![local()];
         assert_eq!(server(&config).api, ModelApi::Messages);
         switch(&config, true, &|_| true).unwrap();
         assert!(server(&config).other);
         assert_eq!(server(&config).api, ModelApi::ChatCompletions);
-        config.other_model = Some(OtherModel {
+        config.other_models = vec![OtherModel {
+            label: String::from("other"),
             api: ModelApi::Messages,
             ..local()
-        });
+        }];
         config.model_api = ModelApi::ChatCompletions;
         assert_eq!(server(&config).api, ModelApi::Messages);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// With more servers set up, the owner switches to any of them by
+    /// name, and only to one egress grants; each run's model is the one
+    /// switched to, and every server's host is a model server's.
+    #[test]
+    fn the_owner_switches_to_any_server_the_operator_set_up() {
+        let dir = scratch("any");
+        let mut config = scheduler(&dir);
+        let openai = OtherModel {
+            label: String::from("openai"),
+            endpoint: String::from("https://api.openai.com/v1"),
+            name: String::from("gpt-6.2-astra"),
+            reasoning: hatchling_core::ModelReasoning::High,
+            api: hatchling_core::ModelApi::Responses,
+            context_window: Some(272_000),
+        };
+        let anthropic = OtherModel {
+            label: String::from("anthropic"),
+            endpoint: String::from("https://api.anthropic.com/v1"),
+            name: String::from("claude-opus-5-5"),
+            reasoning: hatchling_core::ModelReasoning::ProviderDefault,
+            api: hatchling_core::ModelApi::Messages,
+            context_window: Some(1_000_000),
+        };
+        config.other_models = vec![local(), openai, anthropic];
+        assert_eq!(
+            destinations(&config),
+            [
+                "api.anthropic.com:443",
+                "api.openai.com:443",
+                "localhost:11434",
+                "models.example:443"
+            ]
+            .map(String::from)
+            .into_iter()
+            .collect()
+        );
+        let granted = |destination: &str| destination != "api.anthropic.com:443";
+        assert!(matches!(
+            switch_to(&config, Some("anthropic"), &granted),
+            Err(NotSet::NotGranted)
+        ));
+        assert!(matches!(
+            switch_to(&config, Some("nowhere"), &granted),
+            Err(NotSet::NoOther)
+        ));
+        assert!(!server(&config).other);
+        switch_to(&config, Some("openai"), &granted).unwrap();
+        let now = server(&config);
+        assert!(now.other);
+        assert_eq!(
+            (now.endpoint.as_deref(), now.name.as_deref(), now.api),
+            (
+                Some("https://api.openai.com/v1"),
+                Some("gpt-6.2-astra"),
+                hatchling_core::ModelApi::Responses
+            )
+        );
+        let shown = state(&config, None);
+        assert!(shown.switched);
+        assert_eq!(shown.endpoint.as_deref(), Some("https://api.openai.com/v1"));
+        assert_eq!(
+            shown.reasoning_configured,
+            hatchling_core::ModelReasoning::High
+        );
+        // The app's switch, which names none yet: from another, back to
+        // the first; to another, the one already in use stays.
+        switch(&config, true, &granted).unwrap();
+        assert_eq!(server(&config).name.as_deref(), Some("gpt-6.2-astra"));
+        switch(&config, false, &granted).unwrap();
+        assert!(!server(&config).other);
+        assert!(!config.owner_dir().join(SERVER_FILE).exists());
+        switch(&config, true, &granted).unwrap();
+        assert_eq!(server(&config).name.as_deref(), Some("gemma4:12b"));
+        // Each other is named apart, even on one host: a server whose
+        // endpoint the operator moved is no longer the one switched to.
+        switch_to(&config, Some("openai"), &granted).unwrap();
+        config.other_models.get_mut(1).unwrap().endpoint =
+            String::from("https://eu.api.openai.com/v1");
+        assert!(!server(&config).other);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A switch kept before there were more than two servers names its
+    /// endpoint alone: it's still the one at that endpoint.
+    #[test]
+    fn a_switch_kept_by_endpoint_alone_still_holds() {
+        let dir = scratch("kept-endpoint");
+        let mut config = scheduler(&dir);
+        config.other_models = vec![local()];
+        std::fs::create_dir_all(config.owner_dir()).unwrap();
+        std::fs::write(
+            config.owner_dir().join(SERVER_FILE),
+            r#"{"endpoint":"http://localhost:11434/v1"}"#,
+        )
+        .unwrap();
+        assert!(server(&config).other);
+        assert_eq!(server(&config).name.as_deref(), Some("gemma4:12b"));
+        // Written again, it names the server too.
+        switch(&config, false, &|_| true).unwrap();
+        switch(&config, true, &|_| true).unwrap();
+        let kept = std::fs::read_to_string(config.owner_dir().join(SERVER_FILE)).unwrap();
+        assert_eq!(
+            kept,
+            r#"{"endpoint":"http://localhost:11434/v1","label":"other"}"#
+        );
+        // It was a switch to the other: with no other, and a file's server
+        // at that endpoint, it's the first that's used, not the file's.
+        std::fs::write(
+            config.owner_dir().join(SERVER_FILE),
+            r#"{"endpoint":"http://localhost:11434/v1"}"#,
+        )
+        .unwrap();
+        config.other_models = vec![OtherModel {
+            label: String::from("home-gpu"),
+            ..local()
+        }];
+        assert!(!server(&config).other);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Two servers on one endpoint, two models on one local server say,
+    /// are each switched to by name.
+    #[test]
+    fn servers_sharing_an_endpoint_are_told_apart_by_name() {
+        let dir = scratch("shared-endpoint");
+        let mut config = scheduler(&dir);
+        config.other_models = vec![
+            local(),
+            OtherModel {
+                label: String::from("small"),
+                name: String::from("gemma4:4b"),
+                ..local()
+            },
+        ];
+        switch_to(&config, Some("small"), &|_| true).unwrap();
+        assert_eq!(server(&config).name.as_deref(), Some("gemma4:4b"));
+        switch_to(&config, Some("other"), &|_| true).unwrap();
+        assert_eq!(server(&config).name.as_deref(), Some("gemma4:12b"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -845,7 +1040,7 @@ mod tests {
             switch(&config, true, &granted),
             Err(NotSet::NoOther)
         ));
-        config.other_model = Some(local());
+        config.other_models = vec![local()];
         let first = Server {
             endpoint: Some(String::from("https://models.example/v1")),
             name: Some(String::from("qwen3.5:9b")),
@@ -896,21 +1091,16 @@ mod tests {
             })
         );
         assert_eq!(
-            named(
-                Some(&config.owner_dir()),
-                Some("qwen3.5:9b"),
-                Some(&local())
-            )
-            .as_deref(),
+            named(Some(&config.owner_dir()), Some("qwen3.5:9b"), &[local()]).as_deref(),
             Some("gemma4:12b"),
             "the chat names the model in use"
         );
         assert_eq!(
-            window(Some(&config.owner_dir()), Some(16384), Some(&local())),
+            window(Some(&config.owner_dir()), Some(16384), &[local()]),
             local().context_window,
             "the chat sizes by the window of the server in use"
         );
-        assert_eq!(window(None, Some(16384), Some(&local())), Some(16384));
+        assert_eq!(window(None, Some(16384), &[local()]), Some(16384));
 
         // One chosen on the other is its own; switching to it again keeps it.
         set(&config, Some("llama3.2"), None).unwrap();
@@ -943,14 +1133,15 @@ mod tests {
         let dir = scratch("charges");
         let mut config = scheduler(&dir);
         let anthropic = OtherModel {
+            label: String::from("other"),
             endpoint: String::from("https://api.anthropic.com/v1"),
             ..local()
         };
-        config.other_model = Some(anthropic);
+        config.other_models = vec![anthropic];
         let configured = config.model_endpoint.as_deref();
         let owner = config.owner_dir();
         let in_use = |config: &SchedulerConfig| {
-            endpoint(Some(&owner), configured, config.other_model.as_ref())
+            endpoint(Some(&owner), configured, config.other_models.as_slice())
         };
         assert_eq!(in_use(&config).as_deref(), configured);
         assert!(!paid(server(&config).endpoint.as_deref()));
@@ -962,7 +1153,7 @@ mod tests {
         assert_eq!(in_use(&config), server(&config).endpoint);
         assert!(paid(server(&config).endpoint.as_deref()));
         assert_eq!(
-            endpoint(None, configured, config.other_model.as_ref()).as_deref(),
+            endpoint(None, configured, config.other_models.as_slice()).as_deref(),
             configured,
             "no owner, no switch"
         );
@@ -975,7 +1166,7 @@ mod tests {
     fn a_switch_is_to_a_granted_server_the_operator_set_up() {
         let dir = scratch("switch-granted");
         let mut config = scheduler(&dir);
-        config.other_model = Some(local());
+        config.other_models = vec![local()];
         let first = server(&config);
         assert!(!first.other);
         let granted =
@@ -998,16 +1189,17 @@ mod tests {
         assert!(server(&config).other);
 
         // A switch to a server the operator no longer sets up is none.
-        config.other_model = Some(OtherModel {
+        config.other_models = vec![OtherModel {
+            label: String::from("other"),
             endpoint: String::from("http://localhost:8080/v1"),
             ..local()
-        });
+        }];
         assert_eq!(server(&config), first);
         assert_eq!(
             named(
                 Some(&config.owner_dir()),
                 Some("qwen3.5:9b"),
-                config.other_model.as_ref()
+                config.other_models.as_slice()
             )
             .as_deref(),
             Some("qwen3.5:9b")
@@ -1016,19 +1208,19 @@ mod tests {
             window(
                 Some(&config.owner_dir()),
                 Some(16384),
-                config.other_model.as_ref()
+                config.other_models.as_slice()
             ),
             Some(16384),
             "a server no longer set up is no window"
         );
-        config.other_model = None;
+        config.other_models = Vec::new();
         assert_eq!(server(&config), first);
         assert!(state(&config, None).other.is_none());
 
         // With scheduling off, there's nowhere to keep it, and nothing to
         // switch to is shown.
         let off = SchedulerConfig {
-            other_model: Some(local()),
+            other_models: vec![local()],
             ..SchedulerConfig::disabled()
         };
         assert!(matches!(switch(&off, true, &granted), Err(NotSet::Off)));
@@ -1041,7 +1233,7 @@ mod tests {
     fn a_switch_that_doesnt_read_is_none() {
         let dir = scratch("unread-switch");
         let mut config = scheduler(&dir);
-        config.other_model = Some(local());
+        config.other_models = vec![local()];
         std::fs::create_dir_all(config.owner_dir()).unwrap();
         for text in [
             "",

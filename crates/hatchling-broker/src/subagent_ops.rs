@@ -805,13 +805,14 @@ mod tests {
         parent.scheduler.model_name = Some(String::from("first-model"));
         parent.scheduler.model_reasoning = Disabled;
         parent.scheduler.model_context_window = Some(16384);
-        parent.scheduler.other_model = Some(crate::config::OtherModel {
+        parent.scheduler.other_models = vec![crate::config::OtherModel {
+            label: String::from("other"),
             endpoint: String::from("http://localhost:11434/v1"),
             name: String::from("other-model"),
             reasoning: ProviderDefault,
             api: hatchling_core::ModelApi::ChatCompletions,
             context_window: Some(65536),
-        });
+        }];
         assert!(parent.scheduler.enabled());
         crate::model_choice::switch(&parent.scheduler, true, &|_| true).unwrap();
         crate::model_choice::set_reasoning(&parent.scheduler, Some(High)).unwrap();

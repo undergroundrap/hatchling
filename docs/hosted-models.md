@@ -112,6 +112,18 @@ It checks the local server has the model first. The old server stays allowed and
 
 A switch takes effect at the next run, and a run that's started keeps the model it started with. Each run reaches only its own model's server: the other's host is taken out of what it may reach, and so is the key sealed for it, even when the old server stays allowed.
 
+### More than two servers
+
+The service's settings hold two servers: the one in use (`HATCHLING_SCHEDULER_MODEL_*`) and the one switched from (`HATCHLING_SCHEDULER_MODEL_OTHER_*`). Any number more are files, one each, in a directory the setting `HATCHLING_SCHEDULER_MODEL_SERVERS` names, say `/etc/hatchling/models`. Each is `<name>.json`, named in lower-case letters, digits and inner dashes (not `first` or `other`, the settings' own two):
+
+```json
+{"version": 1, "endpoint": "https://api.anthropic.com/v1", "model": "claude-opus-5-5", "api": "messages", "context_window": 1000000}
+```
+
+`endpoint` and `model` are needed. `api` is `chat-completions` (the default), `messages` or `responses`; `reasoning` is as `HATCHLING_SCHEDULER_MODEL_REASONING` takes it; `context_window` is at least 8192. A file names no key: the vault keeps each server's key under its host, as `secret add --for <host:port>` puts it there, and egress must allow and grant the host, for runs and the chat (`hatchling-broker doctor` says so when it doesn't). Only the operator may set one up: the directory and each file must be root's, readable by all (each of the service's processes reads them, under its own user) and writable by no one else, say `0755` and `0644`. Every file in the directory must be a server, so keep editors' backups elsewhere. They're read when the service starts, so restart it after a change; a file that's wrong stops the start, naming the file and the field.
+
+The app's switch doesn't name a server yet: it goes between the first server and `other`, or with no `other`, the first file by name. Each run reaches only its own model's server, of all of them.
+
 ## OpenRouter example, by hand
 
 A hosted model gives the agent far more room than a local one: this one's window is 1,000,000 tokens, against the 32,768 a local install gets. Use an OpenRouter key with a $0 credit limit for the free-model check. You

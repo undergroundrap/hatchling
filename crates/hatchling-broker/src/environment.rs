@@ -50,6 +50,7 @@ hatchling_core::declare_environment! {
     HATCHLING_SCHEDULER_MODEL_OTHER_REASONING: ("optional; default provider-default", "The second model's thinking mode: provider-default, disabled, or an effort: minimal, low, medium, high, xhigh or max."),
     HATCHLING_SCHEDULER_MODEL_OTHER_API: ("optional; default chat-completions", "The API the second model's server speaks: chat-completions, messages or responses."),
     HATCHLING_SCHEDULER_MODEL_OTHER_CONTEXT_WINDOW: ("optional", "The second model's context window in tokens, at least 8192."),
+    HATCHLING_SCHEDULER_MODEL_SERVERS: ("optional", "Absolute directory of more model servers the owner may switch to: one <name>.json each, with its version (1), endpoint, model, and optionally api, reasoning and context_window. The directory and each file must be root's, readable by all and writable by no one else, and hold nothing else. Read at the start; a wrong file refuses it, naming the file and the field."),
     HATCHLING_CONVERSATION_DIR: ("optional; default off", "Absolute sealed store of the chat's conversation; unset, a restart starts a new conversation."),
     HATCHLING_LIBRARY_DIR: ("optional; default off", "Absolute sealed store of the files the agent hands the owner, the Library; unset, nothing is handed over."),
     HATCHLING_ARTIFACT_DIR: ("optional; default disabled", "Absolute sealed artifact build-store root."),

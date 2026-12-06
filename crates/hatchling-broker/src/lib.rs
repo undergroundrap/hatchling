@@ -132,6 +132,7 @@ pub mod memory_tidy;
 pub mod memory_usage;
 pub mod metered;
 pub mod model_choice;
+pub mod model_servers;
 pub mod model_switch;
 pub mod model_window;
 pub mod operator;

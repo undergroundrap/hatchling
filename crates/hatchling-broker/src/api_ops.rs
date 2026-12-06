@@ -3560,13 +3560,14 @@ mod tests {
             refused(ActionRefusal::BadRequest),
             "no other"
         );
-        config.scheduler.other_model = Some(crate::config::OtherModel {
+        config.scheduler.other_models = vec![crate::config::OtherModel {
+            label: String::from("other"),
             endpoint: String::from("http://localhost:11434/v1"),
             name: String::from("gemma4:12b"),
             reasoning: hatchling_core::ModelReasoning::ProviderDefault,
             api: hatchling_core::ModelApi::ChatCompletions,
             context_window: None,
-        });
+        }];
         assert_eq!(
             switch(&config, None, true),
             refused(ActionRefusal::Unavailable),
