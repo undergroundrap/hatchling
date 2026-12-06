@@ -126,10 +126,16 @@ pub fn valid_name(name: &str) -> bool {
 }
 
 /// The `host:port` egress reaches `endpoint` at: an `https://` server's,
-/// or an `http://` one's on this machine. None for any other.
+/// or an `http://` one's on this machine, at port 80 unless it says, as
+/// the agent reads it. None for any other.
 #[must_use]
 pub fn destination(endpoint: &str) -> Option<String> {
-    crate::model_switch::destination_of(endpoint, endpoint.starts_with("http://")).ok()
+    let Some(rest) = endpoint.strip_prefix("http://") else {
+        return crate::model_switch::destination_of(endpoint, false).ok();
+    };
+    let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let port = if authority.contains(':') { "" } else { ":80" };
+    crate::model_switch::destination_of(&format!("http://{authority}{port}{path}"), true).ok()
 }
 
 /// Where the operator's model servers are reached: the first's and each

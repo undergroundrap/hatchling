@@ -2977,13 +2977,9 @@ mod gate_scope_tests {
             .collect()
     }
 
-    /// The chat's run in flight is given what its owner sent since, by
-    /// its session, and their app is told how many it took, each time it
-    /// took any. A session the chat didn't name is given nothing, and the
-    /// messages stay where they wait.
     /// A run's session asks its model's server, on this machine, for the
-    /// run's model and no other. The broker's own session isn't held to
-    /// one. Nothing listens, so a call forwarded fails.
+    /// run's model and no other, and so does a subagent's. The broker's
+    /// own session isn't held to one. Nothing listens, so a call forwarded fails.
     #[test]
     fn a_runs_session_asks_its_local_server_for_its_own_model() {
         let port = std::net::TcpListener::bind("127.0.0.1:0")
@@ -2994,6 +2990,7 @@ mod gate_scope_tests {
         let destination = format!("localhost:{port}");
         for (name, own, other) in [
             ("run", EgressResult::EgressError, EgressResult::Denied),
+            ("subagent", EgressResult::EgressError, EgressResult::Denied),
             (
                 "broker",
                 EgressResult::EgressError,
@@ -3016,6 +3013,13 @@ mod gate_scope_tests {
             if name == "broker" {
                 config.scheduler.followup = None;
                 config.scheduler.root = root.join("schedules");
+            }
+            if name == "subagent" {
+                let reach = [hatchling_core::ScheduleGrant::Egress {
+                    destination: destination.clone(),
+                }];
+                let socket = config.socket.clone();
+                config = crate::subagent_ops::child_config(&config, &reach, "run-1", socket);
             }
             let key = MasterKey::generate().unwrap();
             let skills = Skills::default();
@@ -3139,6 +3143,10 @@ mod gate_scope_tests {
         assert!(held);
     }
 
+    /// The chat's run in flight is given what its owner sent since, by
+    /// its session, and their app is told how many it took, each time it
+    /// took any. A session the chat didn't name is given nothing, and the
+    /// messages stay where they wait.
     #[test]
     fn the_chats_run_in_flight_is_given_the_owners_further_messages() {
         let asked = |named: bool, cell: &str| {

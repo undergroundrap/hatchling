@@ -1448,9 +1448,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&usage);
     }
 
-    /// An estimate of a call that counted nothing is taken back: the app
-    /// is told the run's count as it was. A call counted, or no estimate,
-    /// takes nothing back (WO-064).
     /// A run's call to its own server on this machine is for its model; a
     /// call to any other server isn't held to one, nor is a listing, nor
     /// any call in a session that isn't a run's.
@@ -1488,6 +1485,9 @@ mod tests {
         assert!(!local.other_model(&call("POST", here, own)));
         assert!(!local.other_model(&call("GET", here, "")));
         assert!(!local.other_model(&call("POST", "localhost:8080", other)));
+        let no_port = run("http://localhost/v1");
+        assert!(no_port.other_model(&call("POST", "localhost:80", other)));
+        assert!(!no_port.other_model(&call("POST", "localhost:80", own)));
         let hosted = run("https://models.example/v1");
         assert!(!hosted.other_model(&call("POST", "models.example:443", other)));
         let by_hand = run("http://localhost:11434/v1").own_model(false);
@@ -1496,6 +1496,9 @@ mod tests {
         assert!(!unnamed.other_model(&call("POST", here, other)));
     }
 
+    /// An estimate of a call that counted nothing is taken back: the app
+    /// is told the run's count as it was. A call counted, or no estimate,
+    /// takes nothing back (WO-064).
     #[test]
     fn an_estimate_of_a_call_that_counted_nothing_is_taken_back() {
         let usage =
