@@ -1,7 +1,8 @@
 //! What a model call to a provider that charges may ask for (WO-066).
 //!
 //! The broker counts what a paid call cost from its reply's usage, at the
-//! standard tier ([`crate::prices`]), and holds the owner's limits to that
+//! standard tier or the dearer one its reply says it ran at
+//! ([`crate::prices`]), and holds the owner's limits to that
 //! count ([`crate::usage`]). A call the agent writes could ask for more
 //! than that count sees: a dearer tier, a longer-lived cache, or a stream
 //! that leaves its usage out. So a counted call (a model call, or

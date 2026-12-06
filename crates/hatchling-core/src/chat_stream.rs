@@ -5,8 +5,8 @@
 //! A streamed reply is a run of `data:` events, each a chunk with a
 //! `delta` of the message, ended by `data: [DONE]`. Put back together:
 //! the text and the thinking joined in order, each tool call's arguments
-//! joined by its index, the last finish reason, and the usage the last
-//! chunk carries. Everything that reads a reply (the agent's provider, the
+//! joined by its index, the last finish reason, and the usage and the
+//! service tier the last chunk that says each carries. Everything that reads a reply (the agent's provider, the
 //! broker's usage count and its trace) reads that one JSON reply, so none
 //! of them changes with streaming.
 //!
@@ -106,6 +106,8 @@ struct Reply {
     calls: Vec<(Key, Call)>,
     finish: Option<Value>,
     usage: Option<Value>,
+    /// The tier it ran at, which its count is priced by.
+    service_tier: Option<Value>,
     /// Whether it said `[DONE]`.
     done: bool,
 }
@@ -185,6 +187,9 @@ impl Reply {
         }
         if let Some(usage) = chunk.get("usage").filter(|usage| usage.is_object()) {
             self.usage = Some(usage.clone());
+        }
+        if let Some(tier) = chunk.get("service_tier").filter(|tier| !tier.is_null()) {
+            self.service_tier = Some(tier.clone());
         }
         let first = chunk
             .get("choices")
@@ -348,6 +353,9 @@ impl Reply {
         if let Some(usage) = self.usage {
             reply.insert(String::from("usage"), usage);
         }
+        if let Some(tier) = self.service_tier {
+            reply.insert(String::from("service_tier"), tier);
+        }
         Ok(Value::Object(reply))
     }
 }
@@ -461,6 +469,24 @@ mod tests {
         assert_eq!(first(&reply, "message/content"), "ok");
         assert_eq!(first(&reply, "finish_reason"), "stop");
         assert!(reply.get("usage").is_none(), "no usage sent, none made up");
+        assert!(
+            reply.get("service_tier").is_none(),
+            "no tier sent, none made up"
+        );
+    }
+
+    /// The tier a stream ran at is kept, as the last chunk that says one
+    /// says it, so its count is priced at it.
+    #[test]
+    fn the_tier_a_stream_ran_at_is_kept() {
+        let body = sent(&[
+            json!({"service_tier": "default", "choices": [{"index": 0, "delta": {"content": "Hi"}}]}),
+            json!({"service_tier": null, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}),
+            json!({"service_tier": "fast", "choices": [], "usage": {"prompt_tokens": 9, "completion_tokens": 7}}),
+        ]);
+        let reply = assemble(&body).unwrap();
+        assert_eq!(reply.get("service_tier"), Some(&json!("fast")));
+        assert_eq!(first(&reply, "message/content"), "Hi");
     }
 
     /// A choice other than the first, and anything after `[DONE]`, are
