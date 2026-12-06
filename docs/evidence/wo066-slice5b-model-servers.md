@@ -29,7 +29,7 @@ Not changed: a file in the directory that isn't a server, an editor's backup say
 
 ## The gate
 
-The gate ran on the final tree, `340075aa84fbbad500bfd372a96d58f7458c00ec`: the change on main at `2fc848bd`. It ran as CI's `scripts/check.sh` does, with nextest over the workspace, then the doc tests. It started from a `cargo clean`, ran under `sbx-job --cgroup` with `HATCHLING_REQUIRE_CELL=1`, `REQUIRE_BROWSER=1` and `REQUIRE_CGROUP=1`, and was staged with `git archive`. Only this record and the work order's link to it changed after the gate.
+The gate ran on the final tree, `de28888f006bc1582a98ef25ce2ba65cee7772b9`: the change on main at `2fc848bd`. It ran as CI's `scripts/check.sh` does, with nextest over the workspace, then the doc tests. It started from a `cargo clean`, ran under `sbx-job --cgroup` with `HATCHLING_REQUIRE_CELL=1`, `REQUIRE_BROWSER=1` and `REQUIRE_CGROUP=1`, and was staged with `git archive`. Only this record and the work order's link to it changed after the gate.
 
 | Check | Result |
 |---|---|
@@ -43,7 +43,9 @@ The gate ran on the final tree, `340075aa84fbbad500bfd372a96d58f7458c00ec`: the 
 
 No frontend or protocol file changed.
 
-Two earlier runs of the gate came before it. The first failed only clippy: a test cloned a string it then dropped. The second was green, but mutation then found four gaps (below), so tests were added and the gate run again from the start.
+Code scanning then flagged one test's assertion message for printing a user id. The values were test cases, not anyone's id, but the cases now say who owns the file in words (`only_root_or_the_process_owns_a_server`), and the gate ran again from the start on that tree, the one above. Nothing else changed, so the hand-breaks and mutation below, run on the tree before (`340075aa`), still stand: they touch no line that changed.
+
+Two earlier runs of the gate came before those. The first failed only clippy: a test cloned a string it then dropped. The second was green, but mutation then found four gaps (below), so tests were added and the gate run again from the start.
 
 ## Hand-breaks
 
