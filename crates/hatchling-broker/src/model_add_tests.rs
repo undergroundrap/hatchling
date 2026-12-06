@@ -407,6 +407,24 @@ fn only_the_operators_directory_is_written_in() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A directory that can't be looked up is never taken for one that isn't
+/// there.
+#[test]
+fn a_directory_that_cant_be_looked_up_is_refused() {
+    let (dir, path) = service("unlooked", "");
+    let long = "m".repeat(300);
+    let text = std::fs::read_to_string(&path).unwrap().replace(
+        &format!("{}\n", dir.join("models").display()),
+        &format!("{}\n", dir.join(&long).display()),
+    );
+    std::fs::write(&path, text).unwrap();
+    let steps = allowing!();
+    let anthropic = target(USE_HOSTED, &["anthropic", "--add"]).unwrap();
+    let why = add_with(&anthropic, &path, &steps, &mut Vec::new()).unwrap_err();
+    assert!(why.starts_with("can't read"), "{why}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A server in the directory under another name, at the same endpoint and
 /// model, is said so, and nothing changes.
 #[test]

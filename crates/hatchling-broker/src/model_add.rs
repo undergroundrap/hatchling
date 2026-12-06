@@ -134,7 +134,7 @@ fn settings_changes(
 /// is written before it's moved in, must be the operator's alone, as the
 /// directory itself must be; and each file readable by all, as each of
 /// the service's processes reads them under its own user.
-fn set_up_in(dir: &Path) -> Result<Vec<OtherModel>, String> {
+fn set_up_in(dir: &Path) -> Result<Option<Vec<OtherModel>>, String> {
     let unread = |path: &Path, err: std::io::Error| {
         format!("can't read {}: {err}; nothing was changed", path.display())
     };
@@ -150,7 +150,7 @@ fn set_up_in(dir: &Path) -> Result<Vec<OtherModel>, String> {
     }
     match std::fs::symlink_metadata(dir) {
         Ok(_) => {}
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(err) => return Err(unread(dir, err)),
     }
     let servers = crate::model_servers::load(Some(&dir.to_string_lossy()))
@@ -176,7 +176,7 @@ fn set_up_in(dir: &Path) -> Result<Vec<OtherModel>, String> {
             return Err(unreadable(&path));
         }
     }
-    Ok(servers)
+    Ok(Some(servers))
 }
 
 /// The server in `servers`, under a name other than `label`, that
@@ -206,12 +206,9 @@ fn place(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
     let parent = dir.parent().unwrap_or(dir);
     let next = parent.join(format!(".hatchling-server-{name}.next"));
     // One left by a write that stopped, never opened: a link there would
-    // be followed.
-    match std::fs::remove_file(&next) {
-        Ok(()) => {}
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(err) => return Err(err),
-    }
+    // be followed. Anything there that can't be removed fails the write,
+    // as the file is made new.
+    let _ = std::fs::remove_file(&next);
     let put = || -> std::io::Result<()> {
         let mut written = std::fs::OpenOptions::new()
             .write(true)
@@ -227,34 +224,38 @@ fn place(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
     })
 }
 
-/// Writes `text` as the server file `name` in `dir`, making the directory
-/// when there's none. Answers what was there.
-fn write_server(dir: &Path, name: &str, text: &str) -> Result<Before, String> {
+/// Writes `text` as the server file `name` in `dir`, with `found` the
+/// servers [`set_up_in`] found there, or none and no directory, to make.
+/// Answers what was there.
+fn write_server(
+    dir: &Path,
+    name: &str,
+    text: &str,
+    found: Option<&[OtherModel]>,
+) -> Result<Before, String> {
     let failed = |err: std::io::Error| {
         format!(
             "can't write the server's file in {}: {err}; nothing was changed",
             dir.display()
         )
     };
-    match std::fs::symlink_metadata(dir) {
-        Ok(_) => {}
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            std::fs::DirBuilder::new()
-                .mode(DIR_MODE)
-                .create(dir)
-                .map_err(failed)?;
-            // Readable by all, whatever the umask took off.
-            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(DIR_MODE))
-                .map_err(failed)?;
-        }
-        Err(err) => return Err(failed(err)),
-    }
-    // The directory loaded: a file there is a regular one, and small.
-    let file = dir.join(format!("{name}.json"));
-    let before = match std::fs::read(&file) {
-        Ok(held) => Before::Held(held),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Before::Nothing,
-        Err(err) => return Err(failed(err)),
+    let Some(found) = found else {
+        // Made new, so never one someone else made first.
+        std::fs::DirBuilder::new()
+            .mode(DIR_MODE)
+            .create(dir)
+            .map_err(failed)?;
+        // Readable by all, whatever the umask took off.
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(DIR_MODE)).map_err(failed)?;
+        place(dir, name, text.as_bytes()).map_err(failed)?;
+        return Ok(Before::Nothing);
+    };
+    // Every file there loaded as a server, by its name: this one is there
+    // when a server goes by it, a regular file, and small.
+    let before = if found.iter().any(|server| server.label == name) {
+        Before::Held(std::fs::read(dir.join(format!("{name}.json"))).map_err(failed)?)
+    } else {
+        Before::Nothing
     };
     place(dir, name, text.as_bytes()).map_err(failed)?;
     Ok(before)
@@ -298,7 +299,8 @@ pub(crate) fn add_with(
         return Ok(());
     }
     let dir = servers_dir(&settings)?;
-    if let Some(other) = already_in(&set_up_in(&dir)?, target, label) {
+    let found = set_up_in(&dir)?;
+    if let Some(other) = already_in(found.as_deref().unwrap_or_default(), target, label) {
         let _ = writeln!(
             out,
             "{} at {} is set up already, as the {other} server: nothing was changed.",
@@ -320,7 +322,7 @@ pub(crate) fn add_with(
     if let Some((provider, usage)) = paid {
         crate::model_switch::limit_spend(target, provider, &usage, steps, out)?;
     }
-    let before = write_server(&dir, label, &server_text(target))?;
+    let before = write_server(&dir, label, &server_text(target), found.as_deref())?;
     let replaced = matches!(before, Before::Held(_));
     // Every server there, as the broker will read them at its start.
     let dir_text = dir.to_string_lossy().into_owned();
