@@ -90,7 +90,7 @@ use crate::egress_path::{EgressPath, Refusal, RefusalKind};
 use crate::harness_relay::{Relay, RelayCount, Vendor};
 use crate::keeper::Keeper;
 use crate::serve::{destination_to_secret_name, egress_tls};
-use crate::usage::{Call, Meter};
+use crate::usage::{Call, Meter, Refused};
 use crate::web_ops::{FETCH_DEADLINE, SEARCH_KEY};
 use crate::{Config, Error};
 
@@ -126,6 +126,10 @@ const MAX_RELAY: Duration = Duration::from_secs(2 * 3600);
 /// The longest a relay waits for the broker to say whether a counted call
 /// may go: past it, the call is refused (WO-066).
 const ASK_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The most calls a relay's asks may hold at once, not yet spent: well
+/// past the calls a relay lets be in flight (WO-066).
+const MAX_ASKS: usize = 64;
 
 /// What the broker is told when the authority can't be reached, or
 /// answers out of step.
@@ -168,8 +172,14 @@ enum Request {
     /// Stop the relay, and say what it did.
     Finish,
     /// The answer to the relay's `Ask` numbered `ask`: `refused` says why
-    /// the call may not go, when it may not (WO-066).
-    Go { ask: u64, refused: Option<String> },
+    /// the call may not go, when it may not, and `in_flight` whether it's
+    /// held back only until calls in flight end (WO-066).
+    Go {
+        ask: u64,
+        refused: Option<String>,
+        #[serde(default)]
+        in_flight: bool,
+    },
 }
 
 /// What the authority answers.
@@ -209,11 +219,15 @@ enum Reply {
         refused: u32,
         problem: Option<String>,
     },
-    /// A relay asks whether a counted model call may go now: the broker
-    /// answers `Go`, with the same `ask` (WO-066).
-    Ask { ask: u64 },
-    /// A model call a relay counted, for the broker to keep (WO-066).
-    Spent { call: Call },
+    /// A relay asks whether a counted model call, which may be counted as
+    /// `estimate`, may go now: the broker answers `Go`, with the same
+    /// `ask`, and holds its estimate against the owner's limits until the
+    /// relay says it's `Spent` (WO-066).
+    Ask { ask: u64, estimate: Call },
+    /// The call let go by the ask numbered `ask` has ended: `call` is what
+    /// the relay counted it as, for the broker to keep, when it's counted
+    /// (WO-066).
+    Spent { ask: u64, call: Option<Call> },
 }
 
 /// One search result, as it crosses to the broker.
@@ -624,21 +638,51 @@ fn meter_relay(
     meter: &dyn Meter,
 ) -> (RelayCount, Option<String>) {
     let failed = |reason: String| (RelayCount::default(), Some(reason));
-    loop {
+    // The meter's ticket for each call let go and not yet spent: those
+    // left when the relay ends are let go with it.
+    let mut tickets = BTreeMap::new();
+    let told = loop {
         match receive(reader) {
-            Ok(Reply::Ask { ask }) => {
-                let refused = meter.allows().err();
-                if let Err(error) = send_locked(writer, &Request::Go { ask, refused }) {
-                    return failed(error.to_string());
+            // Past the calls a relay may have in flight, an authority that
+            // asks and never says spent holds nothing more.
+            Ok(Reply::Ask { ask, .. }) if tickets.len() >= MAX_ASKS => {
+                let go = Request::Go {
+                    ask,
+                    refused: Some(String::from("too many calls are waiting to be counted")),
+                    in_flight: false,
+                };
+                if let Err(error) = send_locked(writer, &go) {
+                    break failed(error.to_string());
                 }
             }
-            Ok(Reply::Spent { call }) => meter.keep(call),
+            Ok(Reply::Ask { ask, estimate }) => {
+                let (refused, in_flight) = match meter.allows(&estimate) {
+                    Ok(ticket) => {
+                        if let Some(asked) = tickets.insert(ask, ticket) {
+                            meter.ended(asked, None);
+                        }
+                        (None, false)
+                    }
+                    Err(refused) => (Some(refused.told), refused.in_flight),
+                };
+                let go = Request::Go {
+                    ask,
+                    refused,
+                    in_flight,
+                };
+                if let Err(error) = send_locked(writer, &go) {
+                    break failed(error.to_string());
+                }
+            }
+            Ok(Reply::Spent { ask, call }) => {
+                meter.ended(tickets.remove(&ask).unwrap_or(0), call);
+            }
             Ok(Reply::Relayed {
                 forwarded,
                 refused,
                 problem,
-            }) => return (RelayCount { forwarded, refused }, problem),
-            Ok(Reply::Failed { reason }) => return failed(reason),
+            }) => break (RelayCount { forwarded, refused }, problem),
+            Ok(Reply::Failed { reason }) => break failed(reason),
             Ok(
                 Reply::Results { .. }
                 | Reply::Refused { .. }
@@ -647,10 +691,14 @@ fn meter_relay(
                 | Reply::Answer { .. }
                 | Reply::Denied { .. }
                 | Reply::Progress { .. },
-            ) => return failed(out_of_step().to_string()),
-            Err(error) => return failed(error.to_string()),
+            ) => break failed(out_of_step().to_string()),
+            Err(error) => break failed(error.to_string()),
         }
+    };
+    for ticket in tickets.into_values() {
+        meter.ended(ticket, None);
     }
+    told
 }
 
 /// Sends `message` on the stream `writer` holds, a whole frame at a time.
@@ -661,9 +709,10 @@ fn send_locked(writer: &Mutex<UnixStream>, message: &impl Serialize) -> Result<(
     )
 }
 
-/// The broker's answer to a relay's ask: the ask's number, and why the call
-/// may not go, when it may not.
-type Go = (u64, Option<String>);
+/// The broker's answer to a relay's ask: the ask's number, why the call
+/// may not go, when it may not, and whether that's only until calls in
+/// flight end.
+type Go = (u64, Option<String>, bool);
 
 /// The broker, as a relay serving in the authority asks it and tells it
 /// (WO-066): over the relay's connection, one ask at a time.
@@ -676,31 +725,43 @@ struct BrokerMeter {
 impl Meter for BrokerMeter {
     /// Asks the broker, and waits up to [`ASK_TIMEOUT`] for its answer: a
     /// broker that doesn't answer in time, or a run that has ended,
-    /// refuses the call.
-    fn allows(&self) -> Result<(), String> {
-        let unchecked = || String::from("the owner's usage limits couldn't be checked");
+    /// refuses the call. The ask's number is its ticket.
+    fn allows(&self, estimate: &Call) -> Result<u64, Refused> {
+        let unchecked = || Refused {
+            told: String::from("the owner's usage limits couldn't be checked"),
+            in_flight: false,
+        };
         let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
-        asked.0 = asked.0.wrapping_add(1);
+        // Never 0, which holds nothing.
+        asked.0 = asked.0.wrapping_add(1).max(1);
         let ask = asked.0;
-        send_locked(&self.writer, &Reply::Ask { ask }).map_err(|_| unchecked())?;
+        let asking = Reply::Ask {
+            ask,
+            estimate: estimate.clone(),
+        };
+        send_locked(&self.writer, &asking).map_err(|_| unchecked())?;
         let until = Instant::now() + ASK_TIMEOUT;
         loop {
             match asked
                 .1
                 .recv_timeout(until.saturating_duration_since(Instant::now()))
             {
-                Ok((answered, refused)) if answered == ask => {
-                    return refused.map_or(Ok(()), Err);
+                Ok((answered, refused, in_flight)) if answered == ask => {
+                    return refused.map_or(Ok(ask), |told| Err(Refused { told, in_flight }));
                 }
                 // An answer to an earlier ask, come too late.
                 Ok(_) => {}
-                Err(_) => return Err(unchecked()),
+                Err(_) => {
+                    // Should the broker yet let it go, it lets it go again.
+                    self.ended(ask, None);
+                    return Err(unchecked());
+                }
             }
         }
     }
 
-    fn keep(&self, call: Call) {
-        if let Err(error) = send_locked(&self.writer, &Reply::Spent { call }) {
+    fn ended(&self, ticket: u64, call: Option<Call>) {
+        if let Err(error) = send_locked(&self.writer, &Reply::Spent { ask: ticket, call }) {
             tracing::warn!(%error, "a harness's model call couldn't be told to the broker");
         }
     }
@@ -1139,8 +1200,12 @@ fn serve_connection(stream: &UnixStream, shared: &Shared) -> Result<(), Error> {
             }
             Request::Start { seconds } => start_relay(stream, &writer, &mut relay, seconds)?,
             Request::Finish => finish_relay(&mut relay),
-            Request::Go { ask, refused } => {
-                answered(&relay, (ask, refused));
+            Request::Go {
+                ask,
+                refused,
+                in_flight,
+            } => {
+                answered(&relay, (ask, refused, in_flight));
                 continue;
             }
         };
@@ -2623,6 +2688,113 @@ mod tests {
         served.join().unwrap();
     }
 
+    /// The broker's end of a relay's connection, answering with `meter` on
+    /// a thread of its own; the authority's end, and the thread.
+    fn metering(meter: Arc<Counting>) -> (UnixStream, JoinHandle<(RelayCount, Option<String>)>) {
+        let (broker, authority) = UnixStream::pair().unwrap();
+        authority
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let metering = std::thread::spawn(move || {
+            let writer = Mutex::new(broker.try_clone().unwrap());
+            meter_relay(&broker, &writer, meter.as_ref())
+        });
+        (authority, metering)
+    }
+
+    /// The next frame the broker sent on `authority`, as JSON.
+    fn sent_frame(authority: &UnixStream) -> serde_json::Value {
+        serde_json::from_slice(&read_frame_or_eof(authority).unwrap().unwrap()).unwrap()
+    }
+
+    /// The broker answers a relay's asks with its meter (WO-066): each
+    /// call let go has a ticket, ended when the relay says the call is
+    /// spent, and kept when it was counted. A spent call it never let go is
+    /// kept all the same. Those left when the relay ends are let go with
+    /// it.
+    #[test]
+    fn the_broker_holds_each_call_a_relay_lets_go_until_it_is_spent() {
+        let meter = Arc::new(Counting::default());
+        let (authority, metering) = metering(Arc::clone(&meter));
+        for ask in [7, 8] {
+            let estimate = Call::default();
+            send(&authority, &Reply::Ask { ask, estimate }).unwrap();
+            assert_eq!(
+                sent_frame(&authority),
+                serde_json::json!({"request": "go", "ask": ask, "refused": null, "in_flight": false})
+            );
+        }
+        for ask in [7, 99] {
+            let call = Some(Call::default());
+            send(&authority, &Reply::Spent { ask, call }).unwrap();
+        }
+        let relayed = Reply::Relayed {
+            forwarded: 2,
+            refused: 0,
+            problem: None,
+        };
+        send(&authority, &relayed).unwrap();
+        let count = RelayCount {
+            forwarded: 2,
+            refused: 0,
+        };
+        assert_eq!(metering.join().unwrap(), (count, None));
+        // Ask 7's ticket, then the stray spent call's none, then ask 8's,
+        // left when the relay ended.
+        assert_eq!(*meter.ended.lock().unwrap(), [1, 0, 2]);
+        assert_eq!(meter.kept.lock().unwrap().len(), 2);
+    }
+
+    /// A call the broker holds back only until calls in flight end is told
+    /// to the relay as such, so it can be asked again (WO-066); it was
+    /// never let go, so nothing is ended.
+    #[test]
+    fn a_relay_is_told_when_a_call_waits_for_calls_in_flight() {
+        let told = "Model calls already under way may take you to it.";
+        let busy = Arc::new(Counting {
+            refusing: Some(String::from(told)),
+            in_flight: true,
+            ..Counting::default()
+        });
+        let (authority, metering) = metering(Arc::clone(&busy));
+        let estimate = Call::default();
+        send(&authority, &Reply::Ask { ask: 1, estimate }).unwrap();
+        assert_eq!(
+            sent_frame(&authority),
+            serde_json::json!({"request": "go", "ask": 1, "refused": told, "in_flight": true})
+        );
+        drop(authority);
+        assert!(metering.join().unwrap().1.is_some());
+        assert!(busy.ended.lock().unwrap().is_empty());
+    }
+
+    /// An authority that asks and never says a call is spent holds at most
+    /// [`MAX_ASKS`] calls: the next ask is refused, and asks again once
+    /// one is spent. Those held are let go when the relay ends.
+    #[test]
+    fn a_relays_asks_hold_at_most_max_asks_calls() {
+        let meter = Arc::new(Counting::default());
+        let (authority, metering) = metering(Arc::clone(&meter));
+        let asking = |ask: u64| {
+            let estimate = Call::default();
+            send(&authority, &Reply::Ask { ask, estimate }).unwrap();
+            sent_frame(&authority).get("refused").cloned().unwrap()
+        };
+        for number in 1..=64 {
+            assert_eq!(asking(number), serde_json::Value::Null, "{number}");
+        }
+        assert_eq!(
+            asking(65),
+            serde_json::json!("too many calls are waiting to be counted")
+        );
+        send(&authority, &Reply::Spent { ask: 1, call: None }).unwrap();
+        assert_eq!(asking(66), serde_json::Value::Null);
+        drop(authority);
+        assert!(metering.join().unwrap().1.is_some());
+        assert_eq!(meter.asked.load(Ordering::SeqCst), 65);
+        assert_eq!(meter.ended.lock().unwrap().len(), 65);
+    }
+
     /// A relay the broker drops unfinished is stopped by the authority,
     /// which hears the relay's connection close: the cell's listener
     /// closes with it.
@@ -2795,7 +2967,8 @@ mod tests {
             &serving,
             &Request::Go {
                 ask: 1,
-                refused: None
+                refused: None,
+                in_flight: false,
             }
         ));
         assert!(matches!(
@@ -2853,33 +3026,59 @@ mod tests {
             writer: Arc::new(Mutex::new(theirs)),
             asked: Mutex::new((0, asked)),
         };
-        answers.send((0, Some(String::from("late")))).unwrap();
-        answers.send((1, None)).unwrap();
-        assert_eq!(meter.allows(), Ok(()));
-        assert!(matches!(receive(&ours).unwrap(), Reply::Ask { ask: 1 }));
-        let reached = String::from("You've reached the daily limit you set.");
-        answers.send((2, Some(reached.clone()))).unwrap();
-        assert_eq!(meter.allows(), Err(reached));
-        assert!(matches!(receive(&ours).unwrap(), Reply::Ask { ask: 2 }));
-        drop(answers);
-        let since = Instant::now();
-        assert_eq!(
-            meter.allows(),
-            Err(String::from("the owner's usage limits couldn't be checked"))
-        );
-        assert!(since.elapsed() < ASK_TIMEOUT);
-        assert!(matches!(receive(&ours).unwrap(), Reply::Ask { ask: 3 }));
-        meter.keep(Call::default());
+        let unchecked = Refused {
+            told: String::from("the owner's usage limits couldn't be checked"),
+            in_flight: false,
+        };
+        let estimate = Call::default();
+        answers
+            .send((0, Some(String::from("late")), false))
+            .unwrap();
+        answers.send((1, None, false)).unwrap();
+        assert_eq!(meter.allows(&estimate), Ok(1));
         assert!(matches!(
             receive(&ours).unwrap(),
-            Reply::Spent { call } if call == Call::default()
+            Reply::Ask { ask: 1, estimate: asked } if asked == estimate
+        ));
+        let reached = String::from("You've reached the daily limit you set.");
+        answers.send((2, Some(reached.clone()), false)).unwrap();
+        assert_eq!(
+            meter.allows(&estimate),
+            Err(Refused {
+                told: reached,
+                in_flight: false
+            })
+        );
+        assert!(matches!(receive(&ours).unwrap(), Reply::Ask { ask: 2, .. }));
+        // Held back until calls in flight end: it says so.
+        let busy = String::from("Model calls already under way may take you to it.");
+        answers.send((3, Some(busy.clone()), true)).unwrap();
+        assert_eq!(
+            meter.allows(&estimate),
+            Err(Refused {
+                told: busy,
+                in_flight: true
+            })
+        );
+        assert!(matches!(receive(&ours).unwrap(), Reply::Ask { ask: 3, .. }));
+        drop(answers);
+        let since = Instant::now();
+        assert_eq!(meter.allows(&estimate), Err(unchecked.clone()));
+        assert!(since.elapsed() < ASK_TIMEOUT);
+        assert!(matches!(receive(&ours).unwrap(), Reply::Ask { ask: 4, .. }));
+        // Unanswered: let go, should the broker have let it go late.
+        assert!(matches!(
+            receive(&ours).unwrap(),
+            Reply::Spent { ask: 4, call: None }
+        ));
+        meter.ended(1, Some(Call::default()));
+        assert!(matches!(
+            receive(&ours).unwrap(),
+            Reply::Spent { ask: 1, call: Some(call) } if call == Call::default()
         ));
         // The broker gone: unchecked, and refused.
         drop(ours);
-        assert_eq!(
-            meter.allows(),
-            Err(String::from("the owner's usage limits couldn't be checked"))
-        );
+        assert_eq!(meter.allows(&estimate), Err(unchecked));
     }
 
     #[test]
