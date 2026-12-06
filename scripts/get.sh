@@ -32,6 +32,9 @@
 #                           unless --model names another of theirs. OpenAI's
 #                           and Anthropic's are paid, and set a spend limit
 #                           of $100 a month when none is set
+#   --add <providers>       more set up beside it, to switch to in the app:
+#                           openrouter, openai or anthropic, comma-separated
+#                           (openai,anthropic), each asking for its key
 #   --model <name>          the model, on Ollama (default qwen3.5:9b)
 #   --model-endpoint <url>  a model server on this machine other than
 #                           Ollama's: it must already have the model
@@ -41,9 +44,9 @@
 #                           (https://, or file:// for a local copy)
 #
 # This file, as the release publishes it, names its own version below, so
-# the files it downloads are the ones released with it. Installed with one
-# model, another is one command after (use-hosted or use-local), and then
-# a switch in the app: docs/hosted-models.md.
+# the files it downloads are the ones released with it. Any other model is
+# one command after (use-hosted <provider> --add), then a switch in the
+# app: docs/hosted-models.md.
 set -eu
 
 REPO=undergroundrap/hatchling
@@ -66,14 +69,15 @@ DEFAULT_MODEL=qwen3.5:9b
 say() { echo "== $*"; }
 fail() { echo "get-hatchling: $*" >&2; exit 1; }
 usage() {
-  echo "usage: sh get-hatchling.sh [--hosted openrouter|openai|anthropic] [--model <name>] [--model-endpoint <url>] [--yes] [--version <tag>] [--from-url <url>]" >&2
+  echo "usage: sh get-hatchling.sh [--hosted openrouter|openai|anthropic] [--add <providers>] [--model <name>] [--model-endpoint <url>] [--yes] [--version <tag>] [--from-url <url>]" >&2
   exit 64
 }
 
-MODEL= ENDPOINT= YES= FROM_URL= HOSTED=
+MODEL= ENDPOINT= YES= FROM_URL= HOSTED= ADD=
 while [ $# -gt 0 ]; do
   case "$1" in
     --hosted) HOSTED=${2:-}; shift 2 || usage ;;
+    --add) ADD=${2:-}; shift 2 || usage ;;
     --model) MODEL=${2:-}; shift 2 || usage ;;
     --model-endpoint) ENDPOINT=${2:-}; shift 2 || usage ;;
     --yes) YES=1; shift ;;
@@ -85,8 +89,27 @@ while [ $# -gt 0 ]; do
 done
 case "$HOSTED" in
   '') [ -n "$MODEL" ] || MODEL=$DEFAULT_MODEL ;;
-  openrouter|openai|anthropic) [ -z "$ENDPOINT" ] || fail "--hosted and --model-endpoint are two models: install with one, then switch" ;;
+  openrouter|openai|anthropic) [ -z "$ENDPOINT" ] || fail "--hosted and --model-endpoint are two models to use: use one, and --add the others beside it" ;;
   *) fail "--hosted names a provider Hatchling knows: openrouter, openai or anthropic" ;;
+esac
+# Each provider --add names, as the installer checks it, before anything
+# is downloaded: one Hatchling knows, once, and not the one used.
+case "$ADD" in
+  *[!a-z,]*) fail "--add names providers Hatchling knows, comma-separated: openrouter, openai or anthropic" ;;
+esac
+named=
+for provider in $(printf '%s' "$ADD" | tr ',' ' '); do
+  case "$provider" in
+    openrouter|openai|anthropic) ;;
+    *) fail "--add names providers Hatchling knows, comma-separated: openrouter, openai or anthropic" ;;
+  esac
+  case " $named $HOSTED " in
+    *" $provider "*) fail "--add names $provider, which is set up already" ;;
+  esac
+  named="$named $provider"
+done
+case ",$ADD," in
+  *,,*) [ -z "$ADD" ] || fail "--add names providers Hatchling knows, comma-separated: openrouter, openai or anthropic" ;;
 esac
 case "$MODEL" in
   *[!A-Za-z0-9._:/-]*) fail "--model has a character a model's name doesn't: $MODEL" ;;
@@ -227,23 +250,32 @@ fi
 # files could replace this script too, so only checking this script first
 # protects a first install (docs/install.md, "Quick install") (#627).
 say "installing: sudo asks for your password"
+set -- --from "$DIR" --unverified
 if [ -n "$HOSTED" ]; then
-  if [ -n "$MODEL" ]; then
-    sudo sh "$DIR/installer/scripts/install.sh" --from "$DIR" --unverified --hosted "$HOSTED" --model "$MODEL"
-  else
-    sudo sh "$DIR/installer/scripts/install.sh" --from "$DIR" --unverified --hosted "$HOSTED"
-  fi
+  set -- "$@" --hosted "$HOSTED"
+  [ -z "$MODEL" ] || set -- "$@" --model "$MODEL"
 else
-  sudo sh "$DIR/installer/scripts/install.sh" --from "$DIR" --unverified --model-endpoint "$ENDPOINT" --model "$MODEL"
+  set -- "$@" --model-endpoint "$ENDPOINT" --model "$MODEL"
 fi
+[ -z "$ADD" ] || set -- "$@" --add "$ADD"
+sudo sh "$DIR/installer/scripts/install.sh" "$@"
 # Any of the four can be switched to later: each other one is a command.
-echo
-echo "Another model too? Set one of these up in your own terminal, where a hosted one asks for its key:"
-[ -z "$HOSTED" ] || echo "  sudo hatchling-broker use-local --model qwen3.5:9b   (on this machine, with Ollama)"
+others=
 for provider in openrouter openai anthropic; do
-  [ "$provider" = "$HOSTED" ] || echo "  sudo hatchling-broker use-hosted $provider"
+  case ",$HOSTED,$ADD," in
+    *",$provider,"*) ;;
+    *) others="$others $provider" ;;
+  esac
 done
-echo "After that, switch between the two in the app, under Settings, General, Model."
+if [ -n "$others" ] || [ -n "$HOSTED" ]; then
+  echo
+  echo "Another model too? Set one of these up beside it in your own terminal, where a hosted one asks for its key:"
+  [ -z "$HOSTED" ] || echo "  sudo hatchling-broker use-local --model qwen3.5:9b --add   (on this machine, with Ollama)"
+  for provider in $others; do
+    echo "  sudo hatchling-broker use-hosted $provider --add"
+  done
+fi
+echo "Switch between them in the app, under Settings, General, Model, or with: hatchling-broker models"
 
 # WSL stops a distro soon after its last terminal closes, and Hatchling with
 # it. The fix is the owner's to make, on Windows, in their own PowerShell.

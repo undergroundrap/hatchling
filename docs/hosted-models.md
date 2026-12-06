@@ -70,7 +70,7 @@ Hosted destinations use HTTPS. `local:localhost:PORT` is credentialed local HTTP
 
 ## The quick way, on a service install
 
-**Installing with a hosted model, and none on this machine** (no GPU needed): `sh get-hatchling.sh --hosted openrouter`, `--hosted openai` or `--hosted anthropic`, or from a clone, `sudo scripts/install.sh --from release --hosted <provider>` ([install](install.md#quick-install)). Windows Setup offers the same four as one choice: a model on this PC, OpenRouter, OpenAI or Anthropic. Each asks for the key at the same prompt as below, in your own terminal, and sets up what the same `use-hosted` does, the spend limit OpenAI's and Anthropic's set included. `get-hatchling.sh` ends by naming the command for each of the others, to set one up later, and Setup's model page says you can. What follows switches an install you already have.
+**Installing with a hosted model, and none on this machine** (no GPU needed): `sh get-hatchling.sh --hosted openrouter`, `--hosted openai` or `--hosted anthropic`, or from a clone, `sudo scripts/install.sh --from release --hosted <provider>` ([install](install.md#quick-install)). Windows Setup offers the same four as one choice: a model on this PC, OpenRouter, OpenAI or Anthropic. Each asks for the key at the same prompt as below, in your own terminal, and sets up what the same `use-hosted` does, the spend limit OpenAI's and Anthropic's set included. `--add` sets more up beside it, to switch to in the app: `--hosted openrouter --add openai,anthropic` asks for each key in turn, at its own prompt, in a terminal. Piped, the input is the first provider's key alone: one added needs its key in the vault already, or is set up after, its key piped to `sudo hatchling-broker use-hosted <provider> --add`. `get-hatchling.sh` ends by naming that command for each provider not set up, and Setup's model page says you can. What follows switches an install you already have.
 
 Installed as a service ([install](install.md)), you don't have to pick between a local model and a hosted one: set both up, and switch whenever the work calls for it. Your conversation, memory and schedules stay with Hatchling either way. One command switches to a hosted model: the model, its server, its window, thinking, and the egress that reaches it, all together. It asks for the server's key at its prompt when the vault doesn't hold one yet (a key typed, piped or pasted, never an argument), backs up the settings, and restarts the broker:
 
@@ -114,7 +114,18 @@ A switch takes effect at the next run, and a run that's started keeps the model 
 
 ### More than two servers
 
-The service's settings hold two servers: the one in use (`HATCHLING_SCHEDULER_MODEL_*`) and the one switched from (`HATCHLING_SCHEDULER_MODEL_OTHER_*`). Any number more are files, one each, in a directory the setting `HATCHLING_SCHEDULER_MODEL_SERVERS` names, say `/etc/hatchling/models`. Each is `<name>.json`, named in lower-case letters, digits and inner dashes (not `first` or `other`, the settings' own two):
+The service's settings hold two servers: the one in use (`HATCHLING_SCHEDULER_MODEL_*`) and the one switched from (`HATCHLING_SCHEDULER_MODEL_OTHER_*`). Any number more are files, one each, in a directory the setting `HATCHLING_SCHEDULER_MODEL_SERVERS` names, say `/etc/hatchling/models`. Each is `<name>.json`, named in lower-case letters, digits and inner dashes (not `first` or `other`, the settings' own two).
+
+One command sets one up, and changes nothing else: the model in use stays as it is.
+
+```bash
+sudo hatchling-broker use-hosted anthropic --add                    # anthropic.json
+sudo hatchling-broker use-local --model qwen3.5:9b --add            # local.json
+sudo hatchling-broker use-hosted --endpoint https://<host>/v1 --model <id> --add --name <name>
+```
+
+Each writes the file, named for the provider unless `--name` names it, in the directory the setting names, or in `/etc/hatchling/models`, which it then names. It asks for the key at its prompt when the vault holds none, sets a spend limit for a paid model when none is set, and lets egress reach the host, as a switch would. Then every file in the directory must load as the broker will read it, or the new one is taken back out and the settings aren't changed. A server set up already, in use, switched from, or in the directory under another name, is said so, and nothing changes; one set up again under its own name has its file replaced. The directory, and the one holding it, where the file is written first, must be the operator's alone, as the broker checks them, and every file there readable by all. By hand, a file is:
+
 
 ```json
 {"version": 1, "endpoint": "https://api.anthropic.com/v1", "model": "claude-opus-5-5", "api": "messages", "context_window": 1000000}

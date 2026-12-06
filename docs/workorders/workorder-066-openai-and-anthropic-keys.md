@@ -161,6 +161,7 @@ Each slice's record, as it lands. The acceptance criteria are ticked against the
 - Slice 5, first part, each run reaches only its own model's server, and reads its model once: [wo066-slice5a-run-model-host.md](../evidence/wo066-slice5a-run-model-host.md).
 - Slice 5, second part, any number of model servers, set up as files: [wo066-slice5b-model-servers.md](../evidence/wo066-slice5b-model-servers.md).
 - Slice 5, third part, switching to any server by its name, in Settings and from a terminal: [wo066-slice5c-switch-by-name.md](../evidence/wo066-slice5c-switch-by-name.md).
+- Slice 5, fourth part, more providers set up beside the model in use, from a command and at install: [wo066-slice5d-several-at-install.md](../evidence/wo066-slice5d-several-at-install.md).
 - The usage limits from a shell, `hatchling-broker limits`, for a headless install: [wo066-limits-cli.md](../evidence/wo066-limits-cli.md).
 
 ## Notes

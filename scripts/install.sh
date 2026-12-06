@@ -2,9 +2,9 @@
 # Installs Hatchling as a service that starts at boot. See docs/install.md.
 #
 #   sudo scripts/install.sh --from <dir> --model-endpoint <url> --model <name>
-#                           [--ollama-context <tokens>] [--force]
+#                           [--ollama-context <tokens>] [--add <providers>] [--force]
 #   sudo scripts/install.sh --from <dir> --hosted openrouter|openai|anthropic
-#                           [--model <id>] [--force]
+#                           [--model <id>] [--add <providers>] [--force]
 #   sudo scripts/install.sh --from <dir> --keep-model
 #
 # Each takes [--unverified] and [--allow-older]: see below.
@@ -32,6 +32,14 @@
 # install before anything starts. OpenAI's and Anthropic's are paid: with no
 # spend limit set, use-hosted sets one of $100 a month. docs/hosted-models.md
 # has the rest.
+#
+# --add sets up more providers beside the model used, for the owner to
+# switch to in the app: <providers> is openrouter, openai or anthropic, or
+# more than one, comma-separated (openai,anthropic). Each is set up by
+# `use-hosted <provider> --add`, asking for its key at its own prompt, in a
+# terminal. Piped, the input is the model used's key alone: a provider
+# added must have its key in the vault already, or is set up after, its key
+# piped to `sudo hatchling-broker use-hosted <provider> --add`.
 #
 # --keep-model updates an install, leaving its model and its server as they
 # are: it needs the configuration of the install it updates.
@@ -77,8 +85,9 @@
 set -eu
 
 usage() {
-  echo "usage: sudo scripts/install.sh --from <dir> --model-endpoint <url> --model <name> [--ollama-context <tokens>] [--force]" >&2
-  echo "       sudo scripts/install.sh --from <dir> --hosted openrouter|openai|anthropic [--model <id>] [--force]" >&2
+  echo "usage: sudo scripts/install.sh --from <dir> --model-endpoint <url> --model <name> [--ollama-context <tokens>] [--add <providers>] [--force]" >&2
+  echo "       sudo scripts/install.sh --from <dir> --hosted openrouter|openai|anthropic [--model <id>] [--add <providers>] [--force]" >&2
+  echo "       --add sets up more beside it, to switch to: openrouter, openai or anthropic, comma-separated (openai,anthropic)" >&2
   echo "       sudo scripts/install.sh --from <dir> --keep-model" >&2
   echo "       each also takes --unverified (install a release whose builder can't be checked)" >&2
   echo "       and --allow-older (install a release older than the one installed)" >&2
@@ -97,12 +106,13 @@ fail() {
 }
 say() { echo "== $*"; }
 
-FROM= ENDPOINT= MODEL= FORCE= OLLAMA_CONTEXT= HOSTED= KEEP_MODEL= WINDOWS_ROOM_BUNDLE= WINDOWS_SETUP=
+FROM= ENDPOINT= MODEL= FORCE= OLLAMA_CONTEXT= HOSTED= ADD= ALSO= KEEP_MODEL= WINDOWS_ROOM_BUNDLE= WINDOWS_SETUP=
 PROVENANCE_UNVERIFIED= PROVENANCE_ALLOW_OLDER=
 while [ $# -gt 0 ]; do
   case "$1" in
     --from) FROM=${2:-}; shift 2 || usage ;;
     --hosted) HOSTED=${2:-}; shift 2 || usage ;;
+    --add) ADD=${2:-}; shift 2 || usage ;;
     --model-endpoint) ENDPOINT=${2:-}; shift 2 || usage ;;
     --model) MODEL=${2:-}; shift 2 || usage ;;
     --ollama-context) OLLAMA_CONTEXT=${2:-}; shift 2 || usage ;;
@@ -117,7 +127,7 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$FROM" ] || usage
 if [ -n "$KEEP_MODEL" ]; then
-  [ -z "$HOSTED$ENDPOINT$MODEL$OLLAMA_CONTEXT$FORCE" ] \
+  [ -z "$HOSTED$ADD$ENDPOINT$MODEL$OLLAMA_CONTEXT$FORCE" ] \
     || fail "--keep-model updates an install as it is: it takes no model, and no --force"
   [ -f /etc/hatchling/hatchling.env ] || fail "--keep-model updates an install, and there's none here"
 elif [ -n "$HOSTED" ]; then
@@ -127,10 +137,31 @@ elif [ -n "$HOSTED" ]; then
     openrouter|openai|anthropic) ;;
     *) fail "--hosted names a provider Hatchling knows: openrouter, openai or anthropic (for another, install with a local model, then docs/hosted-models.md)" ;;
   esac
-  [ -z "$ENDPOINT" ] || fail "--hosted and --model-endpoint are two models: install with one, then switch (docs/hosted-models.md)"
+  [ -z "$ENDPOINT" ] || fail "--hosted and --model-endpoint are two models to use: use one, and --add the others beside it (docs/hosted-models.md)"
   [ -z "$OLLAMA_CONTEXT" ] || fail "--ollama-context is for a local model, not --hosted"
 else
   [ -n "$ENDPOINT" ] && [ -n "$MODEL" ] || usage
+fi
+# The providers set up beside it: each one use-hosted knows, once, and not
+# the one used.
+if [ -n "$ADD" ]; then
+  # Split at the commas alone, with nothing expanded.
+  set -f
+  SPLIT=$IFS
+  IFS=,
+  for provider in $ADD; do
+    case "$provider" in
+      openrouter|openai|anthropic) ;;
+      *) fail "--add names providers Hatchling knows: openrouter, openai or anthropic, comma-separated (for another, install, then docs/hosted-models.md)" ;;
+    esac
+    case " $ALSO $HOSTED " in
+      *" $provider "*) fail "--add names $provider, which is set up already" ;;
+    esac
+    ALSO="${ALSO:+$ALSO }$provider"
+  done
+  IFS=$SPLIT
+  set +f
+  [ -n "$ALSO" ] || fail "--add names no provider"
 fi
 
 [ "$(id -u)" = 0 ] || fail "run it as root, with sudo"
@@ -406,6 +437,23 @@ if [ -n "$HOSTED" ]; then
   fi
 fi
 
+# Each other provider asked for, set up beside the model used, with its key
+# in the vault, for the owner to switch to. Its key is asked for only at a
+# terminal: a key piped in is the model used's, and use-hosted reads none
+# when the vault holds that one already, so a later read would seal it for
+# another provider's host.
+ADDED=
+for provider in $ALSO; do
+  ADDED="$ADDED $provider"
+  if [ -t 0 ]; then
+    say "setting up $provider beside it, to switch to: it asks for the key at its own prompt (paste it, and press Enter)"
+    /usr/local/bin/hatchling-broker use-hosted "$provider" --add --no-restart
+  else
+    say "setting up $provider beside it, to switch to, with its key in the vault already"
+    /usr/local/bin/hatchling-broker use-hosted "$provider" --add --no-restart < /dev/null
+  fi || fail "$provider wasn't set up beside it, and nothing was started: run this again in a terminal, to type its key, or without --add $provider, and set it up after with: sudo hatchling-broker use-hosted $provider --add"
+done
+
 # The model's room: an agent's prompt, its tools and a working history
 # fill a small window fast, and a thinking model's answer takes more. A
 # local Ollama service gets the largest window the model fits the GPU
@@ -618,6 +666,9 @@ fi
 
 echo
 echo "Hatchling is running, and starts at boot."
+if [ -n "$ADDED" ]; then
+  echo "Set up to switch to, from your next message:$ADDED. Switch in the app, under Settings, General, Model, or with: hatchling-broker models"
+fi
 [ -z "$WINDOWS_SETUP" ] || exit 0
 echo "Open the app in a browser on this machine (the address is a key to your agent: don't share it):"
 echo

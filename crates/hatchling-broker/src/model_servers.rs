@@ -88,7 +88,7 @@ fn refused(path: &Path, field: &str, reason: impl Into<String>) -> Error {
 /// Whether a file or directory with `uid` and `mode` may set up a server
 /// for a process running as `euid`: root's or `euid`'s, and writable by
 /// no one else.
-const fn trusted(uid: u32, mode: u32, euid: u32) -> bool {
+pub(crate) const fn trusted(uid: u32, mode: u32, euid: u32) -> bool {
     (uid == euid || uid == 0) && mode & 0o022 == 0
 }
 
