@@ -292,7 +292,9 @@ A model call to OpenAI's, Anthropic's or OpenRouter's API is refused before it g
 
 A model on this machine, or any other server, may ask for what it likes.
 
-An account set to run calls at a dearer tier by default, as OpenAI's Fast or Ultrafast or Anthropic's Priority Tier, says so in each reply, and a reply that says so is counted at that tier:
+Hatchling's own calls to OpenAI's and Anthropic's APIs name the standard tier (`service_tier` `default` and `standard_only`), so an account set to a dearer tier by default doesn't run them at it. A call another server's API takes, such as OpenRouter's, leaves the field out. An OpenAI project that allows only a dearer tier refuses these calls (`400`, an invalid `service_tier`): allow its standard tier in the project's settings.
+
+An account set to run calls at a dearer tier by default, as OpenAI's Fast or Ultrafast or Anthropic's Priority Tier, runs a call that doesn't name its tier at that one, as a Claude Code or Codex CLI call may. Its reply says so, and a reply that says so is counted at that tier:
 
 - **OpenAI's Fast** (named Priority before) at twice its model's price.
 - **OpenAI's Ultrafast** at six times. That's its price from 2027-03-01; until then it's three times, so Hatchling counts more than the bill, never less.

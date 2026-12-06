@@ -269,6 +269,25 @@ fn a_request_is_shaped_as_the_messages_api_takes_it() {
     for refused in ["temperature", "top_p", "top_k", "tool_choice", "reasoning"] {
         assert_eq!(body.get(refused), None, "{refused}");
     }
+    // The standard tier, by name, so the account's default doesn't
+    // choose a dearer one.
+    assert_eq!(body.get("service_tier"), Some(&json!("standard_only")));
+}
+
+/// Another server that speaks the Messages API isn't asked for a tier:
+/// it may not take the field.
+#[test]
+fn another_messages_server_is_asked_for_no_tier() {
+    let other = MessagesProvider::new(
+        ProviderConfig {
+            endpoint: String::from("https://models.example.com/v1"),
+            ..config(None)
+        },
+        Scripted::answering(stream(&[said("Hi.")], "end_turn", &usage())),
+    )
+    .unwrap();
+    other.next_action(&opening(), &[tool("ls")]).unwrap();
+    assert_eq!(other.transport.last().get("service_tier"), None);
 }
 
 /// The operator's thinking setting, as the API spells its effort.
@@ -721,6 +740,7 @@ fn the_probe_passes_only_a_model_that_calls_its_tool() {
     assert!(calls.verify_capabilities().is_ok());
     let body = calls.transport.last();
     assert_eq!(body.get("tool_choice"), None);
+    assert_eq!(body.get("service_tier"), Some(&json!("standard_only")));
     assert_eq!(
         body.pointer("/tools/0/name").and_then(Value::as_str),
         Some(PROBE_TOOL)
