@@ -2,9 +2,9 @@
 // refreshes it, and chosen by the owner: answered with the model as it then
 // stands. Only the broker says what the server has; this app never guesses.
 import type { LiveClient } from './client.js';
-import type { ActionRefusal, ModelState as WireModel } from './protocol/generated.js';
+import type { ActionRefusal, ModelServer as WireServer, ModelState as WireModel } from './protocol/generated.js';
 import type { CommandResult } from '../../protocol/models.js';
-import type { ModelPort, ModelState, ModelView, Reasoning } from '../../session/model.js';
+import type { ModelPort, ModelServerView, ModelState, ModelView, Reasoning } from '../../session/model.js';
 import { THINKING, whereShort } from '../../session/model.js';
 const REFUSED = 'This connection may not read the model.';
 const UNEXPECTED = 'Hatchling answered with something else.';
@@ -17,7 +17,7 @@ const NOT_SET: Readonly<Record<ActionRefusal, string>> = {
 };
 /** Why a switch didn't happen, by the broker's refusal. */
 const NOT_SWITCHED: Readonly<Record<ActionRefusal, string>> = {
-    bad_request: 'There’s no other model set up to switch to. Settings, under General, shows how to add one.',
+    bad_request: 'That server isn’t set up to switch to, or it changed since you were shown it: refresh, and look again before you switch.',
     unavailable: 'Hatchling couldn’t switch: its settings don’t let it reach that server, or scheduling is off. `hatchling-broker doctor`, run as root, says which.',
     not_granted: 'This connection may not switch the model.',
     not_connected: 'Not connected.',
@@ -29,6 +29,10 @@ const NOT_THOUGHT: Readonly<Record<ActionRefusal, string>> = {
     not_granted: 'This connection may not choose how hard the model thinks.',
     not_connected: 'Not connected.',
 };
+/** A server, in the app's word. */
+function serverOf(server: WireServer): ModelServerView {
+    return { label: server.label ?? null, endpoint: server.endpoint ?? null, name: server.name ?? null };
+}
 /** The broker's word, in the app's. */
 export function modelOf(model: WireModel): ModelView {
     return {
@@ -39,8 +43,10 @@ export function modelOf(model: WireModel): ModelView {
         window: model.window ?? null,
         size: model.size ?? null,
         onCpu: model.on_cpu ?? null,
-        other: model.other ? { endpoint: model.other.endpoint ?? null, name: model.other.name ?? null } : null,
+        other: model.other ? serverOf(model.other) : null,
         switched: model.switched ?? false,
+        servers: (model.servers ?? []).map(serverOf),
+        server: model.server ?? null,
         reasoningConfigured: model.reasoning_configured ?? 'provider-default',
         reasoningChosen: model.reasoning_chosen ?? null,
     };
@@ -83,8 +89,8 @@ export class LiveModel implements ModelPort {
         this.#changed();
         return { ok: true, message: name === null ? `Back to ${model.configured ?? 'the installed model'}, from your next message.` : `Hatchling uses ${name} from your next message.` };
     }
-    async switchServer(other: boolean): Promise<CommandResult> {
-        const reply = await this.#client.request(this.#nextId(), { action: 'switch_model_server', other });
+    async switchServer(server: string, endpoint: string | null): Promise<CommandResult> {
+        const reply = await this.#client.request(this.#nextId(), { action: 'switch_model_server', other: server !== 'first', server, ...(endpoint === null ? {} : { endpoint }) });
         if (reply.kind !== 'answered')
             return { ok: false, message: reply.detail };
         if (reply.result.result === 'refused')

@@ -100,16 +100,28 @@ export function switchAsk(other: ModelServerView): {
     const host = other.endpoint === null ? 'its server' : hostOf(other.endpoint);
     return { title: `Send your words to ${host}?`, description: `From your next message, what you say to Hatchling, and what it reads for you, goes to ${host} for ${name} to answer, under its provider’s terms. ${kept}` };
 }
-/** The other server the operator set up, and the switch to it. */
-function otherServer(ctx: AppContext, port: ModelPort, other: ModelServerView, switched: boolean, refresh: () => void): HTMLElement {
-    const name = other.name ?? 'the other model';
-    const ask = switchAsk(other);
-    return h('div', { class: 'stack model-switch' }, h('p', {}, `Also set up: ${name}, ${whereShort(other.endpoint)}. You don’t have to pick one for good: switch whenever the work calls for it.`), h('div', { class: 'feed-prompt-actions' }, button(`Switch to ${name}`, () => ctx.dialogs.confirm(ask.title, ask.description, () => {
-        void port.switchServer(!switched).then((result) => {
-            ctx.toast(result.message, !result.ok);
-            refresh();
-        });
-    }, { label: 'Switch' }))));
+/** Every other server the operator set up, by name, each with the switch to it (WO-066). */
+function otherServers(ctx: AppContext, port: ModelPort, model: ModelView, refresh: () => void): HTMLElement {
+    const others = model.servers.filter((server): server is ModelServerView & {
+        label: string;
+    } => server.label !== null && server.label !== model.server);
+    // A name two servers share is told apart by the server's own.
+    const titleOf = (server: ModelServerView): string => {
+        const name = server.name ?? 'another model';
+        const shared = model.servers.filter(each => each.name === server.name).length > 1;
+        return shared ? `${name} (${server.label ?? 'unnamed'})` : name;
+    };
+    const rows = others.map((server) => {
+        const ask = switchAsk(server);
+        return h('div', { class: 'stack' }, h('p', {}, `${titleOf(server)}, ${whereShort(server.endpoint)}.`), h('div', { class: 'feed-prompt-actions' }, button(`Switch to ${titleOf(server)}`, () => ctx.dialogs.confirm(ask.title, ask.description, () => {
+            // To the server where the dialog said the words go, and only there.
+            void port.switchServer(server.label, server.endpoint).then((result) => {
+                ctx.toast(result.message, !result.ok);
+                refresh();
+            });
+        }, { label: 'Switch' }))));
+    });
+    return h('div', { class: 'stack model-switch' }, h('p', {}, 'Also set up. You don’t have to pick one for good: switch whenever the work calls for it.'), ...rows);
 }
 /** The choice: the server's models when it lists them, else a model's id to type. */
 function chooser(ctx: AppContext, port: ModelPort, model: ModelView, refresh: () => void): HTMLElement {
@@ -161,8 +173,9 @@ export function liveModel(ctx: AppContext, refresh: () => void): HTMLElement {
         // there's nothing to choose it for.
         if (model.endpoint !== null && inUse(model) !== null)
             group.append(thinking(ctx, port, model, refresh));
-        if (model.other !== null)
-            group.append(otherServer(ctx, port, model.other, model.switched, refresh));
+        // Every server, when there's more than one to switch between.
+        if (model.servers.length > 0)
+            group.append(otherServers(ctx, port, model, refresh));
     }
     return h('section', { class: 'general-section' }, h('h3', {}, 'Model'), group);
 }

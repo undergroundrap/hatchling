@@ -528,8 +528,13 @@ impl<'a> Ops<'a> {
         if let UiAction::SetModelReasoning { reasoning } = action {
             return self.set_model_reasoning(*reasoning);
         }
-        if let UiAction::SwitchModelServer { other } = action {
-            return self.switch_model_server(*other);
+        if let UiAction::SwitchModelServer {
+            other,
+            server,
+            endpoint,
+        } = action
+        {
+            return self.switch_model_server(*other, server.as_deref(), endpoint.as_deref());
         }
         self.read_model()
     }
@@ -551,7 +556,7 @@ impl<'a> Ops<'a> {
                 let model = crate::model_choice::state(&self.config.scheduler, available);
                 (UiActionResult::Model { model }, ApiOutcome::Served)
             }
-            Err(NotSet::Invalid | NotSet::NotOnServer | NotSet::NoOther) => {
+            Err(NotSet::Invalid | NotSet::NotOnServer | NotSet::NoOther | NotSet::Moved) => {
                 refused(ActionRefusal::BadRequest)
             }
             Err(NotSet::Off | NotSet::NotGranted | NotSet::NoModel) => {
@@ -581,9 +586,13 @@ impl<'a> Ops<'a> {
                 self.read_model()
             }
             Err(NotSet::NoModel | NotSet::Off) => refused(ActionRefusal::Unavailable),
-            Err(NotSet::Invalid | NotSet::NotOnServer | NotSet::NoOther | NotSet::NotGranted) => {
-                refused(ActionRefusal::BadRequest)
-            }
+            Err(
+                NotSet::Invalid
+                | NotSet::NotOnServer
+                | NotSet::NoOther
+                | NotSet::NotGranted
+                | NotSet::Moved,
+            ) => refused(ActionRefusal::BadRequest),
             Err(NotSet::Io(error)) => {
                 tracing::warn!(error = %error, "the chosen thinking effort couldn't be kept");
                 refused(ActionRefusal::Unavailable)
@@ -595,8 +604,14 @@ impl<'a> Ops<'a> {
     /// to their first, answered with the model as it then stands.
     ///
     /// Only to a server egress grants: to runs (`HATCHLING_EGRESS_GRANTS`)
-    /// and to the chat (`HATCHLING_API_GRANTS`) both.
-    fn switch_model_server(&self, other: bool) -> (UiActionResult, ApiOutcome) {
+    /// and to the chat (`HATCHLING_API_GRANTS`) both. A server named, with
+    /// the `endpoint` the owner was shown, only while it's still there.
+    fn switch_model_server(
+        &self,
+        other: bool,
+        server: Option<&str>,
+        endpoint: Option<&str>,
+    ) -> (UiActionResult, ApiOutcome) {
         use crate::model_choice::NotSet;
         let refused = |reason| (UiActionResult::Refused { reason }, ApiOutcome::Refused);
         // The chat's grants are the app's, when there's a chat at all.
@@ -605,18 +620,38 @@ impl<'a> Ops<'a> {
             .and_then(|api| crate::chat_run::chat_grants(&api.grants));
         let granted =
             |destination: &str| reaches(&self.config.egress.grants, chat.as_deref(), destination);
-        match crate::model_choice::switch(&self.config.scheduler, other, &granted) {
+        // By its name, when the owner names one; `first` is no other.
+        let switched = server.map_or_else(
+            || crate::model_choice::switch(&self.config.scheduler, other, &granted),
+            |name| {
+                crate::model_choice::switch_to(
+                    &self.config.scheduler,
+                    (name != crate::model_servers::FIRST).then_some(name),
+                    endpoint,
+                    &granted,
+                )
+            },
+        );
+        match switched {
             Ok(()) => {
-                tracing::info!(other, "the owner switched the model's server");
+                tracing::info!(other, server, "the owner switched the model's server");
                 self.read_model()
             }
             Err(NotSet::NoOther | NotSet::Invalid | NotSet::NotOnServer) => {
+                refused(ActionRefusal::BadRequest)
+            }
+            Err(NotSet::Moved) => {
+                tracing::warn!(
+                    server,
+                    "a switch to a model server that moved since the owner was shown it was refused"
+                );
                 refused(ActionRefusal::BadRequest)
             }
             Err(NotSet::Off | NotSet::NoModel) => refused(ActionRefusal::Unavailable),
             Err(NotSet::NotGranted) => {
                 tracing::warn!(
                     other,
+                    server,
                     "a switch to a model server egress doesn't grant was refused"
                 );
                 refused(ActionRefusal::Unavailable)
@@ -3543,17 +3578,23 @@ mod tests {
         config.scheduler.model_name = Some(String::from("qwen3.5:9b"));
         let key = MasterKey::generate().unwrap();
         let skills = Skills::load(&SkillConfig::disabled()).unwrap();
-        let switch = |config: &Config, who: Option<usize>, other: bool| {
+        let named = |config: &Config, who: Option<usize>, other: bool, server: Option<&str>| {
             let ops = Ops::new(config, &key, &skills, None, Arc::new(Bus::starting_at(1)));
             let held: Vec<ScheduleGrant> = ops.owner_grants().into_iter().collect();
             let held = who.map_or(held.as_slice(), |n| held.get(..n).unwrap_or_default());
             let mut replies = Replies::default();
             ops.handle(
                 &caller(held),
-                &UiAction::SwitchModelServer { other },
+                &UiAction::SwitchModelServer {
+                    other,
+                    server: server.map(String::from),
+                    endpoint: None,
+                },
                 &mut replies,
             )
         };
+        let switch =
+            |config: &Config, who: Option<usize>, other: bool| named(config, who, other, None);
         let refused = |reason| (UiActionResult::Refused { reason }, ApiOutcome::Refused);
         assert_eq!(
             switch(&config, None, true),
@@ -3596,6 +3637,92 @@ mod tests {
         );
         let (result, _) = switch(&config, None, false);
         assert!(matches!(result, UiActionResult::Model { model } if !model.switched));
+        // By name: to a server the operator set up, and back to the first;
+        // one they didn't is refused, and so is one for someone else.
+        assert_eq!(
+            named(&config, None, false, Some("nowhere")),
+            refused(ActionRefusal::BadRequest)
+        );
+        assert_eq!(
+            named(&config, Some(1), false, Some("other")),
+            refused(ActionRefusal::NotGranted)
+        );
+        let (result, _) = named(&config, None, false, Some("other"));
+        assert!(
+            matches!(&result, UiActionResult::Model { model } if model.server.as_deref() == Some("other")),
+            "{result:?}"
+        );
+        let (result, _) = named(&config, None, true, Some("first"));
+        assert!(
+            matches!(&result, UiActionResult::Model { model } if model.server.as_deref() == Some("first") && !model.switched),
+            "{result:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A switch by name is checked as the other is: egress grants the
+    /// server named, not just the first. And a server the operator moved
+    /// since the owner was shown it is refused: their words go only where
+    /// they agreed.
+    #[test]
+    fn a_switch_by_name_goes_only_where_the_owner_agreed() {
+        let dir = std::env::temp_dir().join(format!("hatchling-api-named-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut config = owner_config(dir.join("schedules").to_str());
+        config.scheduler.model_endpoint = Some(String::from("https://models.example/v1"));
+        config.scheduler.model_name = Some(String::from("qwen3.5:9b"));
+        config.scheduler.other_models = vec![crate::config::OtherModel {
+            label: String::from("anthropic"),
+            endpoint: String::from("https://api.anthropic.com/v1"),
+            name: String::from("claude-opus-5-5"),
+            reasoning: hatchling_core::ModelReasoning::ProviderDefault,
+            api: hatchling_core::ModelApi::ChatCompletions,
+            context_window: None,
+        }];
+        let key = MasterKey::generate().unwrap();
+        let skills = Skills::load(&SkillConfig::disabled()).unwrap();
+        let ask = |config: &Config, shown: Option<&str>| {
+            let ops = Ops::new(config, &key, &skills, None, Arc::new(Bus::starting_at(1)));
+            let held: Vec<ScheduleGrant> = ops.owner_grants().into_iter().collect();
+            let mut replies = Replies::default();
+            ops.handle(
+                &caller(&held),
+                &UiAction::SwitchModelServer {
+                    other: true,
+                    server: Some(String::from("anthropic")),
+                    endpoint: shown.map(String::from),
+                },
+                &mut replies,
+            )
+        };
+        let refused = |reason| (UiActionResult::Refused { reason }, ApiOutcome::Refused);
+        let there = Some("https://api.anthropic.com/v1");
+        assert_eq!(
+            ask(&config, there),
+            refused(ActionRefusal::Unavailable),
+            "egress grants neither"
+        );
+        config.egress.grants = vec![String::from("models.example:443")];
+        assert_eq!(
+            ask(&config, there),
+            refused(ActionRefusal::Unavailable),
+            "egress grants only the first"
+        );
+        config
+            .egress
+            .grants
+            .push(String::from("api.anthropic.com:443"));
+        assert_eq!(
+            ask(&config, Some("https://elsewhere.example/v1")),
+            refused(ActionRefusal::BadRequest),
+            "it moved since the owner was shown it"
+        );
+        let (result, outcome) = ask(&config, there);
+        assert_eq!(outcome, ApiOutcome::Served, "{result:?}");
+        assert!(
+            matches!(&result, UiActionResult::Model { model } if model.server.as_deref() == Some("anthropic")),
+            "{result:?}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

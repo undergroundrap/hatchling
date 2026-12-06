@@ -432,7 +432,11 @@ mod tests {
                 ApiRequest::SetModelReasoning,
             ),
             (
-                action(UiAction::SwitchModelServer { other: true }),
+                action(UiAction::SwitchModelServer {
+                    other: true,
+                    server: None,
+                    endpoint: None,
+                }),
                 ApiRequest::SwitchModelServer,
             ),
             (action(UiAction::ReadFeed {}), ApiRequest::ReadFeed),

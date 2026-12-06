@@ -122,7 +122,16 @@ The service's settings hold two servers: the one in use (`HATCHLING_SCHEDULER_MO
 
 `endpoint` and `model` are needed. `api` is `chat-completions` (the default), `messages` or `responses`; `reasoning` is as `HATCHLING_SCHEDULER_MODEL_REASONING` takes it; `context_window` is at least 8192. A file names no key: the vault keeps each server's key under its host, as `secret add --for <host:port>` puts it there, and egress must allow and grant the host, for runs and the chat (`hatchling-broker doctor` says so when it doesn't). Only the operator may set one up: the directory and each file must be root's, readable by all (each of the service's processes reads them, under its own user) and writable by no one else, say `0755` and `0644`. Every file in the directory must be a server, so keep editors' backups elsewhere. They're read when the service starts, so restart it after a change; a file that's wrong stops the start, naming the file and the field.
 
-The app's switch doesn't name a server yet: it goes between the first server and `other`, or with no `other`, the first file by name. Each run reaches only its own model's server, of all of them.
+The owner switches between them all in Settings, under General, Model, which lists every server set up and asks before a switch sends their words somewhere new. Or from a terminal, as themselves:
+
+```bash
+hatchling-broker models                 # every server, by name, the one in use marked
+hatchling-broker models use anthropic   # says where your words would go; type yes
+```
+
+`use` switches from your next message, and `first` goes back to the server Hatchling was installed with. A server the operator moved after you were shown it isn't switched to: list them again, and look before you switch.
+
+Each run reaches only its own model's server, of all of them.
 
 ## OpenRouter example, by hand
 

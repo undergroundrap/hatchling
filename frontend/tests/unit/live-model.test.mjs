@@ -40,13 +40,17 @@ const surface = answers => {
     return { client, live, changes: () => changes };
 };
 test('the broker\'s word reads in the app\'s, each part absent as none', () => {
-    assert.deepEqual(modelOf({ ...WIRE, chosen: 'gemma4:12b' }), { endpoint: 'http://localhost:11434/v1', configured: 'qwen3.5:9b', chosen: 'gemma4:12b', available: ['gemma4:12b', 'qwen3.5:9b'], window: 32768, size: 6600000000, onCpu: 0, other: null, switched: false, reasoningConfigured: 'provider-default', reasoningChosen: null });
-    assert.deepEqual(modelOf({}), { endpoint: null, configured: null, chosen: null, available: null, window: null, size: null, onCpu: null, other: null, switched: false, reasoningConfigured: 'provider-default', reasoningChosen: null });
+    assert.deepEqual(modelOf({ ...WIRE, chosen: 'gemma4:12b' }), { endpoint: 'http://localhost:11434/v1', configured: 'qwen3.5:9b', chosen: 'gemma4:12b', available: ['gemma4:12b', 'qwen3.5:9b'], window: 32768, size: 6600000000, onCpu: 0, other: null, switched: false, servers: [], server: null, reasoningConfigured: 'provider-default', reasoningChosen: null });
+    assert.deepEqual(modelOf({}), { endpoint: null, configured: null, chosen: null, available: null, window: null, size: null, onCpu: null, other: null, switched: false, servers: [], server: null, reasoningConfigured: 'provider-default', reasoningChosen: null });
     const thinking = modelOf({ reasoning_configured: 'disabled', reasoning_chosen: 'high' });
     assert.deepEqual([thinking.reasoningConfigured, thinking.reasoningChosen], ['disabled', 'high']);
-    assert.deepEqual(modelOf({ other: { endpoint: 'https://openrouter.ai/api/v1', name: 'n' }, switched: true }).other, { endpoint: 'https://openrouter.ai/api/v1', name: 'n' });
+    assert.deepEqual(modelOf({ other: { endpoint: 'https://openrouter.ai/api/v1', name: 'n' }, switched: true }).other, { label: null, endpoint: 'https://openrouter.ai/api/v1', name: 'n' });
+    // Every server, by its name, and the one in use (WO-066).
+    const listed = modelOf({ servers: [{ label: 'first', endpoint: 'http://localhost:11434/v1', name: 'qwen3.5:9b' }, { label: 'anthropic' }], server: 'anthropic' });
+    assert.deepEqual(listed.servers, [{ label: 'first', endpoint: 'http://localhost:11434/v1', name: 'qwen3.5:9b' }, { label: 'anthropic', endpoint: null, name: null }]);
+    assert.equal(listed.server, 'anthropic');
     assert.equal(modelOf({ switched: true }).switched, true);
-    assert.deepEqual(modelOf({ other: {} }).other, { endpoint: null, name: null });
+    assert.deepEqual(modelOf({ other: {} }).other, { label: null, endpoint: null, name: null });
 });
 test('the model is read once each time the connection opens, and on refresh', async () => {
     const { client, live, changes } = surface([model(WIRE), model({ ...WIRE, window: 65536 }), { kind: 'failed', detail: 'Not connected.' }, refused('not_granted'), { kind: 'answered', result: { result: 'usage', usage: {} } }]);
@@ -99,24 +103,36 @@ test('the section says the model in use, where it came from, and how it fits', (
     assert.equal(fitLine({ ...view, window: null, size: null, onCpu: null }), 'Its window is known once the model has loaded.');
     assert.equal(fitLine({ ...view, onCpu: null }), 'A 32,768-token window.');
 });
-test('a switch to the other server is answered with the model as it stands, and says where it answers', async () => {
+test('a switch is answered with the model as it stands, and says where it answers', async () => {
     const hosted = { endpoint: 'https://openrouter.ai/api/v1', configured: 'nemotron', other: { endpoint: 'http://localhost:11434/v1', name: 'qwen3.5:9b' }, switched: true };
     const { client, live, changes } = surface([model(hosted), model(WIRE), model({})]);
-    assert.deepEqual(await live.switchServer(true), { ok: true, message: 'Hatchling uses nemotron, hosted at openrouter.ai, from your next message.' });
+    assert.deepEqual(await live.switchServer('other', 'https://openrouter.ai/api/v1'), { ok: true, message: 'Hatchling uses nemotron, hosted at openrouter.ai, from your next message.' });
     assert.equal(live.current().model.switched, true);
-    assert.deepEqual(await live.switchServer(false), { ok: true, message: 'Hatchling uses qwen3.5:9b, on this machine, from your next message.' });
-    assert.deepEqual(await live.switchServer(false), { ok: true, message: 'Hatchling uses the other model, on its server, from your next message.' });
-    assert.deepEqual(client.sent, [{ action: 'switch_model_server', other: true }, { action: 'switch_model_server', other: false }, { action: 'switch_model_server', other: false }]);
+    assert.deepEqual(await live.switchServer('first', 'http://localhost:11434/v1'), { ok: true, message: 'Hatchling uses qwen3.5:9b, on this machine, from your next message.' });
+    assert.deepEqual(await live.switchServer('first', null), { ok: true, message: 'Hatchling uses the other model, on its server, from your next message.' });
     assert.equal(changes(), 3);
+    // Each by its name, with where the owner was told it answers when there's somewhere.
+    assert.deepEqual(client.sent, [
+        { action: 'switch_model_server', other: true, server: 'other', endpoint: 'https://openrouter.ai/api/v1' },
+        { action: 'switch_model_server', other: false, server: 'first', endpoint: 'http://localhost:11434/v1' },
+        { action: 'switch_model_server', other: false, server: 'first' },
+    ]);
+});
+test('a switch to a server by its name sends the name, and where it was shown', async () => {
+    const named = { endpoint: 'https://api.anthropic.com/v1', configured: 'claude-opus-5-5', switched: true, server: 'anthropic', servers: [{ label: 'first' }, { label: 'anthropic' }] };
+    const { client, live } = surface([model(named)]);
+    assert.deepEqual(await live.switchServer('anthropic', 'https://api.anthropic.com/v1'), { ok: true, message: 'Hatchling uses claude-opus-5-5, hosted at api.anthropic.com, from your next message.' });
+    assert.equal(live.current().model.server, 'anthropic');
+    assert.deepEqual(client.sent, [{ action: 'switch_model_server', other: true, server: 'anthropic', endpoint: 'https://api.anthropic.com/v1' }]);
 });
 test('a switch refused says why, and changes nothing', async () => {
     const { live, changes } = surface([refused('bad_request'), refused('unavailable'), refused('not_granted'), refused('not_connected'), { kind: 'failed', detail: 'Not connected.' }, { kind: 'answered', result: { result: 'usage', usage: {} } }]);
-    assert.match((await live.switchServer(true)).message, /no other model set up/);
-    assert.match((await live.switchServer(true)).message, /doctor`, run as root, says which/);
-    assert.equal((await live.switchServer(true)).message, 'This connection may not switch the model.');
-    assert.equal((await live.switchServer(true)).message, 'Not connected.');
-    assert.deepEqual(await live.switchServer(true), { ok: false, message: 'Not connected.' });
-    assert.deepEqual(await live.switchServer(true), { ok: false, message: 'Hatchling answered with something else.' });
+    assert.match((await live.switchServer('other', null)).message, /isn’t set up to switch to, or it changed since you were shown it/);
+    assert.match((await live.switchServer('other', null)).message, /doctor`, run as root, says which/);
+    assert.equal((await live.switchServer('other', null)).message, 'This connection may not switch the model.');
+    assert.equal((await live.switchServer('other', null)).message, 'Not connected.');
+    assert.deepEqual(await live.switchServer('other', null), { ok: false, message: 'Not connected.' });
+    assert.deepEqual(await live.switchServer('other', null), { ok: false, message: 'Hatchling answered with something else.' });
     assert.deepEqual(live.current(), { kind: 'unread' });
     assert.equal(changes(), 0);
 });

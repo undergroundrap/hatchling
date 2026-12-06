@@ -151,7 +151,10 @@ pub use surfaces::{
 /// and `monthly_spend_micro_usd`, and what's spent's `cost_today_micro_usd`
 /// and `cost_month_micro_usd`.
 /// 34: a usage report's `limits_unread` and `spent_unread` (#1022).
-pub const UI_SCHEMA_VERSION: u16 = 34;
+/// 35: any number of model servers (WO-066 slice 5): the model's
+/// `servers` and the `server` in use, a server's `label`, and a switch's
+/// `server` and `endpoint`.
+pub const UI_SCHEMA_VERSION: u16 = 35;
 
 /// The incompatibility sentence when the frontend is newer than the
 /// backend. `{frontend}` and `{backend}` are replaced by the versions.
@@ -1317,6 +1320,15 @@ pub struct ModelState {
     /// endpoint and the configured model above are its.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub switched: bool,
+    /// Every server the operator set up, the first first, each by its
+    /// name: the owner may switch to any of them. Left out when there's
+    /// one, or none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub servers: Vec<ModelServer>,
+    /// The name of the server in use, one of [`ModelState::servers`]';
+    /// none when they're left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
     /// How hard the operator set the server in use to think (#877): what
     /// runs send unless the owner chose otherwise. Left out when it's the
     /// provider's default.
@@ -1339,6 +1351,11 @@ fn provider_default(reasoning: &crate::ModelReasoning) -> bool {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ModelServer {
+    /// The name the operator gave it: `first` for the one in the
+    /// service's settings, `other` for the other there, and a file's
+    /// name for one in their directory of servers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     /// The API's base URL.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub endpoint: Option<String>,
@@ -2512,13 +2529,23 @@ pub enum UiAction {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reasoning: Option<crate::ModelReasoning>,
     },
-    /// Switch to the other model's server the operator set up, or back to
+    /// Switch to another model's server the operator set up, or back to
     /// their first, from the next run on, answered with the model as it
     /// then stands: the owner's alone. Where the owner's words go changes,
     /// so the app asks them first.
     SwitchModelServer {
-        /// To the other server; false goes back to the first.
+        /// To the other server; false goes back to the first. Ignored
+        /// when `server` names one.
         other: bool,
+        /// The server to switch to, by its [`ModelServer::label`]: `first`
+        /// goes back to the first.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        server: Option<String>,
+        /// Where the owner was told `server` answers, its
+        /// [`ModelServer::endpoint`]: a server the operator has since moved
+        /// elsewhere is refused, so words go only where the owner agreed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        endpoint: Option<String>,
     },
     /// Read the posts on the owner's Feed page, the newest first: the
     /// owner's alone.
@@ -3314,7 +3341,7 @@ mod tests {
                 &expected,
             );
         }
-        assert_eq!(UI_SCHEMA_VERSION, 34);
+        assert_eq!(UI_SCHEMA_VERSION, 35);
     }
 
     /// A batch card's items on the wire (WO-055, v15): each memory's fields
@@ -5081,6 +5108,8 @@ mod tests {
                     on_cpu: Some(0),
                     other: None,
                     switched: false,
+                    servers: Vec::new(),
+                    server: None,
                     reasoning_configured: crate::ModelReasoning::Disabled,
                     reasoning_chosen: Some(crate::ModelReasoning::High),
                 },
@@ -5097,9 +5126,27 @@ mod tests {
                 "reasoning_chosen": "high",
             }}),
         );
+    }
+
+    /// The owner switches the model's server, by its name from v35
+    /// (WO-066), and the model says every server set up.
+    #[test]
+    fn the_models_server_is_switched_and_listed() {
         pinned(
-            &UiAction::SwitchModelServer { other: true },
+            &UiAction::SwitchModelServer {
+                other: true,
+                server: None,
+                endpoint: None,
+            },
             &json!({"action": "switch_model_server", "other": true}),
+        );
+        pinned(
+            &UiAction::SwitchModelServer {
+                other: true,
+                server: Some(s("anthropic")),
+                endpoint: Some(s("https://api.anthropic.com/v1")),
+            },
+            &json!({"action": "switch_model_server", "other": true, "server": "anthropic", "endpoint": "https://api.anthropic.com/v1"}),
         );
         pinned(
             &UiActionResult::Model {
@@ -5107,18 +5154,37 @@ mod tests {
                     endpoint: Some(s("https://openrouter.ai/api/v1")),
                     configured: Some(s("nvidia/nemotron-3-ultra-550b-a55b:free")),
                     other: Some(ModelServer {
+                        label: Some(s("first")),
                         endpoint: Some(s("http://localhost:11434/v1")),
                         name: Some(s("qwen3.5:9b")),
                     }),
                     switched: true,
+                    servers: vec![
+                        ModelServer {
+                            label: Some(s("first")),
+                            endpoint: Some(s("http://localhost:11434/v1")),
+                            name: Some(s("qwen3.5:9b")),
+                        },
+                        ModelServer {
+                            label: Some(s("other")),
+                            endpoint: Some(s("https://openrouter.ai/api/v1")),
+                            name: Some(s("nvidia/nemotron-3-ultra-550b-a55b:free")),
+                        },
+                    ],
+                    server: Some(s("other")),
                     ..ModelState::default()
                 },
             },
             &json!({"result": "model", "model": {
                 "endpoint": "https://openrouter.ai/api/v1",
                 "configured": "nvidia/nemotron-3-ultra-550b-a55b:free",
-                "other": {"endpoint": "http://localhost:11434/v1", "name": "qwen3.5:9b"},
+                "other": {"label": "first", "endpoint": "http://localhost:11434/v1", "name": "qwen3.5:9b"},
                 "switched": true,
+                "servers": [
+                    {"label": "first", "endpoint": "http://localhost:11434/v1", "name": "qwen3.5:9b"},
+                    {"label": "other", "endpoint": "https://openrouter.ai/api/v1", "name": "nvidia/nemotron-3-ultra-550b-a55b:free"},
+                ],
+                "server": "other",
             }}),
         );
         pinned(

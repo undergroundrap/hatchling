@@ -3650,6 +3650,12 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                     "null"
                 ]
             },
+            "label": {
+                "type": [
+                    "string",
+                    "null"
+                ]
+            },
             "name": {
                 "type": [
                     "string",
@@ -3717,6 +3723,18 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             },
             "reasoning_configured": {
                 "$ref": "#/$defs/ModelReasoning"
+            },
+            "server": {
+                "type": [
+                    "string",
+                    "null"
+                ]
+            },
+            "servers": {
+                "items": {
+                    "$ref": "#/$defs/ModelServer"
+                },
+                "type": "array"
             },
             "size": {
                 "minimum": 0,
@@ -7362,8 +7380,20 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                         "const": "switch_model_server",
                         "type": "string"
                     },
+                    "endpoint": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    },
                     "other": {
                         "type": "boolean"
+                    },
+                    "server": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
                     }
                 },
                 "required": [
