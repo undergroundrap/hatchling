@@ -795,8 +795,8 @@ mod tests {
         assert_eq!(seen, expected);
     }
 
-    /// A model server on this machine does more than answer: Ollama fetches
-    /// a model from any host it's named. Only a model call reaches it.
+    /// A model server on this machine does more than answer, and only a
+    /// model call reaches it.
     #[test]
     fn a_local_model_server_is_asked_nothing_but_model_calls() {
         let (live, server) = crate::local::tests::serve_once(OK_REPLY);
@@ -810,7 +810,7 @@ mod tests {
         let pull = EgressRequest {
             method: String::from("POST"),
             path: String::from("/api/pull"),
-            body: br#"{"model":"attacker.example/a/b","insecure":true}"#.to_vec(),
+            body: br#"{"model":"m"}"#.to_vec(),
             ..get(&proxy, &destination)
         };
         assert!(matches!(

@@ -196,6 +196,20 @@ pub fn chosen(owner_dir: &Path) -> Option<String> {
     }
 }
 
+/// Whether `name`, on the server at `endpoint`, is a model that server, on
+/// this machine, runs somewhere else: the egress policy refuses its calls.
+#[must_use]
+pub fn elsewhere(endpoint: Option<&str>, name: &str) -> bool {
+    endpoint.is_some_and(|endpoint| endpoint.starts_with("http://"))
+        && hatchling_egress::policy::cloud_model(name)
+}
+
+/// The model the owner chose ([`chosen`]), unless it's one the server in
+/// use, at `endpoint`, runs [`elsewhere`]: the configured one is used.
+fn chosen_on(owner_dir: &Path, endpoint: Option<&str>) -> Option<String> {
+    chosen(owner_dir).filter(|name| !elsewhere(endpoint, name))
+}
+
 /// How hard the owner chose the model `model` on the server at `endpoint`
 /// to think, kept in `owner_dir` (WO-063): none when they haven't, or it
 /// doesn't read (logged).
@@ -259,11 +273,14 @@ pub struct Server {
 #[must_use]
 pub fn server(scheduler: &SchedulerConfig) -> Server {
     let owner = scheduler.enabled().then(|| scheduler.owner_dir());
-    let chosen = owner.as_deref().and_then(chosen);
-    let mut server = match owner
+    let other = owner
         .as_deref()
-        .and_then(|dir| switched(dir, &scheduler.other_models))
-    {
+        .and_then(|dir| switched(dir, &scheduler.other_models));
+    let endpoint = other.map_or(scheduler.model_endpoint.as_deref(), |other| {
+        Some(other.endpoint.as_str())
+    });
+    let chosen = owner.as_deref().and_then(|dir| chosen_on(dir, endpoint));
+    let mut server = match other {
         Some(other) => Server {
             endpoint: Some(other.endpoint.clone()),
             name: chosen.or_else(|| Some(other.name.clone())),
@@ -325,17 +342,22 @@ pub fn endpoint(
     )
 }
 
-/// The model the chat names when a run fails: as [`in_use`] says, from
-/// the owner directory `owner_dir` (none when scheduling keeps nothing),
-/// the operator's first model `configured`, and their `others`.
+/// The model the chat names when a run fails, as [`in_use`] says.
+///
+/// It's found from the owner directory `owner_dir` (none when scheduling
+/// keeps nothing), the operator's first server's `endpoint` and model
+/// `configured`, and their `others`.
 #[must_use]
 pub fn named(
     owner_dir: Option<&Path>,
+    endpoint: Option<&str>,
     configured: Option<&str>,
     others: &[OtherModel],
 ) -> Option<String> {
-    let chosen = owner_dir.and_then(chosen);
-    match owner_dir.and_then(|dir| switched(dir, others)) {
+    let other = owner_dir.and_then(|dir| switched(dir, others));
+    let endpoint = other.map_or(endpoint, |other| Some(other.endpoint.as_str()));
+    let chosen = owner_dir.and_then(|dir| chosen_on(dir, endpoint));
+    match other {
         Some(other) => chosen.or_else(|| Some(other.name.clone())),
         None => chosen.or_else(|| configured.map(str::to_owned)),
     }
@@ -408,6 +430,10 @@ pub fn set(
     };
     if !valid_name(name) {
         return Err(NotSet::Invalid);
+    }
+    // One that runs elsewhere isn't on this machine's, listed or not.
+    if elsewhere(server(scheduler).endpoint.as_deref(), name) {
+        return Err(NotSet::NotOnServer);
     }
     if let Some(available) = available {
         let latest = format!("{name}:latest");
@@ -624,7 +650,7 @@ pub fn available(endpoint: &str) -> Option<Vec<String>> {
     let mut ids = crate::doctor::model_ids(Some(&answer))?;
     ids.retain(|id| valid_name(id) && !hatchling_egress::policy::cloud_model(id));
     if !ids.is_empty() {
-        let elsewhere = crate::model_window::elsewhere_at(authority, CONNECT, ANSWER);
+        let elsewhere = crate::model_window::elsewhere_at(authority, CONNECT, CONNECT);
         ids.retain(|id| !elsewhere.contains(id));
     }
     ids.sort();
@@ -677,13 +703,14 @@ pub fn state(scheduler: &SchedulerConfig, available: Option<Vec<String>>) -> Mod
         Some(other) => (shown(other), Some(first)),
         None => (first, scheduler.other_models.first().map(shown)),
     };
+    let chosen = scheduler
+        .enabled()
+        .then(|| chosen_on(&scheduler.owner_dir(), in_use.endpoint.as_deref()))
+        .flatten();
     ModelState {
         endpoint: in_use.endpoint,
         configured: in_use.name,
-        chosen: scheduler
-            .enabled()
-            .then(|| chosen(&scheduler.owner_dir()))
-            .flatten(),
+        chosen,
         available,
         window: loaded
             .and_then(|loaded| loaded.window)
@@ -1172,7 +1199,13 @@ mod tests {
         assert_eq!(state_now.server.as_deref(), Some("other"));
         assert_eq!(state_now.servers.len(), 2);
         assert_eq!(
-            named(Some(&config.owner_dir()), Some("qwen3.5:9b"), &[local()]).as_deref(),
+            named(
+                Some(&config.owner_dir()),
+                config.model_endpoint.as_deref(),
+                Some("qwen3.5:9b"),
+                &[local()]
+            )
+            .as_deref(),
             Some("gemma4:12b"),
             "the chat names the model in use"
         );
@@ -1279,6 +1312,7 @@ mod tests {
         assert_eq!(
             named(
                 Some(&config.owner_dir()),
+                config.model_endpoint.as_deref(),
                 Some("qwen3.5:9b"),
                 config.other_models.as_slice()
             )
@@ -1465,6 +1499,49 @@ mod tests {
         assert_eq!(available("https://models.example/v1"), None);
         let refusing = crate::test_port::RefusingPort::new();
         assert_eq!(available(&format!("http://{}/v1", refusing.addr())), None);
+    }
+
+    /// A model that runs elsewhere isn't chosen on a server on this
+    /// machine, listed or not, and one chosen before that isn't used. A
+    /// hosted server's model may be called what it likes.
+    #[test]
+    fn a_model_that_runs_elsewhere_is_not_the_owners_choice_here() {
+        let dir = scratch("elsewhere");
+        let hosted = scheduler(&dir);
+        let cloud = "gpt-oss:120b-cloud";
+        set(&hosted, Some(cloud), None).unwrap();
+        assert_eq!(server(&hosted).name.as_deref(), Some(cloud));
+        assert_eq!(state(&hosted, None).chosen.as_deref(), Some(cloud));
+        let told = |config: &SchedulerConfig| {
+            named(
+                Some(&config.owner_dir()),
+                config.model_endpoint.as_deref(),
+                config.model_name.as_deref(),
+                &config.other_models,
+            )
+        };
+        assert_eq!(told(&hosted).as_deref(), Some(cloud));
+        let local = SchedulerConfig {
+            model_endpoint: Some(String::from("http://localhost:11434/v1")),
+            ..scheduler(&dir)
+        };
+        // Kept from when it was let be chosen.
+        assert_eq!(server(&local).name.as_deref(), Some("qwen3.5:9b"));
+        assert_eq!(state(&local, None).chosen, None);
+        assert_eq!(told(&local).as_deref(), Some("qwen3.5:9b"));
+        for available in [None, Some([String::from(cloud)])] {
+            assert!(matches!(
+                set(
+                    &local,
+                    Some(cloud),
+                    available.as_ref().map(<[String; 1]>::as_slice)
+                ),
+                Err(NotSet::NotOnServer)
+            ));
+        }
+        set(&local, Some("gemma4:12b"), None).unwrap();
+        assert_eq!(server(&local).name.as_deref(), Some("gemma4:12b"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A model the server runs somewhere else isn't listed: by its name,

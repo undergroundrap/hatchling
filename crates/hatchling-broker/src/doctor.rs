@@ -154,9 +154,7 @@ pub fn doctor_main(args: &[String]) -> ExitCode {
         ("model", {
             let endpoint = lookup(env::HATCHLING_SCHEDULER_MODEL_ENDPOINT.name);
             let name = lookup(env::HATCHLING_SCHEDULER_MODEL_NAME.name);
-            let found = check_model(endpoint.as_deref(), name.as_deref());
-            let found = kept_here(found, endpoint.as_deref(), name.as_deref());
-            with_window(found, endpoint.as_deref(), name.as_deref())
+            model_said(endpoint.as_deref(), name.as_deref())
         }),
         ("other model", check_other(&lookup)),
         ("model servers", check_servers(&lookup)),
@@ -1845,6 +1843,13 @@ pub fn plain_http(endpoint: &str) -> Option<(&str, &str)> {
         .strip_prefix("http://")
         .map(|rest| rest.split_once('/').unwrap_or((rest, "")))
         .filter(|(authority, _)| !authority.is_empty() && !authority.contains('@'))
+}
+
+/// All that's found of the model `name` on the server at `endpoint`: that
+/// it's there, that it runs here, and its window and how it fits.
+fn model_said(endpoint: Option<&str>, name: Option<&str>) -> Finding {
+    let found = check_model(endpoint, name);
+    with_window(kept_here(found, endpoint, name), endpoint, name)
 }
 
 /// What's wrong with `name`, a model the server at `endpoint`, on this
@@ -3690,6 +3695,13 @@ interpreter /init
                 assert!(problem(found).0.starts_with(&start));
             }
         }
+        // As doctor says it: found, and then found to run elsewhere.
+        let (address, served) =
+            answering(vec![String::from(MODELS), tags("llama3.2:latest", remote)]);
+        let endpoint = format!("http://{address}/v1");
+        let (what, _) = problem(model_said(Some(&endpoint), Some("llama3.2")));
+        served.join().unwrap();
+        assert!(what.contains("doesn't run on this machine"), "{what}");
         // A hosted model, or one already wrong, isn't asked about.
         let hosted = Finding::Fine(String::from("hosted"));
         assert_eq!(

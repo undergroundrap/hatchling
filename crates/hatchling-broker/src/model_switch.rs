@@ -948,14 +948,20 @@ fn forget(dir: &Path, name: &str, owners: &[u32]) -> bool {
         .is_ok_and(|removed| removed)
 }
 
+/// How long the server is given to say which models it runs elsewhere.
+const ASK: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// Whether the local server `target` names has its model: before
 /// anything changes, a model it hasn't, or runs somewhere else, is refused.
 pub(crate) fn has_model(target: &Target) -> Result<(), String> {
-    if hatchling_egress::policy::cloud_model(&target.model) {
-        return Err(format!(
+    let away = || {
+        Err(format!(
             "{} doesn't run on this machine: the server at {} sends what it's asked to another. Choose a model that runs here, or a hosted one with use-hosted; nothing was changed",
             target.model, target.endpoint
-        ));
+        ))
+    };
+    if hatchling_egress::policy::cloud_model(&target.model) {
+        return away();
     }
     let models = crate::model_choice::available(&target.endpoint).ok_or_else(|| {
         format!(
@@ -964,8 +970,15 @@ pub(crate) fn has_model(target: &Target) -> Result<(), String> {
         )
     })?;
     let latest = format!("{}:latest", target.model);
-    if models.iter().any(|id| *id == target.model || *id == latest) {
+    let is_it = |id: &String| *id == target.model || *id == latest;
+    if models.iter().any(is_it) {
         return Ok(());
+    }
+    let elsewhere = crate::doctor::plain_http(&target.endpoint)
+        .map(|(authority, _)| crate::model_window::elsewhere_at(authority, ASK, ASK))
+        .unwrap_or_default();
+    if elsewhere.iter().any(is_it) {
+        return away();
     }
     Err(format!(
         "the server at {} has no model {}: fetch it first (for Ollama, `ollama pull {}`); nothing was changed",
@@ -1816,6 +1829,16 @@ mod tests {
             why.starts_with("gpt-oss:120b-cloud doesn't run on this machine"),
             "{why}"
         );
+        // Called something else here: by what the server says of it.
+        let list = "HTTP/1.0 200 OK\r\n\r\n{\"data\":[{\"id\":\"mine:latest\"}]}";
+        let tags = "HTTP/1.0 200 OK\r\n\r\n{\"models\":[{\"name\":\"mine:latest\",\"remote_host\":\"h\"}]}";
+        let (address, served) =
+            crate::model_window::answering([list, tags, tags].map(String::from).to_vec());
+        let mut alias = target(USE_LOCAL, &["--model", "mine"]).unwrap();
+        alias.endpoint = format!("http://{address}/v1");
+        let why = switch_with(&alias, &path, &steps, &mut Vec::new()).unwrap_err();
+        served.join().unwrap();
+        assert!(why.starts_with("mine doesn't run on this machine"), "{why}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
         let _ = std::fs::remove_dir_all(&dir);
     }

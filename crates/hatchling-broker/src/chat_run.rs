@@ -712,6 +712,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
                     let reached = self.reached(now);
                     let model = crate::model_choice::named(
                         self.choice.as_deref(),
+                        self.endpoint.as_deref(),
                         self.model.as_deref(),
                         &self.others,
                     );
