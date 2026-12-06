@@ -32,11 +32,11 @@ fn work_done_as_a_user_reaches_only_what_that_user_may() {
         );
         return;
     }
-    for (uid, gid) in [(0, OTHER), (OTHER, 0)] {
+    for (which, uid, gid) in [("root's uid", 0, OTHER), ("root's gid", OTHER, 0)] {
         let refused = hatchling_sys::as_user(uid, gid, DEADLINE, || 0).unwrap_err();
         assert!(
             refused.to_string().contains("couldn't become the user"),
-            "{uid}:{gid}: {refused}"
+            "{which}: {refused}"
         );
     }
 
