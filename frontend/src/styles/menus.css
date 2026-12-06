@@ -56,6 +56,15 @@
   height: var(--menu-icon-size);
   margin: 0;
 }
+.menu-popover > .menu-heading {
+  flex: 0 0 auto;
+  margin: 0;
+  padding: 4px 10px;
+  color: var(--muted);
+  text-align: left;
+  font-size: var(--text-xs);
+  line-height: calc(16px * var(--ui-scale, 1));
+}
 .menu-item-label { min-width: 0; flex: 1; overflow-wrap: anywhere; }
 .menu-popover > .button > kbd {
   flex: 0 0 auto;

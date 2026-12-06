@@ -77,3 +77,43 @@ test('cancelling drops the waiting frame without drawing: the page drew, or is g
     clock.run();
     assert.equal(draws(), 1);
 });
+test('a change while something is pressed is drawn once it’s let go, after the click (#766)', () => {
+    const { clock, frame, draws } = setup();
+    frame.hold();
+    frame.soon();
+    frame.soon();
+    clock.run();
+    assert.equal(draws(), 0, 'what’s pressed isn’t replaced');
+    frame.release();
+    assert.equal(draws(), 0, 'the click comes first');
+    clock.run();
+    assert.equal(draws(), 1);
+    frame.release();
+    clock.run();
+    assert.equal(draws(), 1, 'with nothing waiting, letting go draws nothing');
+    frame.soon();
+    clock.run();
+    assert.equal(draws(), 2, 'the next change is drawn as any is');
+});
+test('a press puts off the draw already waiting for a frame', () => {
+    const { clock, frame, draws } = setup();
+    frame.soon();
+    frame.hold();
+    clock.run();
+    assert.equal(draws(), 0);
+    frame.release();
+    clock.run();
+    assert.equal(draws(), 1);
+});
+test('what waits for a release is drawn by a flush, and dropped by a cancel', () => {
+    const { clock, frame, draws } = setup();
+    frame.hold();
+    frame.soon();
+    frame.flush();
+    assert.equal(draws(), 1);
+    frame.soon();
+    frame.cancel();
+    frame.release();
+    clock.run();
+    assert.equal(draws(), 1);
+});
