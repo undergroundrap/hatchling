@@ -2370,13 +2370,14 @@ mod tests {
         let mut config = config();
         config.scheduler.model_endpoint = Some(String::from("http://localhost:11434/v1"));
         config.scheduler.model_name = Some(String::from("m"));
-        config.scheduler.other_model = Some(crate::config::OtherModel {
+        config.scheduler.other_models = vec![crate::config::OtherModel {
+            label: String::from("other"),
             endpoint: String::from("https://api.openai.com/v1"),
             name: String::from("o"),
             reasoning: hatchling_core::ModelReasoning::Disabled,
             api: hatchling_core::ModelApi::Responses,
             context_window: None,
-        });
+        }];
         let egress = |destination: &str| ScheduleGrant::Egress {
             destination: destination.to_owned(),
         };
@@ -2435,13 +2436,14 @@ mod tests {
     fn a_seat_reaches_the_server_it_was_resolved_on() {
         let mut config = config();
         config.scheduler.model_endpoint = Some(String::from("http://localhost:11434/v1"));
-        config.scheduler.other_model = Some(crate::config::OtherModel {
+        config.scheduler.other_models = vec![crate::config::OtherModel {
+            label: String::from("other"),
             endpoint: String::from("https://api.anthropic.com/v1"),
             name: String::from("o"),
             reasoning: hatchling_core::ModelReasoning::Disabled,
             api: hatchling_core::ModelApi::Messages,
             context_window: None,
-        });
+        }];
         config.egress.grants = vec![
             String::from("localhost:11434"),
             String::from("api.anthropic.com:443"),
@@ -2474,13 +2476,14 @@ mod tests {
         config.scheduler.root = root.join("schedules");
         config.scheduler.model_endpoint = Some(String::from("http://localhost:11434/v1"));
         config.scheduler.model_name = Some(String::from("m"));
-        config.scheduler.other_model = Some(crate::config::OtherModel {
+        config.scheduler.other_models = vec![crate::config::OtherModel {
+            label: String::from("other"),
             endpoint: String::from("https://api.openai.com/v1"),
             name: String::from("o"),
             reasoning: hatchling_core::ModelReasoning::Disabled,
             api: hatchling_core::ModelApi::Responses,
             context_window: None,
-        });
+        }];
         assert!(config.scheduler.enabled());
         let request = request(vec![
             ScheduleGrant::Egress {

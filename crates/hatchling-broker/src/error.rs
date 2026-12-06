@@ -338,6 +338,17 @@ pub enum Error {
         reason: String,
     },
 
+    /// A model server's file is wrong, or open to another user (WO-066).
+    #[error("model server {}: {field}: {reason}", path.display())]
+    ModelServer {
+        /// The file, or its directory.
+        path: std::path::PathBuf,
+        /// The field that's wrong, or what of the file.
+        field: String,
+        /// Why.
+        reason: String,
+    },
+
     /// A harness manifest is wrong, or open to another user (WO-018).
     #[error("harness manifest {}: {field}: {reason}", path.display())]
     HarnessManifest {

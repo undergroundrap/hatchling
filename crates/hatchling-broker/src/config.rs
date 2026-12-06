@@ -223,26 +223,32 @@ pub struct SchedulerConfig {
     /// in a run's session too; empty with `HATCHLING_TRACE=off`, or with
     /// scheduling off, and nothing is kept.
     pub trace: PathBuf,
-    /// A second model's server the operator set up
-    /// (`HATCHLING_SCHEDULER_MODEL_OTHER_*`), that the owner may switch to
-    /// from the app ([`crate::model_choice`]); none when there's one.
-    /// A run's own session never has it: its model is already chosen.
-    pub other_model: Option<OtherModel>,
+    /// The other model servers the operator set up, that the owner may
+    /// switch to from the app ([`crate::model_choice`]): the second in the
+    /// service's settings (`HATCHLING_SCHEDULER_MODEL_OTHER_*`), then each
+    /// in `HATCHLING_SCHEDULER_MODEL_SERVERS` ([`crate::model_servers`]),
+    /// by name. None when there's only the first. A run's own session
+    /// never has them: its model is already chosen.
+    pub other_models: Vec<OtherModel>,
     /// A run's token budget: the input tokens its session's model calls
     /// may sum to, as their servers report them (WO-051). Set only on a
     /// run's own session; `None` everywhere else.
     pub run_tokens: Option<u64>,
 }
 
-/// A second model's server, as the operator set it up: one the owner may
+/// Another model's server, as the operator set it up: one the owner may
 /// switch to from the app, and back, with no file to edit and no restart.
 ///
-/// `use-hosted` and `use-local` write it: the server they switch from
-/// stays set up as this one. Where the owner's words go is the operator's
-/// to allow: the owner chooses between the two the operator set up, and
-/// no other.
+/// `use-hosted` and `use-local` write the second in the service's
+/// settings: the server they switch from stays set up as that one. Where
+/// the owner's words go is the operator's to allow: the owner chooses
+/// between the servers the operator set up, and no other.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OtherModel {
+    /// The name it goes by: [`crate::model_servers::OTHER`] for the second
+    /// in the service's settings, its file's for one in
+    /// `HATCHLING_SCHEDULER_MODEL_SERVERS`.
+    pub label: String,
     /// The API's base URL (`HATCHLING_SCHEDULER_MODEL_OTHER_ENDPOINT`).
     pub endpoint: String,
     /// The model's id on it (`HATCHLING_SCHEDULER_MODEL_OTHER_NAME`).
@@ -303,7 +309,7 @@ impl SchedulerConfig {
             library: PathBuf::new(),
             usage: PathBuf::new(),
             trace: PathBuf::new(),
-            other_model: None,
+            other_models: Vec::new(),
             run_tokens: None,
         }
     }
@@ -1179,7 +1185,10 @@ fn parse_stores(
     scheduler.model_context_window = get(env::HATCHLING_SCHEDULER_MODEL_CONTEXT_WINDOW.name)
         .map(|raw| parse_context_window(&raw))
         .transpose()?;
-    scheduler.other_model = parse_other_model(get)?;
+    scheduler.other_models = parse_other_model(get)?.into_iter().collect();
+    scheduler.other_models.extend(crate::model_servers::load(
+        get(env::HATCHLING_SCHEDULER_MODEL_SERVERS.name).as_deref(),
+    )?);
     let artifacts = parse_artifacts(get, vault_root, socket_dir)?;
     let spaces = parse_spaces(
         (
@@ -1527,7 +1536,7 @@ fn parse_scheduler(
         library: PathBuf::new(),
         usage,
         trace,
-        other_model: None,
+        other_models: Vec::new(),
         run_tokens: None,
     })
 }
@@ -2303,6 +2312,7 @@ fn parse_other_model(get: &impl Fn(&str) -> Option<String>) -> Result<Option<Oth
         .map(|raw| window_of(&raw, "HATCHLING_SCHEDULER_MODEL_OTHER_CONTEXT_WINDOW"))
         .transpose()?;
     Ok(Some(OtherModel {
+        label: String::from(crate::model_servers::OTHER),
         endpoint,
         name,
         reasoning,
@@ -2407,6 +2417,7 @@ mod tests {
             ])
             .unwrap(),
             Some(OtherModel {
+                label: String::from("other"),
                 endpoint: String::from("http://localhost:11434/v1"),
                 name: String::from("qwen3.5:9b"),
                 reasoning: hatchling_core::ModelReasoning::ProviderDefault,
@@ -2481,9 +2492,64 @@ mod tests {
         let (_, _, scheduler, _, _) =
             parse_stores(&lookup(&vars), Path::new("/srv/vault"), &socket).unwrap();
         assert_eq!(
-            scheduler.other_model.map(|other| other.name),
+            scheduler
+                .other_models
+                .first()
+                .map(|other| other.name.clone()),
             Some(String::from("qwen3.5:9b"))
         );
+    }
+
+    /// The servers in `HATCHLING_SCHEDULER_MODEL_SERVERS` follow the
+    /// other, by name; a wrong one refuses the settings.
+    #[test]
+    fn the_model_servers_follow_the_other() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let endpoint = (
+            "HATCHLING_SCHEDULER_MODEL_OTHER_ENDPOINT",
+            "http://localhost:11434/v1",
+        );
+        let name = ("HATCHLING_SCHEDULER_MODEL_OTHER_NAME", "qwen3.5:9b");
+        let socket: SocketPath = "/tmp/hatchling-test/broker.sock".parse().unwrap();
+        let dir =
+            std::env::temp_dir().join(format!("hatchling-config-servers-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let file = dir.join("anthropic.json");
+        std::fs::write(
+            &file,
+            r#"{"version": 1, "endpoint": "https://api.anthropic.com/v1", "model": "claude-opus-5-5", "api": "messages"}"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let servers = dir.to_str().unwrap();
+        let vars: HashMap<&str, &str> = [
+            endpoint,
+            name,
+            ("HATCHLING_SCHEDULER_MODEL_SERVERS", servers),
+        ]
+        .into_iter()
+        .collect();
+        let (_, _, scheduler, _, _) =
+            parse_stores(&lookup(&vars), Path::new("/srv/vault"), &socket).unwrap();
+        assert_eq!(
+            scheduler
+                .other_models
+                .iter()
+                .map(|other| (other.label.as_str(), other.api))
+                .collect::<Vec<_>>(),
+            [
+                ("other", hatchling_core::ModelApi::ChatCompletions),
+                ("anthropic", hatchling_core::ModelApi::Messages)
+            ]
+        );
+        std::fs::write(&file, "[]").unwrap();
+        assert!(matches!(
+            parse_stores(&lookup(&vars), Path::new("/srv/vault"), &socket),
+            Err(Error::ModelServer { .. })
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

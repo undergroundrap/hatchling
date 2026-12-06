@@ -339,9 +339,9 @@ pub struct Chat<R, K = ()> {
     /// Where the owner's choice of model is kept, when it is: named over
     /// the operator's ([`crate::model_choice`]).
     choice: Option<std::path::PathBuf>,
-    /// The operator's other model's server, the owner may switch to: its
-    /// model is named when they did.
-    other: Option<crate::config::OtherModel>,
+    /// The operator's other model servers, the owner may switch to: the
+    /// one's model is named when they did.
+    others: Vec<crate::config::OtherModel>,
     /// The operator's first model's window: with the other's, what the
     /// conversation is sized by (#595).
     window: Option<u32>,
@@ -419,7 +419,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
             keeps,
             model: None,
             choice: None,
-            other: None,
+            others: Vec::new(),
             window: None,
             endpoint: None,
             usage: None,
@@ -498,11 +498,11 @@ impl<R: Run, K: Keeps> Chat<R, K> {
         self
     }
 
-    /// The chat, naming `other`'s model when the owner switched to the
-    /// operator's other server.
+    /// The chat, naming the model of the one of `others` the owner
+    /// switched to, of the operator's other servers.
     #[must_use]
-    pub fn with_other(mut self, other: Option<crate::config::OtherModel>) -> Self {
-        self.other = other;
+    pub fn with_others(mut self, others: Vec<crate::config::OtherModel>) -> Self {
+        self.others = others;
         self
     }
 
@@ -529,7 +529,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
         Bounds::for_window(crate::model_choice::window(
             self.choice.as_deref(),
             self.window,
-            self.other.as_ref(),
+            &self.others,
         ))
     }
 
@@ -556,7 +556,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
             crate::model_choice::endpoint(
                 self.choice.as_deref(),
                 self.endpoint.as_deref(),
-                self.other.as_ref(),
+                &self.others,
             )
             .as_deref(),
         );
@@ -713,7 +713,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
                     let model = crate::model_choice::named(
                         self.choice.as_deref(),
                         self.model.as_deref(),
-                        self.other.as_ref(),
+                        &self.others,
                     );
                     let quiet = cell
                         .as_deref()
@@ -941,7 +941,7 @@ pub fn chat_forever<'scope, 'env>(
     let mut chat = Chat::resuming(grants, hub.conversation(), kept, keeps)
         .tainted(tainted)
         .with_model(config.scheduler.model_name.clone())
-        .with_other(config.scheduler.other_model.clone())
+        .with_others(config.scheduler.other_models.clone())
         .with_window(config.scheduler.model_context_window)
         .with_endpoint(config.scheduler.model_endpoint.clone())
         .with_choice(
