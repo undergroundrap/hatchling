@@ -3377,12 +3377,17 @@ data: {"type":"response.completed","sequence_number":4,"response":{"id":"resp_1"
             ..Call::default()
         };
         let text = serde_json::to_string(&call).unwrap();
-        for torn in [
+        // Each in a place of its own: a file made again at a path just
+        // emptied can get the inode it had, and be read as the same file.
+        for (at, torn) in [
             text.as_str(),
             text.get(..9).unwrap(),
             text.get(..1).unwrap(),
-        ] {
-            let dir = scratch("torn-again");
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let dir = scratch(&format!("torn-again-{at}"));
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(today(&dir), format!("{text}\n{torn}")).unwrap();
             append(&dir, &call).unwrap();
@@ -3397,11 +3402,14 @@ data: {"type":"response.completed","sequence_number":4,"response":{"id":"resp_1"
         }
         // A file that's all one torn line, and one whose torn line is
         // longer than the call's.
-        for torn in [
+        for (at, torn) in [
             text.get(..5).unwrap().to_owned(),
             "x".repeat(text.len() + 5),
-        ] {
-            let dir = scratch("torn-alone");
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let dir = scratch(&format!("torn-alone-{at}"));
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(today(&dir), &torn).unwrap();
             append(&dir, &call).unwrap();
