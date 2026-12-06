@@ -21,8 +21,14 @@
 //!   page charges that for models released from 2026-03-05, and a call to
 //!   one is priced so whatever its model's date ([`at_destination`]).
 //! - **A call the provider says ran at a dearer tier** than the standard
-//!   one (an account that runs at priority by default) is priced at its
-//!   dearest listed price, and marked so ([`dearest`]).
+//!   one (an account that runs at a dearer tier by default) is priced at
+//!   that tier ([`at_tier`]): `OpenAI`'s Fast (once named Priority) at 2x
+//!   its model's price, and its Ultrafast at 6x, its price from
+//!   2027-03-01 (3x before then, counted at 6x throughout). Any other
+//!   dearer tier, Anthropic's Priority Tier among them, is priced at its
+//!   provider's dearest listed price, `OpenAI`'s at 6x that, and marked
+//!   so. Anthropic's Priority Tier draws on a capacity commitment and
+//!   publishes no price of its own.
 //! - **Embeddings** are priced at their input price; they write nothing.
 //! - **Any other server** is priced at nothing: a local model, or one the
 //!   table can't know. Its tokens are still counted.
@@ -502,6 +508,42 @@ pub fn dearest(provider: Provider, used: &Used) -> Cost {
     Cost {
         micro_usd: charge(&rates, used),
         unlisted: true,
+    }
+}
+
+/// What `OpenAI`'s Fast tier costs, as a multiple of its standard
+/// price: 2x, on its pricing page as of 2026-12-05. It was named
+/// Priority before, and a reply is read as either.
+const FAST: u64 = 2;
+
+/// What `OpenAI`'s Ultrafast tier costs, as a multiple of its standard
+/// price: 3x through 2027-02-28 and 6x from 2027-03-01, on its pricing
+/// page as of 2026-12-05. Counted at 6x throughout, so a count kept now
+/// isn't below the bill once the price rises.
+const ULTRAFAST: u64 = 6;
+
+/// What `used` costs on `provider`'s `model`, as its server named it, for
+/// a reply that says it ran at `tier`, dearer than the standard one.
+///
+/// `OpenAI`'s `fast` or `priority` is [`FAST`] times its model's price,
+/// and its `ultrafast` [`ULTRAFAST`] times, each from the dearest for a
+/// model the table doesn't list. Any other tier is one this table doesn't
+/// know the price of: `OpenAI`'s is [`ULTRAFAST`] times its dearest, the
+/// most any of its tiers is known to cost, and any other provider's its
+/// dearest, marked unlisted. Anthropic's Priority Tier is billed against
+/// a capacity commitment and states no price, and none of its tiers is
+/// known to cost more than its dearest.
+#[must_use]
+pub fn at_tier(provider: Provider, model: &str, tier: &str, used: &Used) -> Cost {
+    let times = |cost: Cost, multiple: u64| Cost {
+        micro_usd: cost.micro_usd.saturating_mul(multiple),
+        ..cost
+    };
+    match (provider, tier) {
+        (Provider::OpenAi, "fast" | "priority") => times(priced(provider, model, used), FAST),
+        (Provider::OpenAi, "ultrafast") => times(priced(provider, model, used), ULTRAFAST),
+        (Provider::OpenAi, _) => times(dearest(provider, used), ULTRAFAST),
+        (Provider::Anthropic | Provider::OpenRouter, _) => dearest(provider, used),
     }
 }
 
