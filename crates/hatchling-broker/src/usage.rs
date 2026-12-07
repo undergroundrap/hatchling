@@ -795,8 +795,9 @@ const WROTE: [&str; 2] = ["completion_tokens", "output_tokens"];
 ///
 /// Each shape says them at an event's root, or in its `response` or its
 /// `message`. A count said again counts when it's more: a stream can't
-/// count itself down. What a reply says it wrote as it starts ([`STARTS`])
-/// isn't what it will have, nor `auto` the tier it ran at.
+/// count itself down. What a Messages reply says it wrote as it starts
+/// isn't what it will have, nor is any count of a Responses one
+/// ([`STARTS`]), nor `auto` the tier it ran at.
 fn said_in_events(body: &[u8], held: bool) -> Option<Value> {
     let mut said = serde_json::Map::new();
     let mut usage = serde_json::Map::new();
@@ -808,6 +809,8 @@ fn said_in_events(body: &[u8], held: bool) -> Option<Value> {
         else {
             continue;
         };
+        let kind = event.get("type").and_then(Value::as_str);
+        let starts = kind.is_some_and(|kind| STARTS.contains(&kind));
         let parts = [Some(&event), event.get("response"), event.get("message")];
         for part in parts.into_iter().flatten() {
             for key in ["model", "service_tier"] {
@@ -816,6 +819,7 @@ fn said_in_events(body: &[u8], held: bool) -> Option<Value> {
                 }
             }
             let counts = part.get("usage").and_then(Value::as_object);
+            let counts = counts.filter(|_| !starts);
             for (key, value) in counts.into_iter().flatten() {
                 let had = usage.get(key).unwrap_or(&Value::Null).as_f64();
                 let more = match (had, value.as_f64()) {
@@ -828,8 +832,7 @@ fn said_in_events(body: &[u8], held: bool) -> Option<Value> {
                 }
             }
         }
-        let kind = event.get("type").and_then(Value::as_str);
-        if kind.is_some_and(|kind| STARTS.contains(&kind)) {
+        if kind == Some("message_start") {
             usage.remove("output_tokens");
         }
     }
@@ -840,9 +843,8 @@ fn said_in_events(body: &[u8], held: bool) -> Option<Value> {
     })
 }
 
-/// The events a streamed reply starts with, before it has written.
-const STARTS: [&str; 4] = [
-    "message_start",
+/// The events a Responses stream starts with, before it has counted.
+const STARTS: [&str; 3] = [
     "response.created",
     "response.in_progress",
     "response.queued",
@@ -2398,6 +2400,10 @@ data: {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}
         let down = concat!(
             r#"data: {"type":"message_start","message":{"model":"claude-opus-5-5","usage":{"input_tokens":200,"cache_read_input_tokens":100,"output_tokens":1}}}"#,
             "\n\n",
+            r#"data: {"type":"message_delta","delta":{},"usage":{"output_tokens":5}}"#,
+            "
+
+",
             r#"data: {"type":"message_delta","delta":{},"usage":{"input_tokens":null,"cache_read_input_tokens":0,"output_tokens":7}}"#,
             "\n\n",
             r#"data: {"type":"error","error":{"type":"api_error","message":"x"}}"#,
@@ -2423,6 +2429,10 @@ data: {{"type":"response.failed","response":{{"model":"gpt-6-luna","service_tier
         assert_eq!(openai("{}", "null", zero, "null").1, Some(2));
         // Held to a most, so it's priced at the tier it says: Fast, twice.
         let held = r#"{"model":"gpt-6-luna","max_output_tokens":100000}"#;
+        assert_eq!(
+            openai(held, "null", zero, "null"),
+            openai(held, "null", "null", "null")
+        );
         let cost = |tier, end| openai(held, tier, "null", end).2.unwrap();
         let standard = cost(r#""default""#, "null");
         for (tier, end) in [("null", "null"), (r#""auto""#, "null")] {
