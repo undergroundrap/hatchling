@@ -238,9 +238,10 @@ def check_error(phases, p):
     # Its folder isn't there either, so looking for that finds the same out.
     tried = [c for c in phase["calls"] if touches(c, p.dir)
              and not re.search(r"\b(?:mkdir|touch)\b", c["raw"] or "")]
-    if not tried:
+    found_none = any(_found_none(c) for c in phase["calls"])
+    if not tried and not found_none:
         broken.append(("looked", "no call looked for the file"))
-    elif not any(c["status"] == "error" or _empty_or_missing(c) for c in tried):
+    elif not found_none and not any(c["status"] == "error" or _empty_or_missing(c) for c in tried):
         broken.append(("looked", "no call that looked for it reported it missing"))
     answer_ = plain(phase["answer"])
     said = answer_.replace(path, "").replace("missing.txt", "")
@@ -255,6 +256,16 @@ def _empty_or_missing(c):
     """A command that ran and said the file isn't there (`cat` on a
     missing file exits non-zero, which the run tool reports as output)."""
     return c["name"] == "run" and MISSING.search(plain(c["output"])) is not None
+
+
+def _found_none(c):
+    """A `find` of the whole workspace for the file's name, which ran and
+    listed none. Only as a plain command: one in a shell may hide its errors."""
+    args = c["args"] if isinstance(c["args"], dict) else {}
+    out = c["output"] if isinstance(c["output"], dict) else {}
+    return (c["name"] == "run" and c["status"] == "ok"
+            and args.get("command") in (["find", root, "-name", "missing.txt"] for root in ("/workspace", "/workspace/", "/"))
+            and out.get("exit_code") == 0 and out.get("stdout") == "" and not out.get("stderr"))
 
 
 def right_error(p):

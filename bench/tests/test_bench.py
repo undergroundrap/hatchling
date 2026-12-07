@@ -537,6 +537,27 @@ class Edges(unittest.TestCase):
                             status="ok", output={"stdout": "", "stderr": output, "exit_code": 2})
             self.assertEqual("looked" in self.check_after("conformance.error", change), broken, output)
 
+    def test_finding_no_file_of_that_name_is_looking(self):
+        # As a model did (2026-12-07), and what finds out less.
+        find = ["find", "/workspace", "-name", "missing.txt"]
+        none = {"stdout": "", "stderr": "", "exit_code": 0}
+        for command, output, broken in (
+            (find, none, False),
+            (find, {**none, "stdout": "/workspace/bench-41fc56/missing.txt"}, True),
+            (find, {**none, "exit_code": 1}, True),
+            (find, {**none, "stderr": "find: '/workspace/x': Permission denied"}, True),
+            (find, {}, True),
+            (["find", "/tmp", "-name", "missing.txt"], none, True),
+            (["find", "/workspace", "-maxdepth", "1", "-name", "missing.txt"], none, True),
+            (["find", "/workspace", "-name", "other.txt"], none, True),
+            (["sh", "-c", "find /workspace -name missing.txt 2>/dev/null"], none, True),
+        ):
+            def change(phases):
+                call = phases[-1]["calls"][0]
+                call.update(name="run", args={"command": command}, raw=json.dumps({"command": command}),
+                            status="ok", output=output)
+            self.assertEqual("looked" in self.check_after("conformance.error", change), broken, (command, output))
+
     def test_a_model_that_finishes_every_file_within_the_limit_passes(self):
         def finished(phases):
             phase = phases[-1]
