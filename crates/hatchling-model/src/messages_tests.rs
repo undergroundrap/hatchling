@@ -1009,6 +1009,28 @@ fn a_request_marks_three_cache_breakpoints() {
     );
 }
 
+/// The system prompt is marked, and what's told after it isn't: when the
+/// run started changes from run to run, and the prompt is read from the
+/// cache all the same.
+#[test]
+fn when_a_run_started_is_kept_out_of_the_cached_prompt() {
+    let asking = provider(Scripted::answering(stream(
+        &[said("Hi.")],
+        "end_turn",
+        &usage(),
+    )));
+    let mut history = opening();
+    history.insert(1, Message::System(String::from("06:31")));
+    asking.next_action(&history, &[tool("ls")]).unwrap();
+    assert_eq!(
+        asking.transport.last().get("system"),
+        Some(&json!([
+            {"type": "text", "text": "You are Hatchling.", "cache_control": {"type": "ephemeral"}},
+            {"type": "text", "text": "06:31"},
+        ]))
+    );
+}
+
 /// The probe doesn't ask a model that declined again.
 #[test]
 fn the_probe_takes_a_decline_as_final() {
