@@ -33,9 +33,10 @@ use crate::chat_stream::StreamError;
 /// Messages provider sends it.
 pub const ANTHROPIC_VERSION: &str = "2026-10-21";
 
-/// The most content blocks one streamed reply may carry: an index past
-/// it is a malformed stream, not an allocation the server chooses.
-pub const MAX_STREAMED_BLOCKS: usize = 128;
+/// The most content blocks one streamed reply may carry: more is a
+/// malformed stream, not an allocation the server chooses. Each tool call
+/// is one, and a model may make hundreds at once (#1057).
+pub const MAX_STREAMED_BLOCKS: usize = 512;
 
 /// How much of a provider's error, sent mid-stream, is said.
 const ERROR_SAID: usize = 300;
@@ -736,6 +737,7 @@ mod tests {
 
     #[test]
     fn too_many_blocks_is_bad() {
+        assert_eq!(MAX_STREAMED_BLOCKS, 512);
         let text = json!({"type": "text", "text": "x"});
         let mut events = vec![start()];
         for index in 0..=u64::try_from(MAX_STREAMED_BLOCKS).unwrap() {

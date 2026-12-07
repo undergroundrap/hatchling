@@ -596,6 +596,7 @@ fn a_stream_that_isnt_one_is_bad() {
 
 #[test]
 fn too_many_items_is_bad() {
+    assert_eq!(MAX_STREAMED_ITEMS, 512);
     let mut events = vec![created()];
     for index in 0..MAX_STREAMED_ITEMS {
         let index = u64::try_from(index).unwrap();
