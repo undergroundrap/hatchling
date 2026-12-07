@@ -2314,14 +2314,20 @@ data: {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}
         assert_eq!(read(past, FAILED).1, Some(MOST_WRITTEN));
         // Held to none, it's priced as a model off the list, at the dearest:
         // $10 a million in and $50 out. Two events; 27 bytes, so 9 tokens,
-        // and 36 bytes, so 12.
+        // and 52 bytes, so 18.
+        let misbound = r#"{"model":"a","max_tokens":"x","max_output_tokens":4}"#;
         assert_eq!(
             read(r#"{"model":"claude-opus-5-5"}"#, FAILED),
             (Some(9), Some(2), Some(90 + 100))
         );
         assert_eq!(
-            read(r#"{"model":"a","max_tokens":"x"}"#, "data: [DONE]\n\n"),
-            (Some(10), Some(0), Some(100))
+            read(
+                misbound,
+                "data: [DONE]
+
+"
+            ),
+            (Some(18), Some(0), Some(180))
         );
     }
 
