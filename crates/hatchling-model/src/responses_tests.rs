@@ -109,6 +109,20 @@ fn provider(transport: Scripted) -> ResponsesProvider<Scripted> {
     ResponsesProvider::new(config(None), transport).unwrap()
 }
 
+/// A provider for the server at `endpoint`.
+fn provider_at(endpoint: &str, transport: Scripted) -> ResponsesProvider<Scripted> {
+    let config = ProviderConfig {
+        endpoint: String::from(endpoint),
+        ..config(None)
+    };
+    ResponsesProvider::new(config, transport).unwrap()
+}
+
+/// The system prompt `text` as `OpenAI` is sent it.
+fn developer(text: &str) -> Value {
+    json!({"role": "developer", "content": text})
+}
+
 /// The item `item` as it's added, before its parts are streamed in.
 fn opened(item: &Value) -> Value {
     let mut opened = item.clone();
@@ -264,14 +278,7 @@ fn another_responses_server_is_asked_for_no_tier() {
         "https://openrouter.ai/api/v1",
         "https://api.openai.com:8443/v1",
     ] {
-        let other = ResponsesProvider::new(
-            ProviderConfig {
-                endpoint: String::from(endpoint),
-                ..config(None)
-            },
-            Scripted::answering(stream(&[message("Hi.")])),
-        )
-        .unwrap();
+        let other = provider_at(endpoint, Scripted::answering(stream(&[message("Hi.")])));
         other.next_action(&opening(), &[tool("ls")]).unwrap();
         assert_eq!(
             other.transport.last().get("service_tier"),
@@ -316,8 +323,10 @@ fn a_request_is_shaped_as_the_responses_api_takes_it() {
         request.body,
         json!({
             "model": "gpt-test",
-            "instructions": "You are Hatchling.",
-            "input": [{"role": "user", "content": "What's in the folder?"}],
+            "input": [
+                {"role": "developer", "content": "You are Hatchling."},
+                {"role": "user", "content": "What's in the folder?"},
+            ],
             "tools": [
                 {"type": "function", "name": "ls", "description": "The ls tool.",
                  "parameters": schema, "strict": false},
@@ -397,7 +406,10 @@ fn a_tool_call_turn_goes_back_as_it_came_with_its_outputs_by_id() {
         answer_of(asking.next_action(&history, &tools)).as_deref(),
         Some("Two files.")
     );
-    let mut expected = vec![json!({"role": "user", "content": "What's in the folder?"})];
+    let mut expected = vec![
+        developer("You are Hatchling."),
+        json!({"role": "user", "content": "What's in the folder?"}),
+    ];
     expected.extend(first);
     expected.push(output_of("call_a", "ls", true, &json!(["x", "y"])));
     expected.push(output_of("call_b", "cat", false, &json!("no such file")));
@@ -422,6 +434,7 @@ fn an_answer_goes_back_as_it_came() {
     assert_eq!(
         input,
         Some(json!([
+            developer("You are Hatchling."),
             {"role": "user", "content": "What's in the folder?"},
             reasoned("hmm"),
             message("Maybe."),
@@ -463,6 +476,7 @@ fn a_turn_it_did_not_answer_goes_as_the_loop_recorded_it() {
     assert_eq!(
         asking.transport.last().get("input"),
         Some(&json!([
+            developer("S"),
             {"role": "user", "content": "Earlier."},
             {"role": "assistant", "content": "Earlier answer."},
             {"role": "user", "content": "Now."},
@@ -712,7 +726,10 @@ fn a_whole_reply_is_read_for_how_it_ended_first() {
 fn openrouters_stream_is_read_and_its_unsealed_turn_goes_as_recorded() {
     const CALLS: &str = include_str!("fixtures/openrouter-responses-calls.sse");
     const ANSWER: &str = include_str!("fixtures/openrouter-responses-answer.sse");
-    let asking = provider(Scripted::new([Ok(CALLS.to_owned()), Ok(ANSWER.to_owned())]));
+    let asking = provider_at(
+        "https://openrouter.ai/api/v1",
+        Scripted::new([Ok(CALLS.to_owned()), Ok(ANSWER.to_owned())]),
+    );
     let tools = [tool("read_file")];
     let mut history = opening();
     let calls = calls_of(asking.next_action(&history, &tools));
@@ -782,25 +799,100 @@ fn a_turn_with_any_unsealed_reasoning_isnt_kept() {
 }
 
 /// The leading system messages are the instructions, joined by a blank
-/// line, an empty one left out; without one, there are none.
+/// line, an empty one left out; without one, there are none. `OpenAI` is
+/// sent the first, the system prompt, as the input's first message, where
+/// its models cache it.
 #[test]
 fn the_leading_system_messages_are_the_instructions() {
-    let asking = provider(Scripted::answering(stream(&[message("Hi.")])));
     let history = [
         Message::System(String::from("A.")),
         Message::System(String::new()),
         Message::System(String::from("B.")),
         Message::User(String::from("Hi?")),
     ];
-    asking.next_action(&history, &[]).unwrap();
-    assert_eq!(
-        asking.transport.last().get("instructions"),
-        Some(&json!("A.\n\nB."))
-    );
-    let bare = provider(Scripted::answering(stream(&[message("Hi.")])));
-    bare.next_action(history.get(3..).unwrap_or_default(), &[])
+    let sent = |endpoint: &str, history: &[Message]| {
+        let asking = provider_at(endpoint, Scripted::answering(stream(&[message("Hi.")])));
+        asking.next_action(history, &[]).unwrap();
+        let body = asking.transport.last();
+        (
+            body.get("instructions").cloned(),
+            body.get("input").cloned(),
+        )
+    };
+    let bare = history.get(3..).unwrap_or_default();
+    let asked = json!({"role": "user", "content": "Hi?"});
+    let alone = Some(json!([asked]));
+    for endpoint in ["https://api.openai.com/v1", "https://eu.api.openai.com/v1"] {
+        assert_eq!(
+            sent(endpoint, &history),
+            (Some(json!("B.")), Some(json!([developer("A."), asked]))),
+            "{endpoint}"
+        );
+        assert_eq!(sent(endpoint, bare), (None, alone.clone()), "{endpoint}");
+    }
+    for endpoint in [
+        "https://openrouter.ai/api/v1",
+        "https://api.openai.com:8443/v1",
+    ] {
+        assert_eq!(
+            sent(endpoint, &history),
+            (Some(json!("A.\n\nB.")), alone.clone()),
+            "{endpoint}"
+        );
+        assert_eq!(sent(endpoint, bare), (None, alone.clone()), "{endpoint}");
+    }
+}
+
+/// Two runs that differ only in when they started send `OpenAI` the same
+/// input and tools, so the second reads the first's from the cache.
+#[test]
+fn when_a_run_started_is_kept_out_of_what_openai_caches() {
+    let sent = |now: &str| {
+        let asking = provider(Scripted::answering(stream(&[message("Hi.")])));
+        let mut history = opening();
+        history.insert(1, Message::System(String::from(now)));
+        asking.next_action(&history, &[tool("ls")]).unwrap();
+        let mut body = asking.transport.last();
+        let instructions = body
+            .as_object_mut()
+            .and_then(|fields| fields.remove("instructions"));
+        (instructions, body)
+    };
+    let (early, late) = (sent("06:31"), sent("06:32"));
+    assert_eq!(early.0, Some(json!("06:31")));
+    assert_eq!(late.0, Some(json!("06:32")));
+    assert_eq!(early.1, late.1);
+}
+
+/// Each call of a run on `OpenAI` starts with the whole of the call before
+/// it, the system prompt first, so all of that is read from the cache.
+#[test]
+fn each_call_to_openai_starts_with_the_one_before_it() {
+    let asking = provider(Scripted::new([
+        Ok(listing()),
+        Ok(stream(&[message("Done.")])),
+    ]));
+    let history = after_tool_turn(&asking);
+    asking
+        .next_action(&history, &[tool("ls"), tool("cat")])
         .unwrap();
-    assert_eq!(bare.transport.last().get("instructions"), None);
+    let seen = asking.transport.seen();
+    let field = |index: usize, name: &str| {
+        seen.get(index)
+            .and_then(|request| request.body.get(name))
+            .cloned()
+    };
+    let input = |index| match field(index, "input") {
+        Some(Value::Array(items)) => items,
+        _ => Vec::new(),
+    };
+    let (first, second) = (input(0), input(1));
+    assert_eq!(first.first(), Some(&developer("You are Hatchling.")));
+    assert!(second.len() > first.len() && second.starts_with(&first));
+    // What else goes ahead of the conversation is the same each call.
+    for name in ["instructions", "tools", "reasoning", "model"] {
+        assert_eq!(field(0, name), field(1, name), "{name}");
+    }
 }
 
 /// A reply that isn't one, isn't finished, or whose items couldn't go back
@@ -1051,7 +1143,7 @@ fn a_kept_turn_goes_back_only_after_its_own_history_for_its_own_calls() {
         *text = String::from("Another request.");
     }
     asking.next_action(&history, &[tool("ls")]).unwrap();
-    assert_eq!(asking.transport.last().pointer("/input/1"), Some(&recorded));
+    assert_eq!(asking.transport.last().pointer("/input/2"), Some(&recorded));
     let other_calls = provider(Scripted::new([
         Ok(listing()),
         Ok(stream(&[message("Done.")])),
@@ -1067,11 +1159,11 @@ fn a_kept_turn_goes_back_only_after_its_own_history_for_its_own_calls() {
     });
     other_calls.next_action(&history, &[tool("ls")]).unwrap();
     assert_eq!(
-        other_calls.transport.last().pointer("/input/1/name"),
+        other_calls.transport.last().pointer("/input/2/name"),
         Some(&json!("cat"))
     );
     assert_eq!(
-        other_calls.transport.last().pointer("/input/1/call_id"),
+        other_calls.transport.last().pointer("/input/2/call_id"),
         Some(&json!("call_0_0"))
     );
 }
@@ -1104,7 +1196,7 @@ fn a_kept_turn_with_a_secret_in_it_goes_as_the_loop_recorded_it() {
     assert!(!body.to_string().contains("hunter2-secret"), "{body}");
     assert!(!body.to_string().contains("gAAAA-x"), "{body}");
     assert_eq!(
-        body.pointer("/input/1"),
+        body.pointer("/input/2"),
         Some(
             &json!({"type": "function_call", "call_id": "call_0_0", "name": "ls",
                      "arguments": "{}"})

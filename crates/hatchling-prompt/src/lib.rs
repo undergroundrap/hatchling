@@ -1078,8 +1078,8 @@ pub fn standing_file(name: &str, content: &str) -> String {
 }
 
 /// When the run started, as the broker stamped it on the owner's machine
-/// (`stamp`: the weekday, the date, the time and the timezone), for the end
-/// of the system prompt. Deterministic; no I/O.
+/// (`stamp`: the weekday, the date, the time and the timezone), told after
+/// the system prompt. Deterministic; no I/O.
 #[must_use]
 pub fn now_note(stamp: &str) -> String {
     format!(
