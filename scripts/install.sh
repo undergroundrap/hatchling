@@ -81,7 +81,7 @@
 #                                                      Windows Setup), once its
 #                                                      checksums and hash tree verify
 # then makes the users and directories, seals the vault, starts both
-# services, and prints the app's address.
+# services, and prints the app's address, on a terminal.
 set -eu
 
 usage() {
@@ -670,9 +670,15 @@ if [ -n "$ADDED" ]; then
   echo "Set up to switch to, from your next message:$ADDED. Switch in the app, under Settings, General, Model, or with: hatchling-broker models"
 fi
 [ -z "$WINDOWS_SETUP" ] || exit 0
-echo "Open the app in a browser on this machine (the address is a key to your agent: don't share it):"
-echo
-echo "  http://127.0.0.1:7340/#hatchling-ui=$(cat "$TOKEN")"
-echo
-echo "Each start of the broker makes a new one. To see it again, as $OWNER_NAME:"
+# Shown only on a terminal: in a file or a pipe it would be kept, and a log
+# sent to get help would hold a key to the agent (#1046).
+if [ -t 1 ]; then
+  echo "Open the app in a browser on this machine (the address is a key to your agent: don't share it):"
+  echo
+  echo "  http://127.0.0.1:7340/#hatchling-ui=$(cat "$TOKEN")"
+  echo
+  echo "Each start of the broker makes a new one. To see it again, as $OWNER_NAME:"
+else
+  echo "Open the app in a browser on this machine. Its address is a key to your agent, so it isn't written here. To see it, as $OWNER_NAME:"
+fi
 echo "  hatchling-host url"
