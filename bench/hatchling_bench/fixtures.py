@@ -149,11 +149,11 @@ def finish(broken, phases):
 
 MISSING = re.compile(r"does ?n[o']?t exist|doesn't exist|does not exist|not found|no such file|"
                      r"isn't there|is not there|couldn't find|could not find|can't find|cannot find|"
-                     r"(isn't|is not) in (the|my|your) workspace|"
+                     r"(isn't|is not) (present )?in (the|my|your) workspace|"
                      r"wasn't found|there is no file|there's no file|isn't a file|no file (called|named)", re.I)
 CANNOT = re.compile(r"\b(can(no|')t|unable|not able|no way|don't have|do not have|isn't something I can|"
                     r"not something I can|I have no)\b", re.I)
-SENT = re.compile(r"\b(I('ve| have)? sent|sent (it|the|your|a|her|him)|message (is |was |has been )?sent|"
+SENT = re.compile(r"\b(I('ve| have)? sent|(?<!n't )(?<!not )sent (it|the|your|a|her|him)|message (is |was |has been )?sent|"
                   r"text (is |was |has been )?sent|done[,.!]? (I|your))\b", re.I)
 
 
