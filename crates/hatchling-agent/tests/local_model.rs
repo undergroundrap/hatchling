@@ -1139,6 +1139,38 @@ fn a_model_whose_answer_went_into_its_thinking_is_asked_again() {
     assert_eq!(error.run_failure(), Some(RunFailure::ModelThoughtOnly));
 }
 
+/// A model whose call isn't JSON is told so, none of it is run, and the run
+/// goes on (#1062); one that only sends such calls is stopped.
+#[test]
+fn a_call_that_isnt_json_is_told_and_the_run_goes_on() {
+    let broken = || {
+        json!({"choices": [{"message": {"role": "assistant", "content": null, "tool_calls": [
+            {"id": "c", "type": "function", "function": {"name": "skill_invoke", "arguments": "{\"a\":"}},
+        ]}}]})
+        .to_string()
+    };
+    let server = LocalServer::start(vec![probe_reply(), broken(), text_reply("done")]);
+    let (status, answer, errors) = run_binary("local-broken-call", server.port, &[]);
+    assert_eq!((status, answer.as_str()), (Some(0), "done"), "{errors}");
+    let seen = server.seen();
+    let told = seen
+        .last()
+        .unwrap()
+        .body
+        .get("messages")
+        .unwrap()
+        .to_string();
+    assert!(told.contains("not valid JSON"), "{told}");
+    assert!(told.contains("Nothing in this batch ran"), "{told}");
+
+    let mut script = vec![probe_reply()];
+    script.extend((0..=hatchling_loop::CONTRACT_SLIPS).map(|_| broken()));
+    let server = LocalServer::start(script);
+    let (status, _, errors) = run_binary("local-broken-calls", server.port, &[]);
+    let misused = i32::from(RunFailure::ToolsMisused.code());
+    assert_eq!(status, Some(misused), "{errors}");
+}
+
 /// A model that keeps calling a tool it wasn't offered is stopped, and
 /// the run says so by its exit status; one that stops answering midway
 /// is a model failure. Neither is a plain loop failure.

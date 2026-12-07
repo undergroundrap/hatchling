@@ -457,9 +457,18 @@ impl<T: Transport> ChatCompletionsProvider<T> {
             };
             refusal = match Self::parse_response(&reply) {
                 Ok(ModelAction::ToolCalls(calls))
-                    if calls.iter().any(|call| call.name == PROBE_TOOL) =>
+                    if calls
+                        .iter()
+                        .any(|call| call.name == PROBE_TOOL && !call.arguments.is_string()) =>
                 {
                     return Ok(());
+                }
+                Ok(ModelAction::ToolCalls(calls))
+                    if calls.iter().any(|call| call.name == PROBE_TOOL) =>
+                {
+                    String::from(
+                        "it answered the capability probe without a usable tool call (its arguments aren't JSON)",
+                    )
                 }
                 Ok(ModelAction::ToolCalls(_)) => {
                     String::from("it answered the capability probe by calling another tool")
@@ -854,7 +863,7 @@ impl<T: Transport> ChatCompletionsProvider<T> {
                                 "type": "function",
                                 "function": {
                                     "name": call.name,
-                                    "arguments": call.arguments.to_string(),
+                                    "arguments": arguments_sent(&call.arguments),
                                 }
                             })
                         })
@@ -933,6 +942,10 @@ impl<T: Transport> ChatCompletionsProvider<T> {
     }
 
     /// Parses the dialect's tool calls into loop [`ToolCall`]s.
+    ///
+    /// A call whose arguments aren't JSON keeps them as the text they are,
+    /// which no tool takes: the loop runs nothing, and tells the model, as
+    /// for any arguments that don't fit (#1062).
     fn parse_tool_calls(calls: &[Value]) -> Result<Vec<ToolCall>, Error> {
         let bad = |reason: &str| Error::BadResponse {
             reason: reason.to_owned(),
@@ -959,8 +972,8 @@ impl<T: Transport> ChatCompletionsProvider<T> {
                     .get("arguments")
                     .and_then(Value::as_str)
                     .ok_or_else(|| bad("tool call arguments are not a string"))?;
-                let arguments: Value = serde_json::from_str(arguments_raw)
-                    .map_err(|_| bad("tool call arguments are not JSON"))?;
+                let arguments = serde_json::from_str(arguments_raw)
+                    .unwrap_or_else(|_| Value::String(arguments_raw.to_owned()));
                 Ok(ToolCall {
                     name: name.to_owned(),
                     arguments,
@@ -975,6 +988,17 @@ fn unstreamed(body: &mut Value) {
     if let Some(fields) = body.as_object_mut() {
         fields.remove("stream");
         fields.remove("stream_options");
+    }
+}
+
+/// A call's `arguments` as they're sent back: none for a call whose weren't
+/// an object, which ran nothing. Servers read them as an object's JSON, and
+/// may refuse the conversation otherwise (#1062).
+fn arguments_sent(arguments: &Value) -> String {
+    if arguments.is_object() {
+        arguments.to_string()
+    } else {
+        String::from("{}")
     }
 }
 
@@ -1714,6 +1738,54 @@ B."}),
         assert!(matches!(error, LoopError::ModelFailed(reason) if reason.contains("429")));
     }
 
+    /// A call whose arguments aren't JSON reaches the loop as text, which no
+    /// tool takes, and goes back to the server with none; a call with JSON
+    /// beside it, as it was (#1062).
+    #[test]
+    fn a_call_that_isnt_json_is_the_loops_to_refuse() {
+        let reply = json!({"choices": [{"message": {"role": "assistant", "tool_calls": [
+            {"id": "a", "type": "function", "function": {"name": "t", "arguments": "{\"a\":"}},
+            {"id": "b", "type": "function", "function": {"name": "t", "arguments": ""}},
+            {"id": "c", "type": "function", "function": {"name": "t", "arguments": "{\"a\":1}"}},
+        ]}}]});
+        let asked = provider(Canned::ok(&reply.to_string()));
+        let Ok(ModelAction::ToolCalls(calls)) =
+            asked.next_action(&[Message::User(String::from("hi"))], &no_tools())
+        else {
+            unreachable!("it called tools");
+        };
+        let arguments: Vec<&Value> = calls.iter().map(|call| &call.arguments).collect();
+        assert_eq!(arguments, [&json!("{\"a\":"), &json!(""), &json!({"a": 1})]);
+        let results = vec![ToolOutput::Err(String::from("not run")); 3];
+        let again = provider(Canned::ok(&text_reply("sorry")));
+        again
+            .next_action(&[Message::ToolUse { calls, results }], &no_tools())
+            .unwrap();
+        let seen = again.transport.seen().unwrap();
+        let body: Value = serde_json::from_slice(&seen.body).unwrap();
+        let sent: Vec<&str> = body
+            .pointer("/messages/0/tool_calls")
+            .and_then(Value::as_array)
+            .unwrap()
+            .iter()
+            .filter_map(|call| call.pointer("/function/arguments")?.as_str())
+            .collect();
+        assert_eq!(sent, ["{}", "{}", "{\"a\":1}"]);
+    }
+
+    /// Nor does one pass the capability probe.
+    #[test]
+    fn a_probe_answered_with_a_call_that_isnt_json_isnt_passed() {
+        let reply = json!({"choices": [{"message": {"role": "assistant", "tool_calls": [
+            {"id": "a", "type": "function", "function": {"name": PROBE_TOOL, "arguments": "{"}},
+        ]}}]});
+        let probed = provider(Canned::ok(&reply.to_string())).verify_capabilities();
+        assert!(
+            matches!(&probed, Err(Error::Incapable { reason }) if reason.contains("aren't JSON")),
+            "{probed:?}"
+        );
+    }
+
     #[test]
     fn malformed_responses_are_model_failed() {
         let cases: Vec<(&str, &str)> = vec![
@@ -1755,12 +1827,6 @@ B."}),
                 ]}}]}"#,
             ),
             (
-                "tool call with non-json arguments",
-                r#"{"choices": [{"message": {"role": "assistant", "tool_calls": [
-                    {"id": "a", "type": "function", "function": {"name": "t", "arguments": "nope"}}
-                ]}}]}"#,
-            ),
-            (
                 "cut off at the output limit",
                 r#"{"choices": [{"finish_reason": "length", "message": {"role": "assistant", "content": "the first half"}}]}"#,
             ),
@@ -1775,9 +1841,9 @@ B."}),
                 r#"{"choices": [{"finish_reason": "content_filter", "message": {"role": "assistant", "content": "x"}}]}"#,
             ),
             (
-                "tool call with empty arguments string",
+                "tool call with arguments that aren't a string",
                 r#"{"choices": [{"message": {"role": "assistant", "tool_calls": [
-                    {"id": "a", "type": "function", "function": {"name": "t", "arguments": ""}}
+                    {"id": "a", "type": "function", "function": {"name": "t", "arguments": {}}}
                 ]}}]}"#,
             ),
         ];
