@@ -4372,6 +4372,13 @@ mod gate_scope_tests {
         let none = Duration::ZERO;
         assert_eq!(cost_later(&path, "gen-1", none, none), None);
         assert_eq!(path.asks.get(), 1);
+        // A path that can't ask says so, and isn't asked again.
+        let path = CutPath {
+            said: Vec::new(),
+            refusal: Refusal::ended(),
+        };
+        assert_eq!(path.cost_of("gen-1").unwrap_err().kind, RefusalKind::Failed);
+        assert_eq!(cost_later(&path, "gen-1", none, ASK_TIME), None);
     }
 
     /// A call whose reply ended before it said its cost is counted at
