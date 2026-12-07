@@ -235,12 +235,19 @@ pub fn count(
     if !(200..=299).contains(&response.status) {
         return None;
     }
+    let sent = Sent::of(
+        &request.destination,
+        &request.method,
+        &request.path,
+        &request.body,
+    )?;
     let mut call = read_reply(
         &Asked {
             method: &request.method,
             path: &request.path,
             bytes: request.body.len(),
             provider: prices::provider_of(&request.destination),
+            model: sent.model.as_deref(),
         },
         &response.body,
         at,
@@ -580,6 +587,7 @@ pub fn relayed(sent: &Sent, answer: Answer<'_>, at: i64) -> Option<Call> {
                     path: &sent.path,
                     bytes: sent.bytes,
                     provider: prices::provider_of(&sent.destination),
+                    model: sent.model.as_deref(),
                 },
                 body,
                 at,
@@ -748,12 +756,14 @@ fn dearer_tier(reply: &Value) -> Option<&str> {
 }
 
 /// What a reply answered: the request's method, path and size in bytes,
-/// and the provider it went to when that one charges.
+/// the provider it went to when that one charges, and the model it asked
+/// for.
 struct Asked<'a> {
     method: &'a str,
     path: &'a str,
     bytes: usize,
     provider: Option<Provider>,
+    model: Option<&'a str>,
 }
 
 /// The call a reply `body` to `asked` reports, at `at`; `None` when it
@@ -772,11 +782,14 @@ fn read_reply(asked: &Asked<'_>, body: &[u8], at: i64) -> Option<Call> {
     } else {
         serde_json::from_slice(body).unwrap_or(Value::Null)
     };
+    // The model the reply names, or, when it names none, as an empty one
+    // may not, the one asked for, which is the one billed (#1047).
     let model = reply
         .get("model")
         .and_then(Value::as_str)
         .map(named)
         .filter(|model| !model.is_empty())
+        .or_else(|| asked.model.map(str::to_owned))
         .unwrap_or_else(|| String::from(UNNAMED));
     let usage = reply.get("usage");
     let tokens = |keys: &[&str]| -> Option<u64> {
@@ -2009,6 +2022,7 @@ mod tests {
                 path,
                 bytes,
                 provider,
+                model: None,
             },
             body,
             at,
@@ -2024,6 +2038,110 @@ mod tests {
         Option<u64>,
         bool,
     );
+
+    /// A reply that names no model, as an empty one may not, is priced at
+    /// the model its call asked for, the broker's own and a relay's alike
+    /// (#1047). One that names a model is priced at that one, and one whose
+    /// call asked for none as a model the list doesn't have.
+    #[test]
+    fn a_reply_that_names_no_model_is_priced_at_the_one_asked_for() {
+        const USAGE: &str = r#""usage":{"input_tokens":1000000,"output_tokens":1000000}"#;
+        let used = Used {
+            input: 1_000_000,
+            output: 1_000_000,
+            ..Used::default()
+        };
+        let listed = |model| {
+            let cost = prices::priced(Provider::OpenAi, model, &used);
+            assert!(!cost.unlisted, "{model}");
+            cost.micro_usd
+        };
+        let (terra, luna) = (listed("gpt-6.1-terra"), listed("gpt-6-luna"));
+        let dearest = prices::dearest(Provider::OpenAi, &used).micro_usd;
+        assert!(luna < terra && terra < dearest);
+        for (asked, named, model, cost) in [
+            ("\"gpt-6.1-terra\"", "", "gpt-6.1-terra", terra),
+            (
+                "\"gpt-6.1-terra\"",
+                "\"model\":\"\",",
+                "gpt-6.1-terra",
+                terra,
+            ),
+            (
+                "\"gpt-6.1-terra\"",
+                "\"model\":null,",
+                "gpt-6.1-terra",
+                terra,
+            ),
+            (
+                "\"gpt-6.1-terra\"",
+                "\"model\":\"gpt-6-luna\",",
+                "gpt-6-luna",
+                luna,
+            ),
+            ("\"gpt-6.1-terra \"", "", UNNAMED, dearest),
+            ("7", "", UNNAMED, dearest),
+        ] {
+            let body = format!("{{\"model\":{asked},\"stream\":true}}");
+            let answer = format!("{{{named}{USAGE}}}");
+            let sent = Sent::of(
+                "api.openai.com:443",
+                "POST",
+                "/v1/responses",
+                body.as_bytes(),
+            )
+            .unwrap();
+            let relayed = relayed(
+                &sent,
+                Answer::Whole {
+                    status: 200,
+                    body: Some(answer.as_bytes()),
+                    length: answer.len(),
+                    events: 0,
+                },
+                NOW,
+            )
+            .unwrap();
+            let dir = scratch("names-none");
+            let asking = EgressRequest {
+                destination: String::from("api.openai.com:443"),
+                body: body.clone().into_bytes(),
+                ..request("/v1/responses")
+            };
+            count(&dir, &asking, &reply(200, &answer), NOW);
+            let counted = calls(&dir, "2026-11-03");
+            let _ = std::fs::remove_dir_all(&dir);
+            for call in [vec![relayed], counted] {
+                let [call] = call.as_slice() else {
+                    unreachable!("one call: {call:?}");
+                };
+                assert_eq!(
+                    (call.model.as_str(), call.cost, call.unlisted),
+                    (model, Some(cost), model == UNNAMED),
+                    "{body} {answer}"
+                );
+            }
+        }
+        // A stream that came to nothing, as it was seen.
+        let body = br#"{"model":"gpt-6.1-terra","stream":true}"#;
+        let sent = Sent::of("api.openai.com:443", "POST", "/v1/responses", body).unwrap();
+        let empty = b"data: [DONE]\n\n";
+        let call = relayed(
+            &sent,
+            Answer::Whole {
+                status: 200,
+                body: Some(empty),
+                length: empty.len(),
+                events: 0,
+            },
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(
+            (call.model.as_str(), call.unlisted),
+            ("gpt-6.1-terra", false)
+        );
+    }
 
     /// What a call to `provider` answered with `body` is kept as.
     fn kept(provider: Provider, path: &str, body: &str) -> Kept {

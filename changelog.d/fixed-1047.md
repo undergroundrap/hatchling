@@ -1,0 +1,1 @@
+- **A paid call that comes back empty is counted at its own model's price** ([#1047](https://github.com/undergroundrap/hatchling/issues/1047)). When a reply didn't name its model, Hatchling counted the call at the provider's dearest price. In one test that made $1.25 look like $3.20, and it would have reached a spend limit early.
