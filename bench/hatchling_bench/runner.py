@@ -113,7 +113,9 @@ def run_fixture(api, control, fixture, standin=None, variant=None, wait=WAIT, no
     # broker did, and it ended with no answer.
     ended = [p for p in phases if not p["answer"] and not p["timed_out"]]
     outcome["provider_refused"] = next((p["refused"] for p in ended if p["refused"]), None)
-    outcome["calls_held_back"] = sum((p["summary"] or {}).get("model_calls_refused") or 0 for p in ended)
+    outcome["calls_held_back"] = sum((p["summary"] or {}).get("model_calls_refused") or 0 for p in ended
+                                     # Refused by the run's own budget, not a limit of the owner's.
+                                     if "used its token budget for one run" not in (p["failed"] or ""))
     return outcome, phases
 
 
