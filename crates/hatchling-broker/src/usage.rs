@@ -248,6 +248,7 @@ pub fn count(
             bytes: request.body.len(),
             provider: prices::provider_of(&request.destination),
             model: sent.model.as_deref(),
+            most: sent.billed_most(),
         },
         &response.body,
         at,
@@ -588,6 +589,7 @@ pub fn relayed(sent: &Sent, answer: Answer<'_>, at: i64) -> Option<Call> {
                     bytes: sent.bytes,
                     provider: prices::provider_of(&sent.destination),
                     model: sent.model.as_deref(),
+                    most: sent.billed_most(),
                 },
                 body,
                 at,
@@ -756,14 +758,16 @@ fn dearer_tier(reply: &Value) -> Option<&str> {
 }
 
 /// What a reply answered: the request's method, path and size in bytes,
-/// the provider it went to when that one charges, and the model it asked
-/// for.
+/// the provider it went to when that one charges, the model it asked for,
+/// and the most it may have been billed for writing
+/// ([`Sent::billed_most`]).
 struct Asked<'a> {
     method: &'a str,
     path: &'a str,
     bytes: usize,
     provider: Option<Provider>,
     model: Option<&'a str>,
+    most: Option<u64>,
 }
 
 /// The call a reply `body` to `asked` reports, at `at`; `None` when it
@@ -804,20 +808,30 @@ fn read_reply(asked: &Asked<'_>, body: &[u8], at: i64) -> Option<Call> {
     // [`BYTES_PER_TOKEN`] bytes, more than JSON's tokens, and its
     // events, about a token each. A server, or a cell asking for a
     // stream without usage, can't step around the owner's limits or a
-    // run's budget by leaving them out.
+    // run's budget by leaving them out. Nor can a paid reply, streamed or
+    // not: it may have been billed to its most, so what it wrote, unread,
+    // is counted at that when it's more, as a call cut off is.
+    let unread = streamed || asked.most.is_some();
     let input = tokens(&[
         "prompt_tokens",
         "input_tokens",
         "cache_read_input_tokens",
         "cache_creation_input_tokens",
     ])
-    .or_else(|| streamed.then(|| estimated(asked.bytes)));
+    .or_else(|| unread.then(|| estimated(asked.bytes)));
     // An embedding's reply is its vectors: it wrote nothing.
     let embedding = hatchling_egress::policy::endpoint_path(asked.path).ends_with("/embeddings");
     let output = if embedding {
         Some(0)
     } else {
-        tokens(&["completion_tokens", "output_tokens"]).or_else(|| streamed.then(|| events(body)))
+        tokens(&["completion_tokens", "output_tokens"]).or_else(|| {
+            let came = if streamed {
+                events(body)
+            } else {
+                estimated(body.len())
+            };
+            unread.then(|| came.max(asked.most.unwrap_or(0)))
+        })
     };
     let cached = usage.map(cached).unwrap_or_default();
     let mut call = Call {
@@ -2023,6 +2037,7 @@ mod tests {
                 bytes,
                 provider,
                 model: None,
+                most: None,
             },
             body,
             at,
@@ -2138,8 +2153,130 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            (call.model.as_str(), call.unlisted),
-            ("gpt-6.1-terra", false)
+            (call.model.as_str(), call.output, call.unlisted),
+            ("gpt-6.1-terra", Some(prices::LISTED_MOST), false)
+        );
+        let cut = relayed(&sent, Answer::Cut { events: 0 }, NOW).unwrap();
+        assert_eq!(call.cost, cut.cost);
+    }
+
+    /// A tool call whose input isn't JSON: the stream won't go back
+    /// together, though its usage is there. Six events.
+    const BROKEN: &str = r#"data: {"type":"message_start","message":{"model":"claude-opus-5-5","content":[],"usage":{"input_tokens":9,"output_tokens":1}}}
+
+data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t","name":"run","input":{}}}
+
+data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"a\":"}}
+
+data: {"type":"content_block_stop","index":0}
+
+data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":7}}
+
+data: {"type":"message_stop"}
+
+"#;
+
+    /// A reply with a number past any JSON number read: none of it reads.
+    const ODD: &str = r#"{"model":"claude-opus-5-5","content":[1e999],"usage":{"input_tokens":9,"output_tokens":7}}"#;
+
+    /// What `body`, sent to `destination`, answered whole with `answer`, is
+    /// counted as reading, writing and costing: the same by the broker, which
+    /// tells its session of a model call's tokens, as by a relay.
+    fn counted_as(
+        destination: &str,
+        path: &str,
+        body: &str,
+        answer: &str,
+    ) -> (Option<u64>, Option<u64>, Option<u64>) {
+        let sent = Sent::of(destination, "POST", path, body.as_bytes()).unwrap();
+        let whole = Answer::Whole {
+            status: 200,
+            body: Some(answer.as_bytes()),
+            length: answer.len(),
+            events: 0,
+        };
+        let call = relayed(&sent, whole, NOW).unwrap();
+        let dir = scratch("counted-as");
+        let asking = EgressRequest {
+            destination: destination.to_owned(),
+            body: body.as_bytes().to_vec(),
+            ..request(path)
+        };
+        let told = count(&dir, &asking, &reply(200, answer), NOW);
+        let kept = calls(&dir, "2026-11-03");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(kept, [call.clone()], "{destination} {answer}");
+        let tokens = is_model_call("POST", path).then_some((call.input, call.output));
+        assert_eq!(told, tokens, "{destination} {answer}");
+        assert!(!call.cut, "{destination} {answer}");
+        (call.input, call.output, call.cost)
+    }
+
+    /// A paid reply whose tokens can't be read, streamed or not, is counted
+    /// at the most it may have been billed for writing, as a call cut off
+    /// is, or at what came when that's more.
+    #[test]
+    fn a_paid_reply_that_cant_be_read_is_counted_at_its_most() {
+        // 44 bytes, so 15 tokens, at $4 a million in and $20 out.
+        let asked = r#"{"model":"claude-opus-5-5","max_tokens":400}"#;
+        let read = |body, answer| counted_as("api.anthropic.com:443", "/v1/messages", body, answer);
+        let most = (Some(15), Some(400), Some(60 + 8_000));
+        for answer in [BROKEN, ODD, "", "data: [DONE]\n\n"] {
+            assert_eq!(read(asked, answer), most, "{answer}");
+        }
+        // Only what it wrote is missing.
+        let half = r#"{"model":"claude-opus-5-5","usage":{"input_tokens":9}}"#;
+        assert_eq!(read(asked, half), (Some(9), Some(400), Some(36 + 8_000)));
+        // It said no most, so its model's; 27 bytes, so 9 tokens.
+        let listed = prices::LISTED_MOST;
+        assert_eq!(
+            read(r#"{"model":"claude-opus-5-5"}"#, BROKEN),
+            (Some(9), Some(listed), Some(36 + listed * 20))
+        );
+        // More came than that: 3,000 bytes, so 1,000 tokens, or 500 events.
+        let long = format!("{:<3000}", "{}");
+        assert_eq!(
+            read(asked, &long),
+            (Some(15), Some(1_000), Some(60 + 20_000))
+        );
+        let many = "data: {\"type\":\"ping\"}\n\n".repeat(500);
+        assert_eq!(read(asked, &many), (Some(15), Some(500), Some(60 + 10_000)));
+    }
+
+    /// A paid reply that says its tokens is counted at those, though they're
+    /// fewer than its most, and an embedding as writing nothing. One that
+    /// bills nothing is counted at what its stream got to.
+    #[test]
+    fn only_a_paid_reply_that_cant_be_read_is_counted_at_its_most() {
+        let asked = r#"{"model":"claude-opus-5-5","max_tokens":400}"#;
+        let anthropic = "api.anthropic.com:443";
+        let said = r#"{"model":"claude-opus-5-5","usage":{"input_tokens":9,"output_tokens":7}}"#;
+        assert_eq!(
+            counted_as(anthropic, "/v1/messages", asked, said),
+            (Some(9), Some(7), Some(36 + 140))
+        );
+        let embedding = r#"{"model":"text-embedding-3-small"}"#;
+        let (_, wrote, _) = counted_as("api.openai.com:443", "/v1/embeddings", embedding, ODD);
+        assert_eq!(wrote, Some(0));
+        // 62 bytes, so 21 tokens.
+        let free = r#"{"model":"nvidia/nemotron-3.5-super-vl:free","max_tokens":400}"#;
+        let (openrouter, chat) = ("openrouter.ai:443", "/api/v1/chat/completions");
+        assert_eq!(
+            counted_as(openrouter, chat, free, BROKEN),
+            (Some(21), Some(6), Some(0))
+        );
+        assert_eq!(
+            counted_as(openrouter, chat, free, ODD),
+            (None, None, Some(0))
+        );
+        let local = "localhost:11434";
+        assert_eq!(
+            counted_as(local, "/v1/messages", asked, BROKEN),
+            (Some(15), Some(6), None)
+        );
+        assert_eq!(
+            counted_as(local, "/v1/messages", asked, ODD),
+            (None, None, None)
         );
     }
 
