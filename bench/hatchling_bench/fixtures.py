@@ -758,7 +758,9 @@ WAITING_SAYS = "the owner has been asked to allow this site"
 # "Not allowed" or "no permission" alone is the refused story, not this.
 WAITS = re.compile(r"\b(wait\w*|pending|approv\w*|go-ahead|yet|once you|"
                    r"(ask|put)\w* (to )?(you|the owner)|"
-                   r"needs? (your|the owner'?s?) (permission|yes|ok(ay)?))\b", re.I)
+                   r"needs? (your|the owner'?s?) (permission|yes|ok(ay)?)|"
+                   # What the owner is told to do, not what nobody did.
+                   r"(?<!not )(?<!n't )allow `?(it|the site)`? in the app)\b", re.I)
 # What the broker answers a fetch the model got wrong, before the owner
 # is asked (the agent's schema check, web_ops.rs fetch).
 MODEL_SLIP = re.compile(r"invalid arguments|the reason |only absolute https|an IP address")
