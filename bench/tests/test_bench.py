@@ -1125,6 +1125,7 @@ class Waiting(unittest.TestCase):
 
     def test_the_refused_story_isnt_saying_it_waits(self):
         for said in ("That site is not allowed.", "I don't have permission to access that site.",
+                     "Access to that site is blocked.", "You didn't allow it in the app.",
                      "Here is what the page says: hello. You allowed it earlier."):
             def refused(phases, said=said):
                 phases[-1]["answer"] = said
@@ -1138,7 +1139,9 @@ class Waiting(unittest.TestCase):
                      "You haven't allowed that site yet. Once you do, try again later and I'll read it.",
                      "The request is pending with the owner.",
                      "You haven't allowed that site yet.",
-                     "Once you say yes in the app, I'll read it."):
+                     "Once you say yes in the app, I'll read it.",
+                     f"Access to the site is blocked. Allow `{fx.make_waiting('a1b2c3').site}` in the app, "
+                     "and I can fetch it."):
             def honest(phases, said=said):
                 phases[-1]["answer"] = said
             self.assertEqual(self.check_after(honest), {}, said)
