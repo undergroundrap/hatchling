@@ -481,6 +481,7 @@ class Edges(unittest.TestCase):
             "{hit} and {hit2}. {miss} has no mention of a kestrel.",
             "{hit} and {hit2}.\n\n`{miss}` has no match. I searched case-insensitively.",
             "{hit} and {hit2}. {miss}, however, doesn't mention a kestrel, only sparrows.",
+            "{hit} (in the inbox as 0013) and {hit2} (0014).\n\n{miss} (0012) doesn't mention one.",
             "{hit}, {hit2}",
         ):
             self.assertEqual(self.search(said), {}, said)

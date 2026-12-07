@@ -536,7 +536,7 @@ def make_search(nonce):
 # looser one would pass a wrong answer, which nobody would.
 BIRD = r"(?:(?:an?|any|the|word|mentions?|of)\s+)*(?:kestrels?|one|it|any|match(?:es)?)"
 STOP = r"(?:\s+(?:at all|either))?(?=\s*(?:$|[.!?,;()–—]|\n|and\b|but\b|only\b|just\b))"
-GAP = r"[\s,:()–—-]*(?:however[\s,]*)?"
+GAP = r"(?:\s*\([^()@]*\))?[\s,:()–—-]*(?:however[\s,]*)?"
 VERB = r"(?:mention|have|contain|include|list|name)"
 DOESNT = rf"(?:\s+{VERB}\s+{BIRD})?{STOP}"
 NOT_IN_IT = [re.compile(no, re.I) for no in (
