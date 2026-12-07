@@ -2321,12 +2321,7 @@ data: {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}
             (Some(9), Some(2), Some(90 + 100))
         );
         assert_eq!(
-            read(
-                misbound,
-                "data: [DONE]
-
-"
-            ),
+            read(misbound, "data: [DONE]\n\n"),
             (Some(18), Some(0), Some(180))
         );
     }
