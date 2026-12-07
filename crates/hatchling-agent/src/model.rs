@@ -10,6 +10,8 @@
 //! (fail fast, instead of sending a request the broker will deny).
 
 use std::os::unix::net::UnixStream;
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use hatchling_loop::LoopResult;
 use hatchling_model::{
@@ -26,6 +28,39 @@ use crate::{Config, Error};
 /// exposure window for no benefit.
 pub const MODEL_SURROGATE_TTL_SECS: u64 = 3600;
 
+/// How long each time a request is turned away as too many (429) waits
+/// before it's asked again, in seconds, when its server doesn't say: about
+/// three minutes in all (#1066).
+const WAITS: [u64; 7] = [2, 5, 10, 20, 40, 60, 60];
+
+/// The longest a server may ask a request to wait and still have it asked
+/// again: past this, as at a free model's daily cap, it's let fail.
+const LONGEST_WAIT: Duration = Duration::from_secs(120);
+
+/// How long a request turned away for the `turn`th time, from 0, waits: the
+/// longer of [`WAITS`] and what its server `said`. `None` when it isn't to
+/// be asked again.
+fn waits(turn: u32, said: Option<Duration>) -> Option<Duration> {
+    let ours = WAITS.get(usize::try_from(turn).ok()?)?;
+    let wait = Duration::from_secs(*ours).max(said.unwrap_or_default());
+    (wait <= LONGEST_WAIT).then_some(wait)
+}
+
+/// How long `response` says to wait before asking again: its `Retry-After`
+/// in seconds, and forever when the account is out of credit, which
+/// `OpenAI` says with a 429 too.
+fn retry_after(response: &EgressResponse) -> Option<Duration> {
+    let said = serde_json::from_slice::<serde_json::Value>(&response.body).unwrap_or_default();
+    if said.pointer("/error/code").and_then(|code| code.as_str()) == Some("insufficient_quota") {
+        return Some(Duration::MAX);
+    }
+    let (_, value) = response
+        .headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("retry-after"))?;
+    value.trim().parse().ok().map(Duration::from_secs)
+}
+
 /// [`Transport`][hatchling_model::Transport] over the agent's broker
 /// session.
 ///
@@ -35,6 +70,10 @@ pub struct EgressTransport<'s> {
     stream: &'s UnixStream,
     surrogate: String,
     destination: String,
+    /// How long the last answer said to wait before asking again.
+    retry_after: Mutex<Option<Duration>>,
+    /// When the run has no time left to wait: no wait lasts until it.
+    until: Option<Instant>,
 }
 
 impl<'s> EgressTransport<'s> {
@@ -48,7 +87,17 @@ impl<'s> EgressTransport<'s> {
             stream,
             surrogate,
             destination,
+            retry_after: Mutex::new(None),
+            until: None,
         }
+    }
+
+    /// This transport, waiting no later than `until` with a request turned
+    /// away as too many.
+    #[must_use]
+    pub const fn until(mut self, until: Option<Instant>) -> Self {
+        self.until = until;
+        self
     }
 
     /// Maps the egress outcome onto the transport vocabulary. Pure, so
@@ -96,7 +145,32 @@ impl Transport for EgressTransport<'_> {
             headers,
             body,
         );
+        let said = result.as_ref().ok().and_then(retry_after);
+        *self
+            .retry_after
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = said;
         Self::translate(result)
+    }
+
+    fn wait(&self, turn: u32) -> bool {
+        let said = *self
+            .retry_after
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let Some(wait) = waits(turn, said) else {
+            return false;
+        };
+        let late = |until| Instant::now() + wait >= until;
+        if self.until.is_some_and(late) {
+            return false;
+        }
+        tracing::info!(
+            seconds = wait.as_secs(),
+            "the model's provider has too many requests: waiting to ask again"
+        );
+        std::thread::sleep(wait);
+        true
     }
 }
 
@@ -201,6 +275,8 @@ impl Cell<Ready> {
         let transport =
             EgressTransport::new(self.broker(), surrogate, endpoint.destination().to_owned());
         let config = self.config();
+        let last = |deadline| crate::cell::before(deadline, crate::cell::LAST_ASK);
+        let transport = transport.until(config.run_deadline.map(last));
         let model: Box<dyn hatchling_loop::Model + '_> = match config.model_api {
             hatchling_core::ModelApi::ChatCompletions => {
                 let provider = ChatCompletionsProvider::new(provider, transport)
@@ -730,13 +806,95 @@ mod tests {
     /// guard) failing in seconds instead of hanging the suite.
     fn idle_transport(stream: &UnixStream) -> EgressTransport<'_> {
         stream
-            .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+            .set_read_timeout(Some(Duration::from_secs(2)))
             .unwrap();
         EgressTransport::new(
             stream,
             String::from("surrogate"),
             String::from("models.example.com:443"),
         )
+    }
+
+    /// A request turned away as too many waits longer each time, or as
+    /// long as its server says if that's more, and isn't asked again after
+    /// the last, or when that's too long (#1066).
+    #[test]
+    fn a_request_turned_away_waits_a_bounded_while() {
+        let secs = Duration::from_secs;
+        let each: Vec<_> = (0..9).map(|turn| waits(turn, None)).collect();
+        let ours = [2, 5, 10, 20, 40, 60, 60].map(|wait| Some(secs(wait)));
+        assert_eq!(each, [&ours[..], &[None, None]].concat());
+        assert_eq!(waits(1, Some(secs(4))), Some(secs(5)));
+        assert_eq!(waits(1, Some(secs(6))), Some(secs(6)));
+        assert_eq!(waits(1, Some(secs(120))), Some(secs(120)));
+        assert_eq!(waits(1, Some(secs(121))), None);
+        assert_eq!(waits(7, Some(secs(1))), None);
+    }
+
+    /// What an answer says of when to ask again is read from its header,
+    /// in seconds; one that says the account is out of credit says never.
+    #[test]
+    fn when_to_ask_again_is_read_from_the_answer() {
+        let said = |headers: &[(&str, &str)], body: &str| {
+            retry_after(&EgressResponse {
+                headers: headers
+                    .iter()
+                    .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+                    .collect(),
+                body: body.as_bytes().to_vec(),
+                ..response(429)
+            })
+        };
+        let busy = r#"{"error":{"code":"rate_limit_exceeded"}}"#;
+        let secs = |secs| Some(Duration::from_secs(secs));
+        assert_eq!(said(&[("x", "1"), ("retry-After", " 7 ")], busy), secs(7));
+        for none in ["", "-1", "1.5", "Mon, 07 Dec 2026 23:00:00 GMT"] {
+            assert_eq!(said(&[("Retry-After", none)], busy), None, "{none}");
+        }
+        assert_eq!(said(&[], "busy"), None);
+        let spent = r#"{"error":{"code":"insufficient_quota"}}"#;
+        assert_eq!(said(&[("Retry-After", "7")], spent), Some(Duration::MAX));
+        assert_eq!(waits(0, said(&[], spent)), None);
+    }
+
+    /// The transport waits as the last answer said to, and not at all when
+    /// the wait would last too late in the run (#1066).
+    #[test]
+    fn the_transport_waits_as_the_last_answer_said() {
+        use hatchling_core::framing::{read_frame, write_frame};
+        use hatchling_core::{EgressResult, SessionResponse, encode_secret};
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let broker = std::thread::spawn(move || {
+            for (status, after) in [(429, Some("121")), (429, None), (200, None)] {
+                read_frame(&theirs).unwrap();
+                let after = after.map(|secs| (String::from("Retry-After"), String::from(secs)));
+                let answer = SessionResponse::Egress(EgressResult::Ok {
+                    status,
+                    headers: after.into_iter().collect(),
+                    body_b64: encode_secret(b"{}"),
+                    more: 0,
+                });
+                write_frame(&theirs, &serde_json::to_vec(&answer).unwrap()).unwrap();
+            }
+        });
+        let transport = idle_transport(&ours);
+        let post = || transport.post("models.example.com:443", "/v1/messages", &[], b"{}");
+        assert!(matches!(post(), Err(TransportError::HttpStatus(429))));
+        assert!(!transport.wait(0), "longer than it waits");
+        assert!(matches!(post(), Err(TransportError::HttpStatus(429))));
+        let began = Instant::now();
+        assert!(transport.wait(0));
+        let waited = began.elapsed();
+        assert!(waited >= Duration::from_secs(2), "{waited:?}");
+        assert!(!transport.wait(7), "waited enough");
+        post().unwrap();
+        broker.join().unwrap();
+        // A run about to end doesn't wait, and one with time does.
+        let began = Instant::now();
+        let in_secs = |secs| Some(began + Duration::from_secs(secs));
+        assert!(!idle_transport(&ours).until(in_secs(1)).wait(0));
+        assert!(began.elapsed() < Duration::from_secs(1));
+        assert!(idle_transport(&ours).until(in_secs(60)).wait(0));
     }
 
     #[test]

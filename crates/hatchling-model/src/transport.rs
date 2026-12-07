@@ -29,6 +29,14 @@ pub trait Transport: Send + Sync {
         headers: &[(&str, &str)],
         body: &[u8],
     ) -> Result<Vec<u8>, TransportError>;
+
+    /// Waits until a request its server turned away for coming too soon
+    /// (429) may be asked again, for the `turn`th time from 0, and says
+    /// whether it may. One that doesn't wait says it may not.
+    fn wait(&self, turn: u32) -> bool {
+        let _ = turn;
+        false
+    }
 }
 
 /// What can go wrong on the transport leg.
