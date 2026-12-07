@@ -72,8 +72,8 @@
 //! estimate (what it sends, and the most it may write) until it ends, and
 //! a call isn't let go while what's counted and those estimates reach a
 //! limit ([`Held::InFlight`]).
-//! Calls answered whole whose server reports no usage count nothing toward
-//! a token limit, but those whose provider held them to a most; a paid one
+//! Calls not streamed whose server reports no usage count nothing toward a
+//! token limit, but those whose provider held them to a most; a paid one
 //! is priced all the same.
 //!
 //! Limits that are there and can't be read, or a day's count that can't
@@ -791,12 +791,13 @@ const WROTE: [&str; 2] = ["completion_tokens", "output_tokens"];
 /// The model, tier and usage a streamed reply `body` says in its events,
 /// for one that won't go back together, as when a tool call's input was
 /// cut off, or the provider failed partway; `None` when it doesn't say
-/// what it wrote.
+/// what it wrote, unless it's `held` to a most, which stands for that.
 ///
 /// Each shape says them at an event's root, or in its `response` or its
-/// `message`, the last the most. A Messages stream's start says what's
-/// written so far, not what will be.
-fn said_in_events(body: &[u8]) -> Option<Value> {
+/// `message`. A count said again counts when it's more: a stream can't
+/// count itself down. What a reply says it wrote as it starts ([`STARTS`])
+/// isn't what it will have, nor `auto` the tier it ran at.
+fn said_in_events(body: &[u8], held: bool) -> Option<Value> {
     let mut said = serde_json::Map::new();
     let mut usage = serde_json::Map::new();
     for line in body.split(|byte| *byte == b'\n') {
@@ -810,25 +811,46 @@ fn said_in_events(body: &[u8]) -> Option<Value> {
         let parts = [Some(&event), event.get("response"), event.get("message")];
         for part in parts.into_iter().flatten() {
             for key in ["model", "service_tier"] {
-                if let Some(value) = part.get(key) {
+                if let Some(value) = part.get(key).filter(|value| tells(value)) {
                     said.insert(key.to_owned(), value.clone());
                 }
             }
-            if let Some(counts) = part.get("usage").and_then(Value::as_object) {
-                usage.extend(counts.clone());
+            let counts = part.get("usage").and_then(Value::as_object);
+            for (key, value) in counts.into_iter().flatten() {
+                let had = usage.get(key).unwrap_or(&Value::Null).as_f64();
+                let more = match (had, value.as_f64()) {
+                    (Some(had), Some(now)) => now > had,
+                    (Some(_), None) => false,
+                    (None, _) => !value.is_null(),
+                };
+                if more {
+                    usage.insert(key.clone(), value.clone());
+                }
             }
         }
-        if event.get("type").and_then(Value::as_str) == Some("message_start") {
+        let kind = event.get("type").and_then(Value::as_str);
+        if kind.is_some_and(|kind| STARTS.contains(&kind)) {
             usage.remove("output_tokens");
         }
     }
-    WROTE
-        .iter()
-        .any(|key| usage.get(*key).is_some_and(Value::is_u64))
-        .then(|| {
-            said.insert(String::from("usage"), Value::Object(usage));
-            Value::Object(said)
-        })
+    let wrote = |key: &&str| usage.get(*key).is_some_and(Value::is_u64);
+    (held || WROTE.iter().any(wrote)).then(|| {
+        said.insert(String::from("usage"), Value::Object(usage));
+        Value::Object(said)
+    })
+}
+
+/// The events a streamed reply starts with, before it has written.
+const STARTS: [&str; 4] = [
+    "message_start",
+    "response.created",
+    "response.in_progress",
+    "response.queued",
+];
+
+/// Whether an event's model or tier, `value`, says one.
+fn tells(value: &Value) -> bool {
+    !value.is_null() && value.as_str() != Some("auto")
 }
 
 /// The call a reply `body` to `asked` reports, at `at`; `None` when it
@@ -844,7 +866,8 @@ fn read_reply(asked: &Asked<'_>, body: &[u8], at: i64) -> Option<Call> {
     // One that won't go back together may still say its usage.
     let streamed = hatchling_model::stream::is_stream(body);
     let reply: Value = if streamed {
-        hatchling_core::messages_stream::assemble_either(body).or_else(|| said_in_events(body))
+        hatchling_core::messages_stream::assemble_either(body)
+            .or_else(|| said_in_events(body, asked.most.is_some()))
     } else {
         serde_json::from_slice(body).ok()
     }
@@ -2244,7 +2267,7 @@ data: {"type":"message_stop"}
 
     /// A stream its provider failed partway, what it wrote unsaid: its
     /// start says one token so far. Two events.
-    const FAILED: &str = r#"data: {"type":"message_start","message":{"model":"claude-opus-5-5","content":[],"usage":{"input_tokens":9,"output_tokens":1}}}
+    const FAILED: &str = r#"data: {"type":"message_start","message":{"model":"claude-opus-5-5","content":[],"usage":{"input_tokens":11,"output_tokens":1}}}
 
 data: {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}
 
@@ -2296,10 +2319,11 @@ data: {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}
         let asked = r#"{"model":"claude-opus-5-5","max_tokens":400}"#;
         let read = |body, answer| counted_as("api.anthropic.com:443", "/v1/messages", body, answer);
         let most = (Some(15), Some(400), Some(60 + 8_000));
-        for answer in [FAILED, ODD, "", "data: [DONE]\n\n"] {
+        for answer in [ODD, "", "data: [DONE]\n\n"] {
             assert_eq!(read(asked, answer), most, "{answer}");
         }
         // Only what it wrote is missing.
+        assert_eq!(read(asked, FAILED), (Some(11), Some(400), Some(44 + 8_000)));
         let half = r#"{"model":"claude-opus-5-5","usage":{"input_tokens":9}}"#;
         assert_eq!(read(asked, half), (Some(9), Some(400), Some(36 + 8_000)));
         // More came than that: 3,000 bytes, so 1,000 tokens, or 500 events.
@@ -2363,6 +2387,51 @@ data: {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}
             counted_as("openrouter.ai:443", "/api/v1/chat/completions", "{}", chat),
             (Some(1_000), Some(50), Some(12_346))
         );
+    }
+
+    /// A stream that won't go back together isn't counted down by a later
+    /// event, nor taken to have written what it said as it started; its
+    /// tier is the last it says, if it says one.
+    #[test]
+    fn a_stream_that_wont_go_back_together_cant_count_itself_down() {
+        let claude = r#"{"model":"claude-opus-5-5"}"#;
+        let down = concat!(
+            r#"data: {"type":"message_start","message":{"model":"claude-opus-5-5","usage":{"input_tokens":200,"cache_read_input_tokens":100,"output_tokens":1}}}"#,
+            "\n\n",
+            r#"data: {"type":"message_delta","delta":{},"usage":{"input_tokens":null,"cache_read_input_tokens":0,"output_tokens":7}}"#,
+            "\n\n",
+            r#"data: {"type":"error","error":{"type":"api_error","message":"x"}}"#,
+            "\n\n",
+        );
+        // 200 at $4 a million, 100 read from the cache at $0.20, 7 at $20.
+        assert_eq!(
+            counted_as("api.anthropic.com:443", "/v1/messages", claude, down),
+            (Some(300), Some(7), Some(800 + 20 + 140))
+        );
+        let openai = |body, tier: &str, usage: &str, end: &str| {
+            let stream = format!(
+                r#"data: {{"type":"response.created","response":{{"model":"gpt-6-luna","service_tier":{tier},"usage":{usage}}}}}
+
+data: {{"type":"response.failed","response":{{"model":"gpt-6-luna","service_tier":{end},"usage":null}}}}
+
+"#
+            );
+            counted_as("api.openai.com:443", "/v1/responses", body, &stream)
+        };
+        // Nothing written as it starts isn't nothing written: 2 events.
+        let zero = r#"{"input_tokens":0,"output_tokens":0}"#;
+        assert_eq!(openai("{}", "null", zero, "null").1, Some(2));
+        // Held to a most, so it's priced at the tier it says: Fast, twice.
+        let held = r#"{"model":"gpt-6-luna","max_output_tokens":100000}"#;
+        let cost = |tier, end| openai(held, tier, "null", end).2.unwrap();
+        let standard = cost(r#""default""#, "null");
+        for (tier, end) in [("null", "null"), (r#""auto""#, "null")] {
+            assert_eq!(cost(tier, end), standard, "{tier} {end}");
+        }
+        let fast = cost(r#""auto""#, r#""fast""#);
+        assert_eq!(cost(r#""fast""#, "null"), fast);
+        assert_eq!(cost(r#""fast""#, r#""auto""#), fast);
+        assert!(fast > standard && fast <= standard * 2, "{fast} {standard}");
     }
 
     /// A paid reply that says its tokens is counted at those, though they're
