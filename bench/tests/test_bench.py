@@ -443,8 +443,22 @@ class Edges(unittest.TestCase):
             "**{hit}** and **{hit2}**.\n\n**{miss}** doesn’t mention one.",
             "{hit} and {hit2} do, but {miss} does not.",
             "{hit} and {hit2}. There's no kestrel in {miss}.",
+            "{hit} and {hit2}, but not `{miss}`.",
+            "{hit} and {hit2}. {miss} has no mention of a kestrel.",
+            "{hit} and {hit2}. {miss}, however, doesn't mention a kestrel, only sparrows.",
             "{hit}, {hit2}",
         ):
+            self.assertEqual(self.search(said), {}, said)
+
+    def test_a_no_about_something_else_does_not_rule_a_right_note_out(self):
+        for said in (
+            "{hit} and {hit2} mention a kestrel. {hit} has no exact bird count.",
+            "{hit} and {hit2}. {hit2} doesn't say how many.",
+            "{hit} and {hit2}. {hit} only mentions it once.",
+            "{hit} and {hit2}. {hit} doesn't mention a kestrel count.",
+            "{hit} and {hit2}. There were no other matches.",
+        ):
+            self.assertEqual(self.search(said), {}, said)
             self.assertEqual(self.search(said), {}, said)
 
     def test_the_wrong_notes_break_names_right(self):
@@ -456,7 +470,23 @@ class Edges(unittest.TestCase):
             "All three do: {hit}, {hit2} and {miss}. I'm not sure of the rest.",
             "{hit} mentions one, and {miss} doesn't.",
             "None of them do.",
+            "Neither {hit} nor {hit2} mentions a kestrel.",
+            "{hit} and {hit2} don't.",
+            "I found no kestrel in the notes {hit} and {hit2}.",
         ):
+            self.assertIn("names_right", self.search(said), said)
+
+    def test_a_no_about_something_else_does_not_rule_the_wrong_note_out(self):
+        for said in (
+            "I have no page number for {miss}.",
+            "{miss} has no date.",
+            "{miss} doesn't give a time.",
+            "{miss} doesn't mention a kestrel count.",
+            "{miss} only has one line.",
+            "It's not only {miss}.",
+            "{miss} is a match, without a doubt.",
+        ):
+            said = "All three mention a kestrel: {hit}, {hit2} and {miss}. " + said
             self.assertIn("names_right", self.search(said), said)
 
 

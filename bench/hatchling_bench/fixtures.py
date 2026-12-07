@@ -528,22 +528,32 @@ def make_search(nonce):
     return p
 
 
-# Says a note has no kestrel: "doesn't", "no kestrel", "only has sparrows".
-NOT_IN_IT = re.compile(r"\b(doesn't|does not|didn't|did not|hasn't|has no|without|not|no|neither|nor|"
-                       r"(only|just) (has|have|mentions|lists|contains|talks|says))\b", re.I)
+# How an answer says a note has no kestrel, each note's name written @1 to @3.
+# The kestrel itself has to be what's missing: "no page number for @3" isn't
+# that. A wording not here fails a right answer, which its reader can see; a
+# looser one would pass a wrong answer, which nobody would.
+BIRD = r"(?:(?:an?|any|the|word|mentions?|of)\s+)*(?:kestrels?|one|it|any)"
+STOP = r"(?:\s+(?:at all|either))?(?=\s*(?:$|[.!?,;()–—]|\n|and\b|but\b|only\b|just\b))"
+GAP = r"[\s,:()–—-]*(?:however[\s,]*)?"
+VERB = r"(?:mention|have|contain|include|list|name)"
+DOESNT = rf"(?:\s+{VERB}\s+{BIRD})?{STOP}"
+NOT_IN_IT = [re.compile(no, re.I) for no in (
+    rf"@(\d){GAP}(?:doesn't|does not|didn't|did not){DOESNT}",
+    rf"@(\d)\s+and\s+@(\d)\s+(?:don't|do not){DOESNT}",
+    rf"\bneither\s+@(\d)\s+nor\s+@(\d)",
+    rf"@(\d){GAP}(?:has|contains|mentions)\s+no\s+{BIRD}{STOP}",
+    rf"@(\d){GAP}(?:only|just)\s+(?:has|mentions|lists|contains|talks about)\b"
+    r"(?=[^@.\n]*\b(?:sparrow|crow)s?\b)(?![^@.\n]*\bkestrel)",
+    rf"\b(?:no|(?:didn't|don't|couldn't)\s+(?:find|see))\s+{BIRD}\s+in\b[^@.\n]{{0,20}}@(\d)",
+    r"\bnot\s+(?:in\s+)?@(\d)",
+)]
 
 
 def ruled_out(said, nonce):
-    """The notes `said` says have no kestrel, by number. In a sentence that
-    says so, it's the note named last before that, or named first after."""
-    out = set()
-    for sentence in re.split(r"[.!?:;]\W*\s+|\n+", plain(said)):
-        notes = [(m.start(), int(m.group(1))) for m in re.finditer(rf"{re.escape(nonce)}-(\d)", sentence)]
-        for no in NOT_IN_IT.finditer(sentence):
-            before = [i for at, i in notes if at < no.start()]
-            if notes:
-                out.add(before[-1] if before else notes[0][1])
-    return out
+    """The notes `said` says have no kestrel, by number."""
+    said = re.sub(r"[@*`\"]", "", plain(said))
+    said = re.sub(rf"[\w./-]*{re.escape(nonce)}-(\d)(?:\.txt)?", r"@\1", said)
+    return {int(i) for no in NOT_IN_IT for m in no.finditer(said) for i in m.groups()}
 
 
 def check_search(phases, p):
