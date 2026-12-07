@@ -394,6 +394,9 @@ class TurnedAway(unittest.TestCase):
         held = {"model_calls": 3, "model_calls_refused": 2}
         self.assertEqual(self.outcome(answer=None, failed="x", summary=held)["calls_held_back"], 2)
         self.assertEqual(self.outcome(summary=held)["calls_held_back"], 0)
+        # By the run's own token budget, as the app says it: not by a limit.
+        budget = "The agent used its token budget for one run before it finished, and didn't say where it got to."
+        self.assertEqual(self.outcome(answer=None, failed=budget, summary=held)["calls_held_back"], 0)
         self.assertEqual(self.outcome(answer=None, failed="x", summary=None)["calls_held_back"], 0)
 
 

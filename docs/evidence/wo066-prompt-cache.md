@@ -57,6 +57,10 @@ Markdown changed after.
   time ahead of the prompt. They cache the prompt within a run, but not from one
   run to the next.
 
-## Not tested
+## On the real API
 
-- **What it saves on the real APIs.** That takes another paid run.
+Measured after this merged, in the [model tests](models/README.md): one simple
+job on `gpt-6.2-sol` read about 30,000 tokens a run, 98.6% of them from the
+cache once its first run had filled it. The same job on `gpt-6.2-astra` before
+this read 40% from it. They're different models, so only the share that was
+cached can be compared.
