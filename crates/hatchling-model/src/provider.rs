@@ -498,7 +498,6 @@ impl<T: Transport> ChatCompletionsProvider<T> {
         if let Some(fields) = body.as_object_mut() {
             self.bound(fields);
             self.tiered(fields);
-            self.sticky(fields);
         }
         body
     }
@@ -518,7 +517,8 @@ impl<T: Transport> ChatCompletionsProvider<T> {
     }
 
     /// Names the run's calls as one session in `fields`, to `OpenRouter`
-    /// alone (#1049): the probe's request and a task's alike.
+    /// alone (#1049): a task's requests, and not the probe's. A probe tried
+    /// again may go to another server, where the first didn't call tools.
     ///
     /// It then keeps them on the server that first answered, whose cache
     /// has the conversation. Without a name it does that only once a call
@@ -1470,8 +1470,9 @@ B."}),
         ]
         .map(|endpoint| {
             let [probe, first, second] = sessions(endpoint);
-            let id = probe.as_ref().and_then(Value::as_str).unwrap().to_owned();
-            assert_eq!([&first, &second], [&probe, &probe], "{endpoint}");
+            let id = first.as_ref().and_then(Value::as_str).unwrap().to_owned();
+            // The probe may be tried on another server, so it names none.
+            assert_eq!((probe, second), (None, first), "{endpoint}");
             let random = id.strip_prefix("hatchling-").unwrap();
             assert!(
                 random.len() == 16 && random.bytes().all(|byte| byte.is_ascii_hexdigit()),
