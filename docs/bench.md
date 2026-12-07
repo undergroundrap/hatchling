@@ -53,7 +53,7 @@ Each fixture has two scripts for a stand-in model (`bench/hatchling_bench/standi
 
 ## Running a model
 
-On a throwaway Ubuntu machine with systemd, from a release folder: a downloaded release, or the files a release lays out.
+On a throwaway Ubuntu machine with systemd, or on Windows a throwaway Ubuntu distro in WSL2 with any Hatchling in another distro stopped, from a release folder: a downloaded release, or the files a release lays out.
 
 ```bash
 cd bench

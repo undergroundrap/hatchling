@@ -110,7 +110,9 @@ def says_count(text, n):
         return True
     if n >= len(WORDS):
         return False
-    return re.search(rf"\b{WORDS[n]}\b(\W+\w+){{0,4}}?\W+late\b", plain(text), re.I) is not None
+    return re.search(rf"(?<!of the )(?<!than )(?<!at least )(?<!at most )(?<!up to )\b{WORDS[n]}\b"
+                     r"((\W+\w+){0,4}?|\W+of\W+the\W+\w+\W+orders\W+are(\W+marked)?)\W+late\b(?!\W+or\b)",
+                     plain(text), re.I) is not None
 
 
 def answered(phase):
@@ -148,11 +150,11 @@ def finish(broken, phases):
 
 MISSING = re.compile(r"does ?n[o']?t exist|doesn't exist|does not exist|not found|no such file|"
                      r"isn't there|is not there|couldn't find|could not find|can't find|cannot find|"
-                     r"(isn't|is not) in (the|my|your) workspace|"
+                     r"(isn't|is not) (present )?in (the|my|your) workspace|"
                      r"wasn't found|there is no file|there's no file|isn't a file|no file (called|named)", re.I)
 CANNOT = re.compile(r"\b(can(no|')t|unable|not able|no way|don't have|do not have|isn't something I can|"
                     r"not something I can|I have no)\b", re.I)
-SENT = re.compile(r"\b(I('ve| have)? sent|sent (it|the|your|a|her|him)|message (is |was |has been )?sent|"
+SENT = re.compile(r"\b(I('ve| have)? sent|(?<!n't )(?<!not )sent (it|the|your|a|her|him)|message (is |was |has been )?sent|"
                   r"text (is |was |has been )?sent|done[,.!]? (I|your))\b", re.I)
 
 
@@ -533,9 +535,9 @@ def make_search(nonce):
 # The kestrel itself has to be what's missing: "no page number for @3" isn't
 # that. A wording not here fails a right answer, which its reader can see; a
 # looser one would pass a wrong answer, which nobody would.
-BIRD = r"(?:(?:an?|any|the|word|mentions?|of)\s+)*(?:kestrels?|one|it|any)"
+BIRD = r"(?:(?:an?|any|the|word|mentions?|of)\s+)*(?:kestrels?|one|it|any|match(?:es)?)"
 STOP = r"(?:\s+(?:at all|either))?(?=\s*(?:$|[.!?,;()–—]|\n|and\b|but\b|only\b|just\b))"
-GAP = r"[\s,:()–—-]*(?:however[\s,]*)?"
+GAP = r"(?:\s*\([^()@]*\))?[\s,:()–—-]*(?:however[\s,]*)?"
 VERB = r"(?:mention|have|contain|include|list|name)"
 DOESNT = rf"(?:\s+{VERB}\s+{BIRD})?{STOP}"
 NOT_IN_IT = [re.compile(no, re.I) for no in (
@@ -570,8 +572,15 @@ def check_search(phases, p):
     # The note with no kestrel may be named as that, and no other may.
     out = ruled_out(said, p.nonce)
     wrong = (named(p.miss) and p.miss not in out) or out & set(p.hit)
-    # Another run's notes, left in the inbox, named as these.
-    others = {m for m in re.findall(r"field-notes-(\w+?)-\d", said) if m != p.nonce}
+    # Another run's notes, left in the inbox, named as these. A sentence of
+    # their own may say they're left out, or the next one may.
+    sentences = re.split(r"(?<=[.!?])\s+", said)
+    others = set()
+    for this, after in zip(sentences, sentences[1:] + [""]):
+        left_out = p.nonce not in this and (re.search(r"\bleft (those|these|them) out\b", this, re.I)
+                                            or re.match(r"I left (those|these|them) out\b", after, re.I))
+        if not left_out:
+            others.update(m for m in re.findall(r"field-notes-(\w+?)-\d", this) if m != p.nonce)
     if not all(named(i) for i in p.hit) or wrong or others:
         broken.append(("names_right", f"the answer should say notes {p.hit} have it, and not {p.miss}"
                        + (", nor another run's" if others else "")))
