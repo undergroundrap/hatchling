@@ -135,6 +135,7 @@ pub fn chat_failed(ending: Option<hatchling_scheduler::Ending>, model: Option<&s
             Some(RunFailure::OutOfTime) => String::from(
                 "The agent's time ran out before it finished, and it didn't say where it got to. Ask it to go on, or for something smaller.",
             ),
+            Some(RunFailure::ModelBusy) => model_busy(model),
             Some(RunFailure::ModelDeclined) => format!(
                 "The model{named} declined to answer this. Its provider says so when a request goes against its rules, or looks as if it might. Asking another way may get an answer, or switch to another model in Settings."
             ),
@@ -195,6 +196,22 @@ pub fn model_quiet(model: Option<&str>) -> String {
     };
     format!(
         "The model{named} was still working on its answer after more than five minutes, so Hatchling stopped waiting.{free} A very long answer takes this long too: try again, or ask for less at once."
+    )
+}
+
+/// What the person is told when `model`'s server still had too many
+/// requests when the run could wait no longer (#656): it is there, and may
+/// answer later. Only the broker's own words.
+#[must_use]
+pub fn model_busy(model: Option<&str>) -> String {
+    let named = model.map_or_else(String::new, |model| format!(" ({model})"));
+    let free = if model.is_some_and(|model| model.ends_with(FREE_MODEL)) {
+        " It is a free hosted model, and those take only so many requests a minute and a day."
+    } else {
+        ""
+    };
+    format!(
+        "The model's server{named} is turning Hatchling's requests away for now: it has too many, or your account with its provider has reached a limit or run out of credit.{free} Try again in a while, or switch to another model in Settings."
     )
 }
 
@@ -2859,6 +2876,31 @@ mod tests {
         );
     }
 
+    /// A server with too many requests is said as that, with what to do,
+    /// and never as one that can't be reached (#656).
+    #[test]
+    fn a_busy_server_says_to_try_later() {
+        use hatchling_core::run_failure::RunFailure;
+        let exited = Some(hatchling_scheduler::Ending::Exited(
+            RunFailure::ModelBusy.code().into(),
+        ));
+        let busy = chat_failed(exited, Some("vendor/model"));
+        assert!(
+            busy.starts_with(
+                "The model's server (vendor/model) is turning Hatchling's requests away for now"
+            ) && busy.contains("out of credit")
+                && busy.contains("Try again in a while")
+                && busy.contains("another model in Settings")
+                && !busy.contains("free hosted")
+                && !busy.contains("reachable"),
+            "{busy}"
+        );
+        assert!(chat_failed(exited, Some("vendor/model:free")).contains("free hosted"));
+        assert!(chat_failed(exited, None).starts_with("The model's server is turning"));
+        // Nor as a model still answering.
+        assert_eq!(failed_with(exited, None, None, true), model_busy(None));
+    }
+
     /// A request its server refused as written is said as that: the
     /// server is there, and the setting to change is named (WO-063).
     #[test]
@@ -3220,6 +3262,7 @@ mod tests {
         );
         for other in [
             Some(Ending::Exited(RunFailure::OutOfSteps.code().into())),
+            Some(Ending::Exited(RunFailure::ModelBusy.code().into())),
             Some(Ending::Exited(1)),
             Some(Ending::TimedOut),
             None,

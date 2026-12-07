@@ -167,7 +167,8 @@ impl Trail {
 
     /// Tells the owner's app that a chat run started a step: `tool`, or
     /// none for a call to its model. Only a change of step is told: a tool
-    /// used again straight after itself is the same step going on. A run
+    /// used again straight after itself is the same step going on, but a
+    /// model call after one turned away for too many requests is told. A run
     /// that isn't answering the owner tells nothing.
     ///
     /// The app is told what kind of thing is being done, as the summary
@@ -558,6 +559,21 @@ impl Trail {
         // An answer that counted nothing (not a success, or no reply a
         // count reads) takes back an estimate told of it.
         self.settle();
+        if response.status == 429 && crate::usage::is_model_call(&request.method, &request.path) {
+            self.turned_away();
+        }
+    }
+
+    /// Tells a chat's app that its model's server has too many requests:
+    /// the run may wait and ask again (#1066). Whatever it does next is a
+    /// new step, so it's told.
+    fn turned_away(&mut self) {
+        if self.chat {
+            if let Some(app) = &self.app {
+                app.busy(self.tokens());
+            }
+            self.step = None;
+        }
     }
 
     /// What the session spent on its model so far (WO-053).
@@ -1302,6 +1318,7 @@ mod tests {
                     tokens,
                     loading,
                     estimated: false,
+                    busy: false,
                 } = event.body
                 {
                     Some((tool, tokens, loading))
@@ -1394,6 +1411,72 @@ mod tests {
         let _ = std::fs::remove_dir_all(&usage);
     }
 
+    /// A chat run's call turned away for too many requests is told to the
+    /// app, and so is the one that asks again, or whatever the run does
+    /// next (#1066). Another status, another request or another run isn't.
+    #[test]
+    fn a_chat_run_tells_a_busy_server_until_its_next_step() {
+        let steps = |bus: &crate::api_stream::Bus| -> Vec<(Option<ToolUse>, bool)> {
+            bus.after(None)
+                .into_iter()
+                .filter_map(|event| {
+                    if let hatchling_core::ui::UiEventBody::AgentStep { tool, busy, .. } =
+                        event.body
+                    {
+                        Some((tool, busy))
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        };
+        let request = |path: &str| hatchling_egress::EgressRequest {
+            method: s("POST"),
+            destination: s("example.com:443"),
+            path: path.to_owned(),
+            headers: Vec::new(),
+            body: Vec::new(),
+            surrogate_b64: String::new(),
+        };
+        let reply = |status| hatchling_egress::EgressResponse {
+            status,
+            headers: Vec::new(),
+            body: Vec::new(),
+        };
+        let model = request("/v1/chat/completions");
+        let usage =
+            std::env::temp_dir().join(format!("hatchling-trail-busy-{}", std::process::id()));
+        for (chat, request, status, told) in [
+            (true, &model, 429, true),
+            (true, &model, 503, false),
+            (true, &request("/elsewhere"), 429, false),
+            (false, &model, 429, false),
+        ] {
+            let (app, bus) = attached();
+            let mut trail = Trail::new(None, "run", "cell")
+                .of_chat(chat)
+                .telling(app)
+                .counting_in(&usage);
+            trail.starting(None);
+            trail.count(request, &reply(status), 0);
+            trail.starting(None);
+            trail.starting(None);
+            trail.starting(Some(ToolUse::Room));
+            let mut expected = Vec::new();
+            if chat {
+                expected.push((None, false));
+            }
+            if told {
+                expected.extend([(None, true), (None, false)]);
+            }
+            if chat {
+                expected.push((Some(ToolUse::Room), false));
+            }
+            assert_eq!(steps(&bus), expected, "{chat} {} {status}", request.path);
+        }
+        let _ = std::fs::remove_dir_all(&usage);
+    }
+
     /// The tokens of each estimate told, and only of those: each is the
     /// model's step, and says no model is loading.
     fn estimates_told(bus: &crate::api_stream::Bus) -> Vec<u64> {
@@ -1405,6 +1488,7 @@ mod tests {
                     tokens,
                     loading: None,
                     estimated: true,
+                    busy: false,
                 } = event.body
                 {
                     tokens

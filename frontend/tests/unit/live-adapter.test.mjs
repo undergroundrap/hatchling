@@ -295,6 +295,13 @@ test('a waiting task says the step its run last started, as the broker said it; 
         assert.ok(validThreadCopy('A task', 'The agent is working on it.', words), words);
     }
     assert.equal(said[tools.indexOf('memory_recall')], 'Recalling your memory');
+    // A server with too many requests is said as that (#1066), until the run asks again.
+    replay(transport, [sampleEvent(35, 35, { kind: 'agent_step', tool: null, tokens: 2200, busy: true })]);
+    assert.equal(title(), 'Model busy, waiting');
+    assert.ok(validThreadCopy('A task', 'The agent is working on it.', title()));
+    assert.deepEqual([adapter.usage.written('main'), adapter.usage.waitingSince('main')], [2200, null]);
+    replay(transport, [sampleEvent(36, 36, { kind: 'agent_step', tool: null, tokens: 2200 })]);
+    assert.equal(title(), 'Thinking');
     // The answer ends it, and a step after the answer is nobody's.
     replay(transport, [chat(40, 'agent', 'm2', 'It says hello.')]);
     assert.equal(title(), 'Answered');

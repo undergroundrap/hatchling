@@ -668,7 +668,7 @@ fn a_busy_server_is_waited_for() {
     assert_eq!(bodies.len(), 1, "asked as it was");
     let still = provider(Scripted::new([Err(429)]));
     let failed = still.next_action(&opening(), &[]);
-    assert!(matches!(failed, Err(LoopError::ModelFailed(_))));
+    assert!(matches!(failed, Err(LoopError::ModelBusy(_))));
     assert_eq!(still.transport.seen().len(), 3);
 }
 

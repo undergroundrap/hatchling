@@ -206,6 +206,8 @@ const THINKING = 'Thinking';
 function loadingWords(model: string): string {
     return `Loading ${model}`;
 }
+/** What it's doing once the model's server turned its call away for too many requests (#1066). */
+const BUSY = 'Model busy, waiting';
 /** What a run is doing before the broker has said: its first step hasn't started. */
 const WORKING = 'Working on it';
 const COMPACT = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 });
@@ -289,6 +291,8 @@ interface Task {
     step: ToolUse | 'model' | null;
     /** The model its run waits for while that model's server loads it (#775). */
     loading: string | null;
+    /** Whether that model's server just turned its call away for too many requests (#1066). */
+    busy: boolean;
 }
 /** The most words a task's name and its summary hold: the activity views' own bounds. */
 const TASK_NAME_WORDS = 8;
@@ -304,7 +308,7 @@ function ownApp(caller: string): boolean {
 }
 /** What a working task's run is doing. */
 function stepWords(task: Task): string {
-    return task.loading !== null ? loadingWords(task.loading) : task.step === null ? WORKING : task.step === 'model' ? THINKING : DOING[task.step];
+    return task.busy ? BUSY : task.loading !== null ? loadingWords(task.loading) : task.step === null ? WORKING : task.step === 'model' ? THINKING : DOING[task.step];
 }
 function projectTask(task: Task): ActivityThread {
     const done = task.answer !== null;
@@ -749,7 +753,7 @@ export class ActivityBook {
         if (message.chat_id !== 'local' || this.#tasks.has(message.message_id))
             return;
         if (message.author === 'user') {
-            this.#waiting.push(this.#begin<Task>(this.#tasks, { kind: 'task', id: message.message_id, startedAt: ts, lastAt: ts, ask: message.text, answer: null, step: null, loading: null }));
+            this.#waiting.push(this.#begin<Task>(this.#tasks, { kind: 'task', id: message.message_id, startedAt: ts, lastAt: ts, ask: message.text, answer: null, step: null, loading: null, busy: false }));
             return;
         }
         const asked = this.#waiting.shift();
@@ -775,15 +779,16 @@ export class ActivityBook {
     /**
      * The step the run answering the waiting task just started: a tool, or
      * none while it waits for its model; with the model its server is
-     * loading, as the broker said (#775).
+     * loading (#775), or whether it's busy (#1066), as the broker said.
      * With no task waiting it is nobody's, and changes nothing.
      */
-    step(tool: ToolUse | null, ts: string, loading: string | null = null): void {
+    step(tool: ToolUse | null, ts: string, loading: string | null = null, busy = false): void {
         const [asked] = this.#waiting;
         if (asked === undefined)
             return;
         asked.step = tool ?? 'model';
         asked.loading = loading;
+        asked.busy = busy;
         asked.lastAt = ts;
     }
     /** Records a new thread under its id, in arrival order. */

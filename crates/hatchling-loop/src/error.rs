@@ -56,6 +56,11 @@ pub enum Error {
     #[error("model declined: {0}")]
     ModelDeclined(String),
 
+    /// The model's server has too many requests (HTTP 429), however long it
+    /// was waited for (#656). It is there: later, it may answer.
+    #[error("model busy: {0}")]
+    ModelBusy(String),
+
     /// The model's reply was cut off at its limit: out of output tokens
     /// or context window. The loop cannot continue without a whole
     /// next action.
