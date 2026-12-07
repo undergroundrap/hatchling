@@ -425,7 +425,9 @@ jobs:
           # and gh here isn't signed in as the owner, so it says it couldn't
           # check, and goes on.
           grep -q "who built these files isn't checked" "$RUNNER_TEMP/install.log"
-          grep -q "http://127.0.0.1:7340/#hatchling-ui=" "$RUNNER_TEMP/install.log"
+          # Into a pipe, it doesn't write the app's address, a key (#1046).
+          if grep -q "hatchling-ui=" "$RUNNER_TEMP/install.log"; then exit 1; fi
+          grep -q "^  hatchling-host url$" "$RUNNER_TEMP/install.log"
           timeout 180 python3 docs/examples/first-run.py /var/lib/hatchling/api.sock
           curl -fsS --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:7340/ > /dev/null
           token=$(cat /var/lib/hatchling/ui.sock.token)
@@ -530,7 +532,11 @@ jobs:
           echo 'sk-or-v1-stand-in-key-for-ci' | sudo sh "$RUNNER_TEMP/release-installer/scripts/install.sh" --from "$RUNNER_TEMP/release" --unverified --hosted openrouter | tee "$RUNNER_TEMP/install-hosted.log"
           grep -q "setting up openrouter" "$RUNNER_TEMP/install-hosted.log"
           grep -q "^Nothing found wrong.$" "$RUNNER_TEMP/install-hosted.log"
-          grep -q "http://127.0.0.1:7340/#hatchling-ui=" "$RUNNER_TEMP/install-hosted.log"
+          if grep -q "hatchling-ui=" "$RUNNER_TEMP/install-hosted.log"; then exit 1; fi
+          grep -q "^  hatchling-host url$" "$RUNNER_TEMP/install-hosted.log"
+          # On a terminal, it does (#1046).
+          script -qefc "sudo sh '$RUNNER_TEMP/release-installer/scripts/install.sh' --from '$RUNNER_TEMP/release' --unverified --keep-model" "$RUNNER_TEMP/install-terminal.log" < /dev/null > /dev/null || { cat "$RUNNER_TEMP/install-terminal.log"; exit 1; }
+          grep -qF "http://127.0.0.1:7340/#hatchling-ui=$(cat /var/lib/hatchling/ui.sock.token)" "$RUNNER_TEMP/install-terminal.log"
           sudo grep -qx 'HATCHLING_SCHEDULER_MODEL_ENDPOINT=https://openrouter.ai/api/v1' /etc/hatchling/hatchling.env
           sudo grep -qx 'HATCHLING_EGRESS_ALLOWLIST=openrouter.ai:443' /etc/hatchling/hatchling.env
           sudo grep -qx 'HATCHLING_EGRESS_GRANTS=openrouter.ai:443' /etc/hatchling/hatchling.env
