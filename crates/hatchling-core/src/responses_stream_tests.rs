@@ -595,7 +595,28 @@ fn a_stream_that_isnt_one_is_bad() {
 }
 
 #[test]
+fn hundreds_of_tool_calls_at_once_are_read_in_order() {
+    // As a model asked for 300 files may send them (#1057).
+    let call = |at: u64| {
+        json!({"type": "function_call", "id": format!("fc_{at}"), "call_id": format!("call_{at}"),
+               "name": "read_file", "arguments": format!("{{\"n\":{at}}}"), "status": "completed"})
+    };
+    let mut events = vec![created()];
+    for at in 0..300 {
+        events.push(added(at, &call(at)));
+        events.push(done(at, &call(at)));
+    }
+    events.push(ended("completed", "completed", &usage()));
+    let want: Vec<Value> = (0..300).map(call).collect();
+    assert_eq!(
+        at(&assemble(&sent(&events)).unwrap(), "/output"),
+        json!(want)
+    );
+}
+
+#[test]
 fn too_many_items_is_bad() {
+    assert_eq!(MAX_STREAMED_ITEMS, 512);
     let mut events = vec![created()];
     for index in 0..MAX_STREAMED_ITEMS {
         let index = u64::try_from(index).unwrap();
