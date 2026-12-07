@@ -1700,6 +1700,59 @@ fn forward_told(
     (forwarded, sent.get())
 }
 
+/// How long a call's cost is waited for before each ask: `OpenRouter` says
+/// it some seconds after the call ends (7 to 16, measured).
+const ASK_WAIT: Duration = Duration::from_secs(2);
+
+/// The most times a call's cost is asked.
+const ASKS: u32 = 15;
+
+/// How many times in a row a call is said to have cost nothing before it's
+/// believed.
+const NOTHINGS: u32 = 3;
+
+/// The longest a call's cost is asked for, past an ask in hand.
+const ASK_TIME: Duration = Duration::from_secs(45);
+
+/// What `OpenRouter` says the call it made as `id` cost, asked through
+/// `proxy`, with `wait` before each ask, at most [`ASKS`] times and with no
+/// ask begun past `time` (#1054).
+///
+/// Its call's estimate is held against the owner's limits meanwhile, and
+/// its reply waits. It's `None`, and the call counted as though never
+/// asked about, when it can't be known: a call is never counted for less
+/// than it may have cost. A cost of nothing may be one not worked out yet,
+/// so it's taken only once it's said [`NOTHINGS`] times in a row.
+fn cost_later(proxy: &dyn EgressPath, id: &str, wait: Duration, time: Duration) -> Option<u64> {
+    let began = std::time::Instant::now();
+    let mut nothings = 0;
+    for _ in 0..ASKS {
+        std::thread::sleep(wait);
+        match proxy.cost_of(id) {
+            Ok(Some(0)) => {
+                nothings += 1;
+                if nothings == NOTHINGS {
+                    return Some(0);
+                }
+            }
+            Ok(Some(cost)) => return Some(cost),
+            Ok(None) => nothings = 0,
+            Err(refusal) => {
+                // Its run ended: nobody waits for it.
+                if refusal.kind != RefusalKind::Ended {
+                    tracing::warn!(reason = %refusal.reason, "what a call cost couldn't be asked");
+                }
+                return None;
+            }
+        }
+        if began.elapsed() >= time {
+            break;
+        }
+    }
+    tracing::warn!("OpenRouter didn't say what a call cost: it's counted from what was sent");
+    None
+}
+
 /// Authorizes and executes one egress op, producing the reply.
 ///
 /// The grant check fires before the proxy is touched: an op for a
@@ -1809,7 +1862,9 @@ pub(crate) fn handle_egress_op(
             let reply = match forwarded {
                 Ok(response) => {
                     trail.traced(&request, Some(&response), now, ended);
-                    trail.count(&request, &response, ended);
+                    trail.count_asking(&request, &response, ended, &|id| {
+                        cost_later(proxy, id, ASK_WAIT, ASK_TIME)
+                    });
                     ok_reply(response, pages)
                 }
                 Err(refusal) => {
@@ -4239,6 +4294,130 @@ mod gate_scope_tests {
             "{days}"
         );
         assert!(days.contains(r#""in":1000,"out":50,"cut":true}"#), "{days}");
+        std::fs::remove_dir_all(&usage).unwrap();
+    }
+
+    /// A path that answers each ask about a call's cost with the next of
+    /// what it's given, the last again and again, and counts the asks.
+    struct CostPath {
+        told: Vec<Result<Option<u64>, Refusal>>,
+        asks: std::cell::Cell<usize>,
+    }
+
+    impl EgressPath for CostPath {
+        fn mint(&self, _: u32, _: &str, _: u64) -> Result<String, Refusal> {
+            Ok(String::from("s"))
+        }
+
+        /// A stream that ended before it said its cost.
+        fn forward_watched(
+            &self,
+            _: u32,
+            _: &EgressRequest,
+            progress: &dyn Fn(u64),
+        ) -> Result<hatchling_egress::EgressResponse, Refusal> {
+            progress(0);
+            Ok(hatchling_egress::EgressResponse {
+                status: 200,
+                headers: vec![(String::from("X-Generation-Id"), String::from("gen-1"))],
+                body: b"data: {\"model\":\"meta/some-model\",\"choices\":[]}\n\n".to_vec(),
+            })
+        }
+
+        fn cost_of(&self, id: &str) -> Result<Option<u64>, Refusal> {
+            assert_eq!(id, "gen-1");
+            let at = self.asks.get();
+            self.asks.set(at + 1);
+            self.told
+                .get(at)
+                .or_else(|| self.told.last())
+                .unwrap()
+                .clone()
+        }
+    }
+
+    /// A call's cost is asked until it's said, or can't be: a cost of
+    /// nothing is taken only once it's said three times in a row (#1054).
+    #[test]
+    fn a_calls_cost_is_asked_until_it_is_said() {
+        let failed = || Err(Refusal::failed("no"));
+        for (told, cost, asks) in [
+            (vec![Ok(Some(903))], Some(903), 1),
+            (vec![Ok(None), Ok(None), Ok(Some(903))], Some(903), 3),
+            (vec![Ok(Some(0)), Ok(Some(903))], Some(903), 2),
+            (vec![Ok(Some(0))], Some(0), 3),
+            (vec![Ok(Some(0)), Ok(Some(0)), Ok(None)], None, 15),
+            (
+                vec![Ok(Some(0)), Ok(Some(0)), Ok(None), Ok(Some(0))],
+                Some(0),
+                6,
+            ),
+            (vec![Ok(None)], None, 15),
+            (vec![Ok(None), failed(), Ok(Some(903))], None, 2),
+            (vec![Ok(Some(0)), failed()], None, 2),
+        ] {
+            let path = CostPath {
+                told: told.clone(),
+                asks: std::cell::Cell::new(0),
+            };
+            let (wait, time) = (Duration::ZERO, ASK_TIME);
+            assert_eq!(cost_later(&path, "gen-1", wait, time), cost, "{told:?}");
+            assert_eq!(path.asks.get(), asks, "{told:?}");
+        }
+        // Past its time, it isn't asked again.
+        let path = CostPath {
+            told: vec![Ok(None)],
+            asks: std::cell::Cell::new(0),
+        };
+        let none = Duration::ZERO;
+        assert_eq!(cost_later(&path, "gen-1", none, none), None);
+        assert_eq!(path.asks.get(), 1);
+    }
+
+    /// A call whose reply ended before it said its cost is counted at
+    /// what `OpenRouter` says when asked (#1054).
+    #[test]
+    fn a_reply_that_ended_early_is_counted_at_its_cost() {
+        let usage =
+            std::env::temp_dir().join(format!("hatchling-serve-later-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&usage);
+        let mut trail =
+            crate::run_trail::Trail::new(None, "session", "cell-later").counting_in(&usage);
+        let path = CostPath {
+            told: vec![Ok(Some(903))],
+            asks: std::cell::Cell::new(0),
+        };
+        let openrouter = "openrouter.ai:443";
+        let egress = EgressConfig {
+            allowlist: crate::EgressAllowlist::new(""),
+            grants: vec![openrouter.to_owned()],
+        };
+        let op = EgressOp::Egress {
+            method: String::from("POST"),
+            destination: openrouter.to_owned(),
+            path: String::from("/api/v1/chat/completions"),
+            headers: Vec::new(),
+            body_b64: encode_secret(br#"{"model":"meta/some-model","messages":[],"stream":true,"stream_options":{"include_usage":true}}"#),
+            surrogate_b64: String::from("c3Vycm9nYXRl"),
+            staged: 0,
+        };
+        let cell_id: CellId = "cell-later".parse().unwrap();
+        let mut pages = crate::egress_pages::Pages::default();
+        let answer =
+            handle_egress_op(&path, &egress, &op, &cell_id, 1000, &mut pages, &mut trail).unwrap();
+        assert!(
+            matches!(answer, EgressResult::Ok { status: 200, .. }),
+            "{answer:?}"
+        );
+        assert_eq!(path.asks.get(), 1);
+        let now = hatchling_scheduler::Timestamp::now().as_second();
+        let report = crate::usage::report(&usage, now, None);
+        let kept: Vec<_> = report
+            .models
+            .iter()
+            .map(|model| (model.cost_micro_usd, model.unlisted))
+            .collect();
+        assert_eq!(kept, [(903, false)]);
         std::fs::remove_dir_all(&usage).unwrap();
     }
 

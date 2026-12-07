@@ -688,13 +688,42 @@ fn charge(rates: &Rates, used: &Used) -> u64 {
 /// say, or says what isn't a cost.
 #[must_use]
 pub fn stated(usage: &serde_json::Value) -> Option<u64> {
-    let cost = micro_usd_of(usage.get("cost")?)?;
-    match usage.get("is_byok") {
+    let upstream = usage
+        .get("cost_details")
+        .and_then(|details| details.get("upstream_inference_cost"));
+    charged(usage.get("cost"), usage.get("is_byok"), upstream)
+}
+
+/// What `OpenRouter`, asked later about the call it made as `id`, says it
+/// cost: `answer` is its record of it (#1054).
+///
+/// As [`stated`], from its `total_cost` and `upstream_inference_cost`.
+/// `None` when it doesn't say, or is about another call.
+#[must_use]
+pub fn stated_later(answer: &[u8], id: &str) -> Option<u64> {
+    let answer: serde_json::Value = serde_json::from_slice(answer).ok()?;
+    let call = answer.get("data")?;
+    if call.get("id")?.as_str()? != id {
+        return None;
+    }
+    charged(
+        call.get("total_cost"),
+        call.get("is_byok"),
+        call.get("upstream_inference_cost"),
+    )
+}
+
+/// `OpenRouter`'s `cost` for a call, and, when it ran on the owner's own
+/// key (`byok`), the provider's `upstream` charge as well.
+fn charged(
+    cost: Option<&serde_json::Value>,
+    byok: Option<&serde_json::Value>,
+    upstream: Option<&serde_json::Value>,
+) -> Option<u64> {
+    let cost = micro_usd_of(cost?)?;
+    match byok {
         None | Some(serde_json::Value::Bool(false)) => Some(cost),
-        Some(serde_json::Value::Bool(true)) => {
-            let upstream = usage.get("cost_details")?.get("upstream_inference_cost")?;
-            Some(cost.saturating_add(micro_usd_of(upstream)?))
-        }
+        Some(serde_json::Value::Bool(true)) => Some(cost.saturating_add(micro_usd_of(upstream?)?)),
         Some(_) => None,
     }
 }
