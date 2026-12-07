@@ -2321,9 +2321,12 @@ fn browser_output(result: BrowserResult) -> ToolOutput {
         BrowserResult::Stopped => ToolOutput::Err(String::from(
             "the owner stopped the browser: don't use it again unless they ask",
         )),
-        BrowserResult::OwnerDriving => ToolOutput::Err(String::from(
-            "the owner is using the browser: nothing was done; try again later",
-        )),
+        // Waiting too: as a failure, asking again would count as repeating
+        // one, which ends the run (#1051) and closes their browser.
+        BrowserResult::OwnerDriving => ToolOutput::Ok(json!({
+            "owner_driving": true,
+            "note": "the owner is using the browser: nothing was done; try again later",
+        })),
         BrowserResult::CodeWaiting { origin } => ToolOutput::Ok(json!({
             "code_waiting": origin,
             "note": "the owner has been asked for the code: call browser_ask_code again shortly",
@@ -4400,16 +4403,20 @@ mod tests {
             ),
             (BrowserResult::Off, "hasn't set one up"),
             (BrowserResult::Stopped, "the owner stopped the browser"),
-            (
-                BrowserResult::OwnerDriving,
-                "the owner is using the browser",
-            ),
         ] {
             let ToolOutput::Err(text) = browser_output(result) else {
                 unreachable!("{says}");
             };
             assert!(text.contains(says), "{text}");
         }
+        // Their turn with it isn't a failure: it's worth asking again.
+        assert_eq!(
+            browser_output(BrowserResult::OwnerDriving),
+            ToolOutput::Ok(json!({
+                "owner_driving": true,
+                "note": "the owner is using the browser: nothing was done; try again later",
+            }))
+        );
         for (failure, says) in [
             (BrowserFailure::NoPage, "browser_open"),
             (BrowserFailure::UnknownElement, "read the page again"),

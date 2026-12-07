@@ -2752,6 +2752,7 @@ mod tests {
         let full = i32::from(hatchling_core::run_failure::ANSWERED_OUT_OF_ROOM);
         let late = i32::from(hatchling_core::run_failure::ANSWERED_OUT_OF_TIME);
         let spent_out = i32::from(hatchling_core::run_failure::ANSWERED_OUT_OF_TOKENS);
+        let stuck = i32::from(hatchling_core::run_failure::ANSWERED_REPEATING);
         for (code, told, ending) in [
             (0, Ok(String::from("this far")), None),
             (
@@ -2773,6 +2774,11 @@ mod tests {
                 spent_out,
                 Ok(String::from("this far")),
                 Some(Ending::Exited(spent_out)),
+            ),
+            (
+                stuck,
+                Ok(String::from("this far")),
+                Some(Ending::Exited(stuck)),
             ),
             // No status of the agent's: a failure.
             (
