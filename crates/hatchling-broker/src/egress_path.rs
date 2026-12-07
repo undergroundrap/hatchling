@@ -140,6 +140,39 @@ pub trait EgressPath {
         request: &EgressRequest,
         progress: &dyn Fn(u64),
     ) -> Result<EgressResponse, Refusal>;
+
+    /// What `OpenRouter` says the call it made as `id` cost, in millionths
+    /// of a dollar: `None` when it doesn't say yet (#1054). For the
+    /// broker's count alone: no cell asks it.
+    ///
+    /// # Errors
+    ///
+    /// Why it can't be asked, now or again. A path that never can be says
+    /// so.
+    fn cost_of(&self, id: &str) -> Result<Option<u64>, Refusal> {
+        let _ = id;
+        Err(Refusal::failed("this path can't ask what a call cost"))
+    }
+}
+
+/// What `OpenRouter`'s `answer` about the call `id` says it cost, `None`
+/// when it doesn't say yet: a record it hasn't made, or is too busy to
+/// give, or an answer that didn't come.
+fn cost_in(
+    answer: hatchling_egress::Result<EgressResponse>,
+    id: &str,
+) -> Result<Option<u64>, Refusal> {
+    match answer {
+        Ok(answer) => match answer.status {
+            200 => Ok(crate::prices::stated_later(&answer.body, id)),
+            404 | 408 | 429 | 500..=599 => Ok(None),
+            status => Err(Refusal::failed(format!(
+                "OpenRouter wouldn't say what a call cost (HTTP {status})"
+            ))),
+        },
+        Err(hatchling_egress::Error::UpstreamFailed) => Ok(None),
+        Err(error) => Err(Refusal::of(&error)),
+    }
 }
 
 impl<F> EgressPath for Proxy<F>
@@ -165,11 +198,56 @@ where
         )
         .map_err(|error| Refusal::of(&error))
     }
+
+    fn cost_of(&self, id: &str) -> Result<Option<u64>, Refusal> {
+        cost_in(self.generation(id), id)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What `OpenRouter` answers about a call is its cost, not yet known,
+    /// or no use asking again (#1054).
+    #[test]
+    fn each_answer_about_a_calls_cost_is_read() {
+        use hatchling_egress::Error as Egress;
+        let answer = |status: u16, body: &str| {
+            Ok(EgressResponse {
+                status,
+                headers: Vec::new(),
+                body: body.as_bytes().to_vec(),
+            })
+        };
+        let said = r#"{"data":{"id":"gen-1","total_cost":0.0009022}}"#;
+        assert_eq!(cost_in(answer(200, said), "gen-1"), Ok(Some(903)));
+        for (status, body) in [
+            (200, "{}"),
+            (200, "<html>"),
+            (404, said),
+            (408, ""),
+            (429, ""),
+            (500, ""),
+            (599, ""),
+        ] {
+            assert_eq!(
+                cost_in(answer(status, body), "gen-1"),
+                Ok(None),
+                "{status} {body}"
+            );
+        }
+        assert_eq!(cost_in(Err(Egress::UpstreamFailed), "gen-1"), Ok(None));
+        for status in [201, 302, 400, 401, 403, 600] {
+            assert!(cost_in(answer(status, said), "gen-1").is_err(), "{status}");
+        }
+        assert_eq!(
+            cost_in(Err(Egress::DestinationDenied), "gen-1")
+                .unwrap_err()
+                .kind,
+            RefusalKind::NotAllowed
+        );
+    }
 
     #[test]
     fn each_proxy_error_is_its_refusal() {

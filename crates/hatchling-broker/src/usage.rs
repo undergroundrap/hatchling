@@ -229,11 +229,30 @@ pub struct Call {
 /// all the same. The tokens the call read and wrote, as its server reported
 /// them, when it was a model call answered with success: an embedding is
 /// the owner's usage, not a turn of the session's conversation.
+#[allow(
+    clippy::must_use_candidate,
+    reason = "it is called to count, and what it returns may not be wanted"
+)]
 pub fn count(
     dir: &Path,
     request: &EgressRequest,
     response: &EgressResponse,
     at: i64,
+) -> Option<(Option<u64>, Option<u64>)> {
+    count_asking(dir, request, response, at, &|_| None)
+}
+
+/// As [`count`], asking `ask` what an `OpenRouter` call cost, by the id in
+/// its answer's headers, when its reply doesn't say (#1054).
+///
+/// `ask` gives millionths of a dollar, or `None` when it can't be known,
+/// and the call is then counted as [`count`] counts it.
+pub fn count_asking(
+    dir: &Path,
+    request: &EgressRequest,
+    response: &EgressResponse,
+    at: i64,
+    ask: &dyn Fn(&str) -> Option<u64>,
 ) -> Option<(Option<u64>, Option<u64>)> {
     if !(200..=299).contains(&response.status) {
         return None;
@@ -244,6 +263,11 @@ pub fn count(
         &request.path,
         &request.body,
     )?;
+    let id = response
+        .headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(GENERATION_ID))
+        .map(|(_, id)| id.as_str());
     let mut call = read_reply(
         &Asked {
             method: &request.method,
@@ -252,6 +276,7 @@ pub fn count(
             provider: prices::provider_of(&request.destination),
             model: sent.model.as_deref(),
             most: sent.held_to(),
+            later: &|| id.and_then(ask),
         },
         &response.body,
         at,
@@ -606,6 +631,8 @@ pub fn relayed(sent: &Sent, answer: Answer<'_>, at: i64) -> Option<Call> {
                     provider: prices::provider_of(&sent.destination),
                     model: sent.model.as_deref(),
                     most: sent.held_to(),
+                    // A relay's vendors price by their list.
+                    later: &|| None,
                 },
                 body,
                 at,
@@ -775,7 +802,8 @@ fn dearer_tier(reply: &Value) -> Option<&str> {
 
 /// What a reply answered: the request's method, path and size in bytes,
 /// the provider it went to when that one charges, the model it asked for,
-/// and the most its provider holds it to writing ([`Sent::held_to`]).
+/// and the most its provider holds it to writing ([`Sent::held_to`]). What
+/// it cost, for `OpenRouter`'s reply that doesn't say, is asked of `later`.
 struct Asked<'a> {
     method: &'a str,
     path: &'a str,
@@ -783,7 +811,11 @@ struct Asked<'a> {
     provider: Option<Provider>,
     model: Option<&'a str>,
     most: Option<u64>,
+    later: &'a dyn Fn() -> Option<u64>,
 }
+
+/// The header `OpenRouter` names a call in.
+const GENERATION_ID: &str = "x-generation-id";
 
 /// What a reply's usage calls the tokens it wrote.
 const WROTE: [&str; 2] = ["completion_tokens", "output_tokens"];
@@ -904,7 +936,12 @@ fn read_reply(asked: &Asked<'_>, body: &[u8], at: i64) -> Option<Call> {
         .and_then(Value::as_str)
         .map(named)
         .filter(|model| !model.is_empty())
-        .or_else(|| asked.model.filter(|_| known).map(str::to_owned))
+        .or_else(|| {
+            // A free one costs nothing, whatever it used.
+            let free = |model: &str| asked.provider.is_some_and(|at| prices::is_free(at, model));
+            let model = asked.model.filter(|model| known || free(model));
+            model.map(str::to_owned)
+        })
         .unwrap_or_else(|| String::from(UNNAMED));
     // A stream that leaves a count out is counted from what was sent: its
     // request at a token for every [`BYTES_PER_TOKEN`] bytes, more than
@@ -956,7 +993,9 @@ fn read_reply(asked: &Asked<'_>, body: &[u8], at: i64) -> Option<Call> {
             return Some(call);
         }
         let stated = if provider == Provider::OpenRouter {
-            usage.and_then(prices::stated)
+            usage
+                .and_then(prices::stated)
+                .or_else(|| stated_later(asked, &mut call))
         } else {
             None
         };
@@ -971,6 +1010,24 @@ fn read_reply(asked: &Asked<'_>, body: &[u8], at: i64) -> Option<Call> {
         call.unlisted = cost.unlisted;
     }
     Some(call)
+}
+
+/// What `OpenRouter` says `call`, whose reply to `asked` didn't state its
+/// cost, cost, when asked (#1054); the model asked for is then the call's,
+/// when its reply named none.
+///
+/// A reply that ended early doesn't state it, and priced from its bytes at
+/// the dearest it counts for many times its cost. A free model costs
+/// nothing: nothing to ask.
+fn stated_later(asked: &Asked<'_>, call: &mut Call) -> Option<u64> {
+    if prices::is_free(Provider::OpenRouter, &call.model) {
+        return None;
+    }
+    let cost = (asked.later)()?;
+    if let Some(model) = asked.model.filter(|_| call.model == UNNAMED) {
+        model.clone_into(&mut call.model);
+    }
+    Some(cost)
 }
 
 /// What `used` costs at `model`, by its provider's price: `OpenRouter`'s,
@@ -2129,6 +2186,7 @@ mod tests {
                 provider,
                 model: None,
                 most: None,
+                later: &|| None,
             },
             body,
             at,
@@ -3040,6 +3098,132 @@ data: {{"type":"response.failed","response":{{"model":"gpt-6-luna","service_tier
             (call.input, call.output, call.cost, call.unlisted),
             (Some(389), Some(145), Some(0), false)
         );
+    }
+
+    /// Counts `body`, the answer to a call for `model` at `destination`,
+    /// with `id` in its headers, where an ask about its cost is `told`: the
+    /// id it was asked by, if it was, and each model's count.
+    fn asked_about(
+        destination: &str,
+        model: &str,
+        (status, body): (u16, &str),
+        id: Option<&str>,
+        told: Option<u64>,
+    ) -> (Option<String>, Vec<(String, u64, bool)>) {
+        static EACH: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let each = EACH.fetch_add(1, Ordering::SeqCst);
+        let dir = scratch(&format!("asked-{each}"));
+        let request = EgressRequest {
+            destination: destination.to_owned(),
+            body: format!(
+                "{:<3000}",
+                format!(r#"{{"model":"{model}","stream":true}}"#)
+            )
+            .into_bytes(),
+            ..request("/api/v1/chat/completions")
+        };
+        let mut response = reply(status, body);
+        response.headers = id
+            .map(|id| (String::from("X-Generation-Id"), id.to_owned()))
+            .into_iter()
+            .collect();
+        let asked = std::cell::RefCell::new(None);
+        count_asking(&dir, &request, &response, NOW, &|id| {
+            *asked.borrow_mut() = Some(id.to_owned());
+            told
+        });
+        let counted = report(&dir, NOW, None)
+            .models
+            .into_iter()
+            .map(|model| (model.model, model.cost_micro_usd, model.unlisted))
+            .collect();
+        let _ = std::fs::remove_dir_all(&dir);
+        (asked.into_inner(), counted)
+    }
+
+    /// What an `OpenRouter` call cost is asked, by the id its answer's
+    /// headers give, only when its reply doesn't say: what's told is what's
+    /// counted, for the model it asked for, and an ask not answered counts
+    /// it as before. A free model's is never asked (#1054).
+    #[test]
+    fn an_openrouter_reply_that_doesnt_say_its_cost_is_asked_about() {
+        let cut = (
+            200,
+            "data: {\"id\":\"gen-2\",\"model\":\"meta/m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"a\"}}]}\n\n",
+        );
+        let unsaid = (
+            200,
+            r#"{"model":"meta/n","usage":{"prompt_tokens":1000,"completion_tokens":1}}"#,
+        );
+        let said = (
+            200,
+            r#"{"model":"meta/m","usage":{"prompt_tokens":1000,"completion_tokens":50,"cost":0.0005}}"#,
+        );
+        let failed = (500, cut.1);
+        let openrouter = "openrouter.ai:443";
+        let id = Some("gen-1");
+        // 3,000 bytes are 1,000 tokens at the dearest $60 a million, and an
+        // event a token at $270.
+        let guessed = 60_000 + 270;
+        for (model, answer, id, told, asked_by, counted) in [
+            // Asked, and told.
+            (
+                "meta/m",
+                cut,
+                id,
+                Some(903),
+                id,
+                Some(("meta/m", 903, false)),
+            ),
+            ("meta/m", cut, id, Some(0), id, Some(("meta/m", 0, false))),
+            (
+                "meta/m",
+                unsaid,
+                id,
+                Some(903),
+                id,
+                Some(("meta/n", 903, false)),
+            ),
+            // Asked, and not told.
+            ("meta/m", cut, id, None, id, Some((UNNAMED, guessed, true))),
+            // Its headers give no id: the one in its body isn't asked by.
+            (
+                "meta/m",
+                cut,
+                None,
+                Some(903),
+                None,
+                Some((UNNAMED, guessed, true)),
+            ),
+            // It says, or costs nothing, or wasn't answered.
+            (
+                "meta/m",
+                said,
+                id,
+                Some(903),
+                None,
+                Some(("meta/m", 500, false)),
+            ),
+            (
+                "meta/m:free",
+                cut,
+                id,
+                Some(903),
+                None,
+                Some(("meta/m:free", 0, false)),
+            ),
+            ("meta/m", failed, id, Some(903), None, None),
+        ] {
+            let got = asked_about(openrouter, model, answer, id, told);
+            let counted = counted.map(|(model, cost, unlisted)| (model.to_owned(), cost, unlisted));
+            let want = (asked_by.map(str::to_owned), Vec::from_iter(counted));
+            assert_eq!(got, want, "{model} {answer:?} {id:?} {told:?}");
+        }
+        // A call to any other provider isn't asked about, and one that
+        // names no model is free nowhere else.
+        let (asked, counted) = asked_about("api.openai.com:443", "m:free", cut, id, Some(0));
+        assert_eq!(asked, None);
+        assert!(counted.iter().all(|(_, cost, _)| *cost > 0), "{counted:?}");
     }
 
     /// A call's cost goes into the day's file as worked out then, and the

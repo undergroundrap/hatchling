@@ -503,6 +503,18 @@ impl Trail {
         response: &hatchling_egress::EgressResponse,
         at: i64,
     ) {
+        self.count_asking(request, response, at, &|_| None);
+    }
+
+    /// As [`Self::count`], asking `ask` what a call cost when its reply
+    /// doesn't say ([`crate::usage::count_asking`]).
+    pub fn count_asking(
+        &mut self,
+        request: &hatchling_egress::EgressRequest,
+        response: &hatchling_egress::EgressResponse,
+        at: i64,
+        ask: &dyn Fn(&str) -> Option<u64>,
+    ) {
         // A capability probe its model passed, as the broker forwarded it
         // and the model answered: the next run needn't ask (WO-061).
         if let Some(model) = self.model.as_ref().and_then(|(endpoint, name)| {
@@ -510,7 +522,8 @@ impl Trail {
         }) {
             crate::probe_memory::note(&model, request, response, at);
         }
-        if let Some((input, output)) = crate::usage::count(&self.usage, request, response, at) {
+        let counted = crate::usage::count_asking(&self.usage, request, response, at, ask);
+        if let Some((input, output)) = counted {
             // The largest prompt yet: what filled it, from the request the
             // broker forwarded, never from the cell's word (WO-056).
             if let Some(read) = input.filter(|read| *read >= self.peak_input_tokens) {

@@ -417,6 +417,48 @@ fn a_stated_cost_is_read_exactly() {
     assert_eq!(stated(&json!({"is_byok": false})), None);
 }
 
+/// What `OpenRouter` says of a call when asked later is its cost, with the
+/// provider's charge when it ran on the owner's own key, and only of the
+/// call asked about (#1054). The first is what it answered for a call left
+/// partway, as it gave it.
+#[test]
+fn a_cost_asked_later_is_read() {
+    let of = |data: serde_json::Value| {
+        stated_later(json!({"data": data}).to_string().as_bytes(), "gen-1")
+    };
+    assert_eq!(
+        of(
+            json!({"id": "gen-1", "total_cost": 0.000_902_25, "usage": 0.000_902_25, "cancelled": true, "finish_reason": null, "provider_name": "Fireworks", "streamed": true, "native_tokens_prompt": 15, "native_tokens_completion": 1500})
+        ),
+        Some(903)
+    );
+    assert_eq!(
+        of(json!({"id": "gen-1", "total_cost": 0, "is_byok": false})),
+        Some(0)
+    );
+    assert_eq!(
+        of(
+            json!({"id": "gen-1", "total_cost": 0.25, "is_byok": true, "upstream_inference_cost": 1.5})
+        ),
+        Some(1_750_000)
+    );
+    for unsaid in [
+        json!({"id": "gen-2", "total_cost": 0.25}),
+        json!({"total_cost": 0.25}),
+        json!({"id": 1, "total_cost": 0.25}),
+        json!({"id": "gen-1"}),
+        json!({"id": "gen-1", "total_cost": null}),
+        json!({"id": "gen-1", "total_cost": -1}),
+        json!({"id": "gen-1", "total_cost": 0.25, "is_byok": true}),
+        json!({"id": "gen-1", "total_cost": 0.25, "is_byok": true, "upstream_inference_cost": null}),
+        json!({"id": "gen-1", "total_cost": 0.25, "is_byok": 1}),
+        json!(null),
+    ] {
+        assert_eq!(of(unsaid.clone()), None, "{unsaid}");
+    }
+    assert_eq!(stated_later(b"{", "gen-1"), None);
+}
+
 /// An `OpenRouter` call whose reply never stated its cost is priced at the
 /// model it asked for: a free one at nothing, `OpenAI`'s and Anthropic's at
 /// their own list, any other at the dearest (WO-066).

@@ -163,6 +163,8 @@ enum Request {
         surrogate_b64: String,
         parts: usize,
     },
+    /// Ask `OpenRouter` what the call it made as `id` cost (#1054).
+    Cost { id: String },
     /// Make ready a harness run's relay: `harness` names it, and
     /// `surrogate` is what its cell holds.
     Relay { harness: String, surrogate: String },
@@ -211,6 +213,9 @@ enum Reply {
     /// whole says 0 first, before any of its answer: one that fails after
     /// it is counted as billed (WO-066).
     Progress { events: u64 },
+    /// What `OpenRouter` says a call cost, in millionths of a dollar, and
+    /// nothing else it says of it; `None` when it doesn't say yet (#1054).
+    Cost { micro_usd: Option<u64> },
     /// A mint or a request refused, or failed.
     Denied { refusal: Refusal },
     /// What a relay did, and the trouble it had, if any.
@@ -436,6 +441,7 @@ impl Connection {
                 | Reply::Relayed { .. }
                 | Reply::Ask { .. }
                 | Reply::Spent { .. }
+                | Reply::Cost { .. }
                 | Reply::Progress { .. },
             ) => return Err(String::from(UNAVAILABLE)),
             Err(error) => {
@@ -479,6 +485,7 @@ impl Connection {
             | Reply::Relayed { .. }
             | Reply::Ask { .. }
             | Reply::Spent { .. }
+            | Reply::Cost { .. }
             | Reply::Progress { .. } => Err(out_of_step()),
         }
     }
@@ -515,6 +522,7 @@ impl Connection {
             | Reply::Relayed { .. }
             | Reply::Ask { .. }
             | Reply::Spent { .. }
+            | Reply::Cost { .. }
             | Reply::Progress { .. } => Err(out_of_step()),
         }
     }
@@ -560,6 +568,7 @@ impl PendingRelay {
             | Reply::Relayed { .. }
             | Reply::Ask { .. }
             | Reply::Spent { .. }
+            | Reply::Cost { .. }
             | Reply::Progress { .. } => Err(out_of_step()),
         }
     }
@@ -690,6 +699,7 @@ fn meter_relay(
                 | Reply::Surrogate { .. }
                 | Reply::Answer { .. }
                 | Reply::Denied { .. }
+                | Reply::Cost { .. }
                 | Reply::Progress { .. },
             ) => break failed(out_of_step().to_string()),
             Err(error) => break failed(error.to_string()),
@@ -879,6 +889,7 @@ impl EgressPath for EgressLink {
                 | Reply::Relayed { .. }
                 | Reply::Ask { .. }
                 | Reply::Spent { .. }
+                | Reply::Cost { .. }
                 | Reply::Progress { .. } => None,
             })
         })?
@@ -932,9 +943,31 @@ impl EgressPath for EgressLink {
                     | Reply::Surrogate { .. }
                     | Reply::Relayed { .. }
                     | Reply::Ask { .. }
-                    | Reply::Spent { .. } => None,
+                    | Reply::Spent { .. }
+                    | Reply::Cost { .. } => None,
                 });
             }
+        })?
+    }
+
+    fn cost_of(&self, id: &str) -> Result<Option<u64>, Refusal> {
+        let request = Request::Cost { id: id.to_owned() };
+        self.exchange(|stream| {
+            send(stream, &request)?;
+            Ok(match receive(stream)? {
+                Reply::Cost { micro_usd } => Some(Ok(micro_usd)),
+                Reply::Denied { refusal } => Some(Err(refusal)),
+                Reply::Results { .. }
+                | Reply::Refused { .. }
+                | Reply::Ready
+                | Reply::Failed { .. }
+                | Reply::Surrogate { .. }
+                | Reply::Answer { .. }
+                | Reply::Relayed { .. }
+                | Reply::Ask { .. }
+                | Reply::Spent { .. }
+                | Reply::Progress { .. } => None,
+            })
         })?
     }
 }
@@ -1193,6 +1226,7 @@ fn serve_connection(stream: &UnixStream, shared: &Shared) -> Result<(), Error> {
                     Some(Err(refusal)) => Reply::Denied { refusal },
                 }
             }
+            Request::Cost { id } => cost_reply(shared, proxy.as_ref(), &id),
             Request::Relay { harness, surrogate } => {
                 let (reply, ready) = ready_relay(shared, &harness, surrogate);
                 relay = ready.map_or(Relaying::None, Relaying::Ready);
@@ -1441,6 +1475,17 @@ fn granted<'p, P: EgressPath>(
             reason: String::from("no agent is granted this destination"),
         })
     }
+}
+
+/// What `OpenRouter` says the call it made as `id` cost, asked through the
+/// connection's proxy, when the operator grants `OpenRouter` to agents.
+fn cost_reply<P: EgressPath>(shared: &Shared, proxy: Option<&P>, id: &str) -> Reply {
+    granted(shared, proxy, hatchling_egress::OPENROUTER)
+        .and_then(|proxy| proxy.cost_of(id))
+        .map_or_else(
+            |refusal| Reply::Denied { refusal },
+            |micro_usd| Reply::Cost { micro_usd },
+        )
 }
 
 /// Sends `answer`: its status and headers, then its body in parts. One
@@ -2237,6 +2282,53 @@ mod tests {
         ));
         drop(authority);
         served.join().unwrap();
+    }
+
+    /// What a call cost is asked over the link, of `OpenRouter` alone, and
+    /// only where the operator grants it; an answer out of step loses the
+    /// link, as any does (#1054).
+    #[test]
+    fn a_calls_cost_is_asked_through_the_authority() {
+        for (grants, refused) in [
+            // Granted to no agent.
+            (vec![], "no agent is granted this destination"),
+            // Granted, and not on the allowlist.
+            (vec!["openrouter.ai:443"], ""),
+        ] {
+            let config = egressing("internal:localhost:443", &grants);
+            let (shared, asked) = shared_with(config, &[("egress", b"c")], None, FETCH_DEADLINE);
+            let (authority, served) = serving(shared);
+            let link = authority.connect().unwrap().egress().unwrap();
+            let denied = link.cost_of("gen-1").unwrap_err();
+            assert_eq!(denied.kind, RefusalKind::NotAllowed, "{denied:?}");
+            assert!(denied.reason.contains(refused), "{denied:?}");
+            // Refused, not lost.
+            assert_eq!(link.cost_of("gen-1").unwrap_err(), denied);
+            assert!(asked.lock().unwrap().is_empty(), "a credential was read");
+            drop((link, authority));
+            served.join().unwrap();
+        }
+        // What the authority answers, as the broker reads it.
+        let (broker, theirs) = UnixStream::pair().unwrap();
+        let link = link_waiting(broker, Duration::from_secs(10));
+        let answering = std::thread::spawn(move || {
+            for reply in [
+                Reply::Cost {
+                    micro_usd: Some(903),
+                },
+                Reply::Cost { micro_usd: None },
+                Reply::Ready,
+            ] {
+                let asked = read_frame(&theirs).unwrap();
+                assert_eq!(asked, br#"{"request":"cost","id":"gen-1"}"#);
+                send(&theirs, &reply).unwrap();
+            }
+        });
+        assert_eq!(link.cost_of("gen-1"), Ok(Some(903)));
+        assert_eq!(link.cost_of("gen-1"), Ok(None));
+        assert_eq!(link.cost_of("gen-1"), Err(Refusal::failed(UNAVAILABLE)));
+        answering.join().unwrap();
+        assert!(link.lost.load(Ordering::SeqCst));
     }
 
     /// A link whose stream waits `wait` for each of the authority's frames.

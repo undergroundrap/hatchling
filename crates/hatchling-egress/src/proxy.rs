@@ -74,6 +74,15 @@ pub const MAX_HOSTED_STREAM_RESPONSE_BYTES: usize = 131_072 * 128;
 /// exfiltrate unbounded data upstream.
 pub const MAX_REQUEST_BYTES: usize = 1024 * 1024; // 1 MiB
 
+/// `OpenRouter`'s API, the one destination [`Proxy::generation`] asks.
+pub const OPENROUTER: &str = "openrouter.ai:443";
+
+/// The longest [`Proxy::generation`] may take.
+const GENERATION_TIME: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The longest id [`Proxy::generation`] asks about, in bytes.
+const MAX_GENERATION_ID: usize = 128;
+
 /// An outbound HTTP request, as the agent describes it.
 ///
 /// The agent names the method, destination, path, headers, and body.
@@ -378,6 +387,80 @@ where
         Ok(response)
     }
 
+    /// Asks `OpenRouter` about the call it made as `id` (#1054): what it
+    /// cost, which a reply that ended early doesn't say.
+    ///
+    /// The one request the broker makes of its own accord with a
+    /// destination's credential. All of it but `id` is fixed, and `id` is
+    /// held to the letters of one, so it can ask nothing else. No cell can
+    /// make it, and its answer is for the broker's count alone, never a
+    /// cell.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::PolicyRefused`] when `id` isn't one of `OpenRouter`'s;
+    /// [`Error::DestinationDenied`] when `OpenRouter` isn't on the
+    /// allowlist as a destination with a credential, or has none;
+    /// [`Error::UpstreamFailed`] or [`Error::ResponseTooLarge`] when the
+    /// answer doesn't come, in time or at all.
+    pub fn generation(&self, id: &str) -> Result<EgressResponse> {
+        self.generation_at(OPENROUTER, id, GENERATION_TIME)
+    }
+
+    /// [`Proxy::generation`], of the server at `destination`, taking at
+    /// most `time`.
+    fn generation_at(
+        &self,
+        destination: &str,
+        id: &str,
+        time: std::time::Duration,
+    ) -> Result<EgressResponse> {
+        if !is_generation_id(id) {
+            return Err(Error::PolicyRefused {
+                reason: "a call's cost is asked by its id",
+            });
+        }
+        if self.allowlist.local(destination).is_some() {
+            return Err(Error::DestinationDenied);
+        }
+        let pinned = self
+            .allowlist
+            .addrs_for(destination)
+            .ok_or(Error::DestinationDenied)?;
+        let request = EgressRequest {
+            method: String::from("GET"),
+            destination: destination.to_owned(),
+            path: format!("/api/v1/generation?id={id}"),
+            headers: vec![(String::from("Accept"), String::from("application/json"))],
+            body: Vec::new(),
+            surrogate_b64: String::new(),
+        };
+        // A public source has no credential to ask with.
+        let credential = self
+            .credential_for(&request)?
+            .ok_or(Error::DestinationDenied)?;
+        let cut = crate::Cut::default();
+        let (done, ended) = std::sync::mpsc::channel::<()>();
+        std::thread::scope(|scope| {
+            let late = cut.clone();
+            scope.spawn(move || {
+                if ended.recv_timeout(time) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                    late.cut();
+                }
+            });
+            let answer = crate::https::forward(
+                &self.tls,
+                pinned,
+                &request,
+                Some(&credential),
+                &cut,
+                &|_| {},
+            );
+            drop(done);
+            answer
+        })
+    }
+
     /// The credential the request goes out with.
     ///
     /// A public source is only read, and a keyless local endpoint was
@@ -407,6 +490,18 @@ where
             }
         }
     }
+}
+
+/// Whether `id` is written as `OpenRouter` writes a call's: `gen-`, then
+/// letters, digits and hyphens.
+fn is_generation_id(id: &str) -> bool {
+    id.len() <= MAX_GENERATION_ID
+        && id.strip_prefix("gen-").is_some_and(|rest| {
+            !rest.is_empty()
+                && rest
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        })
 }
 
 /// A public source is read, never written: `GET`, with no body.
@@ -598,6 +693,95 @@ mod tests {
             .unwrap();
         assert_eq!(reply.body, events);
         assert_eq!(heard.get(), 3);
+    }
+
+    /// What a call cost is asked by its id, with the destination's
+    /// credential, and nothing else is: an id that could ask more, a
+    /// destination that isn't `OpenRouter`'s as the operator allows it, or
+    /// one with no credential is refused before any connection (#1054).
+    #[test]
+    fn a_calls_cost_is_asked_by_its_id_alone() {
+        use crate::https::tests::{Ending, pki, serve};
+        let pki = pki("localhost");
+        let answer = b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n{\"data\":{}}".to_vec();
+        let (addr, seen) = serve(&pki, answer, Ending::Notify);
+        let destination = format!("localhost:{}", addr.port());
+        let proxy = |entry: &str, credential: &'static [u8]| {
+            Proxy::new(&format!("{entry}{destination}"), move |_: &str| {
+                Some(Zeroizing::new(credential.to_vec()))
+            })
+            .unwrap()
+            .with_tls(TlsClient::with_operator_bundle(pki.ca_pem.as_bytes()).unwrap())
+        };
+        let time = std::time::Duration::from_secs(10);
+        let allowed = proxy("internal:", b"cred-zq-7");
+        let longest = format!("gen-{}", "a".repeat(124));
+        for id in [
+            "",
+            "gen-",
+            "abc",
+            "gen-a&id=b",
+            "gen-a/../key",
+            "gen-a b",
+            "gen-a\r\nX: y",
+            "gen-\u{e9}",
+            &format!("{longest}a"),
+        ] {
+            assert!(
+                matches!(
+                    allowed.generation_at(&destination, id, time),
+                    Err(Error::PolicyRefused { .. })
+                ),
+                "{id:?}"
+            );
+        }
+        // Not OpenRouter's, unless the operator allows it.
+        assert!(matches!(
+            allowed.generation("gen-1"),
+            Err(Error::DestinationDenied)
+        ));
+        let keyless = proxy("internal:", b"");
+        let local = proxy("local:", b"cred-zq-7");
+        for refused in [&keyless, &local] {
+            assert!(matches!(
+                refused.generation_at(&destination, "gen-1", time),
+                Err(Error::DestinationDenied)
+            ));
+        }
+        let told = allowed.generation_at(&destination, &longest, time).unwrap();
+        assert_eq!(
+            (told.status, told.body.as_slice()),
+            (200, &b"{\"data\":{}}"[..])
+        );
+        let seen = seen.recv().unwrap();
+        assert!(
+            seen.starts_with(&format!("GET /api/v1/generation?id={longest} HTTP/1.1\r\n")),
+            "{seen}"
+        );
+        assert!(
+            seen.contains("\r\nAuthorization: Bearer cred-zq-7\r\n"),
+            "{seen}"
+        );
+    }
+
+    /// A server that doesn't answer what a call cost is let go of in time
+    /// (#1054).
+    #[test]
+    fn a_cost_that_isnt_answered_is_let_go() {
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let destination = format!("localhost:{}", silent.local_addr().unwrap().port());
+        let proxy = Proxy::new(&format!("internal:{destination}"), |_: &str| {
+            Some(Zeroizing::new(b"cred-zq-7".to_vec()))
+        })
+        .unwrap();
+        let began = std::time::Instant::now();
+        let time = std::time::Duration::from_millis(200);
+        assert!(matches!(
+            proxy.generation_at(&destination, "gen-1", time),
+            Err(Error::UpstreamFailed)
+        ));
+        let took = began.elapsed();
+        assert!(took >= time && took.as_secs() < 20, "{took:?}");
     }
 
     /// A reply that echoes the credential in a form the agent would put

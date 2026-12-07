@@ -50,7 +50,7 @@ pub use error::Error;
 pub use https::TlsClient;
 pub use proxy::{
     EgressRequest, EgressResponse, MAX_HOSTED_STREAM_RESPONSE_BYTES, MAX_REQUEST_BYTES,
-    MAX_RESPONSE_BYTES, MAX_STREAM_RESPONSE_BYTES, Proxy,
+    MAX_RESPONSE_BYTES, MAX_STREAM_RESPONSE_BYTES, OPENROUTER, Proxy,
 };
 pub use surrogate::{SurrogateKey, ValidatedSurrogate, mint_surrogate, validate_surrogate};
 
