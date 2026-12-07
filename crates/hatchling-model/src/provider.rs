@@ -765,12 +765,23 @@ impl<T: Transport> ChatCompletionsProvider<T> {
     /// prior `ToolUse` messages. History is append-only, so the ids
     /// are stable across turns.
     fn request_messages(messages: &[Message]) -> Result<Vec<Value>, Error> {
-        let mut out = Vec::with_capacity(messages.len());
+        let mut out: Vec<Value> = Vec::with_capacity(messages.len());
         let mut turn: usize = 0;
         for message in messages {
             match message {
+                // One system message: many models' templates take no
+                // second, so one joins the one before it.
                 Message::System(text) => {
-                    out.push(json!({"role": "system", "content": text}));
+                    let joined = out
+                        .last_mut()
+                        .filter(|last| last.get("role").and_then(Value::as_str) == Some("system"))
+                        .and_then(|last| last.get_mut("content"));
+                    if let Some(content) = joined {
+                        let before = content.as_str().unwrap_or_default();
+                        *content = Value::from(format!("{before}\n\n{text}"));
+                    } else {
+                        out.push(json!({"role": "system", "content": text}));
+                    }
                 }
                 // Recalled memory and gathered sources are data, not
                 // instructions: they travel as user-role messages,
@@ -1183,6 +1194,30 @@ mod tests {
             .next_action(&[Message::User(String::from("hi"))], &no_tools())
             .unwrap();
         assert!(matches!(action, ModelAction::Text(text) if text == "done"));
+    }
+
+    /// Two system messages in a row go as one: many models' templates
+    /// take no second. One after the conversation began stays apart.
+    #[test]
+    fn system_messages_in_a_row_go_as_one() {
+        let system = |text: &str| Message::System(String::from(text));
+        let sent = ChatCompletionsProvider::<Canned>::request_messages(&[
+            system("A."),
+            system("B."),
+            Message::User(String::from("hi")),
+            system("C."),
+        ])
+        .unwrap();
+        assert_eq!(
+            sent,
+            [
+                json!({"role": "system", "content": "A.
+
+B."}),
+                json!({"role": "user", "content": "hi"}),
+                json!({"role": "system", "content": "C."}),
+            ]
+        );
     }
 
     #[test]

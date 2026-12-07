@@ -98,11 +98,31 @@ impl Endpoint {
         &self.destination
     }
 
+    /// Whether this is `OpenAI`'s own API: `api.openai.com` or a regional
+    /// host under it, on port 443.
+    #[must_use]
+    pub fn is_openai(&self) -> bool {
+        let Some((host, "443")) = self.destination.rsplit_once(':') else {
+            return false;
+        };
+        let host = host.trim_end_matches('.').to_ascii_lowercase();
+        // A regional host as the egress holds one: a name of letters,
+        // digits, hyphens and dots before `api.openai.com`.
+        let regional = host.strip_suffix(".api.openai.com").is_some_and(|name| {
+            !name.is_empty()
+                && !name.starts_with('.')
+                && name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'.')
+        });
+        !self.local && (host == "api.openai.com" || regional)
+    }
+
     /// The `service_tier` that asks this provider for its standard tier.
     ///
-    /// It's named for `OpenAI`'s API (`default`, at `api.openai.com` or a
-    /// regional host under it) and Anthropic's (`standard_only`), each on
-    /// port 443; `None` for any other server, which may not take the field.
+    /// It's named for `OpenAI`'s API (`default`, [`Endpoint::is_openai`])
+    /// and Anthropic's (`standard_only`), on port 443; `None` for any
+    /// other server, which may not take the field.
     ///
     /// Left out, the tier is the account's: an account set to a dearer
     /// one by default would run every call at it, and a call cut short,
@@ -115,16 +135,7 @@ impl Endpoint {
             return None;
         }
         let host = host.trim_end_matches('.').to_ascii_lowercase();
-        // A regional host as the egress holds one: a name of letters,
-        // digits, hyphens and dots before `api.openai.com`.
-        let regional = host.strip_suffix(".api.openai.com").is_some_and(|name| {
-            !name.is_empty()
-                && !name.starts_with('.')
-                && name
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'.')
-        });
-        if host == "api.openai.com" || regional {
+        if self.is_openai() {
             Some("default")
         } else if host == "api.anthropic.com" {
             Some("standard_only")
@@ -270,6 +281,8 @@ mod tests {
             ("http://localhost:11434/v1", None),
         ] {
             assert_eq!(tier(input), want, "{input}");
+            let openai = Endpoint::parse(input).unwrap().is_openai();
+            assert_eq!(openai, want == Some("default"), "{input}");
         }
     }
 

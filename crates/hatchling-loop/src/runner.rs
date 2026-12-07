@@ -124,6 +124,7 @@ pub struct Loop<'t, 'r, 'm> {
     tools: &'t ToolRegistry<'r>,
     budget: LoopBudget,
     system_prompt: String,
+    now: Option<String>,
     memory_provider: Option<Box<dyn MemoryProvider + 'm>>,
     ledger: Option<Arc<StepLedger>>,
     prior_turns: Vec<(String, String)>,
@@ -144,6 +145,7 @@ impl std::fmt::Debug for Loop<'_, '_, '_> {
         f.debug_struct("Loop")
             .field("budget", &self.budget)
             .field("system_prompt", &self.system_prompt)
+            .field("now", &self.now)
             .field("memory_provider", &self.memory_provider.is_some())
             .field("prior_turns", &self.prior_turns.len())
             .field("earlier", &self.earlier.is_some())
@@ -172,6 +174,7 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
             budget: LoopBudget::default(),
             // The kind's authored prompt; the model cannot override it.
             system_prompt: hatchling_prompt::system_prompt_for(kind),
+            now: None,
             memory_provider: None,
             ledger: None,
             prior_turns: Vec::new(),
@@ -409,14 +412,15 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
     }
 
     /// When the run started, `stamp` as the broker said it on the owner's
-    /// machine, told at the end of the system prompt
-    /// (`hatchling_prompt::now_note`); nothing when there's none.
+    /// machine, told after the system prompt, in a [`Message::System`] of
+    /// its own (`hatchling_prompt::now_note`); nothing when there's none.
+    ///
+    /// It's the one part that changes from run to run, so what comes
+    /// before it can be read from a model's prompt cache.
     #[must_use]
-    pub fn with_now(self, stamp: Option<&str>) -> Self {
-        match stamp {
-            Some(stamp) => self.with_system_note(&hatchling_prompt::now_note(stamp)),
-            None => self,
-        }
+    pub fn with_now(mut self, stamp: Option<&str>) -> Self {
+        self.now = stamp.map(hatchling_prompt::now_note);
+        self
     }
 
     /// Which model runs this run (WO-056): its `name` and `endpoint`, from
@@ -567,9 +571,11 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
     }
 
     /// What the model is shown before anything is recalled or done: the
-    /// system prompt, the conversation so far, and the request.
+    /// system prompt, when the run started, the conversation so far, and
+    /// the request.
     fn opening(&self, request: String) -> Vec<Message> {
         let mut history = vec![Message::System(self.system_prompt.clone())];
+        history.extend(self.now.clone().map(Message::System));
         history.extend(self.earlier.clone().map(Message::User));
         for (user, assistant) in &self.prior_turns {
             history.push(Message::User(user.clone()));
@@ -1001,20 +1007,48 @@ mod tests {
         assert_eq!(model.seen_histories().first().map(Vec::len), Some(2));
     }
 
-    /// When the run started is told at the end of the system prompt, in the
-    /// pack's words; with none, the prompt is as it was.
+    /// When the run started is told after the whole system prompt, apart
+    /// from it, in the pack's words: two runs' system prompts are the same
+    /// whenever they start. With none, nothing is said.
     #[test]
-    fn when_the_run_started_ends_the_system_prompt() {
+    fn when_the_run_started_is_told_after_the_system_prompt() {
         let registry = empty_registry();
-        let plain = hatchling_prompt::system_prompt_for(hatchling_prompt::PromptKind::Chat);
-        let stamp = "Thursday 26 November 2026, 06:31 (UTC, UTC+00:00)";
-        let told = Loop::new(&registry, hatchling_prompt::PromptKind::Chat).with_now(Some(stamp));
-        assert_eq!(
-            told.system_prompt,
-            format!("{plain}\n\n{}", hatchling_prompt::now_note(stamp))
+        let prompt = format!(
+            "{}\n\nA note.",
+            hatchling_prompt::system_prompt_for(hatchling_prompt::PromptKind::Chat)
         );
-        let untold = Loop::new(&registry, hatchling_prompt::PromptKind::Chat).with_now(None);
-        assert_eq!(untold.system_prompt, plain);
+        let told = |stamp: Option<&str>| {
+            let model = FakeModel::new(vec![ModelAction::Text(String::from("ok"))]);
+            Loop::new(&registry, hatchling_prompt::PromptKind::Chat)
+                .with_now(stamp)
+                .with_system_note("A note.")
+                .run(&model, String::from("hi"))
+                .unwrap();
+            model.seen_histories().first().cloned().unwrap_or_default()
+        };
+        for stamp in [
+            "Thursday 26 November 2026, 06:31 (UTC, UTC+00:00)",
+            "Thursday 26 November 2026, 06:32 (UTC, UTC+00:00)",
+        ] {
+            let history = told(Some(stamp));
+            let note = hatchling_prompt::now_note(stamp);
+            assert!(
+                matches!(
+                    history.as_slice(),
+                    [Message::System(system), Message::System(now), Message::User(_)]
+                        if *system == prompt && *now == note
+                ),
+                "{history:?}"
+            );
+        }
+        let history = told(None);
+        assert!(
+            matches!(
+                history.as_slice(),
+                [Message::System(system), Message::User(_)] if *system == prompt
+            ),
+            "{history:?}"
+        );
     }
 
     /// Which model runs the run is told at the end of the system prompt

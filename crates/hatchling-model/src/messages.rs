@@ -484,9 +484,11 @@ impl<T: Transport> MessagesProvider<T> {
                 }
             }
         }
-        // The system prompt is the same on every call of a run: cached.
-        if let Some(Value::Object(last)) = system.last_mut() {
-            last.insert(String::from("cache_control"), cached());
+        // The system prompt is the same from run to run: cached. What
+        // follows it, when the run started, isn't, and is cached with the
+        // conversation.
+        if let Some(Value::Object(prompt)) = system.first_mut() {
+            prompt.insert(String::from("cache_control"), cached());
         }
         Ok((system, turns.into_messages()))
     }

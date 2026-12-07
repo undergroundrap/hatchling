@@ -69,7 +69,7 @@ Three things stop it working, and one of them is a security gap:
    **The agent chooses the provider by a new setting**, `HATCHLING_SCHEDULER_MODEL_API` (`chat-completions` or `messages`), and its `OTHER` twin. Unset means `chat-completions`, as now.
 3. **OpenAI's own endpoint, over the Responses API, kept stateless** (see Notes, 2026-12-04). OpenAI's current models think while they call tools only through the Responses API, and the agent calls tools on every turn.
    - **A Responses provider** (`hatchling-model`), chosen as the Messages one is: `HATCHLING_SCHEDULER_MODEL_API=responses`.
-     - The system prompt as `instructions`, and tools as `function` tools.
+     - The system prompt as `instructions` (on OpenAI's own API, the input's first message since 2026-12-06, so GPT-6.2 caches it), and tools as `function` tools.
      - `function_call` / `function_call_output` items with their call ids, and parallel calls answered together.
      - **Reasoning:** the effort in `reasoning`, as WO-063's setting chose it. Each response's output items, its reasoning items with their `encrypted_content` among them, are sent back exactly as they came, as the Messages provider does with thinking blocks. A turn with reasoning that isn't sealed goes back as the loop recorded it, without its reasoning: OpenRouter's Responses API sends reasoning as text, unsealed (recorded 2026-12-04).
      - **Stop reasons:** a refusal told to the owner in plain words, and an incomplete response cut off by its output bound handled as `length` is now.
@@ -165,6 +165,7 @@ Each slice's record, as it lands. The acceptance criteria are ticked against the
 - Slice 5, fifth part, more providers set up in Windows Setup, and the app's commands for it: [wo066-slice5e-windows-several.md](../evidence/wo066-slice5e-windows-several.md).
 - Slice 6, first part, the evaluation harness reads a run on each API, and caps what a paid one costs: [wo066-slice6a-bench-apis.md](../evidence/wo066-slice6a-bench-apis.md).
 - A model on this machine asked only for answers: [wo066-local-model-calls.md](../evidence/wo066-local-model-calls.md).
+- The system prompt read from the cache on OpenAI's and Anthropic's own APIs: [wo066-prompt-cache.md](../evidence/wo066-prompt-cache.md).
 - The usage limits from a shell, `hatchling-broker limits`, for a headless install: [wo066-limits-cli.md](../evidence/wo066-limits-cli.md).
 
 ## Notes

@@ -25,6 +25,12 @@
 //! - **The tools are offered on every call of a run**, as for Messages:
 //!   the run's tools are the start of every request, read from the cache
 //!   on each call after the first.
+//! - **The system prompt is the input's first message**, the developer's,
+//!   on `OpenAI`'s own API, so it's read from the cache too. Its models
+//!   from GPT-6.2 on put `instructions` after the conversation, at the
+//!   full price on every call. So `instructions` is only what changes from
+//!   run to run: when it started. Another server is sent it all as
+//!   `instructions`: it may not know the role.
 //! - **Tool calls carry the API's call ids**, and each call's output goes
 //!   back by its id, right after the calls.
 //! - **Reasoning is at the effort the operator chose** ([`effort`]), and a
@@ -239,7 +245,7 @@ impl<T: Transport> ResponsesProvider<T> {
                 "required": ["ready"],
             }),
         };
-        let wire = to_wire(&self.body(None, probe, &[tool]))?;
+        let wire = to_wire(&self.body(&[], probe, &[tool]))?;
         let mut refusal = String::new();
         for attempt in 1..=ATTEMPTS {
             let reply = match self.post(&wire) {
@@ -267,17 +273,23 @@ impl<T: Transport> ResponsesProvider<T> {
         Err(Error::Incapable { reason: refusal })
     }
 
-    /// A request: `instructions`, the conversation `input` and `tools`,
-    /// with the bound, the effort, nothing stored, and a stream.
-    fn body(
-        &self,
-        instructions: Option<String>,
-        input: Vec<Value>,
-        tools: &[ToolDescription],
-    ) -> Value {
+    /// A request: the `system` prompt and what's told after it, the
+    /// conversation `input` and `tools`, with the bound, the effort,
+    /// nothing stored, and a stream. `OpenAI` is sent the prompt as the
+    /// input's first message, which its models cache, and the rest as
+    /// `instructions`; another server, all of it as `instructions`.
+    fn body(&self, system: &[&str], mut input: Vec<Value>, tools: &[ToolDescription]) -> Value {
         let mut fields = Map::new();
         fields.insert(String::from("model"), Value::from(self.model.clone()));
-        if let Some(instructions) = instructions {
+        let instructions = match system.split_first() {
+            Some((prompt, rest)) if self.endpoint.is_openai() => {
+                input.insert(0, json!({"role": "developer", "content": prompt}));
+                rest
+            }
+            _ => system,
+        };
+        if !instructions.is_empty() {
+            let instructions = instructions.join("\n\n");
             fields.insert(String::from("instructions"), Value::from(instructions));
         }
         fields.insert(String::from("input"), Value::Array(input));
@@ -325,17 +337,20 @@ impl<T: Transport> ResponsesProvider<T> {
             }
             offered.clone()
         };
-        let (instructions, input) = self.conversation(messages)?;
-        let mut body = self.body(instructions, input, &tools);
+        let (system, input) = self.conversation(messages)?;
+        let mut body = self.body(&system, input, &tools);
         self.redactor.redact_value(&mut body);
         Ok(body)
     }
 
     /// The history as the API takes it: the leading system messages as
     /// the instructions, and the rest as the input's items.
-    fn conversation(&self, messages: &[Message]) -> Result<(Option<String>, Vec<Value>), Error> {
+    fn conversation<'m>(
+        &self,
+        messages: &'m [Message],
+    ) -> Result<(Vec<&'m str>, Vec<Value>), Error> {
         let said = self.said();
-        let mut instructions: Vec<&str> = Vec::new();
+        let mut system: Vec<&str> = Vec::new();
         let mut input = Vec::new();
         let mut history = DefaultHasher::new();
         let mut tool_turn = 0;
@@ -348,7 +363,7 @@ impl<T: Transport> ResponsesProvider<T> {
             match message {
                 Message::System(text) if input.is_empty() => {
                     if !text.is_empty() {
-                        instructions.push(text);
+                        system.push(text);
                     }
                 }
                 Message::System(_) => {
@@ -375,8 +390,7 @@ impl<T: Transport> ResponsesProvider<T> {
                 }
             }
         }
-        let instructions = (!instructions.is_empty()).then(|| instructions.join("\n\n"));
-        Ok((instructions, input))
+        Ok((system, input))
     }
 
     fn next_action_inner(
