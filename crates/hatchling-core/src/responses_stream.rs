@@ -42,9 +42,10 @@ use serde_json::{Map, Value};
 
 use crate::chat_stream::StreamError;
 
-/// The most output items one streamed reply may carry: an index past it
-/// is a malformed stream, not an allocation the server chooses.
-pub const MAX_STREAMED_ITEMS: usize = 128;
+/// The most output items one streamed reply may carry: more is a
+/// malformed stream, not an allocation the server chooses. Each tool call
+/// is one, and a model may make hundreds at once (#1057).
+pub const MAX_STREAMED_ITEMS: usize = 512;
 
 /// The most parts one item may carry (its content, or its reasoning
 /// summary): an index past it is a malformed stream.

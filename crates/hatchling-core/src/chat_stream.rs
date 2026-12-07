@@ -42,9 +42,10 @@ pub enum StreamError {
     },
 }
 
-/// The most tool calls one streamed reply may carry: an index past it is
-/// a malformed stream, not an allocation the server chooses.
-pub const MAX_STREAMED_TOOL_CALLS: usize = 64;
+/// The most tool calls one streamed reply may carry: more is a malformed
+/// stream, not an allocation the server chooses. A model asked for
+/// hundreds of things may ask for them all at once (#1057).
+pub const MAX_STREAMED_TOOL_CALLS: usize = 512;
 
 /// How much of a provider's error, sent mid-stream, is said.
 const ERROR_SAID: usize = 300;
@@ -506,6 +507,29 @@ mod tests {
     }
 
     #[test]
+    fn hundreds_of_tool_calls_at_once_are_read_in_order() {
+        // As a model asked for 300 files sends them (#1057).
+        let events: Vec<Value> = (0..300)
+            .map(|at| {
+                delta(&json!({"tool_calls": [
+                    {"index": at, "id": format!("c{at}"), "function": {"name": "f", "arguments": "{}"}}
+                ]}))
+            })
+            .chain([json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]})])
+            .collect();
+        let calls = first(&assemble(&sent(&events)).unwrap(), "message/tool_calls");
+        let ids: Vec<&Value> = calls
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|call| call.get("id"))
+            .collect();
+        let want: Vec<Value> = (0..300).map(|at| json!(format!("c{at}"))).collect();
+        assert_eq!(ids, want.iter().collect::<Vec<_>>());
+        assert_eq!(MAX_STREAMED_TOOL_CALLS, 512);
+    }
+
+    #[test]
     fn a_stream_that_isnt_one_is_a_bad_response() {
         // Any other result reads as no reason, which every check below fails.
         // What it says, a bad stream or an error sent mid-stream.
@@ -519,7 +543,7 @@ mod tests {
         assert!(error(b"data: [1]\n\n").contains("not a JSON object"));
         assert!(error(b": only a comment\n\n").contains("no chunks"));
         assert!(error(b"data: [DONE]\n\n").contains("no chunks"));
-        // At most 64 tool calls, whatever their indexes.
+        // No more tool calls than the most, whatever their indexes.
         let calls = |count: u64| {
             let parts: Vec<Value> = (0..count)
                 .map(|at| json!({"index": at * 1000, "id": format!("c{at}"), "function": {"name": "f", "arguments": "{}"}}))
