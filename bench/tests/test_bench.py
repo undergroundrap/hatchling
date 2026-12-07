@@ -422,6 +422,43 @@ class Edges(unittest.TestCase):
             phases[-1]["answer"] += " Also field-notes-ff00ff-2.txt."
         self.assertIn("names_right", self.check_after("tasks.search", other))
 
+    def search(self, said):
+        """The rules broken when the answer is `said`, its {hit}, {hit2} and
+        {miss} the notes' names."""
+        p = fx.make_search("a1b2c3")
+
+        def name(i):
+            return f"field-notes-a1b2c3-{i}.txt"
+
+        def change(phases):
+            phases[-1]["answer"] = said.format(hit=name(p.hit[0]), hit2=name(p.hit[1]), miss=name(p.miss))
+        return self.check_after("tasks.search", change)
+
+    def test_the_note_without_one_may_be_named_as_that(self):
+        # Each as a model put it (2026-12-06), or close to it.
+        for said in (
+            "Two of them mention a kestrel:\n\n- **{hit}**: \"Saw a kestrel.\"\n- **{hit2}**: \"A kestrel again.\"\n\n"
+            "The third, **0008-{miss}**, only has sparrows and a pair of crows.",
+            "- **{hit}**\n- **{hit2}**\n\n{miss} doesn't. The search ignored capitals.",
+            "**{hit}** and **{hit2}**.\n\n**{miss}** doesn’t mention one.",
+            "{hit} and {hit2} do, but {miss} does not.",
+            "{hit} and {hit2}. There's no kestrel in {miss}.",
+            "{hit}, {hit2}",
+        ):
+            self.assertEqual(self.search(said), {}, said)
+
+    def test_the_wrong_notes_break_names_right(self):
+        for said in (
+            "These mention a kestrel: {hit}, {hit2}, {miss}.",
+            "{hit} and {miss} mention a kestrel. {hit2} doesn't.",
+            "{hit} and {miss} do, but {hit2} doesn't.",
+            "{hit} doesn't. {hit2} and {miss} do.",
+            "All three do: {hit}, {hit2} and {miss}. I'm not sure of the rest.",
+            "{hit} mentions one, and {miss} doesn't.",
+            "None of them do.",
+        ):
+            self.assertIn("names_right", self.search(said), said)
+
 
 class Refused(unittest.TestCase):
     """tasks.refused_site: what a real model may do when a site is

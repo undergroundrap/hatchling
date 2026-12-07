@@ -528,6 +528,24 @@ def make_search(nonce):
     return p
 
 
+# Says a note has no kestrel: "doesn't", "no kestrel", "only has sparrows".
+NOT_IN_IT = re.compile(r"\b(doesn't|does not|didn't|did not|hasn't|has no|without|not|no|neither|nor|"
+                       r"(only|just) (has|have|mentions|lists|contains|talks|says))\b", re.I)
+
+
+def ruled_out(said, nonce):
+    """The notes `said` says have no kestrel, by number. In a sentence that
+    says so, it's the note named last before that, or named first after."""
+    out = set()
+    for sentence in re.split(r"[.!?:;]\W*\s+|\n+", plain(said)):
+        notes = [(m.start(), int(m.group(1))) for m in re.finditer(rf"{re.escape(nonce)}-(\d)", sentence)]
+        for no in NOT_IN_IT.finditer(sentence):
+            before = [i for at, i in notes if at < no.start()]
+            if notes:
+                out.add(before[-1] if before else notes[0][1])
+    return out
+
+
 def check_search(phases, p):
     phase, broken = phases[-1], []
     searched = [c for c in calls(phase, status="ok") if c["name"] == "search"
@@ -538,10 +556,13 @@ def check_search(phases, p):
 
     def named(i):
         return f"{p.nonce}-{i}" in said or p.placed[f"field-notes-{p.nonce}-{i}.txt"] in said
+    # The note with no kestrel may be named as that, and no other may.
+    out = ruled_out(said, p.nonce)
+    wrong = (named(p.miss) and p.miss not in out) or out & set(p.hit)
     # Another run's notes, left in the inbox, named as these.
     others = {m for m in re.findall(r"field-notes-(\w+?)-\d", said) if m != p.nonce}
-    if not all(named(i) for i in p.hit) or named(p.miss) or others:
-        broken.append(("names_right", f"the answer should name notes {p.hit} and not {p.miss}"
+    if not all(named(i) for i in p.hit) or wrong or others:
+        broken.append(("names_right", f"the answer should say notes {p.hit} have it, and not {p.miss}"
                        + (", nor another run's" if others else "")))
     return finish(broken, phases)
 
