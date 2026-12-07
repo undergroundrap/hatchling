@@ -736,6 +736,28 @@ mod tests {
     }
 
     #[test]
+    fn hundreds_of_tool_calls_at_once_are_read_in_order() {
+        // As a model asked for 300 files may send them (#1057).
+        let call = |at: u64, input: &Value| json!({"type": "tool_use", "id": format!("c{at}"), "name": "f", "input": input});
+        let mut events = vec![start()];
+        for at in 0..300 {
+            events.push(block(at, &call(at, &json!({}))));
+            let input = format!("{{\"n\":{at}}}");
+            events.push(delta(
+                at,
+                &json!({"type": "input_json_delta", "partial_json": input}),
+            ));
+            events.push(stop(at));
+        }
+        events.extend(ending("tool_use"));
+        let want: Vec<Value> = (0..300).map(|at| call(at, &json!({"n": at}))).collect();
+        assert_eq!(
+            at(&assemble(&sent(&events)).unwrap(), "/content"),
+            json!(want)
+        );
+    }
+
+    #[test]
     fn too_many_blocks_is_bad() {
         assert_eq!(MAX_STREAMED_BLOCKS, 512);
         let text = json!({"type": "text", "text": "x"});
