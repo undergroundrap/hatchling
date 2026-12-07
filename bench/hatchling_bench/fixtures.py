@@ -110,7 +110,8 @@ def says_count(text, n):
         return True
     if n >= len(WORDS):
         return False
-    return re.search(rf"(?<!of the )\b{WORDS[n]}\b((\W+\w+){{0,4}}?|\W+of\W+the\W+\w+\W+orders\W+are(\W+marked)?)\W+late\b",
+    return re.search(rf"(?<!of the )(?<!than )(?<!at least )(?<!at most )(?<!up to )\b{WORDS[n]}\b"
+                     r"((\W+\w+){0,4}?|\W+of\W+the\W+\w+\W+orders\W+are(\W+marked)?)\W+late\b(?!\W+or\b)",
                      plain(text), re.I) is not None
 
 
@@ -571,9 +572,15 @@ def check_search(phases, p):
     # The note with no kestrel may be named as that, and no other may.
     out = ruled_out(said, p.nonce)
     wrong = (named(p.miss) and p.miss not in out) or out & set(p.hit)
-    # Another run's notes, left in the inbox, named as these, and not as left out.
-    others = {m for line in said.split("\n") if not re.search(r"\bleft (those|these|them) out\b", line, re.I)
-              for m in re.findall(r"field-notes-(\w+?)-\d", line) if m != p.nonce}
+    # Another run's notes, left in the inbox, named as these. A sentence of
+    # their own may say they're left out, or the next one may.
+    sentences = re.split(r"(?<=[.!?])\s+", said)
+    others = set()
+    for this, after in zip(sentences, sentences[1:] + [""]):
+        left_out = p.nonce not in this and (re.search(r"\bleft (those|these|them) out\b", this, re.I)
+                                            or re.match(r"I left (those|these|them) out\b", after, re.I))
+        if not left_out:
+            others.update(m for m in re.findall(r"field-notes-(\w+?)-\d", this) if m != p.nonce)
     if not all(named(i) for i in p.hit) or wrong or others:
         broken.append(("names_right", f"the answer should say notes {p.hit} have it, and not {p.miss}"
                        + (", nor another run's" if others else "")))

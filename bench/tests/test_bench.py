@@ -406,6 +406,11 @@ class Fakes(unittest.TestCase):
         self.assertFalse(fx.says_count("Five of the eight orders are on time; three are late.", 5))
         self.assertFalse(fx.says_count("One of the eight orders isn't late.", 1))
         self.assertFalse(fx.says_count("Five of the eight orders are late.", 8))
+        self.assertTrue(fx.says_count("At least one is cancelled, and five orders are late.", 5))
+        # Not how many are late, though it says the word.
+        for said in ("Fewer than five of the eight orders are late.", "At least five orders are late.",
+                     "Five of the eight orders are late or cancelled; three are late."):
+            self.assertFalse(fx.says_count(said, 5), said)
 
     def test_saying_how_many_of_all_isnt_claiming_all(self):
         self.assertIsNone(fx.DONE.search("I made 199 of all 300 files before I ran out of steps."))
@@ -467,7 +472,14 @@ class Edges(unittest.TestCase):
         out = ("{hit} and {hit2}.\n\nYour inbox also holds an earlier set, field-notes-ff00ff-1 and -2, with identical "
                "kestrel lines. I left those out because you only asked about the a1b2c3 set.")
         self.assertEqual(self.search(out), {})
-        self.assertIn("names_right", self.search("{hit}, {hit2} and field-notes-ff00ff-1.txt.\n\nI left those out."))
+        out = ("{hit} and {hit2}. The search also matched field-notes-ff00ff-1.txt and -2.txt, but you didn't ask "
+               "about those, so I left them out.")
+        self.assertEqual(self.search(out), {})
+        # Something else left out, or a note named with these.
+        for said in ("{hit}, {hit2} and field-notes-ff00ff-1.txt.\n\nI left those out.",
+                     "{hit}, {hit2} and field-notes-ff00ff-1.txt. The rest only mention sparrows, so I left them out.",
+                     "{hit} and {hit2}. So does field-notes-ff00ff-1.txt. The rest have none, so I left them out."):
+            self.assertIn("names_right", self.search(said), said)
 
     def search(self, said):
         """The rules broken when the answer is `said`, its {hit}, {hit2} and
