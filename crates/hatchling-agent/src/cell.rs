@@ -316,6 +316,14 @@ pub(crate) const OUT_OF_ROOM: &str = "Your context is full: the next step wouldn
 /// with what was done and what wasn't.
 pub(crate) const LAST_STEP: &str = "This is your last step: you have no tool calls left in this reply, so don't call a tool. Tell the person plainly that you ran out of steps before you finished, what you did, what you found, and what is left to do. They can ask you to go on.";
 
+/// What the model is told when it keeps making a call that fails the same
+/// way (#1051).
+pub(crate) const REPEATING: &str = "You've now made the same call and got the same error several times in a row. Making it again won't help. Read the error, then try something different, or tell the person what's stopping you.";
+
+/// What the model is told when it goes on making it (#1051), where it is
+/// offered no tools: to say what stopped it.
+pub(crate) const REPEATED: &str = "You kept making calls that fail the same way, so you have no tool calls left in this reply; don't call a tool. Tell the person plainly what you were trying to do, the error that stopped you, what you did before that, and what is left to do.";
+
 impl Cell<Ready> {
     /// Returns the open broker connection. Post-handshake traffic goes
     /// through the vault methods below; the raw handle remains for
@@ -679,6 +687,7 @@ impl Cell<Ready> {
             .with_last_step(String::from(LAST_STEP))
             .with_room(String::from(OUT_OF_ROOM))
             .with_token_budget(String::from(OUT_OF_TOKENS))
+            .with_repeats(String::from(REPEATING), String::from(REPEATED))
             .with_unfinished(Box::new(|| running.unfinished()))
             .with_memory_provider(Box::new(crate::memory_provider::BrokerMemoryProvider::new(
                 self.connection(),

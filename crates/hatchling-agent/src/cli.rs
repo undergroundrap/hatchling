@@ -111,12 +111,14 @@ fn run_lifecycle() -> Result<(), Error> {
 const fn answered(run: &crate::model::RunAnswer) -> u8 {
     use hatchling_core::run_failure::{
         ANSWERED_OUT_OF_ROOM, ANSWERED_OUT_OF_STEPS, ANSWERED_OUT_OF_TIME, ANSWERED_OUT_OF_TOKENS,
+        ANSWERED_REPEATING,
     };
     match run.limit {
         Some(hatchling_loop::Limit::Steps) => ANSWERED_OUT_OF_STEPS,
         Some(hatchling_loop::Limit::Room) => ANSWERED_OUT_OF_ROOM,
         Some(hatchling_loop::Limit::Time) => ANSWERED_OUT_OF_TIME,
         Some(hatchling_loop::Limit::Tokens) => ANSWERED_OUT_OF_TOKENS,
+        Some(hatchling_loop::Limit::Repeats) => ANSWERED_REPEATING,
         None => 0,
     }
 }
@@ -223,7 +225,7 @@ mod tests {
     fn a_run_that_answered_as_its_steps_ran_out_has_a_status_of_its_own() {
         use hatchling_core::run_failure::{
             ANSWERED_OUT_OF_ROOM, ANSWERED_OUT_OF_STEPS, ANSWERED_OUT_OF_TIME,
-            ANSWERED_OUT_OF_TOKENS,
+            ANSWERED_OUT_OF_TOKENS, ANSWERED_REPEATING,
         };
         use hatchling_loop::Limit;
         let ran = |limit| crate::model::RunAnswer {
@@ -235,6 +237,7 @@ mod tests {
         assert_eq!(answered(&ran(Some(Limit::Room))), ANSWERED_OUT_OF_ROOM);
         assert_eq!(answered(&ran(Some(Limit::Time))), ANSWERED_OUT_OF_TIME);
         assert_eq!(answered(&ran(Some(Limit::Tokens))), ANSWERED_OUT_OF_TOKENS);
+        assert_eq!(answered(&ran(Some(Limit::Repeats))), ANSWERED_REPEATING);
     }
 
     #[test]

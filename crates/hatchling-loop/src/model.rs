@@ -46,10 +46,12 @@ pub enum Message {
     Evidence(String),
     /// The loop's own word to the model in the middle of a run: why the
     /// answer it just gave is held back, and what to settle first
-    /// ([`Loop::with_unfinished`](crate::Loop::with_unfinished)).
+    /// ([`Loop::with_unfinished`](crate::Loop::with_unfinished)), that it
+    /// repeats itself ([`Loop::with_repeats`](crate::Loop::with_repeats)),
+    /// or that this turn is its last.
     ///
-    /// It follows the [`Message::Assistant`] it answers. It is the
-    /// harness speaking, not the person and not the system prompt.
+    /// It is the harness speaking, not the person and not the system
+    /// prompt.
     Note(String),
 }
 
