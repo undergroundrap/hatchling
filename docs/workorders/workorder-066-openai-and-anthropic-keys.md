@@ -169,6 +169,7 @@ Each slice's record, as it lands. The acceptance criteria are ticked against the
 - The system prompt read from the cache on OpenAI's and Anthropic's own APIs: [wo066-prompt-cache.md](../evidence/wo066-prompt-cache.md).
 - The usage limits from a shell, `hatchling-broker limits`, for a headless install: [wo066-limits-cli.md](../evidence/wo066-limits-cli.md).
 - An OpenRouter reply that ended early counted at what OpenRouter says it cost: [wo066-cost-asked-later.md](../evidence/wo066-cost-asked-later.md).
+- An OpenRouter call that failed partway counted at what OpenRouter says it cost: [wo066-failed-calls-cost.md](../evidence/wo066-failed-calls-cost.md).
 
 ## Notes
 
