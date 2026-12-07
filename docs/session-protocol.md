@@ -605,8 +605,8 @@ which reads a chat answer's ending and keeps an ask for later.
 - **`ChatMessage`** (the app's protocol) gains `out_of_steps`, written
   only when true: the run that wrote the answer answered at a limit, by
   its agent's exit status: out of steps (`ANSWERED_OUT_OF_STEPS`, v29),
-  or of room, time or tokens (WO-051). The name is older than the other
-  limits (#878).
+  or of room, time or tokens (WO-051), or stopped for repeating a call
+  that fails (#1051). The name is older than the other limits (#878).
   Said only of an answer in the owner's own chat; a scheduled run's
   answer never says it.
 - When such an answer was shown to the owner, in the conversation still

@@ -10,7 +10,7 @@ use crate::Error;
 use crate::ledger::StepLedger;
 use crate::memory::MemoryProvider;
 use crate::model::{Message, Model, ModelAction};
-use crate::tool::{ToolOutput, ToolRegistry};
+use crate::tool::{ToolCall, ToolOutput, ToolRegistry};
 
 /// How often a run's model may break the tool contract and be told so.
 ///
@@ -30,6 +30,44 @@ const NOT_RUN: &str = "Nothing in this batch ran. Call again with a tool you wer
 /// after that many is taken: holding it for ever would turn a slow
 /// program into a run with no answer.
 pub const ANSWER_HOLDS: u32 = 2;
+
+/// How many turns in a row may do nothing but repeat calls that failed
+/// before the model is told (#1051).
+pub const REPEATS_TOLD: u32 = 3;
+
+/// How many may before the run's next turn is its last, offered no tools.
+pub const REPEATS_LAST: u32 = 8;
+
+/// The calls that failed since one last worked, and how many turns in a
+/// row have only made them again.
+#[derive(Default)]
+struct Repeats {
+    failed: Vec<(ToolCall, String)>,
+    turns: u32,
+}
+
+impl Repeats {
+    /// Takes in a turn's calls and how they went. One that worked starts
+    /// this again; one that failed as none had before starts the count
+    /// again. The same call with another error isn't the same.
+    fn note(&mut self, calls: &[ToolCall], results: &[ToolOutput]) {
+        let mut new = false;
+        for (call, result) in calls.iter().zip(results) {
+            let ToolOutput::Err(why) = result else {
+                *self = Self::default();
+                return;
+            };
+            let seen = self.failed.iter().any(|(failed, reason)| {
+                (&failed.name, &failed.arguments, reason) == (&call.name, &call.arguments, why)
+            });
+            if !seen {
+                self.failed.push((call.clone(), why.clone()));
+                new = true;
+            }
+        }
+        self.turns = if new { 0 } else { self.turns + 1 };
+    }
+}
 
 /// What a run has started and not settled, in words for its model, or
 /// `None` when nothing is left.
@@ -69,7 +107,8 @@ pub struct LoopResult {
     /// as it answered (the answer was given on its last step, told it was
     /// the last, or was one held back until none were left), or its room,
     /// time or tokens did ([`Loop::with_room`], [`Loop::with_deadline`],
-    /// [`Loop::with_token_budget`]). Such an answer may leave work undone.
+    /// [`Loop::with_token_budget`]), or it only repeated calls that fail
+    /// ([`Loop::with_repeats`]). Such an answer may leave work undone.
     pub limit: Option<Limit>,
 }
 
@@ -100,6 +139,8 @@ pub enum Limit {
     Time,
     /// Its next call would have crossed its token budget.
     Tokens,
+    /// It kept making calls that fail the same way (#1051).
+    Repeats,
 }
 
 /// `text`'s first `cap` bytes, ending on a character, and a line saying
@@ -138,6 +179,7 @@ pub struct Loop<'t, 'r, 'm> {
     output_cap: Option<usize>,
     deadline: Option<(std::time::Instant, String)>,
     token_budget: Option<String>,
+    repeats: Option<(String, String)>,
 }
 
 impl std::fmt::Debug for Loop<'_, '_, '_> {
@@ -157,6 +199,7 @@ impl std::fmt::Debug for Loop<'_, '_, '_> {
             .field("output_cap", &self.output_cap)
             .field("deadline", &self.deadline.as_ref().map(|(at, _)| at))
             .field("token_budget", &self.token_budget.is_some())
+            .field("repeats", &self.repeats.is_some())
             .finish()
     }
 }
@@ -188,6 +231,7 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
             output_cap: None,
             deadline: None,
             token_budget: None,
+            repeats: None,
         }
     }
 
@@ -247,6 +291,19 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
         self
     }
 
+    /// Don't let the model repeat a failing call for ever (#1051). After
+    /// [`REPEATS_TOLD`] turns in a row that only make calls that failed
+    /// the same way before, it's told `told`. After [`REPEATS_LAST`], its
+    /// next turn is the run's last, told `last` and offered no tools. Its
+    /// answer is the run's, marked at [`Limit::Repeats`]; calling a tool all
+    /// the same ends the run [`Error::Repeating`]. A call that works, or the
+    /// person saying something, starts this again.
+    #[must_use]
+    pub fn with_repeats(mut self, told: String, last: String) -> Self {
+        self.repeats = Some((told, last));
+        self
+    }
+
     /// Cut each tool's output to a quarter of a `window` of tokens before
     /// it joins the history, saying so (WO-051): one tool's output can't
     /// fill the window by itself.
@@ -279,13 +336,15 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
 
     /// The limit the run is at before its next turn, if one: its time
     /// ([`with_deadline`](Self::with_deadline)), its tokens
-    /// ([`with_token_budget`](Self::with_token_budget)), then its room
-    /// ([`with_room`](Self::with_room)); and what it's told at it.
+    /// ([`with_token_budget`](Self::with_token_budget)), its room
+    /// ([`with_room`](Self::with_room)), then its `repeats`
+    /// ([`with_repeats`](Self::with_repeats)); and what it's told at it.
     fn limit_reached(
         &self,
         model: &dyn Model,
         history: &[Message],
         tools: &[crate::tool::ToolDescription],
+        repeats: &Repeats,
     ) -> Option<(&str, Limit)> {
         if let Some((_, note)) = self
             .deadline
@@ -301,15 +360,39 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
         {
             return Some((note, Limit::Tokens));
         }
-        self.room
-            .as_deref()
-            .filter(|_| !model.fits(history, tools))
-            .map(|note| (note, Limit::Room))
+        if let Some(note) = self.room.as_deref().filter(|_| !model.fits(history, tools)) {
+            return Some((note, Limit::Room));
+        }
+        self.repeats
+            .as_ref()
+            .filter(|_| repeats.turns >= REPEATS_LAST)
+            .map(|(_, last)| (last.as_str(), Limit::Repeats))
     }
 
-    /// The run's last turn at a limit, room, time or tokens: told `note`, offered
-    /// no tools, and sent only if it fits. Its answer is the run's, marked
-    /// for the limit; anything else ends the run at it.
+    /// What the model is told after a turn that only repeated itself, once
+    /// it has done so [`REPEATS_TOLD`] times in a row.
+    fn told_of(&self, repeats: &Repeats) -> Option<Message> {
+        self.repeats
+            .as_ref()
+            .filter(|_| repeats.turns == REPEATS_TOLD)
+            .map(|(told, _)| Message::Note(told.clone()))
+    }
+
+    /// What the person has said since the loop last asked. It may be what
+    /// the model needed, so its repeats are counted from there.
+    fn said_since(&self, repeats: &mut Repeats) -> Vec<Message> {
+        let said = self.more.as_ref().map(|more| more()).unwrap_or_default();
+        if !said.is_empty() {
+            *repeats = Repeats::default();
+        }
+        said.into_iter().map(Message::User).collect()
+    }
+
+    /// The run's last turn at a limit, room, time, tokens or repeats: told
+    /// `note`, offered no tools, and sent only if it fits. Its answer is the
+    /// run's, marked for the limit; anything else ends the run at it. But a
+    /// run that only repeated itself had more to spend, so a model that fails
+    /// on its last turn is said as that.
     fn wrap_up(
         model: &dyn Model,
         mut history: Vec<Message>,
@@ -322,6 +405,7 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
             Limit::Time => Error::OutOfTime,
             Limit::Tokens => Error::OutOfTokens,
             Limit::Steps => Error::BudgetExhausted { steps },
+            Limit::Repeats => Error::Repeating,
         };
         history.push(Message::Note(note.to_owned()));
         if !model.fits(&history, &[]) {
@@ -341,6 +425,7 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
             // A model that declined is said as that (WO-066), at a limit
             // too: asking another way may get an answer.
             Err(error @ Error::ModelDeclined(_)) => Err(error),
+            Err(error) if limit == Limit::Repeats => Err(error),
             Err(error) => {
                 tracing::warn!("the run's last turn at its limit failed: {error}");
                 Err(ended)
@@ -535,7 +620,9 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
     /// returns text within the budget, [`Error::UnknownTool`] or
     /// [`Error::InvalidArguments`] when the model violates the
     /// tool contract once more than [`CONTRACT_SLIPS`] allows,
-    /// [`Error::ModelFailed`] when the model itself errors.
+    /// [`Error::ModelFailed`] when the model itself errors, and
+    /// [`Error::OutOfRoom`], [`Error::OutOfTime`], [`Error::OutOfTokens`] or
+    /// [`Error::Repeating`] when it gives no answer at that limit.
     pub fn run(&self, model: &dyn Model, request: String) -> Result<LoopResult, Error> {
         self.run_with_evidence(model, request, Vec::new())
     }
@@ -641,12 +728,13 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
         let mut holds = 0;
         let mut held = None;
         let mut checked = false;
+        let mut repeats = Repeats::default();
         while ledger.take_step() {
-            if let Some(more) = &self.more {
-                history.extend(more().into_iter().map(Message::User));
-            }
+            history.extend(self.said_since(&mut repeats));
             let last = step > 0 && ledger.remaining() == 0;
-            if let Some((note, limit)) = self.limit_reached(model, &history, &tool_descriptions) {
+            if let Some((note, limit)) =
+                self.limit_reached(model, &history, &tool_descriptions, &repeats)
+            {
                 return Self::wrap_up(model, history, note, step + 1, limit);
             }
             let action = self.turn(model, &mut history, &tool_descriptions, last);
@@ -707,7 +795,9 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
                         };
                         results.push(self.fit(output));
                     }
+                    repeats.note(&calls, &results);
                     history.push(Message::ToolUse { calls, results });
+                    history.extend(self.told_of(&repeats));
                 }
             }
         }
@@ -1148,7 +1238,7 @@ mod tests {
 
     fn allocate_then(answer: &str) -> FakeModel {
         FakeModel::new(vec![
-            ModelAction::ToolCalls(vec![crate::tool::ToolCall {
+            ModelAction::ToolCalls(vec![ToolCall {
                 name: String::from("allocate"),
                 arguments: serde_json::json!({}),
             }]),
@@ -1212,7 +1302,7 @@ mod tests {
 
     #[test]
     fn a_batch_with_a_bad_call_runs_none_of_it_and_the_model_is_told() {
-        let call = |name: &str, arguments| crate::tool::ToolCall {
+        let call = |name: &str, arguments| ToolCall {
             name: name.to_owned(),
             arguments,
         };
@@ -1270,7 +1360,7 @@ mod tests {
     #[test]
     fn a_model_that_keeps_breaking_the_contract_is_stopped() {
         let bad = || {
-            ModelAction::ToolCalls(vec![crate::tool::ToolCall {
+            ModelAction::ToolCalls(vec![ToolCall {
                 name: String::from("count"),
                 arguments: serde_json::json!({}),
             }])
@@ -1299,7 +1389,7 @@ mod tests {
 
     #[test]
     fn a_good_batch_runs_whole() {
-        let call = |name: &str, arguments| crate::tool::ToolCall {
+        let call = |name: &str, arguments| ToolCall {
             name: name.to_owned(),
             arguments,
         };
@@ -1414,7 +1504,7 @@ mod tests {
     }
 
     fn counts() -> ModelAction {
-        ModelAction::ToolCalls(vec![crate::tool::ToolCall {
+        ModelAction::ToolCalls(vec![ToolCall {
             name: String::from("count"),
             arguments: serde_json::json!({"n": 1}),
         }])
@@ -2180,7 +2270,7 @@ mod tests {
             times,
             fails,
         }));
-        let spill = ModelAction::ToolCalls(vec![crate::tool::ToolCall {
+        let spill = ModelAction::ToolCalls(vec![ToolCall {
             name: String::from("spill"),
             arguments: serde_json::json!({}),
         }]);
@@ -2404,5 +2494,219 @@ mod tests {
             .unwrap();
         assert_eq!(result.limit, Some(Limit::Time));
         assert_eq!(model.watched.told(), [Some(String::from(TIME))]);
+    }
+
+    /// A tool that works given 0, fails another way each time given 1, and
+    /// otherwise fails as it did for the same number.
+    struct Failing(std::sync::atomic::AtomicUsize);
+
+    impl crate::tool::Tool for Failing {
+        fn name(&self) -> &'static str {
+            "try"
+        }
+
+        fn description(&self) -> &'static str {
+            "fails"
+        }
+
+        fn parameters_schema(&self) -> serde_json::Value {
+            serde_json::json!({
+                "type": "object",
+                "properties": {"n": {"type": "integer"}},
+                "required": ["n"],
+            })
+        }
+
+        fn execute(&self, arguments: serde_json::Value) -> Result<ToolOutput, Error> {
+            let ran = self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(
+                match arguments.get("n").and_then(serde_json::Value::as_u64) {
+                    Some(0) => ToolOutput::Ok(serde_json::json!("worked")),
+                    Some(1) => ToolOutput::Err(format!("failed the {ran}th time")),
+                    // The same words for any number: the call is what differs.
+                    _ => ToolOutput::Err(String::from("failed")),
+                },
+            )
+        }
+    }
+
+    const AGAIN: &str = "that failed before";
+    const STUCK: &str = "say what stopped you";
+
+    /// A run whose model makes these calls in turn, each of a list in one
+    /// turn, then says `done`: how it ended, and what it was shown.
+    fn trying(
+        turns: &[&[u64]],
+        guarded: bool,
+        more: Option<More<'_>>,
+    ) -> (Result<LoopResult, Error>, Watched) {
+        let mut registry = ToolRegistry::new();
+        registry.register(Box::new(Failing(std::sync::atomic::AtomicUsize::new(0))));
+        let model = Watched::doing(
+            turns
+                .iter()
+                .map(|turn| {
+                    Ok(ModelAction::ToolCalls(
+                        turn.iter()
+                            .map(|n| ToolCall {
+                                name: String::from("try"),
+                                arguments: serde_json::json!({"n": n}),
+                            })
+                            .collect(),
+                    ))
+                })
+                .chain([Ok(says("done"))])
+                .collect(),
+        );
+        let mut asking = Loop::new(&registry, hatchling_prompt::PromptKind::Chat)
+            .with_budget(LoopBudget { max_steps: 100 });
+        if guarded {
+            asking = asking.with_repeats(String::from(AGAIN), String::from(STUCK));
+        }
+        if let Some(more) = more {
+            asking = asking.with_more(more);
+        }
+        let ended = asking.run(&model, String::from("go"));
+        (ended, model)
+    }
+
+    /// `turn`, so many times.
+    fn again(turn: &[u64], times: usize) -> Vec<&[u64]> {
+        vec![turn; times]
+    }
+
+    /// The turns before which the model was told `note`.
+    fn told_at(model: &Watched, note: &str) -> Vec<usize> {
+        model
+            .told()
+            .iter()
+            .enumerate()
+            .filter(|(_, told)| told.as_deref() == Some(note))
+            .map(|(turn, _)| turn)
+            .collect()
+    }
+
+    /// A model that keeps making a call that fails is told once, then
+    /// loses its tools: its answer is the run's, marked as that.
+    #[test]
+    fn a_model_that_repeats_a_failing_call_is_told_and_then_stopped() {
+        let (ended, model) = trying(&again(&[2], 9), true, None);
+        let result = ended.unwrap();
+        assert_eq!((result.answer.as_str(), result.steps), ("done", 10));
+        assert_eq!(result.limit, Some(Limit::Repeats));
+        assert_eq!(model.offered(), [1, 1, 1, 1, 1, 1, 1, 1, 1, 0]);
+        assert_eq!(told_at(&model, AGAIN), [4]);
+        assert_eq!(told_at(&model, STUCK), [9]);
+        // Two in turn, or in one turn, are the same as one.
+        let (ended, model) = trying(
+            &[&[2], &[3], &[2], &[3], &[2], &[3], &[2], &[3], &[2], &[3]],
+            true,
+            None,
+        );
+        assert_eq!(ended.unwrap().answer, "done");
+        assert_eq!(told_at(&model, AGAIN), [5]);
+        assert_eq!(told_at(&model, STUCK), [10]);
+        let (ended, model) = trying(&again(&[2, 3], 9), true, None);
+        assert_eq!(ended.unwrap().answer, "done");
+        assert_eq!(told_at(&model, STUCK), [9]);
+    }
+
+    /// One repeat short of a bound isn't at it.
+    #[test]
+    fn a_few_repeats_are_let_be() {
+        let (ended, model) = trying(&again(&[2], 3), true, None);
+        assert_eq!(ended.unwrap().answer, "done");
+        assert_eq!(told_at(&model, AGAIN), [0; 0]);
+        let (ended, model) = trying(&again(&[2], 8), true, None);
+        let result = ended.unwrap();
+        assert_eq!((result.answer.as_str(), result.limit), ("done", None));
+        assert_eq!(told_at(&model, STUCK), [0; 0]);
+        assert_eq!(model.offered(), [1; 9]);
+    }
+
+    /// Anything new is getting somewhere: a call that works, even beside
+    /// one that fails, another call, another error, or the person saying
+    /// something.
+    #[test]
+    fn anything_new_starts_the_count_again() {
+        let untold = |turns: &[&[u64]], more: Option<More<'_>>, why: &str| {
+            let (ended, model) = trying(turns, true, more);
+            assert_eq!(ended.unwrap().answer, "done", "{why}");
+            assert_eq!(told_at(&model, AGAIN), [0; 0], "{why}");
+            assert_eq!(model.offered(), vec![1; turns.len() + 1], "{why}");
+        };
+        let cycle: [&[u64]; 4] = [&[2], &[2], &[2], &[0]];
+        let cycle = cycle.repeat(5);
+        untold(&cycle, None, "one that works");
+        untold(&again(&[2, 0], 20), None, "one that works beside it");
+        untold(&again(&[0, 2], 20), None, "one that works before it");
+        untold(&again(&[1], 20), None, "another error each time");
+        let others: Vec<Vec<u64>> = (2..22).map(|n| vec![n]).collect();
+        let others: Vec<&[u64]> = others.iter().map(Vec::as_slice).collect();
+        untold(&others, None, "another call each time");
+        let asked = std::cell::Cell::new(0);
+        let speaks: More<'_> = Box::new(|| {
+            asked.set(asked.get() + 1);
+            if asked.get() % 3 == 0 {
+                vec![String::from("try once more")]
+            } else {
+                Vec::new()
+            }
+        });
+        untold(&again(&[2], 20), Some(speaks), "the person spoke");
+    }
+
+    /// A new call among old ones starts the count again, and what had
+    /// failed before it is still known.
+    #[test]
+    fn a_new_failure_starts_the_count_but_forgets_nothing() {
+        let (ended, model) = trying(
+            &[&[2], &[2], &[2], &[3], &[2], &[2], &[2], &[0]],
+            true,
+            None,
+        );
+        assert_eq!(ended.unwrap().answer, "done");
+        assert_eq!(told_at(&model, AGAIN), [7]);
+    }
+
+    /// A last turn that calls a tool all the same ends the run, and runs
+    /// nothing.
+    #[test]
+    fn a_stopped_model_that_still_calls_a_tool_ends_the_run() {
+        let (ended, model) = trying(&again(&[2], 10), true, None);
+        assert!(matches!(ended, Err(Error::Repeating)), "{ended:?}");
+        assert_eq!(told_at(&model, STUCK), [9]);
+    }
+
+    /// A model that fails on that last turn is said as that: it isn't why
+    /// the run was stopped.
+    #[test]
+    fn a_stopped_model_that_then_fails_is_said_as_that() {
+        let mut registry = ToolRegistry::new();
+        registry.register(Box::new(Failing(std::sync::atomic::AtomicUsize::new(0))));
+        let mut script: Vec<Result<ModelAction, Error>> = (0..9)
+            .map(|_| {
+                Ok(ModelAction::ToolCalls(vec![ToolCall {
+                    name: String::from("try"),
+                    arguments: serde_json::json!({"n": 2}),
+                }]))
+            })
+            .collect();
+        script.push(Err(Error::KeyRefused(String::from("no credit"))));
+        let model = Watched::doing(script);
+        let ended = Loop::new(&registry, hatchling_prompt::PromptKind::Chat)
+            .with_budget(LoopBudget { max_steps: 100 })
+            .with_repeats(String::from(AGAIN), String::from(STUCK))
+            .run(&model, String::from("go"));
+        assert!(matches!(ended, Err(Error::KeyRefused(_))), "{ended:?}");
+        assert_eq!(told_at(&model, STUCK), [9]);
+    }
+
+    /// A loop not asked to watch for it doesn't.
+    #[test]
+    fn without_repeats_set_a_model_may_repeat_itself() {
+        let (ended, model) = trying(&again(&[2], 20), false, None);
+        assert_eq!(ended.unwrap().answer, "done");
+        assert_eq!(model.offered(), [1; 21]);
     }
 }

@@ -30,7 +30,7 @@ pub enum RunFailure {
     /// would take that.
     ModelThoughtOnly,
     /// The model kept calling tools it wasn't offered, or with arguments
-    /// that don't fit them.
+    /// that don't fit them, or making calls that fail the same way (#1051).
     ToolsMisused,
     /// The run used all its steps without an answer.
     OutOfSteps,
@@ -142,6 +142,13 @@ pub const ANSWERED_OUT_OF_TIME: u8 = 82;
 /// is the run's, and no failure.
 pub const ANSWERED_OUT_OF_TOKENS: u8 = 83;
 
+/// The status an agent exits with when it answered after it kept making
+/// calls that fail the same way.
+///
+/// It was told to answer with no tools (#1051). As with
+/// [`ANSWERED_OUT_OF_STEPS`], the answer is the run's, and no failure.
+pub const ANSWERED_REPEATING: u8 = 85;
+
 /// Whether an agent's exit status says it answered as its steps ran out.
 #[must_use]
 pub fn answered_out_of_steps(code: i32) -> bool {
@@ -152,14 +159,16 @@ pub fn answered_out_of_steps(code: i32) -> bool {
 /// came, so its answer may leave work undone.
 ///
 /// The limit is its steps ([`ANSWERED_OUT_OF_STEPS`]), its room
-/// ([`ANSWERED_OUT_OF_ROOM`]), its time ([`ANSWERED_OUT_OF_TIME`]) or its
-/// tokens ([`ANSWERED_OUT_OF_TOKENS`]).
+/// ([`ANSWERED_OUT_OF_ROOM`]), its time ([`ANSWERED_OUT_OF_TIME`]), its
+/// tokens ([`ANSWERED_OUT_OF_TOKENS`]), or how often it may repeat itself
+/// ([`ANSWERED_REPEATING`]).
 #[must_use]
 pub fn answered_at_a_limit(code: i32) -> bool {
     answered_out_of_steps(code)
         || code == i32::from(ANSWERED_OUT_OF_ROOM)
         || code == i32::from(ANSWERED_OUT_OF_TIME)
         || code == i32::from(ANSWERED_OUT_OF_TOKENS)
+        || code == i32::from(ANSWERED_REPEATING)
 }
 
 #[cfg(test)]
@@ -202,10 +211,12 @@ mod tests {
         assert_eq!(ANSWERED_OUT_OF_ROOM, 81);
         assert_eq!(ANSWERED_OUT_OF_TIME, 82);
         assert_eq!(ANSWERED_OUT_OF_TOKENS, 83);
+        assert_eq!(ANSWERED_REPEATING, 85);
         for at_a_limit in [
             ANSWERED_OUT_OF_ROOM,
             ANSWERED_OUT_OF_TIME,
             ANSWERED_OUT_OF_TOKENS,
+            ANSWERED_REPEATING,
         ] {
             assert_eq!(RunFailure::from_code(at_a_limit.into()), None);
             assert!(!answered_out_of_steps(at_a_limit.into()));
@@ -214,7 +225,8 @@ mod tests {
         assert!(answered_at_a_limit(ANSWERED_OUT_OF_ROOM.into()));
         assert!(answered_at_a_limit(ANSWERED_OUT_OF_TIME.into()));
         assert!(answered_at_a_limit(ANSWERED_OUT_OF_TOKENS.into()));
-        for other in [-1, 0, 1, 64, 79, 85, 255] {
+        assert!(answered_at_a_limit(ANSWERED_REPEATING.into()));
+        for other in [-1, 0, 1, 64, 79, 84, 86, 255] {
             assert!(!answered_at_a_limit(other), "{other}");
         }
         for failure in RunFailure::ALL {

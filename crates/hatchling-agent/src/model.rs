@@ -397,9 +397,9 @@ fn loop_error(error: &hatchling_loop::Error) -> Error {
         hatchling_loop::Error::OutOfTokens => Error::OutOfTokens(error.to_string()),
         hatchling_loop::Error::ModelSilent(_) => Error::ModelSilent(error.to_string()),
         hatchling_loop::Error::ModelThoughtOnly(_) => Error::ModelThoughtOnly(error.to_string()),
-        hatchling_loop::Error::UnknownTool(_) | hatchling_loop::Error::InvalidArguments { .. } => {
-            Error::ToolsMisused(error.to_string())
-        }
+        hatchling_loop::Error::UnknownTool(_)
+        | hatchling_loop::Error::InvalidArguments { .. }
+        | hatchling_loop::Error::Repeating => Error::ToolsMisused(error.to_string()),
         hatchling_loop::Error::ToolFailed { .. } | hatchling_loop::Error::Io(_) => {
             Error::LoopFailed(error.to_string())
         }
@@ -806,6 +806,7 @@ mod tests {
             Some(hatchling_loop::Limit::Room),
             Some(hatchling_loop::Limit::Time),
             Some(hatchling_loop::Limit::Tokens),
+            Some(hatchling_loop::Limit::Repeats),
             None,
         ] {
             let answer = RunAnswer::from(LoopResult {
