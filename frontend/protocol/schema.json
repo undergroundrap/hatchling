@@ -17697,6 +17697,10 @@
         {
           "description": "The step a working agent just started, as the broker serves it\n(v23). The next [`Self::AgentStatus`] ends it. It says what kind of\nthing is being done, and never what with: no command, path, page or\nwords.",
           "properties": {
+            "busy": {
+              "description": "Whether the model's server just turned the run's call away for too\nmany requests (v36, #1066), HTTP 429: the run may wait and ask\nagain. The next step, the model's when it asks again, says it no\nmore.",
+              "type": "boolean"
+            },
             "estimated": {
               "description": "Whether `tokens` is an estimate (v31, WO-064): what the run's\nmodel had written before this call, and the call's own as its\nstreamed reply's events so far, a number the egress proxy counted\nand nothing of what they say. The call's real count replaces it\nwhen it ends, and a call that counts nothing takes it back. Each\nestimate is told at most twice a second.",
               "type": "boolean"
@@ -18889,7 +18893,7 @@
       "frontend_newer": "frontend v{frontend} needs broker ≥ v{frontend}; broker is v{backend} — restart the broker to update"
     },
     "session_protocol": 40,
-    "ui_schema_version": 35
+    "ui_schema_version": 36
   },
   "x-roots": {
     "ActivityEvent": {

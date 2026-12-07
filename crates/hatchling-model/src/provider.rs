@@ -2435,10 +2435,18 @@ B."}),
         assert_eq!(later.thinking_off(), [false, true, true]);
     }
 
-    /// Too many requests, after thinking is turned off, is said as that, and
-    /// thinking isn't taken for refused (#656).
+    /// Too many requests is said as that, and asked once when its transport
+    /// doesn't wait. After thinking is turned off it's the same, and thinking
+    /// isn't taken for refused (#656).
     #[test]
-    fn a_busy_server_after_thinking_is_turned_off_is_said_as_busy() {
+    fn a_busy_server_is_said_as_busy() {
+        let busy = Script::of(&[Err(429), Ok(SAID)]);
+        let said = ask(&scripted(&busy));
+        assert!(
+            matches!(&said, Err(LoopError::ModelBusy(reason)) if reason.contains("429")),
+            "{said:?}"
+        );
+        assert_eq!(busy.thinking_off(), [false]);
         let transport = Script::of(&[Ok(THOUGHT), Err(429)]);
         let provider = scripted(&transport);
         assert!(matches!(ask(&provider), Err(LoopError::ModelBusy(_))));
@@ -2563,8 +2571,8 @@ B."}),
         // A refusal, or a status that is neither, isn't asked again. One
         // as written, 400 or 422, is said as that (WO-063), once asked
         // without the stream (WO-064); a key turned away, 401 to 403, as
-        // that (#926); and too many requests, 429, as that (#656).
-        for status in [400, 401, 402, 403, 404, 422, 429, 499, 600] {
+        // that (#926).
+        for status in [400, 401, 402, 403, 404, 422, 499, 600] {
             let written = matches!(status, 400 | 422);
             // A status that isn't asked again never reaches the second.
             let refused = Script::of(&[Err(status), Err(status), Ok(SAID)]);
@@ -2575,8 +2583,6 @@ B."}),
                     matches!(&said, Err(LoopError::RequestRefused(reason)) if named(reason))
                 } else if matches!(status, 401..=403) {
                     matches!(&said, Err(LoopError::KeyRefused(reason)) if named(reason))
-                } else if status == 429 {
-                    matches!(&said, Err(LoopError::ModelBusy(reason)) if named(reason))
                 } else {
                     matches!(&said, Err(LoopError::ModelFailed(reason)) if named(reason))
                 },
