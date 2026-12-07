@@ -1,0 +1,1 @@
+- **The installer doesn't write the app's address to a log** ([#1046](https://github.com/undergroundrap/hatchling/issues/1046)). The address is a key to your agent, and `install.sh` printed it even into a file or a pipe, so a saved install log held it. Now it prints it only on a terminal, and otherwise says to run `hatchling-host url`.
