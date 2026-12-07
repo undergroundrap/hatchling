@@ -82,7 +82,7 @@ Or, with a hosted model and none on this machine, `sudo scripts/install.sh --fro
 
 Before it starts anything, it runs `hatchling-broker doctor`, which checks the settings, that this machine can make the agent's cells, and that the model's server answers with the model named. If one isn't so, it stops and says what to do. Run it again after: it keeps your configuration.
 
-It ends with the app's address. Open it in a browser on this machine, and say something. **The address is a key to your agent: don't share it.** Before you install, you can also check that the release's files were built by this project's release workflow: [Verifying a release](releasing.md#verifying-a-release).
+It ends with the app's address, unless its output goes to a file or a pipe: then run `hatchling-host url` to see it. Open it in a browser on this machine, and say something. **The address is a key to your agent: don't share it.** Before you install, you can also check that the release's files were built by this project's release workflow: [Verifying a release](releasing.md#verifying-a-release).
 
 ## Choosing a model
 
