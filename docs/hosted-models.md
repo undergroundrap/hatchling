@@ -234,6 +234,12 @@ values are the same for every install, and say nothing of you, your install or
 the task. A model call to another provider, or to a server on this machine,
 carries neither, and nor does anything else the agent fetches from OpenRouter.
 
+**OpenRouter keeps a run on one server** (#1049). It may have several to choose
+from for one model, and one's prompt cache is no use on another. So each of a
+run's calls names the same session (`session_id`), and OpenRouter tries to keep
+them on the server that answered first. The name is random and new for each run.
+No other provider is sent one.
+
 For another compatible provider, replace the base URL, model and destination
 together, and give `secret add --for` the new destination. OpenRouter is an example, not a runtime
 dependency. See its [model page](https://openrouter.ai/nvidia/nemotron-3-ultra-550b-a55b:free)

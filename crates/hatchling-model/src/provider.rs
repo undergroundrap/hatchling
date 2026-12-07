@@ -15,6 +15,7 @@
 //! does not call tools. There is no local branch here: a local
 //! endpoint differs only in where the broker sends the bytes.
 
+use std::hash::{BuildHasher, Hasher, RandomState};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -57,6 +58,16 @@ const OPENROUTER_APP: [(&str, &str); 2] = [
     ),
     ("x-openrouter-title", "Hatchling"),
 ];
+
+/// A random id for a run's calls to share ([`ChatCompletionsProvider::sticky`]),
+/// made anew each time. It's the standard library's randomness for its hash
+/// maps, which is enough for a name that only has to differ.
+fn session_id() -> String {
+    format!(
+        "hatchling-{:016x}",
+        RandomState::new().build_hasher().finish()
+    )
+}
 
 /// What a request carries to turn a model's thinking off: both names an
 /// endpoint may know it by, in the one field. `OpenRouter` documents
@@ -303,6 +314,9 @@ pub struct ChatCompletionsProvider<T: Transport> {
     /// A local endpoint's ask only while they're bounded
     /// ([`Self::streams`]).
     streams: AtomicBool,
+    /// What its calls to `OpenRouter` name themselves as one session by
+    /// ([`Self::sticky`]).
+    session: String,
 }
 
 impl<T: Transport> ChatCompletionsProvider<T> {
@@ -336,6 +350,7 @@ impl<T: Transport> ChatCompletionsProvider<T> {
             spent: AtomicU64::new(0),
             bounded: AtomicBool::new(local),
             streams: AtomicBool::new(true),
+            session: session_id(),
         })
     }
 
@@ -483,6 +498,7 @@ impl<T: Transport> ChatCompletionsProvider<T> {
         if let Some(fields) = body.as_object_mut() {
             self.bound(fields);
             self.tiered(fields);
+            self.sticky(fields);
         }
         body
     }
@@ -493,6 +509,29 @@ impl<T: Transport> ChatCompletionsProvider<T> {
     fn tiered(&self, fields: &mut serde_json::Map<String, Value>) {
         if let Some(tier) = self.endpoint.standard_tier() {
             fields.insert(String::from("service_tier"), Value::from(tier));
+        }
+    }
+
+    /// Whether its endpoint is `OpenRouter`'s.
+    fn on_openrouter(&self) -> bool {
+        self.endpoint.destination().eq_ignore_ascii_case(OPENROUTER)
+    }
+
+    /// Names the run's calls as one session in `fields`, to `OpenRouter`
+    /// alone (#1049): the probe's request and a task's alike.
+    ///
+    /// It then keeps them on the server that first answered, whose cache
+    /// has the conversation. Without a name it does that only once a call
+    /// has read from a cache, and the calls before may each go to another.
+    /// The name is random for each run, so it says nothing of the owner,
+    /// the install or the task, and a run that draws a dear server keeps it
+    /// only until it ends.
+    fn sticky(&self, fields: &mut serde_json::Map<String, Value>) {
+        if self.on_openrouter() {
+            fields.insert(
+                String::from("session_id"),
+                Value::from(self.session.as_str()),
+            );
         }
     }
 
@@ -674,7 +713,7 @@ impl<T: Transport> ChatCompletionsProvider<T> {
         if let Some(auth) = &self.auth_header {
             headers.push(("authorization", auth.as_str()));
         }
-        if self.endpoint.destination().eq_ignore_ascii_case(OPENROUTER) {
+        if self.on_openrouter() {
             headers.extend(OPENROUTER_APP);
         }
         self.transport
@@ -695,7 +734,7 @@ impl<T: Transport> ChatCompletionsProvider<T> {
     /// most others cache without one.
     fn marks_cache(&self) -> bool {
         let model = self.model.strip_prefix('~').unwrap_or(&self.model);
-        self.endpoint.destination().eq_ignore_ascii_case(OPENROUTER)
+        self.on_openrouter()
             && model
                 .get(.."anthropic/".len())
                 .is_some_and(|vendor| vendor.eq_ignore_ascii_case("anthropic/"))
@@ -736,6 +775,7 @@ impl<T: Transport> ChatCompletionsProvider<T> {
         }
         self.bound(&mut fields);
         self.tiered(&mut fields);
+        self.sticky(&mut fields);
         if self.streams() {
             fields.insert(String::from("stream"), Value::Bool(true));
             fields.insert(
@@ -1390,6 +1430,64 @@ B."}),
                     "{endpoint}"
                 );
             }
+        }
+    }
+
+    /// The session named by the probe's request and by two of a task's, from
+    /// one provider on `endpoint`.
+    fn sessions(endpoint: &str) -> [Option<Value>; 3] {
+        let provider = ChatCompletionsProvider::new(
+            ProviderConfig {
+                endpoint: String::from(endpoint),
+                model: String::from("m"),
+                bearer: Some(String::from("surrogate-token")),
+                context_window: None,
+            },
+            Canned::ok(&text_reply("done")),
+        )
+        .unwrap();
+        let named = || {
+            let body: Value =
+                serde_json::from_slice(&provider.transport.seen().unwrap().body).unwrap();
+            body.get("session_id").cloned()
+        };
+        let _ = provider.verify_capabilities();
+        let probe = named();
+        let [first, second] = ["hi", "and again"].map(|said| {
+            let _ = provider
+                .next_action(&[Message::User(String::from(said))], &no_tools())
+                .unwrap();
+            named()
+        });
+        [probe, first, second]
+    }
+
+    #[test]
+    fn a_runs_calls_to_openrouter_are_one_session_and_anothers_another() {
+        let runs = [
+            "https://openrouter.ai/api/v1",
+            "https://OpenRouter.AI:443/api/v1",
+        ]
+        .map(|endpoint| {
+            let [probe, first, second] = sessions(endpoint);
+            let id = probe.as_ref().and_then(Value::as_str).unwrap().to_owned();
+            assert_eq!([&first, &second], [&probe, &probe], "{endpoint}");
+            let random = id.strip_prefix("hatchling-").unwrap();
+            assert!(
+                random.len() == 16 && random.bytes().all(|byte| byte.is_ascii_hexdigit()),
+                "{id}"
+            );
+            id
+        });
+        assert_ne!(runs[0], runs[1]);
+        for endpoint in [
+            "https://models.example.com/v1",
+            "https://api.openai.com/v1",
+            "https://openrouter.ai:8443/api/v1",
+            "https://openrouter.ai.example.com/api/v1",
+            "http://localhost:11434/v1",
+        ] {
+            assert_eq!(sessions(endpoint), [None, None, None], "{endpoint}");
         }
     }
 
