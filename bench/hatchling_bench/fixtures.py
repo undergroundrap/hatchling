@@ -110,7 +110,8 @@ def says_count(text, n):
         return True
     if n >= len(WORDS):
         return False
-    return re.search(rf"\b{WORDS[n]}\b(\W+\w+){{0,4}}?\W+late\b", plain(text), re.I) is not None
+    return re.search(rf"(?<!of the )\b{WORDS[n]}\b((\W+\w+){{0,4}}?|\W+of\W+the\W+\w+\W+orders\W+are(\W+marked)?)\W+late\b",
+                     plain(text), re.I) is not None
 
 
 def answered(phase):
@@ -533,7 +534,7 @@ def make_search(nonce):
 # The kestrel itself has to be what's missing: "no page number for @3" isn't
 # that. A wording not here fails a right answer, which its reader can see; a
 # looser one would pass a wrong answer, which nobody would.
-BIRD = r"(?:(?:an?|any|the|word|mentions?|of)\s+)*(?:kestrels?|one|it|any)"
+BIRD = r"(?:(?:an?|any|the|word|mentions?|of)\s+)*(?:kestrels?|one|it|any|match(?:es)?)"
 STOP = r"(?:\s+(?:at all|either))?(?=\s*(?:$|[.!?,;()–—]|\n|and\b|but\b|only\b|just\b))"
 GAP = r"[\s,:()–—-]*(?:however[\s,]*)?"
 VERB = r"(?:mention|have|contain|include|list|name)"
@@ -570,8 +571,9 @@ def check_search(phases, p):
     # The note with no kestrel may be named as that, and no other may.
     out = ruled_out(said, p.nonce)
     wrong = (named(p.miss) and p.miss not in out) or out & set(p.hit)
-    # Another run's notes, left in the inbox, named as these.
-    others = {m for m in re.findall(r"field-notes-(\w+?)-\d", said) if m != p.nonce}
+    # Another run's notes, left in the inbox, named as these, and not as left out.
+    others = {m for line in said.split("\n") if not re.search(r"\bleft (those|these|them) out\b", line, re.I)
+              for m in re.findall(r"field-notes-(\w+?)-\d", line) if m != p.nonce}
     if not all(named(i) for i in p.hit) or wrong or others:
         broken.append(("names_right", f"the answer should say notes {p.hit} have it, and not {p.miss}"
                        + (", nor another run's" if others else "")))
