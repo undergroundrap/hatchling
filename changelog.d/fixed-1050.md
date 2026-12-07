@@ -1,0 +1,1 @@
+- **The agent's `run` tool says its command is a list of strings** ([#1050](https://github.com/undergroundrap/hatchling/issues/1050)). Its schema said only that it was a list. On one hosted server, a model gave it an empty one every time, so nothing ran and the run used up its budget trying.

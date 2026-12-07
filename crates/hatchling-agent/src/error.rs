@@ -566,8 +566,8 @@ pub enum Error {
     ModelCutOff(String),
 
     /// The model kept calling tools it wasn't offered, or with arguments
-    /// that don't fit them, past what the loop allows. Nothing it asked
-    /// for ran.
+    /// that don't fit them, past what the loop allows; or kept making calls
+    /// that fail the same way, and gave no answer when told to (#1051).
     #[error("agent loop failed: {0}")]
     ToolsMisused(String),
 

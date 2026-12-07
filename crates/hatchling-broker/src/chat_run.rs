@@ -124,7 +124,7 @@ pub fn chat_failed(ending: Option<hatchling_scheduler::Ending>, model: Option<&s
                 "The model{named} thought about its answer and then gave none, each time it was asked. Hatchling asked again with its thinking turned off, and its server didn't turn it off. Try again, or switch to a model that answers after it thinks; docs/model-thinking.md says more."
             ),
             Some(RunFailure::ToolsMisused) => format!(
-                "The model{named} kept calling its tools wrongly, so Hatchling stopped it before anything ran. Try again, or switch to a model that is better at tool calls."
+                "The model{named} kept calling its tools wrongly, so Hatchling stopped it. Try again, or switch to a model that is better at tool calls."
             ),
             Some(RunFailure::OutOfSteps) => String::from(
                 "The agent used all its steps before it finished, and didn't say where it got to. Ask it to go on, or for something smaller.",
