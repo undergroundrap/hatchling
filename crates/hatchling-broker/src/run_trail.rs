@@ -477,17 +477,18 @@ impl Trail {
     /// priced when its provider charges. A model call's tokens are the
     /// run's too, held to its budget: a run whose calls keep breaking off
     /// isn't let run on unheld. Its estimate isn't the run's largest prompt.
-    /// `run_ended` says it was dropped because its run ended
-    /// ([`crate::usage::count_cut`]).
+    /// `run_ended` says it was dropped because its run ended, and `ask` is
+    /// asked what it cost ([`crate::usage::count_cut`]).
     pub fn cut_off(
         &mut self,
         request: &hatchling_egress::EgressRequest,
         events: u64,
         at: i64,
         run_ended: bool,
+        ask: &dyn Fn() -> Option<crate::prices::Told>,
     ) {
         if let Some((input, output)) =
-            crate::usage::count_cut(&self.usage, request, events, at, run_ended)
+            crate::usage::count_cut(&self.usage, request, events, at, run_ended, ask)
         {
             self.model_calls = self.model_calls.saturating_add(1);
             self.input_tokens = self.input_tokens.saturating_add(input);
@@ -513,7 +514,7 @@ impl Trail {
         request: &hatchling_egress::EgressRequest,
         response: &hatchling_egress::EgressResponse,
         at: i64,
-        ask: &dyn Fn(&str) -> Option<u64>,
+        ask: &dyn Fn(&str) -> Option<crate::prices::Told>,
     ) {
         // A capability probe its model passed, as the broker forwarded it
         // and the model answered: the next run needn't ask (WO-061).

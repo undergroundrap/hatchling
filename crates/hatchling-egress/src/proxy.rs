@@ -74,6 +74,10 @@ pub const MAX_HOSTED_STREAM_RESPONSE_BYTES: usize = 131_072 * 128;
 /// exfiltrate unbounded data upstream.
 pub const MAX_REQUEST_BYTES: usize = 1024 * 1024; // 1 MiB
 
+/// The header `OpenRouter` names a call in, whose id [`Proxy::generation`]
+/// asks by.
+pub const GENERATION_ID: &str = "x-generation-id";
+
 /// `OpenRouter`'s API, the one destination [`Proxy::generation`] asks.
 pub const OPENROUTER: &str = "openrouter.ai:443";
 
@@ -235,7 +239,8 @@ where
     /// [`Error::PeerMismatch`], [`Error::DestinationMismatch`], or
     /// [`Error::DestinationDenied`] for validation failures;
     /// [`Error::UpstreamFailed`] or [`Error::ResponseTooLarge`] for
-    /// forwarding failures. All are opaque to the agent.
+    /// forwarding failures, in an [`Error::Unfinished`] when the upstream
+    /// named the call first. All are opaque to the agent.
     pub fn forward(&self, peer_uid: u32, request: &EgressRequest) -> Result<EgressResponse> {
         self.forward_or_cut(peer_uid, request, &crate::Cut::default())
     }
@@ -494,7 +499,7 @@ where
 
 /// Whether `id` is written as `OpenRouter` writes a call's: `gen-`, then
 /// letters, digits and hyphens.
-fn is_generation_id(id: &str) -> bool {
+pub(crate) fn is_generation_id(id: &str) -> bool {
     id.len() <= MAX_GENERATION_ID
         && id.strip_prefix("gen-").is_some_and(|rest| {
             !rest.is_empty()

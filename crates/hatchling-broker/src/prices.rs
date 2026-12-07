@@ -694,23 +694,37 @@ pub fn stated(usage: &serde_json::Value) -> Option<u64> {
     charged(usage.get("cost"), usage.get("is_byok"), upstream)
 }
 
-/// What `OpenRouter`, asked later about the call it made as `id`, says it
-/// cost: `answer` is its record of it (#1054).
+/// What `OpenRouter` says of a call when it's asked later (#1054).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Told {
+    /// What it cost, in millionths of a dollar.
+    pub micro_usd: u64,
+    /// The tokens it wrote, as it was billed for them, when it says.
+    pub wrote: Option<u64>,
+}
+
+/// What `OpenRouter`, asked later about the call it made as `id`, says of
+/// it: `answer` is its record of it (#1054).
 ///
-/// As [`stated`], from its `total_cost` and `upstream_inference_cost`.
-/// `None` when it doesn't say, or is about another call.
+/// Its cost as [`stated`], from its `total_cost` and
+/// `upstream_inference_cost`. `None` when it doesn't say that, or is about
+/// another call.
 #[must_use]
-pub fn stated_later(answer: &[u8], id: &str) -> Option<u64> {
+pub fn stated_later(answer: &[u8], id: &str) -> Option<Told> {
     let answer: serde_json::Value = serde_json::from_slice(answer).ok()?;
     let call = answer.get("data")?;
     if call.get("id")?.as_str()? != id {
         return None;
     }
-    charged(
+    let micro_usd = charged(
         call.get("total_cost"),
         call.get("is_byok"),
         call.get("upstream_inference_cost"),
-    )
+    )?;
+    let wrote = call
+        .get("native_tokens_completion")
+        .and_then(serde_json::Value::as_u64);
+    Some(Told { micro_usd, wrote })
 }
 
 /// `OpenRouter`'s `cost` for a call, and, when it ran on the owner's own

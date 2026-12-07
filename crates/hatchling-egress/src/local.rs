@@ -307,6 +307,42 @@ pub(crate) fn read_watched(
         }
         headers.push(parse_header(&line)?);
     }
+    let body = read_body(&mut reader, &headers, posted, stream_limit, progress);
+    // A call its upstream named before its answer failed can be asked about.
+    let body = body.map_err(
+        |error| match posted.then(|| call_named(&headers)).flatten() {
+            Some(id) => Error::Unfinished {
+                id: id.to_owned(),
+                source: Box::new(error),
+            },
+            None => error,
+        },
+    )?;
+    Ok(EgressResponse {
+        status,
+        headers,
+        body,
+    })
+}
+
+/// The id a response's `headers` name the call they answer by, when it's
+/// written as `OpenRouter` writes one (#1054).
+fn call_named(headers: &[(String, String)]) -> Option<&str> {
+    headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(crate::GENERATION_ID))
+        .map(|(_, id)| id.as_str())
+        .filter(|id| crate::proxy::is_generation_id(id))
+}
+
+/// Reads the body of a response with `headers`, as [`read_watched`] does.
+fn read_body(
+    mut reader: impl BufRead,
+    headers: &[(String, String)],
+    posted: bool,
+    stream_limit: usize,
+    progress: &dyn Fn(u64),
+) -> Result<Vec<u8>> {
     // A compressed body would hide an echoed credential from the scrub.
     if headers.iter().any(|(name, value)| {
         name.eq_ignore_ascii_case("content-encoding") && !crate::scrub::is_identity(value)
@@ -314,9 +350,9 @@ pub(crate) fn read_watched(
         tracing::warn!("the upstream sent a compressed response, which can't be scrubbed");
         return Err(Error::UpstreamFailed);
     }
-    let limit = body_limit(&headers, posted, stream_limit);
-    let mut count = is_model_stream(&headers, posted).then(|| EventCount::new(progress));
-    let body = match framing(&headers)? {
+    let limit = body_limit(headers, posted, stream_limit);
+    let mut count = is_model_stream(headers, posted).then(|| EventCount::new(progress));
+    let body = match framing(headers)? {
         Framing::Length(length) => read_length(&mut reader, length, limit, &mut count)?,
         Framing::Chunked => read_chunked(&mut reader, limit, &mut count)?,
         Framing::ToClose => read_to_close(&mut reader, limit, &mut count)?,
@@ -324,11 +360,7 @@ pub(crate) fn read_watched(
     if let Some(count) = count {
         count.finish();
     }
-    Ok(EgressResponse {
-        status,
-        headers,
-        body,
-    })
+    Ok(body)
 }
 
 /// The most a response's body may be: `stream_limit` for an event stream
@@ -652,6 +684,53 @@ pub(crate) mod tests {
 
     fn response(raw: &[u8]) -> Result<EgressResponse> {
         read_response(raw, false)
+    }
+
+    /// An answer that fails after it named its call says the call's id, and
+    /// fails as it would have: only an answer to a `POST`, only by an id
+    /// that's one, and only once its head has come whole (#1054).
+    #[test]
+    fn an_answer_that_fails_says_the_call_it_named() {
+        let named = "HTTP/1.1 200 OK\r\nx-generation-ID: gen-1-aB\r\n";
+        let failed = |raw: &str, posted| {
+            let error = read_response(raw.as_bytes(), posted).unwrap_err();
+            let shown = error.to_string();
+            let id = if let Error::Unfinished { id, source } = error {
+                assert_eq!(shown, source.to_string());
+                Some(id)
+            } else {
+                None
+            };
+            (id, shown)
+        };
+        let id = || Some(String::from("gen-1-aB"));
+        let broke = || Error::UpstreamFailed.to_string();
+        // It broke off, can't be read, or ran past its bound.
+        for (rest, how) in [
+            (String::from("Content-Length: 9\r\n\r\nabc"), broke()),
+            (
+                String::from("Transfer-Encoding: chunked\r\n\r\n5\r\nabc"),
+                broke(),
+            ),
+            (String::from("Content-Encoding: gzip\r\n\r\n"), broke()),
+            (String::from("Content-Length: x\r\n\r\n"), broke()),
+            (
+                format!("Content-Length: {}\r\n\r\n", MAX_RESPONSE_BYTES + 1),
+                Error::ResponseTooLarge.to_string(),
+            ),
+        ] {
+            let raw = format!("{named}{rest}");
+            assert_eq!(failed(&raw, true), (id(), how.clone()), "{raw}");
+            assert_eq!(failed(&raw, false), (None, how), "{raw}");
+        }
+        // No id, one that isn't, or a head cut short.
+        for raw in [
+            "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nabc",
+            "HTTP/1.1 200 OK\r\nX-Generation-Id: gen-1&id=2\r\nContent-Length: 9\r\n\r\nabc",
+            named,
+        ] {
+            assert_eq!(failed(raw, true), (None, broke()), "{raw}");
+        }
     }
 
     fn body_of(raw: &[u8]) -> Vec<u8> {

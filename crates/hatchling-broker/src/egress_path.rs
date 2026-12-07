@@ -13,6 +13,8 @@ use hatchling_egress::{EgressRequest, EgressResponse, Proxy};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
+use crate::prices::Told;
+
 /// What kind of refusal a request met: what the operator is shown, and
 /// whether the agent is told it was denied or that it failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,6 +45,10 @@ pub struct Refusal {
     pub kind: RefusalKind,
     /// Why, in words for the operator's log, never the agent's.
     pub reason: String,
+    /// `OpenRouter`'s id of the call, when it named it before its answer
+    /// failed: what it cost can be asked (#1054).
+    #[serde(default)]
+    pub call: Option<String>,
 }
 
 impl Refusal {
@@ -57,6 +63,12 @@ impl Refusal {
             | Egress::ExpiredSurrogate
             | Egress::PeerMismatch
             | Egress::DestinationMismatch => RefusalKind::BadSurrogate,
+            Egress::Unfinished { id, source } => {
+                return Self {
+                    call: Some(id.clone()),
+                    ..Self::of(source)
+                };
+            }
             Egress::UpstreamFailed
             | Egress::ResponseTooLarge
             | Egress::Io { .. }
@@ -67,6 +79,7 @@ impl Refusal {
         Self {
             kind,
             reason: error.to_string(),
+            call: None,
         }
     }
 
@@ -76,6 +89,7 @@ impl Refusal {
         Self {
             kind: RefusalKind::Failed,
             reason: reason.into(),
+            call: None,
         }
     }
 
@@ -85,6 +99,7 @@ impl Refusal {
         Self {
             kind: RefusalKind::Ended,
             reason: String::from("the run has ended"),
+            call: None,
         }
     }
 
@@ -94,6 +109,7 @@ impl Refusal {
         Self {
             kind: RefusalKind::NoAnswer,
             reason: String::from(NO_ANSWER),
+            call: None,
         }
     }
 }
@@ -141,15 +157,15 @@ pub trait EgressPath {
         progress: &dyn Fn(u64),
     ) -> Result<EgressResponse, Refusal>;
 
-    /// What `OpenRouter` says the call it made as `id` cost, in millionths
-    /// of a dollar: `None` when it doesn't say yet (#1054). For the
-    /// broker's count alone: no cell asks it.
+    /// What `OpenRouter` says the call it made as `id` cost: `None` when it
+    /// doesn't say yet (#1054). For the broker's count alone: no cell asks
+    /// it.
     ///
     /// # Errors
     ///
     /// Why it can't be asked, now or again. A path that never can be says
     /// so.
-    fn cost_of(&self, id: &str) -> Result<Option<u64>, Refusal> {
+    fn cost_of(&self, id: &str) -> Result<Option<Told>, Refusal> {
         let _ = id;
         Err(Refusal::failed("this path can't ask what a call cost"))
     }
@@ -161,7 +177,7 @@ pub trait EgressPath {
 fn cost_in(
     answer: hatchling_egress::Result<EgressResponse>,
     id: &str,
-) -> Result<Option<u64>, Refusal> {
+) -> Result<Option<Told>, Refusal> {
     match answer {
         Ok(answer) => match answer.status {
             200 => Ok(crate::prices::stated_later(&answer.body, id)),
@@ -199,7 +215,7 @@ where
         .map_err(|error| Refusal::of(&error))
     }
 
-    fn cost_of(&self, id: &str) -> Result<Option<u64>, Refusal> {
+    fn cost_of(&self, id: &str) -> Result<Option<Told>, Refusal> {
         cost_in(self.generation(id), id)
     }
 }
@@ -221,7 +237,11 @@ mod tests {
             })
         };
         let said = r#"{"data":{"id":"gen-1","total_cost":0.0009022}}"#;
-        assert_eq!(cost_in(answer(200, said), "gen-1"), Ok(Some(903)));
+        let told = Told {
+            micro_usd: 903,
+            wrote: None,
+        };
+        assert_eq!(cost_in(answer(200, said), "gen-1"), Ok(Some(told)));
         for (status, body) in [
             (200, "{}"),
             (200, "<html>"),
@@ -287,7 +307,23 @@ mod tests {
             Refusal::failed("gone"),
             Refusal {
                 kind: RefusalKind::Failed,
-                reason: String::from("gone")
+                reason: String::from("gone"),
+                call: None,
+            }
+        );
+        // One that named its call first is as it would have been, with the
+        // call's id.
+        let named = Refusal::of(&Egress::Unfinished {
+            id: String::from("gen-1"),
+            source: Box::new(Egress::ResponseTooLarge),
+        });
+        let unnamed = Refusal::of(&Egress::ResponseTooLarge);
+        assert_eq!(unnamed.call, None);
+        assert_eq!(
+            named,
+            Refusal {
+                call: Some(String::from("gen-1")),
+                ..unnamed
             }
         );
     }
