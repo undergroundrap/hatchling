@@ -89,6 +89,7 @@ use zeroize::Zeroizing;
 use crate::egress_path::{EgressPath, Refusal, RefusalKind};
 use crate::harness_relay::{Relay, RelayCount, Vendor};
 use crate::keeper::Keeper;
+use crate::prices::Told;
 use crate::serve::{destination_to_secret_name, egress_tls};
 use crate::usage::{Call, Meter, Refused};
 use crate::web_ops::{FETCH_DEADLINE, SEARCH_KEY};
@@ -213,9 +214,9 @@ enum Reply {
     /// whole says 0 first, before any of its answer: one that fails after
     /// it is counted as billed (WO-066).
     Progress { events: u64 },
-    /// What `OpenRouter` says a call cost, in millionths of a dollar, and
-    /// nothing else it says of it; `None` when it doesn't say yet (#1054).
-    Cost { micro_usd: Option<u64> },
+    /// What `OpenRouter` says a call cost and wrote, two numbers and nothing
+    /// else it says of it; `None` when it doesn't say yet (#1054).
+    Cost { told: Option<Told> },
     /// A mint or a request refused, or failed.
     Denied { refusal: Refusal },
     /// What a relay did, and the trouble it had, if any.
@@ -950,12 +951,12 @@ impl EgressPath for EgressLink {
         })?
     }
 
-    fn cost_of(&self, id: &str) -> Result<Option<u64>, Refusal> {
+    fn cost_of(&self, id: &str) -> Result<Option<Told>, Refusal> {
         let request = Request::Cost { id: id.to_owned() };
         self.exchange(|stream| {
             send(stream, &request)?;
             Ok(match receive(stream)? {
-                Reply::Cost { micro_usd } => Some(Ok(micro_usd)),
+                Reply::Cost { told } => Some(Ok(told)),
                 Reply::Denied { refusal } => Some(Err(refusal)),
                 Reply::Results { .. }
                 | Reply::Refused { .. }
@@ -1473,6 +1474,7 @@ fn granted<'p, P: EgressPath>(
         Err(Refusal {
             kind: RefusalKind::NotAllowed,
             reason: String::from("no agent is granted this destination"),
+            call: None,
         })
     }
 }
@@ -1484,7 +1486,7 @@ fn cost_reply<P: EgressPath>(shared: &Shared, proxy: Option<&P>, id: &str) -> Re
         .and_then(|proxy| proxy.cost_of(id))
         .map_or_else(
             |refusal| Reply::Denied { refusal },
-            |micro_usd| Reply::Cost { micro_usd },
+            |told| Reply::Cost { told },
         )
 }
 
@@ -1936,6 +1938,38 @@ mod tests {
         served.join().unwrap();
     }
 
+    /// A call whose answer fails after its upstream named it comes back
+    /// through the authority as a failure that says its id (#1054).
+    #[test]
+    fn a_call_that_fails_is_named_through_the_authority() {
+        for (named, call) in [("X-Generation-Id: gen-1\r\n", Some("gen-1")), ("", None)] {
+            let reply = format!("HTTP/1.1 200 OK\r\n{named}Content-Length: 9\r\n\r\nabc");
+            let (port, upstream) = upstream(reply.into_bytes());
+            let destination = format!("localhost:{port}");
+            let config = egressing(&format!("local:{destination}"), &[&destination]);
+            let (shared, _asked) =
+                shared_with(config, &[("egress", b"cred-zq-7")], None, FETCH_DEADLINE);
+            let (authority, served) = serving(shared);
+            let link = authority.connect().unwrap().egress().unwrap();
+            let surrogate_b64 = link.mint(1000, &destination, 60).unwrap();
+            let request = EgressRequest {
+                method: String::from("POST"),
+                destination,
+                path: String::from("/v1/chat/completions"),
+                headers: Vec::new(),
+                body: b"{}".to_vec(),
+                surrogate_b64,
+            };
+            let refusal = link.forward(1000, &request).unwrap_err();
+            upstream.join().unwrap();
+            assert_eq!(refusal.kind, RefusalKind::Failed);
+            assert_eq!(refusal.call.as_deref(), call);
+            drop(link);
+            drop(authority);
+            served.join().unwrap();
+        }
+    }
+
     /// A streamed model reply past the 1 MiB other answers are held to
     /// comes back through the authority whole, the credential it echoes
     /// scrubbed (WO-064).
@@ -2311,12 +2345,14 @@ mod tests {
         // What the authority answers, as the broker reads it.
         let (broker, theirs) = UnixStream::pair().unwrap();
         let link = link_waiting(broker, Duration::from_secs(10));
+        let told = Some(Told {
+            micro_usd: 903,
+            wrote: Some(50),
+        });
         let answering = std::thread::spawn(move || {
             for reply in [
-                Reply::Cost {
-                    micro_usd: Some(903),
-                },
-                Reply::Cost { micro_usd: None },
+                Reply::Cost { told },
+                Reply::Cost { told: None },
                 Reply::Ready,
             ] {
                 let asked = read_frame(&theirs).unwrap();
@@ -2324,7 +2360,7 @@ mod tests {
                 send(&theirs, &reply).unwrap();
             }
         });
-        assert_eq!(link.cost_of("gen-1"), Ok(Some(903)));
+        assert_eq!(link.cost_of("gen-1"), Ok(told));
         assert_eq!(link.cost_of("gen-1"), Ok(None));
         assert_eq!(link.cost_of("gen-1"), Err(Refusal::failed(UNAVAILABLE)));
         answering.join().unwrap();

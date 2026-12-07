@@ -106,7 +106,7 @@ use hatchling_scheduler::{Timestamp, day_and_month_start, recent_dates};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::prices::{self, Cost, Provider, Used};
+use crate::prices::{self, Cost, Provider, Told, Used};
 
 /// The endpoints a model writes at, as the end of their path: chat
 /// completions, `OpenAI`'s responses, Anthropic's messages. A call to one
@@ -245,14 +245,14 @@ pub fn count(
 /// As [`count`], asking `ask` what an `OpenRouter` call cost, by the id in
 /// its answer's headers, when its reply doesn't say (#1054).
 ///
-/// `ask` gives millionths of a dollar, or `None` when it can't be known,
-/// and the call is then counted as [`count`] counts it.
+/// `ask` gives `None` when it can't be known, and the call is then counted
+/// as [`count`] counts it.
 pub fn count_asking(
     dir: &Path,
     request: &EgressRequest,
     response: &EgressResponse,
     at: i64,
-    ask: &dyn Fn(&str) -> Option<u64>,
+    ask: &dyn Fn(&str) -> Option<Told>,
 ) -> Option<(Option<u64>, Option<u64>)> {
     if !(200..=299).contains(&response.status) {
         return None;
@@ -266,7 +266,7 @@ pub fn count_asking(
     let id = response
         .headers
         .iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case(GENERATION_ID))
+        .find(|(name, _)| name.eq_ignore_ascii_case(hatchling_egress::GENERATION_ID))
         .map(|(_, id)| id.as_str());
     let mut call = read_reply(
         &Asked {
@@ -276,7 +276,7 @@ pub fn count_asking(
             provider: prices::provider_of(&request.destination),
             model: sent.model.as_deref(),
             most: sent.held_to(),
-            later: &|| id.and_then(ask),
+            later: &|| id.and_then(ask).map(|told| told.micro_usd),
         },
         &response.body,
         at,
@@ -311,12 +311,18 @@ pub fn count_asking(
 /// is held to the token limits too. Nothing is kept when `dir` is empty.
 /// The tokens it's counted as reading and writing, when it was a model
 /// call counted, as [`count`] gives them.
+///
+/// `ask` is asked what an `OpenRouter` call cost, unless its run ended or
+/// its model is free: what it's told is counted, the tokens written too, in
+/// place of the most it may have been (#1054). `None` is an ask that can't
+/// be answered.
 pub fn count_cut(
     dir: &Path,
     request: &EgressRequest,
     events: u64,
     at: i64,
     run_ended: bool,
+    ask: &dyn Fn() -> Option<Told>,
 ) -> Option<(u64, u64)> {
     let sent = Sent::of(
         &request.destination,
@@ -324,7 +330,17 @@ pub fn count_cut(
         &request.path,
         &request.body,
     )?;
-    let call = cut_call(&sent, events, at, run_ended);
+    let mut call = cut_call(&sent, events, at, run_ended);
+    let asked = !run_ended
+        && prices::provider_of(&sent.destination) == Some(Provider::OpenRouter)
+        && !prices::is_free(Provider::OpenRouter, &call.model);
+    if let Some(told) = asked.then(ask).flatten() {
+        call.cost = Some(told.micro_usd);
+        call.unlisted = false;
+        if let Some(wrote) = told.wrote {
+            call.output = Some(wrote.max(events));
+        }
+    }
     if !dir.as_os_str().is_empty() {
         if let Err(error) = append(dir, &call) {
             tracing::warn!(error = %error, "a model call cut off couldn't be written yet: it waits to be");
@@ -813,9 +829,6 @@ struct Asked<'a> {
     most: Option<u64>,
     later: &'a dyn Fn() -> Option<u64>,
 }
-
-/// The header `OpenRouter` names a call in.
-const GENERATION_ID: &str = "x-generation-id";
 
 /// What a reply's usage calls the tokens it wrote.
 const WROTE: [&str; 2] = ["completion_tokens", "output_tokens"];
@@ -3020,16 +3033,19 @@ data: {{"type":"response.failed","response":{{"model":"gpt-6-luna","service_tier
         let mut asked = request("/v1/messages");
         asked.destination = String::from("api.anthropic.com:443");
         asked.body = body.into_bytes();
-        assert_eq!(count_cut(&dir, &asked, 50, NOW, true), Some((1_000, 50)));
         assert_eq!(
-            count_cut(&dir, &request("/v1/messages"), 50, NOW, true),
+            count_cut(&dir, &asked, 50, NOW, true, &|| None),
+            Some((1_000, 50))
+        );
+        assert_eq!(
+            count_cut(&dir, &request("/v1/messages"), 50, NOW, true, &|| None),
             Some((0, 50))
         );
         // An embedding is kept, but isn't a model call's tokens.
         let mut embedding = request("/v1/embeddings");
         embedding.destination = String::from("api.openai.com:443");
         embedding.body = embed.into_bytes();
-        assert_eq!(count_cut(&dir, &embedding, 9, NOW, true), None);
+        assert_eq!(count_cut(&dir, &embedding, 9, NOW, true, &|| None), None);
         let today = std::fs::read_to_string(dir.join(format!(
             "{}.jsonl",
             recent_dates(NOW, Some("UTC"), 1).concat()
@@ -3130,7 +3146,10 @@ data: {{"type":"response.failed","response":{{"model":"gpt-6-luna","service_tier
         let asked = std::cell::RefCell::new(None);
         count_asking(&dir, &request, &response, NOW, &|id| {
             *asked.borrow_mut() = Some(id.to_owned());
-            told
+            told.map(|micro_usd| Told {
+                micro_usd,
+                wrote: None,
+            })
         });
         let counted = report(&dir, NOW, None)
             .models
@@ -3224,6 +3243,69 @@ data: {{"type":"response.failed","response":{{"model":"gpt-6-luna","service_tier
         let (asked, counted) = asked_about("api.openai.com:443", "m:free", cut, id, Some(0));
         assert_eq!(asked, None);
         assert!(counted.iter().all(|(_, cost, _)| *cost > 0), "{counted:?}");
+    }
+
+    /// A call for `model` at `destination`, cut off at 7 events, where an
+    /// ask about its cost is `told`: whether it was asked, and the tokens
+    /// written, cost and whether unlisted it's kept at.
+    fn failed_partway(
+        (destination, model): (&str, &str),
+        run_ended: bool,
+        told: Option<Told>,
+    ) -> (bool, u64, u64, bool) {
+        static EACH: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let dir = scratch(&format!("partway-{}", EACH.fetch_add(1, Ordering::SeqCst)));
+        let body = format!(r#"{{"model":"{model}","stream":true}}"#);
+        let request = EgressRequest {
+            destination: destination.to_owned(),
+            body: format!("{body:<3000}").into_bytes(),
+            ..request("/api/v1/chat/completions")
+        };
+        let asked = std::cell::Cell::new(false);
+        let counted = count_cut(&dir, &request, 7, NOW, run_ended, &|| {
+            asked.set(true);
+            told
+        });
+        let day = std::fs::read_to_string(today(&dir)).unwrap();
+        let call: Call = serde_json::from_str(day.trim()).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(call.cut);
+        assert_eq!(counted, Some((1_000, call.output.unwrap())));
+        let (tokens, cost) = (call.output.unwrap(), call.cost.unwrap_or(0));
+        (asked.get(), tokens, cost, call.unlisted)
+    }
+
+    /// What an `OpenRouter` call that failed partway cost is asked, and
+    /// what's told is counted, its tokens too: not one its run's end cut, a
+    /// free model's, or another provider's. With none told it's counted at
+    /// the most it may have been (#1054).
+    #[test]
+    fn an_openrouter_call_that_failed_partway_is_asked_about() {
+        let told = |wrote| {
+            let micro_usd = 903;
+            Some(Told { micro_usd, wrote })
+        };
+        let (paid, free) = (("openrouter.ai:443", "m"), ("openrouter.ai:443", "m:free"));
+        let (local, openai) = (("localhost:11434", "m"), ("api.openai.com:443", "m"));
+        let most = MOST_WRITTEN;
+        // 1,000 tokens sent at the dearest $60 a million, and those written
+        // at $270.
+        let dearest = |tokens| 60_000 + tokens * 270;
+        for (call, run_ended, told, kept) in [
+            (paid, false, told(Some(50)), (true, 50, 903, false)),
+            // Fewer than came isn't taken, and none said is the most.
+            (paid, false, told(Some(5)), (true, 7, 903, false)),
+            (paid, false, told(None), (true, most, 903, false)),
+            (paid, false, None, (true, most, dearest(most), true)),
+            (paid, true, told(Some(50)), (false, 7, dearest(7), true)),
+            (free, false, told(Some(50)), (false, 7, 0, false)),
+            (local, false, told(Some(50)), (false, 7, 0, false)),
+        ] {
+            let case = format!("{call:?} {run_ended} {told:?}");
+            assert_eq!(failed_partway(call, run_ended, told), kept, "{case}");
+        }
+        let (asked, _, cost, _) = failed_partway(openai, false, told(Some(50)));
+        assert!(!asked && cost > 903, "{cost}");
     }
 
     /// A call's cost goes into the day's file as worked out then, and the

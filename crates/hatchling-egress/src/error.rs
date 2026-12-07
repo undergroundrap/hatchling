@@ -56,6 +56,15 @@ pub enum Error {
     /// The upstream request failed.
     #[error("upstream request failed")]
     UpstreamFailed,
+    /// The upstream named the call it was answering, and its answer then
+    /// failed: the call may be billed, and asked about (#1054).
+    #[error("{source}")]
+    Unfinished {
+        /// `OpenRouter`'s id of the call.
+        id: String,
+        /// How its answer failed.
+        source: Box<Self>,
+    },
     /// The upstream response exceeded the size bound.
     #[error("upstream response too large")]
     ResponseTooLarge,

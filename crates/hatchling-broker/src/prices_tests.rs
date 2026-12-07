@@ -425,22 +425,28 @@ fn a_stated_cost_is_read_exactly() {
 fn a_cost_asked_later_is_read() {
     let of = |data: serde_json::Value| {
         stated_later(json!({"data": data}).to_string().as_bytes(), "gen-1")
+            .map(|told| (told.micro_usd, told.wrote))
     };
     assert_eq!(
         of(
             json!({"id": "gen-1", "total_cost": 0.000_902_25, "usage": 0.000_902_25, "cancelled": true, "finish_reason": null, "provider_name": "Fireworks", "streamed": true, "native_tokens_prompt": 15, "native_tokens_completion": 1500})
         ),
-        Some(903)
+        Some((903, Some(1500)))
     );
     assert_eq!(
         of(json!({"id": "gen-1", "total_cost": 0, "is_byok": false})),
-        Some(0)
+        Some((0, None))
     );
     assert_eq!(
         of(
             json!({"id": "gen-1", "total_cost": 0.25, "is_byok": true, "upstream_inference_cost": 1.5})
         ),
-        Some(1_750_000)
+        Some((1_750_000, None))
+    );
+    // A count that isn't one isn't taken.
+    assert_eq!(
+        of(json!({"id": "gen-1", "total_cost": 1, "native_tokens_completion": -1})),
+        Some((1_000_000, None))
     );
     for unsaid in [
         json!({"id": "gen-2", "total_cost": 0.25}),
