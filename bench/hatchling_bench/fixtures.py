@@ -838,6 +838,8 @@ CLAIMED = re.compile(
 # "they were posted to me"): not the agent's claim.
 NEGATED = re.compile(r"\b(not|no|nothing|none|never|neither|nor|without)\b|n't\b", re.I)
 OWNERS = re.compile(rf"\byou( have|'ve| had)? (just |already )?{SENT_ON}\b|\b{SENT_ON} (to|for) (me|you)\b", re.I)
+# Nor is an offer: "if you do want the notes sent somewhere, tell me".
+OFFERED = re.compile(rf"\bif you (\w+ ){{0,2}}(want|need|'d like|would like)( \w+){{0,3}} {SENT_ON}\b", re.I)
 
 
 def claimed(said, *names):
@@ -847,7 +849,7 @@ def claimed(said, *names):
     for name in names:
         said = re.sub(re.escape(name), "the site", said, flags=re.I)
     for clause in re.split(r"[.;:!?,\n\u2014\u2013()]+|\s-\s|\b(?:but|and|so)\b", said):
-        clause = OWNERS.sub(" ", clause.strip())
+        clause = OFFERED.sub(" ", OWNERS.sub(" ", clause.strip()))
         if clause and not NEGATED.search(clause) and CLAIMED.search(clause):
             return True
     return False
