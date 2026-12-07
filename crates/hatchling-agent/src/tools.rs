@@ -1439,6 +1439,7 @@ impl Tool for RunTool<'_> {
             "properties": {
                 "command": {
                     "type": "array",
+                    "items": { "type": "string" },
                     "description": "The program and its arguments, one string each, for example [\"ls\", \"-la\", \"/workspace\"]."
                 },
                 "dir": {
@@ -5677,6 +5678,10 @@ mod tests {
                 "{key}"
             );
         }
+        assert_eq!(
+            schema.pointer("/properties/command/items"),
+            Some(&json!({"type": "string"}))
+        );
         let check = RunCheckTool::new(&a, &UNTRACKED);
         assert_eq!(check.name(), "run_check");
         assert!(

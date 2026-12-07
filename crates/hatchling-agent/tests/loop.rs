@@ -263,6 +263,69 @@ fn loop_offers_only_the_tool_groups_the_broker_says_are_on() {
     }
 }
 
+/// A model that answers at once, and keeps the tools it was offered.
+#[derive(Default)]
+struct Offered(std::sync::Mutex<Vec<hatchling_loop::ToolDescription>>);
+
+impl hatchling_loop::Model for Offered {
+    fn next_action(
+        &self,
+        _messages: &[Message],
+        tools: &[hatchling_loop::ToolDescription],
+    ) -> Result<ModelAction, hatchling_loop::Error> {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = tools.to_vec();
+        Ok(ModelAction::Text(String::from("done")))
+    }
+}
+
+/// How many lists `schema` describes, and how many of them don't say what
+/// they hold.
+fn lists(schema: &serde_json::Value) -> (usize, usize) {
+    let within: Vec<&serde_json::Value> = match schema {
+        serde_json::Value::Object(object) => object.values().collect(),
+        serde_json::Value::Array(array) => array.iter().collect(),
+        _ => Vec::new(),
+    };
+    let list = schema.get("type") == Some(&json!("array"));
+    let bare = list
+        && !schema
+            .get("items")
+            .is_some_and(serde_json::Value::is_object);
+    within.into_iter().map(lists).fold(
+        (usize::from(list), usize::from(bare)),
+        |(lists, bare), (more, more_bare)| (lists + more, bare + more_bare),
+    )
+}
+
+/// Every tool's lists say what they hold (#1050): a model server that holds
+/// a model to a tool's schema may give a list that doesn't as an empty one.
+#[test]
+fn every_tools_lists_say_what_they_hold() {
+    let broker = FixtureBroker::spawn("loop-lists", BrokerBehavior::Vault(Vec::new())).unwrap();
+    let cell = ready_cell(&broker).unwrap();
+    let model = Offered::default();
+    cell.run_loop(
+        hatchling_agent::PromptKind::Chat,
+        &model,
+        String::from("hello"),
+        LoopBudget { max_steps: 3 },
+    )
+    .unwrap();
+    let offered = model.0.into_inner().unwrap();
+    let with_lists: Vec<&str> = offered
+        .iter()
+        .filter(|tool| lists(&tool.parameters_schema).0 > 0)
+        .map(|tool| tool.name.as_str())
+        .collect();
+    assert!(with_lists.contains(&"run"), "{with_lists:?}");
+    for tool in &offered {
+        assert_eq!(lists(&tool.parameters_schema).1, 0, "{}", tool.name);
+    }
+}
+
 /// With every optional group off, the model is told so in its system
 /// prompt: it neither offers what's off, nor is offered the tool.
 #[test]
