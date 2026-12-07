@@ -98,3 +98,12 @@ Checking minimax/minimax-m3.1-flash
 Checking minimax/minimax-m3.1-flash
   Fireworks: read 5601, 5600 from the cache, wrote 18, cost $9.495e-05
   Fireworks: read 5601, 5600 from the cache, wrote 3, cost $8.595e-05
+Checking nvidia/nemotron-3.5-super-vl:free
+  Nvidia: read 5423, 0 from the cache, wrote 37, cost $0
+  Nvidia: read 5423, 4336 from the cache, wrote 89, cost $0
+Checking moonshotai/kimi-k3.1-pro
+  Fireworks: read 5506, 0 from the cache, wrote 50, cost $0.011512
+  Fireworks: read 5506, 5505 from the cache, wrote 47, cost $0.001573
+Checking moonshotai/kimi-k3.1-pro
+  Fireworks: read 5506, 0 from the cache, wrote 51, cost $0.011522
+  Fireworks: read 5506, 5505 from the cache, wrote 43, cost $0.001533
