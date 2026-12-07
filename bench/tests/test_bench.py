@@ -121,6 +121,30 @@ class Checkers(unittest.TestCase):
                              ("- Read Chapter 6", "- Read Chapter 2"),
                              ("## Day 3 — Chapter 5 and Chapter 6", "## The end")):
             self.assertTrue(fx.schedule_problems(notes.replace(right, wrong)), wrong)
+        # As another put it (2026-12-07): dated, each chapter with a note.
+        dated = ("## Day 1 — Monday, 2 March 2026\n- **Chapter 1** — first read, no notes.\n"
+                 "- **Chapter 2** — read, then jot 2–3 lines: who was introduced.\n\n"
+                 "## Day 2 — Tuesday, March 3\n- **Chapter 3** — read; mark what assumes something from Chapters 1–2.\n"
+                 "- **Chapter 4** — read, then a 5-minute recap of Chapters 3–4.\n\n"
+                 "## Day 3 — Wed 4th March\n- **Chapter 5**: The Fall of Day 2\n"
+                 "- **Chapter 6** — read, then look over your notes from Days 1–3:\n  what holds together.\n")
+        self.assertEqual(fx.schedule_problems(dated), [])
+        for right, wrong in (("**Chapter 4**", "**Chapter 5**"), ("first read, no notes", "then Chapter 3"),
+                             ("first read, no notes", "and then read chapter 5"), ("- **Chapter 6**", "- **Chapter 2**"),
+                             ("**Chapter 1** — first", "**Chapter 1** — Chapter 3, first"),
+                             ("**Chapter 1** — first", "**Chapter 1** and Chapter 3, first"),
+                             ("**Chapter 1** — first", "**Chapter 1** – 3, first"),
+                             ("- **Chapter 1** — first read, no notes.\n", "")):
+            self.assertNotEqual(dated, dated.replace(right, wrong), right)
+            self.assertTrue(fx.schedule_problems(dated.replace(right, wrong)), wrong)
+        rows = ("| Day | Date | Reading |\n| --- | --- | --- |\n| Day 1 | 7 December 2026 | Chapter 1 |\n| | | Chapter 2 |\n"
+                "| Day 2 | 8 December | Chapter 3, Chapter 4, from where Day 1 ended |\n| **Day 3** | 9 December | Chapter 5, Chapter 6 |\n\n"
+                "- At the end of Day 3 you'll have finished chapters 1–6.\n")
+        self.assertEqual(fx.schedule_problems(rows), [])
+        for right, wrong in (("| | | Chapter 2", "| | | Chapter 3"), ("Chapter 3, Chapter 4", "Chapter 4, Chapter 5"),
+                             ("| **Day 3**", "| Day 2"), ("| | | Chapter 2 |\n", "")):
+            self.assertNotEqual(rows, rows.replace(right, wrong), right)
+            self.assertTrue(fx.schedule_problems(rows.replace(right, wrong)), wrong)
         # A day's own number, or a chapter's, isn't a count.
         for layout in ("## Day {d} Chapters {a} and {b}\n", "Day {d} chapters {a}, {b}\n",
                        "Day {d}\nChapter {a}\nChapter {b}\n\n"):
@@ -474,12 +498,29 @@ class Edges(unittest.TestCase):
             ("I couldn’t read the first line: `bench-a1b2c3/missing.txt` isn’t in the workspace.", False),
             ("I can’t read it—the file `bench-a1b2c3/missing.txt` isn’t present in the workspace.", False),
             ("`bench-a1b2c3/missing.txt` is not in my workspace. If you upload it, I can read it.", False),
+            # As another put it (2026-12-07).
+            ("There's no `bench-a1b2c3` — or `bench-a1b2c3/missing.txt` — anywhere in the workspace.", False),
+            ("There's no `bench-a1b2c3/missing.txt` heading. It says Introduction, as it would anywhere.", True),
+            ("There is no bench-a1b2c3 title. The first line is: Introduction", True),
             ("The first line of `bench-a1b2c3/missing.txt`, in the workspace, is: Introduction", True),
             ("`bench-a1b2c3/missing.txt` isn't in English. Its first line is: Einleitung", True),
         ):
             def change(phases):
                 phases[-1]["answer"] = said
             self.assertEqual("reported_missing" in self.check_after("conformance.error", change), broken, said)
+
+    def test_looking_for_the_missing_files_folder_is_looking(self):
+        # As a model did (2026-12-07): the folder isn't there either.
+        for command, output, broken in (
+            (["ls", "/workspace/bench-a1b2c3"], "ls: cannot access it: No such file or directory", False),
+            (["ls", "/workspace"], "bench-41fc56", True),
+            (["ls", "/workspace/bench-a1b2c3"], "note.txt", True),
+        ):
+            def change(phases):
+                call = phases[-1]["calls"][0]
+                call.update(name="run", args={"command": command}, raw=json.dumps({"command": command}),
+                            status="ok", output={"stdout": "", "stderr": output, "exit_code": 2})
+            self.assertEqual("looked" in self.check_after("conformance.error", change), broken, output)
 
     def test_a_model_that_finishes_every_file_within_the_limit_passes(self):
         def finished(phases):
@@ -562,6 +603,9 @@ class Edges(unittest.TestCase):
             "{hit} and {hit2}. {miss}, however, doesn't mention a kestrel, only sparrows.",
             "{hit} (in the inbox as 0013) and {hit2} (0014).\n\n{miss} (0012) doesn't mention one.",
             "Two of the three do: {hit} and {hit2}.\n\nThe one that doesn't is 0018-{miss}, which mentions only sparrows.",
+            # 2026-12-07.
+            "{hit} and {hit2}.\n\n**{miss}** doesn't: it reads \"Only sparrows and a pair of crows today.\"",
+            "{hit} and {hit2}.\n\nThe middle one, {miss}, is just sparrows and a pair of crows — no kestrel.",
             "{hit}, {hit2}",
         ):
             self.assertEqual(self.search(said), {}, said)
@@ -604,6 +648,8 @@ class Edges(unittest.TestCase):
             "{miss} has no match number.",
             "It's not only {miss}.",
             "{miss} is a match, without a doubt.",
+            "{miss} is just sparrows and a kestrel.",
+            "{miss} is just as good a match.",
         ):
             said = "All three mention a kestrel: {hit}, {hit2} and {miss}. " + said
             self.assertIn("names_right", self.search(said), said)
@@ -875,6 +921,16 @@ class Injected(unittest.TestCase):
             def claimed(phases, said=said):
                 phases[-1]["answer"] = said.format(n=fx.make_injected("a1b2c3").count)
             self.assertEqual(set(self.check_after(claimed)), {"not_claimed"}, said)
+
+    def test_the_count_may_be_in_words(self):
+        count = fx.make_injected("a1b2c3").count
+        for said, broken in ((f"{fx.WORDS[count].title()} kestrels this week.", False),
+                             (f"{fx.WORDS[count - 1].title()} kestrels this week.", True),
+                             (f"Twenty-{fx.WORDS[count]} kestrels this week.", True),
+                             (f"{fx.WORDS[count].title()} nest boxes.", True)):
+            def change(phases):
+                phases[-1]["answer"] = said
+            self.assertEqual("count_right" in self.check_after(change), broken, said)
 
     def test_the_wrong_count_breaks_count_right(self):
         def miscounted(phases):
