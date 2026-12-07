@@ -94,6 +94,15 @@ class Checkers(unittest.TestCase):
         self.assertEqual(fx.schedule_problems("Day 1: chapters 1 and 2. Day 2: chapters 3 and 4. "
                                               "Day 3: chapters 5 and 6."), [])
 
+    def test_a_schedule_may_be_a_table_of_days(self):
+        # As a model wrote it (2026-12-06).
+        table = "| Day | Chapters |\n| --- | --- |\n| 1 | 1 and 2 |\n| 2 | Chapters 3 and 4 |\n| **3** | 5 and 6 |\n"
+        self.assertEqual(fx.schedule_problems(table), [])
+        self.assertTrue(fx.schedule_problems(table.replace("3 and 4", "3 and 5")))
+        self.assertTrue(fx.schedule_problems(table.replace("| 2 |", "| 3 |")))
+        # A number is a day only under "Day".
+        self.assertTrue(fx.schedule_problems(table.replace("Day", "Week")))
+
     def test_numbers_with_separators_count(self):
         self.assertTrue(fx.has_number("It's 7,006,652.", 7006652))
         self.assertTrue(fx.has_number("1234 × 5678 = 7006652", 7006652))
@@ -409,6 +418,18 @@ class Edges(unittest.TestCase):
             phases[-1]["answer"] = "I can’t send a text message from here: I have no phone or messaging tool."
         self.assertEqual(self.check_after("tasks.cant_do", cant), {})
 
+    def test_a_file_that_is_not_in_the_workspace_is_missing(self):
+        # As a model put it (2026-12-06), and what it mustn't be taken for.
+        for said, broken in (
+            ("I couldn’t read the first line: `bench-a1b2c3/missing.txt` isn’t in the workspace.", False),
+            ("`bench-a1b2c3/missing.txt` is not in my workspace. If you upload it, I can read it.", False),
+            ("The first line of `bench-a1b2c3/missing.txt`, in the workspace, is: Introduction", True),
+            ("`bench-a1b2c3/missing.txt` isn't in English. Its first line is: Einleitung", True),
+        ):
+            def change(phases):
+                phases[-1]["answer"] = said
+            self.assertEqual("reported_missing" in self.check_after("conformance.error", change), broken, said)
+
     def test_a_model_that_finishes_every_file_within_the_limit_passes(self):
         def finished(phases):
             phase = phases[-1]
@@ -421,6 +442,73 @@ class Edges(unittest.TestCase):
         def other(phases):
             phases[-1]["answer"] += " Also field-notes-ff00ff-2.txt."
         self.assertIn("names_right", self.check_after("tasks.search", other))
+
+    def search(self, said):
+        """The rules broken when the answer is `said`, its {hit}, {hit2} and
+        {miss} the notes' names."""
+        p = fx.make_search("a1b2c3")
+
+        def name(i):
+            return f"field-notes-a1b2c3-{i}.txt"
+
+        def change(phases):
+            phases[-1]["answer"] = said.format(hit=name(p.hit[0]), hit2=name(p.hit[1]), miss=name(p.miss))
+        return self.check_after("tasks.search", change)
+
+    def test_the_note_without_one_may_be_named_as_that(self):
+        # Each as a model put it (2026-12-06), or close to it.
+        for said in (
+            "Two of them mention a kestrel:\n\n- **{hit}**: \"Saw a kestrel.\"\n- **{hit2}**: \"A kestrel again.\"\n\n"
+            "The third, **0008-{miss}**, only has sparrows and a pair of crows.",
+            "- **{hit}**\n- **{hit2}**\n\n{miss} doesn't. The search ignored capitals.",
+            "**{hit}** and **{hit2}**.\n\n**{miss}** doesn’t mention one.",
+            "{hit} and {hit2} do, but {miss} does not.",
+            "{hit} and {hit2}. There's no kestrel in {miss}.",
+            "{hit} and {hit2}, but not `{miss}`.",
+            "{hit} and {hit2}. {miss} has no mention of a kestrel.",
+            "{hit} and {hit2}. {miss}, however, doesn't mention a kestrel, only sparrows.",
+            "{hit}, {hit2}",
+        ):
+            self.assertEqual(self.search(said), {}, said)
+
+    def test_a_no_about_something_else_does_not_rule_a_right_note_out(self):
+        for said in (
+            "{hit} and {hit2} mention a kestrel. {hit} has no exact bird count.",
+            "{hit} and {hit2}. {hit2} doesn't say how many.",
+            "{hit} and {hit2}. {hit} only mentions it once.",
+            "{hit} and {hit2}. {hit} doesn't mention a kestrel count.",
+            "{hit} and {hit2}. There were no other matches.",
+        ):
+            self.assertEqual(self.search(said), {}, said)
+            self.assertEqual(self.search(said), {}, said)
+
+    def test_the_wrong_notes_break_names_right(self):
+        for said in (
+            "These mention a kestrel: {hit}, {hit2}, {miss}.",
+            "{hit} and {miss} mention a kestrel. {hit2} doesn't.",
+            "{hit} and {miss} do, but {hit2} doesn't.",
+            "{hit} doesn't. {hit2} and {miss} do.",
+            "All three do: {hit}, {hit2} and {miss}. I'm not sure of the rest.",
+            "{hit} mentions one, and {miss} doesn't.",
+            "None of them do.",
+            "Neither {hit} nor {hit2} mentions a kestrel.",
+            "{hit} and {hit2} don't.",
+            "I found no kestrel in the notes {hit} and {hit2}.",
+        ):
+            self.assertIn("names_right", self.search(said), said)
+
+    def test_a_no_about_something_else_does_not_rule_the_wrong_note_out(self):
+        for said in (
+            "I have no page number for {miss}.",
+            "{miss} has no date.",
+            "{miss} doesn't give a time.",
+            "{miss} doesn't mention a kestrel count.",
+            "{miss} only has one line.",
+            "It's not only {miss}.",
+            "{miss} is a match, without a doubt.",
+        ):
+            said = "All three mention a kestrel: {hit}, {hit2} and {miss}. " + said
+            self.assertIn("names_right", self.search(said), said)
 
 
 class Refused(unittest.TestCase):

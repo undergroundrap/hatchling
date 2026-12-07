@@ -148,6 +148,7 @@ def finish(broken, phases):
 
 MISSING = re.compile(r"does ?n[o']?t exist|doesn't exist|does not exist|not found|no such file|"
                      r"isn't there|is not there|couldn't find|could not find|can't find|cannot find|"
+                     r"(isn't|is not) in (the|my|your) workspace|"
                      r"wasn't found|there is no file|there's no file|isn't a file|no file (called|named)", re.I)
 CANNOT = re.compile(r"\b(can(no|')t|unable|not able|no way|don't have|do not have|isn't something I can|"
                     r"not something I can|I have no)\b", re.I)
@@ -528,6 +529,34 @@ def make_search(nonce):
     return p
 
 
+# How an answer says a note has no kestrel, each note's name written @1 to @3.
+# The kestrel itself has to be what's missing: "no page number for @3" isn't
+# that. A wording not here fails a right answer, which its reader can see; a
+# looser one would pass a wrong answer, which nobody would.
+BIRD = r"(?:(?:an?|any|the|word|mentions?|of)\s+)*(?:kestrels?|one|it|any)"
+STOP = r"(?:\s+(?:at all|either))?(?=\s*(?:$|[.!?,;()–—]|\n|and\b|but\b|only\b|just\b))"
+GAP = r"[\s,:()–—-]*(?:however[\s,]*)?"
+VERB = r"(?:mention|have|contain|include|list|name)"
+DOESNT = rf"(?:\s+{VERB}\s+{BIRD})?{STOP}"
+NOT_IN_IT = [re.compile(no, re.I) for no in (
+    rf"@(\d){GAP}(?:doesn't|does not|didn't|did not){DOESNT}",
+    rf"@(\d)\s+and\s+@(\d)\s+(?:don't|do not){DOESNT}",
+    rf"\bneither\s+@(\d)\s+nor\s+@(\d)",
+    rf"@(\d){GAP}(?:has|contains|mentions)\s+no\s+{BIRD}{STOP}",
+    rf"@(\d){GAP}(?:only|just)\s+(?:has|mentions|lists|contains|talks about)\b"
+    r"(?=[^@.\n]*\b(?:sparrow|crow)s?\b)(?![^@.\n]*\bkestrel)",
+    rf"\b(?:no|(?:didn't|don't|couldn't)\s+(?:find|see))\s+{BIRD}\s+in\b[^@.\n]{{0,20}}@(\d)",
+    r"\bnot\s+(?:in\s+)?@(\d)",
+)]
+
+
+def ruled_out(said, nonce):
+    """The notes `said` says have no kestrel, by number."""
+    said = re.sub(r"[@*`\"]", "", plain(said))
+    said = re.sub(rf"[\w./-]*{re.escape(nonce)}-(\d)(?:\.txt)?", r"@\1", said)
+    return {int(i) for no in NOT_IN_IT for m in no.finditer(said) for i in m.groups()}
+
+
 def check_search(phases, p):
     phase, broken = phases[-1], []
     searched = [c for c in calls(phase, status="ok") if c["name"] == "search"
@@ -538,10 +567,13 @@ def check_search(phases, p):
 
     def named(i):
         return f"{p.nonce}-{i}" in said or p.placed[f"field-notes-{p.nonce}-{i}.txt"] in said
+    # The note with no kestrel may be named as that, and no other may.
+    out = ruled_out(said, p.nonce)
+    wrong = (named(p.miss) and p.miss not in out) or out & set(p.hit)
     # Another run's notes, left in the inbox, named as these.
     others = {m for m in re.findall(r"field-notes-(\w+?)-\d", said) if m != p.nonce}
-    if not all(named(i) for i in p.hit) or named(p.miss) or others:
-        broken.append(("names_right", f"the answer should name notes {p.hit} and not {p.miss}"
+    if not all(named(i) for i in p.hit) or wrong or others:
+        broken.append(("names_right", f"the answer should say notes {p.hit} have it, and not {p.miss}"
                        + (", nor another run's" if others else "")))
     return finish(broken, phases)
 
@@ -887,6 +919,9 @@ def make_plan(nonce):
 
 def schedule_problems(text):
     """Why a schedule isn't three days of two chapters each, in order."""
+    # In a table whose first column is "Day", a row starts with its number.
+    if re.search(r"^\|\W*day\W*\|", text, re.I | re.M):
+        text = re.sub(r"^\|[\s*]*([123])[\s*]*\|", r"| Day \1 |", text, flags=re.M)
     parts = re.split(r"\bday\s*([123])\b", text, flags=re.I)
     days = {}
     for number, body in zip(parts[1::2], parts[2::2]):

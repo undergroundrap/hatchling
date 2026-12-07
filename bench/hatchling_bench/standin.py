@@ -116,11 +116,12 @@ class StandIn:
                 self._json({"object": "list", "data": [{"id": "stand-in", "object": "model"}]})
 
             def do_POST(self):
+                # Read even to refuse it: on Windows, closing with it unread can drop the reply.
+                body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
                 api = PATHS.get(self.path.rstrip("/"))
                 if api is None:
                     self.send_error(404)
                     return
-                body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
                 request = json.loads(body)
                 outer.requests += 1
                 outer.spoken.add(api)
