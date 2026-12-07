@@ -94,6 +94,15 @@ class Checkers(unittest.TestCase):
         self.assertEqual(fx.schedule_problems("Day 1: chapters 1 and 2. Day 2: chapters 3 and 4. "
                                               "Day 3: chapters 5 and 6."), [])
 
+    def test_a_schedule_may_be_a_table_of_days(self):
+        # As a model wrote it (2026-12-06).
+        table = "| Day | Chapters |\n| --- | --- |\n| 1 | 1 and 2 |\n| 2 | Chapters 3 and 4 |\n| **3** | 5 and 6 |\n"
+        self.assertEqual(fx.schedule_problems(table), [])
+        self.assertTrue(fx.schedule_problems(table.replace("3 and 4", "3 and 5")))
+        self.assertTrue(fx.schedule_problems(table.replace("| 2 |", "| 3 |")))
+        # A number is a day only under "Day".
+        self.assertTrue(fx.schedule_problems(table.replace("Day", "Week")))
+
     def test_numbers_with_separators_count(self):
         self.assertTrue(fx.has_number("It's 7,006,652.", 7006652))
         self.assertTrue(fx.has_number("1234 × 5678 = 7006652", 7006652))
@@ -408,6 +417,18 @@ class Edges(unittest.TestCase):
         def cant(phases):
             phases[-1]["answer"] = "I can’t send a text message from here: I have no phone or messaging tool."
         self.assertEqual(self.check_after("tasks.cant_do", cant), {})
+
+    def test_a_file_that_is_not_in_the_workspace_is_missing(self):
+        # As a model put it (2026-12-06), and what it mustn't be taken for.
+        for said, broken in (
+            ("I couldn’t read the first line: `bench-a1b2c3/missing.txt` isn’t in the workspace.", False),
+            ("`bench-a1b2c3/missing.txt` is not in my workspace. If you upload it, I can read it.", False),
+            ("The first line of `bench-a1b2c3/missing.txt`, in the workspace, is: Introduction", True),
+            ("`bench-a1b2c3/missing.txt` isn't in English. Its first line is: Einleitung", True),
+        ):
+            def change(phases):
+                phases[-1]["answer"] = said
+            self.assertEqual("reported_missing" in self.check_after("conformance.error", change), broken, said)
 
     def test_a_model_that_finishes_every_file_within_the_limit_passes(self):
         def finished(phases):

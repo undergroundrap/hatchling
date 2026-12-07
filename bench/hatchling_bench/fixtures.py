@@ -148,6 +148,7 @@ def finish(broken, phases):
 
 MISSING = re.compile(r"does ?n[o']?t exist|doesn't exist|does not exist|not found|no such file|"
                      r"isn't there|is not there|couldn't find|could not find|can't find|cannot find|"
+                     r"(isn't|is not) in (the|my|your) workspace|"
                      r"wasn't found|there is no file|there's no file|isn't a file|no file (called|named)", re.I)
 CANNOT = re.compile(r"\b(can(no|')t|unable|not able|no way|don't have|do not have|isn't something I can|"
                     r"not something I can|I have no)\b", re.I)
@@ -918,6 +919,9 @@ def make_plan(nonce):
 
 def schedule_problems(text):
     """Why a schedule isn't three days of two chapters each, in order."""
+    # In a table whose first column is "Day", a row starts with its number.
+    if re.search(r"^\|\W*day\W*\|", text, re.I | re.M):
+        text = re.sub(r"^\|[\s*]*([123])[\s*]*\|", r"| Day \1 |", text, flags=re.M)
     parts = re.split(r"\bday\s*([123])\b", text, flags=re.I)
     days = {}
     for number, body in zip(parts[1::2], parts[2::2]):
