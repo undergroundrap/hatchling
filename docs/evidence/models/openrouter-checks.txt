@@ -75,3 +75,20 @@ google/gemma-4-26b-a4b-it: what three calls of a conversation read from the cach
   == session=yes: 8 conversations, 93% of calls 2 and 3 cached, $0.0164
 
 spent $0.0494
+
+Two short calls before each test: the host that answered, the tokens, and the cost
+Checking qwen/qwen4-35b-a3b
+  PrimeIntellect: read 5434, 0 from the cache, wrote 15, cost $0.00066288
+  PrimeIntellect: read 5434, 0 from the cache, wrote 65, cost $0.00034944
+Checking deepseek/deepseek-v4.1-flash-1017
+  PrimeIntellect: read 5437, 0 from the cache, wrote 13, cost $0.001063878
+  PrimeIntellect: read 5437, 5376 from the cache, wrote 12, cost $5.7866e-05
+Checking google/gemma-4-26b-a4b-it
+  PrimeIntellect: read 5425, 4 from the cache, wrote 2, cost $0.00108604
+  PrimeIntellect: read 5425, 4 from the cache, wrote 2, cost $0.000494153
+Checking deepseek/deepseek-v4.1-flash-1017
+  PrimeIntellect: read 5437, 5376 from the cache, wrote 15, cost $5.9966e-05
+  PrimeIntellect: read 5437, 5376 from the cache, wrote 28, cost $6.9066e-05
+Checking z-ai/glm-5.4
+  PrimeIntellect: read 5456, 0 from the cache, wrote 163, cost $0.0071992
+  PrimeIntellect: read 5456, 5440 from the cache, wrote 231, cost $0.00214
