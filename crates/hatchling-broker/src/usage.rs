@@ -2270,7 +2270,8 @@ data: {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}
             events: 0,
         };
         let call = relayed(&sent, whole, NOW).unwrap();
-        let dir = scratch("counted-as");
+        // Its own directory: tests that run at once share the process.
+        let dir = scratch(&format!("counted-as-{:?}", std::thread::current().id()));
         let asking = EgressRequest {
             destination: destination.to_owned(),
             body: body.as_bytes().to_vec(),
@@ -2279,7 +2280,7 @@ data: {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}
         let told = count(&dir, &asking, &reply(200, answer), NOW);
         let kept = calls(&dir, "2026-11-03");
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(kept, [call.clone()], "{destination} {answer}");
+        assert_eq!(kept, std::slice::from_ref(&call), "{destination} {answer}");
         let tokens = is_model_call("POST", path).then_some((call.input, call.output));
         assert_eq!(told, tokens, "{destination} {answer}");
         assert!(!call.cut, "{destination} {answer}");
