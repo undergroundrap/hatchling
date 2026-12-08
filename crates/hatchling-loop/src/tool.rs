@@ -46,6 +46,17 @@ pub trait Tool: Send + Sync {
     /// before `execute` runs.
     fn parameters_schema(&self) -> Value;
 
+    /// The arguments a model meant by `arguments`, which don't fit the
+    /// schema, when they can mean only one thing (#1073). `None`, as a
+    /// tool says unless it's made to, refuses them.
+    ///
+    /// What's returned is checked against the schema as any arguments
+    /// are. Never guess what a call may reach: a path, a site, a
+    /// recipient, a grant.
+    fn meant(&self, _arguments: &Value) -> Option<Value> {
+        None
+    }
+
     /// Execute the tool. `arguments` have already passed schema
     /// validation; implementations still handle semantic errors
     /// (unknown names, denied grants) by returning
@@ -119,10 +130,23 @@ impl<'a> ToolRegistry<'a> {
     /// Returns [`Error::UnknownTool`] when the name is not registered,
     /// [`Error::InvalidArguments`] when validation fails.
     pub fn check(&self, call: &ToolCall) -> Result<(), Error> {
+        self.fitted(call).map(|_| ())
+    }
+
+    /// The tool `call` names, and its arguments as they fit the tool's
+    /// schema: as the model gave them, or as the tool says it
+    /// [meant](Tool::meant).
+    fn fitted(&self, call: &ToolCall) -> Result<(&(dyn Tool + 'a), Value), Error> {
         let tool = self
             .get(&call.name)
             .ok_or_else(|| Error::UnknownTool(call.name.clone()))?;
-        validate_arguments(tool, &call.arguments)
+        let Err(misfit) = validate_arguments(tool, &call.arguments) else {
+            return Ok((tool, call.arguments.clone()));
+        };
+        tool.meant(&call.arguments)
+            .filter(|meant| validate_arguments(tool, meant).is_ok())
+            .map(|meant| (tool, meant))
+            .ok_or(misfit)
     }
 
     /// Validate a call's arguments against the named tool's schema,
@@ -135,11 +159,8 @@ impl<'a> ToolRegistry<'a> {
     /// registered, [`Error::InvalidArguments`] when validation
     /// fails.
     pub fn call(&self, call: &ToolCall) -> Result<ToolOutput, Error> {
-        let tool = self
-            .get(&call.name)
-            .ok_or_else(|| Error::UnknownTool(call.name.clone()))?;
-        validate_arguments(tool, &call.arguments)?;
-        tool.execute(call.arguments.clone())
+        let (tool, arguments) = self.fitted(call)?;
+        tool.execute(arguments)
     }
 }
 
@@ -343,6 +364,92 @@ mod tests {
         fn execute(&self, _arguments: Value) -> Result<ToolOutput, Error> {
             Ok(ToolOutput::Ok(Value::Null))
         }
+    }
+
+    /// Takes a `count`, and what it's asked in words. Answers with the
+    /// arguments it ran with.
+    struct Worded;
+
+    impl Tool for Worded {
+        fn name(&self) -> &'static str {
+            "worded"
+        }
+
+        fn description(&self) -> &'static str {
+            "a test tool"
+        }
+
+        fn parameters_schema(&self) -> Value {
+            serde_json::json!({
+                "type": "object",
+                "properties": {"count": {"type": "integer"}},
+                "required": ["count"],
+                "additionalProperties": false
+            })
+        }
+
+        fn meant(&self, arguments: &Value) -> Option<Value> {
+            // Never asked of what fits: 3 would be 4.
+            let count = arguments.get("count")?;
+            match count.as_str() {
+                Some("two") => Some(serde_json::json!({"count": 2})),
+                Some("lots") => Some(serde_json::json!({"count": null})),
+                None => Some(serde_json::json!({"count": 4})),
+                Some(_) => None,
+            }
+        }
+
+        fn execute(&self, arguments: Value) -> Result<ToolOutput, Error> {
+            Ok(ToolOutput::Ok(arguments))
+        }
+    }
+
+    /// #1073: a call that can mean only one thing runs as what it means.
+    /// One that fits the schema is never changed, and one whose meaning
+    /// doesn't fit it is refused, as the model's own mistake.
+    #[test]
+    fn a_call_runs_as_it_was_meant_if_that_fits_the_schema() {
+        let mut registry = ToolRegistry::new();
+        registry.register(Box::new(Worded));
+        registry.register(Box::new(Named("plain")));
+        let call = |name: &str, arguments| ToolCall {
+            name: name.to_owned(),
+            arguments,
+        };
+        for (given, ran) in [
+            (
+                serde_json::json!({"count": "two"}),
+                serde_json::json!({"count": 2}),
+            ),
+            (
+                serde_json::json!({"count": 3}),
+                serde_json::json!({"count": 3}),
+            ),
+        ] {
+            let asked = call("worded", given);
+            assert!(registry.check(&asked).is_ok(), "{asked:?}");
+            assert_eq!(registry.call(&asked).unwrap(), ToolOutput::Ok(ran));
+        }
+        // Told what's wrong with what it gave, not with what it meant.
+        for (given, why) in [
+            (serde_json::json!({"count": "lots"}), "got string"),
+            (serde_json::json!({"count": "some"}), "got string"),
+            (serde_json::json!({}), "missing required field: 'count'"),
+        ] {
+            let asked = call("worded", given);
+            for refused in [
+                registry.check(&asked).unwrap_err(),
+                registry.call(&asked).unwrap_err(),
+            ] {
+                let said = refused.to_string();
+                assert!(said.contains(why), "{said}");
+            }
+        }
+        // A tool that says nothing of it takes only what fits.
+        assert!(matches!(
+            registry.check(&call("plain", serde_json::json!("text"))),
+            Err(Error::InvalidArguments { .. })
+        ));
     }
 
     fn listed(names: &[&'static str]) -> Vec<String> {
