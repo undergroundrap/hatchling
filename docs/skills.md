@@ -31,6 +31,10 @@ shows the skill and asks you to type yes) and `skills disable <name>` do
 the same. A skill changed since you
 enabled it, by an update or anything else, stops and waits for you again.
 
+**While a skill is enabled, memories wait for you.** Its description
+reaches every chat, and it's its signer's words, so Hatchling doesn't keep
+what the agent asks to remember until you approve it on the Memory page.
+
 They're installed in `/usr/local/share/hatchling/skills`, and the
 maintainer's public key in `/etc/hatchling/skill-trust-roots`. An update
 replaces Hatchling's own skills by name, and keeps your trust-roots file as

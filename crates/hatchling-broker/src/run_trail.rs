@@ -15,7 +15,8 @@
 //!   refused at a usage limit, the tokens the largest one read (how full
 //!   the model's context got), and the tokens written.
 //! - **Plumbing isn't a tool:** minting a surrogate, staging a body or
-//!   reading a held answer are part of the request they serve.
+//!   reading a held answer are part of the request they serve, and listing
+//!   the owner's skills is how a run starts (#1078).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -24,8 +25,9 @@ use hatchling_core::subagent::{MAX_REFUSAL_BYTES, MAX_REFUSALS};
 use hatchling_core::{
     ActivityEvent, ArtifactResult, BrowserResult, ChannelOp, ChannelResult, EgressOp, EgressResult,
     GoalsResult, HookResult, MemoryOp, MemoryResult, QueryOp, QueryResult, RoomResult, ScheduleOp,
-    ScheduleResult, SessionRequest, SessionResponse, SkillResult, SpaceResult, SubagentEvent,
-    SubagentResult, SuggestResult, ToolRefusal, ToolTally, ToolUse, VaultResult, WebOp, WebResult,
+    ScheduleResult, SessionRequest, SessionResponse, SkillOp, SkillResult, SpaceResult,
+    SubagentEvent, SubagentResult, SuggestResult, ToolRefusal, ToolTally, ToolUse, VaultResult,
+    WebOp, WebResult,
 };
 
 /// How one use of a tool ended.
@@ -714,8 +716,8 @@ pub fn activity_log(config: &crate::Config) -> Option<PathBuf> {
         .map(|root: &Path| root.with_extension("activity"))
 }
 
-/// The tool `request` uses, if it's one: a model call, and the egress's
-/// plumbing, aren't.
+/// The tool `request` uses, if it's one: a model call, the egress's
+/// plumbing, and listing the owner's skills aren't.
 #[must_use]
 pub fn tool_of(request: &SessionRequest) -> Option<ToolUse> {
     Some(match request {
@@ -726,8 +728,13 @@ pub fn tool_of(request: &SessionRequest) -> Option<ToolUse> {
             }
             ToolUse::Network
         }
-        // Asking after the owner's further messages is no tool's use.
-        SessionRequest::Egress(_) | SessionRequest::Chat(_) => return None,
+        // Asking after the owner's further messages is no tool's use. Nor
+        // is listing the skills the owner enabled, as every run does when
+        // it starts (#1078): reading one, or running one, is. A list that
+        // names one still taints (`conversation_taint::listed`).
+        SessionRequest::Egress(_)
+        | SessionRequest::Chat(_)
+        | SessionRequest::Skill(SkillOp::List) => return None,
         SessionRequest::Channel(ChannelOp::Send { .. }) => ToolUse::MessageSend,
         SessionRequest::Channel(_) => ToolUse::MessageRead,
         SessionRequest::Memory(MemoryOp::Propose { .. }) => ToolUse::MemoryPropose,
@@ -743,7 +750,7 @@ pub fn tool_of(request: &SessionRequest) -> Option<ToolUse> {
         SessionRequest::Memory(
             MemoryOp::Write { .. } | MemoryOp::Remove { .. } | MemoryOp::ContextAppend { .. },
         ) => ToolUse::MemoryWrite,
-        SessionRequest::Skill(_) => ToolUse::Skill,
+        SessionRequest::Skill(SkillOp::Read { .. } | SkillOp::Invoke { .. }) => ToolUse::Skill,
         SessionRequest::Goals(_) => ToolUse::GoalsWrite,
         SessionRequest::Query(_) => ToolUse::GoalsRead,
         SessionRequest::Schedule(ScheduleOp::Propose { .. }) => ToolUse::SchedulePropose,
@@ -1170,6 +1177,32 @@ mod tests {
             (SessionRequest::Egress(EgressOp::Read {}), None),
         ];
         for (request, tool) in cases {
+            assert_eq!(tool_of(&request), tool, "{request:?}");
+        }
+    }
+
+    /// #1078: listing the skills, as every run does when it starts, is no
+    /// skill's use; reading one, or running one, is.
+    #[test]
+    fn listing_the_skills_is_no_skills_use() {
+        for (request, tool) in [
+            (SessionRequest::Skill(SkillOp::List), None),
+            (
+                SessionRequest::Skill(SkillOp::Read {
+                    skill: s("notes"),
+                    path: None,
+                }),
+                Some(ToolUse::Skill),
+            ),
+            (
+                SessionRequest::Skill(SkillOp::Invoke {
+                    skill: s("notes@1"),
+                    capability: s("text.read").try_into().unwrap(),
+                    input: String::new(),
+                }),
+                Some(ToolUse::Skill),
+            ),
+        ] {
             assert_eq!(tool_of(&request), tool, "{request:?}");
         }
     }

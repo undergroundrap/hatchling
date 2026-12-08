@@ -1259,6 +1259,7 @@ fn serve_session(
                     crate::conversation_taint::served(cell_id.as_str(), tool);
                 }
             }
+            crate::conversation_taint::listed(cell_id.as_str(), &response);
             trail.note(used, &response);
             journal.note(
                 asked,
@@ -5254,6 +5255,59 @@ mod recall_ask_tests {
             "a run the chat didn't start"
         );
         assert_eq!(waiting, ["They like tea."]);
+        let _ = std::fs::remove_dir_all(&dir.0);
+    }
+
+    /// #1078, end to end: a run that asks as it starts for the skills the
+    /// owner enabled, with none enabled, and for the memory they kept, is
+    /// still clean, so what the owner says is kept at once. A run that
+    /// reads a skill asks, as one that read a page does.
+    #[test]
+    fn how_a_run_starts_leaves_it_clean_and_reading_a_skill_doesnt() {
+        use hatchling_core::SkillOp;
+        let dir = crate::api_auth::tests::scratch("serve-skill-list");
+        let starts = || {
+            vec![
+                SessionRequest::Skill(SkillOp::List),
+                SessionRequest::Memory(MemoryOp::RecallBudgeted {
+                    tag: String::from("approved"),
+                    index_bytes: 3072,
+                    full_bytes: 5120,
+                    query: None,
+                    id: None,
+                }),
+            ]
+        };
+        let run = "run-0000000000000000000000000000a178";
+        crate::conversation_taint::began(run, false, false);
+        let mut requests = starts();
+        requests.push(proposing("Pepper is a cat."));
+        let (answers, waiting) = served_in_chat(&dir.0, run, &requests);
+        assert!(
+            matches!(
+                answers.last(),
+                Some(SessionResponse::Memory(MemoryResult::Kept { .. }))
+            ),
+            "{answers:?}"
+        );
+        assert!(waiting.is_empty(), "{waiting:?}");
+        assert!(!crate::conversation_taint::ended(run), "still clean");
+        let read = "run-0000000000000000000000000000b178";
+        crate::conversation_taint::began(read, false, false);
+        let mut requests = starts();
+        requests.push(SessionRequest::Skill(SkillOp::Read {
+            skill: String::from("notes"),
+            path: None,
+        }));
+        requests.push(proposing("They live in Bath."));
+        let (answers, waiting) = served_in_chat(&dir.0, read, &requests);
+        assert_eq!(
+            answers.last(),
+            Some(&SessionResponse::Memory(MemoryResult::Proposed)),
+            "{answers:?}"
+        );
+        assert_eq!(waiting, ["They live in Bath."]);
+        assert!(crate::conversation_taint::ended(read), "the chat is told");
         let _ = std::fs::remove_dir_all(&dir.0);
     }
 
