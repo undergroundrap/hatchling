@@ -1,1 +1,0 @@
-- **An agent that keeps making the same failing call is stopped** ([#1051](https://github.com/undergroundrap/hatchling/issues/1051)). One model made the same one about a hundred times in a run, and you'd have paid for each. After three repeats in a row, Hatchling tells the model that it won't help. After eight, it takes its tools away and has it tell you what stopped it.
