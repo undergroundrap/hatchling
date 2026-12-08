@@ -3285,7 +3285,11 @@ B."}),
         let limited = failed_mid_stream(Some(json!(429)));
         let script = Script::of(&[Ok(THOUGHT), Ok(&limited), Ok(&text_reply("next"))]);
         let provider = scripted(&script);
-        assert!(ask(&provider).is_err(), "a rate limit is the failure");
+        let said = ask(&provider);
+        assert!(
+            matches!(said, Err(LoopError::ModelBusy(_))),
+            "a rate limit is the failure: {said:?}"
+        );
         assert!(matches!(ask(&provider).unwrap(), ModelAction::Text(said) if said == "next"));
         assert_eq!(script.thinking_off(), [false, true, true]);
     }
