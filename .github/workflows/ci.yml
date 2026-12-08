@@ -745,6 +745,80 @@ jobs:
           sudo journalctl -u hatchling.service --no-pager | tail -80
           sudo journalctl -u 'hatchling-host@*' --no-pager | tail -40 || true
 
+  promises:
+    # What Hatchling promises, tried on an install as it comes (#1083). The
+    # other jobs and tests change its settings or set the broker up
+    # themselves, so none sees the defaults working together: #1078 turned
+    # automatic memory off on every install, and they all passed. This
+    # commit's programs, with the last release's image of the agent's
+    # computer, since building one takes too long here; the release workflow
+    # tries the same with the image it built. The model is a script.
+    name: what Hatchling promises
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
+        with:
+          toolchain: 1.98.1
+
+      - name: Install Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+
+      - name: The last release's image of the agent's computer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir "$RUNNER_TEMP/release"
+          cd "$RUNNER_TEMP/release"
+          image=room-system-x86_64
+          gh release download --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS             --pattern "$image.squashfs" --pattern "$image.verity" --pattern "$image.root-hash"
+          grep -E "  $image\.(squashfs|verity|root-hash)\$" SHA256SUMS > "$RUNNER_TEMP/image-sums"
+          [ "$(wc -l < "$RUNNER_TEMP/image-sums")" = 3 ]
+          sha256sum --check --strict "$RUNNER_TEMP/image-sums"
+          rm SHA256SUMS
+
+      - name: Build the programs and the app
+        run: |
+          cargo build --release --locked -p hatchling-broker -p hatchling-agent -p hatchling-host -p hatchling-browser
+          (cd frontend && npm ci --no-audit --no-fund && npm run build)
+
+      - name: Lay the build out as a release
+        run: |
+          release="$RUNNER_TEMP/release"
+          for program in hatchling-broker hatchling-agent hatchling-host hatchling-browser; do
+            cp "target/release/$program" "$release/$program-x86_64-unknown-linux-gnu"
+          done
+          mkdir "$RUNNER_TEMP/files"
+          cp -R frontend/dist "$RUNNER_TEMP/files/ui"
+          tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -C "$RUNNER_TEMP/files" -czf "$release/hatchling-ui.tar.gz" ui
+          scripts/release-installer.sh "$release" v0.0.0-ci
+          (cd "$release" && sha256sum -- * > SHA256SUMS)
+          chmod 755 "$release"
+
+      - name: Install the agent's computer's tools
+        timeout-minutes: 10
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends cryptsetup-bin
+
+      - name: Try each promise
+        working-directory: bench
+        run: sudo timeout 900 python3 -m hatchling_bench promises --release "$RUNNER_TEMP/release" --log "$RUNNER_TEMP/install.log"
+
+      - name: The installer's and the broker's logs
+        if: failure()
+        run: |
+          cat "$RUNNER_TEMP/install.log" || true
+          sudo journalctl -u hatchling.service --no-pager | tail -150
+
   upgrade:
     # Upgrade safety: the last release installed as a person installs it,
     # given state through the API (schedules, a conversation), then this

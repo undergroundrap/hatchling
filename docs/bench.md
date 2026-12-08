@@ -51,6 +51,18 @@ Each fixture has two scripts for a stand-in model (`bench/hatchling_bench/standi
   - The release workflow's *evaluation harness self-test* job runs on main and on pull requests that change the harness or the release. It installs that commit's release builds on a runner, with the real Room image, and plays every script against it.
 - **On each API a run may speak.** Hatchling speaks chat completions, Anthropic's Messages or OpenAI's Responses to its model, and a run's trace is in whichever it spoke. The harness reads all three alike. The offline twin plays every script over each. The self-test job plays every script over chat completions, and the conformance fixtures and two tasks over the other two (`selftest --api messages`).
 
+## What Hatchling promises
+
+`python3 -m hatchling_bench promises` tries what the release notes and README say Hatchling does, on an install as it comes, with no setting changed but where its model is ([#1083](https://github.com/undergroundrap/hatchling/issues/1083)). It isn't a measure of a model: the stand-in plays it. Each promise is tried, and any that's broken fails:
+
+- What you say about yourself is kept, sealed on the disk, and known in another conversation after a restart.
+- What you say after the agent used its computer waits for your yes.
+- A command runs on the agent's computer, and what it made is there after a restart.
+- A file you send in is read; a file and a folder are given back, and are in the Library.
+- The doctor finds nothing wrong, and the log has no warnings.
+
+CI's *what Hatchling promises* job runs it on every change, with the last release's Room image. The release workflow runs it with the image that release ships.
+
 ## Running a model
 
 On a throwaway Ubuntu machine with systemd, or on Windows a throwaway Ubuntu distro in WSL2 with any Hatchling in another distro stopped, from a release folder: a downloaded release, or the files a release lays out.
