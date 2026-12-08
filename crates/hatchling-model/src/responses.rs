@@ -28,8 +28,7 @@
 //! - **The system prompt is the input's first message**, the developer's,
 //!   on `OpenAI`'s own API, so it's read from the cache too. Its models
 //!   from GPT-6.2 on put `instructions` after the conversation, at the
-//!   full price on every call. So `instructions` is only what changes from
-//!   run to run: when it started. Another server is sent it all as
+//!   full price on every call. Another server is sent it as
 //!   `instructions`: it may not know the role.
 //! - **Tool calls carry the API's call ids**, and each call's output goes
 //!   back by its id, right after the calls.

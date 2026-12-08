@@ -277,7 +277,7 @@ What the agent sends each call:
 
 - **Thinking:** adaptive, at the effort `HATCHLING_SCHEDULER_MODEL_REASONING` names. Default asks for `high`, `minimal` is sent as `low`, and `disabled` turns thinking off, which some models refuse.
 - **Each turn back as it came:** the model's thinking, signed, and its tool calls by their own ids, with every call's result first in the next message.
-- **A bound of 64,000 output tokens**, and cache marks on the tools, the system prompt and the conversation. When the run started comes after the prompt's mark, so the prompt is read from the cache from one message to the next.
+- **A bound of 64,000 output tokens**, and cache marks on the tools, the system prompt and the conversation. When the run started comes just before your message, so the prompt is read from the cache from one message to the next.
 
 Nothing is forced and nothing is prefilled. A model that declines a request is said as that in the chat, not as one Hatchling couldn't reach.
 
@@ -305,7 +305,7 @@ What the agent sends each call:
 - **No conversation state kept on OpenAI's side:** every call says `store: false` and carries the whole conversation itself. None names an earlier response, a conversation, a stored prompt or a background job, and the egress proxy refuses one that would. OpenAI still keeps what each call sends, under its own data policy, as any hosted provider does: what goes to a hosted model leaves your machine.
 - **Reasoning** at the effort `HATCHLING_SCHEDULER_MODEL_REASONING` names, on every call, so the model must be one that reasons. Default asks for `high`, `minimal` is sent as `low`, and `disabled` is sent as `none`, which some models refuse.
 - **Each turn back as it came:** the model's reasoning, sealed by OpenAI (`encrypted_content`), and its tool calls by their own call ids, each call's output right after them. Reasoning that comes unsealed can't go back without being looked up where nothing is kept, so that turn goes back as Hatchling recorded it, without its reasoning. OpenRouter's Responses API (`https://openrouter.ai/api/v1`) sends its reasoning that way; a recording of its stream is among the tests.
-- **A bound of 64,000 output tokens.** OpenAI caches the prompt's start by itself. The system prompt goes as the conversation's first message, the developer's: GPT-6.2 and later models never cache `instructions`, which holds only when the run started. A model before GPT-6.2 may read `instructions` first, so it caches the prompt within a run but not from one run to the next. Another server's Responses API is sent all of it as `instructions`.
+- **A bound of 64,000 output tokens.** OpenAI caches the prompt's start by itself. The system prompt goes as the conversation's first message, the developer's: GPT-6.2 and later models never cache `instructions`. Another server's Responses API is sent all of it as `instructions`.
 
 Nothing is forced. A model that declines a request is said as that in the chat.
 
