@@ -194,13 +194,25 @@ pub const MAX_REQUEST_BYTES: usize = 1 << 20;
 /// is sent (that its reply be streamed, say).
 const ADDED_BYTES: usize = 4096;
 
+/// How much of [`MAX_REQUEST_BYTES`] a run that goes on leaves for its last
+/// request, which says where it got to.
+const LAST_BYTES: usize = 64 << 10;
+
 /// Whether a request of `bytes`, counted as `tokens`, fits: the most the
 /// broker forwards, whatever the model (#1060), and its `window`, when it's
 /// declared, with [`room_kept`] left for the answer.
-pub(crate) fn fits_in(bytes: usize, tokens: u64, window: Option<u32>) -> bool {
-    bytes <= MAX_REQUEST_BYTES.saturating_sub(ADDED_BYTES)
+///
+/// One that `goes_on` leaves [`LAST_BYTES`] more, and a sixteenth of the
+/// window, for the run's last, which is no smaller.
+pub(crate) fn fits_in(bytes: usize, tokens: u64, window: Option<u32>, goes_on: bool) -> bool {
+    let last_bytes = if goes_on { LAST_BYTES } else { 0 };
+    bytes.saturating_add(last_bytes) <= MAX_REQUEST_BYTES.saturating_sub(ADDED_BYTES)
         && window.is_none_or(|window| {
-            tokens.saturating_add(u64::from(room_kept(window))) <= u64::from(window)
+            let last = if goes_on { window / 16 } else { 0 };
+            tokens
+                .saturating_add(u64::from(room_kept(window)))
+                .saturating_add(u64::from(last))
+                <= u64::from(window)
         })
 }
 
@@ -1065,7 +1077,8 @@ impl<T: Transport> Model for ChatCompletionsProvider<T> {
         let Ok(wire) = self.wire(&body) else {
             return true;
         };
-        fits_in(wire.len(), self.tokens_in(wire.len()), self.window)
+        // A run's last request drops the tools, so it's smaller anyway.
+        fits_in(wire.len(), self.tokens_in(wire.len()), self.window, false)
     }
 
     /// Whether the request, measured as [`fits`](Self::fits) measures
@@ -3094,11 +3107,16 @@ B."}),
     /// (#1060): it's 1 MiB, less what's added as it's sent.
     #[test]
     fn a_request_the_broker_wouldnt_forward_never_fits() {
-        assert!(fits_in((1 << 20) - 4096, u64::MAX, None));
-        assert!(!fits_in((1 << 20) - 4095, 0, None));
-        assert!(!fits_in((1 << 20) - 4095, 0, Some(u32::MAX)));
-        assert!(fits_in(10, 7168, Some(8192)));
-        assert!(!fits_in(10, 7169, Some(8192)));
+        assert!(fits_in((1 << 20) - 4096, u64::MAX, None, false));
+        assert!(!fits_in((1 << 20) - 4095, 0, None, false));
+        assert!(!fits_in((1 << 20) - 4095, 0, Some(u32::MAX), false));
+        assert!(fits_in(10, 7168, Some(8192), false));
+        assert!(!fits_in(10, 7169, Some(8192), false));
+        // With what a run that goes on leaves for its last.
+        assert!(fits_in((1 << 20) - 69_632, u64::MAX, None, true));
+        assert!(!fits_in((1 << 20) - 69_631, 0, None, true));
+        assert!(fits_in(10, 6656, Some(8192), true));
+        assert!(!fits_in(10, 6657, Some(8192), true));
         let provider = provider(Canned::ok(&text_reply("a")));
         assert!(provider.fits(&asking(1_000_000), &no_tools()));
         assert!(!provider.fits(&asking(1 << 20), &no_tools()));

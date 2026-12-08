@@ -8,17 +8,22 @@ A model can make many calls in one turn. Each result was cut to a quarter of the
 
 - **With a declared window**, the run had no room even to say where it got to, and ended with no answer.
 - **With none, or a large one**, the request passed 1 MiB, the most the broker forwards, and the call failed.
+- **On Anthropic's and OpenAI's own APIs**, a run at the end of its window never got its last answer: that call sends the run's tools again, as the API asks, so it was always larger than the one that didn't fit.
 
 ## What it is
 
-- **A turn's results are cut together.** When the run couldn't even answer with them, the longest are cut to half as much, and half again, until it can go on with its tools. Short ones stay whole. The model reads where each was cut, from how much, and that it was too much with the rest of the turn's.
-- **When there's no room for the tools too, however short the results,** the run answers with as much of them as fits.
+- **A turn's results are cut together.** When the run couldn't even answer with them, the longest are cut to half as much, and half again, until it can go on with its tools, with 1 KiB of each at the least. Short ones stay whole. The model reads where each was cut, from how much, and that it was too much with the rest of the turn's.
+- **When there's no room to go on with that,** the run answers with as much of them as fits.
 - **A request the broker wouldn't forward counts as one with no room**, on all three kinds of model API, whether the window is declared or not. So a long run that reaches 1 MiB wraps up with an answer, where its call used to fail. The bound is 4 KiB short of it, for what's added as a request is sent.
+- **On Anthropic's and OpenAI's own APIs, a run that goes on leaves room for its last call**: 64 KiB, and a sixteenth of the window when it's declared.
+- **A chat that still runs out of room says to ask for less at once**, and then that the window may be too small. It only said the second.
+
+The cutting is for runs that keep to their room: chats, and what's scheduled. The background loops and research don't, and are as they were.
 
 A turn whose results leave room to answer is as it was: nothing is cut that wasn't before.
 
 ## Tests
 
-- `hatchling-loop`: `a_batch_too_big_for_the_context_is_cut_and_the_run_goes_on`, `a_batch_the_run_cant_go_on_from_still_ends_with_an_answer`, `a_run_with_no_room_to_keep_to_is_not_cut`.
-- `hatchling-model`: `a_request_the_broker_wouldnt_forward_never_fits`, and the same on Anthropic's and OpenAI's APIs.
+- `hatchling-loop`: `a_batch_too_big_for_the_context_is_cut_and_the_run_goes_on`, `a_batch_the_run_cant_go_on_from_still_ends_with_an_answer`, `a_second_batch_is_cut_to_the_room_the_first_left`, `a_run_with_no_room_to_keep_to_is_not_cut`.
+- `hatchling-model`: `a_request_the_broker_wouldnt_forward_never_fits`, and the same on Anthropic's and OpenAI's APIs, with `a_run_with_no_room_to_go_on_has_room_to_answer` on each.
 - `hatchling-broker`: `a_bodys_bound_is_the_proxys` holds the model's bound to the broker's.

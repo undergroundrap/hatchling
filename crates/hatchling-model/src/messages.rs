@@ -830,6 +830,10 @@ fn parse(reply: &Value) -> Result<(ModelAction, Vec<Value>), Error> {
 impl<T: Transport> Model for MessagesProvider<T> {
     /// Whether the request fits ([`fits_in`]), measured as sent. One this
     /// can't build does.
+    ///
+    /// A call offered no tools is a run's last, and sends the run's tools
+    /// again, so it's no smaller than the one before: one that's offered
+    /// them leaves room for it (#1060).
     fn fits(&self, messages: &[Message], tools: &[ToolDescription]) -> bool {
         let Ok(wire) = self
             .request(messages, tools)
@@ -837,7 +841,8 @@ impl<T: Transport> Model for MessagesProvider<T> {
         else {
             return true;
         };
-        fits_in(wire.len(), self.tokens_in(wire.len()), self.window)
+        let goes_on = !tools.is_empty();
+        fits_in(wire.len(), self.tokens_in(wire.len()), self.window, goes_on)
     }
 
     /// Whether the request keeps what's spent within the budget. Without

@@ -182,6 +182,10 @@ const A_QUARTER: &str = "more than a quarter of the model's context window";
 /// Why a turn's outputs were cut, which together were too much (#1060).
 const TOGETHER: &str = "too much for the model's context with the rest of this turn's results";
 
+/// The least a turn's outputs are cut to for the run to go on: with less of
+/// each, it answers instead.
+const SHORTEST: usize = 1024;
+
 /// `output`, cut to `cap` bytes when it's longer, saying `why`.
 fn fit(output: &ToolOutput, cap: usize, why: &str) -> ToolOutput {
     match output {
@@ -382,7 +386,7 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
     /// all to less when together they'd leave the run no room even to say
     /// where it got to ([`with_room`](Self::with_room), #1060). The longest
     /// are cut first, to half as much and half again until the run can go
-    /// on; or, when it can't with any of them, until it can answer.
+    /// on; or, when it can't with [`SHORTEST`] of each, until it can answer.
     fn fitted(
         &self,
         model: &dyn Model,
@@ -390,8 +394,11 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
         calls: &[ToolCall],
         outputs: &[ToolOutput],
     ) -> Vec<ToolOutput> {
-        let cut_to = |cap, why| outputs.iter().map(|output| fit(output, cap, why)).collect();
-        let results: Vec<ToolOutput> = cut_to(self.output_cap.unwrap_or(usize::MAX), A_QUARTER);
+        let quarter = self.output_cap.unwrap_or(usize::MAX);
+        let results: Vec<ToolOutput> = outputs
+            .iter()
+            .map(|output| fit(output, quarter, A_QUARTER))
+            .collect();
         let Some(note) = &self.room else {
             return results;
         };
@@ -408,14 +415,27 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
             return results;
         }
         let longest = results.iter().map(length).max().unwrap_or(0);
-        let shorter = |tools: &[crate::tool::ToolDescription]| {
-            std::iter::successors(Some(longest / 2), |cap| Some(cap / 2))
-                .take_while(|cap| *cap > 0)
-                .map(|cap| cut_to(cap, TOGETHER))
-                .find(|results: &Vec<ToolOutput>| fits(results, tools))
+        // What says a short one was cut can be longer than what was cut.
+        let cut_to = |cap| -> Vec<ToolOutput> {
+            let cuts = outputs.iter().map(|output| fit(output, cap, TOGETHER));
+            cuts.zip(&results)
+                .map(|(cut, result)| {
+                    if length(&cut) < length(result) {
+                        cut
+                    } else {
+                        result.clone()
+                    }
+                })
+                .collect()
         };
-        shorter(&self.tools.descriptions())
-            .or_else(|| shorter(&[]))
+        let shorter = |least: usize, tools: &[crate::tool::ToolDescription]| {
+            std::iter::successors(Some(longest / 2), |cap| Some(cap / 2))
+                .take_while(|cap| *cap >= least)
+                .map(cut_to)
+                .find(|results| fits(results, tools))
+        };
+        shorter(SHORTEST, &self.tools.descriptions())
+            .or_else(|| shorter(1, &[]))
             .unwrap_or(results)
     }
 
@@ -2518,8 +2538,8 @@ mod tests {
         assert!(cut("ab", 9, A_QUARTER).starts_with("ab\n"));
     }
 
-    /// A watched model with room for so many bytes of tools' results in a
-    /// request that's offered tools, and in one that isn't.
+    /// A watched model with room for so many bytes of tools' results and
+    /// notes in a request that's offered tools, and in one that isn't.
     struct Holding {
         watched: Watched,
         offered: usize,
@@ -2530,12 +2550,14 @@ mod tests {
         fn fits(&self, messages: &[Message], tools: &[crate::tool::ToolDescription]) -> bool {
             let held: usize = messages
                 .iter()
-                .map(|message| {
-                    if let Message::ToolUse { results, .. } = message {
-                        results.iter().map(length).sum()
-                    } else {
-                        0
-                    }
+                .map(|message| match message {
+                    Message::ToolUse { results, .. } => results.iter().map(length).sum(),
+                    Message::Note(note) => note.len(),
+                    Message::System(_)
+                    | Message::User(_)
+                    | Message::Assistant(_)
+                    | Message::RecalledMemory(_)
+                    | Message::Evidence(_) => 0,
                 })
                 .sum();
             held <= if tools.is_empty() {
@@ -2561,6 +2583,17 @@ mod tests {
     type Batch = Result<(Option<Limit>, Vec<usize>, Vec<ToolOutput>), Error>;
 
     fn batch(offered: usize, bare: usize, window: Option<u32>, room: bool) -> Batch {
+        batches(1, offered, bare, window, room)
+    }
+
+    /// [`batch`], with so many such turns: what the last of them left.
+    fn batches(
+        turns: usize,
+        offered: usize,
+        bare: usize,
+        window: Option<u32>,
+        room: bool,
+    ) -> Batch {
         let (mut registry, _) = counting();
         registry.register(Box::new(Spilling {
             piece: "x",
@@ -2576,7 +2609,12 @@ mod tests {
             calls.extend(count);
         }
         let model = Holding {
-            watched: Watched::doing(vec![Ok(ModelAction::ToolCalls(calls)), Ok(says("done"))]),
+            watched: Watched::doing(
+                std::iter::repeat_with(|| Ok(ModelAction::ToolCalls(calls.clone())))
+                    .take(turns)
+                    .chain([Ok(says("done"))])
+                    .collect(),
+            ),
             offered,
             bare,
         };
@@ -2589,7 +2627,7 @@ mod tests {
         }
         let result = looped.run(&model, String::from("go"))?;
         assert_eq!(result.answer, "done");
-        let left = result.history.iter().find_map(|message| {
+        let left = result.history.iter().rev().find_map(|message| {
             if let Message::ToolUse { results, .. } = message {
                 Some(results.clone())
             } else {
@@ -2639,9 +2677,24 @@ mod tests {
         assert_eq!(limit, None);
         assert_each(&results, |text| text.contains("was 10002 bytes, too much"));
         // The run goes on with less where it could only answer with more.
-        let (limit, offered, results) = batch(20_000, 60_000, None, true).unwrap();
+        let (limit, offered, results) = batch(30_000, 60_000, None, true).unwrap();
         assert_eq!((limit, offered), (None, vec![2, 2]));
-        assert_each(&results, together(625));
+        assert_each(&results, together(1250));
+        // But not with so little of each that it's of no use.
+        let (limit, offered, results) = batch(20_000, 60_000, None, true).unwrap();
+        assert_eq!((limit, offered), (Some(Limit::Room), vec![2, 0]));
+        assert_each(&results, together(2500));
+    }
+
+    /// A second big batch has what the first left.
+    #[test]
+    fn a_second_batch_is_cut_to_the_room_the_first_left() {
+        let (limit, offered, results) = batches(2, 100_000, 100_000, None, true).unwrap();
+        assert_eq!((limit, offered), (None, vec![2, 2, 2]));
+        assert_each(&results, together(1250));
+        let (limit, offered, results) = batches(2, 55_000, 60_000, None, true).unwrap();
+        assert_eq!((limit, offered), (Some(Limit::Room), vec![2, 2, 0]));
+        assert_each(&results, |text| text.contains("was 10002 bytes, too much"));
     }
 
     /// When there's no room for the tools, however short the results, the
@@ -2655,6 +2708,15 @@ mod tests {
         let (limit, turns, results) = batch(0, 201_000, None, true).unwrap();
         assert_eq!((limit, turns), (Some(Limit::Room), vec![2, 0]));
         assert_each(&results, |text| text.len() == 10_000);
+        // Up to the last byte, what the run is told included.
+        let whole = results.iter().map(length).sum::<usize>() + ROOM.len();
+        let (_, _, results) = batch(0, whole, None, true).unwrap();
+        assert_each(&results, |text| text.len() == 10_000);
+        let (_, _, results) = batch(0, whole - 1, None, true).unwrap();
+        assert_each(&results, together(5001));
+        // A result that saying so would make no shorter isn't cut.
+        let (_, _, results) = batch(0, 3_200, None, true).unwrap();
+        assert_each(&results, together(4));
         // With none for any of it, the run ends out of room.
         assert!(matches!(batch(0, 0, None, true), Err(Error::OutOfRoom)));
     }
