@@ -609,8 +609,9 @@ impl<T: Transport> ChatCompletionsProvider<T> {
                 // whether it says so at once or, as written, mid-stream:
                 // thinking stays as it was set, and what the model said
                 // with it on, nothing, is its reply.
+                // Too many requests says nothing of it (#656).
                 Err(
-                    Error::Transport(TransportError::HttpStatus(_))
+                    Error::Transport(TransportError::HttpStatus(..=428 | 430..))
                     | Error::FailedMidStream {
                         status: Some(400 | 422),
                         ..
@@ -1103,6 +1104,12 @@ pub(crate) fn loop_error(error: &Error) -> LoopError {
             status: Some(status),
             ..
         } if refused_key(status) => LoopError::KeyRefused(error.reason()),
+        // Its server has too many requests: said as that, not as a model
+        // that can't be reached (#656).
+        Error::Transport(TransportError::HttpStatus(429))
+        | Error::FailedMidStream {
+            status: Some(429), ..
+        } => LoopError::ModelBusy(error.reason()),
         // The model declined: said as that, not as one that failed.
         Error::Declined => LoopError::ModelDeclined(error.reason()),
         Error::InvalidEndpoint { .. }
@@ -1757,12 +1764,12 @@ B."}),
 
     #[test]
     fn http_status_is_model_failed() {
-        let transport = Canned::failing(TransportError::HttpStatus(429));
+        let transport = Canned::failing(TransportError::HttpStatus(404));
         let provider = provider(transport);
         let error = provider
             .next_action(&[Message::User(String::from("hi"))], &no_tools())
             .unwrap_err();
-        assert!(matches!(error, LoopError::ModelFailed(reason) if reason.contains("429")));
+        assert!(matches!(error, LoopError::ModelFailed(reason) if reason.contains("404")));
     }
 
     /// A call whose arguments aren't JSON reaches the loop as text, which no
@@ -2494,6 +2501,24 @@ B."}),
         assert_eq!(later.thinking_off(), [false, true, true]);
     }
 
+    /// Too many requests is said as that, and asked once when its transport
+    /// doesn't wait. After thinking is turned off it's the same, and thinking
+    /// isn't taken for refused (#656).
+    #[test]
+    fn a_busy_server_is_said_as_busy() {
+        let busy = Script::of(&[Err(429), Ok(SAID)]);
+        let said = ask(&scripted(&busy));
+        assert!(
+            matches!(&said, Err(LoopError::ModelBusy(reason)) if reason.contains("429")),
+            "{said:?}"
+        );
+        assert_eq!(busy.thinking_off(), [false]);
+        let transport = Script::of(&[Ok(THOUGHT), Err(429)]);
+        let provider = scripted(&transport);
+        assert!(matches!(ask(&provider), Err(LoopError::ModelBusy(_))));
+        assert_ne!(provider.fallback.load(Ordering::Relaxed), LEFT_ON);
+    }
+
     /// A request that can't be sent at all, after thinking was turned
     /// off, is that failure: the endpoint refused nothing, and thinking
     /// stays off.
@@ -2613,7 +2638,7 @@ B."}),
         // as written, 400 or 422, is said as that (WO-063), once asked
         // without the stream (WO-064); a key turned away, 401 to 403, as
         // that (#926).
-        for status in [400, 401, 402, 403, 404, 422, 429, 499, 600] {
+        for status in [400, 401, 402, 403, 404, 422, 499, 600] {
             let written = matches!(status, 400 | 422);
             // A status that isn't asked again never reaches the second.
             let refused = Script::of(&[Err(status), Err(status), Ok(SAID)]);
@@ -3326,7 +3351,11 @@ B."}),
         let limited = failed_mid_stream(Some(json!(429)));
         let script = Script::of(&[Ok(THOUGHT), Ok(&limited), Ok(&text_reply("next"))]);
         let provider = scripted(&script);
-        assert!(ask(&provider).is_err(), "a rate limit is the failure");
+        let said = ask(&provider);
+        assert!(
+            matches!(said, Err(LoopError::ModelBusy(_))),
+            "a rate limit is the failure: {said:?}"
+        );
         assert!(matches!(ask(&provider).unwrap(), ModelAction::Text(said) if said == "next"));
         assert_eq!(script.thinking_off(), [false, true, true]);
     }

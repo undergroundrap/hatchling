@@ -51,7 +51,9 @@ events; the agent still gets the whole reply, scrubbed, when it ends.
   longer, up to two minutes, it waits that long. One that comes as an event,
   after the answer began, is waited for twice at most, as each such call may be
   billed. Nothing is waited for in the last 30 seconds of a run's time, nor is
-  a longer `Retry-After`, or an OpenAI account that's out of credit.
+  a longer `Retry-After`, or an OpenAI account that's out of credit. While it
+  waits, the chat says the model is busy (not for one that comes as an event).
+  If the provider still can't take it, the run ends, and the chat says so.
 - A stream that ends with neither `[DONE]` nor a finish reason was cut off on
   its way, and is a bad reply, not a short answer.
 - Its usage is read from the stream's last event. A stream that leaves a count

@@ -8916,6 +8916,9 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             },
             {
                 "properties": {
+                    "busy": {
+                        "type": "boolean"
+                    },
                     "estimated": {
                         "type": "boolean"
                     },

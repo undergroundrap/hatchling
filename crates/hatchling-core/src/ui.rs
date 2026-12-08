@@ -154,7 +154,8 @@ pub use surfaces::{
 /// 35: any number of model servers (WO-066 slice 5): the model's
 /// `servers` and the `server` in use, a server's `label`, and a switch's
 /// `server` and `endpoint`.
-pub const UI_SCHEMA_VERSION: u16 = 35;
+/// 36: a run waiting on a busy server (#1066): an `agent_step`'s `busy`.
+pub const UI_SCHEMA_VERSION: u16 = 36;
 
 /// The incompatibility sentence when the frontend is newer than the
 /// backend. `{frontend}` and `{backend}` are replaced by the versions.
@@ -339,6 +340,12 @@ pub enum UiEventBody {
         /// estimate is told at most twice a second.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         estimated: bool,
+        /// Whether the model's server just turned the run's call away for too
+        /// many requests (v36, #1066), HTTP 429: the run may wait and ask
+        /// again. The next step, the model's when it asks again, says it no
+        /// more.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        busy: bool,
     },
     /// The run answering the owner took more of their messages into it
     /// (v24): the oldest `count` of those sent since the one it was
@@ -3341,7 +3348,7 @@ mod tests {
                 &expected,
             );
         }
-        assert_eq!(UI_SCHEMA_VERSION, 35);
+        assert_eq!(UI_SCHEMA_VERSION, 36);
     }
 
     /// A batch card's items on the wire (WO-055, v15): each memory's fields
@@ -5503,6 +5510,7 @@ mod tests {
                 tokens: Some(2100),
                 loading: Some(s("gemma4:12b")),
                 estimated: false,
+                busy: false,
             },
             &json!({"kind": "agent_step", "tool": null, "tokens": 2100, "loading": "gemma4:12b"}),
         );
@@ -5514,8 +5522,20 @@ mod tests {
                 tokens: Some(2140),
                 loading: None,
                 estimated: true,
+                busy: false,
             },
             &json!({"kind": "agent_step", "tool": null, "tokens": 2140, "estimated": true}),
+        );
+        // v36 (#1066): a server with too many requests is said so.
+        pinned(
+            &UiEventBody::AgentStep {
+                tool: None,
+                tokens: None,
+                loading: None,
+                estimated: false,
+                busy: true,
+            },
+            &json!({"kind": "agent_step", "tool": null, "busy": true}),
         );
         let older: UiEventBody =
             serde_json::from_value(json!({"kind": "agent_step", "tool": null})).unwrap();
@@ -5526,6 +5546,7 @@ mod tests {
                 tokens: None,
                 loading: None,
                 estimated: false,
+                busy: false,
             }
         );
         assert_eq!(

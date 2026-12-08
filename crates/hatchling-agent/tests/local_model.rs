@@ -802,7 +802,8 @@ fn a_run_near_its_deadline_answers_with_no_tools() {
 }
 
 /// A run whose model's server has too many requests waits and asks again,
-/// and answers; one with no time left to wait fails there (#1066).
+/// and answers; one with no time left to wait fails there (#1066), and says
+/// the server is busy (#656), whether at the probe or the task.
 #[test]
 fn a_run_waits_for_a_busy_server_while_it_has_time() {
     let busy = || {
@@ -827,9 +828,18 @@ fn a_run_waits_for_a_busy_server_while_it_has_time() {
         server.port,
         &[("HATCHLING_RUN_DEADLINE", soon)],
     );
-    let out_of_time = i32::from(RunFailure::OutOfTime.code());
-    assert_eq!(status, Some(out_of_time), "{errors}");
+    let too_many = i32::from(RunFailure::ModelBusy.code());
+    assert_eq!(status, Some(too_many), "{errors}");
     assert_eq!(server.seen().len(), 2, "the probe and the one request");
+    let server = LocalServer::start(vec![busy(), probe_reply()]);
+    let soon = (now + 30).to_string();
+    let (status, _, errors) = run_binary(
+        "local-busy-probe",
+        server.port,
+        &[("HATCHLING_RUN_DEADLINE", soon)],
+    );
+    assert_eq!(status, Some(too_many), "{errors}");
+    assert_eq!(server.seen().len(), 1, "the probe alone");
 }
 
 /// A run whose next call would cross its token budget answers with no
