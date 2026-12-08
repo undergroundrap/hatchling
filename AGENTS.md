@@ -65,7 +65,8 @@ The details are in [docs/releasing.md](docs/releasing.md) and [MAINTAINING.md](M
 **A milestone is a release:**
 
 - Each version is a milestone named `vX.Y.Z: <what it's for>`, made when its scope is agreed, before its work starts. Its order is [the queue's](docs/workorders/README.md#order-of-work).
-- Every issue and work order for it carries the milestone; a pull request carries its issue's. Work that moves to a later release moves milestone, with a note on the issue why.
+- **Every open issue is on a release's milestone, or on `Later`,** the one for work no release has taken yet. A pull request carries its issue's. Work that moves to a later release moves milestone, with a note on the issue why.
+- **A release is one theme and about five issues.** Something new that comes up goes in the next release, unless it's about security, money or lost data, or the maintainer swaps something out for it. Say so before building it.
 - A milestone is done when every issue on it is closed, or moved with a reason. It is closed when its release is out, not before.
 
 **A tag is the release itself, and the maintainer's alone:**

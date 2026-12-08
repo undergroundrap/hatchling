@@ -39,7 +39,7 @@ expectations. Labels describe the work; several may apply together.
 3. Apply `work order`, `trust boundary` when relevant, and other useful
    labels. Choose an existing milestone according to
    [Order of work](docs/workorders/README.md#order-of-work); only assign a
-   release once its scope is agreed. Keep the PR's relevant labels and
+   release once its scope is agreed, and `Later` until then. Keep the PR's relevant labels and
    milestone consistent with its tracking issue.
 4. Record ownership on the issue before implementation. Move the WO and
    its queue row from `QUEUED` to `IN-PROGRESS`. Keep scope fixed; a new

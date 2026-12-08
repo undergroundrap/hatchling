@@ -60,7 +60,6 @@ Each pull request adds its line under **Unreleased**. When a version is cut, tha
   - **The Memory page says what it did** (slice 3): "Tidied 2 hours ago: merged 2, corrected 1.", or that it hasn't run yet. A switch beside it turns the loop off and on. Each memory it kept or changed is labelled "Tidied by the memory loop", and one it merged duplicates into lists their words.
   - **Local API v21:** a kept memory's `merged`, and `manage_memory`'s `loop` and `set_loop`.
   - **Breaking for `hatchling-memory`:** `KeptRecord` gains `merged`, the memories merged into it.
-  - Not in any release.
 
 - **Your say over automatic memory, in the app** ([WO-057](docs/workorders/workorder-057-automatic-memory.md), slice 3).
   - Settings and the Memory page have one switch: "Keep what you tell it automatically". Off, the agent asks you first every time, as before.
@@ -92,7 +91,6 @@ Each pull request adds its line under **Unreleased**. When a version is cut, tha
   - Clicking the ring shows what filled the window: the conversation, the tools, the memory and the instructions, each about right, and what was free, exactly.
   - Each chat shows its own last answer. Before, every chat showed the last answer anywhere.
   - After Hatchling restarts, the ring no longer flickers through older answers as the history comes back.
-  - Not in any release.
 
 - **Hatchling counts what fills the agent's window** ([WO-056](docs/workorders/workorder-056-context-panel-and-model-in-use.md), slice 2). Each run's summary now says what filled its largest prompt: the instructions, the tools' definitions, the memory it was given, and the conversation. The model's server counts only the total. Hatchling measures each part in the request it sent and splits that exact total by size, so each part is about right and they add up exactly. It's counted from what was sent, never from what the agent says. The summary also names the model, from Hatchling's settings, and the chat the run answered. The context panel that shows them follows. **Breaking for the local API:** UI schema v16 (a run summary's `model`, `chat_id` and `context_parts`). **Breaking for `hatchling-core`:** `SubagentEvent::RunSummary` gains the three fields. Not in any release.
 
