@@ -993,6 +993,10 @@ fn the_budget_counts_the_servers_input_tokens() {
     assert_eq!(input_tokens(&json!({"usage": {"output_tokens": 1}})), None);
     let unbounded = provider(Scripted::new([]));
     assert!(unbounded.affords(&opening(), &[]));
+    // With no window declared, up to what the broker forwards.
+    assert!(unbounded.fits(&long, &[]));
+    long.push(Message::User("x".repeat(1 << 20)));
+    assert!(!unbounded.fits(&long, &[]));
 }
 
 /// No secret the session registered leaves in a request.

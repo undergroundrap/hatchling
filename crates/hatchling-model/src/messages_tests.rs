@@ -737,6 +737,11 @@ fn the_budget_counts_cache_reads_and_writes() {
     let mut long = opening();
     long.push(Message::User("x".repeat(3 * 16_384)));
     assert!(!asking.fits(&long, &[]));
+    // With no window declared, up to what the broker forwards.
+    let asking = provider(Scripted::answering(stream(&[], "end_turn", &usage())));
+    assert!(asking.fits(&long, &[]));
+    long.push(Message::User("x".repeat(1 << 20)));
+    assert!(!asking.fits(&long, &[]));
     assert_eq!(input_tokens(&json!({"usage": {"output_tokens": 1}})), None);
 }
 

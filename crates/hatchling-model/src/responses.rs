@@ -59,7 +59,7 @@ use crate::messages::{
     to_wire,
 };
 use crate::provider::{
-    ATTEMPTS, ProviderConfig, check_context_window, loop_error, room_kept, when_ready,
+    ATTEMPTS, ProviderConfig, check_context_window, fits_in, loop_error, when_ready,
 };
 use crate::redact::Redactor;
 use crate::transport::Transport;
@@ -727,22 +727,16 @@ fn parse(reply: &Value) -> Result<(ModelAction, Vec<Value>), Error> {
 }
 
 impl<T: Transport> Model for ResponsesProvider<T> {
-    /// Whether the request fits the declared window with [`room_kept`]
-    /// left for the answer, measured as sent. Without a declared window,
-    /// or a request this can't build, it fits.
+    /// Whether the request fits ([`fits_in`]), measured as sent. One this
+    /// can't build does.
     fn fits(&self, messages: &[Message], tools: &[ToolDescription]) -> bool {
-        let Some(window) = self.window else {
-            return true;
-        };
         let Ok(wire) = self
             .request(messages, tools)
             .and_then(|body| to_wire(&body))
         else {
             return true;
         };
-        self.tokens_in(wire.len())
-            .saturating_add(u64::from(room_kept(window)))
-            <= u64::from(window)
+        fits_in(wire.len(), self.tokens_in(wire.len()), self.window)
     }
 
     /// Whether the request keeps what's spent within the budget. Without
