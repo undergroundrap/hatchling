@@ -172,6 +172,7 @@ export class App implements AppContext {
         this.root.addEventListener('transitionend', this.onDockTransition);
         window.addEventListener('focus', this.acknowledgeVisible);
         this.readLocation();
+        this.startFocus();
         if (!navigator.onLine)
             this.networkChanged();
     }
@@ -532,6 +533,11 @@ export class App implements AppContext {
         if (this.ui.route === 'chat' && previousChat !== this.ui.chatId)
             document.getElementById('chat-navigation-toggle')?.focus({ preventScroll: true });
     };
+    /** The app opens ready to type in, but not where that would bring up a phone's keyboard. */
+    private startFocus(): void {
+        if (this.ui.route === 'chat' && window.innerWidth > 800)
+            document.getElementById('message-input')?.focus({ preventScroll: true });
+    }
     private onDockChange = (): void => {
         if (this.dock.isOpen && this.dockNavigation === null) {
             this.dockNavigation = this.ui.navOpen;

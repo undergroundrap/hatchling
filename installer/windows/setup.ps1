@@ -5,8 +5,9 @@
 #             [-Hosted openrouter|openai|anthropic | -ModelEndpoint <url> -ModelName <name>]
 #             [-Add <providers>]
 #
-# With neither, the model runs on this machine, with Ollama: one already running
-# that has the model is used, and otherwise it asks before installing it. -Hosted uses that provider's API, and the broker asks
+# With neither, the model runs on this machine, with Ollama in the distro: one
+# already running that has the model is used, and otherwise it asks before
+# installing it, or stops, with the embedded Room. -Hosted uses that provider's API, and the broker asks
 # for its key at its own prompt in this console. OpenAI's and Anthropic's are paid, and set a spend limit of $100 a month
 # when none is set. -ModelEndpoint is a model server already
 # running, at an address WSL can reach as localhost. -Add sets up more hosted
@@ -150,12 +151,12 @@ try {
         $model = @('--model-endpoint', $ModelEndpoint, '--model', $ModelName)
     }
     elseif ((Get-FromWsl $Distro @('curl', '-q', '--noproxy', '*', '-s', '-m', '3', 'http://localhost:11434/api/tags')) -match ('"name":"' + [regex]::Escape($ModelName) + '"')) {
-        Say "Using the Ollama already running on this PC, which has $ModelName"
+        Say "Using the Ollama that $Distro reaches at localhost:11434, which has $ModelName"
         $model = @('--model-endpoint', 'http://localhost:11434/v1', '--model', $ModelName)
     }
     else {
         if ($BundledRoom) {
-            Stop-Setup 'Prepare the local model before running Setup offline. See docs/windows.md.'
+            Stop-Setup "A model on this PC runs in Hatchling's own distro, $Distro, which needs Ollama and $ModelName first. An Ollama on Windows isn't used.`nThe commands: https://github.com/undergroundrap/hatchling/blob/main/docs/windows.md#a-model-on-this-pc`nOr run Setup again and choose a hosted model."
         }
         if (-not (Get-FromWsl $Distro @('sh', '-c', 'command -v ollama'))) {
             Say 'A model on this PC needs Ollama, from ollama.com, which is someone else''s software'

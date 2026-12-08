@@ -50,6 +50,10 @@ export function renderChat(ctx: AppContext): HTMLElement {
     view.querySelector('.composer-area')?.append(jump);
     return view;
 }
+/** Whether the agent has said anything since the message `id`. */
+export function answered(messages: readonly Pick<Message, 'id' | 'role'>[], id: string): boolean {
+    return messages.slice(messages.findIndex(item => item.id === id) + 1).some(item => item.role === 'agent');
+}
 function renderMessage(ctx: AppContext, message: DeepReadonly<Message>): HTMLElement {
     const user = message.role === 'user';
     const root = h('div', { class: `message-row ${user ? 'user' : 'agent'} kind-${message.kind}`, 'data-message-id': message.id });
@@ -128,7 +132,8 @@ function renderMessage(ctx: AppContext, message: DeepReadonly<Message>): HTMLEle
         reaction.setAttribute('aria-label', `Remove ${message.reaction} reaction`);
         root.append(reaction);
     }
-    if (user && ctx.delivery.receipt(message.id))
+    // Until the agent answers: the answer says it arrived.
+    if (user && ctx.delivery.receipt(message.id) && !answered(chatMessages, message.id))
         root.append(h('div', { class: 'delivery-status delivery-confirmed', 'aria-label': 'Message sent' }, icon('check', 13), h('span', {}, 'Sent')));
     root.append(messageActions(ctx, message));
     return root;

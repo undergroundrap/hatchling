@@ -24,7 +24,27 @@ wsl -d hatchling-wsl -u root -- apt-get update
 wsl -d hatchling-wsl -u root -- apt-get install cryptsetup-bin
 ```
 
-Setup asks which model Hatchling thinks with: one on this PC, with Ollama, or a hosted one, from OpenRouter, OpenAI's own API or Anthropic's. A hosted one asks for its key in Setup's console; OpenAI's and Anthropic's are paid, and set a spend limit of $100 a month ([hosted models](hosted-models.md#the-quick-way-on-a-service-install)). The next page sets up more hosted providers beside it, to switch between in the app: once Hatchling is installed, Setup asks for each one's key in turn. Press Enter with no key to skip one; Hatchling still runs, and Setup ends with the command that sets it up later. For a fresh local-model install, have Ollama running with `qwen3.5:9b` already available. An update keeps the existing model. Hosted model use needs its own network access. Setup includes the Room image and installs it without a download.
+Setup asks which model Hatchling thinks with: one on this PC, with Ollama, or a hosted one, from OpenRouter, OpenAI's own API or Anthropic's. A hosted one asks for its key in Setup's console; OpenAI's and Anthropic's are paid, and set a spend limit of $100 a month ([hosted models](hosted-models.md#the-quick-way-on-a-service-install)). The next page sets up more hosted providers beside it, to switch between in the app: once Hatchling is installed, Setup asks for each one's key in turn. Press Enter with no key to skip one; Hatchling still runs, and Setup ends with the command that sets it up later. For a model on this PC, [prepare it first](#a-model-on-this-pc). An update keeps the existing model. Hosted model use needs its own network access. Setup includes the Room image and installs it without a download.
+
+### A model on this PC
+
+It runs in Hatchling's own distro, `hatchling-wsl`, with an Ollama of its own. **An Ollama already on Windows isn't normally used**, because the distro can't reach it, so the model is downloaded again: about 6.6 GB for `qwen3.5:9b`.
+
+Run these in PowerShell before Setup, one at a time. The second runs Ollama's own installer.
+
+```powershell
+wsl -d hatchling-wsl -u root --exec apt-get install -y curl zstd
+```
+
+```powershell
+wsl -d hatchling-wsl -u root --exec sh -c "curl -fsSL https://ollama.com/install.sh | sh"
+```
+
+```powershell
+wsl -d hatchling-wsl -u root --exec ollama pull qwen3.5:9b
+```
+
+No GPU, or no room for it? Choose a hosted model in Setup instead, and skip these.
 
 ## Do I need a terminal, or sudo?
 

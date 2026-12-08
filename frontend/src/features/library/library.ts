@@ -10,6 +10,10 @@ import { icon } from '../../components/icons.js';
 import { button, emptyState, field, iconButton, markdown, pill, selectField } from '../../components/ui.js';
 import { libraryCard, type CardParts } from './library-card.js';
 import { endChoosing, liveLibrary, liveLibraryActions } from './live-library.js';
+/** What only the demo's Library holds. */
+const DEMO_ONLY: ReadonlySet<LibraryFilter> = new Set(['web', 'videos', 'audio', 'system', 'trash']);
+/** Whether the Library offers `filter`: a real install offers only what it can hold (#611). */
+export function offersFilter(live: boolean, filter: LibraryFilter): boolean { return !live || !DEMO_ONLY.has(filter); }
 export const libraryNames: Record<LibraryFilter, string> = { all: 'All artifacts', documents: 'Documents', web: 'Web artifacts', images: 'Images', videos: 'Videos', audio: 'Podcasts & audio', system: 'System files', trash: 'Trash' };
 export function artifactIcon(format: ArtifactFormat): IconName { return format === 'image' ? 'image' : format === 'video' ? 'video' : format === 'audio' ? 'audio' : format === 'html' ? 'globe' : format === 'app' ? 'library' : 'file'; }
 function matches(item: DeepReadonly<Artifact>, filter: LibraryFilter): boolean {
@@ -27,9 +31,9 @@ function matches(item: DeepReadonly<Artifact>, filter: LibraryFilter): boolean {
     }
 }
 export function renderLibrary(ctx: AppContext): HTMLElement {
-    if (ctx.ui.libraryFilter === 'system' && !(ctx.state.mode === 'live'))
+    const filter = offersFilter(ctx.state.mode === 'live', ctx.ui.libraryFilter) ? ctx.ui.libraryFilter : 'all';
+    if (filter === 'system')
         return renderSystem(ctx);
-    const filter = ctx.ui.libraryFilter === 'system' ? 'all' : ctx.ui.libraryFilter;
     const items = ctx.state.artifacts.filter((item) => matches(item, filter) && item.title.toLowerCase().includes(ctx.ui.navSearch.toLowerCase())).toSorted((a, b) => Number(b.pinned) - Number(a.pinned) || (ctx.ui.librarySort === 'title' ? a.title.localeCompare(b.title) : b[ctx.ui.librarySort].localeCompare(a[ctx.ui.librarySort])));
     const sortOptions = [
         { value: 'opened' as const, label: 'Last opened' },

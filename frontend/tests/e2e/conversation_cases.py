@@ -88,6 +88,9 @@ class ConversationCases:
         self.page.get_by_role('button',name='Toggle navigation',exact=True).click()
         expect(self.page.locator('.navigation-panel')).to_be_visible()
 
+    def test_108b_the_app_opens_ready_to_type(self):
+        expect(self.page.locator('#message-input')).to_be_focused()
+
     def test_109_profile_prompt_preserves_draft_and_does_not_submit(self):
         self.page.locator('#message-input').fill('A thought to keep.')
         count=self.page.locator('.message-row').count()

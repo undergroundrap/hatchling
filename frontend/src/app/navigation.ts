@@ -6,6 +6,7 @@ import type { IconName } from '../protocol/models.js';
 import { h, valueOf } from '../components/dom.js';
 import { bindIconMotion } from '../components/motion.js';
 import { icon } from '../components/icons.js';
+import { offersFilter } from '../features/library/library.js';
 import { button, field, iconButton, menu } from '../components/ui.js';
 export const primaryAreas: readonly {
     route: Route;
@@ -72,16 +73,18 @@ export function renderSidebar(ctx: AppContext): HTMLElement {
             { title: 'Artifacts', items: [{ id: 'all', name: 'All artifacts', icon: 'library' }, { id: 'documents', name: 'Documents', icon: 'file' }, { id: 'web', name: 'Web artifacts', icon: 'globe' }] },
             { title: 'Media', items: [{ id: 'images', name: 'Images', icon: 'image' }, { id: 'videos', name: 'Videos', icon: 'video' }, { id: 'audio', name: 'Podcasts', icon: 'audio' }] },
         ];
+        const live = ctx.state.mode === 'live';
+        const filter = offersFilter(live, ctx.ui.libraryFilter) ? ctx.ui.libraryFilter : 'all';
         for (const group of groups)
-            sidebar.append(h('div', { class: 'sidebar-group' }, h('h2', {}, group.title), ...group.items.map((item) => button(item.name, () => ctx.navigate('library', item.id), { icon: item.icon, variant: 'ghost', className: `nav-item ${ctx.ui.libraryFilter === item.id ? 'active' : ''}` }))));
+            sidebar.append(h('div', { class: 'sidebar-group' }, h('h2', {}, group.title), ...group.items.filter(item => offersFilter(live, item.id)).map((item) => button(item.name, () => ctx.navigate('library', item.id), { icon: item.icon, variant: 'ghost', className: `nav-item ${filter === item.id ? 'active' : ''}` }))));
         const files = button('System files', () => ctx.navigate('library', 'system'), { icon: 'folder', variant: 'ghost', className: `nav-item system-nav ${ctx.ui.libraryFilter === 'system' ? 'active' : ''}` });
-        sidebar.append(h('div', { class: 'library-nav-bottom' }, ctx.state.mode === 'live' ? null : files, menu('Library options', [{ label: 'Trash', icon: 'trash', action: () => ctx.navigate('library', 'trash') }, { label: 'Hide navigation', icon: 'panel', action: () => { ctx.ui.navOpen = false; ctx.render(); } }])));
+        sidebar.append(h('div', { class: 'library-nav-bottom' }, live ? null : files, menu('Library options', [...(live ? [] : [{ label: 'Trash', icon: 'trash' as const, action: () => ctx.navigate('library', 'trash') }]), { label: 'Hide navigation', icon: 'panel', action: () => { ctx.ui.navOpen = false; ctx.render(); } }])));
     }
     else {
         const search = h('button', { id: 'chat-search', class: 'nav-search-trigger', type: 'button', 'aria-label': 'Search chats', 'aria-keyshortcuts': 'Control+k Meta+k' }, icon('search', 16), h('span', {}, 'Search'));
         search.addEventListener('click', ctx.openSearch);
         const options = sideChatOptions(ctx);
-        sidebar.append(h('div', { class: 'nav-search-row' }, search, options), button('Main chat', () => ctx.navigate('chat', 'main'), { variant: 'ghost', className: `nav-item main-chat-link ${ctx.ui.chatId === 'main' ? 'active' : ''}` }), h('div', { class: 'side-chat-heading' }, sideChatDisclosure(ctx), iconButton('plus', 'New side chat', () => { ctx.ui.sideChatsOpen = true; chatForm(ctx); })));
+        sidebar.append(h('div', { class: 'nav-search-row' }, search, options), button('Main chat', () => ctx.navigate('chat', 'main'), { variant: 'ghost', className: `nav-item main-chat-link ${ctx.ui.chatId === 'main' ? 'active' : ''}` }), h('div', { class: 'side-chat-heading' }, sideChatDisclosure(ctx), ctx.state.mode === 'live' ? null : iconButton('plus', 'New side chat', () => { ctx.ui.sideChatsOpen = true; chatForm(ctx); })));
         const chats = chatGroups(ctx.state.chats, ctx.ui.showArchived).side.filter(chat => chat.title.toLowerCase().includes(ctx.ui.navSearch.toLowerCase()));
         const list = h('div', { class: 'side-chat-list', 'data-scroll': 'side-chats' });
         for (const chat of chats) {
@@ -95,7 +98,9 @@ export function renderSidebar(ctx: AppContext): HTMLElement {
             entry.id = `chat-link-${encodeURIComponent(chat.id)}`;
             const updated = relativeChatTime(chat.updatedAt, ctx.state.clock);
             const recency = h('time', { class: 'chat-recency', datetime: chat.updatedAt ?? '', 'aria-label': updated ? `Last active ${updated} ago` : 'No recorded time' }, updated);
-            list.append(h('div', { class: `chat-nav-row ${chat.id === ctx.ui.chatId ? 'active' : ''}` }, chat.pinned ? icon('pin', 12) : null, entry, recency, chat.unread ? h('span', { class: 'unread-dot', 'aria-label': 'Unread' }) : null, menu(`Manage chat ${chat.title}`, [{ label: 'Rename chat', icon: 'edit', action: () => chatForm(ctx, chat.id) }, { label: chat.pinned ? 'Unpin' : 'Pin', icon: 'pin', action: () => { void ctx.run({ type: 'chat.toggle-pin', id: chat.id }, true); } }, { label: chat.archived ? 'Restore chat' : 'Archive chat', icon: 'folder', action: () => { void ctx.run({ type: 'chat.archive', id: chat.id }); } }, { label: 'Delete chat', icon: 'trash', danger: true, separatorBefore: true, disabled: chat.channelId !== null || unsent > 0 || ctx.approvals.pending(chat.id).length > 0 || ctx.ui.preparingChats.has(chat.id) || [...ctx.ui.fileImports.values()].some(item => item.chatId === chat.id), action: () => ctx.dialogs.confirm('Delete this side chat?', 'The transcript and any draft in this chat are removed from this demo. Connector conversations are retained separately.', () => {
+            list.append(h('div', { class: `chat-nav-row ${chat.id === ctx.ui.chatId ? 'active' : ''}` }, chat.pinned ? icon('pin', 12) : null, entry, recency, chat.unread ? h('span', { class: 'unread-dot', 'aria-label': 'Unread' }) : null,
+            // A real install can't rename, pin, archive or delete one yet (#611).
+            ctx.state.mode === 'live' ? null : menu(`Manage chat ${chat.title}`, [{ label: 'Rename chat', icon: 'edit', action: () => chatForm(ctx, chat.id) }, { label: chat.pinned ? 'Unpin' : 'Pin', icon: 'pin', action: () => { void ctx.run({ type: 'chat.toggle-pin', id: chat.id }, true); } }, { label: chat.archived ? 'Restore chat' : 'Archive chat', icon: 'folder', action: () => { void ctx.run({ type: 'chat.archive', id: chat.id }); } }, { label: 'Delete chat', icon: 'trash', danger: true, separatorBefore: true, disabled: chat.channelId !== null || unsent > 0 || ctx.approvals.pending(chat.id).length > 0 || ctx.ui.preparingChats.has(chat.id) || [...ctx.ui.fileImports.values()].some(item => item.chatId === chat.id), action: () => ctx.dialogs.confirm('Delete this side chat?', 'The transcript and any draft in this chat are removed from this demo. Connector conversations are retained separately.', () => {
                         void ctx.run({ type: 'chat.delete', id: chat.id }).then(result => {
                             if (result.ok && ctx.ui.chatId === chat.id)
                                 ctx.navigate('chat', 'main');
@@ -106,7 +111,7 @@ export function renderSidebar(ctx: AppContext): HTMLElement {
         accordion.inert = !ctx.ui.sideChatsOpen;
         if (!chats.length)
             list.append(h('p', { class: 'sidebar-empty' }, ctx.ui.showArchived ? 'No archived side chats.' : 'Start a side chat to keep a topic separate.'));
-        // A real install has no side chats or connected apps to offer yet.
+        // A real install's side chats are its ideas' conversations, and it has no connected apps yet.
         if (ctx.state.mode === 'live' && !chats.length)
             sidebar.querySelector('.side-chat-heading')?.remove();
         else

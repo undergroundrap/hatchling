@@ -117,7 +117,7 @@ begin
   ModelPage := CreateInputOptionPage(wpSelectTasks, 'Choose a model',
     'What Hatchling thinks with.',
     'The next page can set up more, to switch between. Either way, Hatchling runs on this PC.', True, False);
-  ModelPage.Add('On this PC, with Ollama: private, and needs a good GPU and about 7 GB');
+  ModelPage.Add('On this PC, with Ollama in Hatchling''s own WSL distro: private, and needs a good GPU and about 7 GB. An Ollama on Windows isn''t used');
   ModelPage.Add('Hosted, with OpenRouter: no GPU needed, and your messages go to a provider. You''ll need a key; a free one works');
   ModelPage.Add('Hosted, with OpenAI''s own API: no GPU needed, and your messages go to OpenAI. Paid: a key, and a $100-a-month spend limit is set');
   ModelPage.Add('Hosted, with Anthropic''s own API: no GPU needed, and your messages go to Anthropic. Paid: a key, and a $100-a-month spend limit is set');

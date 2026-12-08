@@ -1,0 +1,1 @@
+- **Windows Setup says where a model on your PC runs** ([#592](https://github.com/undergroundrap/hatchling/issues/592)). It runs in Hatchling's own WSL distro, with an Ollama of its own, and an Ollama already on Windows isn't used. If it isn't ready, Setup links to the commands that prepare it.
