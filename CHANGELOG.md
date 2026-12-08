@@ -6,6 +6,46 @@ Each pull request adds its line under **Unreleased**. When a version is cut, tha
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-08
+
+### In short
+
+Hatchling 0.10 works with almost any model, remembers what you tell it, and keeps going on longer jobs.
+
+**Before you update**
+
+- **[Back up](https://github.com/undergroundrap/hatchling/blob/main/docs/backup-and-reset.md) first.** Your memory and goals move into sealed storage, and 0.9 can't read that. If you go back to 0.9, they look empty until you return to 0.10. They aren't lost.
+- **The installer refuses** a release it finds isn't ours, and one older than yours unless you add `--allow-older`. Run by hand, it also stops when it can't check, unless you add `--unverified`.
+- **Skills have a new format.** Sign your own again, and enable each one in Settings. `HATCHLING_SKILL_GRANTS` is gone.
+
+**Use the model you like, and know what it costs**
+
+- Use a model on your own machine, OpenAI, Anthropic or OpenRouter. Set up as many as you want, and switch from the chat.
+- Settings shows what model calls cost. Set a limit in dollars, and Hatchling stops when it's reached.
+- We tested 14 models on the same 15 everyday jobs, and [published every answer](https://github.com/undergroundrap/hatchling/blob/main/docs/evidence/models/README.md). Some small models do well: Qwen got 73 of 75 right for 8 cents, and Claude Haiku 5.5 got all 75 for 19.
+
+**It remembers you**
+
+- What you tell it about yourself is kept as you say it, and tidied after you chat. Every memory says where it came from, and you can edit them all as one file.
+- If it read something from outside, like a web page, or you pasted the words in, nothing is kept until you approve it.
+- Your memory and goals are now encrypted where they're kept.
+
+**A better chat**
+
+- Stop an answer at any time, or press Keep going when it runs out of room. Runs are limited by time now, not 25 steps.
+- The chat shows what the agent is doing, how full its context is, and when a model's provider is busy.
+- You can read everything a run's model was sent and what it answered.
+
+**Its first skills**
+
+- Hatchling comes with three skills, each off until you turn it on. `hatchling skill` signs and checks your own.
+
+**Safer**
+
+- A card asking to visit a site says what the agent had read before it asked.
+- Each run reaches only its own model's server, and asks for only that model.
+- We reviewed this release for security before it went out, and fixed what mattered most in how model calls, memories and secrets are checked. Please update.
+
 ### Added
 
 - **OpenRouter lists Hatchling's calls as Hatchling's, not an unknown app's** ([#974](https://github.com/undergroundrap/hatchling/issues/974)). Each model call to `openrouter.ai` names the app by the two headers OpenRouter reads: `HTTP-Referer` (Hatchling's repository) and `X-OpenRouter-Title: Hatchling`. The values are the same for every install and say nothing of the owner, the install or the task. Another provider, or a server on this machine, gets neither. See [Using a hosted model](docs/hosted-models.md).
@@ -147,6 +187,8 @@ Each pull request adds its line under **Unreleased**. When a version is cut, tha
 
 ### Changed
 
+- **A memory waiting for you shows all of itself** (part of [#718](https://github.com/undergroundrap/hatchling/issues/718)). On the Memory page, one that waits now shows what approving it would keep or replace beside its words, such as when it applies, and any hidden characters. A memory is kept without asking only when its reasons hold to what its words do, and one that would replace something you approved about you, or how you want Hatchling to work, waits for you. **Breaking for `hatchling-core`:** `ReviewItem` gains `fields`, and the UI schema is version 38.
+- **A run asks its model's server only for its own model** (part of [#534](https://github.com/undergroundrap/hatchling/issues/534), WO-066). That was so for a model on this machine, and now is for a hosted one: what a run can spend is at the price of the model you chose. Model calls and their replies are also read more strictly, and a secret is read only from a file of its own.
 - **A Claude model reached through OpenRouter reads its run's earlier calls from the cache** (part of [#996](https://github.com/undergroundrap/hatchling/issues/996)). OpenRouter caches an Anthropic model's prompt only when the request asks, and Hatchling didn't ask, so every call of a run was billed at the full input price. Now each of a run's calls to OpenRouter for an `anthropic/` model asks for it (`"cache_control": {"type": "ephemeral"}`), so the conversation so far is read from the cache at about a tenth of the price, once it's past the model's minimum length. Other models and other endpoints are sent nothing new: OpenAI's and most others' cache on their own.
 - **When the owner's yes was used by another call or withdrawn, the agent is told so, and doesn't ask again** ([#972](https://github.com/undergroundrap/hatchling/issues/972), part of [#946](https://github.com/undergroundrap/hatchling/issues/946)). A rare race, where another of the task's calls used the owner's yes for a site or a step on a page first, or the owner revoked it before the agent's call could use it, said "fetch again to ask again", or "ask again" for a step. That asked the owner again straight after they took their yes back, said "fetch" to the browser, and for a step could repeat what another call had done. Now the agent is told its call didn't go ahead, not to try it again in this run, and to say so. A step whose page changed while the owner decided says to look at the page again, and ask once more only if it still needs doing: the owner is then shown the page as it is now.
 - **Every GitHub Action the project's workflows use is pinned to a commit** ([#957](https://github.com/undergroundrap/hatchling/issues/957)). Most were pinned by tag or branch, so a moved tag would have run new code in CI with the repository's token. Now each is pinned to a full commit, with its version in a comment, and Dependabot proposes updates. A new check reads the workflows with actionlint and zizmor, and a pull request that adds a dependency with a known high-severity vulnerability fails its dependency review. Each fails the build.
@@ -215,6 +257,10 @@ Each pull request adds its line under **Unreleased**. When a version is cut, tha
 
 ### Fixed
 
+- **A memory of several paragraphs no longer stops your memory file from being saved** ([#1074](https://github.com/undergroundrap/hatchling/issues/1074)). A blank line in a memory was read back as its end, so no save of the file worked while it was there, whatever you changed.
+- **The agent's computer has the newest security fixes** ([#965](https://github.com/undergroundrap/hatchling/issues/965)): Node 24.22.3, and Debian's as of 7 December 2026.
+- **A long memory no longer stops the app from connecting** ([#863](https://github.com/undergroundrap/hatchling/issues/863)). The app reads what Hatchling remembers each time it connects, and a list over 64 KB, which could be about a hundred memories, closed the connection: the app connected, asked again and was dropped again. It's now read a page at a time. An answer too long to send no longer ends the connection, whatever was asked for, and the app says so. What waits for you on the Memory page is listed as far as it fits, the longest waiting first. **Breaking for `hatchling-core`:** `KeptOp::List` takes `after`, `KeptResult::Listed` gains `next`, `ActionRefusal` gains `TooBig`, and the UI schema is version 37.
+- **Switching to a hosted model says your earlier messages go too** ([#806](https://github.com/undergroundrap/hatchling/issues/806)). The app asked whether to send what you say next to the new server. It now also says what you've already said, and what Hatchling remembers, go there, as they always did.
 - **A busy model provider doesn't end the work at once** ([#1066](https://github.com/undergroundrap/hatchling/issues/1066)). When a provider said it had too many requests, the run ended there, however far it had got. Now Hatchling waits and asks again, for about three minutes, or longer if the provider says to.
 - **Hatchling's memory check stays out of answers about files** ([#1063](https://github.com/undergroundrap/hatchling/issues/1063)). Hatchling checks that an answer doesn't claim to have remembered something it hasn't. The check took work with files ("I wrote it to note.txt") for such a claim: that cost a model call, and some models then told you that nothing had been kept. It now tells saving a named file from remembering, and tells the model that you can't see the check.
 - **A badly written tool call doesn't end the work** ([#1062](https://github.com/undergroundrap/hatchling/issues/1062)). When a model wrote a tool call that wasn't valid JSON, the run ended, and the chat said to check that the model was running. Now nothing in that call is run, and the model is told and can go on. One that keeps doing it is still stopped. This is for models on the Chat Completions API: OpenRouter's, and those on your own machine.
@@ -1079,7 +1125,8 @@ The first public release. [Release notes](https://github.com/undergroundrap/hatc
 
 Published in [the trust boundary](docs/arch/trust-boundary.md#known-limitations), each with a work order and an issue.
 
-[Unreleased]: https://github.com/undergroundrap/hatchling/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/undergroundrap/hatchling/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/undergroundrap/hatchling/releases/tag/v0.10.0
 [0.9.0]: https://github.com/undergroundrap/hatchling/releases/tag/v0.9.0
 [0.8.0]: https://github.com/undergroundrap/hatchling/releases/tag/v0.8.0
 [0.7.0]: https://github.com/undergroundrap/hatchling/releases/tag/v0.7.0
