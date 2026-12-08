@@ -27,7 +27,7 @@ Hatchling 0.10 works with almost any model, remembers what you tell it, and keep
 **It remembers you**
 
 - What you tell it about yourself is kept as you say it, and tidied after you chat. Every memory says where it came from, and you can edit them all as one file.
-- If it read something from outside, like a web page, or you pasted the words in, nothing is kept until you approve it.
+- If it read something from outside, like a web page, you pasted the words in, or you have a skill enabled, nothing is kept until you approve it.
 - Your memory and goals are now encrypted where they're kept.
 
 **A better chat**
@@ -257,6 +257,7 @@ Hatchling 0.10 works with almost any model, remembers what you tell it, and keep
 
 ### Fixed
 
+- **What you tell it is kept at once again** ([#1078](https://github.com/undergroundrap/hatchling/issues/1078)). Every run asks, as it starts, which skills you enabled, and that counted as reading from outside even with none enabled. So on an install, every memory waited for your approval, and Activity said each run used a skill. An empty list no longer counts. With a skill enabled, memories still wait for you, because its description reaches every run. Not in any release.
 - **A memory of several paragraphs no longer stops your memory file from being saved** ([#1074](https://github.com/undergroundrap/hatchling/issues/1074)). A blank line in a memory was read back as its end, so no save of the file worked while it was there, whatever you changed.
 - **The agent's computer has the newest security fixes** ([#965](https://github.com/undergroundrap/hatchling/issues/965)): Node 24.22.3, and Debian's as of 7 December 2026.
 - **A long memory no longer stops the app from connecting** ([#863](https://github.com/undergroundrap/hatchling/issues/863)). The app reads what Hatchling remembers each time it connects, and a list over 64 KB, which could be about a hundred memories, closed the connection: the app connected, asked again and was dropped again. It's now read a page at a time. An answer too long to send no longer ends the connection, whatever was asked for, and the app says so. What waits for you on the Memory page is listed as far as it fits, the longest waiting first. **Breaking for `hatchling-core`:** `KeptOp::List` takes `after`, `KeptResult::Listed` gains `next`, `ActionRefusal` gains `TooBig`, and the UI schema is version 37.
