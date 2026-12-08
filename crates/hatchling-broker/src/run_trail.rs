@@ -732,8 +732,7 @@ pub fn tool_of(request: &SessionRequest) -> Option<ToolUse> {
         // is listing the skills the owner enabled, as every run does when
         // it starts (#1078): reading one, or running one, is. A list that
         // names one still taints (`conversation_taint::listed`).
-        SessionRequest::Egress(_)
-        | SessionRequest::Chat(_) => return None,
+        SessionRequest::Egress(_) | SessionRequest::Chat(_) => return None,
         SessionRequest::Channel(ChannelOp::Send { .. }) => ToolUse::MessageSend,
         SessionRequest::Channel(_) => ToolUse::MessageRead,
         SessionRequest::Memory(MemoryOp::Propose { .. }) => ToolUse::MemoryPropose,
@@ -749,7 +748,7 @@ pub fn tool_of(request: &SessionRequest) -> Option<ToolUse> {
         SessionRequest::Memory(
             MemoryOp::Write { .. } | MemoryOp::Remove { .. } | MemoryOp::ContextAppend { .. },
         ) => ToolUse::MemoryWrite,
-        SessionRequest::Skill(SkillOp::Read { .. } | SkillOp::Invoke { .. }) => ToolUse::Skill,
+        SessionRequest::Skill(_) => ToolUse::Skill,
         SessionRequest::Goals(_) => ToolUse::GoalsWrite,
         SessionRequest::Query(_) => ToolUse::GoalsRead,
         SessionRequest::Schedule(ScheduleOp::Propose { .. }) => ToolUse::SchedulePropose,
