@@ -389,10 +389,13 @@ mod tests {
         }
 
         fn meant(&self, arguments: &Value) -> Option<Value> {
-            match arguments.get("count")?.as_str()? {
-                "two" => Some(serde_json::json!({"count": 2})),
-                "lots" => Some(serde_json::json!({"count": "lots"})),
-                _ => None,
+            // Never asked of what fits: 3 would be 4.
+            let count = arguments.get("count")?;
+            match count.as_str() {
+                Some("two") => Some(serde_json::json!({"count": 2})),
+                Some("lots") => Some(serde_json::json!({"count": null})),
+                None => Some(serde_json::json!({"count": 4})),
+                Some(_) => None,
             }
         }
 
@@ -427,10 +430,11 @@ mod tests {
             assert!(registry.check(&asked).is_ok(), "{asked:?}");
             assert_eq!(registry.call(&asked).unwrap(), ToolOutput::Ok(ran));
         }
-        for given in [
-            serde_json::json!({"count": "lots"}),
-            serde_json::json!({"count": "some"}),
-            serde_json::json!({}),
+        // Told what's wrong with what it gave, not with what it meant.
+        for (given, why) in [
+            (serde_json::json!({"count": "lots"}), "got string"),
+            (serde_json::json!({"count": "some"}), "got string"),
+            (serde_json::json!({}), "missing required field: 'count'"),
         ] {
             let asked = call("worded", given);
             for refused in [
@@ -438,7 +442,7 @@ mod tests {
                 registry.call(&asked).unwrap_err(),
             ] {
                 let said = refused.to_string();
-                assert!(said.contains("count"), "{said}");
+                assert!(said.contains(why), "{said}");
             }
         }
         // A tool that says nothing of it takes only what fits.
