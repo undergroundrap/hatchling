@@ -2,7 +2,7 @@
 // generated from hatchling-core by `cargo run -p hatchling-dev -- protocol-schema --write`.
 // Do not edit: regenerate with `npm run protocol:generate`. `npm run protocol:check` fails on drift.
 /** The frontend protocol version this build speaks. */
-export const UI_SCHEMA_VERSION = 37;
+export const UI_SCHEMA_VERSION = 38;
 /** The broker session protocol version the schema was generated at. */
 export const SESSION_PROTOCOL_VERSION = 40;
 /** The mismatch sentence when this frontend is the newer side. */
@@ -3326,6 +3326,14 @@ export type ReviewItem = {
      * Where it came from: the handles it cites.
      */
     readonly evidence: readonly (string)[];
+    /**
+     * What approving a memory keeps or retires beside its words and its
+     * reason (v38): what kind it is, whether it records that something
+     * isn't so, what it replaces, when it applies, and the day to check
+     * it again. Read as the list is, for a memory that waits; empty for
+     * every other item.
+     */
+    readonly fields?: readonly (ConfirmationField)[];
     /**
      * Its id.
      */

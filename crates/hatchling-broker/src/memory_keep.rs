@@ -106,6 +106,66 @@ pub enum Heard {
     /// forgotten since, or on words the model added to what they said
     /// (#873). Either way, their last message doesn't say it all.
     Earlier,
+    /// A clean chat run's, said this turn, but it would replace what the
+    /// owner approved about them, or how they want the agent to work
+    /// ([`owners_own`]).
+    Replaces,
+}
+
+/// What the broker saw of where `asked`'s words come from, asked by the
+/// run in `cell`, the chat's own when `chat`, to answer the owner's `ask`.
+///
+/// It's kept at once only when:
+/// - no paste the run was given says any of it (#794): not its words, nor
+///   why, nor when it applies, which a later run is given with them;
+/// - it's the chat's own run, in a conversation the broker saw read
+///   nothing from outside (WO-057);
+/// - the owner said its words this turn (#865): an earlier message may be
+///   what they've changed or forgotten since. With a paste in the
+///   conversation, they said why and when it applies too: those are the
+///   agent's words, and may be the paste's in others;
+/// - it doesn't record that something isn't so, which its words alone
+///   don't show.
+#[must_use]
+pub fn heard(
+    cell: &str,
+    chat: bool,
+    ask: Option<&str>,
+    asked: &crate::memory_proposal::Asked<'_>,
+) -> Heard {
+    let reasons: Vec<&str> = [asked.why, asked.how_to_apply]
+        .into_iter()
+        .flatten()
+        .filter(|reason| !reason.trim().is_empty())
+        .collect();
+    if std::iter::once(&asked.content)
+        .chain(&reasons)
+        .any(|words| crate::conversation_taint::from_paste(cell, words))
+    {
+        return Heard::Pasted;
+    }
+    if !(chat && crate::conversation_taint::clean(cell)) {
+        return Heard::Outside;
+    }
+    let said_now = |words: &str| ask.is_some_and(|ask| crate::memory_loop::supports(ask, words));
+    let reasons_said = !crate::conversation_taint::given_a_paste(cell)
+        || reasons.iter().all(|reason| said_now(reason));
+    if said_now(asked.content) && reasons_said && !asked.absence {
+        Heard::Clean
+    } else {
+        Heard::Earlier
+    }
+}
+
+/// Whether `old` is the owner's own: what they approved about them, or how
+/// they want the agent to work. Replacing it waits for them.
+pub(crate) fn owners_own(old: &hatchling_memory::MemoryItem) -> bool {
+    use hatchling_memory::MemoryKind;
+    old.approved_by_owner()
+        && matches!(
+            old.record.as_ref().and_then(|record| record.kind),
+            None | Some(MemoryKind::Owner | MemoryKind::Guidance)
+        )
 }
 
 /// Puts `content`, which task `task` asks to keep, to the owner on a card.
@@ -158,9 +218,8 @@ pub fn propose_heard(
     task: &str,
     asked: &crate::memory_proposal::Asked<'_>,
     from: ProposedIn,
-    heard: Heard,
+    mut heard: Heard,
 ) -> MemoryResult {
-    let clean = heard == Heard::Clean;
     let granted = config
         .memory
         .grants
@@ -217,11 +276,15 @@ pub fn propose_heard(
                 ),
             };
         };
+        if heard == Heard::Clean && owners_own(&old) {
+            heard = Heard::Replaces;
+        }
         proposal.supersedes = Some(crate::memory_proposal::Replaced {
             id: old.id.to_string(),
             content: old.content,
         });
     }
+    let clean = heard == Heard::Clean;
     // Words the owner said no to are never kept or queued without them:
     // the card path below tells the agent so.
     // The owner's, whether this is the broker or one of its runs.
@@ -415,6 +478,9 @@ const fn waits_because(in_chat: bool, heard: Heard) -> &'static str {
         (true, Heard::Earlier) => {
             "Your last message doesn't say all of this, so it's kept only if you approve it: check its words."
         }
+        (true, Heard::Replaces) => {
+            "It would replace something you approved, so it's kept only if you approve it."
+        }
         (true, Heard::Clean | Heard::Outside) => {
             "Asked in a conversation that read from outside, so it's kept only if you approve it."
         }
@@ -423,7 +489,7 @@ const fn waits_because(in_chat: bool, heard: Heard) -> &'static str {
         (false, Heard::Earlier) => {
             "The memory loop found it in something you said before you last changed your memory, so it's kept only if you approve it: it may be what you changed."
         }
-        (false, Heard::Clean | Heard::Outside | Heard::Pasted) => {
+        (false, Heard::Clean | Heard::Outside | Heard::Pasted | Heard::Replaces) => {
             "Asked by a scheduled or background run, so it's kept only if you approve it."
         }
     }
@@ -499,6 +565,9 @@ pub(crate) fn wait_for_review(
                     Heard::Earlier => {
                         "Your last message doesn't say all of this, so it's kept only if you approve it there: check its words."
                     }
+                    Heard::Replaces => {
+                        "It would replace something you approved, so it's kept only if you approve it there."
+                    }
                     Heard::Clean | Heard::Outside => {
                         "This conversation read from outside, so it's kept only if you approve it there."
                     }
@@ -527,6 +596,34 @@ pub(crate) fn wait_for_review(
     }
 }
 
+/// What approving `item`, a memory waiting on the owner's Review page,
+/// keeps or retires beside its words and its reason, which it says itself:
+/// read from the proposal that would be kept, with the store `key` opens.
+/// None when that can't be read: then nothing is kept ([`reviewed`]).
+pub(crate) fn waiting_fields(
+    scheduler: &crate::SchedulerConfig,
+    key: &dyn hatchling_vault::OpensStores,
+    item: &hatchling_core::ui::ReviewItem,
+) -> Vec<hatchling_core::ui::ConfirmationField> {
+    let Some(waiting) = waiting(scheduler, key, &item.item_id) else {
+        return Vec::new();
+    };
+    crate::approval_board::memory_fields(&crate::memory_proposal::Checked {
+        why: None,
+        ..waiting.proposal
+    })
+}
+
+/// The proposal the memory `id` on the Review page waits with.
+fn waiting(
+    scheduler: &crate::SchedulerConfig,
+    key: &dyn hatchling_vault::OpensStores,
+    id: &str,
+) -> Option<Waiting> {
+    let detail = crate::review_queue::detail(scheduler, key, id).ok()??;
+    serde_json::from_value(detail).ok()
+}
+
 /// Applies the owner's decision on `item`, a memory that waited on their
 /// Review page (WO-057).
 ///
@@ -539,11 +636,7 @@ pub fn reviewed(
     key: &dyn hatchling_vault::OpensStores,
     item: &hatchling_core::ui::ReviewItem,
 ) {
-    let waiting = crate::review_queue::detail(&config.scheduler, key, &item.item_id)
-        .ok()
-        .flatten()
-        .and_then(|detail| serde_json::from_value::<Waiting>(detail).ok());
-    let Some(waiting) = waiting else {
+    let Some(waiting) = waiting(&config.scheduler, key, &item.item_id) else {
         tracing::error!(item = %item.item_id, "a memory on the Review page has no proposal to keep");
         if item.state == hatchling_core::ui::ReviewState::Approved {
             board(config).tell_owner(
@@ -1061,7 +1154,7 @@ pub(crate) fn listed(
 /// The most of the owner's memories one answer holds, in bytes as it's
 /// sent. An answer goes in one frame, with room left in it for the rest of
 /// the answer (#863).
-const PAGE_BYTES: usize = 48 * 1024;
+pub(crate) const PAGE_BYTES: usize = 48 * 1024;
 const _: () = assert!(PAGE_BYTES < hatchling_core::MAX_FRAME_BYTES);
 
 /// The page of `kept` after the one that ended at the mark `after`, or the
@@ -1120,9 +1213,9 @@ fn fitted(mut kept: Kept) -> Kept {
     kept
 }
 
-/// `kept`'s size in an answer, with the comma after it.
-fn sent_bytes(kept: &Kept) -> usize {
-    serde_json::to_vec(kept).map_or(usize::MAX, |sent| sent.len().saturating_add(1))
+/// `listed`'s size in an answer, with the comma after it.
+pub(crate) fn sent_bytes(listed: &impl serde::Serialize) -> usize {
+    serde_json::to_vec(listed).map_or(usize::MAX, |sent| sent.len().saturating_add(1))
 }
 
 /// Every item a run recalls, by its listed id, `<scope>/<id>`: what the

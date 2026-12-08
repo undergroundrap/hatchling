@@ -158,7 +158,7 @@ pub use surfaces::{
 /// 37: answers too long for a frame (#863): `manage_memory`'s `list` by
 /// the page, with its `after` and its answer's `next`, and an action's
 /// refusal `too_big`.
-pub const UI_SCHEMA_VERSION: u16 = 37;
+pub const UI_SCHEMA_VERSION: u16 = 38;
 
 /// The incompatibility sentence when the frontend is newer than the
 /// backend. `{frontend}` and `{backend}` are replaced by the versions.
@@ -857,6 +857,13 @@ pub struct ReviewItem {
     /// forget. Empty for every other kind.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub candidates: Vec<TidyCandidate>,
+    /// What approving a memory keeps or retires beside its words and its
+    /// reason (v38): what kind it is, whether it records that something
+    /// isn't so, what it replaces, when it applies, and the day to check
+    /// it again. Read as the list is, for a memory that waits; empty for
+    /// every other item.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<ConfirmationField>,
 }
 
 /// A memory a tidy proposes the owner might forget (v29, WO-062).
@@ -3363,7 +3370,7 @@ mod tests {
                 &expected,
             );
         }
-        assert_eq!(UI_SCHEMA_VERSION, 37);
+        assert_eq!(UI_SCHEMA_VERSION, 38);
     }
 
     /// A batch card's items on the wire (WO-055, v15): each memory's fields

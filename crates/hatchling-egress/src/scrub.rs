@@ -182,8 +182,8 @@ pub fn scrub_text(text: &mut String, secret: &[u8]) -> bool {
 /// A string the agent decodes again is read again: a tool call's
 /// arguments, JSON written inside a string, which the agent parses for
 /// the tool. So any string that is itself JSON is read as JSON too, its
-/// strings and its keys, as deep as it goes. Each level escapes the one
-/// inside it again, so a reply within its bound holds only a few dozen.
+/// strings and its keys, [`MAX_INNER`] deep. No answer goes deeper: one
+/// that does is taken to say the secret, where nothing reads.
 ///
 /// A stream that doesn't assemble says what the agent would say of it:
 /// its error, which for an error the provider sent mid-stream is the
@@ -204,23 +204,27 @@ pub fn echoed_in_reply(body: &[u8], secret: &[u8]) -> bool {
         // setting, not the reply's say, so neither is left unread.
         let read = |reply: Result<Value, chat_stream::StreamError>| match reply {
             Ok(reply) => says(reply, &forms),
-            Err(error) => said(error.to_string(), &forms),
+            Err(error) => says(Value::String(error.to_string()), &forms),
         };
         // A Messages reply's text blocks are read joined too, and its
         // thinking: a client shows them as one answer.
         let messages = messages_stream::assemble(body);
         let joined = messages.as_ref().is_ok_and(|reply| {
-            said(blocks_joined(reply, "text"), &forms)
-                || said(blocks_joined(reply, "thinking"), &forms)
+            says(Value::String(blocks_joined(reply, "text")), &forms)
+                || says(Value::String(blocks_joined(reply, "thinking")), &forms)
         });
         // And a Responses one (slice 3), its answer's text and refusal
         // parts, its reasoning summaries and its reasoning text each joined
         // the same way.
         let responses = responses_stream::assemble(body);
         let answered = responses.as_ref().is_ok_and(|reply| {
-            said(parts_joined(reply, "message", "content"), &forms)
-                || said(parts_joined(reply, "reasoning", "summary"), &forms)
-                || said(parts_joined(reply, "reasoning", "content"), &forms)
+            [
+                ("message", "content"),
+                ("reasoning", "summary"),
+                ("reasoning", "content"),
+            ]
+            .into_iter()
+            .any(|(kind, list)| says(Value::String(parts_joined(reply, kind, list)), &forms))
         });
         // And each event whole, as JSON: what a reader that shows a stream
         // as it comes sees, whatever an assembler leaves out of the reply
@@ -295,31 +299,52 @@ fn events_say(body: &[u8], forms: &Forms) -> bool {
     found
 }
 
-/// Whether any string or key in `value` says a form of the secret.
-fn says(value: Value, forms: &Forms) -> bool {
-    match value {
-        Value::String(text) => said(text, forms),
-        Value::Array(items) => items
-            .into_iter()
-            .fold(false, |found, item| says(item, forms) | found),
-        Value::Object(fields) => fields.into_iter().fold(false, |found, (name, field)| {
-            said(name, forms) | says(field, forms) | found
-        }),
-        Value::Null | Value::Bool(_) | Value::Number(_) => false,
-    }
-}
+/// How many times over JSON written inside a string is read: a tool call's
+/// arguments are one, and a JSON file they write is two.
+const MAX_INNER: usize = 8;
 
-/// Whether `text` says a form of the secret, as it is or, when it is
-/// JSON itself, decoded again. It is taken out, wiped when dropped, and
-/// scanned on its own.
-fn said(text: String, forms: &Forms) -> bool {
-    let inner = text
-        .trim_start()
-        .starts_with(['{', '[', '"'])
-        .then(|| serde_json::from_str::<Value>(&text).ok())
-        .flatten();
-    let mut bytes = Zeroizing::new(text.into_bytes());
-    forms.scrub(&mut bytes) | inner.is_some_and(|inner| says(inner, forms))
+/// Whether any string or key in `value` says a form of the secret, as it
+/// is or, when it is JSON itself, decoded again; or is JSON written inside
+/// strings past [`MAX_INNER`]. Each string is taken out, wiped when
+/// dropped, and scanned on its own.
+///
+/// A list of what's left to read, not a call within a call: how deep a
+/// reply goes is its sender's to say, and a thread's stack isn't.
+fn says(value: Value, forms: &Forms) -> bool {
+    let mut left = vec![(value, 0_usize)];
+    let mut found = false;
+    while let Some((value, inner)) = left.pop() {
+        let text = match value {
+            Value::String(text) => text,
+            Value::Array(items) => {
+                left.extend(items.into_iter().map(|item| (item, inner)));
+                continue;
+            }
+            Value::Object(fields) => {
+                for (name, field) in fields {
+                    left.push((Value::String(name), inner));
+                    left.push((field, inner));
+                }
+                continue;
+            }
+            Value::Null | Value::Bool(_) | Value::Number(_) => continue,
+        };
+        let decoded = text
+            .trim_start()
+            .starts_with(['{', '[', '"'])
+            .then(|| serde_json::from_str::<Value>(&text).ok())
+            .flatten();
+        if let Some(decoded) = decoded {
+            if inner < MAX_INNER {
+                left.push((decoded, inner + 1));
+            } else {
+                found = true;
+            }
+        }
+        let mut bytes = Zeroizing::new(text.into_bytes());
+        found |= forms.scrub(&mut bytes);
+    }
+    found
 }
 
 /// Whether a `Content-Encoding` value leaves the body as it is, so a
@@ -660,6 +685,36 @@ mod tests {
         let mut scanned = split.to_vec();
         assert!(!scrub(&mut scanned, TOKEN));
         assert!(echoed_in_reply(split, TOKEN));
+    }
+
+    /// JSON written inside a string is read inside as many strings as
+    /// [`MAX_INNER`]; inside one more, the reply is refused unread.
+    #[test]
+    fn json_inside_strings_is_read_to_its_bound_and_refused_past_it() {
+        let inside = |levels: usize, said: &str| {
+            let mut json = format!("[\"{said}\"]");
+            for _ in 0..levels {
+                json = serde_json::json!([json]).to_string();
+            }
+            json.into_bytes()
+        };
+        for levels in 0..=MAX_INNER {
+            assert!(!echoed_in_reply(&inside(levels, "hello"), KEY), "{levels}");
+            assert!(echoed_in_reply(&inside(levels, ECHO), KEY), "{levels}");
+        }
+        assert!(echoed_in_reply(&inside(MAX_INNER + 1, "hello"), KEY));
+        // However deep it goes: written as escapes, a level inside another
+        // costs its sender little, and each is lists within lists too.
+        let (open, close) = ("[".repeat(100), "]".repeat(100));
+        let mut deep = String::from("[]");
+        while deep.len() < 1 << 20 {
+            let escaped = deep.replace('\\', "\\u005c").replace('"', "\\u0022");
+            deep = format!("{open}\"{escaped}\"{close}");
+        }
+        assert!(echoed_in_reply(deep.as_bytes(), KEY));
+        // Arrays in arrays, as deep as JSON is read, say nothing.
+        let nested = format!("{open}{close}");
+        assert!(!echoed_in_reply(nested.as_bytes(), KEY));
     }
 
     /// A chunk whose first choice has `delta`, at index 0.

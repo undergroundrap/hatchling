@@ -7962,6 +7962,13 @@
           },
           "type": "array"
         },
+        "fields": {
+          "description": "What approving a memory keeps or retires beside its words and its\nreason (v38): what kind it is, whether it records that something\nisn't so, what it replaces, when it applies, and the day to check\nit again. Read as the list is, for a memory that waits; empty for\nevery other item.",
+          "items": {
+            "$ref": "#/$defs/ConfirmationField"
+          },
+          "type": "array"
+        },
         "item_id": {
           "description": "Its id.",
           "type": "string"
@@ -18912,7 +18919,7 @@
       "frontend_newer": "frontend v{frontend} needs broker ≥ v{frontend}; broker is v{backend} — restart the broker to update"
     },
     "session_protocol": 40,
-    "ui_schema_version": 37
+    "ui_schema_version": 38
   },
   "x-roots": {
     "ActivityEvent": {

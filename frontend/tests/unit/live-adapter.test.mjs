@@ -1638,7 +1638,7 @@ test('the client: answers match their requests, a stray answer is dropped, a wai
     answer(transport, 'r2', { result: 'refused', reason: 'too_big' });
     const said = await long;
     assert.equal(said.kind, 'unknown');
-    assert.match(said.detail, /too long to send.*may have done what you asked/);
+    assert.match(said.detail, /too long to send.*it may have: check/);
     const refused = client.request('r3', action);
     answer(transport, 'r3', { result: 'refused', reason: 'unavailable' });
     assert.deepEqual(await refused, { kind: 'answered', result: { result: 'refused', reason: 'unavailable' } });

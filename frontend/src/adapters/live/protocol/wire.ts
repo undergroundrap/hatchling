@@ -4031,6 +4031,12 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                 },
                 "type": "array"
             },
+            "fields": {
+                "items": {
+                    "$ref": "#/$defs/ConfirmationField"
+                },
+                "type": "array"
+            },
             "item_id": {
                 "type": "string"
             },

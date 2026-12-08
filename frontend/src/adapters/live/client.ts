@@ -43,6 +43,8 @@ export type Reply = {
 } | {
     readonly kind: 'unknown';
     readonly detail: string;
+    /** The answer was too long to send. */
+    readonly tooLong?: true;
 };
 const CONNECTING: ConnectionState = { kind: 'reconnecting', detail: 'Connecting to Hatchling…' };
 const READY: ConnectionState = { kind: 'ready', detail: '' };
@@ -54,7 +56,7 @@ const READY: ConnectionState = { kind: 'ready', detail: '' };
 const NOT_LET_IN = 'Hatchling didn’t let the app in. If it restarted, this address’s key no longer works: run `hatchling-host url` and open the address it prints, or on Windows, open Hatchling from the Start menu. If it isn’t running on Linux, start it: `sudo systemctl start hatchling`.';
 const UNREADABLE = 'Hatchling sent a message this version of the app cannot read, so the app disconnected rather than miss it. Reload the app, or restart the broker, so both are the same version.';
 const REPEATED = 'Hatchling repeated its handshake in the middle of the session, so the app disconnected.';
-const TOO_BIG = 'Hatchling’s answer was too long to send here. It may have done what you asked: check before you try again.';
+const TOO_BIG = 'Hatchling’s answer was too long to send here. If you asked it to change something, it may have: check before you try again.';
 const UNANSWERED = 'The connection closed before Hatchling answered. It may still have been received.';
 const NOT_CONNECTED = 'The app is not connected to Hatchling, so nothing was sent.';
 const LOCKED = 'In a terminal on this machine, run: sudo hatchling-broker unlock. Then, as yourself, run: hatchling-host url, and open the address it gives. On Windows, open Hatchling from the Start menu.';
@@ -63,7 +65,7 @@ function reply(result: UiActionResult): Reply {
     if (result.result !== 'refused')
         return { kind: 'answered', result };
     if (result.reason === 'too_big')
-        return { kind: 'unknown', detail: TOO_BIG };
+        return { kind: 'unknown', detail: TOO_BIG, tooLong: true };
     return { kind: 'answered', result: { result: 'refused', reason: result.reason } };
 }
 /** What Hatchling's host says of the vault: nothing, on a page it didn't serve. */

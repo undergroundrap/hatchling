@@ -547,7 +547,12 @@ fn proposal_of(
         crate::memory_proposal::check(asked, facts.now).map_err(|unfit| match unfit {
             Unfit::Words | Unfit::Said(_) | Unfit::Dated(_) => Dropped::Unfit,
         })?;
-    if (facts.holds_secret)(&proposal.content) {
+    if [&proposal.why, &proposal.how_to_apply]
+        .into_iter()
+        .flatten()
+        .chain(std::iter::once(&proposal.content))
+        .any(|words| (facts.holds_secret)(words))
+    {
         return Err(Dropped::Secret);
     }
     if (facts.refused)(&proposal) {
@@ -634,9 +639,7 @@ fn judge_correct(
         id: old.id.to_string(),
         content: old.content.clone(),
     });
-    let owners_own = old.approved_by_owner()
-        && matches!(kind, None | Some(MemoryKind::Owner | MemoryKind::Guidance));
-    let verdict = if owners_own {
+    let verdict = if crate::memory_keep::owners_own(old) {
         Verdict::Wait(Waits::OwnersOwn)
     } else if facts.tainted {
         Verdict::Wait(Waits::ReadFromOutside)
@@ -662,13 +665,25 @@ fn judge_keep(
     if !quotes_the_owner(cites, snapshot) {
         return (Verdict::Drop(Dropped::NotTheOwners), None);
     }
-    if !supports(&owners_quotes(cites, snapshot), asked.content) {
+    let quoted = owners_quotes(cites, snapshot);
+    if !supports(&quoted, asked.content) {
         return (Verdict::Drop(Dropped::Unsupported), None);
     }
-    let proposal = match proposal_of(asked, facts) {
+    let mut proposal = match proposal_of(asked, facts) {
         Ok(proposal) => proposal,
         Err(dropped) => return (Verdict::Drop(dropped), None),
     };
+    // Why, and when it applies, are the loop's words. Where a paste was
+    // read with the owner's, they're kept only as the owner said them: a
+    // later run is given them too.
+    if snapshot
+        .records()
+        .any(|record| record.origin == Origin::Outside)
+    {
+        for reason in [&mut proposal.why, &mut proposal.how_to_apply] {
+            *reason = reason.take().filter(|words| supports(&quoted, words));
+        }
+    }
     // A memory that says it, word for word or in other words (#851).
     if facts.given.memories.values().any(|(_, item)| {
         item.content.trim() == proposal.content || says_already(&item.content, &proposal.content)

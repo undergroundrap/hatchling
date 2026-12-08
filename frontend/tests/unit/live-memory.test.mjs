@@ -182,11 +182,12 @@ test('a long list is read by the page, and shown only once every page is read (#
     assert.deepEqual(ids(), []);
 });
 test('a list being read when another is asked for is left to the later one (#863)', async () => {
-    const { live } = surface([memory({ result: 'listed', kept: [kept('user/old', 'Old')], next: '3/user/old' }), listed(kept('user/new', 'New')), listed(kept('user/gone', 'Gone'))]);
+    const { client, live } = surface([memory({ result: 'listed', kept: [kept('user/old', 'Old')], next: '3/user/old' }), listed(kept('user/new', 'New'))]);
     const earlier = live.refresh();
     const later = live.refresh();
     await Promise.all([earlier, later]);
     assert.deepEqual(live.entries().map(entry => entry.id), ['user/new']);
+    assert.deepEqual(client.sent.map(action => action.op), [{ op: 'list' }, { op: 'list' }], 'the earlier one’s next page isn’t asked for');
 });
 test('forgetting reads the list again, and every answer is said', async () => {
     const { client, live } = surface([memory({ result: 'forgotten' }), listed()]);
@@ -375,6 +376,12 @@ test('the newest memory\'s day is the cover\'s date: none when nothing is kept, 
     assert.equal(live.newest(), 'Nov 3, 2026');
     await live.refresh();
     assert.equal(live.newest(), null);
+});
+test('a document too long to send is said as that, and any other answer lost isn’t', async () => {
+    const { live } = surface([{ kind: 'unknown', detail: 'Too long.', tooLong: true }, { kind: 'unknown', detail: 'Lost.' }]);
+    assert.deepEqual(await live.readDocument(), { kind: 'too_long' });
+    assert.deepEqual(live.memoryDocument(), { kind: 'too_long' });
+    assert.deepEqual(await live.readDocument(), { kind: 'failed' });
 });
 test('a change answered with the document is said as unexpected', async () => {
     const { live } = surface([memory({ result: 'document', text: '# Memory\n', version: 'v' })]);

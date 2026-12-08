@@ -3,6 +3,7 @@
 // owner approves or rejects. Never a Command: no Command decides one, so
 // nothing but the owner's own click on the page can.
 import type { CommandResult } from '../protocol/models.js';
+import type { ReviewField } from './task-approvals.js';
 /** One proposal, as the page shows it. */
 export interface ReviewEntry {
     readonly id: string;
@@ -21,6 +22,8 @@ export interface ReviewEntry {
     readonly atOnce: boolean;
     /** A tidy's memories (WO-062), each kept or forgotten by the owner: empty for any other kind. */
     readonly candidates: readonly TidyEntry[];
+    /** What approving a memory keeps or retires beside its words and its reason: empty for anything else. */
+    readonly fields: readonly ReviewField[];
 }
 /** One memory a tidy proposes the owner might forget, as the page shows it. */
 export interface TidyEntry {

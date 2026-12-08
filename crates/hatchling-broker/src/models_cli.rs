@@ -152,7 +152,7 @@ fn asked(server: &ModelServer) -> Vec<String> {
         .map_or_else(|| String::from("its server"), plain);
     vec![
         format!(
-            "From your next message, what you say to Hatchling, what you've already said in this conversation, and what it remembers and reads for you go to {endpoint} for {model} to answer."
+            "From now on, what you say to Hatchling, what you've already said to it, and what it remembers and reads for you go to {endpoint} for {model} to answer."
         ),
         String::from(
             "Hatchling keeps your conversation, memory, goals and schedules either way. A model you chose on the server in use is forgotten.",

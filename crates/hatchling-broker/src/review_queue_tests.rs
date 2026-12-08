@@ -280,3 +280,56 @@ fn what_cant_be_kept_whole_is_refused_and_the_index_fits() {
     let ids = vec!["f".repeat(64); MAX_ITEMS];
     assert!(serde_json::to_vec(&ids).unwrap().len() <= hatchling_core::MAX_SECRET_BYTES);
 }
+
+/// #863: the list an answer holds is what fits in it: those waiting before
+/// those decided, the longest waiting first. In order, the newest first.
+#[test]
+fn a_long_list_is_what_an_answer_holds_the_waiting_first() {
+    let item = |at: usize, state: ReviewState| ReviewItem {
+        item_id: at.to_string(),
+        proposed_by: String::from("memory"),
+        kind: ReviewKind::Replace,
+        target: None,
+        change: "x".repeat(8 * 1024),
+        why: String::new(),
+        evidence: Vec::new(),
+        proposed_at: String::new(),
+        state,
+        decided_at: None,
+        candidates: Vec::new(),
+        fields: Vec::new(),
+    };
+    // The newest first: even ones wait.
+    let items = |count: usize| -> Vec<ReviewItem> {
+        (0..count)
+            .map(|at| {
+                item(
+                    at,
+                    if at % 2 == 0 {
+                        ReviewState::Waiting
+                    } else {
+                        ReviewState::Rejected
+                    },
+                )
+            })
+            .collect()
+    };
+    let ids = |items: Vec<ReviewItem>| -> Vec<String> {
+        page(items).into_iter().map(|item| item.item_id).collect()
+    };
+    assert_eq!(ids(items(5)), ["0", "1", "2", "3", "4"]);
+    // Five fit: three waiting, then the two newest decided.
+    assert_eq!(ids(items(6)), ["0", "1", "2", "3", "4"]);
+    // Seven wait: the five that have waited longest.
+    assert_eq!(ids(items(13)), ["4", "6", "8", "10", "12"]);
+    // As many as fit exactly: one byte more, and one fewer.
+    let one = crate::memory_keep::sent_bytes(&item(1, ReviewState::Waiting));
+    let mut full: Vec<ReviewItem> = (0..5).map(|at| item(at, ReviewState::Waiting)).collect();
+    let spare = crate::memory_keep::PAGE_BYTES - 5 * one;
+    full.push(item(5, ReviewState::Waiting));
+    let last = full.last_mut().unwrap();
+    last.change = "x".repeat(spare - (one - 8 * 1024));
+    assert_eq!(page(full.clone()).len(), 6);
+    full.last_mut().unwrap().change.push('x');
+    assert_eq!(page(full).len(), 5);
+}

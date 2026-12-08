@@ -640,7 +640,7 @@ A model vendor's API can fetch on the caller's behalf: an image or a document na
 
 **What's refused, anywhere in the body:**
 
-- **Content by URL:** a block whose `type` is `url`, or an `image_url`, `file_url`, `audio_url`, `video_url` or `document_url` naming anything but a `data:` URI. Content sent inline passes.
+- **Content by URL:** a block whose `type` is `url`, or an `image_url`, `file_url`, `audio_url`, `video_url` or `document_url` naming anything but a `data:` URI, or a `file_data` or `input_audio` that's an address rather than the content. Content sent inline passes.
 - **A tool the vendor runs:** any tool whose `type` isn't one the caller runs itself. Allowed: no `type` (Anthropic's own tool definitions), `function`, `custom`, `local_shell`, and the `bash_`, `text_editor_`, `computer_` and `memory_` families. Anything else, including a type no vendor had shipped when the list was written, is refused until it's reviewed and listed.
 - **A remote tool server or the vendor's own search:** `mcp_servers`, `web_search_options`, a `plugins` list, a stored prompt (`prompt` with an `id`, which can carry tools set on the vendor's side), or a model named with `:online`.
 
