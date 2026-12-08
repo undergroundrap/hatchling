@@ -907,7 +907,11 @@ pub fn handle_kept_op(config: &Config, op: &KeptOp) -> KeptResult {
         }
         // The memory loop's are answered with the schedule store's key
         // (`memory_loop_report::handle`), which this has no way to open.
-        KeptOp::Loop | KeptOp::SetLoop { .. } | KeptOp::RunLoop | KeptOp::SaveDocument { .. } => {
+        KeptOp::Loop
+        | KeptOp::SetLoop { .. }
+        | KeptOp::SetLoopReads { .. }
+        | KeptOp::RunLoop
+        | KeptOp::SaveDocument { .. } => {
             tracing::error!("the memory loop was asked about without the schedule store's key");
             return KeptResult::Failed;
         }
@@ -931,6 +935,7 @@ pub fn handle_kept_op(config: &Config, op: &KeptOp) -> KeptResult {
         | KeptOp::SetMode { .. }
         | KeptOp::Loop
         | KeptOp::SetLoop { .. }
+        | KeptOp::SetLoopReads { .. }
         | KeptOp::RunLoop
         | KeptOp::SaveDocument { .. }
         | KeptOp::Usage => KeptResult::Failed,

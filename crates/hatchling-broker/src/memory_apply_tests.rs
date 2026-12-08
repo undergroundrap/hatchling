@@ -409,20 +409,69 @@ fn with_no_store_every_write_fails_and_drops_stay_drops() {
 
 #[test]
 fn the_loop_reads_only_what_is_new_and_all_when_numbers_start_again() {
-    let numbered = |numbers: &[u64]| numbers.iter().map(|n| (*n, ())).collect::<Vec<_>>();
-    let numbers = |read: Vec<(u64, ())>| read.into_iter().map(|(n, ())| n).collect::<Vec<_>>();
-    assert_eq!(numbers(unread(numbered(&[3, 4, 5]), None)), [3, 4, 5]);
-    assert_eq!(numbers(unread(numbered(&[3, 4, 5, 6, 7]), Some(5))), [6, 7]);
-    assert_eq!(
-        numbers(unread(numbered(&[3, 4, 5]), Some(5))),
-        Vec::<u64>::new()
-    );
-    assert_eq!(
-        numbers(unread(numbered(&[0, 1]), Some(5))),
-        [0, 1],
-        "a cleared store"
-    );
-    assert_eq!(numbers(unread(numbered(&[]), Some(5))), Vec::<u64>::new());
+    let unread = |numbers: &[u64], read_to, waiting: &[u64]| {
+        let exchanges: Vec<_> = numbers.iter().map(|n| (*n, ())).collect();
+        LoopState {
+            read_to,
+            waiting: waiting.to_vec(),
+            ..LoopState::default()
+        }
+        .of(&exchanges)
+        .unread(exchanges)
+        .into_iter()
+        .map(|(n, ())| n)
+        .collect::<Vec<_>>()
+    };
+    let none = Vec::<u64>::new();
+    assert_eq!(unread(&[3, 4, 5], None, &[]), [3, 4, 5]);
+    assert_eq!(unread(&[3, 4, 5, 6, 7], Some(5), &[]), [6, 7]);
+    assert_eq!(unread(&[3, 4, 5], Some(5), &[]), none);
+    assert_eq!(unread(&[0, 1], Some(5), &[]), [0, 1], "a cleared store");
+    assert_eq!(unread(&[], Some(5), &[]), none);
+    // Those it passed over are still to read (#806).
+    assert_eq!(unread(&[3, 4, 5, 6], Some(5), &[2, 4]), [4, 6]);
+    assert_eq!(unread(&[3, 4, 5], Some(5), &[3]), [3]);
+    assert_eq!(unread(&[3], Some(5), &[3]), [3], "all that's left");
+    let left = LoopState {
+        read_to: Some(5),
+        waiting: vec![3],
+        ..LoopState::default()
+    };
+    assert_eq!(left.clone().of(&[(3, ())]), left, "not a cleared store");
+}
+
+/// #806: what a run passed over waits, and a later one that can reads it.
+#[test]
+fn what_the_loop_may_not_read_waits() {
+    let state = |read_to, waiting: &[u64]| LoopState {
+        read_to,
+        waiting: waiting.to_vec(),
+        ..LoopState::default()
+    };
+    let none = || Vec::<u64>::new();
+    let start = state(None, &[]);
+    // 1 and 3 went elsewhere; it read 0 and 2, and 4 is for its next run.
+    let unread = [(0, true), (1, false), (2, true), (3, false), (4, true)];
+    assert_eq!(start.having_read(Some(2), &unread), (Some(2), vec![1]));
+    assert_eq!(start.having_read(Some(4), &unread), (Some(4), vec![1, 3]));
+    // Nothing it could read: nothing is passed over.
+    assert_eq!(start.having_read(None, &[(0, false)]), (None, none()));
+    let waits = state(Some(4), &[1, 3]);
+    assert_eq!(waits.having_read(None, &unread), (Some(4), vec![1, 3]));
+    // A run that can, reads them: the oldest first.
+    let now = [(1, true), (3, true), (5, true)];
+    assert_eq!(waits.having_read(Some(1), &now), (Some(4), vec![3]));
+    assert_eq!(waits.having_read(Some(3), &now), (Some(4), none()));
+    assert_eq!(waits.having_read(Some(5), &now), (Some(5), none()));
+    // One let go meanwhile isn't waited for.
+    let gone = [(3, false), (5, true)];
+    assert_eq!(waits.having_read(Some(5), &gone), (Some(5), vec![3]));
+    // A window skipped passes over what it couldn't read too.
+    let mut refused = state(Some(4), &[1]);
+    for _ in 0..MAX_FAILED_RUNS {
+        refused = after_refused(&refused, Some(6), &[(1, false), (5, false), (6, true)], 9);
+    }
+    assert_eq!((refused.read_to, refused.waiting), (Some(6), vec![1, 5]));
 }
 
 #[test]
@@ -431,6 +480,7 @@ fn the_loops_state_is_kept_sealed_and_none_without_a_store() {
     let fresh = state(&config.scheduler, &key).unwrap();
     let kept = LoopState {
         read_to: Some(7),
+        waiting: vec![2, 5],
         last_run: Some(1_795_000_000),
         applied: Applied {
             merged: 1,
@@ -439,6 +489,7 @@ fn the_loops_state_is_kept_sealed_and_none_without_a_store() {
         },
         failing: Some(Failing {
             from: Some(3),
+            first: Some(4),
             runs: 2,
         }),
         skipped: vec![Skipped {
@@ -557,26 +608,20 @@ fn a_run_is_read_again_only_when_it_wrote_nothing_and_a_write_failed() {
         stale: 1,
         ..Applied::default()
     };
-    assert_eq!(read_after(Some(7), Some(3), &wrote), Some(7));
+    assert_eq!(counted_read(Some(7), &wrote), Some(7));
+    assert_eq!(counted_read(None, &wrote), None, "nothing new read");
     assert_eq!(
-        read_after(None, Some(3), &wrote),
-        Some(3),
-        "nothing new read"
-    );
-    assert_eq!(read_after(None, None, &wrote), None);
-    assert_eq!(
-        read_after(Some(7), Some(3), &stale),
+        counted_read(Some(7), &stale),
         Some(7),
         "the owner's change wins"
     );
     assert_eq!(
-        read_after(Some(7), Some(3), &wrote_and_failed),
+        counted_read(Some(7), &wrote_and_failed),
         Some(7),
         "never written twice"
     );
-    assert_eq!(read_after(Some(7), Some(3), &only_failed), Some(3));
-    assert_eq!(read_after(Some(7), None, &only_failed), None);
-    assert_eq!(read_after(Some(7), Some(3), &Applied::default()), Some(7));
+    assert_eq!(counted_read(Some(7), &only_failed), None);
+    assert_eq!(counted_read(Some(7), &Applied::default()), Some(7));
     let all = Applied {
         merged: 1,
         corrected: 1,
@@ -600,14 +645,15 @@ fn a_window_refused_too_often_is_skipped() {
         read_to: Some(4),
         ..LoopState::default()
     };
-    let once = after_refused(&start, Some(9), 100);
-    let twice = after_refused(&once, Some(9), 200);
-    let skipped = after_refused(&twice, Some(9), 300);
+    let once = after_refused(&start, Some(9), &[], 100);
+    let twice = after_refused(&once, Some(9), &[], 200);
+    let skipped = after_refused(&twice, Some(9), &[], 300);
     assert_eq!(
         (once.failing, once.read_to),
         (
             Some(Failing {
                 from: Some(4),
+                first: None,
                 runs: 1
             }),
             Some(4)
@@ -631,14 +677,32 @@ fn a_window_refused_too_often_is_skipped() {
         ..twice.clone()
     };
     assert_eq!(
-        after_refused(&moved, Some(12), 400).failing,
+        after_refused(&moved, Some(12), &[], 400).failing,
         Some(Failing {
             from: Some(9),
+            first: None,
             runs: 1
         })
     );
+    // So does one that starts elsewhere, from the same place: what waited
+    // is never skipped for what was read without it (#806).
+    let without = [(5, false), (6, true)];
+    let once = after_refused(&start, Some(6), &without, 100);
+    let again = after_refused(&once, Some(6), &without, 200);
+    let with = after_refused(&again, Some(6), &[(5, true), (6, true)], 300);
+    assert_eq!(with.read_to, Some(4));
+    assert_eq!(
+        with.failing,
+        Some(Failing {
+            from: Some(4),
+            first: Some(5),
+            runs: 1
+        })
+    );
+    let skipped = after_refused(&again, Some(6), &without, 300);
+    assert_eq!((skipped.read_to, skipped.waiting), (Some(6), vec![5]));
     // With no exchange read, nothing is skipped: only counted.
-    let none = after_refused(&twice, None, 300);
+    let none = after_refused(&twice, None, &[], 300);
     assert_eq!((none.read_to, none.skipped.len()), (Some(4), 0));
     assert_eq!(none.failing.map(|failing| failing.runs), Some(3));
 }
@@ -650,7 +714,7 @@ fn the_windows_skipped_are_bounded() {
     let mut state = LoopState::default();
     for at in 0..=u64::try_from(MAX_SKIPPED).unwrap() {
         for _ in 0..MAX_FAILED_RUNS {
-            state = after_refused(&state, Some(at), at);
+            state = after_refused(&state, Some(at), &[], at);
         }
     }
     assert_eq!(state.skipped.len(), MAX_SKIPPED);

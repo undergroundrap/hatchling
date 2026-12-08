@@ -56,6 +56,20 @@ export function loopSaid(report: LoopReport, now: number): string {
     // needed changing" (#857).
     return `${lead}Tidied ${since(last, now)}: ${did.length === 0 ? 'nothing changed' : did.join(', ')}.`;
 }
+/** A model server's `host:port` as the page names it: its host, and its port when that says more. */
+export function serverNamed(server: string): string {
+    return server.replace(/:443$/, '');
+}
+/** The messages the memory loop passes over (#806), in the page's words: null when none. */
+export function elsewhereSaid(report: LoopReport): string | null {
+    const count = report.elsewhere ?? 0;
+    if (count === 0)
+        return null;
+    const here = report.server ? serverNamed(report.server) : 'the model in use';
+    return count === 1
+        ? `It hasn’t read 1 message. As far as Hatchling knows, you didn’t send it to ${here}, so the memory loop doesn’t either. It’s read once you switch back to where you sent it, or to a model on this computer.`
+        : `It hasn’t read ${count} messages. As far as Hatchling knows, you didn’t send them to ${here}, so the memory loop doesn’t either. They’re read once you switch back to where you sent them, or to a model on this computer.`;
+}
 const SAID: Readonly<Record<Exclude<KeptResult['result'], 'listed' | 'forgotten' | 'confirmed' | 'mode' | 'loop' | 'document' | 'would_save' | 'saved' | 'changed_since' | 'not_saved' | 'usage'>, string>> = {
     not_found: 'That was no longer kept.',
     off: 'Hatchling keeps no memory on this install: its configuration doesn’t give it a place (HATCHLING_MEMORY_DIR).',
@@ -285,6 +299,17 @@ export class LiveMemory implements MemoryDetailsPort {
         this.#changed();
         return { ok: true, message: outcome.report.on ? LOOP_SET.on : LOOP_SET.off };
     }
+    async setLoopReads(server: string, on: boolean): Promise<CommandResult> {
+        const outcome = await this.#change({ op: 'set_loop_reads', server, on });
+        if (typeof outcome === 'string')
+            return { ok: false, message: outcome };
+        if (outcome.result !== 'loop')
+            return { ok: false, message: this.#says(outcome) };
+        this.#loop = this.#loopOf(outcome.report);
+        this.#changed();
+        const name = serverNamed(server);
+        return { ok: true, message: on ? `From its next run, the memory loop may send all your messages to ${name}.` : `From its next run, the memory loop sends ${name} only the messages you sent it.` };
+    }
     async runLoop(): Promise<CommandResult> {
         const outcome = await this.#change({ op: 'run_loop' });
         if (typeof outcome === 'string')
@@ -336,7 +361,11 @@ export class LiveMemory implements MemoryDetailsPort {
     }
     /** The memory loop's report, in the page's words. */
     #loopOf(report: LoopReport): MemoryLoopView {
-        return { kind: 'read', on: report.on, said: loopSaid(report, this.#now()) };
+        const elsewhere = elsewhereSaid(report);
+        const server = report.server ?? null;
+        const on = report.reads_all === true;
+        const reads = server !== null && (on || elsewhere !== null) ? { server, name: serverNamed(server), on } : null;
+        return { kind: 'read', on: report.on, said: loopSaid(report, this.#now()), elsewhere, reads };
     }
     /** What the memory loop last did, as the broker says it (WO-058). */
     async #readLoop(): Promise<void> {

@@ -839,6 +839,8 @@ fn memory_seat_with(
     let mut config = config(&base, &[]);
     config.scheduler.conversation = base.join("conversation");
     config.memory.root = base.join("memory");
+    // On this machine: it may read every message (#806).
+    config.scheduler.model_endpoint = Some(String::from("http://localhost:11434/v1"));
     // The broker publishes the memory store's keys as it starts: this
     // process does, as the first test to ask.
     hatchling_broker::held_keys::publish(Box::new(MasterKey::generate().unwrap()));
@@ -851,7 +853,7 @@ fn memory_seat_with(
             assistant: String::from("Noted."),
         }],
     };
-    assert!(store.keep_if(|| true, &said, None, None).unwrap());
+    assert!(store.keep_if(|| true, &said, None, None, None).unwrap());
     let now = i64::try_from(
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1017,6 +1019,8 @@ fn seat_broker(name: &str, owner: &str) -> (common::TestDir, Config, MasterKey) 
     let mut config = config(&base, &[]);
     config.scheduler.conversation = base.join("conversation");
     config.memory.root = base.join("memory");
+    // On this machine: it may read every message (#806).
+    config.scheduler.model_endpoint = Some(String::from("http://localhost:11434/v1"));
     hatchling_broker::held_keys::publish(Box::new(MasterKey::generate().unwrap()));
     let key = MasterKey::generate().unwrap();
     let store = hatchling_broker::conversation_store::ConversationStore::of(&config, &key).unwrap();
@@ -1027,7 +1031,7 @@ fn seat_broker(name: &str, owner: &str) -> (common::TestDir, Config, MasterKey) 
             assistant: String::from("Noted."),
         }],
     };
-    assert!(store.keep_if(|| true, &said, None, None).unwrap());
+    assert!(store.keep_if(|| true, &said, None, None, None).unwrap());
     (base, config, key)
 }
 
@@ -1200,7 +1204,7 @@ fn a_memory_window_refused_too_often_is_skipped() {
                 earlier: Vec::new(),
                 exchanges: vec![exchange(said), exchange("My dog is called Rook.")],
             };
-            assert!(store.keep_if(|| true, &next, None, None).unwrap());
+            assert!(store.keep_if(|| true, &next, None, None, None).unwrap());
             let applied = std::thread::scope(|scope| {
                 let launcher = MemoryLauncher::new(
                     CellLauncher::new(scope, &config, &key, env(&config, RUN_DEADLINE)),
@@ -1306,7 +1310,6 @@ fn a_seat_reaches_its_model_and_nothing_else() {
     for (granted, ran) in [(true, Outcome::Done), (false, Outcome::Failed)] {
         let (_base, mut config, key) =
             seat_broker(&format!("memory-seat-reach-{granted}"), "reach");
-        config.scheduler.model_endpoint = Some(String::from("http://localhost:11434/v1"));
         config.egress.allowlist =
             hatchling_broker::EgressAllowlist::new("internal:localhost:11434");
         if granted {

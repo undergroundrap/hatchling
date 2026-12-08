@@ -288,14 +288,16 @@ pub enum Step {
 pub trait Keeps {
     /// Keeps `kept`, the conversation `sent_in` as the chat holds it once
     /// its newest exchange, the last of `kept.exchanges` if any, is kept,
-    /// with the cell id of the `run` that answered it (WO-043), and the
-    /// broker's `record` of that run (WO-053).
+    /// with the cell id of the `run` that answered it (WO-043), the
+    /// broker's `record` of that run (WO-053), and the model `server` it
+    /// went to (#806).
     fn keep(
         &self,
         sent_in: u64,
         kept: &Conversation,
         run: Option<&str>,
         record: Option<&RunRecord>,
+        server: Option<&str>,
     );
 
     /// Keeps that the conversation `sent_in` read from outside (WO-057),
@@ -305,7 +307,15 @@ pub trait Keeps {
 
 /// Nowhere: the conversation lives in the broker's memory alone.
 impl Keeps for () {
-    fn keep(&self, _: u64, _: &Conversation, _: Option<&str>, _: Option<&RunRecord>) {}
+    fn keep(
+        &self,
+        _: u64,
+        _: &Conversation,
+        _: Option<&str>,
+        _: Option<&RunRecord>,
+        _: Option<&str>,
+    ) {
+    }
 
     fn taint(&self, _: u64) {}
 }
@@ -317,9 +327,10 @@ impl<K: Keeps> Keeps for Option<K> {
         kept: &Conversation,
         run: Option<&str>,
         record: Option<&RunRecord>,
+        server: Option<&str>,
     ) {
         if let Some(keeps) = self {
-            keeps.keep(sent_in, kept, run, record);
+            keeps.keep(sent_in, kept, run, record, server);
         }
     }
 
@@ -609,6 +620,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
         answer: String,
         run: Option<&str>,
         record: Option<&RunRecord>,
+        server: Option<&str>,
     ) -> Compacted {
         let bounds = self.bounds();
         let compacted = self.kept.push(
@@ -618,7 +630,8 @@ impl<R: Run, K: Keeps> Chat<R, K> {
             },
             &bounds,
         );
-        self.keeps.keep(self.conversation, &self.kept, run, record);
+        self.keeps
+            .keep(self.conversation, &self.kept, run, record, server);
         compacted
     }
 
@@ -707,6 +720,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
             };
             let ending = run.ending();
             let cell = run.cell_id();
+            let server = run.server();
             let Some((_, user, sent_in, given)) = self.running.take() else {
                 return Step::Idle;
             };
@@ -762,7 +776,13 @@ impl<R: Run, K: Keeps> Chat<R, K> {
                     if shown && current {
                         let run = cell.clone();
                         self.ended(spent, cell, &user, &answer, sent_in);
-                        let compacted = self.keep(user, answer, run.as_deref(), record.as_ref());
+                        let compacted = self.keep(
+                            user,
+                            answer,
+                            run.as_deref(),
+                            record.as_ref(),
+                            server.as_deref(),
+                        );
                         if spent {
                             self.carry(record);
                         } else {
@@ -1081,6 +1101,10 @@ mod tests {
         fn cell_id(&self) -> Option<String> {
             Some(String::from("run-scripted"))
         }
+
+        fn server(&self) -> Option<String> {
+            Some(String::from("scripted:443"))
+        }
     }
 
     /// Records each request, and starts a run with the next outcome.
@@ -1363,6 +1387,7 @@ mod tests {
         RefCell<Vec<(u64, Conversation)>>,
         RefCell<Vec<Option<String>>>,
         RefCell<Vec<u64>>,
+        RefCell<Vec<Option<String>>>,
     );
 
     impl Keeps for &Recorded {
@@ -1372,7 +1397,9 @@ mod tests {
             kept: &Conversation,
             run: Option<&str>,
             _record: Option<&RunRecord>,
+            server: Option<&str>,
         ) {
+            self.3.borrow_mut().push(server.map(str::to_owned));
             self.0.borrow_mut().push((sent_in, kept.clone()));
             self.1.borrow_mut().push(run.map(str::to_owned));
         }
@@ -1455,6 +1482,9 @@ mod tests {
             exchanges: Vec::new(),
         };
         assert_eq!(*recorded.0.borrow(), [(2, after_q1), (2, after_q3.clone())]);
+        // Each kept with the server it went to (#806).
+        let server = Some(String::from("scripted:443"));
+        assert_eq!(*recorded.3.borrow(), [server.clone(), server]);
         // Each kept with the run that answered it (WO-043).
         assert_eq!(
             *recorded.1.borrow(),
@@ -1479,8 +1509,8 @@ mod tests {
         assert_eq!(given, Some((Vec::new(), Vec::new())));
         assert!(chat.earlier().is_empty());
         // Given no store, nothing is kept beyond memory.
-        None::<&Recorded>.keep(5, &after_q3, None, None);
-        Some(&recorded).keep(5, &after_q3, None, None);
+        None::<&Recorded>.keep(5, &after_q3, None, None, None);
+        Some(&recorded).keep(5, &after_q3, None, None, None);
         assert_eq!(recorded.0.borrow().len(), 3);
     }
 

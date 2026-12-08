@@ -33,6 +33,10 @@
 //! exchanges, for the owner's report ([`after_refused`]). A run that handed
 //! nothing back, or whose cell failed, never counts: a model that's down
 //! isn't the window's doing, and skipping would lose what the owner said.
+//!
+//! **What it may not read waits** (#806): an exchange that went to another
+//! model server than the loop's own ([`crate::background_reads`]) is passed
+//! over, and kept in the state's `waiting` until a run may read it.
 
 use hatchling_core::memory_loop::LoopClaim;
 use hatchling_core::seat::{Handle, Snapshot};
@@ -81,11 +85,15 @@ pub const MAX_FAILED_RUNS: u32 = 3;
 pub const MAX_SKIPPED: usize = 16;
 
 /// Runs in a row whose output was refused for the window read after
-/// `from`, the last exchange read before it.
+/// `from`, the last exchange read before it, starting at `first`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Failing {
     /// The last exchange read before the window: none for the first.
     pub from: Option<u64>,
+    /// The window's own first exchange: none when it has none. Those the
+    /// run couldn't read (#806) aren't its.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first: Option<u64>,
     /// How many runs in a row.
     pub runs: u32,
 }
@@ -107,6 +115,9 @@ pub struct LoopState {
     /// The number of the last exchange it read.
     #[serde(default)]
     pub read_to: Option<u64>,
+    /// The exchanges up to there it passed over, and hasn't read (#806).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waiting: Vec<u64>,
     /// When its last run that applied ended, Unix seconds.
     #[serde(default)]
     pub last_run: Option<u64>,
@@ -121,17 +132,80 @@ pub struct LoopState {
     pub skipped: Vec<Skipped>,
 }
 
+/// An exchange the loop hadn't read as a run started: its number, and
+/// whether that run could read it (#806).
+pub type Unread = (u64, bool);
+
+impl LoopState {
+    /// As it is for `exchanges`, all there are: from the start when their
+    /// numbers start again below the last it read, as a store that was
+    /// cleared does, and the newest isn't one it passed over.
+    #[must_use]
+    pub fn of<T>(self, exchanges: &[(u64, T)]) -> Self {
+        let again = exchanges.last().is_some_and(|(newest, _)| {
+            Some(*newest) < self.read_to && !self.waiting.contains(newest)
+        });
+        if again {
+            Self {
+                read_to: None,
+                waiting: Vec::new(),
+                ..self
+            }
+        } else {
+            self
+        }
+    }
+
+    /// The `exchanges` the loop hasn't read: those after the last it did,
+    /// and those it passed over.
+    #[must_use]
+    pub fn unread<T>(&self, exchanges: Vec<(u64, T)>) -> Vec<(u64, T)> {
+        let unread = |number| Some(number) > self.read_to || self.waiting.contains(&number);
+        exchanges
+            .into_iter()
+            .filter(|(number, _)| unread(*number))
+            .collect()
+    }
+
+    /// Its last exchange read and those passed over, after a run that read
+    /// those of `unread` it could, up to `read`: none when it read none.
+    #[must_use]
+    pub fn having_read(&self, read: Option<u64>, unread: &[Unread]) -> (Option<u64>, Vec<u64>) {
+        let Some(read) = read else {
+            return (self.read_to, self.waiting.clone());
+        };
+        // One passed over before is older than the last read.
+        let read_to = Some(read).max(self.read_to);
+        let waiting = unread
+            .iter()
+            .filter(|(number, could)| Some(*number) <= read_to && !(*could && *number <= read))
+            .map(|(number, _)| *number)
+            .collect();
+        (read_to, waiting)
+    }
+}
+
 /// The loop's state after a refused run (#799).
 ///
-/// The run started from `state` and read to `read`, none when it read no
-/// exchange, and ended at `now`. It's counted, and the window is skipped
-/// once it's been refused [`MAX_FAILED_RUNS`] runs in a row. A window read
-/// from somewhere else starts the count again. One with no exchange is
-/// only counted: there's nothing to skip.
+/// The run started from `state` and read those of `unread` it could to
+/// `read`, none when it read no exchange, and ended at `now`. It's counted,
+/// and the window is skipped once it's been refused [`MAX_FAILED_RUNS`] runs
+/// in a row. A window read from somewhere else starts the count again. One
+/// with no exchange is only counted: there's nothing to skip.
 #[must_use]
-pub fn after_refused(state: &LoopState, read: Option<u64>, now: u64) -> LoopState {
+pub fn after_refused(
+    state: &LoopState,
+    read: Option<u64>,
+    unread: &[Unread],
+    now: u64,
+) -> LoopState {
+    let first = unread
+        .iter()
+        .find(|(_, could)| *could)
+        .map(|(number, _)| *number);
+    let window = (state.read_to, first);
     let runs = match state.failing {
-        Some(failing) if failing.from == state.read_to => failing.runs.saturating_add(1),
+        Some(failing) if (failing.from, failing.first) == window => failing.runs.saturating_add(1),
         _ => 1,
     };
     let mut next = state.clone();
@@ -144,12 +218,13 @@ pub fn after_refused(state: &LoopState, read: Option<u64>, now: u64) -> LoopStat
             });
             let over = next.skipped.len().saturating_sub(MAX_SKIPPED);
             next.skipped.drain(..over);
-            next.read_to = Some(to);
+            (next.read_to, next.waiting) = state.having_read(Some(to), unread);
             next.failing = None;
         }
         None => {
             next.failing = Some(Failing {
                 from: state.read_to,
+                first,
                 runs,
             });
         }
@@ -194,28 +269,8 @@ fn vault<'k>(
         .map_err(|source| Error::Vault { source })
 }
 
-/// The exchanges after `read_to`, the last the loop read: all of them when
-/// the conversation's numbers start again below it, as a store that was
-/// cleared does.
-#[must_use]
-pub fn unread<T>(exchanges: Vec<(u64, T)>, read_to: Option<u64>) -> Vec<(u64, T)> {
-    let Some(read_to) = read_to else {
-        return exchanges;
-    };
-    if exchanges
-        .last()
-        .is_some_and(|(newest, _)| *newest < read_to)
-    {
-        return exchanges;
-    }
-    exchanges
-        .into_iter()
-        .filter(|(number, _)| *number > read_to)
-        .collect()
-}
-
-/// What the loop has read after a run that `applied` as it did, having
-/// read to `read` from `before`.
+/// What a run that `applied` as it did, having read to `read`, counts as
+/// having read to: none when nothing.
 ///
 /// A run that wrote nothing and had a write fail (the store or the review
 /// queue couldn't be reached) is read again next run. A run that wrote
@@ -223,14 +278,11 @@ pub fn unread<T>(exchanges: Vec<(u64, T)>, read_to: Option<u64>) -> Vec<(u64, T)
 /// isn't either: what changed its target meanwhile was the owner's or a
 /// chat's, which wins.
 #[must_use]
-pub const fn read_after(read: Option<u64>, before: Option<u64>, applied: &Applied) -> Option<u64> {
+pub const fn counted_read(read: Option<u64>, applied: &Applied) -> Option<u64> {
     if applied.failed > 0 && applied.wrote() == 0 {
-        return before;
+        return None;
     }
-    match read {
-        Some(read) => Some(read),
-        None => before,
-    }
+    read
 }
 
 impl Applied {
@@ -480,8 +532,8 @@ impl Writer<'_> {
             run: Some(crate::memory_keep::by_loop(self.run)),
             chat: None,
         };
-        // One resting on words from before the owner's last curation says
-        // so on its card (#868).
+        // One resting on words from before the owner's last curation, or
+        // read late (#806), says so on its card (#868).
         let heard = if judged.verdict == Verdict::Wait(Waits::BeforeCuration) {
             crate::memory_keep::Heard::Earlier
         } else {

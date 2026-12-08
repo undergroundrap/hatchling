@@ -112,7 +112,13 @@ function appendLoop(ctx: AppContext, page: HTMLElement): void {
     const said = (result: CommandResult): void => { ctx.toast(result.message, !result.ok); ctx.render(); };
     // Run it now (#846), not an hour after the last chat: only while it's on.
     const now = loop.on ? h('div', { class: 'action-row' }, button('Tidy now', () => { void port.runLoop().then(said); }, { variant: 'secondary', id: 'memory-loop-now' })) : null;
-    page.append(h('div', { class: 'settings-group memory-loop' }, h('p', { class: 'memory-loop-report' }, loop.said), now, toggle('Tidy memory in the background', loop.on, (on) => {
+    // What it passes over (#806), never silently: and the owner's say over it.
+    const waits = loop.elsewhere === null ? null : h('p', { class: 'memory-loop-report muted' }, loop.elsewhere);
+    const { reads } = loop;
+    const all = reads === null ? null : toggle(`Read all my messages with ${reads.name}`, reads.on, (on) => {
+        void port.setLoopReads(reads.server, on).then(said);
+    }, `On, the memory loop may send ${reads.name} messages you sent to another model, one on this computer included. Off, it sends only those you sent there.`);
+    page.append(h('div', { class: 'settings-group memory-loop' }, h('p', { class: 'memory-loop-report' }, loop.said), waits, now, all, toggle('Tidy memory in the background', loop.on, (on) => {
         void port.setLoop(on).then(said);
     }, 'An hour after you last chat, Hatchling merges duplicates, corrects what you’ve changed and asks about what may be out of date. Off, it does none of it.')));
 }

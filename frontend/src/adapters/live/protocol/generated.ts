@@ -2,7 +2,7 @@
 // generated from hatchling-core by `cargo run -p hatchling-dev -- protocol-schema --write`.
 // Do not edit: regenerate with `npm run protocol:generate`. `npm run protocol:check` fails on drift.
 /** The frontend protocol version this build speaks. */
-export const UI_SCHEMA_VERSION = 39;
+export const UI_SCHEMA_VERSION = 40;
 /** The broker session protocol version the schema was generated at. */
 export const SESSION_PROTOCOL_VERSION = 40;
 /** The mismatch sentence when this frontend is the newer side. */
@@ -2358,6 +2358,16 @@ export type KeptOp = {
     readonly on: boolean;
     readonly op: 'set_loop';
 } | {
+    /**
+     * Whether it may be given any.
+     */
+    readonly on: boolean;
+    readonly op: 'set_loop_reads';
+    /**
+     * The server, as the loop's report names it.
+     */
+    readonly server: string;
+} | {
     readonly op: 'run_loop';
 } | {
     readonly op: 'document';
@@ -2690,6 +2700,12 @@ export type LoopReport = {
      */
     readonly corrected: number;
     /**
+     * The owner's messages it hasn't read because they went to another
+     * model server than the one in use (v40, #806). None when they can't
+     * be counted.
+     */
+    readonly elsewhere?: number | null;
+    /**
      * Memories it kept.
      */
     readonly kept: number;
@@ -2706,6 +2722,15 @@ export type LoopReport = {
      * Whether it runs: the owner's switch.
      */
     readonly on: boolean;
+    /**
+     * Whether the owner lets it give that server any message (v40).
+     */
+    readonly reads_all?: boolean;
+    /**
+     * The model server in use, as a `host:port`, unless it's on this
+     * machine (v40).
+     */
+    readonly server?: string | null;
     /**
      * Changes it left waiting for the owner on their Memory page.
      */
