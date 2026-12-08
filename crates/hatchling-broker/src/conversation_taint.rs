@@ -21,6 +21,10 @@
 //!   carry words back, and one that killed the session still counts. When
 //!   the run ends, the chat takes its mark into the conversation
 //!   ([`ended`]).
+//! - **Told of a skill is tainted, and listing none isn't** (#1078). As it
+//!   starts, every run asks which skills the owner enabled. The answer
+//!   carries what each one's signer says it's for, so a run told of one
+//!   read that ([`listed`]). An answer naming none carries nothing.
 //! - **Unknown is tainted.** A cell the chat didn't register, or one let go
 //!   to make room, is never clean.
 //! - **Files sent in** taint at hand-over: the chat marks the conversation
@@ -39,7 +43,7 @@ use std::collections::BTreeSet;
 use std::sync::{Mutex, PoisonError};
 
 use hatchling_core::subagent::ToolUse;
-use hatchling_core::{BrowserResult, SessionResponse, WebResult};
+use hatchling_core::{BrowserResult, SessionResponse, SkillResult, WebResult};
 
 use crate::Config;
 use crate::config::{GoalsAction, MemoryAction};
@@ -363,6 +367,18 @@ impl Runs {
         }
     }
 
+    /// The run in `cell` is answered with `response`: marked as having read
+    /// a skill, when that tells it of one (#1078).
+    pub fn listed(&mut self, cell: &str, response: &SessionResponse) {
+        let SessionResponse::Skill(SkillResult::Listed { skills, more }) = response else {
+            return;
+        };
+        if !skills.is_empty() || *more > 0 {
+            self.read(cell, ToolUse::Skill);
+            self.served(cell, ToolUse::Skill);
+        }
+    }
+
     /// Whether the run in `cell` is clean: registered, and neither its
     /// conversation nor it has read from outside.
     #[must_use]
@@ -435,6 +451,11 @@ pub fn served(cell: &str, tool: ToolUse) {
 /// [`Runs::read`], of the broker's own.
 pub fn read(cell: &str, tool: ToolUse) {
     shared().read(cell, tool);
+}
+
+/// [`Runs::listed`], of the broker's own.
+pub fn listed(cell: &str, response: &SessionResponse) {
+    shared().listed(cell, response);
 }
 
 /// [`Runs::before`], of the broker's own.
@@ -739,6 +760,44 @@ mod tests {
         ];
         for (tool, name) in names {
             assert_eq!(named(tool), name, "{tool:?}");
+        }
+    }
+
+    /// #1078: a run told of a skill read from outside, as its site card
+    /// says. A list of none tells it nothing, and no other answer is one.
+    #[test]
+    fn a_run_told_of_a_skill_read_it_and_one_told_of_none_is_clean() {
+        let entry = hatchling_core::SkillEntry {
+            name: String::from("notes"),
+            version: String::from("1"),
+            description: String::from("Use when asked to tidy notes."),
+            playbook: true,
+            capabilities: Vec::new(),
+            files: false,
+        };
+        let answered = |skills, more| SessionResponse::Skill(SkillResult::Listed { skills, more });
+        for (response, told) in [
+            (answered(Vec::new(), 0), false),
+            (SessionResponse::Skill(SkillResult::SkillError), false),
+            (answered(vec![entry], 0), true),
+            (answered(Vec::new(), 1), true),
+        ] {
+            let mut runs = Runs::new();
+            runs.began("cell-1078", false, false);
+            runs.began("cell-other", false, false);
+            runs.listed("cell-1078", &response);
+            assert_eq!(runs.clean("cell-1078"), !told, "{response:?}");
+            let before = if told {
+                Before::Read {
+                    earlier: false,
+                    files: false,
+                    kinds: vec![ToolUse::Skill],
+                }
+            } else {
+                Before::Clean
+            };
+            assert_eq!(runs.before("cell-1078"), before, "{response:?}");
+            assert!(runs.clean("cell-other"));
         }
     }
 

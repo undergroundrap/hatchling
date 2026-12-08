@@ -431,10 +431,13 @@ fn a_session_lists_and_reads_only_what_the_owner_enabled() {
     )
     .unwrap();
 
-    // Listed: the two enabled, by name; the one waiting isn't.
+    // Listed: the three enabled, by name; the one waiting isn't. The run
+    // told of them has read from outside: their signer's words (#1078).
+    hatchling_broker::conversation_taint::began("cell-01", false, false);
     let SkillResult::Listed { skills, more } = ask(&client, SkillOp::List).unwrap() else {
         unreachable!("not a list")
     };
+    assert!(!hatchling_broker::conversation_taint::clean("cell-01"));
     assert_eq!(more, 0);
     let names: Vec<(&str, bool, bool, usize)> = skills
         .iter()
