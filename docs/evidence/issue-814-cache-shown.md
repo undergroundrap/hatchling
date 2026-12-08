@@ -29,3 +29,5 @@ A run's own record keeps its tokens as before, not its cached ones: each call's 
 - `hatchling-broker`, `what_was_read_from_the_cache_is_reported`: two days, three models, chat completions' words and Anthropic's, a server that doesn't say, and one that says more than it read.
 - `hatchling-core`, `usage_is_read_as_counted_days_and_models`: the wire shape, and a report from before reads as none.
 - `live-usage.test.mjs`: the words, the rounding, and nothing said when none was.
+
+How both halves were tested: [the order's evidence](issue-814-prompt-order.md#tested).

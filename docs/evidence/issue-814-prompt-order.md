@@ -32,3 +32,13 @@ When the run started goes as Hatchling's note in the conversation, in your role,
 `hatchling-model`: what's sent up to the time is the same whenever the run started, on Anthropic's API (`when_a_run_started_is_kept_out_of_what_comes_before_it`) and OpenAI's (`when_a_run_started_is_kept_out_of_what_openai_caches`), and a note joins the request after it, and nothing else, on chat completions (`a_note_and_the_request_after_it_go_as_one`).
 
 `model-saw.test.mjs`: the note and your words apart, and the words it's told by are the ones Hatchling sends.
+
+## Tested
+
+With [the usage page's half](issue-814-cache-shown.md), on tree `67177006`, with one locked dependency an older patch version. Only these two files changed after.
+
+- **Gate:** fmt, clippy `-D warnings` on 1.98.1 and 1.85.0, the audit, and no schema drift. nextest: 5,485 passed, 0 skipped, with `HATCHLING_REQUIRE_CELL=1` and `HATCHLING_REQUIRE_CGROUP=1`.
+- **App:** typecheck, lint, the design, actions, protocol and seam checks, and 753 unit tests.
+- **Review:** a fresh-context review of the order found that the note read as your own words, to the model and in the app, and that it made two messages in a row from your side. All three are fixed.
+- **Hand-breaks:** 12, each made alone on the tested tree, failed a test.
+- **Mutation** (`--in-diff`, the loop, model, prompt and broker crates): 12 mutants, 10 caught, 2 unviable.
