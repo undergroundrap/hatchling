@@ -1,1 +1,0 @@
-- **A memory of several paragraphs no longer stops your memory file from being saved** ([#1074](https://github.com/undergroundrap/hatchling/issues/1074)). A blank line in a memory was read back as its end, so no save of the file worked while it was there, whatever you changed.
