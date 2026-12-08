@@ -603,11 +603,12 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
     }
 
     /// When the run started, `stamp` as the broker said it on the owner's
-    /// machine, told after the system prompt, in a [`Message::System`] of
-    /// its own (`hatchling_prompt::now_note`); nothing when there's none.
+    /// machine, told just before the request, in a [`Message::Note`]
+    /// (`hatchling_prompt::now_note`); nothing when there's none.
     ///
-    /// It's the one part that changes from run to run, so what comes
-    /// before it can be read from a model's prompt cache.
+    /// It changes from run to run, so it comes after all that doesn't: the
+    /// system prompt and the conversation so far can be read from a
+    /// model's prompt cache (#814).
     #[must_use]
     pub fn with_now(mut self, stamp: Option<&str>) -> Self {
         self.now = stamp.map(hatchling_prompt::now_note);
@@ -769,17 +770,18 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
     }
 
     /// What the model is shown before anything is recalled or done: the
-    /// system prompt, when the run started, the conversation so far, and
-    /// the request.
+    /// system prompt, the conversation so far, when the run started, and
+    /// the request. What a conversation's next run shows its model too
+    /// comes first, so it can be read from a prompt cache (#814).
     fn opening(&self, request: String) -> Vec<Message> {
         let mut history = vec![Message::System(self.system_prompt.clone())];
-        history.extend(self.now.clone().map(Message::System));
         history.extend(self.earlier.clone().map(Message::User));
         for (user, assistant) in &self.prior_turns {
             history.push(Message::User(user.clone()));
             history.push(Message::Assistant(assistant.clone()));
         }
         history.extend(self.record.clone().map(Message::Assistant));
+        history.extend(self.now.clone().map(Message::Note));
         history.push(Message::User(request));
         history
     }
@@ -1214,11 +1216,54 @@ mod tests {
         assert_eq!(model.seen_histories().first().map(Vec::len), Some(2));
     }
 
-    /// When the run started is told after the whole system prompt, apart
-    /// from it, in the pack's words: two runs' system prompts are the same
-    /// whenever they start. With none, nothing is said.
+    /// #814: a conversation's next run starts with all the last one's did,
+    /// to the byte, whenever it starts and whatever is remembered by then.
     #[test]
-    fn when_the_run_started_is_told_after_the_system_prompt() {
+    fn a_conversations_runs_start_alike() {
+        let registry = empty_registry();
+        let turn = |user: &str, agent: &str| (user.to_owned(), agent.to_owned());
+        let shown = |stamp: &str, said: Vec<(String, String)>, kept: &str, request: &str| {
+            let model = FakeModel::new(vec![ModelAction::Text(String::from("ok"))]);
+            Loop::new(&registry, hatchling_prompt::PromptKind::Chat)
+                .with_now(Some(stamp))
+                .with_system_note("A note.")
+                .with_earlier(Some(String::from("Earlier: call me Sam.")))
+                .with_prior_turns(said)
+                .with_records(Some(&format!("[\"{kept}\"]")))
+                .with_memory_provider(Box::new(MockProvider {
+                    items: vec![test_item(kept)],
+                    fail: false,
+                    log: Arc::new(Mutex::new(vec![])),
+                }))
+                .run(&model, request.to_owned())
+                .unwrap();
+            let seen = model.seen_histories().first().cloned().unwrap_or_default();
+            seen.iter()
+                .map(|message| format!("{message:?}"))
+                .collect::<Vec<_>>()
+        };
+        let first = shown("06:31", vec![turn("a", "b")], "one", "c");
+        let next = shown("07:45", vec![turn("a", "b"), turn("c", "d")], "two", "e");
+        let alike = first
+            .iter()
+            .zip(&next)
+            .take_while(|(one, other)| one == other)
+            .count();
+        // The system prompt, what was said earlier, and the first turn.
+        assert_eq!(
+            alike, 4,
+            "{first:#?}
+{next:#?}"
+        );
+        // Then, in the next run, the turn since, and only after it what
+        // changes: the records, the time, the request and the memory.
+        assert_eq!(next.len(), 10, "{next:#?}");
+    }
+
+    /// When the run started is told just before the request, in the pack's
+    /// words, as the harness's word. With none, nothing is said.
+    #[test]
+    fn when_the_run_started_is_told_before_the_request() {
         let registry = empty_registry();
         let prompt = format!(
             "{}\n\nA note.",
@@ -1242,7 +1287,7 @@ mod tests {
             assert!(
                 matches!(
                     history.as_slice(),
-                    [Message::System(system), Message::System(now), Message::User(_)]
+                    [Message::System(system), Message::Note(now), Message::User(_)]
                         if *system == prompt && *now == note
                 ),
                 "{history:?}"

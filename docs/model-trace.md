@@ -6,7 +6,7 @@ When a run goes wrong, the answer alone rarely says why. Hatchling keeps every m
 
 Under an answer, **View evidence** opens the run's record. Its summary ends with **What the model saw**. **Show what the model saw** reads the run's trace, and lists its calls to the model, each closed until you open it:
 
-- **Sent:** what this call sent that the one before didn't. That's your message, the agent's instructions (closed: they're long, and the same every run), and each tool's result. The model's own earlier replies are left out, because they're the calls before it.
+- **Sent:** what this call sent that the one before didn't. That's your message, Hatchling's own notes to the model (when the run started, say), the agent's instructions (closed: they're long, and the same every run), and each tool's result. The model's own earlier replies are left out, because they're the calls before it.
 - **It was offered N tools.**
 - **What it thought:** the model's thinking, kept apart from its answer and closed.
 - **It answered**, and **It asked to run**: the tool calls it made, with their arguments as written.

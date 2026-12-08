@@ -2,7 +2,7 @@
 // generated from hatchling-core by `cargo run -p hatchling-dev -- protocol-schema --write`.
 // Do not edit: regenerate with `npm run protocol:generate`. `npm run protocol:check` fails on drift.
 /** The frontend protocol version this build speaks. */
-export const UI_SCHEMA_VERSION = 38;
+export const UI_SCHEMA_VERSION = 39;
 /** The broker session protocol version the schema was generated at. */
 export const SESSION_PROTOCOL_VERSION = 40;
 /** The mismatch sentence when this frontend is the newer side. */
@@ -7453,6 +7453,12 @@ export type UsageBySource = {
  */
 export type UsageDay = {
     /**
+     * Of the tokens read, those the model's server said it read from its
+     * cache (v39, #814): never more than were read. None from a server
+     * that doesn't say.
+     */
+    readonly cached_tokens?: number;
+    /**
      * Model calls answered.
      */
     readonly calls: number;
@@ -7513,6 +7519,11 @@ export type UsageLimits = {
  * One model's usage over the report's days.
  */
 export type UsageModel = {
+    /**
+     * Of the tokens read, those its server said it read from its cache
+     * (v39, #814), as in [`UsageDay::cached_tokens`].
+     */
+    readonly cached_tokens?: number;
     /**
      * Model calls answered.
      */

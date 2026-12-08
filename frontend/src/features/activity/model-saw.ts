@@ -24,15 +24,29 @@ function from(role: string): string {
         default: return role;
     }
 }
+/** How Hatchling's own word to the model starts: it goes in your role, some of it in one message with yours, one line ahead of it (`now_note` in hatchling-prompt, `memory_claims` in hatchling-agent). */
+export const NOTE_STARTS: readonly string[] = ['This is from Hatchling, not the owner\'s words', 'This is Hatchling\'s own check, not the owner\'s words'];
+/** A message's parts, each with who it's from: Hatchling's note apart from what you said after it. */
+export function partsOf(sent: ModelMessage): readonly {
+    readonly from: string;
+    readonly text: string;
+}[] {
+    if (sent.role !== 'user' || !NOTE_STARTS.some(start => sent.text.startsWith(start)))
+        return [{ from: from(sent.role), text: sent.text }];
+    const line = sent.text.split('\n', 1)[0] ?? '';
+    const rest = sent.text.slice(line.length).replace(/^\n+/, '');
+    const note = { from: 'Hatchling’s note', text: line };
+    return rest === '' ? [note] : [note, { from: from(sent.role), text: rest }];
+}
 /** Text as the model or a tool wrote it: whole, inert, its hidden characters shown. */
 function said(text: string): HTMLElement {
     return h('pre', { class: 'model-saw-text' }, revealedValue(text));
 }
 /** A message sent: the instructions closed until asked, since they are long and the same every run. */
-function message(sent: ModelMessage): HTMLElement {
+function message(sent: ModelMessage): HTMLElement[] {
     if (sent.role === 'system')
-        return h('details', { class: 'execution-details' }, h('summary', {}, `${from(sent.role)} (${sent.text.length.toLocaleString()} characters)`), said(sent.text));
-    return h('div', { class: 'model-saw-message' }, h('p', { class: 'model-saw-from' }, from(sent.role)), said(sent.text));
+        return [h('details', { class: 'execution-details' }, h('summary', {}, `${from(sent.role)} (${sent.text.length.toLocaleString()} characters)`), said(sent.text))];
+    return partsOf(sent).map(part => h('div', { class: 'model-saw-message' }, h('p', { class: 'model-saw-from' }, part.from), said(part.text)));
 }
 /** One turn, closed until asked. */
 function turn(item: ModelTurn): HTMLElement {
@@ -42,7 +56,7 @@ function turn(item: ModelTurn): HTMLElement {
     if (item.unread)
         body.append(h('p', { class: 'muted text-small' }, item.unread));
     if (item.sent.length)
-        body.append(h('h5', {}, 'Sent'), ...item.sent.map(message));
+        body.append(h('h5', {}, 'Sent'), ...item.sent.flatMap(message));
     if (item.tools)
         body.append(h('p', { class: 'muted text-small' }, `It was offered ${item.tools} ${item.tools === 1 ? 'tool' : 'tools'}.`));
     if (item.thinking)

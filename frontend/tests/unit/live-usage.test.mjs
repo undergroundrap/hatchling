@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { LiveUsage, SETTLE_MS, usageOf } from '../../dist/app/adapters/live/usage.js';
-import { compact, costNote, dollars, dollarsText, fitNote, modelLine, monthName, parseDollars, parseTokens, spendWords, summary, tokensText, unlistedNote, unreadNote, weekday } from '../../dist/app/features/settings/usage.js';
+import { cachedShare, compact, costNote, dollars, dollarsText, fitNote, modelLine, monthName, parseDollars, parseTokens, spendWords, summary, tokensText, unlistedNote, unreadNote, weekday } from '../../dist/app/features/settings/usage.js';
 /** A client that answers each request from a script, and records it. */
 class FakeClient {
     sent = [];
@@ -44,10 +44,10 @@ test('the broker\'s report reads in the app\'s words', () => {
     assert.deepEqual(usageOf(REPORT), {
         counted: true,
         days: [
-            { date: '2026-11-03', calls: 2, inputTokens: 1200, outputTokens: 300, unreported: 0, costMicroUsd: 0 },
-            { date: '2026-11-02', calls: 0, inputTokens: 0, outputTokens: 0, unreported: 0, costMicroUsd: 0 },
+            { date: '2026-11-03', calls: 2, inputTokens: 1200, outputTokens: 300, unreported: 0, cachedTokens: 0, costMicroUsd: 0 },
+            { date: '2026-11-02', calls: 0, inputTokens: 0, outputTokens: 0, unreported: 0, cachedTokens: 0, costMicroUsd: 0 },
         ],
-        models: [{ model: 'qwen3.5:9b', calls: 2, inputTokens: 1200, outputTokens: 300, costMicroUsd: 0, unlisted: false }],
+        models: [{ model: 'qwen3.5:9b', calls: 2, inputTokens: 1200, outputTokens: 300, cachedTokens: 0, costMicroUsd: 0, unlisted: false }],
         limits: { daily: 500000, monthly: null, dailySpend: null, monthlySpend: null },
         spent: { today: 1500, month: 9000, monthOf: '2026-11', costToday: 0, costMonth: 0 },
         pricesOf: '',
@@ -75,6 +75,22 @@ test('limits, or a count toward them, that couldn\'t be read are said, and nothi
     const spent = unreadNote({ ...read, spentUnread: true });
     assert.equal(spent, 'What’s been counted this month couldn’t all be read, so what’s used toward your limits isn’t shown, and the days below may be short. Hatchling holds back the model calls a limit needs it for: its log says why.');
     assert.equal(unreadNote({ ...read, limitsUnread: true, spentUnread: true }), `${limits} ${spent}`);
+});
+test('how much came from the cache is said only where some did, and never rounded up (#814)', () => {
+    const read = usageOf({ ...REPORT, days: [day('2026-11-03', 2, { cached_tokens: 900 })], models: [{ ...REPORT.models[0], cached_tokens: 600 }] });
+    assert.deepEqual([read.days[0].cachedTokens, read.models[0].cachedTokens], [900, 600]);
+    assert.equal(summary(read.days), '2 model calls · 1.2K read (75% from cache) · 300 written');
+    assert.equal(summary([...read.days, ...usageOf(REPORT).days]), '4 model calls · 2.4K read (37% from cache) · 600 written', 'a share of all that was read');
+    assert.equal(modelLine({ ...read.models[0], costMicroUsd: 120000 }, '40%'), '40% · 2 calls · 50% from cache · $0.12');
+    const share = (inputTokens, cachedTokens) => cachedShare({ inputTokens, cachedTokens });
+    assert.equal(share(1000, 0), null);
+    assert.equal(share(0, 0), null);
+    assert.equal(share(0, 5), null);
+    assert.equal(share(1000, 1), 'under 1%');
+    assert.equal(share(1000, 10), '1%');
+    assert.equal(share(1000, 999), '99%');
+    assert.equal(share(1000, 1000), '100%');
+    assert.equal(share(1000, 2000), '100%');
 });
 test('a cost says dollars and cents, rounded up, and only where something cost anything (WO-066)', () => {
     assert.equal(dollars(0), '$0.00');

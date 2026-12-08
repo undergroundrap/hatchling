@@ -1058,26 +1058,55 @@ fn a_request_marks_three_cache_breakpoints() {
     );
 }
 
-/// The system prompt is marked, and what's told after it isn't: when the
-/// run started changes from run to run, and the prompt is read from the
-/// cache all the same.
+/// The system prompt is marked, and anything told after it isn't.
 #[test]
-fn when_a_run_started_is_kept_out_of_the_cached_prompt() {
+fn only_the_first_of_the_system_prompt_is_marked() {
     let asking = provider(Scripted::answering(stream(
         &[said("Hi.")],
         "end_turn",
         &usage(),
     )));
     let mut history = opening();
-    history.insert(1, Message::System(String::from("06:31")));
+    history.insert(1, Message::System(String::from("More.")));
     asking.next_action(&history, &[tool("ls")]).unwrap();
     assert_eq!(
         asking.transport.last().get("system"),
         Some(&json!([
             {"type": "text", "text": "You are Hatchling.", "cache_control": {"type": "ephemeral"}},
-            {"type": "text", "text": "06:31"},
+            {"type": "text", "text": "More."},
         ]))
     );
+}
+
+/// Two runs that differ only in when they started send the same tools,
+/// system prompt and earlier turns: the time is in the last message alone,
+/// ahead of the request (#814).
+#[test]
+fn when_a_run_started_is_kept_out_of_what_comes_before_it() {
+    let sent = |now: &str| {
+        let asking = provider(Scripted::answering(stream(
+            &[said("Hi.")],
+            "end_turn",
+            &usage(),
+        )));
+        let mut history = opening();
+        history.push(Message::Assistant(String::from("Two files.")));
+        history.push(Message::Note(String::from(now)));
+        history.push(Message::User(String::from("Which?")));
+        asking.next_action(&history, &[tool("ls")]).unwrap();
+        let mut body = asking.transport.last();
+        let last = body
+            .get_mut("messages")
+            .and_then(Value::as_array_mut)
+            .and_then(Vec::pop);
+        (last.unwrap_or_default().to_string(), body)
+    };
+    let (early, late) = (sent("06:31"), sent("07:45"));
+    assert_eq!(early.1, late.1);
+    assert!(early.1.to_string().contains("Two files."), "{}", early.1);
+    let place = |text: &str| early.0.find(text);
+    assert!(place("06:31").is_some() && place("06:31") < place("Which?"));
+    assert_eq!(early.0.replace("06:31", "07:45"), late.0);
 }
 
 /// The probe doesn't ask a model that declined again.

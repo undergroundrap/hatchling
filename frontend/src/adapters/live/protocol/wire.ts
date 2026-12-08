@@ -9430,6 +9430,10 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
     },
     "UsageDay": {
         "properties": {
+            "cached_tokens": {
+                "minimum": 0,
+                "type": "integer"
+            },
             "calls": {
                 "minimum": 0,
                 "type": "integer"
@@ -9499,6 +9503,10 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
     },
     "UsageModel": {
         "properties": {
+            "cached_tokens": {
+                "minimum": 0,
+                "type": "integer"
+            },
             "calls": {
                 "minimum": 0,
                 "type": "integer"

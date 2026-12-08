@@ -1351,6 +1351,7 @@ pub fn report(dir: &Path, now: i64, tz: Option<&str>) -> UsageReport {
             input_tokens: 0,
             output_tokens: 0,
             unreported: 0,
+            cached_tokens: 0,
             cost_micro_usd: 0,
         })
         .collect();
@@ -1372,6 +1373,9 @@ pub fn report(dir: &Path, now: i64, tz: Option<&str>) -> UsageReport {
         day.calls = day.calls.saturating_add(1);
         day.input_tokens = day.input_tokens.saturating_add(input);
         day.output_tokens = day.output_tokens.saturating_add(output);
+        // A server can't have read more from its cache than it read.
+        let cached = call.cache_read.unwrap_or(0).min(input);
+        day.cached_tokens = day.cached_tokens.saturating_add(cached);
         let cost = call.cost.unwrap_or(0);
         day.cost_micro_usd = day.cost_micro_usd.saturating_add(cost);
         if call.input.is_none() && call.output.is_none() {
@@ -1384,12 +1388,14 @@ pub fn report(dir: &Path, now: i64, tz: Option<&str>) -> UsageReport {
                 calls: 0,
                 input_tokens: 0,
                 output_tokens: 0,
+                cached_tokens: 0,
                 cost_micro_usd: 0,
                 unlisted: false,
             });
         model.calls = model.calls.saturating_add(1);
         model.input_tokens = model.input_tokens.saturating_add(input);
         model.output_tokens = model.output_tokens.saturating_add(output);
+        model.cached_tokens = model.cached_tokens.saturating_add(cached);
         model.cost_micro_usd = model.cost_micro_usd.saturating_add(cost);
         model.unlisted |= call.unlisted;
     }
@@ -3604,6 +3610,47 @@ data: {"type":"response.completed","sequence_number":4,"response":{"id":"resp_1"
         assert_eq!(read(r#"{"model":"a\nb"}"#).model, "ab");
         let long = format!(r#"{{"model":"{}"}}"#, "m".repeat(500));
         assert_eq!(read(&long).model.chars().count(), MAX_MODEL_CHARS);
+    }
+
+    /// What a server read from its cache is reported by day and by model,
+    /// in each API's words; one that doesn't say read none from it, and
+    /// none reads more from it than it read.
+    #[test]
+    fn what_was_read_from_the_cache_is_reported() {
+        let dir = scratch("cached");
+        let path = "/v1/chat/completions";
+        let chat = r#"{"model":"a","usage":{"prompt_tokens":1000,"completion_tokens":5,"prompt_tokens_details":{"cached_tokens":600}}}"#;
+        count(&dir, &request(path), &reply(200, chat), NOW);
+        count(&dir, &request(path), &reply(200, chat), NOW - DAY);
+        // Anthropic counts its cache apart from its input.
+        let messages = r#"{"model":"b","usage":{"input_tokens":100,"cache_read_input_tokens":900,"output_tokens":5}}"#;
+        let more = reply(200, messages);
+        count(&dir, &request("/v1/messages"), &more, NOW);
+        let unsaid = r#"{"model":"a","usage":{"prompt_tokens":50,"completion_tokens":5}}"#;
+        count(&dir, &request(path), &reply(200, unsaid), NOW);
+        let wrong = r#"{"model":"c","usage":{"prompt_tokens":10,"completion_tokens":5,"prompt_tokens_details":{"cached_tokens":999}}}"#;
+        count(&dir, &request(path), &reply(200, wrong), NOW);
+
+        let usage = report(&dir, NOW, Some("UTC"));
+        let days: Vec<_> = usage
+            .days
+            .iter()
+            .take(3)
+            .map(|day| (day.input_tokens, day.cached_tokens))
+            .collect();
+        assert_eq!(days, [(2060, 1510), (1000, 600), (0, 0)]);
+        let models: Vec<_> = usage
+            .models
+            .iter()
+            .map(|model| {
+                (
+                    model.model.as_str(),
+                    model.input_tokens,
+                    model.cached_tokens,
+                )
+            })
+            .collect();
+        assert_eq!(models, [("a", 2050, 1200), ("b", 1000, 900), ("c", 10, 10)]);
     }
 
     #[test]

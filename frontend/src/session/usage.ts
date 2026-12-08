@@ -14,6 +14,8 @@ export interface UsageDay {
     readonly outputTokens: number;
     /** Calls whose reply reported no usage, so their tokens aren't counted. */
     readonly unreported: number;
+    /** Of the tokens read, those the model's server said it read from its cache (#814). */
+    readonly cachedTokens: number;
     /** What its calls to providers that charge cost, in millionths of a dollar (WO-066). */
     readonly costMicroUsd: number;
 }
@@ -22,6 +24,8 @@ export interface UsageModel {
     readonly calls: number;
     readonly inputTokens: number;
     readonly outputTokens: number;
+    /** Of the tokens read, those its server said it read from its cache. */
+    readonly cachedTokens: number;
     /** What its calls cost, in millionths of a dollar. */
     readonly costMicroUsd: number;
     /** Whether a call was counted at its provider's dearest price, for want of the model's own. */
