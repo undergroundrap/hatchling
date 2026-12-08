@@ -131,7 +131,7 @@ test('the memory loop is switched only by the owner, and every answer is said', 
 });
 test('what the memory loop passes over is said, and the owner lets a server be given it (#806)', async () => {
     const waits = { elsewhere: 2, server: 'openrouter.ai:443', reads_all: false };
-    const { client, live, changes } = surface([looped({ ...waits }), looped({ ...waits, elsewhere: 0, reads_all: true }), looped({ ...waits, elsewhere: 0 }), memory({ result: 'failed' }), memory({ result: 'mode', mode: 'ask' })]);
+    const { client, live, changes } = surface([looped({ ...waits }), looped({ ...waits, elsewhere: 0, reads_all: true }), looped({ ...waits, elsewhere: 0 }), memory({ result: 'failed' }), memory({ result: 'mode', mode: 'ask' }), { kind: 'answered', result: { result: 'refused', reason: 'not_granted' } }]);
     assert.deepEqual(await live.setLoopReads('openrouter.ai:443', false), { ok: true, message: 'From its next run, the memory loop sends openrouter.ai only the messages you sent it.' });
     assert.deepEqual(client.sent.at(-1), { action: 'manage_memory', op: { op: 'set_loop_reads', server: 'openrouter.ai:443', on: false } });
     assert.equal(live.loop().elsewhere, 'It hasn’t read 2 messages. As far as Hatchling knows, you didn’t send them to openrouter.ai, so the memory loop doesn’t either. They’re read once you switch back to where you sent them, or to a model on this computer.');
@@ -143,6 +143,7 @@ test('what the memory loop passes over is said, and the owner lets a server be g
     assert.equal(live.loop().reads, null, 'off, with nothing waiting: not offered');
     assert.deepEqual(await live.setLoopReads('openrouter.ai:443', true), { ok: false, message: 'Hatchling couldn’t change your memory. Its log says why.' });
     assert.match((await live.setLoopReads('openrouter.ai:443', true)).message, /something else/);
+    assert.equal((await live.setLoopReads('openrouter.ai:443', true)).message, 'This connection may not change your memory.');
     assert.equal(changes(), 3);
     assert.equal(elsewhereSaid({ elsewhere: 1 }), 'It hasn’t read 1 message. As far as Hatchling knows, you didn’t send it to the model in use, so the memory loop doesn’t either. It’s read once you switch back to where you sent it, or to a model on this computer.');
     assert.equal(elsewhereSaid({}), null);
