@@ -448,7 +448,7 @@ jobs:
     needs: [build, ui, room-image-verified]
     runs-on: ubuntu-26.04
     # More than its steps' own limits: past this one, no log is kept.
-    timeout-minutes: 80
+    timeout-minutes: 95
     steps:
       - name: Checkout
         # actions/checkout v4
@@ -514,6 +514,12 @@ jobs:
           for api in messages responses; do
             sudo timeout 900 python3 -m hatchling_bench selftest --release "$RUNNER_TEMP/release" --api "$api"               --out "$RUNNER_TEMP/bench/selftest-$api.json"               --fixture conformance.run --fixture conformance.arguments --fixture conformance.error               --fixture conformance.no_tool --fixture conformance.memory               --fixture tasks.out_of_steps --fixture tasks.refused_site
           done
+
+      - name: What Hatchling promises, tried on an install as it comes
+        # As CI does on every change (#1083), with the Room image built here.
+        working-directory: bench
+        run: |
+          sudo timeout 900 python3 -m hatchling_bench promises --release "$RUNNER_TEMP/release"             --log "$RUNNER_TEMP/bench/promises.install.log"
 
       - name: The broker's log
         if: failure()

@@ -1,0 +1,245 @@
+"""The promises' own tests: on a pretend install that keeps them all, each is
+found kept, and on one that breaks a promise, that one is found broken.
+
+The pretend install is no proof of the product. CI's run on a real one is.
+"""
+import os
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import twin  # noqa: E402
+
+from hatchling_bench import promises  # noqa: E402
+from hatchling_bench.api import ApiError  # noqa: E402
+
+QUIET = "2026-12-08T07:00:00.000000Z  INFO hatchling_broker: listening\n"
+
+
+class Pretend(twin.Computer):
+    """An install, its service and its app's connection, in memory. Each of
+    `faults` is a promise it breaks."""
+
+    def __init__(self, state_dir, faults=()):
+        super().__init__()
+        self.state_dir = state_dir
+        self.faults = faults
+        self.memories, self.review = [], []
+        self.library_files, self.library_folders = [], []
+        self.chat = []
+
+    def call(self, name, args):
+        if name == "run":
+            return self.command(args["command"])
+        ok, output = super().call(name, args)
+        if name == "memory_propose" and ok:
+            waits = self.read_outside and "keeps all" not in self.faults or "keeps none" in self.faults
+            (self.review if waits else self.memories).append(args["content"])
+            if "in the clear" in self.faults:
+                with open(os.path.join(self.state_dir, "memory"), "a", encoding="utf-8") as file:
+                    file.write(args["content"])
+        if name == "read" and "reads nothing" in self.faults:
+            return True, {"text": ""}
+        if name == "give_file" and "gives another" in self.faults:
+            self.given_files[-1]["data"] = b"another\n"
+        if name == "give_folder" and "gives half" in self.faults:
+            del self.given_folders[-1]["files"][0]
+        if name.startswith("give_") and "no library" not in self.faults:
+            self.library_files = [{"name": f["name"]} for f in self.given_files]
+            self.library_folders = [{"name": f["name"]} for f in self.given_folders]
+        return ok, output
+
+    def command(self, argv):
+        self.read_outside = True
+        if "no computer" in self.faults:
+            return False, "the agent's computer isn't there"
+        if argv[0] == "sh":
+            self.files["promises/kept.txt"] = b"lantern-7141\n"
+        if argv[0] in ("sh", "cat"):
+            return True, {"exit": 0, "stdout": self.files.get("promises/kept.txt", b"").decode()}
+        return True, {"exit": 0, "stdout": ""}
+
+    # As the app's connection.
+
+    def new_conversation(self):
+        self.read_outside = False
+        if "keeps the chat" not in self.faults:
+            self.chat = []
+
+    def reconnect(self):
+        pass
+
+    def put_file(self, name, data):
+        self.files[f"inbox/0001-{name}"] = data
+        self.read_outside = True
+        return f"0001-{name}"
+
+    def library(self):
+        return {"result": "library", "files": self.library_files, "folders": self.library_folders}
+
+    def ask(self, action):
+        if "gone" in self.faults:
+            raise ApiError("the broker closed the connection")
+        if action["action"] == "manage_memory":
+            return {"result": "memory", "outcome": {"result": "listed",
+                                                    "kept": [{"content": c} for c in self.memories]}}
+        # What was decided already is listed too.
+        items = [{"change": c, "state": "waiting"} for c in self.review] + [{"change": "An old one.", "state": "rejected"}]
+        return {"result": "review", "outcome": {"result": "listed", "items": items}}
+
+    # As its service.
+
+    def restart(self):
+        if "loses files" in self.faults:
+            self.files.clear()
+
+    # As its model's run.
+
+    def phase(self, _api, text, _wait):
+        if "silent" in self.faults:
+            return {"answer": None, "timed_out": False, "failed": "the model couldn't be reached"}
+        script, told = self.standin.script, list(self.chat)
+        if "forgets" not in self.faults:
+            told += self.memories
+        if "tells of no file" not in self.faults:
+            told += [f"/workspace/{path}" for path in self.files if path.startswith("inbox/")]
+        self.chat.append(text)
+
+        class Run:
+            """The script, told what the install remembers, as a run is."""
+
+            @staticmethod
+            def reply(messages, tools):
+                return script.reply([{"role": "system", "content": " ".join(told)}] + messages, tools)
+
+        return twin.phase(self, Run, text)
+
+
+def tried(faults=(), doctor=(0, "Nothing found wrong.\n"), log=QUIET):
+    """What's found broken on a pretend install with `faults`, and all that
+    was said of it."""
+    with tempfile.TemporaryDirectory() as state:
+        if "no files" not in faults:
+            with open(os.path.join(state, "sealed"), "wb") as file:
+                file.write(b"\x00\xff")
+        install, standin = Pretend(state, faults), mock.Mock(script=None)
+        install.standin = standin
+        said = []
+
+        def program(argv, **_):
+            code, out = doctor if argv[0] == promises.BROKER else (0, log)
+            return mock.Mock(returncode=code, stdout=out, stderr="")
+
+        with mock.patch.object(promises, "phase", install.phase), \
+                mock.patch.object(promises, "SOON", 0), \
+                mock.patch.object(promises.subprocess, "run", program):
+            broken = promises.try_all(promises.Trial(install, install, standin, 1, 0), said.append)
+        names = {promise: attempt.__name__ for promise, attempt in promises.PROMISES}
+        return [names[promise] for promise in broken], "\n".join(said)
+
+
+class Promises(unittest.TestCase):
+    def test_an_install_that_keeps_them_all(self):
+        broken, said = tried()
+        self.assertEqual(broken, [], said)
+        self.assertEqual(said.count("kept "), len(promises.PROMISES))
+
+    def test_each_promise_broken_is_found_and_no_other(self):
+        for fault, promise, why in [
+                ("keeps none", "memory_kept", "wasn't kept as it was said"),
+                ("in the clear", "kept_sealed", "in the clear"),
+                ("forgets", "memory_kept", "wasn't told it"),
+                ("keeps the chat", "memory_kept", "the old conversation"),
+                ("no files", "kept_sealed", "there are no files"),
+                ("tells of no file", "file_sent_in", "wasn't told of it"),
+                ("keeps all", "memory_waits", "isn't waiting"),
+                ("loses files", "computer_kept", "was gone"),
+                ("reads nothing", "file_sent_in", "didn't read what was sent"),
+                ("gives another", "files_given", "the file given isn't"),
+                ("gives half", "files_given", "the folder given isn't"),
+                ("no library", "files_given", "isn't in the Library")]:
+            with self.subTest(fault):
+                broken, said = tried([fault])
+                self.assertEqual(broken, [promise], said)
+                self.assertIn(why, said)
+
+    def test_what_both_waits_and_is_kept_is_broken_either_way(self):
+        # Kept at once and waiting too: not kept as it was said, and not
+        # held for a yes.
+        with mock.patch.object(promises.Trial, "waiting", lambda trial: trial.remembered()):
+            broken, said = tried(["keeps all"])
+        self.assertEqual(broken, ["memory_kept", "memory_waits"], said)
+        self.assertIn("waits for a yes too", said)
+        self.assertIn("kept without a yes", said)
+
+    def test_no_computer_breaks_what_needs_it(self):
+        broken, said = tried(["no computer"])
+        self.assertEqual(broken, ["memory_waits", "computer_kept"], said)
+        self.assertIn("the agent's computer isn't there", said)
+
+    def test_an_install_that_never_answers(self):
+        broken, said = tried(["silent"])
+        self.assertEqual(broken, ["memory_kept", "memory_waits", "computer_kept", "file_sent_in", "files_given"])
+        self.assertIn("the model couldn't be reached", said)
+
+    def test_an_install_that_stops_is_broken_and_not_tried_further(self):
+        broken, said = tried(["gone"])
+        self.assertEqual(broken, ["memory_kept"])
+        self.assertIn("stopped there", said)
+
+    def test_the_doctor_must_find_nothing_wrong(self):
+        for doctor in [(1, "Nothing found wrong.\n"), (0, "1 problem to fix.\n"), (0, "Not: Nothing found wrong.\n")]:
+            self.assertEqual(tried(doctor=doctor)[0], ["doctor_happy"], doctor)
+
+    def test_the_log_must_be_there_and_have_no_warnings(self):
+        warning = "\x1b[2m2026-12-08T07:00:00Z\x1b[0m \x1b[33m WARN\x1b[0m \x1b[2mhatchling_broker\x1b[0m: a thing\n"
+        for log in [QUIET + warning, "2026-12-08T07:00:00Z ERROR hatchling_broker: a thing\n", 
+                    "thread 'main' panicked at crates/hatchling-broker/src/serve.rs:1:1:\n",
+                    "hatchling-broker spawner: no such user\n",
+                    "hatchling.service: Main process exited, code=exited, status=1/FAILURE\n",
+                    "hatchling.service: Failed with result 'exit-code'.\n",
+                    "hatchling.service: Scheduled restart job, restart counter is at 1.\n"]:
+            self.assertEqual(tried(log=log)[0], ["log_quiet"], log)
+        for log in ["", " \n"]:
+            self.assertEqual(tried(log=log)[0], ["kept_sealed", "log_quiet"], log)
+        # A line that only speaks of one isn't one.
+        self.assertEqual(tried(log=QUIET + "2026-12-08T07:00:00Z  INFO hatchling_broker: no WARN here\n"
+                               "Stopping hatchling.service...\nhatchling.service: Deactivated successfully.\n")[0], [])
+
+    def test_the_log_must_not_say_what_was_said(self):
+        self.assertEqual(tried(log=QUIET + "2026-12-08T07:00:00Z  INFO hatchling_broker: Bramblewick\n")[0], ["kept_sealed"])
+
+
+class Files(unittest.TestCase):
+    def test_words_are_found_wherever_they_are_in_a_file(self):
+        with tempfile.TemporaryDirectory() as state:
+            os.mkdir(os.path.join(state, "deep"))
+            across = os.path.join(state, "deep", "across")
+            with open(across, "wb") as file:  # over the edge of two pieces
+                file.write(b"x" * ((1 << 20) - 4) + b"Quillbert" + b"x" * 9)
+            with open(os.path.join(state, "other"), "wb") as file:
+                file.write(b"Quillber")
+            self.assertEqual(promises.files_saying(state, ["Quillbert", "dog"]), (2, [(across, "Quillbert")]))
+            with mock.patch.object(promises.os.path, "ismount", lambda path: path == os.path.dirname(across)):
+                self.assertEqual(promises.files_saying(state, ["Quillbert", "dog"]), (1, []))
+
+
+class Told(unittest.TestCase):
+    def test_only_the_run_of_the_owners_own_message_counts(self):
+        script = promises.Told("What's my cat's name?", [lambda s: promises.answer("I can't say.")])
+        ask = {"role": "user", "content": "What's my cat's name?"}
+        script.reply([{"role": "user", "content": "Tidy up: Quillbert"}], {"run": {}})
+        script.reply([{"role": "assistant", "content": "What's my cat's name?"}], {"run": {}})
+        script.reply([ask], {})  # no tools: not a run's first step
+        self.assertIsNone(script.told)
+        script.reply([{"role": "system", "content": "Their cat is Quillbert."}, ask], {"run": {}})
+        self.assertIn("Quillbert", script.told)
+        script.reply([ask, {"role": "tool", "content": "Bramblewick"}], {"run": {}})
+        self.assertNotIn("Bramblewick", script.told)
+
+
+if __name__ == "__main__":
+    unittest.main()

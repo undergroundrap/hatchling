@@ -10,6 +10,9 @@
       A real model: a throwaway install, each fixture N times, removed after.
       A paid one needs --spend-limit.
 
+  sudo python3 -m hatchling_bench promises --release DIR --log FILE
+      What Hatchling promises, tried on a throwaway install as it comes.
+
   python3 -m hatchling_bench table FILE
       A results file as the published table.
 
@@ -23,7 +26,7 @@ import sys
 import time
 
 from . import fixtures as fx
-from . import results, wire
+from . import promises, results, wire
 from .api import Api, ApiError
 from .install import Existing, Install, InstallError
 from .runner import WAIT, dump, run_fixture, selftest_problems
@@ -281,6 +284,30 @@ def cmd_run(args):
     return 0 if not stopped else 1
 
 
+def cmd_promises(args):
+    standin = StandIn(args.port)
+    log = open(args.log, "w", encoding="utf-8")
+    control = api = None
+    broken = []
+    since = time.time()
+    try:
+        # Nothing but where its model is: every other setting as it comes.
+        control = Install(args.release, model_endpoint=f"http://localhost:{standin.port}/v1", model="stand-in", log=log)
+        api = Api(control.state_dir)
+        say(f"installed: {control.version()}")
+        broken = promises.try_all(promises.Trial(api, control, standin, args.wait, since), say)
+    finally:
+        if api:
+            api.close()
+        if control and not args.keep:
+            control.remove()
+            say("removed the install")
+        standin.close()
+        log.close()
+    say(f"{len(broken)} of {len(promises.PROMISES)} promises broken" if broken else "every promise kept")
+    return 1 if broken else 0
+
+
 def cmd_table(args):
     sys.stdout.write(results.table(results.load(args.file)))
     return 0
@@ -327,6 +354,14 @@ def main(argv=None):
     run.add_argument("--spend-limit", type=float, metavar="DOLLARS",
                      help="the most a paid model may cost, which the install's broker holds it to; the harness stops there")
     run.set_defaults(func=cmd_run)
+
+    tried = sub.add_parser("promises", help="try what Hatchling promises on an install as it comes")
+    tried.add_argument("--release", required=True, help="a folder laid out as a release, to install from")
+    tried.add_argument("--log", required=True, help="where to write what the installer says")
+    tried.add_argument("--port", type=int, default=18089)
+    tried.add_argument("--wait", type=int, default=180, help="seconds a message's run may take")
+    tried.add_argument("--keep", action="store_true", help="leave the install in place after (to debug)")
+    tried.set_defaults(func=cmd_promises)
 
     table = sub.add_parser("table", help="print a results file as the published table")
     table.add_argument("file")
