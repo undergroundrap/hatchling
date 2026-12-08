@@ -2,8 +2,9 @@
 //! its seat in a cell an hour after the owner's last chat, and each run's
 //! claims are judged and counted.
 //!
-//! - **What it reads.** Every memory the agent recalls, and the conversation
-//!   kept ([`crate::memory_loop::snapshot`]).
+//! - **What it reads.** Every memory the agent recalls, and of the
+//!   conversation kept, what its model's server may be given
+//!   ([`crate::memory_loop::snapshot`], [`crate::background_reads`]).
 //! - **Its cell.** A scheduled run's, with no grants and no follow-up, its
 //!   packet in its cell config: the memory kind's prompt, the loop's
 //!   assignment and its records. The cell runs `seat memory`.
@@ -21,7 +22,7 @@ use hatchling_scheduler::background::{self, Cadence, Loop, Outcome};
 use hatchling_vault::OpensStores;
 
 use crate::held_check::HeldHit;
-use crate::memory_apply::{Applied, LoopState};
+use crate::memory_apply::{Applied, LoopState, Unread};
 use crate::memory_loop::{Facts, Given, Judged, LOOP, QUIET_SECS, Tally, judge};
 use crate::run_launcher::CellRun;
 use crate::{CellLauncher, Config};
@@ -150,15 +151,15 @@ fn refused_now(config: &Config, proposal: &crate::memory_proposal::Checked) -> b
         || crate::memory_refused::refused(&config.scheduler.owners(), &proposal.content)
 }
 
-/// Lets go of the exchanges set aside for the loop up to `read_to`, the
-/// last it read as its state keeps (#797), logged when it can't: a run
-/// that ends with nothing new, or fails, lets go at the next one's start.
-fn release(config: &Config, key: &dyn OpensStores, read_to: Option<u64>) {
+/// Lets go of the exchanges set aside for the loop that it read, as its
+/// `state` keeps (#797), logged when it can't: a run that ends with nothing
+/// new, or fails, lets go at the next one's start.
+fn release(config: &Config, key: &dyn OpensStores, state: &LoopState) {
     let store = crate::conversation_store::ConversationStore::of(config, key);
-    let Some((store, read_to)) = store.zip(read_to) else {
+    let Some((store, read_to)) = store.zip(state.read_to) else {
         return;
     };
-    if let Err(error) = store.release(read_to) {
+    if let Err(error) = store.release(read_to, &state.waiting) {
         tracing::warn!(%error, "the exchanges the memory loop read weren't let go");
     }
 }
@@ -168,6 +169,71 @@ fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs())
+}
+
+/// What a seat reads, and what it was made of.
+#[derive(Default)]
+struct Reads {
+    snapshot: Snapshot,
+    given: Given,
+    /// Whether any exchange it read is from a conversation that read from
+    /// outside: one set aside may be (#797).
+    tainted: bool,
+    /// The exchanges it hadn't read, and whether it could (#806).
+    unread: Vec<Unread>,
+}
+
+/// What a seat reads now of `config`'s stores on `model`, of what's new since
+/// `state`, and the state as it is for that.
+fn reads(
+    config: &Config,
+    key: &dyn OpensStores,
+    state: LoopState,
+    model: &crate::model_choice::Server,
+) -> Result<(LoopState, Reads), String> {
+    let memories = crate::memory_keep::recalled(config, unix_now())?;
+    let exchanges = match crate::conversation_store::ConversationStore::of(config, key) {
+        Some(store) => store.for_loop()?,
+        None => Vec::new(),
+    };
+    let state = state.of(&exchanges);
+    let reader = crate::background_reads::Reader::at(&config.scheduler, model.endpoint.as_deref());
+    let (readable, waiting): (Vec<_>, Vec<_>) = state
+        .unread(exchanges)
+        .into_iter()
+        .partition(|(_, read)| reader.may_read(&read.server));
+    if !waiting.is_empty() {
+        tracing::info!(
+            waiting = waiting.len(),
+            "the memory loop passes over exchanges that went to another model server"
+        );
+    }
+    let mut unread: Vec<Unread> = readable.iter().map(|(number, _)| (*number, true)).collect();
+    unread.extend(waiting.iter().map(|(number, _)| (*number, false)));
+    unread.sort_unstable();
+    let tainted = readable.iter().any(|(_, read)| read.tainted);
+    let exchanges: Vec<_> = readable
+        .into_iter()
+        .map(|(number, read)| (number, read.exchange))
+        .collect();
+    let window = model.context_window;
+    // Sized to the window of the model the seat runs on (#807).
+    let Some(budget) = crate::memory_loop::snapshot_bytes(window, brief_bytes()) else {
+        tracing::warn!(
+            ?window,
+            "the model's window is too small for the memory loop's step: it doesn't run, and what's unread stays unread"
+        );
+        return Ok((state, Reads::default()));
+    };
+    let (snapshot, given) =
+        crate::memory_loop::snapshot_within(&memories, CHAT, &exchanges, budget);
+    let reads = Reads {
+        snapshot,
+        given,
+        tainted,
+        unread,
+    };
+    Ok((state, reads))
 }
 
 /// Starts the memory loop's seats in cells.
@@ -192,39 +258,6 @@ impl<'scope, 'env> MemoryLauncher<'scope, 'env> {
         key: &'env dyn OpensStores,
     ) -> Self {
         Self { cells, config, key }
-    }
-
-    /// The snapshot the seat reads now, of what's new since `state`, what
-    /// it was made of, and whether any exchange unread is from a
-    /// conversation that read from outside: one set aside may be (#797).
-    fn snapshot(
-        &self,
-        state: &LoopState,
-        window: Option<u32>,
-    ) -> Result<(Snapshot, Given, bool), String> {
-        let memories = crate::memory_keep::recalled(self.config, unix_now())?;
-        let exchanges =
-            match crate::conversation_store::ConversationStore::of(self.config, self.key) {
-                Some(store) => store.for_loop()?,
-                None => Vec::new(),
-            };
-        let unread = crate::memory_apply::unread(exchanges, state.read_to);
-        let tainted = unread.iter().any(|(_, read)| read.tainted);
-        let exchanges: Vec<_> = unread
-            .into_iter()
-            .map(|(number, read)| (number, read.exchange))
-            .collect();
-        // Sized to the window of the model the seat runs on (#807).
-        let Some(budget) = crate::memory_loop::snapshot_bytes(window, brief_bytes()) else {
-            tracing::warn!(
-                ?window,
-                "the model's window is too small for the memory loop's step: it doesn't run, and what's unread stays unread"
-            );
-            return Ok((Snapshot::default(), Given::default(), false));
-        };
-        let (snapshot, given) =
-            crate::memory_loop::snapshot_within(&memories, CHAT, &exchanges, budget);
-        Ok((snapshot, given, tainted))
     }
 }
 
@@ -255,15 +288,21 @@ impl<'scope, 'env> background::Launcher for MemoryLauncher<'scope, 'env> {
             Err(error) => return Err(format!("the loop's state can't be read: {error}")),
         };
         // What it read before, kept in its state, is let go first.
-        release(self.config, self.key, state.read_to);
+        release(self.config, self.key, &state);
         // Whether the conversation it reads had read from outside, as it
         // reads it: a new conversation started before it ends doesn't clean it.
         let tainted_now = self.tainted();
         // Its model, read once: the one its packet is sized for is the one
         // it runs on.
         let model = crate::run_launcher::run_model(&self.config.scheduler);
-        let (snapshot, given, unread_tainted) = self.snapshot(&state, model.0.context_window)?;
-        let tainted_at_start = tainted_now || unread_tainted;
+        let (state, reading) = reads(self.config, self.key, state, &model.0)?;
+        let Reads {
+            snapshot,
+            given,
+            tainted,
+            unread,
+        } = reading;
+        let tainted_at_start = tainted_now || tainted;
         let cell = if snapshot.records().next().is_none() {
             None
         } else {
@@ -281,6 +320,7 @@ impl<'scope, 'env> background::Launcher for MemoryLauncher<'scope, 'env> {
             cell,
             snapshot,
             given,
+            unread,
             state,
             tainted_at_start,
             config: self.config,
@@ -298,6 +338,7 @@ pub struct MemoryRun<'scope, 'env> {
     cell: Option<(CellRun<'scope>, HeldHit)>,
     snapshot: Snapshot,
     given: Given,
+    unread: Vec<Unread>,
     /// The loop's state as the run started.
     state: LoopState,
     /// Whether the conversation had read from outside as the run started.
@@ -374,12 +415,11 @@ impl MemoryRun<'_, '_> {
             run,
             now,
         );
+        let read = crate::memory_apply::counted_read(self.given.read_to, &applied);
+        let (read_to, waiting) = self.state.having_read(read, &self.unread);
         let state = LoopState {
-            read_to: crate::memory_apply::read_after(
-                self.given.read_to,
-                self.state.read_to,
-                &applied,
-            ),
+            read_to,
+            waiting,
             last_run: Some(now),
             applied,
             failing: None,
@@ -387,7 +427,7 @@ impl MemoryRun<'_, '_> {
         };
         match crate::memory_apply::keep_state(&self.config.scheduler, self.key, &state) {
             // What it read, set aside, is let go once its reading is kept.
-            Ok(()) => release(self.config, self.key, state.read_to),
+            Ok(()) => release(self.config, self.key, &state),
             Err(error) => {
                 tracing::warn!(%error, "the memory loop's state wasn't kept: its next run reads this one's again");
             }
@@ -422,7 +462,12 @@ impl MemoryRun<'_, '_> {
     /// Counts a run whose output was refused for the window it read, and
     /// skips the window once that's happened too often in a row (#799).
     fn refused_for_window(&self) {
-        let state = crate::memory_apply::after_refused(&self.state, self.given.read_to, unix_now());
+        let state = crate::memory_apply::after_refused(
+            &self.state,
+            self.given.read_to,
+            &self.unread,
+            unix_now(),
+        );
         match crate::memory_apply::keep_state(&self.config.scheduler, self.key, &state) {
             Ok(()) => {
                 // A window skipped is read: what was set aside of it goes.
@@ -432,7 +477,7 @@ impl MemoryRun<'_, '_> {
                     read_to = ?state.read_to,
                     "the memory loop's run was refused for what it read: a window refused too often is skipped"
                 );
-                release(self.config, self.key, state.read_to);
+                release(self.config, self.key, &state);
             }
             Err(error) => {
                 tracing::warn!(%error, "the memory loop's failed runs weren't counted");

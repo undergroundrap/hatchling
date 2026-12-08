@@ -1,10 +1,14 @@
 //! What the owner's Memory page says of the memory loop (WO-058 slice 3):
-//! what its last run that applied did, and the owner's switch for it.
+//! what its last run that applied did, the owner's switch for it, and what
+//! it may read (#806).
 //!
 //! Both are kept in the sealed schedule store, so answering needs its key:
 //! the loop's state ([`crate::memory_apply::state`]) and the background
 //! clock's ([`crate::background_ops`]). Never what the loop read or wrote,
 //! only its counts.
+//!
+//! How many messages wait, because they went to another model server than
+//! the one in use ([`crate::background_reads`]), is counted as it's asked.
 
 use hatchling_core::ui::{KeptOp, KeptResult, LoopReport};
 use hatchling_vault::OpensStores;
@@ -14,9 +18,11 @@ use crate::memory_loop::LOOP;
 
 /// What the owner asked of the memory loop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Asked {
+enum Asked<'a> {
     /// What it last did.
     Report,
+    /// Let it give this model server any message, or not (#806).
+    Reads(&'a str, bool),
     /// Turn it on or off.
     Switch(bool),
     /// Run it now (#846).
@@ -24,13 +30,15 @@ enum Asked {
 }
 
 /// Answers the owner's `op` on their memory, with `key` to the schedule
-/// store: `loop`, `set_loop` and `run_loop` here, every other op as
+/// store: `loop`, `set_loop`, `set_loop_reads` and `run_loop` here, every
+/// other op as
 /// [`crate::memory_keep::handle_kept_op`] answers it.
 #[must_use]
 pub fn handle(config: &Config, key: &dyn OpensStores, op: &KeptOp) -> KeptResult {
     let asked = match op {
         KeptOp::Loop => Asked::Report,
         KeptOp::SetLoop { on } => Asked::Switch(*on),
+        KeptOp::SetLoopReads { server, on } => Asked::Reads(server, *on),
         KeptOp::RunLoop => Asked::Now,
         KeptOp::List { .. }
         | KeptOp::Confirm { .. }
@@ -75,6 +83,13 @@ pub fn handle(config: &Config, key: &dyn OpensStores, op: &KeptOp) -> KeptResult
     let store = crate::background_ops::SealedBackgroundStore::new(&config.scheduler.root, key);
     let clock = match asked {
         Asked::Report => store.read(),
+        Asked::Reads(server, on) => {
+            if let Err(error) = crate::background_reads::set(&config.scheduler, server, on) {
+                tracing::error!(%error, "what the memory loop may read couldn't be kept");
+                return KeptResult::Failed;
+            }
+            store.read()
+        }
         Asked::Switch(on) => crate::background_ops::set_loop_on(&config.scheduler, key, LOOP, on),
         // Off, it isn't made due: the answer says it's off.
         Asked::Now => store.read().and_then(|clock| {
@@ -100,6 +115,11 @@ pub fn handle(config: &Config, key: &dyn OpensStores, op: &KeptOp) -> KeptResult
             return KeptResult::Failed;
         }
     };
+    let model = crate::model_choice::server(&config.scheduler);
+    let reader = crate::background_reads::Reader::at(&config.scheduler, model.endpoint.as_deref());
+    let Some(elsewhere) = elsewhere(config, key, &ran, &reader) else {
+        return KeptResult::Failed;
+    };
     let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
     KeptResult::Loop {
         report: LoopReport {
@@ -110,8 +130,39 @@ pub fn handle(config: &Config, key: &dyn OpensStores, op: &KeptOp) -> KeptResult
             kept: count(ran.applied.kept),
             asked: count(ran.applied.asked),
             waiting: count(ran.applied.waiting),
+            elsewhere: count(elsewhere),
+            server: reader.elsewhere().map(str::to_owned),
+            reads_all: reader.allowed(),
         },
     }
+}
+
+/// How many messages the loop, in `state`, hasn't read because they went to
+/// another model server than `reader`'s: none when they can't be read
+/// (logged).
+fn elsewhere(
+    config: &Config,
+    key: &dyn OpensStores,
+    state: &crate::memory_apply::LoopState,
+    reader: &crate::background_reads::Reader,
+) -> Option<usize> {
+    let Some(store) = crate::conversation_store::ConversationStore::of(config, key) else {
+        return Some(0);
+    };
+    let exchanges = match store.for_loop() {
+        Ok(exchanges) => exchanges,
+        Err(error) => {
+            tracing::error!(%error, "what the memory loop hasn't read couldn't be counted");
+            return None;
+        }
+    };
+    let unread = state.clone().of(&exchanges).unread(exchanges);
+    Some(
+        unread
+            .iter()
+            .filter(|(_, read)| !reader.may_read(&read.server))
+            .count(),
+    )
 }
 
 #[cfg(test)]

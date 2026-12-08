@@ -289,6 +289,12 @@ pub trait Run {
     fn cell_id(&self) -> Option<String> {
         None
     }
+
+    /// The model server it calls, as a `host:port`: what it was told went
+    /// there (#806). `None` when it isn't known.
+    fn server(&self) -> Option<String> {
+        None
+    }
 }
 
 /// How a failed run ended.

@@ -851,7 +851,7 @@ fn memory_seat_with(
             assistant: String::from("Noted."),
         }],
     };
-    assert!(store.keep_if(|| true, &said, None, None).unwrap());
+    assert!(store.keep_if(|| true, &said, None, None, None).unwrap());
     let now = i64::try_from(
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1027,7 +1027,7 @@ fn seat_broker(name: &str, owner: &str) -> (common::TestDir, Config, MasterKey) 
             assistant: String::from("Noted."),
         }],
     };
-    assert!(store.keep_if(|| true, &said, None, None).unwrap());
+    assert!(store.keep_if(|| true, &said, None, None, None).unwrap());
     (base, config, key)
 }
 
@@ -1200,7 +1200,7 @@ fn a_memory_window_refused_too_often_is_skipped() {
                 earlier: Vec::new(),
                 exchanges: vec![exchange(said), exchange("My dog is called Rook.")],
             };
-            assert!(store.keep_if(|| true, &next, None, None).unwrap());
+            assert!(store.keep_if(|| true, &next, None, None, None).unwrap());
             let applied = std::thread::scope(|scope| {
                 let launcher = MemoryLauncher::new(
                     CellLauncher::new(scope, &config, &key, env(&config, RUN_DEADLINE)),

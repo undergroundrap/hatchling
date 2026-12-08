@@ -51,6 +51,7 @@ function page({ mode = 'automatic', listed = 'read', memory = [], loop = { kind:
         loop: () => loop,
         usage: () => usage,
         setLoop: (on) => { asked.push(`set_loop ${on}`); return Promise.resolve({ ok: true, message: on ? 'on' : 'off' }); },
+        setLoopReads: (server, on) => { asked.push(`set_loop_reads ${server} ${on}`); return Promise.resolve({ ok: true, message: 'reads' }); },
         runLoop: () => { asked.push('run_loop'); return Promise.resolve({ ok: true, message: 'soon' }); },
         of: (id) => details[id],
         retry: () => { asked.push('retry'); return Promise.resolve(); },
@@ -142,7 +143,7 @@ test('a memory due says who asked: the owner, or the memory loop and its reason 
 });
 test('the memory loop says what it last did, and the owner switches it', async () => {
     const said = 'Tidied 2 hours ago: merged 2, corrected 1.';
-    const { root, asked, toasts } = page({ loop: { kind: 'read', on: true, said } });
+    const { root, asked, toasts } = page({ loop: { kind: 'read', on: true, said, elsewhere: null, reads: null } });
     const text_ = text(root);
     assert.match(text_, /Tidied 2 hours ago: merged 2, corrected 1\./);
     assert.match(text_, /Tidy memory in the background/);
@@ -153,6 +154,22 @@ test('the memory loop says what it last did, and the owner switches it', async (
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(asked, ['set_loop false']);
     assert.deepEqual(toasts, [['off', false]]);
+});
+test('what the memory loop passes over is said, with the owner’s say over it (#806)', async () => {
+    const loop = { kind: 'read', on: true, said: 'Tidied 2 hours ago: kept 1.', elsewhere: 'It hasn’t read 2 messages.', reads: { server: 'a.example:443', name: 'a.example', on: false } };
+    const { root, asked, toasts } = page({ loop });
+    assert.match(text(root), /It hasn’t read 2 messages\./);
+    const label = 'Read all my messages with a.example';
+    const switches = node => findAll(node, element => element.tagName === 'input' && element.getAttribute('aria-label') === label);
+    assert.equal(switches(root).length, 1);
+    switches(root)[0].checked = true;
+    switches(root)[0].fire('change');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(asked, ['set_loop_reads a.example:443 true']);
+    assert.deepEqual(toasts, [['reads', false]]);
+    // Nothing waits: nothing is said, and nothing offered.
+    const none = page({ loop: { ...loop, elsewhere: null, reads: null } });
+    assert.doesNotMatch(text(none.root), /hasn’t read|Read all my messages/);
 });
 test('the memory loop not read, or no memory, says nothing; not readable, says so', () => {
     for (const kind of ['unread', 'off']) {
@@ -172,13 +189,13 @@ test('a memory the loop tidied is labelled, with what it merged', () => {
     assert.doesNotMatch(plain, /Tidied by the memory loop|It merged/);
 });
 test('the owner can tidy now while the loop is on, and is told what happens (#846)', async () => {
-    const { root, asked, toasts } = page({ loop: { kind: 'read', on: true, said: 'Tidied 2 hours ago: merged 1.' } });
+    const { root, asked, toasts } = page({ loop: { kind: 'read', on: true, said: 'Tidied 2 hours ago: merged 1.', elsewhere: null, reads: null } });
     buttonNamed(root, 'Tidy now').fire('click');
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(asked, ['run_loop']);
     assert.deepEqual(toasts, [['soon', false]]);
     // Off, there's nothing to run now: no button.
-    const off = page({ loop: { kind: 'read', on: false, said: 'The memory loop is off. It hasn’t run yet.' } });
+    const off = page({ loop: { kind: 'read', on: false, said: 'The memory loop is off. It hasn’t run yet.', elsewhere: null, reads: null } });
     assert.equal(buttonNamed(off.root, 'Tidy now'), undefined);
 });
 test('the memory map shows the bar by source in words, a row per scope, and how much the agent can be shown (WO-062)', () => {

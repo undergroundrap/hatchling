@@ -14,8 +14,10 @@
 //! ([`ConversationStore::release`]).
 //!
 //! - **Only what the loop hasn't read.** The list keeps the last number it
-//!   let go, and nothing up to it is set aside again. With scheduling off,
-//!   no loop runs, and nothing is set aside.
+//!   let go, and nothing up to it is set aside again, but for those it
+//!   passed over: they went to another model server than the one it read
+//!   them for (#806), and wait. With scheduling off, no loop runs, and
+//!   nothing is set aside.
 //! - **Only the loop reads them.** The chat is never given them again, so
 //!   a new conversation is still new to the agent.
 //! - **Bounded by their numbers.** Each is kept in the slot its number
@@ -52,26 +54,35 @@ struct Aside {
     held: Vec<Held>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     read_to: Option<u64>,
+    /// The numbers up to `read_to` the loop passed over, and hasn't read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    waiting: Vec<u64>,
 }
 
-/// One exchange set aside: its number, and whether its conversation had
-/// read from outside.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// One exchange set aside: its number, whether its conversation had read
+/// from outside, and the model server it went to, empty when that isn't
+/// known.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Held {
     number: u64,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     tainted: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    server: String,
 }
 
-/// An exchange the memory loop reads: what was said, and whether its
-/// conversation had read from outside.
+/// An exchange the memory loop reads: what was said, whether its
+/// conversation had read from outside, and where it went.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForLoop {
     /// What was said.
     pub exchange: ChatExchange,
     /// Whether its conversation read from outside, or was sent a file.
     pub tainted: bool,
+    /// The model server it went to, as a `host:port`: empty when that isn't
+    /// known (#806).
+    pub server: String,
 }
 
 /// What the list's entry held.
@@ -202,7 +213,10 @@ impl ConversationStore<'_> {
         }
         let mut aside = Self::aside_or_over(vault)?;
         let mut read = Vec::new();
-        for number in numbers.filter(|&number| aside.read_to.is_none_or(|to| number > to)) {
+        let unread = |number: &u64| {
+            aside.read_to.is_none_or(|to| *number > to) || aside.waiting.contains(number)
+        };
+        for number in numbers.filter(unread) {
             let [user, assistant] = Self::sides(slot(number, index.slots));
             match (
                 Self::read_side(vault, &user),
@@ -236,9 +250,20 @@ impl ConversationStore<'_> {
         aside.held.extend(read.iter().map(|(number, _)| Held {
             number: *number,
             tainted: index.tainted,
+            server: Self::server_of(index, *number),
         }));
         aside.held.sort_by_key(|held| held.number);
         Self::write_aside(vault, &aside)
+    }
+
+    /// The model server `index`'s exchange `number` went to: empty when it
+    /// isn't known.
+    fn server_of(index: &Index, number: u64) -> String {
+        number
+            .checked_sub(index.next.saturating_sub(index.kept))
+            .and_then(|at| usize::try_from(at).ok())
+            .and_then(|at| Self::servers_of(index).get(at).cloned())
+            .unwrap_or_default()
     }
 
     /// [`Self::set_aside`], logged when it fails: what the owner asked for
@@ -254,9 +279,9 @@ impl ConversationStore<'_> {
     }
 
     /// What the memory loop reads: the exchanges set aside and those the
-    /// conversation keeps, each with its number, oldest first, and whether
-    /// its conversation read from outside. One both set aside and kept is
-    /// read as kept. Nothing is changed: a list or a side set aside that
+    /// conversation keeps, each with its number, oldest first, whether its
+    /// conversation read from outside, and where it went. One both set aside
+    /// and kept is read as kept. Nothing is changed: a list or a side set aside that
     /// doesn't read is skipped, and the broker's log says why.
     ///
     /// # Errors
@@ -287,6 +312,7 @@ impl ConversationStore<'_> {
                         ForLoop {
                             exchange: ChatExchange { user, assistant },
                             tainted: held.tainted,
+                            server: held.server,
                         },
                     );
                 }
@@ -306,6 +332,7 @@ impl ConversationStore<'_> {
                             assistant: Self::read_side(&vault, &assistant)?,
                         },
                         tainted: index.tainted,
+                        server: Self::server_of(&index, number),
                     },
                 );
             }
@@ -314,14 +341,14 @@ impl ConversationStore<'_> {
     }
 
     /// Lets go of the exchanges set aside that the memory loop has read,
-    /// those numbered up to `read_to`, and keeps that it read to there, so
-    /// none of them is set aside again. A list that doesn't parse starts
-    /// over.
+    /// those numbered up to `read_to` but for the ones `waiting`, and keeps
+    /// that it read them, so none of them is set aside again. A list that
+    /// doesn't parse starts over.
     ///
     /// # Errors
     ///
     /// Why it can't: the store's failure.
-    pub fn release(&self, read_to: u64) -> Result<(), String> {
+    pub fn release(&self, read_to: u64, waiting: &[u64]) -> Result<(), String> {
         let _serial = STORE
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -330,13 +357,14 @@ impl ConversationStore<'_> {
         let (read, kept): (Vec<Held>, Vec<Held>) = aside
             .held
             .into_iter()
-            .partition(|held| held.number <= read_to);
+            .partition(|held| held.number <= read_to && !waiting.contains(&held.number));
         // Their words go first: stopped part way, the list names sides
         // that don't read, and those are skipped.
         for held in &read {
             Self::clear_aside(&vault, slot(held.number, ASIDE_SLOTS))?;
         }
         aside.held = kept;
+        aside.waiting = waiting.to_vec();
         aside.read_to = Some(aside.read_to.map_or(read_to, |to| to.max(read_to)));
         Self::write_aside(&vault, &aside)
     }

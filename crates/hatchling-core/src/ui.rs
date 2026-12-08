@@ -162,7 +162,10 @@ pub use surfaces::{
 /// item's `fields`.
 /// 39: how much of what a model read came from its server's cache (#814):
 /// a usage report's `cached_tokens`, each day's and each model's.
-pub const UI_SCHEMA_VERSION: u16 = 39;
+/// 40: messages the memory loop passes over (#806): its report's
+/// `elsewhere`, `server` and `reads_all`, and `manage_memory`'s
+/// `set_loop_reads`, answered `loop`.
+pub const UI_SCHEMA_VERSION: u16 = 40;
 
 /// The incompatibility sentence when the frontend is newer than the
 /// backend. `{frontend}` and `{backend}` are replaced by the versions.
@@ -1727,6 +1730,14 @@ pub enum KeptOp {
         /// Whether it runs.
         on: bool,
     },
+    /// Let the memory loop give a model server any message, or only those
+    /// that went to it (v40, #806). The owner's alone.
+    SetLoopReads {
+        /// The server, as the loop's report names it.
+        server: String,
+        /// Whether it may be given any.
+        on: bool,
+    },
     /// Run the memory loop now (v22, #846): at the clock's next tick,
     /// under its usual rules. The owner's alone.
     RunLoop,
@@ -1915,7 +1926,7 @@ pub struct Kept {
 
 /// What the memory loop last did, and whether it runs (v21, WO-058): the
 /// counts of its last run that applied, never what it read or wrote.
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct LoopReport {
     /// Whether it runs: the owner's switch.
@@ -1933,6 +1944,17 @@ pub struct LoopReport {
     pub asked: u32,
     /// Changes it left waiting for the owner on their Memory page.
     pub waiting: u32,
+    /// The owner's messages it hasn't read because they went to another
+    /// model server than the one in use (v40, #806).
+    #[serde(default)]
+    pub elsewhere: u32,
+    /// The model server in use, as a `host:port`, unless it's on this
+    /// machine (v40).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
+    /// Whether the owner lets it give that server any message (v40).
+    #[serde(default)]
+    pub reads_all: bool,
 }
 
 /// Where a memory listed without it came from.
@@ -3383,7 +3405,7 @@ mod tests {
                 &expected,
             );
         }
-        assert_eq!(UI_SCHEMA_VERSION, 39);
+        assert_eq!(UI_SCHEMA_VERSION, 40);
     }
 
     /// A batch card's items on the wire (WO-055, v15): each memory's fields
@@ -5445,6 +5467,18 @@ mod tests {
             },
             &json!({"action": "manage_memory", "op": {"op": "run_loop"}}),
         );
+        // v40 (#806): what it may give a model server.
+        pinned(
+            &UiAction::ManageMemory {
+                op: KeptOp::SetLoopReads {
+                    server: s("openrouter.ai:443"),
+                    on: true,
+                },
+            },
+            &json!({"action": "manage_memory", "op": {
+                "op": "set_loop_reads", "server": "openrouter.ai:443", "on": true
+            }}),
+        );
         // v24 (WO-059): the owner's memory as one document.
         pinned(
             &UiAction::ManageMemory {
@@ -5472,12 +5506,16 @@ mod tests {
                         kept: 3,
                         asked: 1,
                         waiting: 0,
+                        elsewhere: 4,
+                        server: Some(s("openrouter.ai:443")),
+                        reads_all: true,
                     },
                 },
             },
             &json!({"result": "memory", "outcome": {"result": "loop", "report": {
                 "on": true, "last_run": 1_795_000_000_u64, "merged": 2, "corrected": 1,
-                "kept": 3, "asked": 1, "waiting": 0
+                "kept": 3, "asked": 1, "waiting": 0, "elsewhere": 4,
+                "server": "openrouter.ai:443", "reads_all": true
             }}}),
         );
         pinned(
@@ -5488,9 +5526,15 @@ mod tests {
             },
             &json!({"result": "memory", "outcome": {"result": "loop", "report": {
                 "on": false, "last_run": null, "merged": 0, "corrected": 0,
-                "kept": 0, "asked": 0, "waiting": 0
+                "kept": 0, "asked": 0, "waiting": 0, "elsewhere": 0, "reads_all": false
             }}}),
         );
+        let older: LoopReport = serde_json::from_value(json!({
+            "on": false, "last_run": null, "merged": 0, "corrected": 0,
+            "kept": 0, "asked": 0, "waiting": 0
+        }))
+        .unwrap();
+        assert_eq!(older, LoopReport::default());
         let older: Kept = serde_json::from_value(
             json!({"id": "kept-1", "content": "x", "kept_at": 1, "approved": false}),
         )

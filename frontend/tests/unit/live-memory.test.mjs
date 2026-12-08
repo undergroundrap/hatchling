@@ -3,7 +3,7 @@
 // Memory page, and every broker answer as a sentence.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { LiveMemory, agoOf, detailOf, entryOf, healthOf, loopSaid, shareOf, since, sizeOf, titleOf, usageOf } from '../../dist/app/adapters/live/memory.js';
+import { LiveMemory, agoOf, detailOf, elsewhereSaid, entryOf, healthOf, loopSaid, serverNamed, shareOf, since, sizeOf, titleOf, usageOf } from '../../dist/app/adapters/live/memory.js';
 import { readable } from '../../dist/app/session/memory.js';
 process.env.TZ = 'UTC';
 /** A client that answers each request from a script, and records it. */
@@ -96,7 +96,7 @@ test('trying again reads what is kept, then the mode and the memory loop, and sa
     await live.retry();
     assert.equal(live.listed(), 'read');
     assert.deepEqual(live.entries().map(entry => entry.id), ['user/b']);
-    assert.deepEqual(live.loop(), { kind: 'read', on: true, said: 'The memory loop hasn’t run yet: it tidies your memory an hour after you last chat.' });
+    assert.deepEqual(live.loop(), { kind: 'read', on: true, said: 'The memory loop hasn’t run yet: it tidies your memory an hour after you last chat.', elsewhere: null, reads: null });
 });
 test('the memory loop is said in a few words: when it last ran and what it did, never what it read', () => {
     assert.deepEqual([0, 59, 60, 119, 3599, 3600, 7200, 86399, 86400, 3 * 86400].map(ago => since(AT - ago, AT)), [
@@ -117,10 +117,10 @@ test('the memory loop is switched only by the owner, and every answer is said', 
     assert.deepEqual(live.loop(), { kind: 'unread' });
     assert.deepEqual(await live.setLoop(false), { ok: true, message: 'The memory loop is off: nothing is tidied in the background.' });
     assert.deepEqual(client.sent.at(-1), { action: 'manage_memory', op: { op: 'set_loop', on: false } });
-    assert.deepEqual(live.loop(), { kind: 'read', on: false, said: 'The memory loop is off. It hasn’t run yet.' });
+    assert.deepEqual(live.loop(), { kind: 'read', on: false, said: 'The memory loop is off. It hasn’t run yet.', elsewhere: null, reads: null });
     assert.equal(changes(), 1);
     assert.deepEqual(await live.setLoop(true), { ok: true, message: 'The memory loop is on: an hour after you last chat, it tidies your memory.' });
-    assert.deepEqual(live.loop(), { kind: 'read', on: true, said: 'Tidied 1 minute ago: kept 1.' });
+    assert.deepEqual(live.loop(), { kind: 'read', on: true, said: 'Tidied 1 minute ago: kept 1.', elsewhere: null, reads: null });
     // Not switched: it's as it was, and the owner is told why.
     assert.deepEqual(await live.setLoop(false), { ok: false, message: 'Hatchling couldn’t change your memory. Its log says why.' });
     assert.match((await live.setLoop(false)).message, /something else/);
@@ -128,6 +128,25 @@ test('the memory loop is switched only by the owner, and every answer is said', 
     assert.match((await live.setLoop(false)).message, /HATCHLING_MEMORY_DIR/);
     assert.equal(live.loop().on, true);
     assert.equal(changes(), 2);
+});
+test('what the memory loop passes over is said, and the owner lets a server be given it (#806)', async () => {
+    const waits = { elsewhere: 2, server: 'openrouter.ai:443', reads_all: false };
+    const { client, live, changes } = surface([looped({ ...waits }), looped({ ...waits, elsewhere: 0, reads_all: true }), looped({ ...waits, elsewhere: 0 }), memory({ result: 'failed' }), memory({ result: 'mode', mode: 'ask' })]);
+    assert.deepEqual(await live.setLoopReads('openrouter.ai:443', false), { ok: true, message: 'The memory loop sends openrouter.ai only the messages you sent it.' });
+    assert.deepEqual(client.sent.at(-1), { action: 'manage_memory', op: { op: 'set_loop_reads', server: 'openrouter.ai:443', on: false } });
+    assert.equal(live.loop().elsewhere, 'It hasn’t read 2 messages. You sent them to another model, as far as Hatchling knows, so they aren’t sent to openrouter.ai. They’re read when you switch back, or say they may be.');
+    assert.deepEqual(live.loop().reads, { server: 'openrouter.ai:443', name: 'openrouter.ai', on: false });
+    assert.deepEqual(await live.setLoopReads('openrouter.ai:443', true), { ok: true, message: 'The memory loop may send all your messages to openrouter.ai.' });
+    assert.equal(live.loop().elsewhere, null);
+    assert.equal(live.loop().reads.on, true, 'offered while it’s on');
+    await live.setLoopReads('openrouter.ai:443', false);
+    assert.equal(live.loop().reads, null, 'off, with nothing waiting: not offered');
+    assert.deepEqual(await live.setLoopReads('openrouter.ai:443', true), { ok: false, message: 'Hatchling couldn’t change your memory. Its log says why.' });
+    assert.match((await live.setLoopReads('openrouter.ai:443', true)).message, /something else/);
+    assert.equal(changes(), 3);
+    assert.equal(elsewhereSaid({ elsewhere: 1 }), 'It hasn’t read 1 message. You sent it to another model, as far as Hatchling knows, so it isn’t sent to the model in use. It’s read when you switch back, or say it may be.');
+    assert.equal(elsewhereSaid({}), null);
+    assert.deepEqual(['a.example:443', 'a.example:8443'].map(serverNamed), ['a.example', 'a.example:8443']);
 });
 test('the memory loop is run now only by the owner, and every answer is said (#846)', async () => {
     const { client, live, changes } = surface([looped({ on: true }), looped({ on: false }), memory({ result: 'failed' }), memory({ result: 'mode', mode: 'ask' }), { kind: 'answered', result: { result: 'refused', reason: 'not_granted' } }]);
