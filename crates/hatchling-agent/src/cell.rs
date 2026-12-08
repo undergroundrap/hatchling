@@ -300,11 +300,24 @@ pub(crate) const OUT_OF_TOKENS: &str = "Your token budget for this run is nearly
 /// inside it is the run's last (WO-051).
 pub(crate) const WRAP_UP: std::time::Duration = std::time::Duration::from_secs(90);
 
-/// When a run told its deadline (Unix seconds) starts its last turn:
-/// [`WRAP_UP`] before it, from now, and now if that's already past.
-pub(crate) fn wrap_up_at(deadline: i64, now: i64) -> std::time::Instant {
+/// How long before its deadline a run no longer waits for a provider that
+/// has too many requests: time enough left for an answer (#1066).
+pub(crate) const LAST_ASK: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// `early` before a run's `deadline`, when it's `now` (Unix seconds), and
+/// now if that's already past.
+fn before_at(deadline: i64, early: std::time::Duration, now: i64) -> std::time::Instant {
     let left = u64::try_from(deadline.saturating_sub(now)).unwrap_or(0);
-    std::time::Instant::now() + std::time::Duration::from_secs(left).saturating_sub(WRAP_UP)
+    std::time::Instant::now() + std::time::Duration::from_secs(left).saturating_sub(early)
+}
+
+/// [`before_at`], by the clock: `early` before a run's `deadline` (Unix
+/// seconds).
+pub(crate) fn before(deadline: i64, early: std::time::Duration) -> std::time::Instant {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    before_at(deadline, early, i64::try_from(now).unwrap_or(i64::MAX))
 }
 
 /// What the model is told when its next request wouldn't fit its window
@@ -673,11 +686,7 @@ impl Cell<Ready> {
         // broker's clock still ends it there.
         let asking = match self.config().run_deadline {
             Some(deadline) => {
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |since| since.as_secs());
-                let now = i64::try_from(now).unwrap_or(i64::MAX);
-                asking.with_deadline(wrap_up_at(deadline, now), String::from(OUT_OF_TIME))
+                asking.with_deadline(before(deadline, WRAP_UP), String::from(OUT_OF_TIME))
             }
             None => asking,
         };
@@ -1415,7 +1424,7 @@ mod tests {
     #[test]
     fn a_run_wraps_up_90_seconds_before_its_deadline() {
         let start = std::time::Instant::now();
-        let at = wrap_up_at(1_000 + 100, 1_000);
+        let at = before_at(1_000 + 100, WRAP_UP, 1_000);
         let ahead = at.saturating_duration_since(start);
         assert!(
             (std::time::Duration::from_secs(9)..=std::time::Duration::from_secs(11))
@@ -1423,7 +1432,7 @@ mod tests {
             "{ahead:?}"
         );
         for left in [90, 30, 0, -50] {
-            let at = wrap_up_at(1_000 + left, 1_000);
+            let at = before_at(1_000 + left, WRAP_UP, 1_000);
             assert!(at <= std::time::Instant::now(), "{left}");
         }
         assert_eq!(WRAP_UP, std::time::Duration::from_secs(90));

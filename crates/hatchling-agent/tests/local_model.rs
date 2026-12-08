@@ -801,6 +801,37 @@ fn a_run_near_its_deadline_answers_with_no_tools() {
     );
 }
 
+/// A run whose model's server has too many requests waits and asks again,
+/// and answers; one with no time left to wait fails there (#1066).
+#[test]
+fn a_run_waits_for_a_busy_server_while_it_has_time() {
+    let busy = || {
+        String::from(
+            "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 1\r\nContent-Length: 2\r\n\r\n{}",
+        )
+    };
+    let server = LocalServer::start(vec![busy(), probe_reply(), busy(), text_reply("done")]);
+    let began = std::time::Instant::now();
+    let (status, answer, errors) = run_binary("local-busy", server.port, &[]);
+    assert_eq!((status, answer.as_str()), (Some(0), "done"), "{errors}");
+    assert!(began.elapsed() >= Duration::from_secs(4), "it didn't wait");
+    assert_eq!(server.seen().len(), 4, "the probe and the task, each twice");
+    let server = LocalServer::start(vec![probe_reply(), busy(), text_reply("never asked")]);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let soon = (now + 30).to_string();
+    let (status, _, errors) = run_binary(
+        "local-busy-late",
+        server.port,
+        &[("HATCHLING_RUN_DEADLINE", soon)],
+    );
+    let out_of_time = i32::from(RunFailure::OutOfTime.code());
+    assert_eq!(status, Some(out_of_time), "{errors}");
+    assert_eq!(server.seen().len(), 2, "the probe and the one request");
+}
+
 /// A run whose next call would cross its token budget answers with no
 /// tools, and says so by its status (WO-051). Its first request, measured
 /// by its bytes before any count, is well inside a budget of 100,000. The

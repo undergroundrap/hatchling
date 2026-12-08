@@ -146,6 +146,32 @@ pub(crate) const fn refused(status: u16) -> bool {
     matches!(status, 400..=499)
 }
 
+/// How many times one request turned away mid-stream (429) is waited for.
+/// The broker counts each such answer as one that may be billed, at the
+/// most it may have written, so they're held to as many asks as a failure
+/// mid-stream has.
+const MID_STREAM_WAITS: u32 = 2;
+
+/// What `ask` answers, asked again while its provider has too many
+/// requests (429) and `transport` waits for it (#1066). These aren't among
+/// the [`ATTEMPTS`]: it hasn't failed.
+pub(crate) fn when_ready<T>(
+    transport: &impl Transport,
+    ask: impl Fn() -> Result<T, Error>,
+) -> Result<T, Error> {
+    let (mut turn, mut mid_stream) = (0, 0);
+    loop {
+        match ask() {
+            Err(Error::Transport(TransportError::HttpStatus(429))) if transport.wait(turn) => {}
+            Err(Error::FailedMidStream {
+                status: Some(429), ..
+            }) if mid_stream < MID_STREAM_WAITS && transport.wait(turn) => mid_stream += 1,
+            answer => return answer,
+        }
+        turn += 1;
+    }
+}
+
 /// The smallest context window, in tokens, a model may declare.
 ///
 /// The system prompt, the tool descriptions, and a working history
@@ -692,16 +718,17 @@ impl<T: Transport> ChatCompletionsProvider<T> {
     /// stream, put back together as the one JSON reply it makes.
     fn post(&self, body: &Value) -> Result<Vec<u8>, Error> {
         let body_bytes = self.wire(body)?;
-        let reply = self.send(&body_bytes)?;
-        let reply = if crate::stream::is_stream(&reply) {
+        let reply = when_ready(&self.transport, || {
+            let reply = self.send(&body_bytes)?;
+            if !crate::stream::is_stream(&reply) {
+                return Ok(reply);
+            }
             serde_json::to_vec(&crate::stream::assemble(&reply)?).map_err(|error| {
                 Error::BadResponse {
                     reason: format!("a streamed reply couldn't be put back together: {error}"),
                 }
-            })?
-        } else {
-            reply
-        };
+            })
+        })?;
         if let Some(prompt_tokens) = prompt_tokens(&reply) {
             // One request is answered at a time: a load and a store don't
             // race.
@@ -3316,6 +3343,98 @@ B."}),
             json!({"choices": [{"index": 0, "delta": {"content": "half"}}]}),
             json!({"error": error, "choices": [{"index": 0, "delta": {}, "finish_reason": "error"}]}),
         )
+    }
+
+    /// A script whose transport waits, at most `times`, for each request
+    /// turned away as too many.
+    struct Waiting<'a> {
+        script: &'a Script,
+        times: u32,
+        waited: Mutex<Vec<u32>>,
+    }
+
+    impl Transport for &Waiting<'_> {
+        fn post(
+            &self,
+            destination: &str,
+            path: &str,
+            headers: &[(&str, &str)],
+            body: &[u8],
+        ) -> Result<Vec<u8>, TransportError> {
+            self.script.post(destination, path, headers, body)
+        }
+
+        fn wait(&self, turn: u32) -> bool {
+            self.waited.lock().unwrap().push(turn);
+            turn < self.times
+        }
+    }
+
+    /// A request turned away as too many, at once or mid-stream, is asked
+    /// again, as it was, for as long as the transport waits, beside the
+    /// tries a stray or a failure has. Each request starts over, and no
+    /// other failure waits (#1066).
+    #[test]
+    fn a_request_turned_away_as_too_many_waits_and_is_asked_again() {
+        let limited = failed_mid_stream(Some(json!(429)));
+        let asked = |replies: &[Result<&str, u16>], asks: usize| {
+            let script = Script::of(replies);
+            let waiting = Waiting {
+                script: &script,
+                times: 4,
+                waited: Mutex::new(Vec::new()),
+            };
+            let config = ProviderConfig {
+                endpoint: String::from("http://localhost:11434/v1"),
+                model: String::from("test-model"),
+                bearer: None,
+                context_window: None,
+            };
+            let provider = ChatCompletionsProvider::new(config, &waiting).unwrap();
+            let said: Vec<bool> = (0..asks)
+                .map(|_| {
+                    let user = [Message::User(String::from("hi"))];
+                    provider.next_action(&user, &no_tools()).is_ok()
+                })
+                .collect();
+            let bodies = script.bodies.lock().unwrap().clone();
+            assert!(bodies.windows(2).all(|pair| pair.first() == pair.last()));
+            (said, bodies.len(), waiting.waited.into_inner().unwrap())
+        };
+        let (too_many, said) = (Err(429), Ok(SAID));
+        assert_eq!(asked(&[too_many, said], 1), (vec![true], 2, vec![0]));
+        assert_eq!(
+            asked(&[Ok(&limited), too_many, said], 1),
+            (vec![true], 3, vec![0, 1])
+        );
+        // Not asked again once the transport won't wait, or for a third
+        // time mid-stream.
+        assert_eq!(
+            asked(&[too_many, too_many, too_many, too_many, too_many, said], 1),
+            (vec![false], 5, vec![0, 1, 2, 3, 4])
+        );
+        assert_eq!(
+            asked(
+                &[Ok(&limited), too_many, Ok(&limited), Ok(&limited), said],
+                1
+            ),
+            (vec![false], 4, vec![0, 1, 2])
+        );
+        // It takes none of the tries a failing server has.
+        assert_eq!(
+            asked(&[Err(500), too_many, Err(500), too_many, said], 1),
+            (vec![true], 5, vec![0, 0])
+        );
+        assert_eq!(
+            asked(&[too_many, said, too_many, said], 2),
+            (vec![true, true], 4, vec![0, 0])
+        );
+        for status in [401, 402, 403, 404, 428] {
+            let (_, _, waited) = asked(&[Err(status)], 1);
+            assert_eq!(waited, Vec::<u32>::new(), "{status}");
+        }
+        let refused = failed_mid_stream(Some(json!(401)));
+        assert_eq!(asked(&[Ok(&refused)], 1), (vec![false], 1, vec![]));
     }
 
     /// An error sent mid-stream is asked again as a server's failure (5xx)
