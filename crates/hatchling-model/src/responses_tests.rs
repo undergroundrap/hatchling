@@ -874,24 +874,35 @@ fn the_leading_system_messages_are_the_instructions() {
 }
 
 /// Two runs that differ only in when they started send `OpenAI` the same
-/// input and tools, so the second reads the first's from the cache.
+/// up to the time, just before the request, so the second reads all of that
+/// from the cache (#814).
 #[test]
 fn when_a_run_started_is_kept_out_of_what_openai_caches() {
     let sent = |now: &str| {
         let asking = provider(Scripted::answering(stream(&[message("Hi.")])));
         let mut history = opening();
-        history.insert(1, Message::System(String::from(now)));
+        history.push(Message::Assistant(String::from("Two files.")));
+        history.push(Message::Note(String::from(now)));
+        history.push(Message::User(String::from("Which?")));
         asking.next_action(&history, &[tool("ls")]).unwrap();
         let mut body = asking.transport.last();
-        let instructions = body
-            .as_object_mut()
-            .and_then(|fields| fields.remove("instructions"));
-        (instructions, body)
+        assert_eq!(body.get("instructions"), None);
+        let input = body.get_mut("input").and_then(Value::as_array_mut);
+        let at = input
+            .as_ref()
+            .map_or(0, |items| items.len().saturating_sub(2));
+        let new: Vec<Value> = input.map(|items| items.split_off(at)).unwrap_or_default();
+        (new, body)
     };
     let (early, late) = (sent("06:31"), sent("06:32"));
-    assert_eq!(early.0, Some(json!("06:31")));
-    assert_eq!(late.0, Some(json!("06:32")));
     assert_eq!(early.1, late.1);
+    assert!(early.1.to_string().contains("Two files."), "{}", early.1);
+    let told = |new: &[Value]| new.iter().map(Value::to_string).collect::<Vec<_>>();
+    let (early, late) = (told(&early.0), told(&late.0));
+    assert!(early.first().is_some_and(|note| note.contains("06:31")));
+    assert!(early.get(1).is_some_and(|asked| asked.contains("Which?")));
+    assert!(late.first().is_some_and(|note| note.contains("06:32")));
+    assert_eq!(early.get(1), late.get(1));
 }
 
 /// Each call of a run on `OpenAI` starts with the whole of the call before

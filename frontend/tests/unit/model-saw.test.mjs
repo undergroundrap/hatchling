@@ -4,6 +4,7 @@
 // Over a minimal DOM that records listeners, so buttons can be pressed.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 class FakeNode {
     childNodes = [];
     append(...nodes) { this.childNodes.push(...nodes); }
@@ -21,7 +22,7 @@ class FakeElement extends FakeNode {
 }
 globalThis.Node = FakeNode;
 globalThis.document = { createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data) };
-const { modelSaw } = await import('../../dist/app/features/activity/model-saw.js');
+const { modelSaw, partsOf, NOTE_STARTS } = await import('../../dist/app/features/activity/model-saw.js');
 const text = node => node instanceof FakeText ? node.data : node.childNodes.map(text).join('');
 const all = (node, predicate, found = []) => {
     if (node instanceof FakeElement && predicate(node))
@@ -69,6 +70,22 @@ test('while it reads, it says how far it got, and only the skeleton is busy', ()
     const status = all(section, element => element.attributes.get('role') === 'status');
     assert.equal(status.length, 1);
     assert.ok(!all(busy[0], element => element === status[0]).length, 'the status is outside the busy region');
+});
+test('Hatchling\'s note to the model is told apart from what you said', () => {
+    const note = `${NOTE_STARTS[0]}: the run started 06:31.`;
+    const user = text => partsOf({ role: 'user', text });
+    const apart = [{ from: 'Hatchling’s note', text: note }, { from: 'You', text: 'Hi.\n\nTwo lines.' }];
+    assert.deepEqual(user(`${note}\n\nHi.\n\nTwo lines.`), apart);
+    assert.deepEqual(user(`${note}\nHi.\n\nTwo lines.`), apart, 'as an API that sends it in parts reads');
+    assert.deepEqual(user(note), [{ from: 'Hatchling’s note', text: note }]);
+    assert.deepEqual(user(`Hi. ${note}`), [{ from: 'You', text: `Hi. ${note}` }], 'only at the start');
+    assert.deepEqual(partsOf({ role: 'tool', text: note }), [{ from: 'A tool’s result', text: note }]);
+    const section = modelSaw(context({ kind: 'read', turns: [turn({ sent: [{ role: 'user', text: `${note}\n\nHi.` }] })] }).ctx, 't-1');
+    const who = all(section, element => element.attributes.get('class') === 'model-saw-from').map(text);
+    assert.deepEqual(who, ['Hatchling’s note', 'You']);
+    // The words are the ones Hatchling sends.
+    const source = ['hatchling-prompt/src/lib.rs', 'hatchling-agent/src/memory_claims.rs'].map(path => readFileSync(new URL(`../../../crates/${path}`, import.meta.url), 'utf8'));
+    NOTE_STARTS.forEach((start, at) => assert.ok(source[at].includes(`"${start}`), start));
 });
 test('each turn: what was sent, the instructions closed, thinking apart and closed, the answer, and what it asked to run', () => {
     const { ctx, loads } = context({ kind: 'read', turns: [

@@ -40,7 +40,7 @@ const findAll = (node, predicate, out = []) => {
 const NONE = { daily: null, monthly: null, dailySpend: null, monthlySpend: null };
 const USAGE = {
     counted: true,
-    days: [{ date: '2026-12-05', calls: 1, inputTokens: 900, outputTokens: 100, unreported: 0, costMicroUsd: 0 }],
+    days: [{ date: '2026-12-05', calls: 1, inputTokens: 900, outputTokens: 100, unreported: 0, cachedTokens: 0, costMicroUsd: 0 }],
     models: [],
     limits: NONE,
     spent: { today: 0, month: 0, monthOf: '', costToday: 0, costMonth: 0 },

@@ -841,40 +841,40 @@ impl<T: Transport> ChatCompletionsProvider<T> {
     /// deterministically as `call-{turn}-{index}` where `turn` counts
     /// prior `ToolUse` messages. History is append-only, so the ids
     /// are stable across turns.
+    ///
+    /// Many models' templates take no second system message, and some no
+    /// second user message in a row. So a system message joins the one
+    /// before it, and what the person says joins the loop's note just
+    /// before it, as when it's told when the run started.
     fn request_messages(messages: &[Message]) -> Result<Vec<Value>, Error> {
         let mut out: Vec<Value> = Vec::with_capacity(messages.len());
         let mut turn: usize = 0;
+        let mut before: Option<&Message> = None;
         for message in messages {
-            match message {
-                // One system message: many models' templates take no
-                // second, so one joins the one before it.
-                Message::System(text) => {
-                    let joined = out
-                        .last_mut()
-                        .filter(|last| last.get("role").and_then(Value::as_str) == Some("system"))
-                        .and_then(|last| last.get_mut("content"));
-                    if let Some(content) = joined {
-                        let before = content.as_str().unwrap_or_default();
-                        *content = Value::from(format!("{before}\n\n{text}"));
-                    } else {
-                        out.push(json!({"role": "system", "content": text}));
-                    }
+            match (before.replace(message), message) {
+                (Some(Message::System(_)), Message::System(text))
+                | (Some(Message::Note(_)), Message::User(text)) => join(&mut out, text),
+                (_, Message::System(text)) => {
+                    out.push(json!({"role": "system", "content": text}));
                 }
                 // Recalled memory and gathered sources are data, not
                 // instructions: they travel as user-role messages,
                 // never as system. Their blocks label them. The loop's
                 // own note on a held answer goes the same way: it is the
                 // turn the model answers next.
-                Message::User(text)
-                | Message::RecalledMemory(text)
-                | Message::Evidence(text)
-                | Message::Note(text) => {
+                (
+                    _,
+                    Message::User(text)
+                    | Message::RecalledMemory(text)
+                    | Message::Evidence(text)
+                    | Message::Note(text),
+                ) => {
                     out.push(json!({"role": "user", "content": text}));
                 }
-                Message::Assistant(text) => {
+                (_, Message::Assistant(text)) => {
                     out.push(json!({"role": "assistant", "content": text}));
                 }
-                Message::ToolUse { calls, results } => {
+                (_, Message::ToolUse { calls, results }) => {
                     if calls.len() != results.len() {
                         return Err(Error::BadResponse {
                             reason: String::from(
@@ -1027,6 +1027,14 @@ fn arguments_sent(arguments: &Value) -> String {
         arguments.to_string()
     } else {
         String::from("{}")
+    }
+}
+
+/// Adds `text` to the last of the `messages` to send, a blank line between.
+fn join(messages: &mut [Value], text: &str) {
+    if let Some(content) = messages.last_mut().and_then(|last| last.get_mut("content")) {
+        let before = content.as_str().unwrap_or_default();
+        *content = Value::from(format!("{before}\n\n{text}"));
     }
 }
 
@@ -1314,6 +1322,48 @@ mod tests {
 B."}),
                 json!({"role": "user", "content": "hi"}),
                 json!({"role": "system", "content": "C."}),
+            ]
+        );
+    }
+
+    /// What the person says goes in one message with the note just before
+    /// it: some templates take no second user message in a row. Nothing
+    /// else joins.
+    #[test]
+    fn a_note_and_the_request_after_it_go_as_one() {
+        let said = |text: &str| String::from(text);
+        let sent = ChatCompletionsProvider::<Canned>::request_messages(&[
+            Message::System(said("A.")),
+            Message::User(said("hi")),
+            Message::Assistant(said("Hello.")),
+            Message::Note(said("06:31")),
+            Message::User(said("what's new?")),
+            Message::RecalledMemory(said("kept")),
+            Message::Note(said("check")),
+            Message::Note(said("last")),
+            Message::Assistant(said("Done.")),
+            Message::User(said("ok")),
+        ])
+        .unwrap();
+        let sent: Vec<(&str, &str)> = sent
+            .iter()
+            .map(|message| {
+                let field = |name| message.get(name).and_then(Value::as_str).unwrap_or("");
+                (field("role"), field("content"))
+            })
+            .collect();
+        assert_eq!(
+            sent,
+            [
+                ("system", "A."),
+                ("user", "hi"),
+                ("assistant", "Hello."),
+                ("user", "06:31\n\nwhat's new?"),
+                ("user", "kept"),
+                ("user", "check"),
+                ("user", "last"),
+                ("assistant", "Done."),
+                ("user", "ok"),
             ]
         );
     }

@@ -47,14 +47,25 @@ export function weekday(date: string): string {
     const at = new Date(`${date}T12:00:00`);
     return Number.isNaN(at.getTime()) ? date : at.toLocaleDateString('en', { weekday: 'short' });
 }
+/** How much of what was read came from the model server's cache, as a percentage rounded down; `null` when its server said none did. */
+export function cachedShare(read: {
+    readonly inputTokens: number;
+    readonly cachedTokens: number;
+}): string | null {
+    if (read.cachedTokens <= 0 || read.inputTokens <= 0)
+        return null;
+    const percent = Math.floor((Math.min(read.cachedTokens, read.inputTokens) / read.inputTokens) * 100);
+    return percent === 0 ? 'under 1%' : `${percent}%`;
+}
 /** One line of what a span of days added up to. */
 export function summary(days: readonly UsageDay[]): string {
-    const total = days.reduce((sum, day) => ({ calls: sum.calls + day.calls, inputTokens: sum.inputTokens + day.inputTokens, outputTokens: sum.outputTokens + day.outputTokens, unreported: sum.unreported + day.unreported, costMicroUsd: sum.costMicroUsd + day.costMicroUsd }), { calls: 0, inputTokens: 0, outputTokens: 0, unreported: 0, costMicroUsd: 0 });
+    const total = days.reduce((sum, day) => ({ calls: sum.calls + day.calls, inputTokens: sum.inputTokens + day.inputTokens, outputTokens: sum.outputTokens + day.outputTokens, unreported: sum.unreported + day.unreported, cachedTokens: sum.cachedTokens + day.cachedTokens, costMicroUsd: sum.costMicroUsd + day.costMicroUsd }), { calls: 0, inputTokens: 0, outputTokens: 0, unreported: 0, cachedTokens: 0, costMicroUsd: 0 });
     if (total.calls === 0)
         return 'No model calls.';
+    const cached = cachedShare(total);
     const cost = total.costMicroUsd > 0 ? ` · ${dollars(total.costMicroUsd)}` : '';
     const unreported = total.unreported ? ` · ${plural(total.unreported, 'call', 'calls')} didn’t report usage` : '';
-    return `${plural(total.calls, 'model call', 'model calls')} · ${compact(total.inputTokens)} read · ${compact(total.outputTokens)} written${cost}${unreported}`;
+    return `${plural(total.calls, 'model call', 'model calls')} · ${compact(total.inputTokens)} read${cached === null ? '' : ` (${cached} from cache)`} · ${compact(total.outputTokens)} written${cost}${unreported}`;
 }
 /** The most a limit may be, as the broker keeps it. */
 const MAX_LIMIT = 1e15;
@@ -246,10 +257,11 @@ function counted(usage: Usage): HTMLElement[] {
     }
     return parts;
 }
-/** A model's line: its share of the tokens, its calls, and what they cost when they cost anything. */
+/** A model's line: its share of the tokens, its calls, how much of what it read came from its server's cache when any did, and what they cost when they cost anything. */
 export function modelLine(model: UsageModel, share: string): string {
     const cost = model.costMicroUsd > 0 ? ` · ${dollars(model.costMicroUsd)}` : '';
-    return `${share} · ${plural(model.calls, 'call', 'calls')}${cost}`;
+    const cached = cachedShare(model);
+    return `${share} · ${plural(model.calls, 'call', 'calls')}${cached === null ? '' : ` · ${cached} from cache`}${cost}`;
 }
 /** What the owner is told of models priced at their provider's dearest, for want of their own price. */
 export function unlistedNote(models: readonly UsageModel[]): string | null {

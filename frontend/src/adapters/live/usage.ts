@@ -21,8 +21,8 @@ const NOT_SET: Readonly<Record<Refusal, string>> = {
 export function usageOf(report: UsageReport): Usage {
     return {
         counted: report.counted,
-        days: report.days.map(day => ({ date: day.date, calls: day.calls, inputTokens: day.input_tokens, outputTokens: day.output_tokens, unreported: day.unreported, costMicroUsd: day.cost_micro_usd ?? 0 })),
-        models: report.models.map(model => ({ model: model.model, calls: model.calls, inputTokens: model.input_tokens, outputTokens: model.output_tokens, costMicroUsd: model.cost_micro_usd ?? 0, unlisted: model.unlisted ?? false })),
+        days: report.days.map(day => ({ date: day.date, calls: day.calls, inputTokens: day.input_tokens, outputTokens: day.output_tokens, unreported: day.unreported, cachedTokens: day.cached_tokens ?? 0, costMicroUsd: day.cost_micro_usd ?? 0 })),
+        models: report.models.map(model => ({ model: model.model, calls: model.calls, inputTokens: model.input_tokens, outputTokens: model.output_tokens, cachedTokens: model.cached_tokens ?? 0, costMicroUsd: model.cost_micro_usd ?? 0, unlisted: model.unlisted ?? false })),
         limits: { daily: report.limits.daily_tokens ?? null, monthly: report.limits.monthly_tokens ?? null, dailySpend: report.limits.daily_spend_micro_usd ?? null, monthlySpend: report.limits.monthly_spend_micro_usd ?? null },
         spent: { today: report.spent.today, month: report.spent.month, monthOf: report.spent.month_of, costToday: report.spent.cost_today_micro_usd ?? 0, costMonth: report.spent.cost_month_micro_usd ?? 0 },
         pricesOf: report.prices_of ?? '',
