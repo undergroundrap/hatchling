@@ -45,6 +45,22 @@ export type MemoryLoopView = {
     readonly on: boolean;
     /** What it last did, in the page's words. */
     readonly said: string;
+    /**
+     * The owner's messages it hasn't read because they went to another model
+     * server than the one in use (#806), in the page's words: null when none.
+     */
+    readonly elsewhere: string | null;
+    /**
+     * Whether it may give the model server in use any message: offered once
+     * some wait, and while it's on. Null otherwise.
+     */
+    readonly reads: {
+        /** The server, as Hatchling names it. */
+        readonly server: string;
+        /** The server, as the page names it. */
+        readonly name: string;
+        readonly on: boolean;
+    } | null;
 };
 /**
  * Whether what the agent asks to remember is kept at once, as last read
@@ -179,6 +195,8 @@ export interface MemoryDetailsPort {
     loop(): MemoryLoopView;
     /** The owner's switch for the memory loop: only their own click sets it. */
     setLoop(on: boolean): Promise<CommandResult>;
+    /** Whether the memory loop may give `server` any message, or only those that went to it (#806): only the owner's own click sets it. */
+    setLoopReads(server: string, on: boolean): Promise<CommandResult>;
     /** Run the memory loop now (#846), not an hour after the last chat: only the owner's own click asks. */
     runLoop(): Promise<CommandResult>;
     /** The owner's memory as one document (WO-059), as last read. */

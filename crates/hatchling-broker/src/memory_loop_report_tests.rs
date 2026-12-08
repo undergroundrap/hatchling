@@ -65,6 +65,7 @@ fn the_report_says_what_the_last_run_did() {
         report(&config, &key, &KeptOp::Loop),
         Some(LoopReport {
             on: true,
+            elsewhere: Some(0),
             ..LoopReport::default()
         }),
         "on, and never run"
@@ -97,8 +98,80 @@ fn the_report_says_what_the_last_run_did() {
             kept: 3,
             asked: 4,
             waiting: 5,
+            elsewhere: Some(0),
+            ..LoopReport::default()
         })
     );
+}
+
+/// #806: the report says how many messages wait for another model server,
+/// and the owner lets the one in use be given them, or not.
+#[test]
+fn the_report_says_what_waits_for_another_server() {
+    let (mut config, dir, key) = broker("elsewhere");
+    config.scheduler.conversation = dir.join("conversation");
+    config.scheduler.model_endpoint = Some(String::from("https://openrouter.ai/api/v1"));
+    let store = crate::conversation_store::ConversationStore::of(&config, &key).unwrap();
+    let mut conversation = hatchling_core::conversation::Conversation::default();
+    for server in [
+        Some("localhost:11434"),
+        Some("openrouter.ai:443"),
+        None,
+        Some("localhost:11434"),
+    ] {
+        conversation.push(
+            hatchling_core::conversation::ChatExchange {
+                user: String::from("Hello."),
+                assistant: String::from("Hi."),
+            },
+            &hatchling_core::conversation::Bounds::LEAST,
+        );
+        let kept = store.keep_if(|| true, &conversation, None, None, server);
+        assert!(kept.unwrap());
+    }
+    let said = |config: &Config, op: &KeptOp| {
+        report(config, &key, op)
+            .map(|report| (report.elsewhere, report.server, report.reads_all))
+            .unwrap()
+    };
+    let reads = |server: &str, on| KeptOp::SetLoopReads {
+        server: String::from(server),
+        on,
+    };
+    let hosted = || Some(String::from("openrouter.ai:443"));
+    assert_eq!(said(&config, &KeptOp::Loop), (Some(3), hosted(), false));
+    // What it read isn't waiting, and what it passed over is.
+    let state = LoopState {
+        read_to: Some(2),
+        waiting: vec![0],
+        ..LoopState::default()
+    };
+    crate::memory_apply::keep_state(&config.scheduler, &key, &state).unwrap();
+    let two = (Some(2), hosted(), false);
+    assert_eq!(said(&config, &KeptOp::Loop), two);
+    let on = reads("openrouter.ai:443", true);
+    assert_eq!(said(&config, &on), (Some(0), hosted(), true));
+    let off = reads("openrouter.ai:443", false);
+    assert_eq!(said(&config, &off), two);
+    // Only one of the install's servers may be given more.
+    let other = handle(&config, &key, &reads("api.openai.com:443", true));
+    assert_eq!(other, KeptResult::Failed);
+    // On this machine, nothing waits, and there's nothing to allow.
+    config.scheduler.model_endpoint = Some(String::from("http://localhost:11434/v1"));
+    assert_eq!(said(&config, &KeptOp::Loop), (Some(0), None, false));
+    // A conversation that can't be read can't be counted, and what the
+    // owner asked is done all the same.
+    let vault = hatchling_vault::SealedVault::open_in(
+        &config.scheduler.conversation,
+        &key,
+        hatchling_vault::Store::CONVERSATION,
+    )
+    .unwrap();
+    let secret = hatchling_vault::Secret::new(b"{".to_vec()).unwrap();
+    vault.store(&"index".parse().unwrap(), &secret).unwrap();
+    let uncounted = report(&config, &key, &KeptOp::SetLoop { on: false }).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!((uncounted.on, uncounted.elsewhere), (false, None));
 }
 
 /// The owner's switch: off, the clock doesn't run the loop and the report
@@ -298,7 +371,11 @@ fn a_forget_or_a_save_marks_the_owners_curation() {
             },
             &hatchling_core::conversation::Bounds::LEAST,
         );
-        assert!(store.keep_if(|| true, &conversation, None, None).unwrap());
+        assert!(
+            store
+                .keep_if(|| true, &conversation, None, None, None)
+                .unwrap()
+        );
     }
     let owners = config.scheduler.owners();
     let id = kept_as(
@@ -345,7 +422,11 @@ fn a_forget_or_a_save_marks_the_owners_curation() {
         },
         &hatchling_core::conversation::Bounds::LEAST,
     );
-    assert!(store.keep_if(|| true, &conversation, None, None).unwrap());
+    assert!(
+        store
+            .keep_if(|| true, &conversation, None, None, None)
+            .unwrap()
+    );
     let KeptResult::Document { version, .. } = handle(&config, &key, &KeptOp::Document) else {
         return;
     };

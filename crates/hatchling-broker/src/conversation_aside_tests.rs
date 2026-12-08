@@ -31,7 +31,11 @@ fn keep(
 ) -> Conversation {
     for at in numbers {
         conversation.push(said(at), &Bounds::LEAST);
-        assert!(store.keep_if(|| true, &conversation, None, None).unwrap());
+        assert!(
+            store
+                .keep_if(|| true, &conversation, None, None, None)
+                .unwrap()
+        );
     }
     conversation
 }
@@ -108,16 +112,16 @@ fn what_the_loop_read_is_let_go() {
     let _ = keep(&store, Conversation::default(), 0..3);
     store.start_new(|| {}).unwrap();
     let _ = keep(&store, Conversation::default(), 3..4);
-    store.release(0).unwrap();
+    store.release(0, &[]).unwrap();
     assert_eq!(read(&store), numbers(1, 4, false));
     let vault = vault(&config, &key);
     assert!(!exists(&vault, "aside-user-0") && !exists(&vault, "aside-assistant-0"));
     assert!(exists(&vault, "aside-user-1") && exists(&vault, "aside-assistant-1"));
     // The conversation's own exchanges stay: the loop reads them as kept.
-    store.release(3).unwrap();
+    store.release(3, &[]).unwrap();
     assert_eq!(read(&store), numbers(3, 4, false));
     assert!(!exists(&vault, "aside-user-2"));
-    store.release(9).unwrap();
+    store.release(9, &[]).unwrap();
     assert_eq!(read(&store), numbers(3, 4, false));
 }
 
@@ -169,7 +173,7 @@ fn a_list_that_doesnt_read_starts_over() {
         // And so does letting go.
         plant(&vault, ASIDE, &list);
         plant(&vault, "aside-assistant-50", b"left");
-        store.release(0).unwrap();
+        store.release(0, &[]).unwrap();
         assert!(!exists(&vault, "aside-assistant-50"), "{name}");
         assert_eq!(read(&store), Vec::new(), "{name}");
     }
@@ -223,7 +227,7 @@ fn a_side_past_the_newest_is_never_set_aside() {
     // The chat's conversation emptied: nothing is kept, and the two go.
     assert!(
         store
-            .keep_if(|| true, &Conversation::default(), None, None)
+            .keep_if(|| true, &Conversation::default(), None, None, None)
             .unwrap()
     );
     assert_eq!(read(&store), numbers(0, 2, false));
@@ -285,7 +289,7 @@ fn setting_aside_never_stops_the_owner() {
     assert_eq!(store.resume().unwrap(), Conversation::default());
     let _ = keep(&store, Conversation::default(), 3..4);
     assert_eq!(read(&store), numbers(3, 4, false));
-    assert!(store.release(3).is_err(), "letting go says it can't");
+    assert!(store.release(3, &[]).is_err(), "letting go says it can't");
 }
 
 /// #797: with scheduling off no loop runs, so nothing is set aside: a new
@@ -310,14 +314,14 @@ fn what_the_loop_let_go_is_never_set_aside_again() {
     let (config, _scratch, key) = kept("never-again");
     let store = ConversationStore::of(&config, &key).unwrap();
     let _ = keep(&store, Conversation::default(), 0..3);
-    store.release(1).unwrap();
+    store.release(1, &[]).unwrap();
     store.start_new(|| {}).unwrap();
     assert_eq!(read(&store), numbers(2, 3, false), "only the one unread");
     assert!(!exists(&vault(&config, &key), "aside-user-0"));
     let (config, _scratch, key) = kept("never-again-compacted");
     let store = ConversationStore::of(&config, &key).unwrap();
     let conversation = keep(&store, Conversation::default(), 0..3);
-    store.release(1).unwrap();
+    store.release(1, &[]).unwrap();
     let most = u64::try_from(MAX_EXCHANGES).unwrap();
     let _ = keep(&store, conversation, 3..most + 3);
     assert_eq!(read(&store), numbers(2, most + 3, false));
@@ -333,7 +337,7 @@ fn numbers_go_on_past_what_was_set_aside() {
     let store = ConversationStore::of(&config, &key).unwrap();
     let _ = keep(&store, Conversation::default(), 0..3);
     store.start_new(|| {}).unwrap();
-    store.release(0).unwrap();
+    store.release(0, &[]).unwrap();
     let vault = vault(&config, &key);
     plant(&vault, super::super::INDEX, b"not json");
     assert_eq!(
@@ -343,7 +347,7 @@ fn numbers_go_on_past_what_was_set_aside() {
     let _ = keep(&store, Conversation::default(), 3..4);
     assert_eq!(read(&store), numbers(1, 4, false));
     // With no index at all, a keep numbers on too: past those let go.
-    store.release(3).unwrap();
+    store.release(3, &[]).unwrap();
     vault.remove(&super::super::INDEX.parse().unwrap()).unwrap();
     let _ = keep(&store, Conversation::default(), 4..5);
     assert_eq!(read(&store), numbers(4, 5, false));
@@ -374,7 +378,7 @@ fn a_list_that_cant_be_read_for_now_removes_nothing() {
     std::fs::create_dir_all(list.join("held")).unwrap();
     let _ = keep(&store, Conversation::default(), 2..3);
     store.start_new(|| {}).unwrap();
-    assert!(store.release(0).is_err());
+    assert!(store.release(0, &[]).is_err());
     std::fs::remove_dir_all(&list).unwrap();
     std::fs::rename(&moved, &list).unwrap();
     assert_eq!(read(&store), numbers(0, 2, false), "all still there");
@@ -412,7 +416,7 @@ fn letting_go_removes_the_words_first() {
     store.start_new(|| {}).unwrap();
     let blocked = entries(&config.scheduler.conversation).join("aside-user-1-2");
     std::fs::create_dir_all(blocked.join("held")).unwrap();
-    assert!(store.release(1).is_err());
+    assert!(store.release(1, &[]).is_err());
     let vault = vault(&config, &key);
     let listed = || match ConversationStore::read_aside(&vault) {
         Ok(Listed::Read(aside)) => Some((aside.held.len(), aside.read_to)),
@@ -420,9 +424,9 @@ fn letting_go_removes_the_words_first() {
     };
     assert_eq!(listed(), Some((2, None)), "still named");
     std::fs::remove_dir_all(&blocked).unwrap();
-    store.release(1).unwrap();
+    store.release(1, &[]).unwrap();
     assert_eq!(listed(), Some((0, Some(1))));
-    store.release(0).unwrap();
+    store.release(0, &[]).unwrap();
     assert_eq!(listed(), Some((0, Some(1))), "only moves on");
 }
 
@@ -471,4 +475,139 @@ fn the_next_number_counts_every_exchange_across_conversations() {
     let many = u64::try_from(MAX_EXCHANGES).unwrap() * 2;
     let _ = keep(&store, Conversation::default(), 4..4 + many);
     assert_eq!(store.next_number().unwrap(), 4 + many);
+}
+
+/// What the loop reads: each exchange's number and the server it went to.
+fn servers(store: &ConversationStore<'_>) -> Vec<(u64, String)> {
+    let read = store.for_loop().unwrap();
+    read.into_iter()
+        .map(|(number, read)| (number, read.server))
+        .collect()
+}
+
+/// #806: each exchange keeps the model server it went to, as the
+/// conversation is compacted, and set aside; one from before is not known.
+#[test]
+fn each_exchange_keeps_the_server_it_went_to() {
+    let (config, _scratch, key) = kept("servers");
+    let store = ConversationStore::of(&config, &key).unwrap();
+    let total = u64::try_from(MAX_EXCHANGES).unwrap() + 4;
+    let name = |number: u64| match number % 3 {
+        0 => String::new(),
+        1 => String::from("localhost:11434"),
+        _ => String::from("openrouter.ai:443"),
+    };
+    let mut conversation = Conversation::default();
+    for at in 0..total {
+        conversation.push(said(at), &Bounds::LEAST);
+        let server = Some(name(at)).filter(|server| !server.is_empty());
+        assert!(
+            store
+                .keep_if(|| true, &conversation, None, None, server.as_deref())
+                .unwrap()
+        );
+    }
+    assert!(conversation.exchanges.len() < usize::try_from(total).unwrap());
+    let all: Vec<_> = (0..total).map(|number| (number, name(number))).collect();
+    assert_eq!(servers(&store), all);
+    store.start_new(|| {}).unwrap();
+    assert_eq!(servers(&store), all, "all set aside");
+    // An index from before servers were kept goes on from none.
+    let _ = keep(&store, Conversation::default(), total..=total);
+    let vault = vault(&config, &key);
+    let index = ConversationStore::read_index(&vault).unwrap().unwrap();
+    let older = Index {
+        servers: Vec::new(),
+        ..index
+    };
+    ConversationStore::write_index(&vault, &older).unwrap();
+    let mut conversation = store.resume().unwrap();
+    conversation.push(said(total + 1), &Bounds::LEAST);
+    store
+        .keep_if(|| true, &conversation, None, None, Some("a:443"))
+        .unwrap();
+    let newest = servers(&store).split_off(usize::try_from(total).unwrap());
+    let expected = [(total, String::new()), (total + 1, String::from("a:443"))];
+    assert_eq!(newest, expected);
+}
+
+/// #806: what the loop passed over isn't let go with what it read after it,
+/// and is set aside when the conversation lets it go.
+#[test]
+fn what_the_loop_passed_over_is_kept_for_it() {
+    let (config, _scratch, key) = kept("waiting");
+    let store = ConversationStore::of(&config, &key).unwrap();
+    let _ = keep(&store, Conversation::default(), 0..3);
+    store.start_new(|| {}).unwrap();
+    let _ = keep(&store, Conversation::default(), 3..6);
+    // It read to 5, but for 1, set aside, and 4, in the conversation.
+    store.release(5, &[1, 4]).unwrap();
+    let here = [(1, false), (3, false), (4, false), (5, false)];
+    assert_eq!(read(&store), here);
+    store.start_new(|| {}).unwrap();
+    assert_eq!(read(&store), [(1, false), (4, false)]);
+    // Read at last, they go.
+    store.release(5, &[4]).unwrap();
+    assert_eq!(read(&store), [(4, false)]);
+    store.release(5, &[]).unwrap();
+    assert_eq!(read(&store), []);
+}
+
+/// #806: one that waits isn't let go for a newer whose number gives the
+/// same slot, while another is free; with none, the oldest is.
+#[test]
+fn one_that_waits_keeps_its_slot_while_another_is_free() {
+    let (config, _scratch, key) = kept("slots");
+    let store = ConversationStore::of(&config, &key).unwrap();
+    let total = ASIDE_SLOTS * 2;
+    for at in 0..total {
+        let _ = keep(&store, Conversation::default(), at..=at);
+        store.start_new(|| {}).unwrap();
+        // It reads all but the first of each round of the slots, and two.
+        let waiting: Vec<u64> = (0..=at).filter(|n| [0, 1, 96, 97].contains(n)).collect();
+        store.release(at, &waiting).unwrap();
+    }
+    let waits = [0, 1, 96, 97].map(|number| (number, false));
+    assert_eq!(read(&store), waits);
+    let vault = vault(&config, &key);
+    let Ok(Listed::Read(aside)) = ConversationStore::read_aside(&vault) else {
+        unreachable!("a list");
+    };
+    let slots: Vec<u64> = aside.held.iter().map(Held::at).collect();
+    assert_eq!(slots, [0, 1, 2, 3]);
+    // Read, its sides go, wherever they are.
+    store.release(total - 1, &[0, 97]).unwrap();
+    assert_eq!(read(&store), [(0, false), (97, false)]);
+    assert!(!exists(&vault, "aside-user-2") && exists(&vault, "aside-user-3"));
+    // Every slot taken: the oldest goes.
+    for at in total..total + ASIDE_SLOTS {
+        let _ = keep(&store, Conversation::default(), at..=at);
+        store.start_new(|| {}).unwrap();
+    }
+    let held = read(&store);
+    let first: Vec<u64> = held.iter().take(2).map(|(number, _)| *number).collect();
+    assert_eq!(
+        (held.len(), first),
+        (
+            usize::try_from(ASIDE_SLOTS).unwrap(),
+            vec![total, total + 1]
+        )
+    );
+}
+
+/// A list naming a slot there isn't, or a number twice, isn't one.
+#[test]
+fn a_list_naming_no_slot_or_a_number_twice_is_corrupt() {
+    let (config, _scratch, key) = kept("bad-slots");
+    let vault = vault(&config, &key);
+    for (list, whole) in [
+        (r#"{"held":[{"number":1,"slot":95},{"number":2}]}"#, true),
+        (r#"{"held":[{"number":1,"slot":96}]}"#, false),
+        (r#"{"held":[{"number":1,"slot":2},{"number":2}]}"#, false),
+        (r#"{"held":[{"number":1},{"number":1,"slot":5}]}"#, false),
+    ] {
+        plant(&vault, "aside", list.as_bytes());
+        let read = ConversationStore::read_aside(&vault);
+        assert_eq!(matches!(read, Ok(Listed::Read(_))), whole, "{list}");
+    }
 }

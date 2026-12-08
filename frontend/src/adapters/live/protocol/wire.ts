@@ -2931,6 +2931,26 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             },
             {
                 "properties": {
+                    "on": {
+                        "type": "boolean"
+                    },
+                    "op": {
+                        "const": "set_loop_reads",
+                        "type": "string"
+                    },
+                    "server": {
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "op",
+                    "server",
+                    "on"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
                     "op": {
                         "const": "run_loop",
                         "type": "string"
@@ -3506,6 +3526,13 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                 "minimum": 0,
                 "type": "integer"
             },
+            "elsewhere": {
+                "minimum": 0,
+                "type": [
+                    "integer",
+                    "null"
+                ]
+            },
             "kept": {
                 "minimum": 0,
                 "type": "integer"
@@ -3523,6 +3550,15 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             },
             "on": {
                 "type": "boolean"
+            },
+            "reads_all": {
+                "type": "boolean"
+            },
+            "server": {
+                "type": [
+                    "string",
+                    "null"
+                ]
             },
             "waiting": {
                 "minimum": 0,

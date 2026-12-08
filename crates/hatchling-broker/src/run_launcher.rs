@@ -934,6 +934,11 @@ impl Run for CellRun<'_> {
     fn cell_id(&self) -> Option<String> {
         Some(self.token.clone())
     }
+
+    fn server(&self) -> Option<String> {
+        let (endpoint, _) = self.model.as_ref()?;
+        crate::model_choice::destination(endpoint)
+    }
 }
 
 /// How a run cell ended, as it ended: for callers that need more than
@@ -2830,7 +2835,12 @@ mod tests {
             crate::probe_memory::remember(&model, now, true);
             let dir = helper_dir(&format!("probe-{code}"));
             let mut run = helper_run(Path::new("/bin/sh"), &dir, Duration::from_secs(30));
+            assert_eq!(Run::server(&run), None, "not known");
             run.model = Some((String::from(endpoint), name));
+            assert_eq!(
+                Run::server(&run),
+                crate::model_choice::destination(endpoint)
+            );
             run.unheld = Some(RunEnd::Exited {
                 code,
                 output: Vec::new(),

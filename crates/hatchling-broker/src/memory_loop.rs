@@ -266,8 +266,9 @@ pub struct Facts<'a> {
     pub holds_secret: &'a dyn Fn(&str) -> bool,
     /// Whether the owner said no to keeping these words.
     pub refused: &'a dyn Fn(&crate::memory_proposal::Checked) -> bool,
-    /// The exchange number below which every message was said before the
-    /// owner last curated their memory (#866): none if they never have.
+    /// The exchange number below which every message may be out of date:
+    /// said before the owner last curated their memory (#866), or before
+    /// ones the loop has read (#806). None if there's none such.
     pub curated_before: Option<u64>,
 }
 
@@ -286,7 +287,8 @@ pub enum Waits {
     /// beside the memory it contradicts.
     Contested,
     /// It rests only on what the owner said before they last curated their
-    /// memory (#866): it may be what they forgot or changed since.
+    /// memory (#866), or before what the loop has read (#806): it may be
+    /// what they forgot or changed since.
     BeforeCuration,
 }
 

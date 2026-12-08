@@ -124,6 +124,11 @@ struct Index {
     /// index from before runs were kept.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     runs: Vec<String>,
+    /// The model server each exchange kept went to, as a `host:port`, in
+    /// their order; none, empty, for one that isn't known (#806). Empty in
+    /// an index from before servers were kept.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    servers: Vec<String>,
     /// Whether a run in the conversation read from outside, or a file was
     /// sent into it (WO-057): none in an index from before.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -139,9 +144,20 @@ impl Default for Index {
             slots: SLOTS,
             earlier: Vec::new(),
             runs: Vec::new(),
+            servers: Vec::new(),
             tainted: false,
         }
     }
+}
+
+/// `each` exchange kept's, in their order, and the newest's, as the index
+/// that keeps the last `kept` of them says them.
+fn and_newest(mut each: Vec<String>, newest: Option<&str>, kept: u64) -> Vec<String> {
+    each.push(newest.unwrap_or_default().to_owned());
+    let over = each
+        .len()
+        .saturating_sub(usize::try_from(kept).unwrap_or(usize::MAX));
+    each.split_off(over)
 }
 
 /// The slot exchange `number` is kept in, among `slots`.
@@ -250,6 +266,12 @@ impl<'k> ConversationStore<'k> {
         {
             return Err(String::from(
                 "the conversation's runs aren't its exchanges'",
+            ));
+        }
+        let servers = u64::try_from(index.servers.len()).unwrap_or(u64::MAX);
+        if !(servers == 0 || servers == index.kept) {
+            return Err(String::from(
+                "the conversation's servers aren't its exchanges'",
             ));
         }
         Ok(Some(index))
@@ -414,6 +436,7 @@ impl<'k> ConversationStore<'k> {
                 slots: SLOTS,
                 earlier: index.earlier.clone(),
                 runs: index.runs.clone(),
+                servers: index.servers.clone(),
                 tainted: index.tainted,
             },
         )?;
@@ -445,6 +468,7 @@ impl<'k> ConversationStore<'k> {
         conversation: &Conversation,
         run: Option<&str>,
         record: Option<&RunRecord>,
+        server: Option<&str>,
     ) -> Result<bool, String> {
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
         if !current() {
@@ -485,21 +509,12 @@ impl<'k> ConversationStore<'k> {
         if self.aside {
             Self::set_aside_logged(&vault, &index, number - index.kept..next - kept);
         }
-        // The run that answered each exchange kept: those before, as the
-        // index says them, and the newest's, kept with it in this one write.
-        // With none kept, the last `kept` of them are none.
-        let mut runs = Self::runs_of(&index);
-        runs.push(
-            run.filter(|run| crate::library::is_reply(run))
-                .unwrap_or_default()
-                .to_owned(),
-        );
-        let runs: Vec<String> = runs
-            .into_iter()
-            .rev()
-            .take(usize::try_from(kept).unwrap_or(usize::MAX))
-            .rev()
-            .collect();
+        // The run that answered each exchange kept, and the server it went
+        // to: those before, as the index says them, and the newest's, kept
+        // with it in this one write. With none kept, they're none.
+        let run = run.filter(|run| crate::library::is_reply(run));
+        let runs = and_newest(Self::runs_of(&index), run, kept);
+        let servers = and_newest(Self::servers_of(&index), server, kept);
         Self::write_index(
             &vault,
             &Index {
@@ -508,6 +523,7 @@ impl<'k> ConversationStore<'k> {
                 slots: index.slots,
                 earlier,
                 runs,
+                servers,
                 tainted: index.tainted,
             },
         )?;
@@ -525,6 +541,16 @@ impl<'k> ConversationStore<'k> {
             vec![String::new(); usize::try_from(index.kept).unwrap_or(0)]
         } else {
             index.runs.clone()
+        }
+    }
+
+    /// The server each of `index`'s exchanges went to: not known for each
+    /// of an index from before servers were kept.
+    fn servers_of(index: &Index) -> Vec<String> {
+        if index.servers.is_empty() {
+            vec![String::new(); usize::try_from(index.kept).unwrap_or(0)]
+        } else {
+            index.servers.clone()
         }
     }
 
@@ -761,9 +787,10 @@ impl Keeps for SealedConversation<'_> {
         kept: &Conversation,
         run: Option<&str>,
         record: Option<&RunRecord>,
+        server: Option<&str>,
     ) {
         let current = || self.hub.conversation() == sent_in;
-        if let Err(error) = self.store.keep_if(current, kept, run, record) {
+        if let Err(error) = self.store.keep_if(current, kept, run, record, server) {
             tracing::warn!(%error, "the conversation can't be kept");
         }
     }
@@ -810,7 +837,7 @@ mod tests {
     ) -> Conversation {
         for exchange in exchanges {
             kept.push(exchange.clone(), &Bounds::LEAST);
-            assert!(store.keep_if(|| true, &kept, None, None).unwrap());
+            assert!(store.keep_if(|| true, &kept, None, None, None).unwrap());
         }
         kept
     }
@@ -1022,7 +1049,7 @@ mod tests {
                 format!("q{n}")
             };
             kept.push(exchange(&user, &format!("a{n}")), &most);
-            assert!(store.keep_if(|| true, &kept, None, None).unwrap());
+            assert!(store.keep_if(|| true, &kept, None, None, None).unwrap());
         }
         assert_eq!(kept.exchanges.len(), most.exchanges);
         assert_eq!(kept.earlier, said(&["q0", "q1"]));
@@ -1123,6 +1150,7 @@ mod tests {
             slots: SLOTS,
             earlier: said(&["Call me Sam."]),
             runs: Vec::new(),
+            servers: vec![String::from("a:443"), String::new(), String::from("a:443")],
             tainted: true,
         };
         ConversationStore::write_index(&vault, &index).unwrap();
@@ -1159,7 +1187,11 @@ mod tests {
         let (config, _scratch, key) = kept("at-start");
         let store = ConversationStore::of(&config, &key).unwrap();
         let kept = holding(&[exchange("q0", "a0")]);
-        assert!(store.keep_if(|| true, &kept, Some(&run(9)), None).unwrap());
+        assert!(
+            store
+                .keep_if(|| true, &kept, Some(&run(9)), None, None)
+                .unwrap()
+        );
         let first = at_start(&store);
         assert_eq!(first, &Resumed::Kept(kept));
         // The answer is shown again with the run read with it (WO-043).
@@ -1260,7 +1292,7 @@ mod tests {
             .collect();
         assert!(
             store
-                .keep_if(|| true, &holding(&claimed), None, None)
+                .keep_if(|| true, &holding(&claimed), None, None, None)
                 .unwrap()
         );
         assert_eq!(store.resume().unwrap(), holding(&[exchange("q4", "a4")]));
@@ -1275,7 +1307,7 @@ mod tests {
         let kept = keep_all(&store, &[exchange("q0", "a0")]);
         let mut moved = kept.clone();
         moved.push(exchange("q1", "a1"), &Bounds::LEAST);
-        assert!(!store.keep_if(|| false, &moved, None, None).unwrap());
+        assert!(!store.keep_if(|| false, &moved, None, None, None).unwrap());
         assert_eq!(store.resume().unwrap(), kept);
         assert_eq!(held(&config, &key), [0]);
     }
@@ -1382,17 +1414,19 @@ mod tests {
         let (config, _scratch, key) = kept("hub");
         let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
         let sealed = SealedConversation::new(ConversationStore::of(&config, &key).unwrap(), &hub);
-        sealed.keep(0, &holding(&[exchange("q0", "a0")]), None, None);
+        sealed.keep(0, &holding(&[exchange("q0", "a0")]), None, None, None);
         hub.new_conversation();
         sealed.keep(
             0,
             &holding(&[exchange("q0", "a0"), exchange("q1", "a1")]),
             None,
             None,
+            None,
         );
         sealed.keep(
             1,
             &holding(&[exchange("q0", "a0"), exchange("q2", "a2")]),
+            None,
             None,
             None,
         );
@@ -1442,7 +1476,7 @@ mod tests {
                 2 => Some("session-not-a-run"),
                 _ => Some(named.as_str()),
             };
-            assert!(store.keep_if(|| true, &kept, said, None).unwrap());
+            assert!(store.keep_if(|| true, &kept, said, None, None).unwrap());
         }
         let runs = store.runs().unwrap();
         let expected: Vec<String> = (1..=most)
@@ -1481,6 +1515,15 @@ mod tests {
             ConversationStore::write_index(&vault, &other).unwrap();
             assert!(store.runs().is_err());
             assert!(store.resume().is_err());
+        }
+        // Nor are servers that aren't one to an exchange (#806).
+        for (servers, reads) in [(1, false), (2, true), (3, false)] {
+            let other = Index {
+                servers: vec![String::from("a:443"); servers],
+                ..index.clone()
+            };
+            ConversationStore::write_index(&vault, &other).unwrap();
+            assert_eq!(store.resume().is_ok(), reads, "{servers}");
         }
     }
 
@@ -1600,11 +1643,15 @@ mod tests {
         let one = record_of(1, "first-plainword.md");
         assert!(
             store
-                .keep_if(|| true, &first, Some(&run(1)), Some(&one))
+                .keep_if(|| true, &first, Some(&run(1)), Some(&one), None)
                 .unwrap()
         );
         let both = holding(&[exchange("q0", "a0"), exchange("q1", "a1")]);
-        assert!(store.keep_if(|| true, &both, Some(&run(2)), None).unwrap());
+        assert!(
+            store
+                .keep_if(|| true, &both, Some(&run(2)), None, None)
+                .unwrap()
+        );
         let all = holding(&[
             exchange("q0", "a0"),
             exchange("q1", "a1"),
@@ -1613,7 +1660,7 @@ mod tests {
         let three = record_of(3, "third-plainword.md");
         assert!(
             store
-                .keep_if(|| true, &all, Some(&run(3)), Some(&three))
+                .keep_if(|| true, &all, Some(&run(3)), Some(&three), None)
                 .unwrap()
         );
         let again = ConversationStore::of(&config, &key).unwrap();
@@ -1621,7 +1668,13 @@ mod tests {
         // A keep that isn't the conversation's keeps no record either.
         assert!(
             !store
-                .keep_if(|| false, &all, Some(&run(4)), Some(&record_of(4, "x")))
+                .keep_if(
+                    || false,
+                    &all,
+                    Some(&run(4)),
+                    Some(&record_of(4, "x")),
+                    None
+                )
                 .unwrap()
         );
         assert_eq!(again.records().unwrap().len(), 3);
@@ -1647,7 +1700,11 @@ mod tests {
         let stale = serde_json::to_vec(&record_of(8, "stale.md")).unwrap();
         ConversationStore::write(&vault, &ConversationStore::record_entry(0), stale).unwrap();
         let first = holding(&[exchange("q0", "a0")]);
-        assert!(store.keep_if(|| true, &first, Some(&run(1)), None).unwrap());
+        assert!(
+            store
+                .keep_if(|| true, &first, Some(&run(1)), None, None)
+                .unwrap()
+        );
         assert_eq!(store.records().unwrap(), [None]);
         let has = |slot: u64| vault.exists(&ConversationStore::record_entry(slot).parse().unwrap());
         assert!(!has(0));
@@ -1655,7 +1712,13 @@ mod tests {
         let both = holding(&[exchange("q0", "a0"), exchange("q1", "a1")]);
         assert!(
             store
-                .keep_if(|| true, &both, Some(&run(2)), Some(&record_of(2, "b.md")))
+                .keep_if(
+                    || true,
+                    &both,
+                    Some(&run(2)),
+                    Some(&record_of(2, "b.md")),
+                    None
+                )
                 .unwrap()
         );
         assert!(has(1));
@@ -1672,7 +1735,13 @@ mod tests {
             let record = record_of(n + 10, &format!("item-{n}.md"));
             assert!(
                 store
-                    .keep_if(|| true, &kept_so_far, Some(&run(n + 10)), Some(&record))
+                    .keep_if(
+                        || true,
+                        &kept_so_far,
+                        Some(&run(n + 10)),
+                        Some(&record),
+                        None
+                    )
                     .unwrap()
             );
         }
@@ -1698,7 +1767,13 @@ mod tests {
         let first = holding(&[exchange("q0", "a0")]);
         assert!(
             store
-                .keep_if(|| true, &first, Some(&run(1)), Some(&record_of(1, "a.md")))
+                .keep_if(
+                    || true,
+                    &first,
+                    Some(&run(1)),
+                    Some(&record_of(1, "a.md")),
+                    None
+                )
                 .unwrap()
         );
         let vault = SealedVault::open_in(&config.scheduler.conversation, &key, Store::CONVERSATION)
@@ -1723,7 +1798,17 @@ mod tests {
         let sealed = SealedConversation::new(ConversationStore::of(&config, &key).unwrap(), &hub);
         let record = record_of(21, "from-the-session.md");
         let first = holding(&[exchange("q0", "a0")]);
-        sealed.keep(hub.conversation(), &first, Some(&run(21)), Some(&record));
+        let server = Some("openrouter.ai:443");
+        sealed.keep(
+            hub.conversation(),
+            &first,
+            Some(&run(21)),
+            Some(&record),
+            server,
+        );
+        let read = sealed.store.for_loop().unwrap();
+        let went_to = read.first().map(|(_, read)| read.server.as_str());
+        assert_eq!(went_to, server);
         let store = ConversationStore::of(&config, &key).unwrap();
         assert_eq!(store.records().unwrap(), [Some(record)]);
         // Sent in an earlier conversation: not kept.
@@ -1733,6 +1818,7 @@ mod tests {
             &both,
             Some(&run(22)),
             Some(&record_of(22, "late.md")),
+            None,
         );
         assert_eq!(store.records().unwrap().len(), 1);
     }
