@@ -138,6 +138,7 @@ pub mod model_servers;
 pub mod model_switch;
 pub mod model_window;
 pub mod models_cli;
+pub mod offered_prices;
 pub mod operator;
 pub mod output_gate;
 pub mod owner;

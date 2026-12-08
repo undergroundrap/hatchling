@@ -13,7 +13,7 @@ use hatchling_egress::{EgressRequest, EgressResponse, Proxy};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use crate::prices::Told;
+use crate::prices::{Offered, Told};
 
 /// What kind of refusal a request met: what the operator is shown, and
 /// whether the agent is told it was denied or that it failed.
@@ -169,6 +169,30 @@ pub trait EgressPath {
         let _ = id;
         Err(Refusal::failed("this path can't ask what a call cost"))
     }
+
+    /// The most `OpenRouter` says `model` costs, whoever it sends a call on
+    /// to: `None` when it doesn't say (#1054). For the broker's count alone:
+    /// no cell asks it.
+    ///
+    /// # Errors
+    ///
+    /// Why it can't be asked.
+    fn price_of(&self, model: &str) -> Result<Option<Offered>, Refusal> {
+        let _ = model;
+        Err(Refusal::failed("this path can't ask what a model costs"))
+    }
+}
+
+/// What `OpenRouter`'s `answer` about who offers `model` says it costs.
+fn price_in(
+    answer: hatchling_egress::Result<EgressResponse>,
+    model: &str,
+) -> Result<Option<Offered>, Refusal> {
+    match answer {
+        Ok(answer) if answer.status == 200 => Ok(crate::prices::offered(&answer.body, model)),
+        Ok(_) => Ok(None),
+        Err(error) => Err(Refusal::of(&error)),
+    }
 }
 
 /// What `OpenRouter`'s `answer` about the call `id` says it cost, `None`
@@ -217,6 +241,10 @@ where
 
     fn cost_of(&self, id: &str) -> Result<Option<Told>, Refusal> {
         cost_in(self.generation(id), id)
+    }
+
+    fn price_of(&self, model: &str) -> Result<Option<Offered>, Refusal> {
+        price_in(self.offers(model), model)
     }
 }
 
@@ -267,6 +295,35 @@ mod tests {
                 .kind,
             RefusalKind::NotAllowed
         );
+    }
+
+    /// What `OpenRouter` answers about a model is its price, or isn't one
+    /// (#1054).
+    #[test]
+    fn each_answer_about_a_models_price_is_read() {
+        let said = r#"{"data":{"id":"qwen/a","endpoints":[{"pricing":{"prompt":"0.000001","completion":"0.000002"},"max_completion_tokens":9}]}}"#;
+        let answer = |status: u16| {
+            Ok(EgressResponse {
+                status,
+                headers: Vec::new(),
+                body: said.as_bytes().to_vec(),
+            })
+        };
+        let price = price_in(answer(200), "qwen/a").unwrap().unwrap();
+        assert_eq!((price.most, price.written), (9, 2_000_000));
+        assert_eq!(price_in(answer(200), "qwen/b"), Ok(None));
+        for status in [201, 302, 404, 429, 500] {
+            assert_eq!(price_in(answer(status), "qwen/a"), Ok(None), "{status}");
+        }
+        for (error, kind) in [
+            (
+                hatchling_egress::Error::DestinationDenied,
+                RefusalKind::NotAllowed,
+            ),
+            (hatchling_egress::Error::UpstreamFailed, RefusalKind::Failed),
+        ] {
+            assert_eq!(price_in(Err(error), "qwen/a").unwrap_err().kind, kind);
+        }
     }
 
     #[test]

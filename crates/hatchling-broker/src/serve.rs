@@ -31,7 +31,7 @@ use crate::cell::cgroup_parent;
 use crate::egress_path::{EgressPath, Refusal, RefusalKind};
 use crate::environment as env;
 use crate::held_check::HeldHit;
-use crate::prices::Told;
+use crate::prices::{Offered, Told};
 use crate::secrets::{Secrets, handle_vault_op};
 use crate::{
     CellConfig, Config, EgressConfig, Error, SkillRuntime, Skills, VaultConfig, bind_listener,
@@ -1598,13 +1598,15 @@ pub(crate) fn destination_to_secret_name(destination: &str) -> String {
 ///
 /// Let go, a counted call's estimate is held against the owner's limits
 /// until what's returned is dropped, once it's counted
-/// ([`crate::usage::admit`]).
+/// ([`crate::usage::admit`]). With it, the most its model costs, when that
+/// was asked of `OpenRouter` through `proxy` ([`crate::offered_prices`]).
 fn held_back(
+    proxy: &dyn EgressPath,
     trail: &mut crate::run_trail::Trail,
     cell_id: &CellId,
     request: &EgressRequest,
     now: i64,
-) -> Result<Option<crate::usage::Admitted>, EgressVerdict> {
+) -> Result<(Option<crate::usage::Admitted>, Option<Offered>), EgressVerdict> {
     let (method, path, destination) = (&request.method, &request.path, &request.destination);
     if trail.other_model(request) {
         tracing::warn!(
@@ -1617,18 +1619,6 @@ fn held_back(
     let counted = crate::usage::is_counted(method, path);
     let model_call = crate::usage::is_model_call(method, path);
     let paid = crate::prices::provider_of(destination).is_some();
-    let admitted = match counted.then(|| trail.admit(request, now, paid, model_call)) {
-        Some(Err(reached)) => {
-            tracing::warn!(
-                cell_id = %cell_id,
-                held = ?reached,
-                "model call refused: the owner's usage limits hold it back"
-            );
-            return Err(EgressVerdict::OverLimit);
-        }
-        Some(Ok(admitted)) => Some(admitted),
-        None => None,
-    };
     if let Some(budget) = model_call.then(|| trail.over_budget()).flatten() {
         tracing::warn!(
             cell_id = %cell_id,
@@ -1649,7 +1639,21 @@ fn held_back(
         );
         return Err(EgressVerdict::Policy);
     }
-    Ok(admitted)
+    // Asked last: a call refused needs no price.
+    let price = crate::offered_prices::of(proxy, request);
+    let admitted = match counted.then(|| trail.admit(request, now, paid, model_call, price)) {
+        Some(Err(reached)) => {
+            tracing::warn!(
+                cell_id = %cell_id,
+                held = ?reached,
+                "model call refused: the owner's usage limits hold it back"
+            );
+            return Err(EgressVerdict::OverLimit);
+        }
+        Some(Ok(admitted)) => Some(admitted),
+        None => None,
+    };
+    Ok((admitted, price))
 }
 
 /// Forwards `request` through `proxy`, a chat's model call when
@@ -1839,8 +1843,8 @@ pub(crate) fn handle_egress_op(
             };
             let now = hatchling_scheduler::Timestamp::now().as_second();
             // Held against the owner's limits until it's counted, below.
-            let admitted = match held_back(trail, cell_id, &request, now) {
-                Ok(admitted) => admitted,
+            let (admitted, price) = match held_back(proxy, trail, cell_id, &request, now) {
+                Ok(held) => held,
                 Err(verdict) => {
                     crate::machine::decided(cell_id.as_str(), destination, verdict);
                     return Ok(EgressResult::Denied);
@@ -1865,9 +1869,9 @@ pub(crate) fn handle_egress_op(
                     // in tokens, for the token limits (WO-066).
                     if let Some(events) = sent {
                         let run_ended = refusal.kind == RefusalKind::Ended;
-                        trail.cut_off(&request, events, ended, run_ended, &|| {
-                            cost_later(proxy, refusal.call.as_deref()?, ASK_WAIT, ASK_TIME)
-                        });
+                        let ask =
+                            || cost_later(proxy, refusal.call.as_deref()?, ASK_WAIT, ASK_TIME);
+                        trail.cut_off(&request, events, ended, run_ended, &ask, price);
                     }
                     refused_reply(&refusal, cell_id, &request)
                 }
@@ -4458,6 +4462,8 @@ mod gate_scope_tests {
     struct HoldPath {
         usage: std::path::PathBuf,
         told: Mutex<Option<crate::usage::Held>>,
+        /// What the model it calls costs, when it's asked.
+        price: Option<Offered>,
     }
 
     impl EgressPath for HoldPath {
@@ -4480,10 +4486,87 @@ mod gate_scope_tests {
                 &request.body,
             )
             .unwrap()
+            .priced_at(self.price)
             .estimate(now);
             *self.told.lock().unwrap() =
                 crate::usage::admit(&self.usage, now, true, &estimate).err();
             Err(Refusal::failed("broke off"))
+        }
+
+        fn price_of(&self, _: &str) -> Result<Option<Offered>, Refusal> {
+            Ok(self.price)
+        }
+    }
+
+    /// A call to a model `OpenRouter` lists is held and counted at what it
+    /// lists: under a limit of $1, another may go while it's out, and once
+    /// it breaks off the limit isn't used up. At the dearest price there
+    /// is, neither (#1054).
+    #[test]
+    fn a_cheap_call_that_breaks_off_leaves_the_limit() {
+        let openrouter = "openrouter.ai:443";
+        let egress = EgressConfig {
+            allowlist: crate::EgressAllowlist::new(""),
+            grants: vec![openrouter.to_owned()],
+        };
+        let cell_id: CellId = "cell-cheap".parse().unwrap();
+        let listed = Offered {
+            read: 100_000,
+            written: 400_000,
+            call: 0,
+            most: 65_536,
+        };
+        for (model, price, cost) in [
+            // 3,000 bytes sent, and 65,536 tokens written.
+            ("qwen/cheap", Some(listed), 300 + 26_215),
+            ("qwen/unknown", None, 283_175_520),
+        ] {
+            let usage = std::env::temp_dir().join(format!(
+                "hatchling-serve-{}-{}",
+                model.replace('/', "-"),
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&usage);
+            let limits = hatchling_core::ui::UsageLimits {
+                daily_spend_micro_usd: Some(1_000_000),
+                ..hatchling_core::ui::UsageLimits::default()
+            };
+            crate::usage::set_limits(&usage, &limits).unwrap();
+            let mut trail =
+                crate::run_trail::Trail::new(None, "session", "cell-cheap").counting_in(&usage);
+            let path = HoldPath {
+                usage: usage.clone(),
+                told: Mutex::new(None),
+                price,
+            };
+            let body = format!(
+                r#"{{"model":"{model}","messages":[],"stream":true,"stream_options":{{"include_usage":true}}}}"#
+            );
+            let op = EgressOp::Egress {
+                method: String::from("POST"),
+                destination: openrouter.to_owned(),
+                path: String::from("/api/v1/chat/completions"),
+                headers: Vec::new(),
+                body_b64: encode_secret(format!("{body:<3000}").as_bytes()),
+                surrogate_b64: String::from("c3Vycm9nYXRl"),
+                staged: 0,
+            };
+            let mut pages = crate::egress_pages::Pages::default();
+            let answer =
+                handle_egress_op(&path, &egress, &op, &cell_id, 1000, &mut pages, &mut trail);
+            assert_eq!(answer.unwrap(), EgressResult::EgressError);
+            let another = path.told.lock().unwrap().is_none();
+            let now = hatchling_scheduler::Timestamp::now().as_second();
+            let report = crate::usage::report(&usage, now, None);
+            let counted: Vec<u64> = report.models.iter().map(|m| m.cost_micro_usd).collect();
+            let left = crate::usage::reached(&usage, now, true).is_none();
+            std::fs::remove_dir_all(&usage).unwrap();
+            assert_eq!(counted, [cost], "{model}");
+            assert_eq!(
+                (another, left),
+                (price.is_some(), price.is_some()),
+                "{model}"
+            );
         }
     }
 
@@ -4510,6 +4593,7 @@ mod gate_scope_tests {
         let path = HoldPath {
             usage: usage.clone(),
             told: Mutex::new(None),
+            price: None,
         };
         let anthropic = "api.anthropic.com:443";
         let egress = EgressConfig {

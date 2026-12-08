@@ -446,7 +446,8 @@ impl Trail {
     /// `paid`, go ([`crate::usage::admit`]): its estimate is held against
     /// them until what's returned is dropped, once it's counted. Or why
     /// they hold it back: it's refused, and noted as a model call refused
-    /// when it's a `model_call` (an embedding isn't one).
+    /// when it's a `model_call` (an embedding isn't one). `price` is the
+    /// most its model costs, when that's known ([`crate::offered_prices`]).
     ///
     /// # Errors
     ///
@@ -457,6 +458,7 @@ impl Trail {
         now: i64,
         paid: bool,
         model_call: bool,
+        price: Option<crate::prices::Offered>,
     ) -> Result<crate::usage::Admitted, crate::usage::Held> {
         let estimate = crate::usage::Sent::of(
             &request.destination,
@@ -464,7 +466,7 @@ impl Trail {
             &request.path,
             &request.body,
         )
-        .map(|sent| sent.estimate(now))
+        .map(|sent| sent.priced_at(price).estimate(now))
         .unwrap_or_default();
         crate::usage::admit(&self.usage, now, paid, &estimate).inspect_err(|_| {
             if model_call {
@@ -479,8 +481,9 @@ impl Trail {
     /// priced when its provider charges. A model call's tokens are the
     /// run's too, held to its budget: a run whose calls keep breaking off
     /// isn't let run on unheld. Its estimate isn't the run's largest prompt.
-    /// `run_ended` says it was dropped because its run ended, and `ask` is
-    /// asked what it cost ([`crate::usage::count_cut`]).
+    /// `run_ended` says it was dropped because its run ended, `ask` is asked
+    /// what it cost, and `price` is the most its model costs
+    /// ([`crate::usage::count_cut`]).
     pub fn cut_off(
         &mut self,
         request: &hatchling_egress::EgressRequest,
@@ -488,9 +491,10 @@ impl Trail {
         at: i64,
         run_ended: bool,
         ask: &dyn Fn() -> Option<crate::prices::Told>,
+        price: Option<crate::prices::Offered>,
     ) {
         if let Some((input, output)) =
-            crate::usage::count_cut(&self.usage, request, events, at, run_ended, ask)
+            crate::usage::count_cut(&self.usage, request, events, at, run_ended, ask, price)
         {
             self.model_calls = self.model_calls.saturating_add(1);
             self.input_tokens = self.input_tokens.saturating_add(input);
@@ -1915,11 +1919,11 @@ mod tests {
             body: br#"{"model":"gemma4:12b","max_tokens":90}"#.to_vec(),
             surrogate_b64: String::new(),
         };
-        let first = trail.admit(&request, now, false, true).unwrap();
-        let held = trail.admit(&request, now, false, true).unwrap_err();
+        let first = trail.admit(&request, now, false, true, None).unwrap();
+        let held = trail.admit(&request, now, false, true, None).unwrap_err();
         assert!(matches!(held, crate::usage::Held::InFlight(_)), "{held:?}");
         drop(first);
-        let second = trail.admit(&request, now, false, true).unwrap();
+        let second = trail.admit(&request, now, false, true, None).unwrap();
         drop(second);
         assert!(matches!(
             trail.summary(),
@@ -1949,7 +1953,7 @@ mod tests {
             surrogate_b64: String::new(),
         };
         assert!(
-            trail.admit(&request, now, false, true).is_ok(),
+            trail.admit(&request, now, false, true, None).is_ok(),
             "no limit set"
         );
         let reply = |status| hatchling_egress::EgressResponse {
@@ -1969,7 +1973,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             trail
-                .admit(&request, now, false, true)
+                .admit(&request, now, false, true, None)
                 .err()
                 .and_then(crate::usage::Held::limit)
                 .map(|reached| reached.spent),
@@ -1980,7 +1984,7 @@ mod tests {
         std::fs::write(&limits, "not json").unwrap();
         let mut unread = Trail::new(None, "session-1", "run-3").counting_in(&usage);
         assert_eq!(
-            unread.admit(&request, now, false, true).err(),
+            unread.admit(&request, now, false, true, None).err(),
             Some(crate::usage::Held::Unreadable)
         );
         assert!(unread.summary().is_some());
@@ -1994,7 +1998,7 @@ mod tests {
         .unwrap();
         // An embedding refused is refused, and isn't a model call refused.
         let mut other = Trail::new(None, "session-1", "run-2").counting_in(&usage);
-        assert!(other.admit(&request, now, false, false).is_err());
+        assert!(other.admit(&request, now, false, false, None).is_err());
         assert_eq!(other.summary(), None);
         assert_eq!(
             trail.summary(),

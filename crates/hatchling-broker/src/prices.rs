@@ -742,26 +742,182 @@ fn charged(
     }
 }
 
-/// A number of dollars, as millionths of one, rounded up; read from its
-/// decimal digits, so no float rounds it. `None` for what isn't a
-/// number, or is below nothing.
+/// The most a model costs on `OpenRouter`, whoever it sends the call on to,
+/// as it lists them (#1054).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Offered {
+    /// Read, the dearest way a token is, in millionths of a dollar a
+    /// million tokens.
+    pub read: u64,
+    /// Written, likewise.
+    pub written: u64,
+    /// Each call, whatever it uses, in millionths of a dollar.
+    pub call: u64,
+    /// The most it writes in one answer, in tokens.
+    pub most: u64,
+}
+
+impl Offered {
+    /// What `used` costs, in millionths of a dollar, rounded up.
+    #[must_use]
+    pub fn cost(&self, used: &Used) -> u64 {
+        let rates = Rates {
+            input: self.read,
+            cache_read: self.read,
+            cache_write: self.read,
+            cache_write_long: self.read,
+            output: self.written,
+        };
+        charge(&rates, used).saturating_add(self.call)
+    }
+
+    /// The dearer of the two, part by part.
+    fn or_dearer(self, other: Self) -> Self {
+        Self {
+            read: self.read.max(other.read),
+            written: self.written.max(other.written),
+            call: self.call.max(other.call),
+            most: self.most.max(other.most),
+        }
+    }
+
+    /// Takes in the prices `listed` names: a token's in dollars, as decimal
+    /// text, with `discount` millionths taken off. `None` when one isn't
+    /// that, or isn't for anything known here.
+    fn take(
+        &mut self,
+        listed: &serde_json::Map<String, serde_json::Value>,
+        discount: u64,
+    ) -> Option<()> {
+        for (part, price) in listed {
+            // When a price applies, what's off it, or others: not a price.
+            if ["discount", "overrides", "min_prompt_tokens"].contains(&part.as_str())
+                || part.starts_with("utc_")
+            {
+                continue;
+            }
+            let price = price.as_str()?;
+            // Before its discount, which may end.
+            let whole = |places| {
+                let price = u128::from(scaled(price, places)?).checked_mul(1_000_000)?;
+                let left = 1_000_000_u64
+                    .checked_sub(discount)
+                    .filter(|left| *left > 0)?;
+                u64::try_from(price.div_ceil(u128::from(left))).ok()
+            };
+            // A token's price, in millionths of a dollar a million.
+            match part.as_str() {
+                "prompt"
+                | "input_cache_read"
+                | "input_cache_write"
+                | "input_cache_write_1h"
+                | "image"
+                | "audio"
+                | "input_audio_cache" => {
+                    self.read = self.read.max(whole(12)?);
+                }
+                "completion" | "internal_reasoning" | "image_output" | "audio_output" => {
+                    self.written = self.written.max(whole(12)?);
+                }
+                "request" => self.call = self.call.max(whole(6)?),
+                // No call may ask for a search: see [`host_price`].
+                "web_search" => {}
+                _ if whole(12)? == 0 => {}
+                _ => return None,
+            }
+        }
+        Some(())
+    }
+}
+
+/// The most `model` costs, as `OpenRouter`'s `answer` about who offers it
+/// says (#1054).
+///
+/// It's the dearest of each part there, of every host, tier, time of day
+/// and length of prompt, before any discount: it isn't known which a call
+/// will be sent on to. `None` when one host doesn't say, says what isn't a
+/// price, or nothing, which may be one it doesn't say, or charges for
+/// something not known here: what a call costs is never guessed low.
+#[must_use]
+pub fn offered(answer: &[u8], model: &str) -> Option<Offered> {
+    let answer: serde_json::Value = serde_json::from_slice(answer).ok()?;
+    let answer = answer.get("data")?;
+    if answer.get("id")?.as_str()? != model {
+        return None;
+    }
+    answer
+        .get("endpoints")?
+        .as_array()?
+        .iter()
+        .map(host_price)
+        .reduce(|all, next| Some(all?.or_dearer(next?)))
+        .flatten()
+}
+
+/// What the one host `host` of a model asks for it.
+///
+/// Not one that takes a search's options and no tools: its model searches
+/// by itself, as often as it likes, at a price for each.
+fn host_price(host: &serde_json::Value) -> Option<Offered> {
+    let takes = |option: &str| {
+        let options = host.get("supported_parameters");
+        let options = options.and_then(serde_json::Value::as_array);
+        options.is_some_and(|options| options.iter().any(|takes| takes == option))
+    };
+    if takes("web_search_options") && !takes("tools") {
+        return None;
+    }
+    let listed = host.get("pricing")?.as_object()?;
+    let _ = (listed.get("prompt")?, listed.get("completion")?);
+    let discount = match listed.get("discount") {
+        None => 0,
+        Some(off) => micro_usd_of(off)?,
+    };
+    // The most it writes, or all it holds when it doesn't say.
+    let most = ["max_completion_tokens", "context_length"]
+        .into_iter()
+        .find_map(|most| host.get(most)?.as_u64().filter(|most| *most > 0))?;
+    let mut price = Offered {
+        read: 0,
+        written: 0,
+        call: 0,
+        most,
+    };
+    price.take(listed, discount)?;
+    if let Some(others) = listed.get("overrides") {
+        for other in others.as_array()? {
+            price.take(other.as_object()?, discount)?;
+        }
+    }
+    (price.read > 0 || price.written > 0).then_some(price)
+}
+
+/// A number of dollars, as millionths of one, rounded up. `None` for what
+/// isn't a number, or is below nothing.
 fn micro_usd_of(value: &serde_json::Value) -> Option<u64> {
     let serde_json::Value::Number(number) = value else {
         return None;
     };
-    let text = number.to_string();
+    scaled(&number.to_string(), 6)
+}
+
+/// The number `text` writes, times ten to the `places`, rounded up; read
+/// from its decimal digits, so no float rounds it. `None` for what isn't a
+/// number, or is below nothing.
+fn scaled(text: &str, places: i64) -> Option<u64> {
     if text.starts_with('-') {
         return None;
     }
     let (mantissa, exponent) = match text.split_once(['e', 'E']) {
         Some((mantissa, exponent)) => (mantissa, exponent.parse::<i64>().ok()?),
-        None => (text.as_str(), 0),
+        None => (text, 0),
     };
     let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
-    if !whole
-        .chars()
-        .chain(fraction.chars())
-        .all(|c| c.is_ascii_digit())
+    if whole.is_empty()
+        || !whole
+            .chars()
+            .chain(fraction.chars())
+            .all(|c| c.is_ascii_digit())
     {
         return None;
     }
@@ -770,15 +926,15 @@ fn micro_usd_of(value: &serde_json::Value) -> Option<u64> {
     if digits.is_empty() {
         return Some(0);
     }
-    // The value is `digits` × 10^scale millionths.
+    // The value is `digits` × 10^scale.
     let scale = exponent
-        .checked_add(6)?
+        .checked_add(places)?
         .checked_sub(i64::try_from(fraction.len()).ok()?)?;
     let Ok(significand) = digits.parse::<u128>() else {
         // Past 38 digits: far more than any cost.
         return Some(u64::MAX);
     };
-    let micro = if scale >= 0 {
+    let value = if scale >= 0 {
         u32::try_from(scale)
             .ok()
             .and_then(|scale| 10_u128.checked_pow(scale))
@@ -790,7 +946,7 @@ fn micro_usd_of(value: &serde_json::Value) -> Option<u64> {
             .and_then(|scale| 10_u128.checked_pow(scale))
             .map_or(1, |power| significand.div_ceil(power))
     };
-    Some(u64::try_from(micro).unwrap_or(u64::MAX))
+    Some(u64::try_from(value).unwrap_or(u64::MAX))
 }
 
 #[cfg(test)]

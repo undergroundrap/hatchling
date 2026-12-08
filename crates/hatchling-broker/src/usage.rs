@@ -29,7 +29,9 @@
 //!   billed all the same, so it's counted ([`count_cut`]): as what it
 //!   sent, at a token for every three bytes, and the events its stream
 //!   had got to, about a token each, at its model's price, and marked
-//!   cut. It's an estimate, above the bill or below it: its input is
+//!   cut (an `OpenRouter` model the table doesn't have, at the most
+//!   `OpenRouter` lists for it, [`crate::offered_prices`], and a token for
+//!   each byte). It's an estimate, above the bill or below it: its input is
 //!   priced whole, cache and all, and what its model thought without
 //!   saying, and wrote after the last count, aren't seen. A call never
 //!   sent whole counts nothing. One cut off on a server that doesn't
@@ -106,7 +108,7 @@ use hatchling_scheduler::{Timestamp, day_and_month_start, recent_dates};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::prices::{self, Cost, Provider, Told, Used};
+use crate::prices::{self, Cost, Offered, Provider, Told, Used};
 
 /// The endpoints a model writes at, as the end of their path: chat
 /// completions, `OpenAI`'s responses, Anthropic's messages. A call to one
@@ -315,7 +317,8 @@ pub fn count_asking(
 /// `ask` is asked what an `OpenRouter` call cost, unless its run ended or
 /// its model is free: what it's told is counted, the tokens written too, in
 /// place of the most it may have been (#1054). `None` is an ask that can't
-/// be answered.
+/// be answered. `price` is the most its model costs there, when that's
+/// known ([`crate::offered_prices`]).
 pub fn count_cut(
     dir: &Path,
     request: &EgressRequest,
@@ -323,13 +326,15 @@ pub fn count_cut(
     at: i64,
     run_ended: bool,
     ask: &dyn Fn() -> Option<Told>,
+    price: Option<Offered>,
 ) -> Option<(u64, u64)> {
     let sent = Sent::of(
         &request.destination,
         &request.method,
         &request.path,
         &request.body,
-    )?;
+    )?
+    .priced_at(price);
     let mut call = cut_call(&sent, events, at, run_ended);
     let asked = !run_ended
         && prices::provider_of(&sent.destination) == Some(Provider::OpenRouter)
@@ -400,7 +405,20 @@ fn estimated_call(sent: &Sent, output: u64, at: i64) -> Call {
         ..Call::default()
     };
     if let Some(provider) = prices::provider_of(&sent.destination) {
-        let cost = price(provider, &call.model, &used);
+        // At the dearest price, an estimate of its tokens that's short is
+        // made up for. At its model's own it isn't, so what it sent is
+        // priced at a token for each byte, which it can't pass.
+        let sends = u64::try_from(sent.bytes).unwrap_or(u64::MAX);
+        let cost = sent.price.map_or_else(
+            || price(provider, &call.model, &used),
+            |price| Cost {
+                micro_usd: price.cost(&Used {
+                    input: sends,
+                    ..used
+                }),
+                unlisted: false,
+            },
+        );
         call.cost = Some(prices::at_destination(&sent.destination, cost.micro_usd));
         call.unlisted = cost.unlisted;
     }
@@ -412,9 +430,12 @@ fn estimated_call(sent: &Sent, output: u64, at: i64) -> Call {
 /// (WO-066).
 pub const MOST_WRITTEN: u64 = 1 << 20;
 
-/// A counted request as it was sent: where to, how, its body's size in
-/// bytes, the model it asked for, whether its answer streams, the most it
-/// said it may write, and whether it asked for its answer later.
+/// A counted request as it was sent.
+///
+/// It's where to, how, its body's size in bytes, the model it asked for,
+/// whether its answer streams, the most it said it may write, whether it
+/// asked for its answer later, and the most its model costs, when
+/// `OpenRouter` was asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sent {
     destination: String,
@@ -426,6 +447,7 @@ pub struct Sent {
     most: Option<u64>,
     misbound: bool,
     deferred: bool,
+    price: Option<Offered>,
 }
 
 /// The fields of a request's body that are read: the model it asks for,
@@ -445,8 +467,9 @@ impl Sent {
     /// The most the call may have been billed for writing when its usage
     /// can't be read, to a provider that charges: the most it said it may
     /// write, at most [`MOST_WRITTEN`]; or, when it didn't say, the most
-    /// its model writes ([`prices::most_written`]), or [`MOST_WRITTEN`]
-    /// for a model the table doesn't list. No provider says it stops
+    /// its model writes ([`prices::most_written`], or as `OpenRouter` lists
+    /// it, [`Offered::most`]), or [`MOST_WRITTEN`] for a model neither
+    /// lists. No provider says it stops
     /// billing a call its client left, so one cut short may have been
     /// billed to its end, thinking it never streamed included (WO-066).
     /// `None` for a model that costs nothing ([`prices::is_free`]), and to
@@ -458,10 +481,10 @@ impl Sent {
         if prices::is_free(provider, model) {
             return None;
         }
-        Some(self.most.map_or_else(
-            || prices::most_written(provider, model).unwrap_or(MOST_WRITTEN),
-            |most| most.min(MOST_WRITTEN),
-        ))
+        let says =
+            || prices::most_written(provider, model).or_else(|| self.price.map(|price| price.most));
+        let most = self.most.or_else(says).unwrap_or(MOST_WRITTEN);
+        Some(most.min(MOST_WRITTEN))
     }
 
     /// The most the call said it may write, at most [`MOST_WRITTEN`], when
@@ -525,7 +548,21 @@ impl Sent {
             most,
             misbound,
             deferred,
+            price: None,
         })
+    }
+
+    /// The same, to a model that costs at most `price`, when that's known.
+    #[must_use]
+    pub const fn priced_at(mut self, price: Option<Offered>) -> Self {
+        self.price = price;
+        self
+    }
+
+    /// The model it asks for, when it names one.
+    #[must_use]
+    pub fn model(&self) -> Option<&str> {
+        self.model.as_deref()
     }
 
     /// Whether its answer streams.
@@ -3040,18 +3077,29 @@ data: {{"type":"response.failed","response":{{"model":"gpt-6-luna","service_tier
         asked.destination = String::from("api.anthropic.com:443");
         asked.body = body.into_bytes();
         assert_eq!(
-            count_cut(&dir, &asked, 50, NOW, true, &|| None),
+            count_cut(&dir, &asked, 50, NOW, true, &|| None, None),
             Some((1_000, 50))
         );
         assert_eq!(
-            count_cut(&dir, &request("/v1/messages"), 50, NOW, true, &|| None),
+            count_cut(
+                &dir,
+                &request("/v1/messages"),
+                50,
+                NOW,
+                true,
+                &|| None,
+                None
+            ),
             Some((0, 50))
         );
         // An embedding is kept, but isn't a model call's tokens.
         let mut embedding = request("/v1/embeddings");
         embedding.destination = String::from("api.openai.com:443");
         embedding.body = embed.into_bytes();
-        assert_eq!(count_cut(&dir, &embedding, 9, NOW, true, &|| None), None);
+        assert_eq!(
+            count_cut(&dir, &embedding, 9, NOW, true, &|| None, None),
+            None
+        );
         let today = std::fs::read_to_string(dir.join(format!(
             "{}.jsonl",
             recent_dates(NOW, Some("UTC"), 1).concat()
@@ -3251,6 +3299,62 @@ data: {{"type":"response.failed","response":{{"model":"gpt-6-luna","service_tier
         assert!(counted.iter().all(|(_, cost, _)| *cost > 0), "{counted:?}");
     }
 
+    /// A call to a model `OpenRouter` lists is held and counted at what it
+    /// lists, in place of the dearest there is (#1054).
+    #[test]
+    fn a_call_is_held_and_counted_at_the_price_openrouter_lists() {
+        // Written, the dearest way, 4 a token; 65,536 at most.
+        let price = Offered {
+            read: 2_000_000,
+            written: 4_000_000,
+            call: 5,
+            most: 65_536,
+        };
+        let sent = |body: &str| {
+            let body = format!("{body:<3000}");
+            let path = "/api/v1/chat/completions";
+            Sent::of("openrouter.ai:443", "POST", path, body.as_bytes()).unwrap()
+        };
+        let kept = |call: &Call| (call.output.unwrap(), call.cost.unwrap(), call.unlisted);
+        let streams = r#"{"model":"qwen/a","stream":true}"#;
+        // Before: a million tokens, at the dearest there is.
+        let before = kept(&sent(streams).estimate(NOW));
+        assert_eq!(before, (MOST_WRITTEN, 283_175_520, true));
+        // In flight: each byte it sends, the most it writes, and the call.
+        let priced = |body: &str| sent(body).priced_at(Some(price));
+        let most = (65_536, 6_000 + 4 * 65_536 + 5, false);
+        assert_eq!(kept(&priced(streams).estimate(NOW)), most);
+        // Its answer doesn't begin, takes too long, or breaks off.
+        assert_eq!(kept(&cut_call(&priced(streams), 7, NOW, false)), most);
+        // Stopped: what it had got to.
+        let stopped = kept(&cut_call(&priced(streams), 7, NOW, true));
+        assert_eq!(stopped, (7, 6_000 + 4 * 7 + 5, false));
+        // It says the most it may write; one that says more than any
+        // model writes is held to that.
+        let says = r#"{"model":"qwen/a","stream":true,"max_tokens":100}"#;
+        let held = kept(&priced(says).estimate(NOW));
+        assert_eq!(held, (100, 6_000 + 4 * 100 + 5, false));
+        let boundless = Offered {
+            most: u64::MAX,
+            ..price
+        };
+        let held = sent(streams).priced_at(Some(boundless)).estimate(NOW);
+        assert_eq!(held.output, Some(MOST_WRITTEN));
+        // Kept so.
+        let dir = scratch("offered");
+        let request = EgressRequest {
+            destination: String::from("openrouter.ai:443"),
+            body: format!("{streams:<3000}").into_bytes(),
+            ..request("/api/v1/chat/completions")
+        };
+        let counted = count_cut(&dir, &request, 7, NOW, true, &|| None, Some(price));
+        let day = std::fs::read_to_string(today(&dir)).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(counted, Some((1_000, 7)));
+        let call: Call = serde_json::from_str(day.trim()).unwrap();
+        assert_eq!(kept(&call), stopped);
+    }
+
     /// A call for `model` at `destination`, cut off at 7 events, where an
     /// ask about its cost is `told`: whether it was asked, and the tokens
     /// written, cost and whether unlisted it's kept at.
@@ -3268,10 +3372,11 @@ data: {{"type":"response.failed","response":{{"model":"gpt-6-luna","service_tier
             ..request("/api/v1/chat/completions")
         };
         let asked = std::cell::Cell::new(false);
-        let counted = count_cut(&dir, &request, 7, NOW, run_ended, &|| {
+        let ask = || {
             asked.set(true);
             told
-        });
+        };
+        let counted = count_cut(&dir, &request, 7, NOW, run_ended, &ask, None);
         let day = std::fs::read_to_string(today(&dir)).unwrap();
         let call: Call = serde_json::from_str(day.trim()).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
