@@ -223,6 +223,8 @@ class Files(unittest.TestCase):
             with open(os.path.join(state, "other"), "wb") as file:
                 file.write(b"Quillber")
             self.assertEqual(promises.files_saying(state, ["Quillbert", "dog"]), (2, [(across, "Quillbert")]))
+            with mock.patch.object(promises.os.path, "ismount", lambda path: path == os.path.dirname(across)):
+                self.assertEqual(promises.files_saying(state, ["Quillbert", "dog"]), (1, []))
 
 
 class Told(unittest.TestCase):

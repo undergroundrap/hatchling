@@ -118,12 +118,14 @@ def soon(holds):
 
 def files_saying(root, words):
     """How many files under `root` were read, and those with any of `words`
-    in the clear, each with the word. Read a piece at a time: the agent's
-    disk is gigabytes."""
+    in the clear, each with the word. Not a disk mounted there: the agent's
+    is open while it runs, and the file it's kept in is what must be sealed.
+    Read a piece at a time, since that's gigabytes."""
     read, found = 0, []
     needles = [word.encode() for word in words]
     keep = max(map(len, needles)) - 1
-    for top, _, names in os.walk(root):
+    for top, dirs, names in os.walk(root):
+        dirs[:] = [name for name in dirs if not os.path.ismount(os.path.join(top, name))]
         for name in names:
             path = os.path.join(top, name)
             if os.path.islink(path) or not os.path.isfile(path):
