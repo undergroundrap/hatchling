@@ -1464,6 +1464,26 @@ impl Tool for RunTool<'_> {
         })
     }
 
+    /// A command given as one string (#1073): the list it spells out, or
+    /// else a line for a shell. Bash, which models write for: sh would take
+    /// some of what it's given, such as `{1..9}`, to mean something else.
+    fn meant(&self, arguments: &Value) -> Option<Value> {
+        let line = arguments.get("command")?.as_str()?.trim();
+        if line.is_empty() {
+            return None;
+        }
+        let command = if line.starts_with('[') {
+            serde_json::from_str::<Vec<String>>(line).ok()?
+        } else {
+            vec![String::from("bash"), String::from("-c"), line.to_owned()]
+        };
+        let mut meant = arguments.clone();
+        meant
+            .as_object_mut()?
+            .insert(String::from("command"), json!(command));
+        Some(meant)
+    }
+
     fn execute(&self, arguments: Value) -> Result<ToolOutput, LoopError> {
         let failed = |reason: &str| LoopError::ToolFailed {
             tool: self.name().to_owned(),
@@ -1936,6 +1956,22 @@ impl Tool for WriteTool<'_> {
             "required": ["path", "text"],
             "additionalProperties": false
         })
+    }
+
+    /// The file's text given as `new`, edit's name for it (#1073), when
+    /// there's no `old` text it would go in place of: with some, it may be
+    /// an edit that was meant.
+    fn meant(&self, arguments: &Value) -> Option<Value> {
+        let mut meant = arguments.as_object()?.clone();
+        if meant.contains_key("text") {
+            return None;
+        }
+        if meant.get("old").is_some_and(|old| old.as_str() == Some("")) {
+            meant.remove("old");
+        }
+        let text = meant.remove("new")?;
+        meant.insert(String::from("text"), text);
+        Some(Value::Object(meant))
     }
 
     fn execute(&self, arguments: Value) -> Result<ToolOutput, LoopError> {
@@ -5905,6 +5941,106 @@ mod tests {
             RunTool::new(&agent, &UNTRACKED).execute(json!({ "command": ["true"] })),
             Ok(ToolOutput::Err(_))
         ));
+    }
+
+    /// #1073: a command given as a string runs as a shell's line, or as
+    /// the list it spells out. What else the call says stays as it was.
+    #[test]
+    fn a_command_given_as_a_string_is_a_line_for_a_shell() {
+        let (agent, _broker) = socket_pair();
+        let run = RunTool::new(&agent, &UNTRACKED);
+        for (given, meant) in [
+            (
+                json!({ "command": "ls -la /workspace | head -5" }),
+                json!({ "command": ["bash", "-c", "ls -la /workspace | head -5"] }),
+            ),
+            (
+                json!({ "command": " echo 'a [b]'\n", "dir": "/session", "wait_seconds": 3 }),
+                json!({ "command": ["bash", "-c", "echo 'a [b]'"], "dir": "/session", "wait_seconds": 3 }),
+            ),
+            (
+                json!({ "command": "[\"ls\", \"-la\", \"a b\"]" }),
+                json!({ "command": ["ls", "-la", "a b"] }),
+            ),
+        ] {
+            assert_eq!(run.meant(&given), Some(meant), "{given}");
+        }
+        for given in [
+            json!({ "command": "" }),
+            json!({ "command": " \n" }),
+            // As one model wrote it: a list, with a quote mark left out.
+            json!({ "command": "[\"sh\", \"-c\", \"ls]" }),
+            json!({ "command": "[1]" }),
+            json!({ "command": 1 }),
+            json!({ "command": { "line": "ls" } }),
+            json!({ "line": "ls" }),
+            json!("ls"),
+        ] {
+            assert_eq!(run.meant(&given), None, "{given}");
+        }
+    }
+
+    /// #1073: and that's what the broker is asked to run.
+    #[test]
+    fn the_broker_is_asked_for_the_command_that_was_meant() {
+        let (agent, serve) = room_broker(vec![room_ended(
+            0, "1
+", "",
+        )]);
+        let mut tools = hatchling_loop::ToolRegistry::new();
+        tools.register(Box::new(RunTool::new(&agent, &UNTRACKED)));
+        let ran = tools.call(&hatchling_loop::ToolCall {
+            name: String::from("run"),
+            arguments: json!({ "command": "ls | wc -l", "dir": "/session" }),
+        });
+        assert!(matches!(ran, Ok(ToolOutput::Ok(_))), "{ran:?}");
+        assert_eq!(
+            serve.join().unwrap(),
+            [SessionRequest::Room(RoomOp::Run {
+                argv: ["bash", "-c", "ls | wc -l"].map(str::to_owned).to_vec(),
+                dir: Some(String::from("/session")),
+                stdin: None,
+                wait_secs: None,
+                limit_secs: None,
+            })]
+        );
+    }
+
+    /// #1073: a file's text under edit's name for it is the file's text,
+    /// unless an edit may be what was meant.
+    #[test]
+    fn a_files_text_may_be_called_new() {
+        let (agent, _broker) = socket_pair();
+        let write = WriteTool::new(&agent);
+        for given in [
+            json!({ "path": "a.txt", "new": "1", "replace": true }),
+            json!({ "path": "a.txt", "new": "1", "replace": true, "old": "" }),
+        ] {
+            assert_eq!(
+                write.meant(&given),
+                Some(json!({ "path": "a.txt", "text": "1", "replace": true })),
+                "{given}"
+            );
+        }
+        for given in [
+            json!({ "path": "a.txt" }),
+            json!({ "path": "a.txt", "text": 1, "new": "1" }),
+            json!("1"),
+        ] {
+            assert_eq!(write.meant(&given), None, "{given}");
+        }
+        // What's left of an edit is no field of write's, so it's refused.
+        let given = json!({ "path": "a.txt", "new": "1", "old": "0" });
+        let mut tools = hatchling_loop::ToolRegistry::new();
+        tools.register(Box::new(write));
+        let refused = tools.check(&hatchling_loop::ToolCall {
+            name: String::from("write"),
+            arguments: given,
+        });
+        assert!(
+            matches!(refused, Err(LoopError::InvalidArguments { .. })),
+            "{refused:?}"
+        );
     }
 
     /// Arguments that aren't what a tool takes are the model's error, and
