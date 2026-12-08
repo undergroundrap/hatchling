@@ -140,7 +140,7 @@ pub fn chat_failed(ending: Option<hatchling_scheduler::Ending>, model: Option<&s
                 "The model{named} declined to answer this. Its provider says so when a request goes against its rules, or looks as if it might. Asking another way may get an answer, or switch to another model in Settings."
             ),
             Some(RunFailure::OutOfRoom) => format!(
-                "The model{named} ran out of room before it finished its answer: its context window is too small for Hatchling. With Ollama, set OLLAMA_CONTEXT_LENGTH to 32768; docs/install.md says how."
+                "The model{named} ran out of room before it finished its answer. Ask for less at once. If it happens often, the model's context window is too small for Hatchling: with Ollama, set OLLAMA_CONTEXT_LENGTH to 32768; docs/install.md says how."
             ),
             None => String::from(CHAT_FAILED),
         },
@@ -3057,6 +3057,7 @@ mod tests {
         let room = chat_failed(exited(RunFailure::OutOfRoom), Some("qwen3.5:9b"));
         assert!(
             room.starts_with("The model (qwen3.5:9b) ran out of room")
+                && room.contains("Ask for less at once.")
                 && room.contains("OLLAMA_CONTEXT_LENGTH"),
             "{room}"
         );

@@ -330,6 +330,7 @@ mod tests {
     #[test]
     fn a_bodys_bound_is_the_proxys() {
         assert_eq!(MAX_BODY_BYTES, hatchling_egress::MAX_REQUEST_BYTES);
+        assert_eq!(MAX_BODY_BYTES, hatchling_model::MAX_REQUEST_BYTES);
         assert_eq!(MAX_BODY_BYTES, hatchling_egress::MAX_RESPONSE_BYTES);
     }
 

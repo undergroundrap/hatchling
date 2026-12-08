@@ -186,6 +186,36 @@ pub fn room_kept(window: u32) -> u32 {
     (window / 8).max(1024)
 }
 
+/// The most bytes a request to a model may be: the broker forwards no more
+/// (`hatchling_egress::MAX_REQUEST_BYTES`).
+pub const MAX_REQUEST_BYTES: usize = 1 << 20;
+
+/// How much of [`MAX_REQUEST_BYTES`] is left for what's added as a request
+/// is sent (that its reply be streamed, say).
+const ADDED_BYTES: usize = 4096;
+
+/// How much of [`MAX_REQUEST_BYTES`] a run that goes on leaves for its last
+/// request, which says where it got to.
+const LAST_BYTES: usize = 64 << 10;
+
+/// Whether a request of `bytes`, counted as `tokens`, fits: the most the
+/// broker forwards, whatever the model (#1060), and its `window`, when it's
+/// declared, with [`room_kept`] left for the answer.
+///
+/// One that `goes_on` leaves [`LAST_BYTES`] more, and a sixteenth of the
+/// window, for the run's last, which is no smaller.
+pub(crate) fn fits_in(bytes: usize, tokens: u64, window: Option<u32>, goes_on: bool) -> bool {
+    let last_bytes = if goes_on { LAST_BYTES } else { 0 };
+    bytes.saturating_add(last_bytes) <= MAX_REQUEST_BYTES.saturating_sub(ADDED_BYTES)
+        && window.is_none_or(|window| {
+            let last = if goes_on { window / 16 } else { 0 };
+            tokens
+                .saturating_add(u64::from(room_kept(window)))
+                .saturating_add(u64::from(last))
+                <= u64::from(window)
+        })
+}
+
 /// The most one call to a local model may write, thinking and answer
 /// together, when the model's window isn't declared (#872). A hosted
 /// model's calls carry no bound of Hatchling's.
@@ -1044,14 +1074,10 @@ fn tool_call_id(turn: usize, index: usize) -> String {
 }
 
 impl<T: Transport> Model for ChatCompletionsProvider<T> {
-    /// Whether the request fits the declared window with
-    /// [`room_kept`] left for the answer, measured as it would be sent,
-    /// redacted. Without a declared window, or a request this can't
-    /// build, it fits: `next_action` then does what it would.
+    /// Whether the request fits ([`fits_in`]), measured as it would be
+    /// sent, redacted. One this can't build does: `next_action` then does
+    /// what it would.
     fn fits(&self, messages: &[Message], tools: &[ToolDescription]) -> bool {
-        let Some(window) = self.window else {
-            return true;
-        };
         let Ok(mut body) = self.request_body(messages, tools) else {
             return true;
         };
@@ -1059,9 +1085,8 @@ impl<T: Transport> Model for ChatCompletionsProvider<T> {
         let Ok(wire) = self.wire(&body) else {
             return true;
         };
-        self.tokens_in(wire.len())
-            .saturating_add(u64::from(room_kept(window)))
-            <= u64::from(window)
+        // A run's last request drops the tools, so it's smaller anyway.
+        fits_in(wire.len(), self.tokens_in(wire.len()), self.window, false)
     }
 
     /// Whether the request, measured as [`fits`](Self::fits) measures
@@ -3126,6 +3151,25 @@ B."}),
         let provider = windowed(8192, Canned::ok(&counted(7200)));
         provider.next_action(&asking(100), &no_tools()).unwrap();
         assert!(!provider.fits(&asking(100), &no_tools()));
+    }
+
+    /// No request the broker wouldn't forward fits, declared window or not
+    /// (#1060): it's 1 MiB, less what's added as it's sent.
+    #[test]
+    fn a_request_the_broker_wouldnt_forward_never_fits() {
+        assert!(fits_in((1 << 20) - 4096, u64::MAX, None, false));
+        assert!(!fits_in((1 << 20) - 4095, 0, None, false));
+        assert!(!fits_in((1 << 20) - 4095, 0, Some(u32::MAX), false));
+        assert!(fits_in(10, 7168, Some(8192), false));
+        assert!(!fits_in(10, 7169, Some(8192), false));
+        // With what a run that goes on leaves for its last.
+        assert!(fits_in((1 << 20) - 69_632, u64::MAX, None, true));
+        assert!(!fits_in((1 << 20) - 69_631, 0, None, true));
+        assert!(fits_in(10, 6656, Some(8192), true));
+        assert!(!fits_in(10, 6657, Some(8192), true));
+        let provider = provider(Canned::ok(&text_reply("a")));
+        assert!(provider.fits(&asking(1_000_000), &no_tools()));
+        assert!(!provider.fits(&asking(1 << 20), &no_tools()));
     }
 
     /// A request is measured redacted, as it would be sent.
