@@ -75,6 +75,7 @@ export function entryOf(item: ReviewItem): ReviewEntry {
         outcome: item.kind === 'remember' && item.state === 'approved' ? REMEMBERED_OUTCOME : OUTCOMES[item.state],
         atOnce: item.kind === 'remember',
         candidates: (item.candidates ?? []).map(tidyOf),
+        fields: item.fields ?? [],
     };
 }
 export class LiveReview implements ReviewPort {

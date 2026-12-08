@@ -218,6 +218,47 @@ fn the_document_reads_back_as_it_was_written() {
     assert_eq!(read("# Memory\n"), []);
 }
 
+/// A memory of several paragraphs is read back as it was kept, and so is
+/// one an editor has taken the spaces from: its blank lines don't end it.
+#[test]
+fn a_memory_of_several_paragraphs_is_read_back_as_kept() {
+    let words = "Two things.\n\nThe first.\n\n\nThe second.";
+    let listed = vec![
+        item("m1", words, Some(MemoryKind::Owner), 10),
+        item("m2", "Another.", Some(MemoryKind::Owner), 20),
+    ];
+    let (text, _) = render(&listed);
+    let kept = [
+        (
+            Some(MemoryKind::Owner),
+            words.to_owned(),
+            Some(String::from("user/m1")),
+        ),
+        (
+            Some(MemoryKind::Owner),
+            String::from("Another."),
+            Some(String::from("user/m2")),
+        ),
+    ];
+    assert_eq!(read(&text), kept);
+    let trimmed = text
+        .lines()
+        .map(str::trim_end)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_ne!(trimmed, text);
+    assert_eq!(read(&trimmed), kept);
+    // Past its reference, an indented line isn't part of it: it would lose
+    // the reference, and the memory with it.
+    let (bullet, reason) =
+        unread("## About you\n\n- Mine. <!-- m:user/m1 -->\n\n  More of my own.\n");
+    assert_eq!(bullet, 0);
+    assert!(
+        reason.starts_with("“More of my own.” isn't a memory or a heading"),
+        "{reason}"
+    );
+}
+
 /// A bullet for each of `numbers`.
 fn memories(numbers: impl Iterator<Item = usize>) -> String {
     numbers.fold(String::new(), |mut out, n| {
@@ -516,9 +557,10 @@ fn now_reads(config: &Config) -> (String, String) {
 
 /// The owner's list: each memory's words, where it came from, its kind.
 fn listed_now(config: &Config) -> Vec<(String, KeptFrom, Option<String>)> {
-    let KeptResult::Listed { kept } =
-        crate::memory_keep::handle_kept_op(config, &hatchling_core::ui::KeptOp::List)
-    else {
+    let KeptResult::Listed { kept, .. } = crate::memory_keep::handle_kept_op(
+        config,
+        &hatchling_core::ui::KeptOp::List { after: None },
+    ) else {
         return Vec::new();
     };
     let mut listed: Vec<_> = kept
@@ -532,9 +574,10 @@ fn listed_now(config: &Config) -> Vec<(String, KeptFrom, Option<String>)> {
 /// When the memory whose words hold `words` was kept, as the owner's list
 /// says.
 fn kept_when(config: &Config, words: &str) -> Option<u64> {
-    let KeptResult::Listed { kept } =
-        crate::memory_keep::handle_kept_op(config, &hatchling_core::ui::KeptOp::List)
-    else {
+    let KeptResult::Listed { kept, .. } = crate::memory_keep::handle_kept_op(
+        config,
+        &hatchling_core::ui::KeptOp::List { after: None },
+    ) else {
         return None;
     };
     kept.iter()

@@ -182,8 +182,7 @@ fn child_config_with(
     };
     let mut child = crate::run_launcher::scoped_config_with(parent, &request, model, token, socket);
     child.scheduler = SchedulerConfig {
-        // The model it calls: on this machine, its session asks that
-        // server for no other.
+        // The model it calls: its session asks that server for no other.
         model_endpoint: model.endpoint.clone(),
         model_name: model.name.clone(),
         // How hard its model thinks: as its parent's run was told, or, in a

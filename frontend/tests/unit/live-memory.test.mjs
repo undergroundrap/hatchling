@@ -161,6 +161,34 @@ test('a decision, or Hatchling\'s own word, reads it again; anything else does n
     await flush();
     assert.equal(client.sent.length, 2);
 });
+test('a long list is read by the page, and shown only once every page is read (#863)', async () => {
+    const page = (next, ...items) => memory({ result: 'listed', kept: items, next });
+    const { client, live } = surface([
+        page('3/user/a', kept('user/a', 'A'), kept('user/b', 'B')), page('2/user/c', kept('user/c', 'C')), listed(kept('user/d', 'D')),
+        page('3/user/a', kept('user/a', 'A')), memory({ result: 'failed' }),
+        page('3/user/a'),
+    ]);
+    const ids = () => live.entries().map(entry => entry.id);
+    await live.refresh();
+    assert.deepEqual(client.sent.map(action => action.op), [{ op: 'list' }, { op: 'list', after: '3/user/a' }, { op: 'list', after: '2/user/c' }]);
+    assert.deepEqual(ids(), ['user/a', 'user/b', 'user/c', 'user/d']);
+    assert.equal(live.of('user/d') !== undefined, true);
+    // A page that can't be read leaves the list as it was, said as such.
+    await live.refresh();
+    assert.equal(live.listed(), 'failed');
+    assert.deepEqual(ids(), ['user/a', 'user/b', 'user/c', 'user/d']);
+    // An empty page is the last, whatever it says comes after it.
+    await live.refresh();
+    assert.deepEqual(ids(), []);
+});
+test('a list being read when another is asked for is left to the later one (#863)', async () => {
+    const { client, live } = surface([memory({ result: 'listed', kept: [kept('user/old', 'Old')], next: '3/user/old' }), listed(kept('user/new', 'New'))]);
+    const earlier = live.refresh();
+    const later = live.refresh();
+    await Promise.all([earlier, later]);
+    assert.deepEqual(live.entries().map(entry => entry.id), ['user/new']);
+    assert.deepEqual(client.sent.map(action => action.op), [{ op: 'list' }, { op: 'list' }], 'the earlier one’s next page isn’t asked for');
+});
 test('forgetting reads the list again, and every answer is said', async () => {
     const { client, live } = surface([memory({ result: 'forgotten' }), listed()]);
     assert.deepEqual(await live.forget('user/a'), { ok: true, message: 'Forgotten. The agent isn’t given it any more.' });
@@ -348,6 +376,12 @@ test('the newest memory\'s day is the cover\'s date: none when nothing is kept, 
     assert.equal(live.newest(), 'Nov 3, 2026');
     await live.refresh();
     assert.equal(live.newest(), null);
+});
+test('a document too long to send is said as that, and any other answer lost isn’t', async () => {
+    const { live } = surface([{ kind: 'unknown', detail: 'Too long.', tooLong: true }, { kind: 'unknown', detail: 'Lost.' }]);
+    assert.deepEqual(await live.readDocument(), { kind: 'too_long' });
+    assert.deepEqual(live.memoryDocument(), { kind: 'too_long' });
+    assert.deepEqual(await live.readDocument(), { kind: 'failed' });
 });
 test('a change answered with the document is said as unexpected', async () => {
     const { live } = surface([memory({ result: 'document', text: '# Memory\n', version: 'v' })]);

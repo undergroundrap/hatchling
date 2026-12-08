@@ -20,8 +20,8 @@
 // keeps, are read when it opens: the history shows them as they were decided,
 // across a restart.
 import type { ApprovalAttempt, ApprovalResult, ApprovalStatus, TaskApproval, TaskApprovalPort } from '../../session/task-approvals.js';
-import type { LiveClient, Reply } from './client.js';
-import type { ActionRefusal, ConfirmationClosure, ConfirmationRequest, Decision, DecisionRecord, DecisionRejection, GrantScope, UiEvent } from './protocol/generated.js';
+import type { LiveClient, Refusal, Reply } from './client.js';
+import type { ConfirmationClosure, ConfirmationRequest, Decision, DecisionRecord, DecisionRejection, GrantScope, UiEvent } from './protocol/generated.js';
 import { MAIN_CHAT, appChat } from './chat.js';
 import { clockTime } from './text.js';
 const REJECTIONS: Readonly<Record<DecisionRejection, string>> = {
@@ -61,7 +61,7 @@ export const expiryWords = (expiresAt: string, offeredAt: string): string => {
     const day = new Date(Date.parse(expiresAt));
     return `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, '0')}-${String(day.getDate()).padStart(2, '0')} at ${time}`;
 };
-const REFUSALS: Readonly<Record<ActionRefusal, string>> = {
+const REFUSALS: Readonly<Record<Refusal, string>> = {
     not_connected: 'Hatchling is not connected to its broker, so nothing was decided.',
     bad_request: 'Hatchling could not read the decision, so nothing was decided.',
     unavailable: 'Hatchling cannot take decisions right now, so nothing was decided.',

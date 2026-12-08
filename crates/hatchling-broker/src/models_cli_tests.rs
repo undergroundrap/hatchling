@@ -160,7 +160,7 @@ fn use_switches_by_name_on_the_owners_yes() {
     let shown = shown.into_inner();
     assert!(
         shown.first().is_some_and(|line| line
-            .contains("goes to https://api.anthropic.com/v1 for claude-opus-5-5 to answer")),
+            .contains("go to https://api.anthropic.com/v1 for claude-opus-5-5 to answer")),
         "{shown:?}"
     );
     assert_eq!(

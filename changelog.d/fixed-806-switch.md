@@ -1,0 +1,1 @@
+- **Switching to a hosted model says your earlier messages go too** ([#806](https://github.com/undergroundrap/hatchling/issues/806)). The app asked whether to send what you say next to the new server. It now also says what you've already said, and what Hatchling remembers, go there, as they always did.

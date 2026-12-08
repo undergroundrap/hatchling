@@ -6,8 +6,8 @@
 // its end, a file whose answer was lost may have been, and the inbox's list,
 // or the file's own word on the stream, says which. It is never sent again
 // unasked.
-import type { LiveClient, Reply } from './client.js';
-import type { ActionRefusal, FileInRefusal, UiAction, UiActionResult, UiEventBody } from './protocol/generated.js';
+import type { Answer, LiveClient, Refusal, Reply } from './client.js';
+import type { FileInRefusal, UiAction, UiEventBody } from './protocol/generated.js';
 import type { CommandResult } from '../../protocol/models.js';
 import type { FileSend, GivenFile, InboxPort, InboxState } from '../../session/inbox.js';
 import { isInboxName } from '../../session/inbox.js';
@@ -56,7 +56,7 @@ function refusal(reason: FileInRefusal): readonly [
     }
 }
 /** Why the API refused a file, before the broker took any of it. */
-const REFUSED: Readonly<Record<ActionRefusal, readonly [
+const REFUSED: Readonly<Record<Refusal, readonly [
     string,
     boolean
 ]>> = {
@@ -91,7 +91,7 @@ type Held = FileSend & {
 /** How a step of a send came out: what was answered, or why nothing was. */
 type Step = {
     readonly ok: true;
-    readonly result: UiActionResult;
+    readonly result: Answer;
 } | {
     readonly ok: false;
     /** Not answered in time; never sent, as the app wasn't connected; or sent, and its answer lost with the connection. */
@@ -104,13 +104,13 @@ const UNANSWERED: Readonly<Record<'late' | 'unsent' | 'lost', string>> = {
     lost: `The connection was lost. ${NOTHING_PUT}`,
 };
 /** Why the inbox couldn't be read or a file removed, by the API's refusal. */
-const NOT_READ: Readonly<Record<ActionRefusal, string>> = {
+const NOT_READ: Readonly<Record<Refusal, string>> = {
     not_granted: 'This connection may not read the agent’s inbox.',
     bad_request: UNEXPECTED,
     unavailable: 'Hatchling couldn’t read the agent’s inbox.',
     not_connected: 'Not connected.',
 };
-const NOT_REMOVED: Readonly<Record<ActionRefusal, string>> = {
+const NOT_REMOVED: Readonly<Record<Refusal, string>> = {
     not_granted: 'This connection may not remove files from the agent’s inbox.',
     bad_request: 'That isn’t a file in the agent’s inbox.',
     unavailable: 'Hatchling couldn’t remove it.',
@@ -343,7 +343,7 @@ export class LiveInbox implements InboxPort {
         return { ok: true, result: reply.result };
     }
     /** How a send ended on an answer that wasn't the next step's. */
-    #answered(result: UiActionResult, refused: (detail: string, retry: boolean) => Held): Held {
+    #answered(result: Answer, refused: (detail: string, retry: boolean) => Held): Held {
         if (result.result === 'file_in_refused')
             return refused(...refusal(result.reason));
         if (result.result === 'refused')

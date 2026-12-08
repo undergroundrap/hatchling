@@ -131,6 +131,7 @@ pub fn model_of(result: UiActionResult) -> Result<ModelState, String> {
         ActionRefusal::Unavailable => {
             "Hatchling couldn't switch: its settings don't let it reach that server, or scheduling is off. `sudo hatchling-broker doctor` says which"
         }
+        ActionRefusal::TooBig => "Hatchling's answer was too long to send",
         ActionRefusal::NotGranted | ActionRefusal::NotConnected => {
             "this connection may not read or switch the model: run this as Hatchling's owner, not with sudo"
         }
@@ -151,10 +152,10 @@ fn asked(server: &ModelServer) -> Vec<String> {
         .map_or_else(|| String::from("its server"), plain);
     vec![
         format!(
-            "From your next message, what you say to Hatchling, and what it reads for you, goes to {endpoint} for {model} to answer."
+            "From now on, what you say to Hatchling, what you've already said to it, and what it remembers and reads for you go to {endpoint} for {model} to answer."
         ),
         String::from(
-            "Your conversation, memory, goals and schedules stay in Hatchling. A model you chose on the server in use is forgotten.",
+            "Hatchling keeps your conversation, memory, goals and schedules either way. A model you chose on the server in use is forgotten.",
         ),
     ]
 }

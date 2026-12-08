@@ -1,29 +1,29 @@
 // The model Hatchling uses, read when the connection opens and whenever the owner
 // refreshes it, and chosen by the owner: answered with the model as it then
 // stands. Only the broker says what the server has; this app never guesses.
-import type { LiveClient } from './client.js';
-import type { ActionRefusal, ModelServer as WireServer, ModelState as WireModel } from './protocol/generated.js';
+import type { LiveClient, Refusal } from './client.js';
+import type { ModelServer as WireServer, ModelState as WireModel } from './protocol/generated.js';
 import type { CommandResult } from '../../protocol/models.js';
 import type { ModelPort, ModelServerView, ModelState, ModelView, Reasoning } from '../../session/model.js';
 import { THINKING, whereShort } from '../../session/model.js';
 const REFUSED = 'This connection may not read the model.';
 const UNEXPECTED = 'Hatchling answered with something else.';
 /** Why a choice wasn't kept, by the broker's refusal. */
-const NOT_SET: Readonly<Record<ActionRefusal, string>> = {
+const NOT_SET: Readonly<Record<Refusal, string>> = {
     bad_request: 'Hatchling didn’t take that model: its server has none by that name.',
     unavailable: 'Hatchling couldn’t keep your choice. It keeps one only when scheduling is on; its log says if a write failed.',
     not_granted: 'This connection may not choose the model.',
     not_connected: 'Not connected.',
 };
 /** Why a switch didn't happen, by the broker's refusal. */
-const NOT_SWITCHED: Readonly<Record<ActionRefusal, string>> = {
+const NOT_SWITCHED: Readonly<Record<Refusal, string>> = {
     bad_request: 'That server isn’t set up to switch to, or it changed since you were shown it: refresh, and look again before you switch.',
     unavailable: 'Hatchling couldn’t switch: its settings don’t let it reach that server, or scheduling is off. `hatchling-broker doctor`, run as root, says which.',
     not_granted: 'This connection may not switch the model.',
     not_connected: 'Not connected.',
 };
 /** Why a thinking choice wasn't kept, by the broker's refusal (WO-063). */
-const NOT_THOUGHT: Readonly<Record<ActionRefusal, string>> = {
+const NOT_THOUGHT: Readonly<Record<Refusal, string>> = {
     bad_request: 'Hatchling couldn’t keep a choice for this model: its server’s address and name are too long to keep.',
     unavailable: 'Hatchling couldn’t keep your choice. It keeps one only when scheduling is on and a model is set; its log says if a write failed.',
     not_granted: 'This connection may not choose how hard the model thinks.',

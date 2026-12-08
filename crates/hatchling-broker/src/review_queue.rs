@@ -243,6 +243,7 @@ fn propose_item(
         state: ReviewState::Waiting,
         decided_at: None,
         candidates,
+        fields: Vec::new(),
     };
     // Within its bounds, its text may still be escaped past what one
     // sealed entry holds: refused, never failed on.
@@ -399,6 +400,43 @@ pub fn tidy_kept(
     Ok(kept.into_iter().collect())
 }
 
+/// `item` as the owner is shown it: a memory that waits, with all that
+/// approving it would keep or retire.
+fn shown(scheduler: &SchedulerConfig, key: &dyn OpensStores, mut item: ReviewItem) -> ReviewItem {
+    if item.kind == ReviewKind::Remember && item.state == ReviewState::Waiting {
+        item.fields = crate::memory_keep::waiting_fields(scheduler, key, &item);
+    }
+    item
+}
+
+/// Those of `items`, the newest first, one answer holds (#863): the
+/// waiting ones first, the longest waiting before the rest, then the
+/// newest decided. What's left out is listed once there's room.
+fn page(items: Vec<ReviewItem>) -> Vec<ReviewItem> {
+    let waits = |item: &ReviewItem| item.state == ReviewState::Waiting;
+    let mut left = crate::memory_keep::PAGE_BYTES;
+    let mut fits: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
+    let waiting = items
+        .iter()
+        .enumerate()
+        .rev()
+        .filter(|(_, item)| waits(item));
+    let decided = items.iter().enumerate().filter(|(_, item)| !waits(item));
+    for (at, item) in waiting.chain(decided) {
+        let Some(rest) = left.checked_sub(crate::memory_keep::sent_bytes(item)) else {
+            break;
+        };
+        left = rest;
+        fits.insert(at);
+    }
+    items
+        .into_iter()
+        .enumerate()
+        .filter(|(at, _)| fits.contains(at))
+        .map(|(_, item)| item)
+        .collect()
+}
+
 /// Answers the owner's `op` on their Review page.
 #[must_use]
 pub fn handle(config: &Config, key: &dyn OpensStores, op: &ReviewOp) -> ReviewResult {
@@ -406,7 +444,14 @@ pub fn handle(config: &Config, key: &dyn OpensStores, op: &ReviewOp) -> ReviewRe
         return ReviewResult::Off;
     }
     let done = match op {
-        ReviewOp::List => list(&config.scheduler, key).map(|items| ReviewResult::Listed { items }),
+        ReviewOp::List => list(&config.scheduler, key).map(|items| ReviewResult::Listed {
+            items: page(
+                items
+                    .into_iter()
+                    .map(|item| shown(&config.scheduler, key, item))
+                    .collect(),
+            ),
+        }),
         ReviewOp::Decide { item_id, approve } => {
             decide(&config.scheduler, key, item_id, *approve, Timestamp::now()).inspect(|decided| {
                 // A memory is applied as it's decided: kept, or its words

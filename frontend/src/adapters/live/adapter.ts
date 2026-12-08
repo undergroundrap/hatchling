@@ -14,8 +14,8 @@ import { ActivityBook } from './activity.js';
 import { LiveApprovals } from './approvals.js';
 import { ChatBook, FORGET, KEEP, MAIN_CHAT, wireChat } from './chat.js';
 import { LiveClient, askTheHost } from './client.js';
-import type { UiTransport } from './client.js';
-import type { ActionRefusal, UiEvent } from './protocol/generated.js';
+import type { Refusal, UiTransport } from './client.js';
+import type { UiEvent } from './protocol/generated.js';
 import { LiveProfiles } from './profiles.js';
 import { LiveSignIns } from './sign-ins.js';
 import type { CodePort } from '../../session/codes.js';
@@ -54,13 +54,13 @@ const DIGEST_TIME = '08:30';
 const SETTINGS: Settings = { interfaceSize: 'comfortable', theme: 'dark', accent: 'white', avatarAccent: '#a78c57', keepChatPanelVisible: true, language: 'English', name: 'hatchling', vibe: '', feedPrompt: '', captchaStanding: false, telemetry: false, quietStart: '22:00', quietEnd: '08:00', digestTime: '08:30', dailyAllowance: 0, allowlist: [] };
 const NOT_YET = 'Hatchling cannot do this from the app yet.';
 /** Why the broker didn't start a new conversation: the agent still has the last one. */
-const NOT_STARTED: Readonly<Record<ActionRefusal, string>> = {
+const NOT_STARTED: Readonly<Record<Refusal, string>> = {
     not_connected: 'Hatchling is not connected to its broker, so the agent still has the last conversation.',
     bad_request: 'Hatchling has no such conversation, so nothing changed.',
     unavailable: 'Hatchling cannot start a new conversation right now, so the agent still has the last one.',
     not_granted: 'This connection may not start a new conversation, so the agent still has the last one.',
 };
-const NOT_STOPPED: Readonly<Record<ActionRefusal, string>> = {
+const NOT_STOPPED: Readonly<Record<Refusal, string>> = {
     not_connected: 'Hatchling is not connected to its broker, so the agent is still working.',
     bad_request: 'Hatchling has no such conversation, so nothing was stopped.',
     unavailable: 'Hatchling cannot stop the agent right now, so it is still working.',

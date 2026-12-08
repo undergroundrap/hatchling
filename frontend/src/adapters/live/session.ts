@@ -6,9 +6,9 @@
 import type { ChatSessionPort, ChatSessionSnapshot, DeliveryOutcome, SendRequest } from '../../session/chat-session.js';
 import type { ChatBook } from './chat.js';
 import { wireChat } from './chat.js';
-import type { LiveClient } from './client.js';
-import type { ActionRefusal, UiAction } from './protocol/generated.js';
-const REFUSALS: Readonly<Record<ActionRefusal, string>> = {
+import type { LiveClient, Refusal } from './client.js';
+import type { UiAction } from './protocol/generated.js';
+const REFUSALS: Readonly<Record<Refusal, string>> = {
     not_connected: 'Hatchling is not connected to its broker, so the message was not sent.',
     bad_request: 'Hatchling could not read the message, so it was not sent.',
     unavailable: 'Hatchling cannot take messages right now, so it was not sent.',

@@ -10,13 +10,13 @@
 import type { ActivityThread, Artifact, ArtifactFormat, BrowserTask, CommandResult, Message, TurnState } from '../../protocol/models.js';
 import { ArtifactShelf, fileFormat, imageFromUrl } from './artifacts.js';
 import { BrowserDesk } from './browser.js';
-import type { LiveClient, Reply } from './client.js';
+import type { Answer, LiveClient, Refusal, Reply } from './client.js';
 import { switching } from './control.js';
 import { PROFILES_FAILED, PROFILES_OFF } from './profiles.js';
-import type { ActionRefusal, AgentState, ArtifactRefusal, BrowserFailure, CodeRefusal, ControlRefusal, DeliveryRefusal, FileContent, OwnerInput, UiAction, UiActionResult, UiEventBody } from './protocol/generated.js';
+import type { AgentState, ArtifactRefusal, BrowserFailure, CodeRefusal, ControlRefusal, DeliveryRefusal, FileContent, OwnerInput, UiAction, UiEventBody } from './protocol/generated.js';
 /** The avatar and the status line show exactly what the broker reported. */
 const TURNS: Readonly<Record<AgentState, TurnState>> = { idle: 'idle', working: 'working', awaiting_approval: 'awaiting', paused: 'interrupted', stalled: 'stalled' };
-const ACTION_REFUSALS: Readonly<Record<ActionRefusal, string>> = {
+const ACTION_REFUSALS: Readonly<Record<Refusal, string>> = {
     not_connected: 'Hatchling is not connected to its broker, so nothing happened.',
     bad_request: 'Hatchling could not read the request, so nothing happened.',
     unavailable: 'Hatchling cannot do this right now, so nothing happened.',
@@ -141,7 +141,7 @@ export class Surfaces {
         return this.#control(sessionId, 'user', { action: 'return_control', session_id: sessionId, frame_sequence: this.desk.lastFrame(sessionId) }, 'Handing control back. Hatchling looks at the page again before it acts.');
     }
     /** Send an action and read its answer; `read` returns `undefined` for an answer that does not belong to it. */
-    async #ask(action: UiAction, read: (result: UiActionResult) => CommandResult | undefined): Promise<CommandResult> {
+    async #ask(action: UiAction, read: (result: Answer) => CommandResult | undefined): Promise<CommandResult> {
         const reply: Reply = await this.#client.request(this.#nextId(), action);
         if (reply.kind !== 'answered')
             return failed(reply.detail);
@@ -264,10 +264,10 @@ export class Surfaces {
             return this.#refusal(sessionId, result);
         });
     }
-    #controlAnswer(sessionId: string, result: UiActionResult, accepted: string): CommandResult | undefined {
+    #controlAnswer(sessionId: string, result: Answer, accepted: string): CommandResult | undefined {
         return result.result === 'control_accepted' && result.session_id === sessionId ? { ok: true, message: accepted } : this.#refusal(sessionId, result);
     }
-    #refusal(sessionId: string, result: UiActionResult): CommandResult | undefined {
+    #refusal(sessionId: string, result: Answer): CommandResult | undefined {
         return result.result === 'control_refused' && result.session_id === sessionId ? failed(CONTROL_REFUSALS[result.reason]) : undefined;
     }
     /** Give the code a session's page asks for: sent once, straight to the broker, never kept. */
@@ -298,7 +298,7 @@ export class Surfaces {
             return this.#codeRefusal(sessionId, result);
         });
     }
-    #codeRefusal(sessionId: string, result: UiActionResult): CommandResult | undefined {
+    #codeRefusal(sessionId: string, result: Answer): CommandResult | undefined {
         return result.result === 'code_refused' && result.session_id === sessionId ? failed(CODE_REFUSALS[result.reason]) : undefined;
     }
     /** Stop is the one browser command allowed whoever drives, even while control changes hands. */

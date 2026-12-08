@@ -78,6 +78,17 @@ pub(crate) fn was_a_link(error: &std::io::Error) -> bool {
     error.raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error())
 }
 
+/// Opens the file at `path` to read it, as [`open_nofollow`] does, refusing
+/// anything but a file.
+fn open_file(path: &Path) -> std::io::Result<std::fs::File> {
+    let file = open_nofollow(path)?;
+    if file.metadata()?.file_type().is_file() {
+        Ok(file)
+    } else {
+        Err(std::io::Error::other("not a file"))
+    }
+}
+
 /// Checks that `path` is a directory, not a symlink, mode `0700` and owned
 /// by `owner`, making nothing: for a load, which must never create (#686).
 ///
@@ -243,9 +254,9 @@ impl Vault {
     }
 
     /// The file stored under `name`, opened: [`Error::NotFound`] if there
-    /// is none.
+    /// is none. A link, or anything else that isn't a file, is refused.
     fn open_entry(&self, name: &SecretName) -> Result<std::fs::File, Error> {
-        std::fs::File::open(self.path(name)).map_err(|source| {
+        open_file(&self.path(name)).map_err(|source| {
             if source.kind() == std::io::ErrorKind::NotFound {
                 Error::NotFound { name: name.clone() }
             } else {
@@ -347,7 +358,7 @@ impl Vault {
     /// `max`: `None` if there is none. For the sealed vault's store-key
     /// files, which no [`SecretName`] can name.
     pub(crate) fn read_dotfile(&self, file: &str, max: usize) -> Result<Option<Vec<u8>>, Error> {
-        let opened = match std::fs::File::open(self.root.join(file)) {
+        let opened = match open_file(&self.root.join(file)) {
             Ok(opened) => opened,
             Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(source) => return Err(Error::Io { source }),
@@ -786,6 +797,51 @@ mod tests {
         ));
         assert!(vault.read_bounded(&name("empty"), 0).unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A secret, and a dotfile, is read from a file alone: never through a
+    /// link, or from anything else its name is given to.
+    #[test]
+    fn only_a_file_is_read_as_a_secret() {
+        let (vault, root) = open_test_vault("only-a-file");
+        let name = |entry: &str| entry.parse::<SecretName>().unwrap();
+        let elsewhere = root.join(".elsewhere");
+        std::fs::write(&elsewhere, b"another's").unwrap();
+        for (entry, made) in [
+            (
+                "linked",
+                std::os::unix::fs::symlink(&elsewhere, root.join("linked")),
+            ),
+            (
+                "dangling",
+                std::os::unix::fs::symlink(root.join(".none"), root.join("dangling")),
+            ),
+            ("folder", std::fs::create_dir(root.join("folder"))),
+        ] {
+            made.unwrap();
+            assert!(
+                matches!(vault.fetch_head(&name(entry)), Err(Error::Io { .. })),
+                "{entry}"
+            );
+            assert!(
+                matches!(vault.read_bounded(&name(entry), 64), Err(Error::Io { .. })),
+                "{entry}"
+            );
+            assert!(
+                matches!(vault.read_dotfile(entry, 64), Err(Error::Io { .. })),
+                "{entry}"
+            );
+        }
+        // The file itself is read, and one that isn't there isn't found.
+        assert_eq!(
+            vault.read_dotfile(".elsewhere", 64).unwrap().as_deref(),
+            Some(b"another's".as_slice())
+        );
+        assert!(matches!(
+            vault.read_bounded(&name("none"), 64),
+            Err(Error::NotFound { .. })
+        ));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// A dotfile is created once unless replaced, read within its bound,

@@ -4120,7 +4120,9 @@ mod tests {
                 ApiOutcome::Served
             )
         );
-        let memory = UiAction::ManageMemory { op: KeptOp::List };
+        let memory = UiAction::ManageMemory {
+            op: KeptOp::List { after: None },
+        };
         assert_eq!(
             ops.handle(&partial, &memory, &mut replies).1,
             ApiOutcome::Refused

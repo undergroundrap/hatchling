@@ -1391,7 +1391,7 @@ const fn memory_summary(kind: hatchling_memory::MemoryKind) -> &'static str {
 /// What the owner is shown of `proposal` beside its words: what kind of
 /// thing it is, in the broker's words, and why, when it applies and the
 /// day to check it again, as the agent gave them.
-fn memory_fields(proposal: &crate::memory_proposal::Checked) -> Vec<ConfirmationField> {
+pub(crate) fn memory_fields(proposal: &crate::memory_proposal::Checked) -> Vec<ConfirmationField> {
     let kind = match proposal.kind {
         hatchling_memory::MemoryKind::Owner => "Something about you.",
         hatchling_memory::MemoryKind::Guidance => {
