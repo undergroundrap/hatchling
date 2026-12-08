@@ -19,6 +19,12 @@ use crate::tool::{ToolCall, ToolOutput, ToolRegistry};
 /// that keeps slipping is broken or steered, and the run stops.
 pub const CONTRACT_SLIPS: u32 = 2;
 
+/// How many turns in a row must keep the tool contract before the slips
+/// made are forgotten (#1073).
+///
+/// So a long job isn't ended by three slips hours apart.
+pub const SLIPS_FORGOTTEN: u32 = 10;
+
 /// What the model is told of a batch that broke the contract.
 const NOT_RUN: &str = "Nothing in this batch ran. Call again with a tool you were offered and \
                        arguments that fit its schema, or answer without tools.";
@@ -37,6 +43,33 @@ pub const REPEATS_TOLD: u32 = 3;
 
 /// How many may before the run's next turn is its last, offered no tools.
 pub const REPEATS_LAST: u32 = 8;
+
+/// How often a run's model has broken the tool contract lately.
+#[derive(Default)]
+struct Slips {
+    made: u32,
+    kept_since: u32,
+}
+
+impl Slips {
+    /// Takes in a turn that broke the contract. Whether it's one too many.
+    const fn slipped(&mut self) -> bool {
+        self.made += 1;
+        self.kept_since = 0;
+        self.made > CONTRACT_SLIPS
+    }
+
+    /// Takes in a turn whose calls all kept it.
+    const fn kept(&mut self) {
+        self.kept_since += 1;
+        if self.kept_since >= SLIPS_FORGOTTEN {
+            *self = Self {
+                made: 0,
+                kept_since: 0,
+            };
+        }
+    }
+}
 
 /// The calls that failed since one last worked, and how many turns in a
 /// row have only made them again.
@@ -612,7 +645,8 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
     /// `ToolResult::Err` — the model decides what to do next; the
     /// loop decides when to stop. A batch with a call that breaks the
     /// tool contract runs none of its calls: the model is told what was
-    /// wrong, and that nothing ran, up to [`CONTRACT_SLIPS`] times. An
+    /// wrong, and that nothing ran, up to [`CONTRACT_SLIPS`] times, or
+    /// more once [`SLIPS_FORGOTTEN`] turns in a row have kept it. An
     /// answer given while the run has something unsettled is held back
     /// ([`with_unfinished`](Self::with_unfinished)).
     ///
@@ -731,7 +765,7 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
             .unwrap_or_else(|| Arc::new(StepLedger::new(self.budget.max_steps)));
 
         let mut step = 0;
-        let mut slips = 0;
+        let mut slips = Slips::default();
         let mut holds = 0;
         let mut held = None;
         let mut checked = false;
@@ -771,8 +805,7 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
                     let checked: Vec<Result<(), Error>> =
                         calls.iter().map(|call| self.tools.check(call)).collect();
                     if checked.iter().any(Result::is_err) {
-                        slips += 1;
-                        if slips > CONTRACT_SLIPS {
+                        if slips.slipped() {
                             // `any` found one.
                             return Err(checked
                                 .into_iter()
@@ -791,6 +824,7 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
                         history.push(Message::ToolUse { calls, results });
                         continue;
                     }
+                    slips.kept();
                     let mut results = Vec::with_capacity(calls.len());
                     for call in &calls {
                         // Unknown names and schema violations stop the
@@ -1441,6 +1475,61 @@ mod tests {
             .run(&model, String::from("go"))
             .unwrap();
         assert_eq!(result.answer, "fine");
+    }
+
+    /// #1073: slips far apart don't end a long run, and slips close
+    /// together end one however long it has gone.
+    #[test]
+    fn slips_are_forgotten_after_enough_good_turns() {
+        let turn = |arguments: serde_json::Value| {
+            ModelAction::ToolCalls(vec![ToolCall {
+                name: String::from("count"),
+                arguments,
+            }])
+        };
+        let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut registry = ToolRegistry::new();
+        registry.register(Box::new(Counting(Arc::clone(&runs))));
+        // As many turns that slip, then that keep the contract, as each
+        // number says, and what the run came to.
+        let came_to = |turns: &[u32]| {
+            let mut actions = Vec::new();
+            for (at, many) in turns.iter().enumerate() {
+                for n in 0..*many {
+                    // Never the same call twice, so it's never repeating.
+                    actions.push(turn(if at % 2 == 0 {
+                        serde_json::json!({})
+                    } else {
+                        serde_json::json!({"n": n})
+                    }));
+                }
+            }
+            actions.push(ModelAction::Text(String::from("done")));
+            let mut run = Loop::new(&registry, hatchling_prompt::PromptKind::Chat);
+            run.budget = LoopBudget { max_steps: 1_000 };
+            run.run(&FakeModel::new(actions), String::from("go"))
+                .map(|result| result.answer)
+        };
+        let most = CONTRACT_SLIPS;
+        let enough = SLIPS_FORGOTTEN;
+        assert_eq!(
+            came_to(&[most, enough, most, enough, most]).unwrap(),
+            "done"
+        );
+        // One turn short of enough, nothing is forgotten; nor is it by
+        // turns on both sides of a slip; nor does a slip after they're
+        // forgotten start with fewer.
+        for stopped in [
+            vec![most, enough - 1, 1],
+            vec![1, enough - 1, 1, enough - 1, 1],
+            vec![most, enough, most + 1],
+            vec![0, 5 * enough, most + 1],
+        ] {
+            assert!(
+                matches!(came_to(&stopped), Err(Error::InvalidArguments { .. })),
+                "{stopped:?}"
+            );
+        }
     }
 
     #[test]

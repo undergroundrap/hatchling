@@ -34,5 +34,6 @@ pub use memory::{MemoryProvider, RecallError};
 pub use model::{BYTES_PER_TOKEN, Message, Model, ModelAction, ToolResultView};
 pub use runner::{
     ANSWER_HOLDS, CONTRACT_SLIPS, Limit, Loop, LoopBudget, LoopResult, REPEATS_LAST, REPEATS_TOLD,
+    SLIPS_FORGOTTEN,
 };
 pub use tool::{Tool, ToolCall, ToolDescription, ToolOutput, ToolRegistry};
