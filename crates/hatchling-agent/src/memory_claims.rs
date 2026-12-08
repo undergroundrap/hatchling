@@ -242,6 +242,8 @@ mod tests {
             "I've saved that you prefer Node.js.",
             "I've saved https://example.com/menu.html as your favourite.",
             "I noted that you haven't flown since 2019.",
+            "I've noted in menu.pdf that you don't eat meat.",
+            "I've saved that, so you don't have to say it again.",
             "I've saved your site, example.com.",
         ] {
             assert!(says_remembered(said), "{said}");
