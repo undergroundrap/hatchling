@@ -14,7 +14,7 @@ What Hatchling really does on a fresh install, one row at a time.
 | 🚧 | Built, but off by default, or part of it is missing |
 | ❌ | Not there |
 
-**Last checked:** 2026-11-22, ahead of 0.9.0: its three new rows, by an agent on the release candidate, installed with Windows setup's own script. The rest: Windows setup, 2026-11-07, ahead of 0.8.0, by Ocean on the setup and by an agent on the final build. Linux installs are covered by CI, which isn't a person, so their rows wait for someone to do them.
+**Last checked:** 2026-12-07, ahead of 0.10.0: the rows it changes, from the [evidence](evidence/) of the work that changed them, by an agent on installs made for it. 0.9.0's three rows: 2026-11-22, by an agent on its release candidate. The rest: Windows setup, 2026-11-07, ahead of 0.8.0, by Ocean on the setup and by an agent on the final build. Linux installs are covered by CI, which isn't a person, so their rows wait for someone to do them.
 
 ## Install and vault
 
@@ -39,16 +39,17 @@ What Hatchling really does on a fresh install, one row at a time.
 | What | Status | Notes |
 |---|---|---|
 | Main chat | ✅ | |
-| Stop a running turn | ❌ | |
+| Stop a running turn | 🔵 | With a model on the same machine, [the model's server hung up on too](evidence/stop-ends-in-flight-call.md) |
 | Side chats | ❌ | |
 | Search | ⬜ | Over what the app has loaded |
-| Choose or switch the model | ⬜ | |
+| Choose or switch the model | 🔵 | A model on your machine, OpenAI, Anthropic or OpenRouter. [Switched at the terminal](evidence/wo066-slice5e-windows-several.md), not yet from the chat |
 
 ## What it keeps
 
 | What | Status | Notes |
 |---|---|---|
-| Memory, with your approval | 🔵 | Kept, then recalled in a new conversation. No daily notes or import |
+| Memory, with your approval | 🔵 | Kept, then recalled in a new conversation. What you say about yourself is kept without a card, unless the run had read something from outside or you pasted it. No daily notes or import |
+| Your memory as one file, read and edited | ⬜ | |
 | Forget a memory | ⬜ | |
 | Goals: add, edit, close | ⬜ | No progress log, briefings or subgoals |
 | Scheduled work, with your approval | ⬜ | No pause, edit or run now |
@@ -69,7 +70,7 @@ What Hatchling really does on a fresh install, one row at a time.
 | Read the web, and search | 🚧 | Off until you set it up |
 | Browser you can watch and take over | 🚧 | Off until you set it up, and Chromium isn't installed |
 | Saved sign-ins for the browser | 🚧 | Needs the browser |
-| Signed skills | 🚧 | None ship |
+| Signed skills | ⬜ | Three ship, each off until you turn it on |
 | Coding harnesses | 🚧 | Not reachable from chat |
 | Deep research | 🚧 | Nothing in the app starts it |
 | From chat, the agent launches a coding harness in a cell and returns a patch for review | 🚧 | An option, unsized and uncommitted |
@@ -80,11 +81,11 @@ What Hatchling really does on a fresh install, one row at a time.
 
 | What | Status | Notes |
 |---|---|---|
-| Where each memory came from (provenance) | ❌ | Memory items hold no source yet |
+| Where each memory came from (provenance) | ⬜ | |
 | Taught-it-yesterday: three facts survive to a fresh session | ⬜ | |
 | Receipts for every action | ⬜ | Coverage not yet measured |
 | Scheduled runs all accounted for | ⬜ | |
-| Per-model conformance, published | ❌ | The harness that measures it is built ([The evaluation harness](bench.md), WO-045): no model run is published yet |
+| Per-model conformance, published | 🔵 | [14 models on 15 everyday jobs](evidence/models/README.md), with every answer. Longer jobs, and others' harnesses, aren't measured yet |
 | Benchmark: the same tasks and model on Hatchling's loop and an external harness, failures included | ❌ | Includes a non-coding multi-step job. Cited only with conformance: a harness multiplies a model, it doesn't replace one |
 | Backup and restore drill | 🔵 | Backup, `reset agent` and `restore`, each over a crash's leftovers, on a fresh install of 0.8.0's build |
 | Export and import drill | ❌ | Import memory isn't there |
