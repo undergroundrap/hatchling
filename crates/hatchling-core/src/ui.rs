@@ -158,6 +158,8 @@ pub use surfaces::{
 /// 37: answers too long for a frame (#863): `manage_memory`'s `list` by
 /// the page, with its `after` and its answer's `next`, and an action's
 /// refusal `too_big`.
+/// 38: all that approving a waiting memory keeps or retires: a review
+/// item's `fields`.
 pub const UI_SCHEMA_VERSION: u16 = 38;
 
 /// The incompatibility sentence when the frontend is newer than the

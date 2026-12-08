@@ -311,35 +311,35 @@ const MAX_INNER: usize = 8;
 /// A list of what's left to read, not a call within a call: how deep a
 /// reply goes is its sender's to say, and a thread's stack isn't.
 fn says(value: Value, forms: &Forms) -> bool {
+    // A number says nothing, and a reply may hold millions.
+    let speaks = |value: &Value| value.is_string() || value.is_array() || value.is_object();
     let mut left = vec![(value, 0_usize)];
     let mut found = false;
     while let Some((value, inner)) = left.pop() {
         let text = match value {
             Value::String(text) => text,
             Value::Array(items) => {
-                left.extend(items.into_iter().map(|item| (item, inner)));
+                left.extend(items.into_iter().filter(speaks).map(|item| (item, inner)));
                 continue;
             }
             Value::Object(fields) => {
                 for (name, field) in fields {
                     left.push((Value::String(name), inner));
-                    left.push((field, inner));
+                    if speaks(&field) {
+                        left.push((field, inner));
+                    }
                 }
                 continue;
             }
             Value::Null | Value::Bool(_) | Value::Number(_) => continue,
         };
-        let decoded = text
-            .trim_start()
-            .starts_with(['{', '[', '"'])
+        let decoded = (inner <= MAX_INNER && text.trim_start().starts_with(['{', '[', '"']))
             .then(|| serde_json::from_str::<Value>(&text).ok())
             .flatten();
         if let Some(decoded) = decoded {
-            if inner < MAX_INNER {
-                left.push((decoded, inner + 1));
-            } else {
-                found = true;
-            }
+            // Past the bound it's refused, its strings wiped all the same.
+            found |= inner == MAX_INNER;
+            left.push((decoded, inner + 1));
         }
         let mut bytes = Zeroizing::new(text.into_bytes());
         found |= forms.scrub(&mut bytes);

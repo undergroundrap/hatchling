@@ -669,28 +669,27 @@ fn judge_keep(
     if !supports(&quoted, asked.content) {
         return (Verdict::Drop(Dropped::Unsupported), None);
     }
-    let mut proposal = match proposal_of(asked, facts) {
+    let proposal = match proposal_of(asked, facts) {
         Ok(proposal) => proposal,
         Err(dropped) => return (Verdict::Drop(dropped), None),
     };
-    // Why, and when it applies, are the loop's words. Where a paste was
-    // read with the owner's, they're kept only as the owner said them: a
-    // later run is given them too.
-    if snapshot
+    // Why, and when it applies, are the loop's words, and a later run is
+    // given them too. Where a paste was read with the owner's, they may be
+    // the paste's, unless the owner said them.
+    let reasons_pasted = snapshot
         .records()
         .any(|record| record.origin == Origin::Outside)
-    {
-        for reason in [&mut proposal.why, &mut proposal.how_to_apply] {
-            *reason = reason.take().filter(|words| supports(&quoted, words));
-        }
-    }
+        && [&proposal.why, &proposal.how_to_apply]
+            .into_iter()
+            .flatten()
+            .any(|reason| !supports(&quoted, reason));
     // A memory that says it, word for word or in other words (#851).
     if facts.given.memories.values().any(|(_, item)| {
         item.content.trim() == proposal.content || says_already(&item.content, &proposal.content)
     }) {
         return (Verdict::Drop(Dropped::AlreadyKept), None);
     }
-    let verdict = if facts.tainted {
+    let verdict = if facts.tainted || reasons_pasted {
         Verdict::Wait(Waits::ReadFromOutside)
     } else if *keeps_left == 0 {
         Verdict::Wait(Waits::DayFull)

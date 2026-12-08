@@ -201,7 +201,7 @@ function tidyEntry(ctx: AppContext, port: ReviewPort, entry: ReviewEntry, said: 
             else
                 chosen.delete(place);
         });
-        return h('li', {}, h('label', { class: 'memory-tidy-choice' }, box, h('span', {}, 'Forget')), h('div', {}, h('p', {}, candidate.words), h('p', { class: 'tiny muted' }, candidate.why)));
+        return h('li', {}, h('label', { class: 'memory-tidy-choice' }, box, h('span', {}, 'Forget')), h('div', {}, h('p', {}, revealedValue(candidate.words)), h('p', { class: 'tiny muted' }, candidate.why)));
     });
     const forget = (): void => {
         const places = [...chosen].sort((a, b) => a - b);

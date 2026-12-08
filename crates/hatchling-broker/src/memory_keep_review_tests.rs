@@ -618,6 +618,14 @@ fn a_memory_that_waits_shows_all_that_approving_it_keeps() {
             ("Ask you to check it again after", "2999-01-01"),
         ]
     );
+    // What can't be read is said to be missing.
+    let unread = ReviewItem {
+        item_id: String::from("none"),
+        ..item.clone()
+    };
+    let unread = super::waiting_fields(&config.scheduler, &key, &unread);
+    assert_eq!(unread.len(), 1);
+    assert_eq!(unread.first().unwrap().label, "Not all of it is shown");
     // Why is said once, where it was.
     assert!(item.why.ends_with("The agent's reason: They said so."));
     let _ = crate::review_queue::handle(

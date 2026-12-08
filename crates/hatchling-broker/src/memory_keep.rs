@@ -599,14 +599,20 @@ pub(crate) fn wait_for_review(
 /// What approving `item`, a memory waiting on the owner's Review page,
 /// keeps or retires beside its words and its reason, which it says itself:
 /// read from the proposal that would be kept, with the store `key` opens.
-/// None when that can't be read: then nothing is kept ([`reviewed`]).
+/// When that can't be read, they say so.
 pub(crate) fn waiting_fields(
     scheduler: &crate::SchedulerConfig,
     key: &dyn hatchling_vault::OpensStores,
     item: &hatchling_core::ui::ReviewItem,
 ) -> Vec<hatchling_core::ui::ConfirmationField> {
     let Some(waiting) = waiting(scheduler, key, &item.item_id) else {
-        return Vec::new();
+        return vec![hatchling_core::ui::ConfirmationField {
+            label: String::from("Not all of it is shown"),
+            value: String::from(
+                "Hatchling couldn't read the rest of what approving this keeps. Open the page again, or reject it.",
+            ),
+            source: hatchling_core::ui::FieldSource::Broker,
+        }];
     };
     crate::approval_board::memory_fields(&crate::memory_proposal::Checked {
         why: None,

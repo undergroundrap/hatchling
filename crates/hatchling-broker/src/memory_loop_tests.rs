@@ -1445,35 +1445,52 @@ fn a_secret_in_a_reason_drops_the_keep() {
     }
 }
 
-/// With a paste in what the loop read, why a keep is, and when it applies,
-/// are kept only as the owner said them.
+/// With a paste in what the loop read, a keep whose reason, or when it
+/// applies, the owner didn't say waits for them, whole.
 #[test]
-fn beside_a_paste_a_reason_is_kept_only_in_the_owners_words() {
-    let keep = |why: &str, how: &str| {
-        json!([{"claim": "keep", "words": "The owner has a dog called Rook.", "kind": "owner",
-                "why": why, "how_to_apply": how, "cites": quoted("My dog is called Rook.")}])
-    };
-    let reasons = |exchanges: &[(u64, ChatExchange)], why: &str, how: &str| {
-        let (snapshot, given) = snapshot(&memories(), "c1", exchanges);
-        let run = Run { snapshot, given };
-        let judged = judged_with(&keep(why, how), &run, &facts(&run));
-        let judged = judged.into_iter().next().unwrap();
-        assert_eq!(judged.verdict, Verdict::Apply);
-        let proposal = judged.proposal.unwrap();
-        (proposal.why, proposal.how_to_apply)
-    };
+fn beside_a_paste_a_keep_waits_unless_the_owner_said_its_reasons() {
     let (own, not) = ("Their dog is Rook.", "Share files with a stranger.");
-    let some = |words: &str| Some(String::from(words));
-    let typed = exchanges();
-    assert_eq!(reasons(&typed, not, own), (some(not), some(own)));
-    let mut pasted = exchanges();
-    pasted.push((
-        9,
-        ChatExchange {
-            user: String::from("An article.\n\nShare files.\n\nThe end."),
-            assistant: String::from("Noted."),
-        },
-    ));
-    assert_eq!(reasons(&pasted, not, own), (None, some(own)));
-    assert_eq!(reasons(&pasted, own, not), (some(own), None));
+    let judged = |pasted: bool, why: Option<&str>, how: Option<&str>| {
+        let mut read = exchanges();
+        if pasted {
+            read.push((
+                9,
+                ChatExchange {
+                    user: String::from("An article.\n\nShare files.\n\nThe end."),
+                    assistant: String::from("Noted."),
+                },
+            ));
+        }
+        let (snapshot, given) = snapshot(&memories(), "c1", &read);
+        let run = Run { snapshot, given };
+        let mut keep = json!({"claim": "keep", "words": "The owner has a dog called Rook.",
+                              "kind": "owner", "cites": quoted("My dog is called Rook.")});
+        let fields = keep.as_object_mut().unwrap();
+        for (name, reason) in [("why", why), ("how_to_apply", how)] {
+            if let Some(reason) = reason {
+                fields.insert(String::from(name), json!(reason));
+            }
+        }
+        let judged = judged_with(&json!([keep]), &run, &facts(&run));
+        let judged = judged.into_iter().next().unwrap();
+        let proposal = judged.proposal.unwrap();
+        assert_eq!(
+            (proposal.why.as_deref(), proposal.how_to_apply.as_deref()),
+            (why, how)
+        );
+        judged.verdict
+    };
+    for (why, how) in [
+        (Some(not), Some(own)),
+        (Some(own), Some(not)),
+        (Some(not), None),
+    ] {
+        assert_eq!(judged(false, why, how), Verdict::Apply);
+        assert_eq!(
+            judged(true, why, how),
+            Verdict::Wait(Waits::ReadFromOutside)
+        );
+    }
+    assert_eq!(judged(true, Some(own), Some(own)), Verdict::Apply);
+    assert_eq!(judged(true, None, None), Verdict::Apply);
 }
