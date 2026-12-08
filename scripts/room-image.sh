@@ -4,9 +4,9 @@ set -euo pipefail
 export LC_ALL=C TZ=UTC
 umask 022
 
-snapshot=20261122T000000Z
-node_version=24.22.2
-epoch=${SOURCE_DATE_EPOCH:-1795305600}
+snapshot=20261207T000000Z
+node_version=24.22.3
+epoch=${SOURCE_DATE_EPOCH:-1796601600}
 image=room-system-x86_64.squashfs
 hashes=room-system-x86_64.verity
 root_hash=room-system-x86_64.root-hash
@@ -52,7 +52,7 @@ check_debian_indexes() (
     cd "$1/var/lib/apt/lists"
     sha256sum --check --strict <<EOF
 bfacad4ca61899ce20d4a0d439f29339f66541561b67506364efb88e27dee870  snapshot.debian.org_archive_debian_${snapshot}_dists_trixie_InRelease
-3d31c58caa2397eda1af459a0db092bb3b8f5abb31c67e50e1dd491958c2ddb9  snapshot.debian.org_archive_debian-security_${snapshot}_dists_trixie-security_InRelease
+8e63810b31463e63a035cbe00db54e16d4057a2a44869990df83cd9738437c13  snapshot.debian.org_archive_debian-security_${snapshot}_dists_trixie-security_InRelease
 EOF
 )
 
@@ -130,7 +130,7 @@ build() {
 
     node_archive=node-v$node_version-linux-x64.tar.xz
     download "https://nodejs.org/dist/v$node_version/$node_archive" \
-        48cc0e21e048790e54c0cf5749c2725005313d652651c40b7a21feb9697aaf75 "$tmp/$node_archive"
+        4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb "$tmp/$node_archive"
     tar -xJf "$tmp/$node_archive" -C "$tmp" "${node_archive%.tar.xz}/bin/node" "${node_archive%.tar.xz}/LICENSE"
     install -Dm0755 "$tmp/${node_archive%.tar.xz}/bin/node" "$root/usr/local/bin/node"
     install -Dm0644 "$tmp/${node_archive%.tar.xz}/LICENSE" "$root/usr/local/share/doc/nodejs/LICENSE"
