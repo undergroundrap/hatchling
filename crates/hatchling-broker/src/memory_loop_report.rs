@@ -30,9 +30,10 @@ enum Asked<'a> {
 }
 
 /// Answers the owner's `op` on their memory, with `key` to the schedule
-/// store: `loop`, `set_loop`, `set_loop_reads` and `run_loop` here, every
-/// other op as
-/// [`crate::memory_keep::handle_kept_op`] answers it.
+/// store.
+///
+/// `loop`, `set_loop`, `set_loop_reads` and `run_loop` are answered here,
+/// every other op as [`crate::memory_keep::handle_kept_op`] answers it.
 #[must_use]
 pub fn handle(config: &Config, key: &dyn OpensStores, op: &KeptOp) -> KeptResult {
     let asked = match op {
@@ -117,9 +118,7 @@ pub fn handle(config: &Config, key: &dyn OpensStores, op: &KeptOp) -> KeptResult
     };
     let model = crate::model_choice::server(&config.scheduler);
     let reader = crate::background_reads::Reader::at(&config.scheduler, model.endpoint.as_deref());
-    let Some(elsewhere) = elsewhere(config, key, &ran, &reader) else {
-        return KeptResult::Failed;
-    };
+    let elsewhere = elsewhere(config, key, &ran, &reader);
     let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
     KeptResult::Loop {
         report: LoopReport {
@@ -130,7 +129,7 @@ pub fn handle(config: &Config, key: &dyn OpensStores, op: &KeptOp) -> KeptResult
             kept: count(ran.applied.kept),
             asked: count(ran.applied.asked),
             waiting: count(ran.applied.waiting),
-            elsewhere: count(elsewhere),
+            elsewhere: elsewhere.map(count),
             server: reader.elsewhere().map(str::to_owned),
             reads_all: reader.allowed(),
         },

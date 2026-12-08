@@ -2835,10 +2835,10 @@ mod tests {
             crate::probe_memory::remember(&model, now, true);
             let dir = helper_dir(&format!("probe-{code}"));
             let mut run = helper_run(Path::new("/bin/sh"), &dir, Duration::from_secs(30));
-            assert_eq!(hatchling_scheduler::Run::server(&run), None, "not known");
+            assert_eq!(Run::server(&run), None, "not known");
             run.model = Some((String::from(endpoint), name));
             assert_eq!(
-                hatchling_scheduler::Run::server(&run),
+                Run::server(&run),
                 crate::model_choice::destination(endpoint)
             );
             run.unheld = Some(RunEnd::Exited {

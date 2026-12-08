@@ -472,3 +472,106 @@ fn the_loop_sends_a_hosted_model_no_message_kept_local() {
     crate::background_reads::set(&config.scheduler, "openrouter.ai:443", true).unwrap();
     assert_eq!(read(&state, HOSTED).2, ["Said with localhost:11434."]);
 }
+
+/// A run on one exchange, number 7, in the loop's `state`, with 5 and 6
+/// unread: it could read 6, and not 5.
+fn ending<'a>(
+    config: &'a Config,
+    key: &'a hatchling_vault::MasterKey,
+    state: LoopState,
+) -> MemoryRun<'a, 'a> {
+    let (snapshot, given) = one_exchange();
+    MemoryRun {
+        cell: None,
+        snapshot,
+        given,
+        unread: vec![(5, false), (6, true), (7, true)],
+        state,
+        tainted_at_start: false,
+        config,
+        key,
+        stopped: false,
+        tally: None,
+        applied: None,
+    }
+}
+
+/// #806: a run that ends keeps what it passed over waiting, whether it did
+/// its work or its window is skipped, and what's set aside of it stays.
+#[test]
+fn what_a_run_passed_over_waits_once_it_ends() {
+    let scratch = crate::api_auth::tests::scratch("seat-passed-over");
+    let mut config = crate::api_auth::tests::owner_config(None);
+    config.vault.root = scratch.0.join("vault");
+    config.memory.root = scratch.0.join("memory");
+    config.scheduler.root = scratch.0.join("schedules");
+    config.scheduler.conversation = scratch.0.join("conversation");
+    let key = hatchling_vault::MasterKey::generate().unwrap();
+    let store = crate::conversation_store::ConversationStore::of(&config, &key).unwrap();
+    let mut conversation = hatchling_core::conversation::Conversation::default();
+    for at in 0..8 {
+        let exchange = ChatExchange {
+            user: format!("Said {at}."),
+            assistant: String::from("Noted."),
+        };
+        conversation.push(exchange, &hatchling_core::conversation::Bounds::MOST);
+        let kept = store.keep_if(|| true, &conversation, None, None, None);
+        assert!(kept.unwrap());
+    }
+    store.start_new(|| {}).unwrap();
+    let held = || -> Vec<u64> {
+        let read = store.for_loop().unwrap();
+        read.into_iter().map(|(number, _)| number).collect()
+    };
+    let start = LoopState {
+        read_to: Some(4),
+        ..LoopState::default()
+    };
+    let kept = || {
+        let state = crate::memory_apply::state(&config.scheduler, &key).unwrap();
+        (state.read_to, state.waiting)
+    };
+    // Refused until its window is skipped.
+    let mut state = start.clone();
+    for _ in 0..crate::memory_apply::MAX_FAILED_RUNS {
+        ending(&config, &key, state).refused_for_window();
+        state = crate::memory_apply::state(&config.scheduler, &key).unwrap();
+    }
+    assert_eq!((kept(), held()), ((Some(7), vec![5]), vec![5]));
+    // Done.
+    crate::memory_apply::keep_state(&config.scheduler, &key, &start).unwrap();
+    ending(&config, &key, start).done(&[], false, "background-memory");
+    assert_eq!((kept(), held()), ((Some(7), vec![5]), vec![5]));
+}
+
+/// #806: what's read late waits for the owner, as it may be out of date.
+#[test]
+fn what_the_loop_reads_late_waits_for_the_owner() {
+    let scratch = crate::api_auth::tests::scratch("seat-late");
+    let mut config = crate::api_auth::tests::owner_config(None);
+    config.vault.root = scratch.0.join("vault");
+    config.memory.root = scratch.0.join("memory");
+    config.scheduler.root = scratch.0.join("schedules");
+    let key = hatchling_vault::MasterKey::generate().unwrap();
+    let verdict = |read_to| {
+        let state = LoopState {
+            read_to,
+            ..LoopState::default()
+        };
+        let judged =
+            ending(&config, &key, state).judge_said(&finished(&keep(), false), 1_800_000_000);
+        judged
+            .map(|(judged, _)| judged.first().map(|each| each.verdict))
+            .map_err(|came| came.to_string())
+    };
+    // It cites exchange 7.
+    let late = crate::memory_loop::Verdict::Wait(crate::memory_loop::Waits::BeforeCuration);
+    assert_eq!(
+        verdict(Some(6)),
+        Ok(Some(crate::memory_loop::Verdict::Apply))
+    );
+    assert_eq!(verdict(Some(7)), Ok(Some(late)));
+    // What the owner last curated still counts.
+    crate::memory_curated::mark(&config.scheduler.owners(), 8).unwrap();
+    assert_eq!(verdict(Some(6)), Ok(Some(late)));
+}

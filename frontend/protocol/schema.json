@@ -5807,6 +5807,29 @@
           "type": "object"
         },
         {
+          "description": "Let the memory loop give a model server any message, or only those\nthat went to it (v40, #806). The owner's alone.",
+          "properties": {
+            "on": {
+              "description": "Whether it may be given any.",
+              "type": "boolean"
+            },
+            "op": {
+              "const": "set_loop_reads",
+              "type": "string"
+            },
+            "server": {
+              "description": "The server, as the loop's report names it.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "server",
+            "on"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Run the memory loop now (v22, #846): at the clock's next tick,\nunder its usual rules. The owner's alone.",
           "properties": {
             "op": {
@@ -6508,6 +6531,15 @@
           "minimum": 0,
           "type": "integer"
         },
+        "elsewhere": {
+          "description": "The owner's messages it hasn't read because they went to another\nmodel server than the one in use (v40, #806). None when they can't\nbe counted.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "kept": {
           "description": "Memories it kept.",
           "format": "uint32",
@@ -6532,6 +6564,18 @@
         "on": {
           "description": "Whether it runs: the owner's switch.",
           "type": "boolean"
+        },
+        "reads_all": {
+          "default": false,
+          "description": "Whether the owner lets it give that server any message (v40).",
+          "type": "boolean"
+        },
+        "server": {
+          "description": "The model server in use, as a `host:port`, unless it's on this\nmachine (v40).",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "waiting": {
           "description": "Changes it left waiting for the owner on their Memory page.",
@@ -18933,7 +18977,7 @@
       "frontend_newer": "frontend v{frontend} needs broker ≥ v{frontend}; broker is v{backend} — restart the broker to update"
     },
     "session_protocol": 40,
-    "ui_schema_version": 39
+    "ui_schema_version": 40
   },
   "x-roots": {
     "ActivityEvent": {

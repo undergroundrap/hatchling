@@ -388,6 +388,10 @@ impl MemoryRun<'_, '_> {
         };
         let refused =
             |proposal: &crate::memory_proposal::Checked| refused_now(self.config, proposal);
+        // One it passed over is older than ones it's read: what the owner
+        // said since may have changed it (#806).
+        let late = self.state.read_to.map(|to| to.saturating_add(1));
+        let curated = crate::memory_curated::before(&self.config.scheduler.owners());
         let facts = Facts {
             given: &self.given,
             tainted,
@@ -395,7 +399,7 @@ impl MemoryRun<'_, '_> {
             now,
             holds_secret: &holds_secret,
             refused: &refused,
-            curated_before: crate::memory_curated::before(&self.config.scheduler.owners()),
+            curated_before: curated.max(late),
         };
         judged(said, &self.snapshot, &facts)
     }

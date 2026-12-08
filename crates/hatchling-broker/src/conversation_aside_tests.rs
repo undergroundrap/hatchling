@@ -552,3 +552,62 @@ fn what_the_loop_passed_over_is_kept_for_it() {
     store.release(5, &[]).unwrap();
     assert_eq!(read(&store), []);
 }
+
+/// #806: one that waits isn't let go for a newer whose number gives the
+/// same slot, while another is free; with none, the oldest is.
+#[test]
+fn one_that_waits_keeps_its_slot_while_another_is_free() {
+    let (config, _scratch, key) = kept("slots");
+    let store = ConversationStore::of(&config, &key).unwrap();
+    let total = ASIDE_SLOTS * 2;
+    for at in 0..total {
+        let _ = keep(&store, Conversation::default(), at..=at);
+        store.start_new(|| {}).unwrap();
+        // It reads all but the first of each round of the slots, and two.
+        let waiting: Vec<u64> = (0..=at).filter(|n| [0, 1, 96, 97].contains(n)).collect();
+        store.release(at, &waiting).unwrap();
+    }
+    let waits = [0, 1, 96, 97].map(|number| (number, false));
+    assert_eq!(read(&store), waits);
+    let vault = vault(&config, &key);
+    let Ok(Listed::Read(aside)) = ConversationStore::read_aside(&vault) else {
+        unreachable!("a list");
+    };
+    let slots: Vec<u64> = aside.held.iter().map(Held::at).collect();
+    assert_eq!(slots, [0, 1, 2, 3]);
+    // Read, its sides go, wherever they are.
+    store.release(total - 1, &[0, 97]).unwrap();
+    assert_eq!(read(&store), [(0, false), (97, false)]);
+    assert!(!exists(&vault, "aside-user-2") && exists(&vault, "aside-user-3"));
+    // Every slot taken: the oldest goes.
+    for at in total..total + ASIDE_SLOTS {
+        let _ = keep(&store, Conversation::default(), at..=at);
+        store.start_new(|| {}).unwrap();
+    }
+    let held = read(&store);
+    let first: Vec<u64> = held.iter().take(2).map(|(number, _)| *number).collect();
+    assert_eq!(
+        (held.len(), first),
+        (
+            usize::try_from(ASIDE_SLOTS).unwrap(),
+            vec![total, total + 1]
+        )
+    );
+}
+
+/// A list naming a slot there isn't, or a number twice, isn't one.
+#[test]
+fn a_list_naming_no_slot_or_a_number_twice_is_corrupt() {
+    let (config, _scratch, key) = kept("bad-slots");
+    let vault = vault(&config, &key);
+    for (list, whole) in [
+        (r#"{"held":[{"number":1,"slot":95},{"number":2}]}"#, true),
+        (r#"{"held":[{"number":1,"slot":96}]}"#, false),
+        (r#"{"held":[{"number":1,"slot":2},{"number":2}]}"#, false),
+        (r#"{"held":[{"number":1},{"number":1,"slot":5}]}"#, false),
+    ] {
+        plant(&vault, "aside", list.as_bytes());
+        let read = ConversationStore::read_aside(&vault);
+        assert_eq!(matches!(read, Ok(Listed::Read(_))), whole, "{list}");
+    }
+}

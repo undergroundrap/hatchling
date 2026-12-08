@@ -67,8 +67,8 @@ export function elsewhereSaid(report: LoopReport): string | null {
         return null;
     const here = report.server ? serverNamed(report.server) : 'the model in use';
     return count === 1
-        ? `It hasn’t read 1 message. You sent it to another model, as far as Hatchling knows, so it isn’t sent to ${here}. It’s read when you switch back, or say it may be.`
-        : `It hasn’t read ${count} messages. You sent them to another model, as far as Hatchling knows, so they aren’t sent to ${here}. They’re read when you switch back, or say they may be.`;
+        ? `It hasn’t read 1 message. As far as Hatchling knows, you didn’t send it to ${here}, so the memory loop doesn’t either. It’s read once you switch back to where you sent it, or to a model on this computer.`
+        : `It hasn’t read ${count} messages. As far as Hatchling knows, you didn’t send them to ${here}, so the memory loop doesn’t either. They’re read once you switch back to where you sent them, or to a model on this computer.`;
 }
 const SAID: Readonly<Record<Exclude<KeptResult['result'], 'listed' | 'forgotten' | 'confirmed' | 'mode' | 'loop' | 'document' | 'would_save' | 'saved' | 'changed_since' | 'not_saved' | 'usage'>, string>> = {
     not_found: 'That was no longer kept.',
@@ -308,7 +308,7 @@ export class LiveMemory implements MemoryDetailsPort {
         this.#loop = this.#loopOf(outcome.report);
         this.#changed();
         const name = serverNamed(server);
-        return { ok: true, message: on ? `The memory loop may send all your messages to ${name}.` : `The memory loop sends ${name} only the messages you sent it.` };
+        return { ok: true, message: on ? `From its next run, the memory loop may send all your messages to ${name}.` : `From its next run, the memory loop sends ${name} only the messages you sent it.` };
     }
     async runLoop(): Promise<CommandResult> {
         const outcome = await this.#change({ op: 'run_loop' });

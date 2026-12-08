@@ -20,9 +20,9 @@
 //!   nothing is set aside.
 //! - **Only the loop reads them.** The chat is never given them again, so
 //!   a new conversation is still new to the agent.
-//! - **Bounded by their numbers.** Each is kept in the slot its number
-//!   gives among [`ASIDE_SLOTS`], so one at most that many exchanges older
-//!   than another is let go when the newer is set aside.
+//! - **Bounded.** Each is kept in the slot its number gives among
+//!   [`ASIDE_SLOTS`], or another that's free (#806). With none free, the
+//!   oldest is let go for it, and the broker's log says so.
 //! - **Numbers never start again below them.** A new conversation whose
 //!   store's index didn't read numbers on past the list.
 //! - **Setting aside never stops the owner.** A new conversation starts,
@@ -70,6 +70,38 @@ struct Held {
     tainted: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     server: String,
+    /// The slot it's in, when that isn't the one its number gives.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    slot: Option<u64>,
+}
+
+impl Held {
+    /// The slot its sides are in.
+    fn at(&self) -> u64 {
+        self.slot.unwrap_or_else(|| slot(self.number, ASIDE_SLOTS))
+    }
+}
+
+impl Aside {
+    /// A slot for exchange `number`: its own number's, or another that's
+    /// free, or the oldest's, let go for it. One held for it already is let
+    /// go too.
+    fn take_slot(&mut self, number: u64) -> u64 {
+        self.held.retain(|held| held.number != number);
+        let taken: BTreeSet<u64> = self.held.iter().map(Held::at).collect();
+        let free = std::iter::once(slot(number, ASIDE_SLOTS))
+            .chain(0..ASIDE_SLOTS)
+            .find(|at| !taken.contains(at));
+        if let Some(at) = free {
+            return at;
+        }
+        let oldest = self.held.remove(0);
+        tracing::warn!(
+            number = oldest.number,
+            "an exchange the memory loop hadn't read was let go: too many wait"
+        );
+        oldest.at()
+    }
 }
 
 /// An exchange the memory loop reads: what was said, whether its
@@ -130,13 +162,11 @@ impl ConversationStore<'_> {
                 )));
             }
         };
-        // Oldest first, and one to a slot: so no number twice.
-        let numbers: Vec<u64> = aside.held.iter().map(|held| held.number).collect();
-        let slots: BTreeSet<u64> = numbers
-            .iter()
-            .map(|&number| slot(number, ASIDE_SLOTS))
-            .collect();
-        if !numbers.is_sorted() || slots.len() != numbers.len() {
+        // Oldest first, no number twice, and one to a slot.
+        let sorted = aside.held.is_sorted_by(|a, b| a.number < b.number);
+        let slots: BTreeSet<u64> = aside.held.iter().map(Held::at).collect();
+        let real = slots.iter().all(|at| *at < ASIDE_SLOTS);
+        if !sorted || !real || slots.len() != aside.held.len() {
             return Ok(Listed::Corrupt(String::from(
                 "the exchanges set aside aren't one to a slot, oldest first",
             )));
@@ -231,29 +261,33 @@ impl ConversationStore<'_> {
         if read.is_empty() {
             return Ok(());
         }
-        let taken: BTreeSet<u64> = read
-            .iter()
-            .map(|(number, _)| slot(*number, ASIDE_SLOTS))
-            .collect();
-        let before = aside.held.len();
-        aside
-            .held
-            .retain(|held| !taken.contains(&slot(held.number, ASIDE_SLOTS)));
-        if aside.held.len() != before {
+        let before = aside.held.clone();
+        let mut places = Vec::with_capacity(read.len());
+        let mut named = aside.clone();
+        for (number, exchange) in &read {
+            let at = named.take_slot(*number);
+            named.held.push(Held {
+                number: *number,
+                tainted: index.tainted,
+                server: Self::server_of(index, *number),
+                slot: (at != slot(*number, ASIDE_SLOTS)).then_some(at),
+            });
+            named.held.sort_by_key(|held| held.number);
+            places.push((at, exchange));
+        }
+        let taken: BTreeSet<u64> = places.iter().map(|(at, _)| *at).collect();
+        aside.held.retain(|held| {
+            !taken.contains(&held.at()) && named.held.iter().any(|kept| kept.number == held.number)
+        });
+        if aside.held != before {
             Self::write_aside(vault, &aside)?;
         }
-        for (number, exchange) in &read {
-            let [user, assistant] = Self::aside_sides(slot(*number, ASIDE_SLOTS));
+        for (at, exchange) in places {
+            let [user, assistant] = Self::aside_sides(at);
             Self::write_side(vault, &user, &exchange.user)?;
             Self::write_side(vault, &assistant, &exchange.assistant)?;
         }
-        aside.held.extend(read.iter().map(|(number, _)| Held {
-            number: *number,
-            tainted: index.tainted,
-            server: Self::server_of(index, *number),
-        }));
-        aside.held.sort_by_key(|held| held.number);
-        Self::write_aside(vault, &aside)
+        Self::write_aside(vault, &named)
     }
 
     /// The model server `index`'s exchange `number` went to: empty when it
@@ -301,7 +335,7 @@ impl ConversationStore<'_> {
             }
         };
         for held in held {
-            let [user, assistant] = Self::aside_sides(slot(held.number, ASIDE_SLOTS));
+            let [user, assistant] = Self::aside_sides(held.at());
             match (
                 Self::read_side(&vault, &user),
                 Self::read_side(&vault, &assistant),
@@ -361,7 +395,7 @@ impl ConversationStore<'_> {
         // Their words go first: stopped part way, the list names sides
         // that don't read, and those are skipped.
         for held in &read {
-            Self::clear_aside(&vault, slot(held.number, ASIDE_SLOTS))?;
+            Self::clear_aside(&vault, held.at())?;
         }
         aside.held = kept;
         aside.waiting = waiting.to_vec();

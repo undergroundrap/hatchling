@@ -432,6 +432,12 @@ fn the_loop_reads_only_what_is_new_and_all_when_numbers_start_again() {
     assert_eq!(unread(&[3, 4, 5, 6], Some(5), &[2, 4]), [4, 6]);
     assert_eq!(unread(&[3, 4, 5], Some(5), &[3]), [3]);
     assert_eq!(unread(&[3], Some(5), &[3]), [3], "all that's left");
+    let left = LoopState {
+        read_to: Some(5),
+        waiting: vec![3],
+        ..LoopState::default()
+    };
+    assert_eq!(left.clone().of(&[(3, ())]), left, "not a cleared store");
 }
 
 /// #806: what a run passed over waits, and a later one that can reads it.
@@ -483,6 +489,7 @@ fn the_loops_state_is_kept_sealed_and_none_without_a_store() {
         },
         failing: Some(Failing {
             from: Some(3),
+            first: Some(4),
             runs: 2,
         }),
         skipped: vec![Skipped {
@@ -646,6 +653,7 @@ fn a_window_refused_too_often_is_skipped() {
         (
             Some(Failing {
                 from: Some(4),
+                first: None,
                 runs: 1
             }),
             Some(4)
@@ -672,9 +680,27 @@ fn a_window_refused_too_often_is_skipped() {
         after_refused(&moved, Some(12), &[], 400).failing,
         Some(Failing {
             from: Some(9),
+            first: None,
             runs: 1
         })
     );
+    // So does one that starts elsewhere, from the same place: what waited
+    // is never skipped for what was read without it (#806).
+    let without = [(5, false), (6, true)];
+    let once = after_refused(&start, Some(6), &without, 100);
+    let again = after_refused(&once, Some(6), &without, 200);
+    let with = after_refused(&again, Some(6), &[(5, true), (6, true)], 300);
+    assert_eq!(with.read_to, Some(4));
+    assert_eq!(
+        with.failing,
+        Some(Failing {
+            from: Some(4),
+            first: Some(5),
+            runs: 1
+        })
+    );
+    let skipped = after_refused(&again, Some(6), &without, 300);
+    assert_eq!((skipped.read_to, skipped.waiting), (Some(6), vec![5]));
     // With no exchange read, nothing is skipped: only counted.
     let none = after_refused(&twice, None, &[], 300);
     assert_eq!((none.read_to, none.skipped.len()), (Some(4), 0));

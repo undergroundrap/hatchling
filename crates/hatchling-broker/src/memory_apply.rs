@@ -85,11 +85,15 @@ pub const MAX_FAILED_RUNS: u32 = 3;
 pub const MAX_SKIPPED: usize = 16;
 
 /// Runs in a row whose output was refused for the window read after
-/// `from`, the last exchange read before it.
+/// `from`, the last exchange read before it, starting at `first`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Failing {
     /// The last exchange read before the window: none for the first.
     pub from: Option<u64>,
+    /// The window's own first exchange: none when it has none. Those the
+    /// run couldn't read (#806) aren't its.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first: Option<u64>,
     /// How many runs in a row.
     pub runs: u32,
 }
@@ -135,12 +139,12 @@ pub type Unread = (u64, bool);
 impl LoopState {
     /// As it is for `exchanges`, all there are: from the start when their
     /// numbers start again below the last it read, as a store that was
-    /// cleared does.
+    /// cleared does, and the newest isn't one it passed over.
     #[must_use]
     pub fn of<T>(self, exchanges: &[(u64, T)]) -> Self {
-        let again = exchanges
-            .last()
-            .is_some_and(|(newest, _)| Some(*newest) < self.read_to);
+        let again = exchanges.last().is_some_and(|(newest, _)| {
+            Some(*newest) < self.read_to && !self.waiting.contains(newest)
+        });
         if again {
             Self {
                 read_to: None,
@@ -184,10 +188,10 @@ impl LoopState {
 /// The loop's state after a refused run (#799).
 ///
 /// The run started from `state` and read those of `unread` it could to
-/// `read`, none when it read no exchange, and ended at `now`. It's counted, and the window is skipped
-/// once it's been refused [`MAX_FAILED_RUNS`] runs in a row. A window read
-/// from somewhere else starts the count again. One with no exchange is
-/// only counted: there's nothing to skip.
+/// `read`, none when it read no exchange, and ended at `now`. It's counted,
+/// and the window is skipped once it's been refused [`MAX_FAILED_RUNS`] runs
+/// in a row. A window read from somewhere else starts the count again. One
+/// with no exchange is only counted: there's nothing to skip.
 #[must_use]
 pub fn after_refused(
     state: &LoopState,
@@ -195,8 +199,13 @@ pub fn after_refused(
     unread: &[Unread],
     now: u64,
 ) -> LoopState {
+    let first = unread
+        .iter()
+        .find(|(_, could)| *could)
+        .map(|(number, _)| *number);
+    let window = (state.read_to, first);
     let runs = match state.failing {
-        Some(failing) if failing.from == state.read_to => failing.runs.saturating_add(1),
+        Some(failing) if (failing.from, failing.first) == window => failing.runs.saturating_add(1),
         _ => 1,
     };
     let mut next = state.clone();
@@ -215,6 +224,7 @@ pub fn after_refused(
         None => {
             next.failing = Some(Failing {
                 from: state.read_to,
+                first,
                 runs,
             });
         }
@@ -522,8 +532,8 @@ impl Writer<'_> {
             run: Some(crate::memory_keep::by_loop(self.run)),
             chat: None,
         };
-        // One resting on words from before the owner's last curation says
-        // so on its card (#868).
+        // One resting on words from before the owner's last curation, or
+        // read late (#806), says so on its card (#868).
         let heard = if judged.verdict == Verdict::Wait(Waits::BeforeCuration) {
             crate::memory_keep::Heard::Earlier
         } else {

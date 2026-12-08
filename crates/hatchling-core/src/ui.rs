@@ -1945,9 +1945,10 @@ pub struct LoopReport {
     /// Changes it left waiting for the owner on their Memory page.
     pub waiting: u32,
     /// The owner's messages it hasn't read because they went to another
-    /// model server than the one in use (v40, #806).
-    #[serde(default)]
-    pub elsewhere: u32,
+    /// model server than the one in use (v40, #806). None when they can't
+    /// be counted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elsewhere: Option<u32>,
     /// The model server in use, as a `host:port`, unless it's on this
     /// machine (v40).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -5506,7 +5507,7 @@ mod tests {
                         kept: 3,
                         asked: 1,
                         waiting: 0,
-                        elsewhere: 4,
+                        elsewhere: Some(4),
                         server: Some(s("openrouter.ai:443")),
                         reads_all: true,
                     },
@@ -5526,7 +5527,7 @@ mod tests {
             },
             &json!({"result": "memory", "outcome": {"result": "loop", "report": {
                 "on": false, "last_run": null, "merged": 0, "corrected": 0,
-                "kept": 0, "asked": 0, "waiting": 0, "elsewhere": 0, "reads_all": false
+                "kept": 0, "asked": 0, "waiting": 0, "reads_all": false
             }}}),
         );
         let older: LoopReport = serde_json::from_value(json!({

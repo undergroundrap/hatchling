@@ -1798,13 +1798,17 @@ mod tests {
         let sealed = SealedConversation::new(ConversationStore::of(&config, &key).unwrap(), &hub);
         let record = record_of(21, "from-the-session.md");
         let first = holding(&[exchange("q0", "a0")]);
+        let server = Some("openrouter.ai:443");
         sealed.keep(
             hub.conversation(),
             &first,
             Some(&run(21)),
             Some(&record),
-            None,
+            server,
         );
+        let read = sealed.store.for_loop().unwrap();
+        let went_to = read.first().map(|(_, read)| read.server.as_str());
+        assert_eq!(went_to, server);
         let store = ConversationStore::of(&config, &key).unwrap();
         assert_eq!(store.records().unwrap(), [Some(record)]);
         // Sent in an earlier conversation: not kept.
