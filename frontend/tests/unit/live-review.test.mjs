@@ -44,8 +44,11 @@ const surface = answers => {
 test('a proposal reads as the page shows it, each kind and state in the page\'s words', () => {
     assert.deepEqual(entryOf(item('a')), {
         id: 'a', kind: 'Would change a preference, boundary or commitment', change: 'Say they prefer tea.', why: 'They said so twice.',
-        date: 'Proposed Nov 26, 2026', state: 'waiting', outcome: '', atOnce: false, candidates: [],
+        date: 'Proposed Nov 26, 2026', state: 'waiting', outcome: '', atOnce: false, candidates: [], fields: [],
     });
+    // All that approving a memory keeps or retires is on it.
+    const fields = [{ label: 'When it applies', value: 'Always.', source: 'agent' }];
+    assert.deepEqual(entryOf({ ...item('a', 'waiting', 'remember'), fields }).fields, fields);
     // Approving a memory keeps it at once; anything else waits for its work.
     assert.equal(entryOf(item('a', 'waiting', 'remember')).atOnce, true);
     for (const [kind, says] of [['remove', /remove/], ['identity', /who you are/], ['unresolved', /settle/], ['guidance', /guidance/], ['remember', /remember about you/], ['tidy', /might not need/]])

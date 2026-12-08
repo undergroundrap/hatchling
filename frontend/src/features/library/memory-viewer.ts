@@ -66,7 +66,7 @@ function openNow(ctx: AppContext, text: string): void {
     ctx.dialogs.open('MEMORY.md, as it is now', h('div', { class: 'memory-file-now' }, markdown(readable(text), true)), 'memory-file-now-dialog');
 }
 /** Why the MEMORY file can't be opened, when it can't. */
-const UNREAD = { off: 'Hatchling keeps no memory on this install: its configuration doesn’t give it a place (HATCHLING_MEMORY_DIR).', failed: 'Hatchling couldn’t read your memory just now. Try again in a moment.', unread: 'Hatchling hasn’t read your memory yet.' } as const;
+const UNREAD = { off: 'Hatchling keeps no memory on this install: its configuration doesn’t give it a place (HATCHLING_MEMORY_DIR).', failed: 'Hatchling couldn’t read your memory just now. Try again in a moment.', unread: 'Hatchling hasn’t read your memory yet.', too_long: 'Your memory is too long to open as one file. The Memory page lists all of it.' } as const;
 /**
  * The owner's memory as one file (WO-059), read from Hatchling each time
  * it's opened: to read, edit and save, and download.

@@ -219,6 +219,8 @@ fn validate_refuses_each_unsafe_field() {
     assert!(refused(|m| m.name.clear()).contains("name is empty"));
     assert!(refused(|m| m.name = String::from("a@b")).contains("'@'"));
     assert!(refused(|m| m.version.clear()).contains("version is empty"));
+    assert!(refused(|m| m.name = String::from("a\nb")).contains("control character"));
+    assert!(refused(|m| m.version = String::from("1\u{1b}[2K")).contains("control character"));
     assert!(refused(|m| m.description = String::from("  ")).contains("description is empty"));
     assert!(refused(|m| m.description = String::from("one\nline")).contains("control character"));
     assert!(
@@ -255,6 +257,8 @@ fn every_file_path_is_plain_and_listed_once() {
         "/etc/passwd",
         "./SKILL.md",
         "ma\0in",
+        "ma\u{1b}[2Kin",
+        "ma\nin",
     ] {
         let reason = refused(|m| m.files.push(FileEntry::of(path, b"x")));
         assert!(reason.contains("relative path"), "{path:?}: {reason}");

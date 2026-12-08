@@ -6,7 +6,7 @@
 // skipped event would be lost for good.
 import type { ConnectionState } from '../../session/chat-session.js';
 import { decodeResponse, encodeRequest } from './protocol/decode.js';
-import type { Decision, ScheduleGrant, UiAction, UiActionResult, UiEvent } from './protocol/generated.js';
+import type { ActionRefusal, Decision, ScheduleGrant, UiAction, UiActionResult, UiEvent } from './protocol/generated.js';
 import { EventLedger } from './protocol/reconcile.js';
 import { hello, readHandshake } from './protocol/version.js';
 /** What the transport reports. A connection ends with exactly one `closed`. */
@@ -24,16 +24,27 @@ export interface UiTransport {
     send(text: string): void;
     close(): void;
 }
+/** Why Hatchling refused an action. An answer too long to send is a `Reply` of `unknown` instead. */
+export type Refusal = Exclude<ActionRefusal, 'too_big'>;
+/** What Hatchling answered an action with. */
+export type Answer = Exclude<UiActionResult, {
+    readonly result: 'refused';
+}> | {
+    readonly result: 'refused';
+    readonly reason: Refusal;
+};
 /** What became of an action: answered, never sent, or sent with no answer. */
 export type Reply = {
     readonly kind: 'answered';
-    readonly result: UiActionResult;
+    readonly result: Answer;
 } | {
     readonly kind: 'unsent';
     readonly detail: string;
 } | {
     readonly kind: 'unknown';
     readonly detail: string;
+    /** The answer was too long to send. */
+    readonly tooLong?: true;
 };
 const CONNECTING: ConnectionState = { kind: 'reconnecting', detail: 'Connecting to Hatchling…' };
 const READY: ConnectionState = { kind: 'ready', detail: '' };
@@ -45,9 +56,18 @@ const READY: ConnectionState = { kind: 'ready', detail: '' };
 const NOT_LET_IN = 'Hatchling didn’t let the app in. If it restarted, this address’s key no longer works: run `hatchling-host url` and open the address it prints, or on Windows, open Hatchling from the Start menu. If it isn’t running on Linux, start it: `sudo systemctl start hatchling`.';
 const UNREADABLE = 'Hatchling sent a message this version of the app cannot read, so the app disconnected rather than miss it. Reload the app, or restart the broker, so both are the same version.';
 const REPEATED = 'Hatchling repeated its handshake in the middle of the session, so the app disconnected.';
+const TOO_BIG = 'Hatchling’s answer was too long to send here. If you asked it to change something, it may have: check before you try again.';
 const UNANSWERED = 'The connection closed before Hatchling answered. It may still have been received.';
 const NOT_CONNECTED = 'The app is not connected to Hatchling, so nothing was sent.';
 const LOCKED = 'In a terminal on this machine, run: sudo hatchling-broker unlock. Then, as yourself, run: hatchling-host url, and open the address it gives. On Windows, open Hatchling from the Start menu.';
+/** `result`, as the app reads it: an answer too long to send says nothing of whether it was done (#863). */
+function reply(result: UiActionResult): Reply {
+    if (result.result !== 'refused')
+        return { kind: 'answered', result };
+    if (result.reason === 'too_big')
+        return { kind: 'unknown', detail: TOO_BIG, tooLong: true };
+    return { kind: 'answered', result: { result: 'refused', reason: result.reason } };
+}
 /** What Hatchling's host says of the vault: nothing, on a page it didn't serve. */
 export type HostState = 'locked' | 'unlocked' | 'no-host';
 /** The answer to `ask`. Anything but the host's own answer means no host. */
@@ -206,7 +226,7 @@ export class LiveClient {
                 return;
             }
             case 'action_result':
-                this.#settle(response.request_id, { kind: 'answered', result: response.result });
+                this.#settle(response.request_id, reply(response.result));
                 return;
             case 'welcome':
             case 'incompatible':

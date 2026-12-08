@@ -94,11 +94,11 @@ export function switchAsk(other: ModelServerView): {
     description: string;
 } {
     const name = other.name ?? 'the other model';
-    const kept = 'Your conversation, memory, goals and schedules stay in Hatchling, and you can switch back here any time.';
+    const kept = 'Hatchling keeps your conversation, memory, goals and schedules either way, and you can switch back here any time.';
     if (onThisMachine(other.endpoint))
         return { title: `Switch to ${name}, on this machine?`, description: `From your next message, ${name} answers on this machine, and your words stay here. ${kept}` };
     const host = other.endpoint === null ? 'its server' : hostOf(other.endpoint);
-    return { title: `Send your words to ${host}?`, description: `From your next message, what you say to Hatchling, and what it reads for you, goes to ${host} for ${name} to answer, under its provider’s terms. ${kept}` };
+    return { title: `Send your words to ${host}?`, description: `From now on, what you say to Hatchling, what you’ve already said to it, and what it remembers and reads for you go to ${host} for ${name} to answer, under its provider’s terms. ${kept}` };
 }
 /** The servers the operator set up besides the one in use: those with a name to switch by. */
 export function otherServersOf(model: ModelView): (ModelServerView & {

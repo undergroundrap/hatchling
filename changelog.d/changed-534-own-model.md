@@ -1,0 +1,1 @@
+- **A run asks its model's server only for its own model** (part of [#534](https://github.com/undergroundrap/hatchling/issues/534), WO-066). That was so for a model on this machine, and now is for a hosted one: what a run can spend is at the price of the model you chose. Model calls and their replies are also read more strictly, and a secret is read only from a file of its own.

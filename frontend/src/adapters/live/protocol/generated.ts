@@ -2,7 +2,7 @@
 // generated from hatchling-core by `cargo run -p hatchling-dev -- protocol-schema --write`.
 // Do not edit: regenerate with `npm run protocol:generate`. `npm run protocol:check` fails on drift.
 /** The frontend protocol version this build speaks. */
-export const UI_SCHEMA_VERSION = 36;
+export const UI_SCHEMA_VERSION = 38;
 /** The broker session protocol version the schema was generated at. */
 export const SESSION_PROTOCOL_VERSION = 40;
 /** The mismatch sentence when this frontend is the newer side. */
@@ -18,7 +18,7 @@ export const CONTROL_TRANSITIONS: readonly {
 /**
  * Why an action was refused before anything ran.
  */
-export type ActionRefusal = 'not_connected' | 'bad_request' | 'unavailable' | 'not_granted';
+export type ActionRefusal = 'not_connected' | 'bad_request' | 'unavailable' | 'not_granted' | 'too_big';
 /**
  * One pinned input of an activation: its name and content hash.
  */
@@ -2323,6 +2323,11 @@ export type KeptFrom = {
  * their app.
  */
 export type KeptOp = {
+    /**
+     * The page after the one whose answer said this as its `next`;
+     * none for the first.
+     */
+    readonly after?: string | null;
     readonly op: 'list';
 } | {
     /**
@@ -2378,9 +2383,15 @@ export type KeptOp = {
  */
 export type KeptResult = {
     /**
-     * It.
+     * It. One too long for a page alone has its words cut, ending in
+     * an ellipsis.
      */
     readonly kept: readonly (Kept)[];
+    /**
+     * What to ask for as [`KeptOp::List`]'s `after` for the next page
+     * (v37, #863); none on the last.
+     */
+    readonly next?: string | null;
     readonly result: 'listed';
 } | {
     readonly result: 'forgotten';
@@ -3315,6 +3326,14 @@ export type ReviewItem = {
      * Where it came from: the handles it cites.
      */
     readonly evidence: readonly (string)[];
+    /**
+     * What approving a memory keeps or retires beside its words and its
+     * reason (v38): what kind it is, whether it records that something
+     * isn't so, what it replaces, when it applies, and the day to check
+     * it again. Read as the list is, for a memory that waits; empty for
+     * every other item.
+     */
+    readonly fields?: readonly (ConfirmationField)[];
     /**
      * Its id.
      */

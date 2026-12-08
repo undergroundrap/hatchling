@@ -3,15 +3,15 @@
 // counts are the broker's, never this app's guess: until it answers there are
 // none. The owner's limits are set here, and answered with the usage as it
 // then stands.
-import type { LiveClient } from './client.js';
-import type { ActionRefusal, ActivityEvent, ChatMessage, UsageReport } from './protocol/generated.js';
+import type { LiveClient, Refusal } from './client.js';
+import type { ActivityEvent, ChatMessage, UsageReport } from './protocol/generated.js';
 import type { CommandResult } from '../../protocol/models.js';
 import { MAIN_CHAT, appChat } from './chat.js';
 import type { ContextUse, Usage, UsageLimits, UsagePort, UsageState } from '../../session/usage.js';
 const REFUSED = 'This connection may not read the usage.';
 const UNEXPECTED = 'Hatchling answered with something else.';
 /** Why limits weren't set, by the broker's refusal. */
-const NOT_SET: Readonly<Record<ActionRefusal, string>> = {
+const NOT_SET: Readonly<Record<Refusal, string>> = {
     bad_request: 'Hatchling didn’t take those limits: a token limit is a whole number of tokens, from 1 to a quadrillion, and a spend limit is from $0 to a billion dollars.',
     unavailable: 'Hatchling couldn’t keep the limits. It counts usage only when scheduling is on; its log says if a write failed.',
     not_granted: 'This connection may not set the limits.',

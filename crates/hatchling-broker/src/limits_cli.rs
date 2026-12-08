@@ -394,6 +394,7 @@ pub fn usage_of(result: UiActionResult) -> Result<UsageReport, String> {
         return Err(String::from("the broker answered with something else"));
     };
     Err(String::from(match reason {
+        ActionRefusal::TooBig => "Hatchling's answer was too long to send",
         ActionRefusal::NotGranted | ActionRefusal::NotConnected => {
             "this connection may not read or set the limits: run this as Hatchling's owner"
         }

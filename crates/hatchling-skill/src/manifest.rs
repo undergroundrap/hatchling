@@ -244,6 +244,15 @@ impl Manifest {
         if self.version.is_empty() {
             return invalid(String::from("version is empty"));
         }
+        // Each is shown to the owner, and logged, as it is.
+        if [&self.name, &self.version]
+            .iter()
+            .any(|text| text.chars().any(char::is_control))
+        {
+            return invalid(String::from(
+                "name or version holds a control character: each is one line of text",
+            ));
+        }
         if self.description.trim().is_empty() {
             return invalid(String::from("description is empty"));
         }
@@ -343,11 +352,11 @@ impl Manifest {
 }
 
 /// A non-empty relative path made only of plain components (no `..`, no
-/// root, no leading `.`, no NUL), so it can never name a file outside the
-/// skill package.
+/// root, no leading `.`) and no control character, so it can never name a
+/// file outside the skill package, or be shown as anything but a path.
 fn plain_path(path: &str) -> bool {
     !path.is_empty()
-        && !path.contains('\0')
+        && !path.chars().any(char::is_control)
         && Path::new(path)
             .components()
             .all(|component| matches!(component, Component::Normal(_)))

@@ -269,12 +269,26 @@ fn finish(open: &mut Open, bullets: &mut Vec<Bullet>) -> Result<(), NotSaved> {
     Ok(())
 }
 
+/// A blank `line`, which may be one of the bullet `open`'s words, as
+/// [`render`] writes a memory of several paragraphs. After the bullet's
+/// reference, it ends the bullet.
+fn blank(line: &str, open: &mut Open, bullets: &mut Vec<Bullet>) -> Result<(), NotSaved> {
+    match open {
+        Some((_, lines)) if !lines.iter().any(|said| said.contains("<!-- m:")) => {
+            lines.push(line.strip_prefix("  ").unwrap_or_default().to_owned());
+            Ok(())
+        }
+        Some(_) | None => finish(open, bullets),
+    }
+}
+
 /// The bullets of a saved document (WO-059), in order.
 ///
 /// A `# ` line is the title. A `## ` line is one of the document's
 /// headings. A line starting `- ` or `* ` starts a bullet, a line indented
-/// two spaces continues it, and a blank line ends it. Anything else isn't
-/// read past: no line of the owner's is dropped unsaid.
+/// two spaces continues it, after a blank line too unless the bullet's
+/// reference has been read. Anything else isn't read past: no line of the
+/// owner's is dropped unsaid.
 ///
 /// # Errors
 ///
@@ -305,7 +319,7 @@ pub fn parse(text: &str) -> Result<Vec<Bullet>, NotSaved> {
             finish(&mut open, &mut bullets)?;
             open = Some((kind, vec![String::new()]));
         } else if line.trim().is_empty() {
-            finish(&mut open, &mut bullets)?;
+            blank(line, &mut open, &mut bullets)?;
         } else if let (Some(more), Some((_, lines))) = (line.strip_prefix("  "), open.as_mut()) {
             lines.push(more.to_owned());
         } else {

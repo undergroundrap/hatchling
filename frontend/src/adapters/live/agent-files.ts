@@ -4,8 +4,8 @@
 // it said before keeping a byte, checks the whole against the hash, and saves
 // it as bytes typed application/octet-stream, whatever its name: nothing of
 // it is ever shown, opened or put in the page.
-import type { LiveClient } from './client.js';
-import type { ActionRefusal, FileOutRefusal, UiAction, UiActionResult, UiEventBody } from './protocol/generated.js';
+import type { Answer, LiveClient, Refusal } from './client.js';
+import type { FileOutRefusal, UiAction, UiEventBody } from './protocol/generated.js';
 import type { CommandResult } from '../../protocol/models.js';
 import type { AgentFile, AgentFilesPort, AgentFilesState, AgentFolder, GivenCard, LibraryItem, OfferedFile, OfferedFolder } from '../../session/agent-files.js';
 import { folderPathsRefused, isGivenName, itemId, itemName, leftOutWords, runs } from '../../session/agent-files.js';
@@ -119,19 +119,19 @@ const OUT_REFUSED: Readonly<Record<FileOutRefusal['refusal'], string>> = {
     out_of_range: 'Hatchling answered for a file its folder doesn’t hold.',
 };
 /** Why the API refused, before the broker read anything, for each thing asked. */
-const NOT_READ: Readonly<Record<ActionRefusal, string>> = {
+const NOT_READ: Readonly<Record<Refusal, string>> = {
     not_granted: 'This connection may not read Hatchling’s Library.',
     bad_request: 'Hatchling answered with something else.',
     unavailable: 'Hatchling couldn’t read its Library.',
     not_connected: 'Not connected.',
 };
-const NOT_DOWNLOADED: Readonly<Record<ActionRefusal, string>> = {
+const NOT_DOWNLOADED: Readonly<Record<Refusal, string>> = {
     not_granted: 'This connection may not download from Hatchling’s Library.',
     bad_request: UNEXPECTED,
     unavailable: `Hatchling couldn’t read its Library. ${NOTHING_SAVED}`,
     not_connected: `Not connected. ${NOTHING_SAVED}`,
 };
-const NOT_REMOVED: Readonly<Record<ActionRefusal, string>> = {
+const NOT_REMOVED: Readonly<Record<Refusal, string>> = {
     not_granted: 'This connection may not remove files from Hatchling’s Library.',
     bad_request: 'Hatchling answered with something else.',
     unavailable: 'Hatchling couldn’t remove it.',
@@ -630,7 +630,7 @@ export class LiveAgentFiles implements AgentFilesPort {
         return bytes;
     }
     /** Asks `action`: its answer, or what to say when there was none. */
-    async #step(action: UiAction): Promise<UiActionResult | string> {
+    async #step(action: UiAction): Promise<Answer | string> {
         const reply = await within(this.#client.request(this.#nextId(), action), this.#wait);
         if (reply === 'late')
             return `Hatchling didn’t answer in time. ${NOTHING_SAVED}`;
@@ -639,7 +639,7 @@ export class LiveAgentFiles implements AgentFilesPort {
         return reply.result;
     }
     /** How a download ended on an answer other than its next step's. */
-    #refused(result: UiActionResult): CommandResult {
+    #refused(result: Answer): CommandResult {
         if (result.result === 'file_out_refused') {
             if (result.reason.refusal === 'gone')
                 void this.refresh();

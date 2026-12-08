@@ -49,7 +49,7 @@ fn kept_as(config: &Config, words: &str, record: KeptRecord) -> String {
 }
 
 fn listed(config: &Config, key: &MasterKey) -> Vec<Kept> {
-    if let KeptResult::Listed { kept } = handle(config, key, &KeptOp::List) {
+    if let KeptResult::Listed { kept, .. } = handle(config, key, &KeptOp::List { after: None }) {
         kept
     } else {
         Vec::new()
@@ -141,7 +141,11 @@ fn no_memory_or_no_schedule_store_says_so() {
     config.scheduler.root = root;
     assert_eq!(listed(&config, &key), Vec::new());
     config.memory.root = std::path::PathBuf::new();
-    for op in [KeptOp::Loop, KeptOp::SetLoop { on: false }, KeptOp::List] {
+    for op in [
+        KeptOp::Loop,
+        KeptOp::SetLoop { on: false },
+        KeptOp::List { after: None },
+    ] {
         assert_eq!(handle(&config, &key, &op), KeptResult::Off, "{op:?}");
     }
     let _ = std::fs::remove_dir_all(&dir);

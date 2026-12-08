@@ -62,7 +62,7 @@ export type MemoryListView = 'unread' | 'read' | 'failed' | 'off';
  * yet, read, couldn't be, or no memory on this install.
  */
 export type MemoryDocumentView = {
-    readonly kind: 'unread' | 'failed' | 'off';
+    readonly kind: 'unread' | 'failed' | 'off' | 'too_long';
 } | {
     readonly kind: 'read';
     /** The document as Hatchling made it: each bullet ends with its memory's reference. */

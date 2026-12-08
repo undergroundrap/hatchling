@@ -399,7 +399,7 @@ mod tests {
             ),
             (
                 action(UiAction::ManageMemory {
-                    op: crate::ui::KeptOp::List,
+                    op: crate::ui::KeptOp::List { after: None },
                 }),
                 ApiRequest::ManageMemory,
             ),

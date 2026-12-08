@@ -346,24 +346,23 @@ impl Trail {
         self
     }
 
-    /// The trail, `on` when it's a run's: the server it's [`Self::asking`],
-    /// when that's on this machine, is asked for that model alone
-    /// ([`Self::other_model`]).
+    /// The trail, `on` when it's a run's: the server it's [`Self::asking`]
+    /// is asked for that model alone ([`Self::other_model`]).
     #[must_use]
     pub fn own_model(mut self, on: bool) -> Self {
         self.own_model = self.model.clone().filter(|_| on);
         self
     }
 
-    /// Whether `request` asks the run's model's server, on this machine,
-    /// for a model that isn't the run's: its agent asks for its own alone.
+    /// Whether `request` asks the run's model's server for a model that
+    /// isn't the run's: its agent asks for its own alone, the one its
+    /// owner chose and knows the price of.
     #[must_use]
     pub fn other_model(&self, request: &hatchling_egress::EgressRequest) -> bool {
         let Some((endpoint, name)) = &self.own_model else {
             return false;
         };
         request.method == "POST"
-            && endpoint.starts_with("http://")
             && crate::model_choice::destination(endpoint).as_ref() == Some(&request.destination)
             && serde_json::from_slice::<serde_json::Value>(&request.body)
                 .ok()
@@ -1546,11 +1545,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&usage);
     }
 
-    /// A run's call to its own server on this machine is for its model; a
-    /// call to any other server isn't held to one, nor is a listing, nor
-    /// any call in a session that isn't a run's.
+    /// A run's call to its own server, on this machine or hosted, is for
+    /// its model; a call to any other server isn't held to one, nor is a
+    /// listing, nor any call in a session that isn't a run's.
     #[test]
-    fn a_runs_local_server_is_asked_for_the_runs_model_alone() {
+    fn a_runs_server_is_asked_for_the_runs_model_alone() {
         let call = |method: &str, destination: &str, body: &str| hatchling_egress::EgressRequest {
             method: s(method),
             destination: s(destination),
@@ -1587,7 +1586,11 @@ mod tests {
         assert!(no_port.other_model(&call("POST", "localhost:80", other)));
         assert!(!no_port.other_model(&call("POST", "localhost:80", own)));
         let hosted = run("https://models.example/v1");
-        assert!(!hosted.other_model(&call("POST", "models.example:443", other)));
+        assert!(hosted.other_model(&call("POST", "models.example:443", other)));
+        assert!(hosted.other_model(&call("POST", "models.example:443", "")));
+        assert!(!hosted.other_model(&call("POST", "models.example:443", own)));
+        assert!(!hosted.other_model(&call("GET", "models.example:443", "")));
+        assert!(!hosted.other_model(&call("POST", "other.example:443", other)));
         let by_hand = run("http://localhost:11434/v1").own_model(false);
         assert!(!by_hand.other_model(&call("POST", here, other)));
         let unnamed = Trail::new(None, "r", "c").own_model(true);

@@ -162,6 +162,10 @@ const URL_KEYS: [&str; 5] = [
     "document_url",
 ];
 
+/// Keys that hold content itself, which some vendors also take an address
+/// in: a file's, and a sound's.
+const INLINE_KEYS: [&str; 2] = ["file_data", "input_audio"];
+
 /// Keys that ask the vendor to reach a remote tool server or search the
 /// web, whatever their value.
 const REMOTE_KEYS: [&str; 2] = ["mcp_servers", "web_search_options"];
@@ -586,6 +590,10 @@ fn check_object(object: &Map<String, Value>) -> Result<(), Refusal> {
             .iter()
             .filter_map(|key| object.get(*key))
             .any(|value| named_url(value).is_some_and(|url| !url.starts_with("data:")))
+        || INLINE_KEYS
+            .iter()
+            .filter_map(|key| object.get(*key))
+            .any(names_an_address)
     {
         return Err(URL_CONTENT);
     }
@@ -636,6 +644,21 @@ fn named_url(value: &Value) -> Option<&str> {
         Value::String(url) => Some(url),
         Value::Object(object) => object.get("url").and_then(Value::as_str),
         Value::Null | Value::Bool(_) | Value::Number(_) | Value::Array(_) => None,
+    }
+}
+
+/// Whether `value`, of a field that holds content, is an address instead:
+/// the string itself, or an object's `data` or `url`, with a `:` in it,
+/// which base64 never has, that isn't a `data:` URI.
+fn names_an_address(value: &Value) -> bool {
+    let address = |text: &str| text.contains(':') && !text.starts_with("data:");
+    match value {
+        Value::String(text) => address(text),
+        Value::Object(object) => ["data", "url"]
+            .iter()
+            .filter_map(|key| object.get(*key).and_then(Value::as_str))
+            .any(address),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::Array(_) => false,
     }
 }
 
@@ -1353,6 +1376,42 @@ mod tests {
             unexpected.to_string().contains("each key named once"),
             "{unexpected}"
         );
+    }
+
+    /// Inline content that's an address, not base64 or a `data:` URI, is
+    /// refused wherever it is.
+    #[test]
+    fn inline_content_that_is_an_address_is_refused() {
+        for address in [
+            json!("https://x/a.pdf"),
+            json!(" HTTPS://x"),
+            json!("gs://bucket/a"),
+            json!({"data": "https://x/a.wav"}),
+            json!({"url": "https://x/a.wav"}),
+            json!({"data": "AAAA", "url": "https://x"}),
+        ] {
+            assert!(names_an_address(&address), "{address}");
+            for key in INLINE_KEYS {
+                let part = json!({"messages": [{"content": [{"file": {key: address.clone()}}]}]});
+                assert_eq!(scan(&part), Err(URL_CONTENT), "{part}");
+            }
+        }
+        for content in [
+            json!("JVBERi0xLjQ+/w=="),
+            json!("data:application/pdf;base64,JVBERi0="),
+            json!({"data": "AAAA", "format": "wav"}),
+            json!({"type": "string", "description": "base64: the file"}),
+            json!(null),
+            json!(true),
+            json!(1),
+            json!(["https://x"]),
+        ] {
+            assert!(!names_an_address(&content), "{content}");
+            for key in INLINE_KEYS {
+                let part = json!({"messages": [{"content": [{"file": {key: content.clone()}}]}]});
+                assert_eq!(scan(&part), Ok(()), "{part}");
+            }
+        }
     }
 
     #[test]

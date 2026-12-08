@@ -155,7 +155,12 @@ pub use surfaces::{
 /// `servers` and the `server` in use, a server's `label`, and a switch's
 /// `server` and `endpoint`.
 /// 36: a run waiting on a busy server (#1066): an `agent_step`'s `busy`.
-pub const UI_SCHEMA_VERSION: u16 = 36;
+/// 37: answers too long for a frame (#863): `manage_memory`'s `list` by
+/// the page, with its `after` and its answer's `next`, and an action's
+/// refusal `too_big`.
+/// 38: all that approving a waiting memory keeps or retires: a review
+/// item's `fields`.
+pub const UI_SCHEMA_VERSION: u16 = 38;
 
 /// The incompatibility sentence when the frontend is newer than the
 /// backend. `{frontend}` and `{backend}` are replaced by the versions.
@@ -854,6 +859,13 @@ pub struct ReviewItem {
     /// forget. Empty for every other kind.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub candidates: Vec<TidyCandidate>,
+    /// What approving a memory keeps or retires beside its words and its
+    /// reason (v38): what kind it is, whether it records that something
+    /// isn't so, what it replaces, when it applies, and the day to check
+    /// it again. Read as the list is, for a memory that waits; empty for
+    /// every other item.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<ConfirmationField>,
 }
 
 /// A memory a tidy proposes the owner might forget (v29, WO-062).
@@ -1670,8 +1682,13 @@ pub enum GoalResult {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum KeptOp {
-    /// List it.
-    List,
+    /// List it, by the page (v37, #863).
+    List {
+        /// The page after the one whose answer said this as its `next`;
+        /// none for the first.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<String>,
+    },
     /// Forget one: later runs aren't given it.
     Forget {
         /// It, as listed.
@@ -1917,10 +1934,15 @@ const fn not_recorded() -> KeptFrom {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "result", rename_all = "snake_case")]
 pub enum KeptResult {
-    /// Everything the agent is given, the newest first.
+    /// What the agent is given, the newest first: a page of it.
     Listed {
-        /// It.
+        /// It. One too long for a page alone has its words cut, ending in
+        /// an ellipsis.
         kept: Vec<Kept>,
+        /// What to ask for as [`KeptOp::List`]'s `after` for the next page
+        /// (v37, #863); none on the last.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next: Option<String>,
     },
     /// It was forgotten.
     Forgotten,
@@ -3054,6 +3076,8 @@ pub enum ActionRefusal {
     /// The caller's grants do not cover it: an API caller may
     /// do only what its grants allow, never more than the owner.
     NotGranted,
+    /// Its answer is too long to send (v37, #863). It may have been done.
+    TooBig,
 }
 
 /// The sentence for a version mismatch: the newer side's template,
@@ -3348,7 +3372,7 @@ mod tests {
                 &expected,
             );
         }
-        assert_eq!(UI_SCHEMA_VERSION, 36);
+        assert_eq!(UI_SCHEMA_VERSION, 38);
     }
 
     /// A batch card's items on the wire (WO-055, v15): each memory's fields
@@ -5268,10 +5292,40 @@ mod tests {
         }
     }
 
+    /// v37 (#863): what's too long for one answer.
+    #[test]
+    fn what_is_kept_travels_by_the_page_and_an_answer_can_be_too_big() {
+        pinned(
+            &UiAction::ManageMemory {
+                op: KeptOp::List {
+                    after: Some(s("10/user/kept-1")),
+                },
+            },
+            &json!({"action": "manage_memory", "op": {"op": "list", "after": "10/user/kept-1"}}),
+        );
+        pinned(
+            &UiActionResult::Memory {
+                outcome: KeptResult::Listed {
+                    kept: Vec::new(),
+                    next: Some(s("10/user/kept-1")),
+                },
+            },
+            &json!({"result": "memory", "outcome": {"result": "listed", "kept": [], "next": "10/user/kept-1"}}),
+        );
+        pinned(
+            &UiActionResult::Refused {
+                reason: ActionRefusal::TooBig,
+            },
+            &json!({"result": "refused", "reason": "too_big"}),
+        );
+    }
+
     #[test]
     fn what_is_kept_travels_as_its_ops_and_results() {
         pinned(
-            &UiAction::ManageMemory { op: KeptOp::List },
+            &UiAction::ManageMemory {
+                op: KeptOp::List { after: None },
+            },
             &json!({"action": "manage_memory", "op": {"op": "list"}}),
         );
         pinned(
@@ -5318,6 +5372,7 @@ mod tests {
             &UiActionResult::Memory {
                 outcome: KeptResult::Listed {
                     kept: vec![old, recorded],
+                    next: None,
                 },
             },
             &json!({"result": "memory", "outcome": {"result": "listed", "kept": [

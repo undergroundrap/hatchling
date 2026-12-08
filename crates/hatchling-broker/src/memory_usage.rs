@@ -74,13 +74,11 @@ fn sources(
     principal: &MemoryPrincipal,
     now: u64,
 ) -> BTreeMap<String, KeptFrom> {
-    if let KeptResult::Listed { kept } = crate::memory_keep::list(store, principal, now) {
-        kept.into_iter()
-            .map(|Kept { id, from, .. }| (id, from))
-            .collect()
-    } else {
-        BTreeMap::new()
-    }
+    crate::memory_keep::listed(store, principal, now)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|Kept { id, from, .. }| (id, from))
+        .collect()
 }
 
 /// The map of the owner's memory at `now`.

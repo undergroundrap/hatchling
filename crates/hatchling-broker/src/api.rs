@@ -38,7 +38,7 @@ use std::time::Duration;
 
 use hatchling_channel::LocalHub;
 use hatchling_core::PeerUid;
-use hatchling_core::framing::{read_frame_or_eof, write_frame};
+use hatchling_core::framing::{MAX_FRAME_BYTES, read_frame_or_eof, write_frame};
 use hatchling_core::ui::operator::SessionSocket;
 use hatchling_core::ui::{
     ActionRefusal, ApiOutcome, ApiRequest, SignInOp, UiAction, UiActionResult, UiRequest,
@@ -367,7 +367,7 @@ impl Api {
         let answer = negotiate(*schema_version);
         if matches!(answer, UiResponse::Incompatible { .. }) {
             audit.record(None, ApiRequest::Hello, ApiOutcome::Refused);
-            return send(&writer, &answer);
+            return send(&writer, &answer).map(drop);
         }
         let Some(caller) = admit(provider, &ops.owner_grants(), stream, token.as_ref()) else {
             audit.record(None, ApiRequest::Hello, ApiOutcome::Refused);
@@ -487,7 +487,7 @@ fn answer<'a>(
                     ops.handle(caller, &action, replies)
                 };
                 audited(audit, caller, &action, outcome, replies);
-                send(writer, &UiResponse::ActionResult { request_id, result })?;
+                reply(writer, request_id, result)?;
             }
         }
     }
@@ -518,7 +518,8 @@ fn audited(
 }
 
 /// Sends the stream's events after `after`, and each new one as it
-/// arrives, until the connection ends or a write fails.
+/// arrives, until the connection ends or a write fails. One too long to
+/// send is passed over.
 fn follow(bus: &Bus, writer: &Mutex<UnixStream>, ended: &AtomicBool, after: Option<u64>) {
     let mut mark = after;
     while !ended.load(Ordering::Relaxed) {
@@ -549,13 +550,52 @@ fn decode(frame: &[u8]) -> Result<UiRequest, Error> {
     })
 }
 
-/// Writes one response frame.
-fn send(writer: &Mutex<UnixStream>, response: &UiResponse) -> Result<(), Error> {
+/// Answers the action `request_id` with `result`. A result too long for a
+/// frame is said to be, so one answer never ends the connection (#863).
+fn reply(
+    writer: &Mutex<UnixStream>,
+    request_id: String,
+    result: UiActionResult,
+) -> Result<(), Error> {
+    let whole = UiResponse::ActionResult {
+        request_id: request_id.clone(),
+        result,
+    };
+    if send(writer, &whole)? == Sent::TooBig {
+        let result = UiActionResult::Refused {
+            reason: ActionRefusal::TooBig,
+        };
+        send(writer, &UiResponse::ActionResult { request_id, result })?;
+    }
+    Ok(())
+}
+
+/// Whether a response was sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sent {
+    /// It was.
+    Whole,
+    /// It's longer than a frame may be: none of it was, and the connection
+    /// is as it was.
+    TooBig,
+}
+
+/// Writes one response frame, unless it's too long for one.
+fn send(writer: &Mutex<UnixStream>, response: &UiResponse) -> Result<Sent, Error> {
     let payload = serde_json::to_vec(response).map_err(|error| Error::SessionProtocol {
         reason: format!("API response encode failed: {error}"),
     })?;
+    if payload.len() > MAX_FRAME_BYTES {
+        tracing::error!(
+            bytes = payload.len(),
+            max = MAX_FRAME_BYTES,
+            "a response to the app was too long to send"
+        );
+        return Ok(Sent::TooBig);
+    }
     let stream = writer.lock().unwrap_or_else(PoisonError::into_inner);
-    write_frame(&stream, &payload).map_err(session_error)
+    write_frame(&stream, &payload).map_err(session_error)?;
+    Ok(Sent::Whole)
 }
 
 #[cfg(test)]
@@ -1733,6 +1773,64 @@ mod tests {
             [Some(4)],
             "the stream starts once, from the first mark"
         );
+    }
+
+    /// #863: an answer longer than a frame is refused as too long, and the
+    /// connection answers what comes next. An event that long is passed
+    /// over, and the stream goes on.
+    #[test]
+    fn what_is_too_long_to_send_never_ends_the_connection() {
+        let (client, server) = UnixStream::pair().unwrap();
+        client.set_read_timeout(Some(PATIENCE)).unwrap();
+        let writer = Mutex::new(server);
+        let of = |bytes: usize| UiActionResult::Memory {
+            outcome: hatchling_core::ui::KeptResult::Document {
+                text: "x".repeat(bytes),
+                version: String::new(),
+            },
+        };
+        let answer = |id: &str, result: UiActionResult| UiResponse::ActionResult {
+            request_id: String::from(id),
+            result,
+        };
+        let around = serde_json::to_vec(&answer("a", of(0))).unwrap().len();
+        let most = MAX_FRAME_BYTES - around;
+        std::thread::scope(|scope| {
+            // The longest there's room for is sent whole, and one byte more
+            // isn't. Read as they're written: a frame fills the socket.
+            let worker = scope.spawn(|| {
+                reply(&writer, String::from("a"), of(most)).unwrap();
+                reply(&writer, String::from("b"), of(most + 1)).unwrap();
+                reply(&writer, String::from("c"), of(1)).unwrap();
+            });
+            assert_eq!(read(&client), answer("a", of(most)));
+            assert_eq!(
+                read(&client),
+                answer(
+                    "b",
+                    UiActionResult::Refused {
+                        reason: ActionRefusal::TooBig
+                    }
+                )
+            );
+            assert_eq!(read(&client), answer("c", of(1)));
+            worker.join().unwrap();
+        });
+
+        let bus = Bus::starting_at(1);
+        bus.push(String::from("t1"), chat(&"x".repeat(MAX_FRAME_BYTES)));
+        bus.push(String::from("t2"), chat("two"));
+        let ended = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let _stop = StopOnDrop(&ended);
+            let worker = scope.spawn(|| follow(&bus, &writer, &ended, None));
+            let UiResponse::Event(event) = read(&client) else {
+                unreachable!("not an event");
+            };
+            assert_eq!(event.body, chat("two"));
+            ended.store(true, Ordering::Relaxed);
+            worker.join().unwrap();
+        });
     }
 
     #[test]

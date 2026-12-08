@@ -1633,6 +1633,15 @@ test('the client: answers match their requests, a stray answer is dropped, a wai
     answer(transport, 'r1', { result: 'message_accepted', message_id: 'm1' });
     assert.deepEqual(await first, { kind: 'answered', result: { result: 'message_accepted', message_id: 'm1' } });
     assert.equal(transport.sent.filter(frame => frame.type === 'action').length, 1);
+    // An answer too long to send isn't a refusal: what was asked may be done (#863).
+    const long = client.request('r2', action);
+    answer(transport, 'r2', { result: 'refused', reason: 'too_big' });
+    const said = await long;
+    assert.equal(said.kind, 'unknown');
+    assert.match(said.detail, /too long to send.*it may have: check/);
+    const refused = client.request('r3', action);
+    answer(transport, 'r3', { result: 'refused', reason: 'unavailable' });
+    assert.deepEqual(await refused, { kind: 'answered', result: { result: 'refused', reason: 'unavailable' } });
     replay(transport, SAMPLE_EVENTS.slice(0, 2));
     assert.deepEqual(events, [1, 2]);
     assert.equal(client.decision('none'), undefined);

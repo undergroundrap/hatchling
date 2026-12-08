@@ -1119,27 +1119,16 @@ fn serve_session(
                     // conversation the broker saw read nothing from outside,
                     // and not words a paste it was given says (#794). When it
                     // waits, the owner is told which (#858).
-                    let heard = if crate::conversation_taint::from_paste(cell_id.as_str(), &content)
-                    {
-                        crate::memory_keep::Heard::Pasted
-                    } else if chat_run
-                        && run_cell.is_some()
-                        && crate::conversation_taint::clean(cell_id.as_str())
-                    {
-                        // Kept at once only from what the owner said this
-                        // turn (#865): an earlier message may be what
-                        // they've changed or forgotten since.
-                        let said_now = config.scheduler.followup.as_ref().is_some_and(|scope| {
-                            crate::memory_loop::supports(&scope.ask, &content)
-                        });
-                        if said_now {
-                            crate::memory_keep::Heard::Clean
-                        } else {
-                            crate::memory_keep::Heard::Earlier
-                        }
-                    } else {
-                        crate::memory_keep::Heard::Outside
-                    };
+                    let heard = crate::memory_keep::heard(
+                        cell_id.as_str(),
+                        chat_run && run_cell.is_some(),
+                        config
+                            .scheduler
+                            .followup
+                            .as_ref()
+                            .map(|scope| scope.ask.as_str()),
+                        &asked,
+                    );
                     SessionResponse::Memory(crate::memory_keep::propose_heard(
                         config,
                         Some(key),
@@ -1620,7 +1609,7 @@ fn held_back(
         tracing::warn!(
             cell_id = %cell_id,
             destination = ?destination,
-            "egress request refused: a model on this machine that isn't the run's"
+            "egress request refused: it asks for a model that isn't the run's"
         );
         return Err(EgressVerdict::Policy);
     }

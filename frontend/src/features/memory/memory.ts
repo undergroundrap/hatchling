@@ -5,6 +5,7 @@ import { button, emptyState, field, markdown, menu, pill, tabs, textareaField, t
 import type { CommandResult } from '../../protocol/models.js';
 import type { MemoryModeView } from '../../session/memory.js';
 import type { ReviewEntry, ReviewPort } from '../../session/review.js';
+import { reviewFields, revealedValue } from '../approvals/fields.js';
 const filters: readonly {
     id: UiState['memoryFilter'];
     label: string;
@@ -200,7 +201,7 @@ function tidyEntry(ctx: AppContext, port: ReviewPort, entry: ReviewEntry, said: 
             else
                 chosen.delete(place);
         });
-        return h('li', {}, h('label', { class: 'memory-tidy-choice' }, box, h('span', {}, 'Forget')), h('div', {}, h('p', {}, candidate.words), h('p', { class: 'tiny muted' }, candidate.why)));
+        return h('li', {}, h('label', { class: 'memory-tidy-choice' }, box, h('span', {}, 'Forget')), h('div', {}, h('p', {}, revealedValue(candidate.words)), h('p', { class: 'tiny muted' }, candidate.why)));
     });
     const forget = (): void => {
         const places = [...chosen].sort((a, b) => a - b);
@@ -214,7 +215,7 @@ function tidyEntry(ctx: AppContext, port: ReviewPort, entry: ReviewEntry, said: 
     return reviewEntry(entry, h('div', {}, h('ul', { class: 'memory-tidy' }, ...rows), h('div', { class: 'action-row' }, button('Forget the ticked ones', forget, { variant: 'primary', disabled: busy }), button('Keep them all', keepAll, { variant: 'ghost', disabled: busy }))));
 }
 function reviewEntry(entry: ReviewEntry, footer: HTMLElement): HTMLElement {
-    return h('article', { class: 'memory-entry', 'data-review-state': entry.state }, h('header', {}, h('div', {}, h('p', {}, entry.change), h('time', { class: 'tiny muted' }, entry.date)), pill(entry.kind)), entry.why ? h('p', { class: 'muted' }, entry.why) : null, footer);
+    return h('article', { class: 'memory-entry', 'data-review-state': entry.state }, h('header', {}, h('div', {}, h('p', {}, revealedValue(entry.change)), h('time', { class: 'tiny muted' }, entry.date)), pill(entry.kind)), entry.why ? h('p', { class: 'muted' }, revealedValue(entry.why)) : null, entry.fields.length ? reviewFields(entry.fields) : null, footer);
 }
 /**
  * What the page says of a kept memory beyond its words: its kind, whether

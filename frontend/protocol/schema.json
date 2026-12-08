@@ -22,6 +22,11 @@
           "const": "not_granted",
           "description": "The caller's grants do not cover it: an API caller may\ndo only what its grants allow, never more than the owner.",
           "type": "string"
+        },
+        {
+          "const": "too_big",
+          "description": "Its answer is too long to send (v37, #863). It may have been done.",
+          "type": "string"
         }
       ]
     },
@@ -5684,8 +5689,15 @@
       "description": "An operation on what the agent is given from the owner's memory, from\ntheir app.",
       "oneOf": [
         {
-          "description": "List it.",
+          "description": "List it, by the page (v37, #863).",
           "properties": {
+            "after": {
+              "description": "The page after the one whose answer said this as its `next`;\nnone for the first.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "op": {
               "const": "list",
               "type": "string"
@@ -5867,14 +5879,21 @@
       "description": "The result of a [`KeptOp`].",
       "oneOf": [
         {
-          "description": "Everything the agent is given, the newest first.",
+          "description": "What the agent is given, the newest first: a page of it.",
           "properties": {
             "kept": {
-              "description": "It.",
+              "description": "It. One too long for a page alone has its words cut, ending in\nan ellipsis.",
               "items": {
                 "$ref": "#/$defs/Kept"
               },
               "type": "array"
+            },
+            "next": {
+              "description": "What to ask for as [`KeptOp::List`]'s `after` for the next page\n(v37, #863); none on the last.",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "result": {
               "const": "listed",
@@ -7940,6 +7959,13 @@
           "description": "Where it came from: the handles it cites.",
           "items": {
             "type": "string"
+          },
+          "type": "array"
+        },
+        "fields": {
+          "description": "What approving a memory keeps or retires beside its words and its\nreason (v38): what kind it is, whether it records that something\nisn't so, what it replaces, when it applies, and the day to check\nit again. Read as the list is, for a memory that waits; empty for\nevery other item.",
+          "items": {
+            "$ref": "#/$defs/ConfirmationField"
           },
           "type": "array"
         },
@@ -18893,7 +18919,7 @@
       "frontend_newer": "frontend v{frontend} needs broker ≥ v{frontend}; broker is v{backend} — restart the broker to update"
     },
     "session_protocol": 40,
-    "ui_schema_version": 36
+    "ui_schema_version": 38
   },
   "x-roots": {
     "ActivityEvent": {
