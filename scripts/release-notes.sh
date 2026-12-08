@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Prints a version's release notes: its section of CHANGELOG.md, without the
-# heading. See docs/releasing.md.
+# heading. A long section opens with `### In short`, and then that part is its
+# notes, with a link to the rest. See docs/releasing.md.
 #
 #   scripts/release-notes.sh X.Y.Z    # the version's notes
 #   scripts/release-notes.sh --latest # the newest released version's
@@ -9,7 +10,9 @@
 # `## [X.Y.Z] - YYYY-MM-DD` (still Unreleased, say), or is empty: a release
 # without its notes would ship. Refuses a version's notes, too, while
 # changelog.d/ holds an entry not yet gathered into CHANGELOG.md
-# (scripts/changelog-gather.py): its release would ship without it (#879).
+# (scripts/changelog-gather.py): its release would ship without it (#879). And
+# refuses notes longer than GitHub takes, which the release would otherwise
+# find out at its last step (#1072).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -43,4 +46,16 @@ notes=$(awk -v heading="## [$version]" '
   inside { print }
 ' CHANGELOG.md | sed -e '/./,$!d' | tac | sed -e '/./,$!d' | tac)
 [ -n "$notes" ] || { echo "CHANGELOG.md's $version section is empty" >&2; exit 1; }
+
+# The short part, up to the next heading, trimmed as above.
+case $notes in
+  '### In short' | '### In short'$'\n'*)
+    notes=$(awk 'NR == 1 { next } /^### / { done = 1 } !done { print }' <<< "$notes" | sed -e '/./,$!d' | tac | sed -e '/./,$!d' | tac)
+    [ -n "$notes" ] || { echo "CHANGELOG.md's $version section says nothing under In short" >&2; exit 1; }
+    notes+=$'\n\n'"**Everything that changed:** [the changelog](https://github.com/undergroundrap/hatchling/blob/v$version/CHANGELOG.md)" ;;
+esac
+
+# GitHub's limit for a release's notes. Bytes are never fewer than characters.
+size=$(printf '%s\n' "$notes" | wc -c)
+[ "$size" -le 125000 ] || { echo "$version's notes are $size bytes, and GitHub takes 125,000 characters: open its section with ### In short" >&2; exit 1; }
 printf '%s\n' "$notes"

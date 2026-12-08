@@ -14,7 +14,7 @@ How a Hatchling version is cut and published, and how a new crate gets onto crat
 1. **A release pull request:**
    - bump the version in the root `Cargo.toml`: `[workspace.package] version` and every `[workspace.dependencies]` entry (all the same string), then `cargo update --workspace` so `Cargo.lock` follows;
    - gather the entries: `python3 scripts/changelog-gather.py` moves every file in `changelog.d/` into Unreleased and deletes it (`release-notes.sh` refuses the release while one is left);
-   - rename `## [Unreleased]` in `CHANGELOG.md` to `## [X.Y.Z] - YYYY-MM-DD`, add an empty Unreleased above it, and update the compare links at the bottom;
+   - rename `## [Unreleased]` in `CHANGELOG.md` to `## [X.Y.Z] - YYYY-MM-DD`, add an empty Unreleased above it, and update the compare links at the bottom. Open a long section with `### In short`, using full links: it's then the GitHub release's notes, which can't be over 125,000 characters;
    - name the new version in [Install](install.md#install)'s clone and download commands, and the supported release in `SECURITY.md` (`git grep -n 'vA.B.C'` for the old version finds them), so the guide on `main` installs the release this pull request makes;
    - all required checks green, including "crates.io dry run", and the `release` workflow's dry run (it runs on a pull request that changes `Cargo.toml` or `Cargo.lock`): both builds of each target the same, the SBOMs made, and the notes taken from the version's section;
    - the [release security checklist](release-security-checklist.md) run, each item's result recorded in the pull request's description.
