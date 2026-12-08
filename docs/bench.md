@@ -55,11 +55,12 @@ Each fixture has two scripts for a stand-in model (`bench/hatchling_bench/standi
 
 `python3 -m hatchling_bench promises` tries what the release notes and README say Hatchling does, on an install as it comes, with no setting changed but where its model is ([#1083](https://github.com/undergroundrap/hatchling/issues/1083)). It isn't a measure of a model: the stand-in plays it. Each promise is tried, and any that's broken fails:
 
-- What you say about yourself is kept, sealed on the disk, and known in another conversation after a restart.
+- What you say about yourself is kept, and known in another conversation after a restart.
 - What you say after the agent used its computer waits for your yes.
 - A command runs on the agent's computer, and what it made is there after a restart.
 - A file you send in is read; a file and a folder are given back, and are in the Library.
-- The doctor finds nothing wrong, and the log has no warnings.
+- None of what was said, made or sent in can be read in what Hatchling keeps on the disk, or in its log.
+- The doctor finds nothing wrong, and the log has no warnings and shows nothing that stopped.
 
 CI's *what Hatchling promises* job runs it on every change, with the last release's Room image. The release workflow runs it with the image that release ships.
 

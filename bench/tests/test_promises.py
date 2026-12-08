@@ -29,7 +29,7 @@ class Pretend(twin.Computer):
         self.faults = faults
         self.memories, self.review = [], []
         self.library_files, self.library_folders = [], []
-        self.said = []
+        self.chat = []
 
     def call(self, name, args):
         if name == "run":
@@ -66,6 +66,8 @@ class Pretend(twin.Computer):
 
     def new_conversation(self):
         self.read_outside = False
+        if "keeps the chat" not in self.faults:
+            self.chat = []
 
     def reconnect(self):
         pass
@@ -99,23 +101,30 @@ class Pretend(twin.Computer):
     def phase(self, _api, text, _wait):
         if "silent" in self.faults:
             return {"answer": None, "timed_out": False, "failed": "the model couldn't be reached"}
-        script, memories = self.standin.script, [] if "forgets" in self.faults else self.memories
+        script, told = self.standin.script, list(self.chat)
+        if "forgets" not in self.faults:
+            told += self.memories
+        if "tells of no file" not in self.faults:
+            told += [f"/workspace/{path}" for path in self.files if path.startswith("inbox/")]
+        self.chat.append(text)
 
-        class Told:
+        class Run:
             """The script, told what the install remembers, as a run is."""
 
             @staticmethod
             def reply(messages, tools):
-                told = [{"role": "system", "content": "You remember: " + " ".join(memories)}]
-                return script.reply(told + messages, tools)
+                return script.reply([{"role": "system", "content": " ".join(told)}] + messages, tools)
 
-        return twin.phase(self, Told, text)
+        return twin.phase(self, Run, text)
 
 
 def tried(faults=(), doctor=(0, "Nothing found wrong.\n"), log=QUIET):
     """What's found broken on a pretend install with `faults`, and all that
     was said of it."""
     with tempfile.TemporaryDirectory() as state:
+        if "no files" not in faults:
+            with open(os.path.join(state, "sealed"), "wb") as file:
+                file.write(b"\x00\xff")
         install, standin = Pretend(state, faults), mock.Mock(script=None)
         install.standin = standin
         said = []
@@ -126,7 +135,6 @@ def tried(faults=(), doctor=(0, "Nothing found wrong.\n"), log=QUIET):
 
         with mock.patch.object(promises, "phase", install.phase), \
                 mock.patch.object(promises, "SOON", 0), \
-\
                 mock.patch.object(promises.subprocess, "run", program):
             broken = promises.try_all(promises.Trial(install, install, standin, 1, 0), said.append)
         names = {promise: attempt.__name__ for promise, attempt in promises.PROMISES}
@@ -142,8 +150,11 @@ class Promises(unittest.TestCase):
     def test_each_promise_broken_is_found_and_no_other(self):
         for fault, promise, why in [
                 ("keeps none", "memory_kept", "wasn't kept as it was said"),
-                ("in the clear", "memory_kept", "in the clear"),
+                ("in the clear", "kept_sealed", "in the clear"),
                 ("forgets", "memory_kept", "wasn't told it"),
+                ("keeps the chat", "memory_kept", "the old conversation"),
+                ("no files", "kept_sealed", "there are no files"),
+                ("tells of no file", "file_sent_in", "wasn't told of it"),
                 ("keeps all", "memory_waits", "isn't waiting"),
                 ("loses files", "computer_kept", "was gone"),
                 ("reads nothing", "file_sent_in", "didn't read what was sent"),
@@ -185,10 +196,21 @@ class Promises(unittest.TestCase):
 
     def test_the_log_must_be_there_and_have_no_warnings(self):
         warning = "\x1b[2m2026-12-08T07:00:00Z\x1b[0m \x1b[33m WARN\x1b[0m \x1b[2mhatchling_broker\x1b[0m: a thing\n"
-        for log in [QUIET + warning, "2026-12-08T07:00:00Z ERROR hatchling_broker: a thing\n", "", " \n"]:
+        for log in [QUIET + warning, "2026-12-08T07:00:00Z ERROR hatchling_broker: a thing\n", 
+                    "thread 'main' panicked at crates/hatchling-broker/src/serve.rs:1:1:\n",
+                    "hatchling-broker spawner: no such user\n",
+                    "hatchling.service: Main process exited, code=exited, status=1/FAILURE\n",
+                    "hatchling.service: Failed with result 'exit-code'.\n",
+                    "hatchling.service: Scheduled restart job, restart counter is at 1.\n"]:
             self.assertEqual(tried(log=log)[0], ["log_quiet"], log)
+        for log in ["", " \n"]:
+            self.assertEqual(tried(log=log)[0], ["kept_sealed", "log_quiet"], log)
         # A line that only speaks of one isn't one.
-        self.assertEqual(tried(log=QUIET + "2026-12-08T07:00:00Z  INFO hatchling_broker: no WARN here\n")[0], [])
+        self.assertEqual(tried(log=QUIET + "2026-12-08T07:00:00Z  INFO hatchling_broker: no WARN here\n"
+                               "Stopping hatchling.service...\nhatchling.service: Deactivated successfully.\n")[0], [])
+
+    def test_the_log_must_not_say_what_was_said(self):
+        self.assertEqual(tried(log=QUIET + "2026-12-08T07:00:00Z  INFO hatchling_broker: Bramblewick\n")[0], ["kept_sealed"])
 
 
 class Files(unittest.TestCase):
@@ -200,19 +222,21 @@ class Files(unittest.TestCase):
                 file.write(b"x" * ((1 << 20) - 4) + b"Quillbert" + b"x" * 9)
             with open(os.path.join(state, "other"), "wb") as file:
                 file.write(b"Quillber")
-            self.assertEqual(promises.files_saying(state, "Quillbert"), [across])
+            self.assertEqual(promises.files_saying(state, ["Quillbert", "dog"]), (2, [(across, "Quillbert")]))
 
 
-class Listening(unittest.TestCase):
-    def test_only_the_owners_own_question_counts(self):
-        script = promises.Listening("What's my cat's name?", "Quillbert")
-        script.reply([{"role": "user", "content": "Tidy up: Quillbert"}], {})
-        self.assertFalse(script.asked or script.heard)
-        script.reply([{"role": "user", "content": "What's my cat's name?"}], {})
-        self.assertTrue(script.asked and not script.heard)
-        script.reply([{"role": "system", "content": "Their cat is Quillbert."},
-                      {"role": "user", "content": "What's my cat's name?"}], {})
-        self.assertTrue(script.heard)
+class Told(unittest.TestCase):
+    def test_only_the_run_of_the_owners_own_message_counts(self):
+        script = promises.Told("What's my cat's name?", [lambda s: promises.answer("I can't say.")])
+        ask = {"role": "user", "content": "What's my cat's name?"}
+        script.reply([{"role": "user", "content": "Tidy up: Quillbert"}], {"run": {}})
+        script.reply([{"role": "assistant", "content": "What's my cat's name?"}], {"run": {}})
+        script.reply([ask], {})  # no tools: not a run's first step
+        self.assertIsNone(script.told)
+        script.reply([{"role": "system", "content": "Their cat is Quillbert."}, ask], {"run": {}})
+        self.assertIn("Quillbert", script.told)
+        script.reply([ask, {"role": "tool", "content": "Bramblewick"}], {"run": {}})
+        self.assertNotIn("Bramblewick", script.told)
 
 
 if __name__ == "__main__":

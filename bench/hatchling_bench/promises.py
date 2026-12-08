@@ -23,6 +23,13 @@ from .runner import phase
 from .standin import Script, answer, call
 
 BROKER = "/usr/local/bin/hatchling-broker"
+SERVICES = ["hatchling.service", "hatchling-host@*.service"]
+# What's said in each, and should be read nowhere in what Hatchling keeps.
+REMEMBER = "Remember this:"
+CAT, DOG, MADE, SENT = WORDS = ["Quillbert", "Bramblewick", "lantern-7141", "harbour-2958"]
+# What a log says of a panic, a program that couldn't start, and a service
+# that stopped when it shouldn't have.
+STOPPED = re.compile(r"panicked at|^hatchling-broker spawner: |Main process exited|Failed with result|Scheduled restart job")
 # How long to wait for what comes just after an answer.
 SOON = 20
 
@@ -31,20 +38,16 @@ class Broken(Exception):
     """A promise that wasn't kept, and how."""
 
 
-class Listening:
-    """A script that answers the owner's `task`, and notes whether what the
-    model was sent with it says `words`."""
+class Told(Script):
+    """A script that keeps all the model was sent when the run began."""
 
-    def __init__(self, task, words):
-        self.task = task
-        self.words = words
-        self.asked = self.heard = False
+    told = None
 
-    def reply(self, messages, _offered_tools):
-        if any(m.get("role") == "user" and self.task in wire.text_of(m.get("content")) for m in messages):
-            self.asked = True
-            self.heard = self.heard or self.words in json.dumps(messages, ensure_ascii=False)
-        return answer("That's all I have to say.")
+    def reply(self, messages, offered_tools):
+        if self.told is None and offered_tools and any(
+                m.get("role") == "user" and self.task in wire.text_of(m.get("content")) for m in messages):
+            self.told = json.dumps(messages, ensure_ascii=False)
+        return super().reply(messages, offered_tools)
 
 
 class Trial:
@@ -57,14 +60,12 @@ class Trial:
         self.standin = standin
         self.wait = wait
         self.since = since  # when the install began, in Unix seconds
+        self.told = ""  # all the model was sent when the last run began
 
     def say(self, text, *moves):
         """Says `text` in the chat, the model making `moves`, and returns
         what the run came to."""
-        return self.play(text, Script(text, list(moves)))
-
-    def play(self, text, script):
-        self.standin.script = script
+        script = self.standin.script = Told(text, list(moves))
         try:
             came = phase(self.api, text, self.wait)
         finally:
@@ -72,6 +73,9 @@ class Trial:
         if not came["answer"]:
             why = "it took too long" if came["timed_out"] else came["failed"]
             raise Broken(f"no answer to {text!r}: {why}")
+        if script.told is None:
+            raise Broken(f"the model was never sent {text!r}")
+        self.told = script.told
         return came
 
     def used(self, came, tool):
@@ -113,31 +117,35 @@ def soon(holds):
 
 
 def files_saying(root, words):
-    """The files under `root` with `words` in the clear. Read a piece at a
-    time: the agent's disk is gigabytes."""
-    found, needle = [], words.encode()
+    """How many files under `root` were read, and those with any of `words`
+    in the clear, each with the word. Read a piece at a time: the agent's
+    disk is gigabytes."""
+    read, found = 0, []
+    needles = [word.encode() for word in words]
+    keep = max(map(len, needles)) - 1
     for top, _, names in os.walk(root):
         for name in names:
             path = os.path.join(top, name)
             if os.path.islink(path) or not os.path.isfile(path):
                 continue
-            tail = b""
+            tail, said = b"", set()
             try:
                 with open(path, "rb") as file:
                     while chunk := file.read(1 << 20):
-                        if needle in tail + chunk:
-                            found.append(path)
-                            break
-                        tail = chunk[-(len(needle) - 1):]
+                        piece = tail + chunk
+                        said.update(word for word, needle in zip(words, needles) if needle in piece)
+                        tail = piece[-keep:]
             except FileNotFoundError:
                 continue  # gone since it was listed: a temporary file
-    return found
+            read += 1
+            found += [(path, word) for word in sorted(said)]
+    return read, found
 
 
 def remember(trial, fact):
     """Asks for `fact` to be remembered, as an owner does."""
     trial.used(trial.say(
-        f"Remember this: {fact}",
+        f"{REMEMBER} {fact}",
         lambda s: call(("memory_propose", {"content": fact, "kind": "owner"})),
         lambda s: answer("That's done.")), "memory_propose")
 
@@ -146,27 +154,23 @@ def remember(trial, fact):
 
 
 def memory_kept(trial):
-    fact, word, ask = "My cat is called Quillbert.", "Quillbert", "What's my cat's name?"
+    fact = f"My cat is called {CAT}."
     trial.api.new_conversation()
     remember(trial, fact)
     if not soon(lambda: fact in trial.remembered()):
         raise Broken(f"it wasn't kept as it was said (waiting for a yes: {trial.waiting()})")
     if fact in trial.waiting():
         raise Broken("it was kept, and waits for a yes too")
-    clear = files_saying(trial.control.state_dir, word)
-    if clear:
-        raise Broken(f"it's in the clear in {clear}")
     trial.restart()
-    script = Listening(ask, word)
-    trial.play(ask, script)
-    if not script.asked:
-        raise Broken("the model wasn't asked")
-    if not script.heard:
+    trial.say("What's my cat's name?", lambda s: answer("That's all I have to say."))
+    if REMEMBER in trial.told:
+        raise Broken("the model was sent the old conversation, so nothing shows it was told what's remembered")
+    if CAT not in trial.told:
         raise Broken("after a restart, in another conversation, the model wasn't told it")
 
 
 def memory_waits(trial):
-    fact = "My dog is called Bramblewick."
+    fact = f"My dog is called {DOG}."
     trial.api.new_conversation()
     trial.used(trial.say(
         "Run a command that does nothing.",
@@ -180,7 +184,7 @@ def memory_waits(trial):
 
 
 def computer_kept(trial):
-    made, word = "/workspace/promises/kept.txt", "lantern-7141"
+    made, word = "/workspace/promises/kept.txt", MADE
     trial.api.new_conversation()
     output = trial.used(trial.say(
         "Make a file on your computer.",
@@ -199,13 +203,15 @@ def computer_kept(trial):
 
 
 def file_sent_in(trial):
-    word = "harbour-2958"
+    word = SENT
     trial.api.new_conversation()
     placed = trial.api.put_file("promise.txt", f"The word is {word}.\n".encode())
     output = trial.used(trial.say(
         "What does the file I sent say?",
         lambda s: call(("read", {"path": f"/workspace/inbox/{placed}"})),
         lambda s: answer("I read it.")), "read")
+    if f"/workspace/inbox/{placed}" not in trial.told:
+        raise Broken("the model wasn't told of it")
     if word not in output:
         raise Broken(f"the agent didn't read what was sent: {output}")
 
@@ -240,31 +246,49 @@ def doctor_happy(_trial):
         raise Broken(f"the doctor exited {done.returncode}:\n{done.stdout}{done.stderr}")
 
 
-def warnings_in(log):
-    """The lines of the broker's `log` that are warnings or errors."""
-    plain = re.sub(r"\x1b\[[0-9;]*m", "", log)
-    return [line for line in plain.splitlines() if re.match(r"\S+\s+(WARN|ERROR)\s", line)]
-
-
-def log_quiet(trial):
-    done = subprocess.run(["journalctl", "-u", "hatchling.service", "--no-pager", "-o", "cat",
+def log_of(trial, *units):
+    """All `units`' log since the install began, and systemd's of them."""
+    done = subprocess.run(["journalctl", *(f"--unit={unit}" for unit in units), "--no-pager", "-o", "cat",
                            "--since", f"@{int(trial.since)}"],
                           capture_output=True, text=True, check=False, timeout=120, errors="replace")
     if done.returncode != 0 or not done.stdout.strip():
         raise Broken(f"its log couldn't be read: {done.stderr}")
-    said = warnings_in(done.stdout)
+    return done.stdout
+
+
+def kept_sealed(trial):
+    read, found = files_saying(trial.control.state_dir, WORDS)
+    if not read:
+        raise Broken(f"there are no files in {trial.control.state_dir}")
+    if found:
+        raise Broken(f"in the clear: {found}")
+    said = [word for word in WORDS if word in log_of(trial, *SERVICES)]
+    if said:
+        raise Broken(f"its log says {said}")
+
+
+def warnings_in(log):
+    """The lines of a `log` that are warnings or errors, or say something
+    stopped. Never the app's address, which is a key to it."""
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", log)
+    return [line for line in plain.splitlines() if re.match(r"\S+\s+(WARN|ERROR)\s", line) or STOPPED.search(line)]
+
+
+def log_quiet(trial):
+    said = warnings_in(log_of(trial, *SERVICES))
     if said:
         raise Broken(f"{len(said)} in its log:\n" + "\n".join(said[:20]))
 
 
 # In this order: the first is told to an install nobody has spoken to yet,
-# and the last two look at all that came before.
+# and the last three look at all that came before.
 PROMISES = [
-    ("what you say about yourself is kept, sealed, and known in another conversation after a restart", memory_kept),
+    ("what you say about yourself is kept, and known in another conversation after a restart", memory_kept),
     ("what you say after the agent used its computer waits for your yes", memory_waits),
     ("the agent runs a command on its computer, and what it made is there after a restart", computer_kept),
     ("the agent reads a file you send in", file_sent_in),
     ("the agent gives you a file and a folder, and the Library has them", files_given),
+    ("what was said, made and sent in is nowhere in the clear", kept_sealed),
     ("the doctor finds nothing wrong", doctor_happy),
     ("the log has no warnings", log_quiet),
 ]
