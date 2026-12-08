@@ -145,7 +145,8 @@ class ReliabilityTests(unittest.TestCase):
         expect(self.page.locator('.outbox-row')).to_have_count(0)
         expect(self.page.locator('#message-input')).to_have_value('A newer draft')
         expect(self.page.locator('#message-input')).to_be_focused()
-        expect(self.page.get_by_label('Message sent', exact=True)).to_be_visible()
+        # The demo answers at once, and the answer says it arrived (#586).
+        expect(self.page.get_by_label('Message sent', exact=True)).to_have_count(0)
 
     def test_07_definite_failure_has_inline_retry_without_duplication(self):
         self.scenario('send-failed'); self.send('A retryable message')

@@ -154,7 +154,7 @@ interface Trail {
 const TOOLS: Readonly<Record<ToolUse, string>> = {
     goals_read: 'Read your goals',
     goals_write: 'Changed your goals',
-    memory_recall: 'Recalled your memory',
+    memory_recall: 'Looked in your memory',
     memory_propose: 'Asked to remember something',
     memory_write: 'Wrote to memory',
     schedule_read: 'Listed scheduled work',

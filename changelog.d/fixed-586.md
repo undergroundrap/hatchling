@@ -1,0 +1,1 @@
+- **The app opens ready to type** ([#586](https://github.com/undergroundrap/hatchling/issues/586)). It used to open with the Chats button selected. An answer's line now says the agent looked in your memory, as it may have found nothing, and a message's Sent mark goes once the agent has answered.

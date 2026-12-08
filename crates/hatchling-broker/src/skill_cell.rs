@@ -11,9 +11,8 @@
 //!   runtime model: a skill's entry point is an executable). Not the live skill directory: a read-only bind blocks
 //!   writes through the mount, but a host-side write after the hash is
 //!   visible in the cell.
-//! - **Explicit credential injection**: the skill receives only the
-//!   vault credentials its manifest declares, via the broker-mediated
-//!   path. No ambient vault access.
+//! - **No credentials**: a skill cell is given nothing from the vault,
+//!   and a manifest has no way to ask for any.
 //!
 //! The cell is built on the same [`crate::cell`] infrastructure as the
 //! agent cell: user namespaces, mount plan, seccomp. The difference is
