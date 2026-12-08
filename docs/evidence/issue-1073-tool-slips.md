@@ -28,3 +28,12 @@ A call that fits its tool's schema is never touched. What a tool says a model me
 ## Left for the retest
 
 Qwen and DeepSeek on the same jobs, before and after, with the rest of 0.11. The harness still counts a call that doesn't fit its schema as invalid, since it measures the model, so what to compare is the turns Hatchling refused.
+
+## Tested
+
+The tree tested is `fe840ec1`, with one locked dependency an older patch version. Only this file changed after.
+
+- **Gate:** fmt, clippy `-D warnings` on 1.98.1 and 1.85.0, the audit, and no schema drift. nextest: 5,486 passed, 0 skipped, with `HATCHLING_REQUIRE_CELL=1` and `HATCHLING_REQUIRE_CGROUP=1`.
+- **Review:** a fresh-context review found that a guessed `write` with `replace` could wipe a file, and that a command in Markdown's backticks would run what it printed. Both are refused now, and tested.
+- **Hand-breaks:** 15, each made alone on the tested tree, failed a test.
+- **Mutation** (`--in-diff`, the loop and agent crates): 32 mutants, 28 caught, 3 unviable, 1 missed. The one missed has a tool that says nothing of what was meant say `null`, which fits no tool's schema, so it's refused all the same.
