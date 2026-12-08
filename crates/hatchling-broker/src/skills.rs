@@ -120,7 +120,7 @@ impl LoadOutcome {
                     skill: dir_name.clone(),
                     reason: format!("registration refused: {err}"),
                 };
-                tracing::error!(dir = ?dir_name, %err, "skill refused");
+                tracing::error!(dir = ?dir_name, err = ?err.to_string(), "skill refused");
                 self.refused.push(Refusal {
                     dir_name,
                     reason: err.to_string(),
@@ -208,7 +208,7 @@ pub fn load_skills(config: &SkillConfig, roots: &TrustRoots, enabled: &Enabled) 
                 outcome.take(dir_name, admission, code, digest, enabled);
             }
             Err(err) => {
-                tracing::error!(dir = ?dir_name, %err, "skill refused");
+                tracing::error!(dir = ?dir_name, err = ?err.to_string(), "skill refused");
                 outcome.refused.push(Refusal {
                     dir_name,
                     reason: err.to_string(),

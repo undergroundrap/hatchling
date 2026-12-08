@@ -338,6 +338,15 @@ impl RunRecord {
             .join("\n")
     }
 
+    /// Whether any string of it was withheld.
+    #[must_use]
+    pub fn withheld(&self) -> bool {
+        self.entries
+            .iter()
+            .flat_map(|entry| entry.effect.texts())
+            .any(|text| text == WITHHELD)
+    }
+
     /// Each kept string `holds` says holds a secret, replaced by
     /// [`WITHHELD`].
     pub fn withhold(&mut self, mut holds: impl FnMut(&str) -> bool) {
@@ -526,6 +535,7 @@ mod tests {
         let mut record = RunRecord::new("run-abc");
         record.note(0, sent("the key is hunter2"));
         record.note(0, wrote("hunter2.txt"));
+        assert!(!record.withheld(), "nothing is until it's checked");
         record.note(
             0,
             Effect::LibraryItem {
@@ -560,6 +570,7 @@ mod tests {
             asked.push(text.to_owned());
             text.contains("hunter2")
         });
+        assert!(record.withheld());
         assert_eq!(
             asked,
             [

@@ -387,6 +387,10 @@ pub struct Chat<R, K = ()> {
     /// before it was done, since the last that answered with steps to
     /// spare, in the conversation open now.
     carried: Vec<RunRecord>,
+    /// Whether the conversation open now carries no records: one had
+    /// something withheld ([`RunRecord::withheld`]), and a run told which of
+    /// its own words held a secret could try others.
+    withheld: bool,
 }
 
 /// What the owner may keep for later from a run that ran out of steps.
@@ -444,6 +448,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
             answered: None,
             offer: None,
             carried: Vec::new(),
+            withheld: false,
         }
     }
 
@@ -619,9 +624,18 @@ impl<R: Run, K: Keeps> Chat<R, K> {
 
     /// Carries `record`, of a run that stopped before it was done, to the
     /// next run (WO-053): the oldest let go past [`MAX_CARRIED`], and the
-    /// owner may ask it to keep going.
+    /// owner may ask it to keep going. Once one had something withheld,
+    /// none is carried for the rest of the conversation.
     fn carry(&mut self, record: Option<RunRecord>) {
-        if let Some(record) = record {
+        if record.as_ref().is_some_and(RunRecord::withheld) && !self.withheld {
+            tracing::warn!(
+                "a run's record held a secret, or couldn't be checked: the conversation's later runs are given no records"
+            );
+            self.withheld = true;
+        }
+        if self.withheld {
+            self.carried.clear();
+        } else if let Some(record) = record {
             self.carried.push(record);
             if self.carried.len() > MAX_CARRIED {
                 self.carried.remove(0);
@@ -684,6 +698,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
             self.kept = Conversation::default();
             self.told = Told::default();
             self.tainted = false;
+            self.withheld = false;
             self.settled();
         }
         if let Some((run, _, _, _)) = &mut self.running {
@@ -2119,6 +2134,53 @@ mod tests {
             .map(|request| request.records.clone());
         assert_eq!(sixth, Some(Vec::new()), "a new conversation is given none");
         assert!(!hub.keeps_going());
+    }
+
+    /// A record with something withheld goes to no run, and neither does
+    /// any other in its conversation: which of a run's own words held a
+    /// secret isn't told to the next. A new conversation carries again.
+    #[test]
+    fn a_record_with_something_withheld_ends_the_chain_for_the_conversation() {
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let mut chat: Chat<Spent> = Chat::new(vec![send_local()]).with_follow_ups(hub.clone());
+        let launches = SpentSeen::default();
+        let last_given = || {
+            launches
+                .requests
+                .borrow()
+                .last()
+                .map(|request| request.records.clone())
+        };
+        let mut go = |cell: &'static str, conversation: u64| {
+            let run = spent(Some(ran_out()), cell);
+            run_through(&mut chat, &launches, run, KEEP_GOING_TEXT, conversation);
+        };
+        let clear = left("run-0000000000000000000000e1", "clear.md");
+        go("run-0000000000000000000000e1", 0);
+        let mut held = RunRecord::new("run-0000000000000000000000e2");
+        held.note(
+            0,
+            hatchling_core::run_record::Effect::LibraryItem {
+                name: String::from("a-guess.md"),
+                bytes: 1,
+            },
+        );
+        crate::run_record::publish(held, |_| Some(true));
+        go("run-0000000000000000000000e2", 0);
+        assert_eq!(last_given(), Some(vec![clear]), "until one is withheld");
+        assert!(!hub.keeps_going(), "there's nothing to keep going from");
+        let _after = left("run-0000000000000000000000e3", "after.md");
+        go("run-0000000000000000000000e3", 0);
+        assert_eq!(last_given(), Some(Vec::new()), "what came before goes too");
+        go("run-0000000000000000000000e4", 0);
+        assert_eq!(last_given(), Some(Vec::new()), "and what comes after");
+        hub.new_conversation();
+        let next = hub.conversation();
+        let fresh = left("run-0000000000000000000000e5", "fresh.md");
+        go("run-0000000000000000000000e5", next);
+        assert_eq!(last_given(), Some(Vec::new()));
+        go("run-0000000000000000000000e6", next);
+        assert_eq!(last_given(), Some(vec![fresh]), "a new one carries again");
     }
 
     /// The ending of a run whose agent answered as its steps ran out.
