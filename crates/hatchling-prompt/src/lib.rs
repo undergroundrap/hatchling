@@ -1079,11 +1079,16 @@ pub fn standing_file(name: &str, content: &str) -> String {
 
 /// When the run started, as the broker stamped it on the owner's machine
 /// (`stamp`: the weekday, the date, the time and the timezone), told just
-/// before its request. Deterministic; no I/O.
+/// before its request.
+///
+/// One line, which says it isn't the owner's words:
+/// providers send it in the owner's role, some in the same message as the
+/// request, ahead of it. The app tells it apart by how it starts
+/// (`frontend/src/features/activity/model-saw.ts`). Deterministic; no I/O.
 #[must_use]
 pub fn now_note(stamp: &str) -> String {
     format!(
-        "## When this run started\n{}. That's the owner's machine's clock. If it's in UTC or says its timezone is unknown, the owner may be somewhere else: ask before you rely on a local time.",
+        "This is from Hatchling, not the owner's words: the run started {}, by the clock of the owner's machine. If that's in UTC, or its timezone is unknown, the owner may be somewhere else: ask before you rely on a local time. This needs no reply.",
         label_value(stamp)
     )
 }
@@ -2235,9 +2240,9 @@ mod tests {
     fn when_the_run_started_is_said_with_pinned_wording() {
         assert_eq!(
             now_note("Thursday 26 November 2026, 06:31 (America/New_York, UTC-05:00)"),
-            "## When this run started\nThursday 26 November 2026, 06:31 (America/New_York, UTC-05:00). That's the owner's machine's clock. If it's in UTC or says its timezone is unknown, the owner may be somewhere else: ask before you rely on a local time."
+            "This is from Hatchling, not the owner's words: the run started Thursday 26 November 2026, 06:31 (America/New_York, UTC-05:00), by the clock of the owner's machine. If that's in UTC, or its timezone is unknown, the owner may be somewhere else: ask before you rely on a local time. This needs no reply."
         );
-        assert!(now_note("a\"b<c>\nd").starts_with("## When this run started\nabcd."));
+        assert!(now_note("a\"b<c>\nd").contains(": the run started abcd, by the clock "));
     }
 
     /// The model's name and where it runs, from the broker's settings
