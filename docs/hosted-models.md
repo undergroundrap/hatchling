@@ -313,7 +313,7 @@ This is checked against OpenAI's API reference and a stand-in server, through th
 
 ## What calls cost
 
-Hatchling counts what each call to OpenAI's, Anthropic's or OpenRouter's API cost, beside its tokens (WO-066). Settings shows it under Usage: today, each of the last seven days, the week and each model.
+Hatchling counts what each call to OpenAI's, Anthropic's or OpenRouter's API cost, beside its tokens (WO-066). Settings shows it under Usage: today, each of the last seven days, the week and each model. It also says how much of what a model read came from its provider's cache, which costs less, when the provider says.
 
 - **OpenAI and Anthropic** are priced at the list prices Hatchling ships with, read from each provider's pricing page on the date Settings names.
   - A call's input is priced in parts: what was read from the provider's cache, what was written to it (Anthropic's hour-long writes apart from its five-minute ones), and the rest. Its output is priced on top.

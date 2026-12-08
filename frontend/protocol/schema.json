@@ -18297,6 +18297,13 @@
     "UsageDay": {
       "description": "One day's model usage.",
       "properties": {
+        "cached_tokens": {
+          "default": 0,
+          "description": "Of the tokens read, those the model's server said it read from its\ncache (v39, #814): never more than were read. None from a server\nthat doesn't say.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "calls": {
           "description": "Model calls answered.",
           "format": "uint32",
@@ -18388,6 +18395,13 @@
     "UsageModel": {
       "description": "One model's usage over the report's days.",
       "properties": {
+        "cached_tokens": {
+          "default": 0,
+          "description": "Of the tokens read, those its server said it read from its cache\n(v39, #814), as in [`UsageDay::cached_tokens`].",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "calls": {
           "description": "Model calls answered.",
           "format": "uint32",
@@ -18919,7 +18933,7 @@
       "frontend_newer": "frontend v{frontend} needs broker ≥ v{frontend}; broker is v{backend} — restart the broker to update"
     },
     "session_protocol": 40,
-    "ui_schema_version": 38
+    "ui_schema_version": 39
   },
   "x-roots": {
     "ActivityEvent": {

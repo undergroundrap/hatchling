@@ -160,7 +160,9 @@ pub use surfaces::{
 /// refusal `too_big`.
 /// 38: all that approving a waiting memory keeps or retires: a review
 /// item's `fields`.
-pub const UI_SCHEMA_VERSION: u16 = 38;
+/// 39: how much of what a model read came from its server's cache (#814):
+/// a usage report's `cached_tokens`, each day's and each model's.
+pub const UI_SCHEMA_VERSION: u16 = 39;
 
 /// The incompatibility sentence when the frontend is newer than the
 /// backend. `{frontend}` and `{backend}` are replaced by the versions.
@@ -1551,6 +1553,11 @@ pub struct UsageDay {
     /// Calls whose reply reported no usage, so their tokens aren't in the
     /// counts.
     pub unreported: u32,
+    /// Of the tokens read, those the model's server said it read from its
+    /// cache (v39, #814): never more than were read. None from a server
+    /// that doesn't say.
+    #[serde(default)]
+    pub cached_tokens: u64,
     /// What the day's calls to providers that charge cost, in millionths
     /// of a dollar, at the prices when each was counted (WO-066).
     #[serde(default)]
@@ -1569,6 +1576,10 @@ pub struct UsageModel {
     pub input_tokens: u64,
     /// Tokens the model wrote.
     pub output_tokens: u64,
+    /// Of the tokens read, those its server said it read from its cache
+    /// (v39, #814), as in [`UsageDay::cached_tokens`].
+    #[serde(default)]
+    pub cached_tokens: u64,
     /// What its calls to providers that charge cost, in millionths of a
     /// dollar, at the prices when each was counted (WO-066).
     #[serde(default)]
@@ -3372,7 +3383,7 @@ mod tests {
                 &expected,
             );
         }
-        assert_eq!(UI_SCHEMA_VERSION, 38);
+        assert_eq!(UI_SCHEMA_VERSION, 39);
     }
 
     /// A batch card's items on the wire (WO-055, v15): each memory's fields
@@ -5013,6 +5024,7 @@ mod tests {
             input_tokens: 1200,
             output_tokens: 300,
             unreported: 1,
+            cached_tokens: 900,
             cost_micro_usd: 4_250,
         };
         pinned(
@@ -5025,6 +5037,7 @@ mod tests {
                         calls: 4,
                         input_tokens: 2400,
                         output_tokens: 600,
+                        cached_tokens: 1800,
                         cost_micro_usd: 8_500,
                         unlisted: true,
                     }],
@@ -5048,16 +5061,16 @@ mod tests {
             &json!({"result": "usage", "usage": {
                 "counted": true,
                 "days": [
-                    {"date": "2026-11-03", "calls": 4, "input_tokens": 1200, "output_tokens": 300, "unreported": 1, "cost_micro_usd": 4_250},
-                    {"date": "2026-11-02", "calls": 0, "input_tokens": 1200, "output_tokens": 300, "unreported": 1, "cost_micro_usd": 4_250},
+                    {"date": "2026-11-03", "calls": 4, "input_tokens": 1200, "output_tokens": 300, "unreported": 1, "cached_tokens": 900, "cost_micro_usd": 4_250},
+                    {"date": "2026-11-02", "calls": 0, "input_tokens": 1200, "output_tokens": 300, "unreported": 1, "cached_tokens": 900, "cost_micro_usd": 4_250},
                 ],
-                "models": [{"model": "qwen3.5:9b", "calls": 4, "input_tokens": 2400, "output_tokens": 600, "cost_micro_usd": 8_500, "unlisted": true}],
+                "models": [{"model": "qwen3.5:9b", "calls": 4, "input_tokens": 2400, "output_tokens": 600, "cached_tokens": 1800, "cost_micro_usd": 8_500, "unlisted": true}],
                 "limits": {"daily_tokens": 500_000, "monthly_spend_micro_usd": 100_000_000},
                 "spent": {"today": 1500, "month": 9000, "month_of": "2026-11", "cost_today_micro_usd": 4_250, "cost_month_micro_usd": 25_000},
                 "prices_of": "2026-12-04",
             }}),
         );
-        // A report from before costs were counted reads as costing nothing.
+        // A report from before costs and the cache were counted reads as none.
         let before = serde_json::from_value::<UsageReport>(json!({
             "counted": true,
             "days": [{"date": "2026-11-03", "calls": 1, "input_tokens": 9, "output_tokens": 1, "unreported": 0}],
@@ -5071,16 +5084,16 @@ mod tests {
                 report
                     .days
                     .iter()
-                    .map(|day| day.cost_micro_usd)
+                    .map(|day| day.cost_micro_usd.saturating_add(day.cached_tokens))
                     .sum::<u64>(),
                 report
                     .models
                     .iter()
-                    .map(|model| (model.cost_micro_usd, model.unlisted))
+                    .map(|model| (model.cost_micro_usd, model.cached_tokens, model.unlisted))
                     .collect::<Vec<_>>(),
             )
         });
-        assert_eq!(before.ok(), Some((String::new(), 0, vec![(0, false)])));
+        assert_eq!(before.ok(), Some((String::new(), 0, vec![(0, 0, false)])));
         pinned(
             &UiAction::SetUsageLimits {
                 limits: UsageLimits {
