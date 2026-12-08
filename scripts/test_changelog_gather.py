@@ -92,7 +92,10 @@ class GatherTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         changed = [line for line in difflib.unified_diff(real.split('\n'), after.split('\n'), lineterm='', n=0)
                    if line[:1] in '+-' and not line.startswith(('+++', '---'))]
-        self.assertEqual(changed, ['+- **A gathered entry.**'])
+        # Just after a release Unreleased has no headings, so its first entry brings one.
+        unreleased = real[real.index('## [Unreleased]'):real.index('## [', real.index('## [Unreleased]') + 1)]
+        heading = [] if '### Fixed' in unreleased else ['+### Fixed']
+        self.assertEqual([line for line in changed if line != '+'], heading + ['+- **A gathered entry.**'])
 
     def test_nothing_to_gather_changes_nothing(self):
         result, after, left = run(CHANGELOG, {})
