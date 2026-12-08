@@ -52,7 +52,7 @@ use serde_json::{Map, Value, json};
 use crate::endpoint::Endpoint;
 use crate::error::Error;
 use crate::provider::{
-    ATTEMPTS, ProviderConfig, check_context_window, loop_error, refused, room_kept, server_failed,
+    ATTEMPTS, ProviderConfig, check_context_window, fits_in, loop_error, refused, server_failed,
     when_ready,
 };
 use crate::redact::Redactor;
@@ -827,22 +827,21 @@ fn parse(reply: &Value) -> Result<(ModelAction, Vec<Value>), Error> {
 }
 
 impl<T: Transport> Model for MessagesProvider<T> {
-    /// Whether the request fits the declared window with [`room_kept`]
-    /// left for the answer, measured as sent. Without a declared window,
-    /// or a request this can't build, it fits.
+    /// Whether the request fits ([`fits_in`]), measured as sent. One this
+    /// can't build does.
+    ///
+    /// A call offered no tools is a run's last, and sends the run's tools
+    /// again, so it's no smaller than the one before: one that's offered
+    /// them leaves room for it (#1060).
     fn fits(&self, messages: &[Message], tools: &[ToolDescription]) -> bool {
-        let Some(window) = self.window else {
-            return true;
-        };
         let Ok(wire) = self
             .request(messages, tools)
             .and_then(|body| to_wire(&body))
         else {
             return true;
         };
-        self.tokens_in(wire.len())
-            .saturating_add(u64::from(room_kept(window)))
-            <= u64::from(window)
+        let goes_on = !tools.is_empty();
+        fits_in(wire.len(), self.tokens_in(wire.len()), self.window, goes_on)
     }
 
     /// Whether the request keeps what's spent within the budget. Without

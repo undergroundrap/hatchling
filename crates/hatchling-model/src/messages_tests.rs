@@ -737,7 +737,26 @@ fn the_budget_counts_cache_reads_and_writes() {
     let mut long = opening();
     long.push(Message::User("x".repeat(3 * 16_384)));
     assert!(!asking.fits(&long, &[]));
+    // With no window declared, up to what the broker forwards.
+    let asking = provider(Scripted::answering(stream(&[], "end_turn", &usage())));
+    assert!(asking.fits(&long, &[]));
+    long.push(Message::User("x".repeat(1 << 20)));
+    assert!(!asking.fits(&long, &[]));
     assert_eq!(input_tokens(&json!({"usage": {"output_tokens": 1}})), None);
+}
+
+/// A run that can't go on has room for its last call, which sends the run's
+/// tools again (#1060).
+#[test]
+fn a_run_with_no_room_to_go_on_has_room_to_answer() {
+    let asking = provider(Scripted::answering(stream(&[], "end_turn", &usage())));
+    let mut history = opening();
+    history.push(Message::User("x".repeat((1 << 20) - 60_000)));
+    assert!(!asking.fits(&history, &[tool("look")]));
+    history.push(Message::Note(String::from("say where you got to")));
+    assert!(asking.fits(&history, &[]));
+    history.push(Message::User("x".repeat(60_000)));
+    assert!(!asking.fits(&history, &[]));
 }
 
 /// No secret the session registered leaves in a request.

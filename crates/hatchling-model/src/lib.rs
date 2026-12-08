@@ -46,8 +46,8 @@ pub use endpoint::{Endpoint, LOCAL_HOST};
 pub use error::Error;
 pub use messages::{MESSAGES_MAX_TOKENS, MessagesProvider};
 pub use provider::{
-    ATTEMPTS, ChatCompletionsProvider, MIN_CONTEXT_WINDOW, ProviderConfig, check_context_window,
-    refused_as_written, refused_key,
+    ATTEMPTS, ChatCompletionsProvider, MAX_REQUEST_BYTES, MIN_CONTEXT_WINDOW, ProviderConfig,
+    check_context_window, refused_as_written, refused_key,
 };
 pub use redact::{REDACTED, Redactor};
 pub use responses::{RESPONSES_MAX_OUTPUT_TOKENS, ResponsesProvider};
