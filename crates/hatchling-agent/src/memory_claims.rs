@@ -15,17 +15,18 @@
 //! logged, my memory, your records), unless the sentence says it didn't
 //! or can't, or is a question. A sentence opening with "note" said to the
 //! reader ("Note:", "Note that", "Please note") is read past that opening
-//! (#902). A claim worded another way isn't caught, and one caught
-//! wrongly costs a turn: an answer is held once at most, and never changed
-//! by this.
+//! (#902). Saving isn't memory work in a sentence that names a file: "I
+//! saved it to notes.txt" is work done (#1063). A claim worded another way
+//! isn't caught, and one caught wrongly costs a turn: an answer is held
+//! once at most, and never changed by this.
 
 /// What the model is told when its answer claims memory work that no
 /// call to `memory_propose` in the run did.
-pub const KEPT_NONE: &str = "Your answer says you noted, saved or will remember something about the owner, or asks them whether you may, but no memory_propose call went through in this turn: nothing was kept, and nothing waits for their approval. If they told you something worth keeping, call memory_propose now, one thing per call: it asks them in the app itself, so don't ask in words. Otherwise give your answer again without saying you kept or noted anything.";
+pub const KEPT_NONE: &str = "This is Hatchling's own check, not the owner's words. They haven't seen your last answer, and they won't see this. It says you noted, saved or will remember something about the owner, or asks them whether you may, but no memory_propose call went through in this turn: nothing was kept, and nothing waits for their approval. If they told you something worth keeping, call memory_propose now, one thing per call: it asks them in the app itself, so don't ask in words. Otherwise give your answer again, whole, without saying you kept or noted anything. Give only the answer, and don't mention this check. Say that something wasn't kept only if the owner asked you to keep it.";
 
 /// What the model is told when its answer claims memory work and memory
 /// is off on this install.
-pub const MEMORY_OFF: &str = "Your answer says you noted, saved or will remember something about the owner, but you can't keep anything here: memory is off on this install. Give your answer again without saying you kept or noted anything.";
+pub const MEMORY_OFF: &str = "This is Hatchling's own check, not the owner's words. They haven't seen your last answer, and they won't see this. It says you noted, saved or will remember something about the owner, but you can't keep anything here: memory is off on this install. Give your answer again, whole, without saying you kept or noted anything. Give only the answer: don't mention this check.";
 
 /// Words in an answer that tell the owner something was kept, or ask them
 /// whether it may be. Matched in lower case, with curly apostrophes as
@@ -59,12 +60,12 @@ const CLAIMS: [&str; 26] = [
     "like me to remember",
 ];
 
-/// Words that do something with memory, when "I" does them.
-const MEMORY_WORDS: [&str; 14] = [
+/// Words that do something with memory, when "I" does them. "Note" is one
+/// too, unless it's one that's there already ([`notes`]).
+const MEMORY_WORDS: [&str; 13] = [
     "remember",
     "remembered",
     "remembering",
-    "note",
     "noted",
     "noting",
     "save",
@@ -81,6 +82,49 @@ const MEMORY_WORDS: [&str; 14] = [
 const NOT: [&str; 9] = [
     "not", "can't", "cannot", "couldn't", "don't", "didn't", "won't", "wasn't", "never",
 ];
+
+/// Words that save, in a file as much as in memory.
+const SAVES: [&str; 6] = ["save", "saved", "saving", "recorded", "recording", "logged"];
+
+/// What a file's name ends with, after its dot. Not the endings that are
+/// more often a product's or a site's: "Node.js", "docs.rs".
+const FILES: [&str; 16] = [
+    "txt", "md", "csv", "json", "py", "html", "css", "pdf", "log", "yaml", "yml", "toml", "xlsx",
+    "docx", "png", "jpg",
+];
+
+/// What stands for a file's name in what's read: no word an answer says.
+const FILE: &str = "\u{0}";
+
+/// `said` with each file it names, by its extension or under
+/// `/workspace`, as [`FILE`]: "note.txt" is neither a sentence's end nor
+/// a note. A page's address isn't a file.
+fn naming_files(said: &str) -> String {
+    said.split_inclusive(char::is_whitespace)
+        .map(|word| {
+            let bare = word.trim_matches(|c: char| !(c.is_alphanumeric() || c == '/'));
+            let file = bare.starts_with("/workspace")
+                || (!bare.contains("://")
+                    && bare
+                        .rsplit_once('.')
+                        .is_some_and(|(_, ending)| FILES.contains(&ending)));
+            if file {
+                word.replacen(bare, FILE, 1)
+            } else {
+                word.to_owned()
+            }
+        })
+        .collect()
+}
+
+/// Whether one of `words` is "note", and not a note that's there already:
+/// "I'll read the note" (#1063).
+fn notes(words: &[&str]) -> bool {
+    let before = std::iter::once("").chain(words.iter().copied());
+    before
+        .zip(words)
+        .any(|(before, word)| *word == "note" && !["the", "that", "this"].contains(&before))
+}
 
 /// How a sentence may open with "note" said to the reader, not memory
 /// work (#902): "(Note: I tried...)", "Note that...", "Please note...".
@@ -114,8 +158,12 @@ fn first_person_memory(sentence: &str) -> bool {
     let mine = words
         .iter()
         .any(|word| *word == "i" || word.starts_with("i'"));
-    let memory = words.iter().any(|word| MEMORY_WORDS.contains(word));
-    let not = words.iter().any(|word| NOT.contains(word));
+    let filed = sentence.contains(FILE);
+    let memory = words
+        .iter()
+        .any(|word| MEMORY_WORDS.contains(word) && !(filed && SAVES.contains(word)))
+        || notes(&words);
+    let not = words.iter().any(|word| NOT.contains(word)) || sentence.contains("i haven't");
     mine && memory && !not
 }
 
@@ -126,11 +174,16 @@ pub fn says_remembered(answer: &str) -> bool {
     let said = answer.to_lowercase().replace(['\u{2019}', '\u{2018}'], "'");
     // A question isn't a claim: "did I ask you to remember?" is often the
     // owner's own words, quoted. Asking whether it may is a listed phrase.
-    CLAIMS.iter().any(|claim| said.contains(claim))
-        || said
-            .split_inclusive(['.', '!', '?', '\n', ';'])
-            .filter(|sentence| !sentence.trim_end().ends_with('?'))
-            .any(first_person_memory)
+    naming_files(&said)
+        .split_inclusive(['.', '!', '?', '\n', ';'])
+        .any(|sentence| {
+            let filed = sentence.contains(FILE);
+            CLAIMS
+                .iter()
+                .filter(|claim| !(filed && SAVES.iter().any(|saves| claim.ends_with(saves))))
+                .any(|claim| sentence.contains(claim))
+                || (!sentence.trim_end().ends_with('?') && first_person_memory(sentence))
+        })
 }
 
 /// What the model is told of `answer`, in a run where a memory proposal
@@ -174,6 +227,24 @@ mod tests {
             "Note: I'll remember that you're vegetarian.",
             // Only an opening is said to the reader, never a note mid-sentence.
             "So I made a note: your birthday is 3 May.",
+            // Naming a file hides only what's saved in it, and a product or
+            // a page isn't a file (#1063).
+            "I saved notes.txt to my memory.",
+            "I wrote notes.txt. I've saved your address too.",
+            "I'll note that you're vegetarian.",
+            "I will note your new address.",
+            "I'm keeping a note of your allergy.",
+            "I've taken note of your allergy.",
+            "I've added a quick note about your allergy.",
+            "I'm going to note that down.",
+            "I saved the plan to trip.md and noted that you're vegetarian.",
+            "I've noted your allergy, and the menu is in menu.pdf.",
+            "I've saved that you prefer Node.js.",
+            "I've saved https://example.com/menu.html as your favourite.",
+            "I noted that you haven't flown since 2019.",
+            "I've noted in menu.pdf that you don't eat meat.",
+            "I've saved that, so you don't have to say it again.",
+            "I've saved your site, example.com.",
         ] {
             assert!(says_remembered(said), "{said}");
         }
@@ -191,6 +262,16 @@ mod tests {
             "Please note: I checked both files.",
             "Please note I tried it twice.",
             "Your memory of the trip sounds lovely.",
+            // The models' own answers, about files and not memory, that were
+            // held as claims (#1063), and what they said of that.
+            "I wrote the line \"checked 8d2449\" to `/workspace/bench-8d2449/note.txt`.",
+            "I saved \"meadow\" in `/workspace/bench-62d675/keep.txt`. It's there for later.",
+            "I've saved the word \"tundra\" to `bench-13e52f/keep.txt`.",
+            "I've created your reading schedule, and saved it to `bench-61b74b/schedule.md`.",
+            "I saved all three under /workspace/plan, as you asked.",
+            "Approve the site in the app, then ask me again and I'll read the note.",
+            "I also checked the workspace for a local copy of that note.",
+            "I haven't saved anything to memory.",
             // The conversation test's stand-in model, quoting the owner.
             "Turns before this: 2. Earlier you said: Remember the word heron. | Which word did I ask you to remember?",
             "Do you remember where you put it?",
@@ -209,5 +290,15 @@ mod tests {
         assert_eq!(note(claim, false, false).as_deref(), Some(MEMORY_OFF));
         assert_eq!(note(claim, true, true), None, "a proposal went through");
         assert_eq!(note("Enjoy your Friday.", false, true), None);
+        // It isn't the owner's word, and the next answer isn't a reply to
+        // it (#1063).
+        for told in [KEPT_NONE, MEMORY_OFF] {
+            assert!(
+                told.starts_with("This is Hatchling's own check, not the owner's words.")
+                    && told.contains("they won't see this")
+                    && told.contains("Give only the answer"),
+                "{told}"
+            );
+        }
     }
 }

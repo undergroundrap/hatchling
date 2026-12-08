@@ -16,7 +16,8 @@ pub struct ToolCall {
     /// The tool's registry name.
     pub name: String,
     /// The arguments, validated against the tool's schema before
-    /// execution.
+    /// execution. A string when the model's weren't JSON, which no schema
+    /// takes (#1062).
     pub arguments: Value,
 }
 
@@ -185,9 +186,13 @@ fn validate_against_schema(tool: &str, schema: &Value, value: &Value) -> Result<
             "unsupported schema type: {schema_type:?} (only 'object' is supported)"
         )));
     }
-    let obj = value
-        .as_object()
-        .ok_or_else(|| invalid(String::from("arguments must be a JSON object")))?;
+    let obj = value.as_object().ok_or_else(|| {
+        invalid(String::from(if value.is_string() {
+            "arguments must be a JSON object, and these are text, or not valid JSON"
+        } else {
+            "arguments must be a JSON object"
+        }))
+    })?;
 
     // Check required fields. A `required` entry that is not an
     // array of strings is outside the supported subset: reject

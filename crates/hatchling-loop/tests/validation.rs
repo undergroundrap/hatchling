@@ -548,7 +548,12 @@ fn non_object_arguments_are_rejected() {
     registry.register(Box::new(TypedTool));
     let err = call(&registry, "typed", json!([1, 2, 3]))
         .expect_err("array arguments must fail an object schema");
-    assert_invalid_contains(&err, "must be a JSON object");
+    assert_invalid_contains(&err, "arguments must be a JSON object");
+    // A string is what the model wrote when it wasn't JSON (#1062).
+    for unread in [json!(""), json!("{\"name\":"), json!("{}")] {
+        let err = call(&registry, "typed", unread).expect_err("text is no object");
+        assert_invalid_contains(&err, "not valid JSON");
+    }
 }
 
 #[test]
