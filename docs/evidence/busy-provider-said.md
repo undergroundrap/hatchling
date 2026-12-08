@@ -50,7 +50,7 @@ Since then, one test's assertion was made stricter (below), and this record was 
 
 Each of 18 guards was broken alone on the gated tree, and 17 were caught by a test: a 429 told as a model that failed, or as thinking refused; the probe, the loop or the run failure naming another; an exit status already taken; a busy server hidden by a run's time or steps, or losing a held answer; another status, request or run said to be busy; a step that stays busy, or isn't said to be; and the owner told of a limit, a model that can't be reached, or a free model, wrongly.
 
-One wasn't: a 429 mid-stream told as a model that failed. A test had asked only that it fail. It now asks that it's told as busy, RECHECK
+One wasn't: a 429 mid-stream told as a model that failed. A test had asked only that it fail. It now asks that it's told as busy, and the break is caught, on the branch with that change: `hatchling-model`'s 138 unit tests pass without the break, and clippy is clean on both toolchains.
 
 ## Mutation
 
@@ -62,4 +62,4 @@ One wasn't: a 429 mid-stream told as a model that failed. A test had asked only 
 | `hatchling-loop` (all its unit tests) | 6 | 3 | 3 |
 | `hatchling-model` (all its unit tests) | 2 | 0 | 2 |
 | `hatchling-agent` (the unit tests of `model` and `error`) | 4 | 1 | 3 |
-| `hatchling-broker` (the unit tests of `run_trail`, `chat_run`, `app_stream` and `serve`) | BROKER |
+| `hatchling-broker` (the unit tests of `run_trail`, `chat_run`, `app_stream` and `serve`) | 14 | 13 | 1 |
