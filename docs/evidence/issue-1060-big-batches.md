@@ -12,7 +12,7 @@ A model can make many calls in one turn. Each result was cut to a quarter of the
 ## What it is
 
 - **A turn's results are cut together.** When the run couldn't even answer with them, the longest are cut to half as much, and half again, until it can go on with its tools. Short ones stay whole. The model reads where each was cut, from how much, and that it was too much with the rest of the turn's.
-- **Never below 1,024 bytes each to go on.** With less of each there's no room left to work in, so the run answers with what it has, cut as far as that takes.
+- **When there's no room for the tools too, however short the results,** the run answers with as much of them as fits.
 - **A request the broker wouldn't forward counts as one with no room**, on all three kinds of model API, whether the window is declared or not. So a long run that reaches 1 MiB wraps up with an answer, where its call used to fail. The bound is 4 KiB short of it, for what's added as a request is sent.
 
 A turn whose results leave room to answer is as it was: nothing is cut that wasn't before.

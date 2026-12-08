@@ -182,11 +182,6 @@ const A_QUARTER: &str = "more than a quarter of the model's context window";
 /// Why a turn's outputs were cut, which together were too much (#1060).
 const TOGETHER: &str = "too much for the model's context with the rest of this turn's results";
 
-/// The least each of a turn's outputs is cut to for the run to go on
-/// (#1060). With less of each, there's no room left to work in: the run
-/// answers with what it has.
-const SHORTEST: usize = 1024;
-
 /// `output`, cut to `cap` bytes when it's longer, saying `why`.
 fn fit(output: &ToolOutput, cap: usize, why: &str) -> ToolOutput {
     match output {
@@ -387,8 +382,7 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
     /// all to less when together they'd leave the run no room even to say
     /// where it got to ([`with_room`](Self::with_room), #1060). The longest
     /// are cut first, to half as much and half again until the run can go
-    /// on; or, when that would leave too little of each, until it can
-    /// answer.
+    /// on; or, when it can't with any of them, until it can answer.
     fn fitted(
         &self,
         model: &dyn Model,
@@ -414,14 +408,14 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
             return results;
         }
         let longest = results.iter().map(length).max().unwrap_or(0);
-        let shorter = |least: usize, tools: &[crate::tool::ToolDescription]| {
+        let shorter = |tools: &[crate::tool::ToolDescription]| {
             std::iter::successors(Some(longest / 2), |cap| Some(cap / 2))
-                .take_while(|cap| *cap >= least)
+                .take_while(|cap| *cap > 0)
                 .map(|cap| cut_to(cap, TOGETHER))
                 .find(|results: &Vec<ToolOutput>| fits(results, tools))
         };
-        shorter(SHORTEST, &self.tools.descriptions())
-            .or_else(|| shorter(1, &[]))
+        shorter(&self.tools.descriptions())
+            .or_else(|| shorter(&[]))
             .unwrap_or(results)
     }
 
@@ -2536,9 +2530,12 @@ mod tests {
         fn fits(&self, messages: &[Message], tools: &[crate::tool::ToolDescription]) -> bool {
             let held: usize = messages
                 .iter()
-                .map(|message| match message {
-                    Message::ToolUse { results, .. } => results.iter().map(length).sum(),
-                    _ => 0,
+                .map(|message| {
+                    if let Message::ToolUse { results, .. } = message {
+                        results.iter().map(length).sum()
+                    } else {
+                        0
+                    }
                 })
                 .sum();
             held <= if tools.is_empty() {
@@ -2592,9 +2589,12 @@ mod tests {
         }
         let result = looped.run(&model, String::from("go"))?;
         assert_eq!(result.answer, "done");
-        let left = result.history.iter().find_map(|message| match message {
-            Message::ToolUse { results, .. } => Some(results.clone()),
-            _ => None,
+        let left = result.history.iter().find_map(|message| {
+            if let Message::ToolUse { results, .. } = message {
+                Some(results.clone())
+            } else {
+                None
+            }
         });
         let offered = model.watched.offered();
         Ok((result.limit, offered, left.unwrap_or_default()))
@@ -2633,26 +2633,24 @@ mod tests {
     fn a_batch_too_big_for_the_context_is_cut_and_the_run_goes_on() {
         let (limit, offered, results) = batch(60_000, 60_000, None, true).unwrap();
         assert_eq!((limit, offered), (None, vec![2, 2]));
-        assert_each(&results, together(2501));
+        assert_each(&results, together(2500));
         // With a window, each is first cut to its quarter: 6,144 bytes.
         let (limit, _, results) = batch(80_000, 80_000, Some(8192), true).unwrap();
         assert_eq!(limit, None);
         assert_each(&results, |text| text.contains("was 10002 bytes, too much"));
-        // No less than 1,024 bytes of each.
-        let (limit, offered, results) = batch(30_000, 30_000, None, true).unwrap();
+        // The run goes on with less where it could only answer with more.
+        let (limit, offered, results) = batch(20_000, 60_000, None, true).unwrap();
         assert_eq!((limit, offered), (None, vec![2, 2]));
-        assert_each(&results, together(1250));
+        assert_each(&results, together(625));
     }
 
-    /// When cutting leaves too little of each to go on with, or no room for
-    /// the tools, the run answers with what it has.
+    /// When there's no room for the tools, however short the results, the
+    /// run answers with as much of them as fits.
     #[test]
     fn a_batch_the_run_cant_go_on_from_still_ends_with_an_answer() {
-        for offered in [0, 20_000] {
-            let (limit, turns, results) = batch(offered, 20_000, None, true).unwrap();
-            assert_eq!((limit, turns), (Some(Limit::Room), vec![2, 0]));
-            assert_each(&results, together(625));
-        }
+        let (limit, turns, results) = batch(0, 20_000, None, true).unwrap();
+        assert_eq!((limit, turns), (Some(Limit::Room), vec![2, 0]));
+        assert_each(&results, together(625));
         // With room left to answer in, nothing is cut.
         let (limit, turns, results) = batch(0, 201_000, None, true).unwrap();
         assert_eq!((limit, turns), (Some(Limit::Room), vec![2, 0]));
