@@ -423,8 +423,9 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
             }
             Ok(ModelAction::ToolCalls(_)) => Err(ended),
             // A model that declined is said as that (WO-066), at a limit
-            // too: asking another way may get an answer.
-            Err(error @ Error::ModelDeclined(_)) => Err(error),
+            // too: asking another way may get an answer. So is one whose
+            // server is busy (#656): asking later may.
+            Err(error @ (Error::ModelDeclined(_) | Error::ModelBusy(_))) => Err(error),
             Err(error) if limit == Limit::Repeats => Err(error),
             Err(error) => {
                 tracing::warn!("the run's last turn at its limit failed: {error}");
@@ -634,13 +635,16 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
     /// others. With a last-step note set ([`with_last_step`](Self::with_last_step)),
     /// such a turn is told the note and offered no tools. If it calls a
     /// tool all the same, nothing is run; if it fails, what the run came
-    /// to is that its steps ran out, whatever went wrong with the turn.
+    /// to is that its steps ran out, whatever went wrong with the turn,
+    /// unless the model declined it or its server is busy. A busy server
+    /// doesn't cost a run the answer it `held` back.
     fn turn(
         &self,
         model: &dyn Model,
         history: &mut Vec<Message>,
         tools: &[crate::tool::ToolDescription],
         last: bool,
+        held: bool,
     ) -> Result<Option<ModelAction>, Error> {
         let Some(note) = self.last_step.as_ref().filter(|_| last) else {
             return model.next_action(history, tools).map(Some);
@@ -649,7 +653,8 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
         match model.next_action(history, &[]) {
             Ok(ModelAction::Text(answer)) => Ok(Some(ModelAction::Text(answer))),
             Ok(ModelAction::ToolCalls(_)) => Ok(None),
-            Err(error @ Error::ModelDeclined(_)) => Err(error),
+            Err(Error::ModelBusy(_)) if held => Ok(None),
+            Err(error @ (Error::ModelDeclined(_) | Error::ModelBusy(_))) => Err(error),
             Err(error) => {
                 tracing::warn!("the run's last step failed, with no step left: {error}");
                 Ok(None)
@@ -737,7 +742,13 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
             {
                 return Self::wrap_up(model, history, note, step + 1, limit);
             }
-            let action = self.turn(model, &mut history, &tool_descriptions, last);
+            let action = self.turn(
+                model,
+                &mut history,
+                &tool_descriptions,
+                last,
+                held.is_some(),
+            );
             step += 1;
             let Some(action) = action? else { break };
             match action {
@@ -1625,6 +1636,17 @@ mod tests {
             .run(&model, String::from("go"))
             .unwrap_err();
         assert!(matches!(error, Error::ModelDeclined(_)), "{error:?}");
+        // And one whose server is busy, as that (#656).
+        let model = Watched::doing(vec![
+            Ok(counts()),
+            Err(Error::ModelBusy(String::from("429"))),
+        ]);
+        let error = Loop::new(&registry, hatchling_prompt::PromptKind::Chat)
+            .with_budget(LoopBudget { max_steps: 2 })
+            .with_last_step(String::from(LAST))
+            .run(&model, String::from("go"))
+            .unwrap_err();
+        assert!(matches!(error, Error::ModelBusy(_)), "{error:?}");
     }
 
     /// A run's first step is never its last in this sense: a run of one
@@ -1903,6 +1925,20 @@ mod tests {
             .run(&model, String::from("go"))
             .unwrap();
         assert_eq!((result.answer.as_str(), result.steps), ("second", 2));
+
+        // A busy server on the last step doesn't cost the run it (#656).
+        let asked = std::cell::Cell::new(0);
+        let model = Watched::doing(vec![
+            Ok(says("first")),
+            Err(Error::ModelBusy(String::from("429"))),
+        ]);
+        let result = Loop::new(&registry, hatchling_prompt::PromptKind::Chat)
+            .with_budget(LoopBudget { max_steps: 2 })
+            .with_last_step(String::from(LAST))
+            .with_unfinished(left_for(u32::MAX, &asked))
+            .run(&model, String::from("go"))
+            .unwrap();
+        assert_eq!((result.answer.as_str(), result.steps), ("first", 2));
 
         // No answer held, and the run fails as it always did.
         let asked = std::cell::Cell::new(0);
@@ -2398,6 +2434,12 @@ mod tests {
             .with_deadline(past, String::from(TIME))
             .run(&model, String::from("go"));
         assert!(matches!(ended, Err(Error::ModelDeclined(_))), "{ended:?}");
+        // One whose server is busy, as that (#656).
+        let model = Watched::doing(vec![Err(Error::ModelBusy(String::from("429")))]);
+        let ended = Loop::new(&registry, hatchling_prompt::PromptKind::Chat)
+            .with_deadline(past, String::from(TIME))
+            .run(&model, String::from("go"));
+        assert!(matches!(ended, Err(Error::ModelBusy(_))), "{ended:?}");
         assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 0);
         let model = cramped(vec![Ok(says("never"))], false);
         let ended = Loop::new(&registry, hatchling_prompt::PromptKind::Chat)

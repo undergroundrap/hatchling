@@ -305,6 +305,7 @@ mod tests {
             tool: None,
             tokens: Some(tokens),
             loading: None,
+            busy: false,
             estimated,
         };
         let bus = Bus::starting_at(1);

@@ -114,6 +114,7 @@ impl AppStream {
                 tokens,
                 loading,
                 estimated: false,
+                busy: false,
             },
         );
         true
@@ -129,6 +130,20 @@ impl AppStream {
             tokens: Some(tokens),
             loading: None,
             estimated: true,
+            busy: false,
+        })
+    }
+
+    /// Tells the app that a chat run's model call was turned away for too
+    /// many requests (#1066), with the tokens its model has written so far,
+    /// when there are any. Whether an app was attached.
+    pub fn busy(&self, tokens: Option<u64>) -> bool {
+        self.event(UiEventBody::AgentStep {
+            tool: None,
+            tokens,
+            loading: None,
+            estimated: false,
+            busy: true,
         })
     }
 

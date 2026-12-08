@@ -351,6 +351,8 @@ test("a run waits on its model from the broker's time of the model's step, not w
     assert.equal(live.waitingSince('main'), null, 'a tool is not the model');
     live.observeStep({ kind: 'agent_step', tool: null, loading: 'gemma4:12b' }, '2026-11-30T18:00:40Z');
     assert.equal(live.waitingSince('main'), null, 'loading is said as loading');
+    live.observeStep({ kind: 'agent_step', tool: null, busy: true }, '2026-11-30T18:00:50Z');
+    assert.equal(live.waitingSince('main'), null, 'busy is said as busy (#1066)');
     live.observeStep({ kind: 'agent_step', tool: null }, '2026-11-30T18:01:00Z');
     live.observe({ author: 'user', chat_id: 'local', message_id: 'm2', text: 'more' });
     assert.equal(live.waitingSince('main'), '2026-11-30T18:01:00Z', "the owner's message ends no wait");

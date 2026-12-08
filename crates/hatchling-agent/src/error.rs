@@ -558,6 +558,11 @@ pub enum Error {
     #[error("the model declined to answer: {0}")]
     ModelDeclined(String),
 
+    /// The model's server has too many requests (HTTP 429), at the
+    /// capability probe or mid-run, however long it was waited for (#656).
+    #[error("the model's server has too many requests: {0}")]
+    ModelBusy(String),
+
     /// The model's reply was cut off at its limit, mid-run: its context
     /// window is too small for the task, or its thinking filled it. Or no
     /// request of the run's would fit the window, so none was sent
@@ -596,6 +601,8 @@ impl Error {
             Some(RunFailure::KeyRefused)
         } else if let Self::ModelDeclined(_) = self {
             Some(RunFailure::ModelDeclined)
+        } else if let Self::ModelBusy(_) = self {
+            Some(RunFailure::ModelBusy)
         } else if let Self::ModelIncapable(_) = self {
             Some(RunFailure::ModelIncapable)
         } else if let Self::ModelSilent(_) = self {
@@ -681,6 +688,7 @@ mod tests {
                 Error::ModelDeclined(String::new()),
                 Some(RunFailure::ModelDeclined),
             ),
+            (Error::ModelBusy(String::new()), Some(RunFailure::ModelBusy)),
             (
                 Error::ModelIncapable(String::new()),
                 Some(RunFailure::ModelIncapable),

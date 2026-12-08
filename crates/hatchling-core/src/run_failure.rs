@@ -47,11 +47,14 @@ pub enum RunFailure {
     /// said so, rather than failing. Rephrasing it, or another model, may
     /// get an answer.
     ModelDeclined,
+    /// The model's server has too many requests (HTTP 429), and still had
+    /// when the run could wait no longer (#656).
+    ModelBusy,
 }
 
 impl RunFailure {
     /// Every failure, in order.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::ModelUnavailable,
         Self::RequestRefused,
         Self::KeyRefused,
@@ -64,6 +67,7 @@ impl RunFailure {
         Self::OutOfTime,
         Self::OutOfTokens,
         Self::ModelDeclined,
+        Self::ModelBusy,
     ];
 
     /// The agent's exit status for it: `sysexits.h` codes that don't
@@ -97,6 +101,8 @@ impl RunFailure {
             // Past the statuses of an answer at a limit, unused by
             // sysexits: the model said no.
             Self::ModelDeclined => 84,
+            // Past them too: the model's server said not now.
+            Self::ModelBusy => 86,
         }
     }
 

@@ -443,6 +443,11 @@ fn probe_error(error: &hatchling_model::Error) -> Error {
             status: Some(status),
             ..
         } if hatchling_model::refused_key(status) => Error::KeyRefused(error.to_string()),
+        // Its server has too many requests (#656).
+        hatchling_model::Error::Transport(TransportError::HttpStatus(429))
+        | hatchling_model::Error::FailedMidStream {
+            status: Some(429), ..
+        } => Error::ModelBusy(error.to_string()),
         // The model declined the probe itself (WO-066).
         hatchling_model::Error::Declined => Error::ModelDeclined(error.to_string()),
         hatchling_model::Error::InvalidEndpoint { .. }
@@ -466,6 +471,7 @@ fn loop_error(error: &hatchling_loop::Error) -> Error {
         hatchling_loop::Error::RequestRefused(_) => Error::RequestRefused(error.to_string()),
         hatchling_loop::Error::KeyRefused(_) => Error::KeyRefused(error.to_string()),
         hatchling_loop::Error::ModelDeclined(_) => Error::ModelDeclined(error.to_string()),
+        hatchling_loop::Error::ModelBusy(_) => Error::ModelBusy(error.to_string()),
         hatchling_loop::Error::ModelCutOff(_) | hatchling_loop::Error::OutOfRoom => {
             Error::ModelCutOff(error.to_string())
         }
