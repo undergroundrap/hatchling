@@ -259,8 +259,8 @@ fn only_what_the_owner_chose_is_forgotten() {
     assert_eq!(choice(&bus), Some(TidyChoice::Forgotten));
     assert_eq!(choice(&cat), Some(TidyChoice::Kept));
     let listed = |config: &Config| {
-        if let KeptResult::Listed { kept } =
-            crate::memory_keep::handle_kept_op(config, &KeptOp::List)
+        if let KeptResult::Listed { kept, .. } =
+            crate::memory_keep::handle_kept_op(config, &KeptOp::List { after: None })
         {
             kept.into_iter().map(|kept| kept.id).collect::<Vec<_>>()
         } else {
@@ -320,7 +320,8 @@ fn a_memory_changed_since_the_card_is_not_forgotten() {
         item.candidates.first().and_then(|c| c.choice),
         Some(TidyChoice::Changed)
     );
-    let KeptResult::Listed { kept } = crate::memory_keep::handle_kept_op(&config, &KeptOp::List)
+    let KeptResult::Listed { kept, .. } =
+        crate::memory_keep::handle_kept_op(&config, &KeptOp::List { after: None })
     else {
         unreachable!("not listed");
     };

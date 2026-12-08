@@ -145,7 +145,8 @@ test("the section says where the owner's words go, and asks before a switch send
     assert.equal(sourceLine({ ...view, switched: true, chosen: 'm' }), 'You chose it; this server was set up with qwen3.5:9b.');
     const away = switchAsk({ endpoint: 'https://openrouter.ai/api/v1', name: 'nemotron' });
     assert.equal(away.title, 'Send your words to openrouter.ai?');
-    assert.match(away.description, /goes to openrouter.ai for nemotron to answer/);
+    assert.match(away.description, /go to openrouter.ai for nemotron to answer/);
+    assert.match(away.description, /what you’ve already said in this conversation/);
     assert.match(away.description, /switch back here any time/);
     const home = switchAsk({ endpoint: 'http://127.0.0.1:11434/v1', name: null });
     assert.equal(home.title, 'Switch to the other model, on this machine?');

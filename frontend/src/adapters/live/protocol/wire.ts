@@ -21,6 +21,10 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             {
                 "const": "not_granted",
                 "type": "string"
+            },
+            {
+                "const": "too_big",
+                "type": "string"
             }
         ]
     },
@@ -2821,6 +2825,12 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
         "oneOf": [
             {
                 "properties": {
+                    "after": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    },
                     "op": {
                         "const": "list",
                         "type": "string"
@@ -2990,6 +3000,12 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                             "$ref": "#/$defs/Kept"
                         },
                         "type": "array"
+                    },
+                    "next": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
                     },
                     "result": {
                         "const": "listed",

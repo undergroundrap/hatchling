@@ -516,9 +516,10 @@ fn now_reads(config: &Config) -> (String, String) {
 
 /// The owner's list: each memory's words, where it came from, its kind.
 fn listed_now(config: &Config) -> Vec<(String, KeptFrom, Option<String>)> {
-    let KeptResult::Listed { kept } =
-        crate::memory_keep::handle_kept_op(config, &hatchling_core::ui::KeptOp::List)
-    else {
+    let KeptResult::Listed { kept, .. } = crate::memory_keep::handle_kept_op(
+        config,
+        &hatchling_core::ui::KeptOp::List { after: None },
+    ) else {
         return Vec::new();
     };
     let mut listed: Vec<_> = kept
@@ -532,9 +533,10 @@ fn listed_now(config: &Config) -> Vec<(String, KeptFrom, Option<String>)> {
 /// When the memory whose words hold `words` was kept, as the owner's list
 /// says.
 fn kept_when(config: &Config, words: &str) -> Option<u64> {
-    let KeptResult::Listed { kept } =
-        crate::memory_keep::handle_kept_op(config, &hatchling_core::ui::KeptOp::List)
-    else {
+    let KeptResult::Listed { kept, .. } = crate::memory_keep::handle_kept_op(
+        config,
+        &hatchling_core::ui::KeptOp::List { after: None },
+    ) else {
         return None;
     };
     kept.iter()

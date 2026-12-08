@@ -33,6 +33,7 @@
 //! owner's word; rejected, its words are refused from then on, as a denied
 //! card's are ([`reviewed`]).
 
+use std::cmp::Reverse;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use hatchling_core::MemoryResult;
@@ -812,7 +813,8 @@ pub fn handle_kept_op(config: &Config, op: &KeptOp) -> KeptResult {
             return KeptResult::Failed;
         }
         KeptOp::Usage => return crate::memory_usage::usage(config),
-        KeptOp::List | KeptOp::Forget { .. } | KeptOp::Confirm { .. } | KeptOp::Document => {}
+        KeptOp::List { .. } | KeptOp::Forget { .. } | KeptOp::Confirm { .. } | KeptOp::Document => {
+        }
     }
     let (principal, store) = match open(config) {
         Ok(opened) => opened,
@@ -832,8 +834,11 @@ pub fn handle_kept_op(config: &Config, op: &KeptOp) -> KeptResult {
         | KeptOp::SetLoop { .. }
         | KeptOp::RunLoop
         | KeptOp::SaveDocument { .. }
-        | KeptOp::Usage
-        | KeptOp::List => list(&store, &principal, now),
+        | KeptOp::Usage => KeptResult::Failed,
+        KeptOp::List { after } => match listed(&store, &principal, now) {
+            Ok(kept) => page(kept, after.as_deref()),
+            Err(failed) => failed,
+        },
         KeptOp::Document => crate::memory_document::document(&store, &principal, now),
         KeptOp::Forget { id } => {
             let Some((scope, id)) = parse_kept_id(id, &principal) else {
@@ -1021,14 +1026,22 @@ pub fn by_loop(run: &str) -> String {
 
 /// Every item a run recalls, from the user and project scopes, the newest
 /// first: each by `<scope>/<id>`.
-pub(crate) fn list(store: &MemoryStore, principal: &MemoryPrincipal, now: u64) -> KeptResult {
+///
+/// # Errors
+///
+/// [`KeptResult::Failed`] when the store can't be read; the log says why.
+pub(crate) fn listed(
+    store: &MemoryStore,
+    principal: &MemoryPrincipal,
+    now: u64,
+) -> Result<Vec<Kept>, KeptResult> {
     let Ok(recall) = RECALL_TAG.parse::<Tag>() else {
-        return KeptResult::Failed;
+        return Err(KeptResult::Failed);
     };
     let mut kept = Vec::new();
     for name in ["user", "project"] {
         let Ok(scope) = crate::memory_ops::bind_scope(name, principal) else {
-            return KeptResult::Failed;
+            return Err(KeptResult::Failed);
         };
         match store.recall_by_tag(principal, &scope, &recall, now) {
             Ok(items) => kept.extend(items.into_iter().map(|item| {
@@ -1037,12 +1050,79 @@ pub(crate) fn list(store: &MemoryStore, principal: &MemoryPrincipal, now: u64) -
             })),
             Err(error) => {
                 tracing::error!(%error, "the owner's memory couldn't be read");
-                return KeptResult::Failed;
+                return Err(KeptResult::Failed);
             }
         }
     }
     kept.sort_by(|a, b| b.kept_at.cmp(&a.kept_at).then_with(|| a.id.cmp(&b.id)));
-    KeptResult::Listed { kept }
+    Ok(kept)
+}
+
+/// The most of the owner's memories one answer holds, in bytes as it's
+/// sent. An answer goes in one frame, with room left in it for the rest of
+/// the answer (#863).
+const PAGE_BYTES: usize = 48 * 1024;
+const _: () = assert!(PAGE_BYTES < hatchling_core::MAX_FRAME_BYTES);
+
+/// The page of `kept` after the one that ended at the mark `after`, or the
+/// first. A mark is a memory's place in the list, `<kept_at>/<id>`, so it
+/// holds when that memory has been forgotten since.
+fn page(kept: Vec<Kept>, after: Option<&str>) -> KeptResult {
+    let from = match after.map(|mark| {
+        let (at, id) = mark.split_once('/')?;
+        Some((Reverse(at.parse::<u64>().ok()?), id))
+    }) {
+        Some(None) => return KeptResult::Failed,
+        Some(from) => from,
+        None => None,
+    };
+    let rest = kept
+        .into_iter()
+        .filter(|each| from.is_none_or(|mark| (Reverse(each.kept_at), each.id.as_str()) > mark));
+    let mut page: Vec<Kept> = Vec::new();
+    let mut bytes: usize = 0;
+    for each in rest {
+        let each = fitted(each);
+        bytes = bytes.saturating_add(sent_bytes(&each));
+        if bytes > PAGE_BYTES {
+            let next = page
+                .last()
+                .map(|last| format!("{}/{}", last.kept_at, last.id));
+            if next.is_some() {
+                return KeptResult::Listed { kept: page, next };
+            }
+        }
+        page.push(each);
+    }
+    KeptResult::Listed {
+        kept: page,
+        next: None,
+    }
+}
+
+/// `kept`, short enough for a page alone: one that isn't loses the memories
+/// it replaced, then the end of its words.
+fn fitted(mut kept: Kept) -> Kept {
+    if sent_bytes(&kept) <= PAGE_BYTES {
+        return kept;
+    }
+    kept.merged.clear();
+    kept.replaces = None;
+    let whole = kept.content.clone();
+    let mut keep = whole.len();
+    while sent_bytes(&kept) > PAGE_BYTES && keep > 0 {
+        keep /= 2;
+        while !whole.is_char_boundary(keep) {
+            keep -= 1;
+        }
+        kept.content = format!("{}\u{2026}", whole.get(..keep).unwrap_or_default());
+    }
+    kept
+}
+
+/// `kept`'s size in an answer, with the comma after it.
+fn sent_bytes(kept: &Kept) -> usize {
+    serde_json::to_vec(kept).map_or(usize::MAX, |sent| sent.len().saturating_add(1))
 }
 
 /// Every item a run recalls, by its listed id, `<scope>/<id>`: what the
@@ -1615,7 +1695,7 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
                 5,
             )
             .unwrap();
-        let listed = listing(handle_kept_op(&config, &KeptOp::List));
+        let listed = listing(handle_kept_op(&config, &KeptOp::List { after: None }));
         let by = |content: &str| {
             listed
                 .iter()
@@ -1696,7 +1776,7 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
         .unwrap();
         let (text, version) = read().unwrap();
         assert_ne!(version, empty_version);
-        let listed = listing(handle_kept_op(&config, &KeptOp::List));
+        let listed = listing(handle_kept_op(&config, &KeptOp::List { after: None }));
         let id_of = |words: &str| {
             listed
                 .iter()
@@ -1757,7 +1837,7 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
                 5,
             )
             .unwrap();
-        let listed = listing(handle_kept_op(&config, &KeptOp::List));
+        let listed = listing(handle_kept_op(&config, &KeptOp::List { after: None }));
         let by = |content: &str| {
             listed
                 .iter()
@@ -1785,7 +1865,7 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
                 .rerecord(&principal, &MemoryScope::User, &id, asked)
                 .unwrap()
         );
-        let listed = listing(handle_kept_op(&config, &KeptOp::List));
+        let listed = listing(handle_kept_op(&config, &KeptOp::List { after: None }));
         let rule = listed
             .iter()
             .find(|kept| kept.content == "Use metric units.")
@@ -1798,7 +1878,7 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
             handle_kept_op(&config, &KeptOp::Confirm { id: rule.id }),
             KeptResult::Confirmed
         );
-        let again = listing(handle_kept_op(&config, &KeptOp::List));
+        let again = listing(handle_kept_op(&config, &KeptOp::List { after: None }));
         let rule = again
             .iter()
             .find(|kept| kept.content == "Use metric units.")
@@ -2046,7 +2126,7 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
             Some("confirm-0")
         );
         // The owner's list shows the correction, not what it replaced.
-        let listed = listing(handle_kept_op(&config, &KeptOp::List));
+        let listed = listing(handle_kept_op(&config, &KeptOp::List { after: None }));
         assert!(
             listed
                 .iter()
@@ -2495,7 +2575,7 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
 
     /// What a listing holds.
     fn listing(result: KeptResult) -> Vec<Kept> {
-        if let KeptResult::Listed { kept } = result {
+        if let KeptResult::Listed { kept, .. } = result {
             Some(kept)
         } else {
             None
@@ -2503,10 +2583,136 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
         .unwrap()
     }
 
+    /// A memory kept at `kept_at`, for a list.
+    fn kept_at(id: &str, kept_at: u64, content: String) -> Kept {
+        Kept {
+            id: String::from(id),
+            content,
+            kept_at,
+            approved: true,
+            from: hatchling_core::ui::KeptFrom::NotRecorded,
+            kept_by: None,
+            kind: None,
+            why: None,
+            how_to_apply: None,
+            absence: false,
+            confirmed_at: None,
+            check_by: None,
+            due: false,
+            replaces: None,
+            merged: Vec::new(),
+            loop_asked: None,
+        }
+    }
+
+    /// The bytes of `result` as the API sends it, in its frame.
+    fn framed(result: KeptResult) -> usize {
+        serde_json::to_vec(&hatchling_core::ui::UiResponse::ActionResult {
+            request_id: String::from("live-command-12345678"),
+            result: hatchling_core::ui::UiActionResult::Memory { outcome: result },
+        })
+        .unwrap()
+        .len()
+    }
+
+    /// #863: a list too long for one answer is read by the page, each page
+    /// in one frame, each memory once and in order.
+    #[test]
+    fn a_long_list_is_read_by_the_page() {
+        let all: Vec<Kept> = (0..300_u64)
+            .map(|n| {
+                // Pairs kept in the same second, told apart by their ids.
+                kept_at(&format!("user/m{n:03}"), 1000 - n / 2, "word ".repeat(100))
+            })
+            .collect();
+        let mut seen = Vec::new();
+        let mut after: Option<String> = None;
+        let mut pages = 0;
+        loop {
+            let KeptResult::Listed { kept, next } = page(all.clone(), after.as_deref()) else {
+                unreachable!("not a list");
+            };
+            assert!(!kept.is_empty());
+            assert!(
+                framed(KeptResult::Listed {
+                    kept: kept.clone(),
+                    next: next.clone()
+                }) <= hatchling_core::MAX_FRAME_BYTES
+            );
+            seen.extend(kept);
+            pages += 1;
+            after = next;
+            if after.is_none() {
+                break;
+            }
+        }
+        assert_eq!(seen, all);
+        assert!((4..8).contains(&pages), "{pages}");
+        // A mark holds when its memory has been forgotten since.
+        let fewer: Vec<Kept> = all
+            .iter()
+            .filter(|k| k.id != "user/m001")
+            .cloned()
+            .collect();
+        let KeptResult::Listed { kept, .. } = page(fewer, Some("1000/user/m001")) else {
+            unreachable!("not a list");
+        };
+        assert_eq!(kept.first().unwrap().id, "user/m002");
+        // A list that fits is one page, and the end of one has nothing after.
+        let few = all.get(..3).unwrap().to_vec();
+        assert_eq!(
+            page(few.clone(), None),
+            KeptResult::Listed {
+                kept: few.clone(),
+                next: None
+            }
+        );
+        assert_eq!(
+            page(few, Some("999/user/m002")),
+            KeptResult::Listed {
+                kept: Vec::new(),
+                next: None
+            }
+        );
+        for mark in ["", "999", "x/user/m002", "-1/user/m002"] {
+            assert_eq!(page(all.clone(), Some(mark)), KeptResult::Failed, "{mark}");
+        }
+    }
+
+    /// #863: a memory too long for an answer alone is listed all the same,
+    /// its words cut, and those after it on the next page.
+    #[test]
+    fn a_memory_too_long_for_an_answer_is_listed_cut() {
+        // Each of its bytes is six as they're sent.
+        let mut long = kept_at("user/long", 20, "\u{1}".repeat(32 * 1024));
+        long.replaces = Some(String::from("old"));
+        long.merged = vec!["m".repeat(60 * 1024)];
+        let short = kept_at("user/short", 10, String::from("Short."));
+        let listed = page(vec![long, short.clone()], None);
+        assert!(framed(listed.clone()) <= hatchling_core::MAX_FRAME_BYTES);
+        let KeptResult::Listed { kept, next } = listed else {
+            unreachable!("not a list");
+        };
+        let cut = kept.first().unwrap();
+        assert_eq!(cut.id, "user/long");
+        assert!(cut.content.len() > 4 * 1024, "{}", cut.content.len());
+        assert!(cut.content.ends_with('\u{2026}'));
+        assert_eq!((cut.replaces.as_ref(), cut.merged.len()), (None, 0));
+        assert_eq!(kept.get(1), Some(&short));
+        assert_eq!(next, None);
+        // Cut between characters, never in one.
+        let wide = kept_at("user/wide", 20, "\u{1F95A}".repeat(8 * 1024 * 2 + 1));
+        assert!(fitted(wide).content.ends_with("\u{1F95A}\u{2026}"));
+        // One with only its merged words too long keeps its own whole.
+        let mut merged = kept_at("user/merged", 20, String::from("Whole."));
+        merged.merged = vec!["m".repeat(60 * 1024)];
+        assert_eq!(fitted(merged).content, "Whole.");
+    }
+
     #[test]
     fn the_owner_lists_and_forgets_what_is_kept() {
         let (config, dir) = config("list", &[MemoryAction::Propose]);
-        assert!(listing(handle_kept_op(&config, &KeptOp::List)).is_empty());
+        assert!(listing(handle_kept_op(&config, &KeptOp::List { after: None })).is_empty());
         keep(
             &config,
             &crate::memory_proposal::Checked::owner("Their cat is Biscuit."),
@@ -2536,7 +2742,7 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
                 15,
             )
             .unwrap();
-        let listed = listing(handle_kept_op(&config, &KeptOp::List));
+        let listed = listing(handle_kept_op(&config, &KeptOp::List { after: None }));
         let seen: Vec<(&str, bool, u64)> = listed
             .iter()
             .map(|kept| (kept.content.as_str(), kept.approved, kept.kept_at))
@@ -2575,7 +2781,10 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
                 "{bad}"
             );
         }
-        assert_eq!(listing(handle_kept_op(&config, &KeptOp::List)).len(), 1);
+        assert_eq!(
+            listing(handle_kept_op(&config, &KeptOp::List { after: None })).len(),
+            1
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2584,10 +2793,16 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
         let (mut config, dir) = config("off-list", &[]);
         let root = config.memory.root.clone();
         config.memory.root = std::path::PathBuf::new();
-        assert_eq!(handle_kept_op(&config, &KeptOp::List), KeptResult::Off);
+        assert_eq!(
+            handle_kept_op(&config, &KeptOp::List { after: None }),
+            KeptResult::Off
+        );
         std::fs::write(&root, "not a directory").unwrap();
         config.memory.root = root;
-        assert_eq!(handle_kept_op(&config, &KeptOp::List), KeptResult::Failed);
+        assert_eq!(
+            handle_kept_op(&config, &KeptOp::List { after: None }),
+            KeptResult::Failed
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

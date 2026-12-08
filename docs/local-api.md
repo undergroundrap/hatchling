@@ -34,7 +34,7 @@ The README's quickstart sets these, along with the broker's own required variabl
 
 - **The socket** is a Unix socket at `HATCHLING_API_SOCKET`. Only its owner (by kernel peer credentials) is admitted.
 - **The caller's grants** are `HATCHLING_API_GRANTS`, as grant labels (below). Each must be one the broker's owner holds; unset means none.
-- **Framing:** every frame is a 4-byte big-endian length, then that many bytes of UTF-8 JSON, at most 64 KiB.
+- **Framing:** every frame is a 4-byte big-endian length, then that many bytes of UTF-8 JSON, at most 64 KiB. An answer too long for one is `refused` as `too_big` instead (v37, #863), and the connection goes on: what was asked may have been done.
 - **Handshake:** send `hello` first. The broker answers `welcome` with its versions, or `incompatible` with a sentence saying which side to update.
 - **After the handshake:**
   - `subscribe` starts the event stream (once per connection);
@@ -177,7 +177,7 @@ The agent's browser can open a site signed in as you, in a browser of that site'
 - **Choosing how hard the model thinks** (v30, WO-063): `set_model_reasoning` with a `reasoning` (`provider-default`, `disabled`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`) makes it how hard the model in use thinks, from the next run on: every run's requests carry it, the capability probe's too. With no `reasoning`, the operator's again. It's answered with `model` as it then stands. The choice is kept for the server and model in use, never another: switching model or server uses that one's own, or the operator's. At most 16 are kept, the earliest chosen going first. Any other value is refused as `bad_request`; with no model set, with scheduling off, or when the broker can't write it, `unavailable`. The owner's alone.
 - **Your goals:** `manage_goals` with `list` (each goal's `id`, `title`, `detail`, `state` (`open`, `achieved` or `abandoned`), `created_at` and `updated_at`, open first), `create` (a one-line `title` and a `detail`), `update` (an open goal's `title` or `detail`) or `close` (with `achieved`: true when reached, false when set aside). A closed goal is kept, and can't be changed or reopened. They're the goals the agent reads, so the app acts as the agent's principal. `off` means the broker keeps no goals (`HATCHLING_GOALS_DIR` unset).
 - **Your memory:** `manage_memory` takes one of eleven ops:
-  - `list`: everything the agent is given from your memory, the newest first. Each item gives its `id`, `content`, `kept_at` and whether you `approved` it, and from v14 (WO-048) its record:
+  - `list`: everything the agent is given from your memory, the newest first, by the page (v37, #863): an answer with a `next` has more after it, read by asking again with that as `after`. One memory too long for an answer has its words cut, ending in an ellipsis. Each item gives its `id`, `content`, `kept_at` and whether you `approved` it, and from v14 (WO-048) its record:
     - `from`: `chat` with its `chat`, `run` for a scheduled run, `approval`, `edit` (v25, WO-059) for one you wrote in your MEMORY file, `loop` (v28, WO-062) for one the memory loop kept or proposed, or `not_recorded` for one kept before records;
     - `kind`, `why` and `how_to_apply`;
     - `absence`;

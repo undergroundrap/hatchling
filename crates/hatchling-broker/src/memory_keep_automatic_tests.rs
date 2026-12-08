@@ -101,7 +101,7 @@ const FIRST: &str = " Memory is now automatic: what you tell the agent about you
 
 /// What the owner's list says is kept.
 fn listed(config: &Config) -> Vec<Kept> {
-    if let KeptResult::Listed { kept } = handle_kept_op(config, &KeptOp::List) {
+    if let KeptResult::Listed { kept, .. } = handle_kept_op(config, &KeptOp::List { after: None }) {
         Some(kept)
     } else {
         None

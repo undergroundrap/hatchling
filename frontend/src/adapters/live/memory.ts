@@ -222,6 +222,8 @@ export class LiveMemory implements MemoryDetailsPort {
     #usage: MemoryUsageView = { kind: 'unread' };
     #document: MemoryDocumentView = { kind: 'unread' };
     #newest: string | null = null;
+    /** How many times the list has been asked for. */
+    #asked = 0;
     readonly #now: () => number;
     #ready = false;
     constructor(client: LiveClient, changed: () => void, nextId: () => string, now: () => number = () => Math.floor(Date.now() / 1000)) {
@@ -371,7 +373,11 @@ export class LiveMemory implements MemoryDetailsPort {
      * stays, said as such (#835); memory off on this install, nothing is.
      */
     async refresh(): Promise<void> {
-        const outcome = await this.#ask({ op: 'list' });
+        const asked = ++this.#asked;
+        const { outcome, all } = await this.#readList();
+        // A later read has begun: it says what's kept now.
+        if (asked !== this.#asked)
+            return;
         if (outcome?.result !== 'listed') {
             const listed = outcome?.result === 'off' ? 'off' : 'failed';
             if (listed === this.#listed)
@@ -386,11 +392,25 @@ export class LiveMemory implements MemoryDetailsPort {
             return;
         }
         this.#listed = 'read';
-        this.#entries = outcome.kept.map(entryOf);
-        this.#details = new Map(outcome.kept.map(kept => [kept.id, detailOf(kept)]));
-        const newest = Math.max(...outcome.kept.map(kept => kept.kept_at));
-        this.#newest = outcome.kept.length === 0 ? null : dayOf(newest);
+        this.#entries = all.map(entryOf);
+        this.#details = new Map(all.map(kept => [kept.id, detailOf(kept)]));
+        this.#newest = all.length === 0 ? null : dayOf(all.reduce((newest, kept) => Math.max(newest, kept.kept_at), 0));
         this.#changed();
+    }
+    /** Every page of what's kept, and the last answer: a list only when every page was read (#863). */
+    async #readList(): Promise<{
+        readonly outcome: KeptResult | undefined;
+        readonly all: readonly Kept[];
+    }> {
+        const all: Kept[] = [];
+        let outcome = await this.#ask({ op: 'list' });
+        while (outcome?.result === 'listed') {
+            all.push(...outcome.kept);
+            if (outcome.next === undefined || outcome.next === null || outcome.kept.length === 0)
+                break;
+            outcome = await this.#ask({ op: 'list', after: outcome.next });
+        }
+        return { outcome, all };
     }
     async forget(id: string): Promise<CommandResult> {
         const outcome = await this.#change({ op: 'forget', id });

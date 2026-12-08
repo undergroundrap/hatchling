@@ -117,7 +117,7 @@ Back to the model on your own machine:
 sudo hatchling-broker use-local --model qwen3.5:9b
 ```
 
-It checks the local server has the model first. The old server stays allowed and set up either way, so after the first switch you needn't run a command again: switch in the app, under **Settings → General → Model**, which asks before your words go to a hosted server. A model you chose in the app's Settings was one on the old server, so it's forgotten.
+It checks the local server has the model first. The old server stays allowed and set up either way, so after the first switch you needn't run a command again: switch in the app, under **Settings → General → Model**, which asks before your words go to a hosted server. Those are your next messages, and the conversation so far and what Hatchling remembers, which every answer is made from: for a conversation that server shouldn't see, start a new one before you switch. A model you chose in the app's Settings was one on the old server, so it's forgotten.
 
 A switch takes effect at the next run, and a run that's started keeps the model it started with. Each run reaches only its own model's server: the other's host is taken out of what it may reach, and so is the key sealed for it, even when the old server stays allowed.
 

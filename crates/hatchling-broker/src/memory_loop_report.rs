@@ -32,7 +32,7 @@ pub fn handle(config: &Config, key: &dyn OpensStores, op: &KeptOp) -> KeptResult
         KeptOp::Loop => Asked::Report,
         KeptOp::SetLoop { on } => Asked::Switch(*on),
         KeptOp::RunLoop => Asked::Now,
-        KeptOp::List
+        KeptOp::List { .. }
         | KeptOp::Confirm { .. }
         | KeptOp::Mode
         | KeptOp::SetMode { .. }
