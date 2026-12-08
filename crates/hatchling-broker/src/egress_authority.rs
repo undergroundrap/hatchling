@@ -89,7 +89,7 @@ use zeroize::Zeroizing;
 use crate::egress_path::{EgressPath, Refusal, RefusalKind};
 use crate::harness_relay::{Relay, RelayCount, Vendor};
 use crate::keeper::Keeper;
-use crate::prices::Told;
+use crate::prices::{Offered, Told};
 use crate::serve::{destination_to_secret_name, egress_tls};
 use crate::usage::{Call, Meter, Refused};
 use crate::web_ops::{FETCH_DEADLINE, SEARCH_KEY};
@@ -166,6 +166,8 @@ enum Request {
     },
     /// Ask `OpenRouter` what the call it made as `id` cost (#1054).
     Cost { id: String },
+    /// Ask `OpenRouter` what `model` costs (#1054).
+    Price { model: String },
     /// Make ready a harness run's relay: `harness` names it, and
     /// `surrogate` is what its cell holds.
     Relay { harness: String, surrogate: String },
@@ -217,6 +219,10 @@ enum Reply {
     /// What `OpenRouter` says a call cost and wrote, two numbers and nothing
     /// else it says of it; `None` when it doesn't say yet (#1054).
     Cost { told: Option<Told> },
+    /// The most `OpenRouter` says a model costs, its prices and the most it
+    /// writes, and nothing else it says of it; `None` when it doesn't say
+    /// (#1054).
+    Price { price: Option<Offered> },
     /// A mint or a request refused, or failed.
     Denied { refusal: Refusal },
     /// What a relay did, and the trouble it had, if any.
@@ -443,6 +449,7 @@ impl Connection {
                 | Reply::Ask { .. }
                 | Reply::Spent { .. }
                 | Reply::Cost { .. }
+                | Reply::Price { .. }
                 | Reply::Progress { .. },
             ) => return Err(String::from(UNAVAILABLE)),
             Err(error) => {
@@ -487,6 +494,7 @@ impl Connection {
             | Reply::Ask { .. }
             | Reply::Spent { .. }
             | Reply::Cost { .. }
+            | Reply::Price { .. }
             | Reply::Progress { .. } => Err(out_of_step()),
         }
     }
@@ -524,6 +532,7 @@ impl Connection {
             | Reply::Ask { .. }
             | Reply::Spent { .. }
             | Reply::Cost { .. }
+            | Reply::Price { .. }
             | Reply::Progress { .. } => Err(out_of_step()),
         }
     }
@@ -570,6 +579,7 @@ impl PendingRelay {
             | Reply::Ask { .. }
             | Reply::Spent { .. }
             | Reply::Cost { .. }
+            | Reply::Price { .. }
             | Reply::Progress { .. } => Err(out_of_step()),
         }
     }
@@ -701,6 +711,7 @@ fn meter_relay(
                 | Reply::Answer { .. }
                 | Reply::Denied { .. }
                 | Reply::Cost { .. }
+                | Reply::Price { .. }
                 | Reply::Progress { .. },
             ) => break failed(out_of_step().to_string()),
             Err(error) => break failed(error.to_string()),
@@ -891,6 +902,7 @@ impl EgressPath for EgressLink {
                 | Reply::Ask { .. }
                 | Reply::Spent { .. }
                 | Reply::Cost { .. }
+                | Reply::Price { .. }
                 | Reply::Progress { .. } => None,
             })
         })?
@@ -945,7 +957,8 @@ impl EgressPath for EgressLink {
                     | Reply::Relayed { .. }
                     | Reply::Ask { .. }
                     | Reply::Spent { .. }
-                    | Reply::Cost { .. } => None,
+                    | Reply::Cost { .. }
+                    | Reply::Price { .. } => None,
                 });
             }
         })?
@@ -967,6 +980,31 @@ impl EgressPath for EgressLink {
                 | Reply::Relayed { .. }
                 | Reply::Ask { .. }
                 | Reply::Spent { .. }
+                | Reply::Price { .. }
+                | Reply::Progress { .. } => None,
+            })
+        })?
+    }
+
+    fn price_of(&self, model: &str) -> Result<Option<Offered>, Refusal> {
+        let request = Request::Price {
+            model: model.to_owned(),
+        };
+        self.exchange(|stream| {
+            send(stream, &request)?;
+            Ok(match receive(stream)? {
+                Reply::Price { price } => Some(Ok(price)),
+                Reply::Denied { refusal } => Some(Err(refusal)),
+                Reply::Results { .. }
+                | Reply::Refused { .. }
+                | Reply::Ready
+                | Reply::Failed { .. }
+                | Reply::Surrogate { .. }
+                | Reply::Answer { .. }
+                | Reply::Relayed { .. }
+                | Reply::Ask { .. }
+                | Reply::Spent { .. }
+                | Reply::Cost { .. }
                 | Reply::Progress { .. } => None,
             })
         })?
@@ -1228,6 +1266,7 @@ fn serve_connection(stream: &UnixStream, shared: &Shared) -> Result<(), Error> {
                 }
             }
             Request::Cost { id } => cost_reply(shared, proxy.as_ref(), &id),
+            Request::Price { model } => price_reply(shared, proxy.as_ref(), &model),
             Request::Relay { harness, surrogate } => {
                 let (reply, ready) = ready_relay(shared, &harness, surrogate);
                 relay = ready.map_or(Relaying::None, Relaying::Ready);
@@ -1487,6 +1526,17 @@ fn cost_reply<P: EgressPath>(shared: &Shared, proxy: Option<&P>, id: &str) -> Re
         .map_or_else(
             |refusal| Reply::Denied { refusal },
             |told| Reply::Cost { told },
+        )
+}
+
+/// What `OpenRouter` says `model` costs, asked through the connection's
+/// proxy, when the operator grants `OpenRouter` to agents.
+fn price_reply<P: EgressPath>(shared: &Shared, proxy: Option<&P>, model: &str) -> Reply {
+    granted(shared, proxy, hatchling_egress::OPENROUTER)
+        .and_then(|proxy| proxy.price_of(model))
+        .map_or_else(
+            |refusal| Reply::Denied { refusal },
+            |price| Reply::Price { price },
         )
 }
 
@@ -2318,9 +2368,9 @@ mod tests {
         served.join().unwrap();
     }
 
-    /// What a call cost is asked over the link, of `OpenRouter` alone, and
-    /// only where the operator grants it; an answer out of step loses the
-    /// link, as any does (#1054).
+    /// What a call cost, and what a model costs, are asked over the link,
+    /// of `OpenRouter` alone, and only where the operator grants it; an
+    /// answer out of step loses the link, as any does (#1054).
     #[test]
     fn a_calls_cost_is_asked_through_the_authority() {
         for (grants, refused) in [
@@ -2338,6 +2388,7 @@ mod tests {
             assert!(denied.reason.contains(refused), "{denied:?}");
             // Refused, not lost.
             assert_eq!(link.cost_of("gen-1").unwrap_err(), denied);
+            assert_eq!(link.price_of("qwen/a").unwrap_err(), denied);
             assert!(asked.lock().unwrap().is_empty(), "a credential was read");
             drop((link, authority));
             served.join().unwrap();
@@ -2363,6 +2414,30 @@ mod tests {
         assert_eq!(link.cost_of("gen-1"), Ok(told));
         assert_eq!(link.cost_of("gen-1"), Ok(None));
         assert_eq!(link.cost_of("gen-1"), Err(Refusal::failed(UNAVAILABLE)));
+        answering.join().unwrap();
+        assert!(link.lost.load(Ordering::SeqCst));
+        let (broker, theirs) = UnixStream::pair().unwrap();
+        let link = link_waiting(broker, Duration::from_secs(10));
+        let price = Some(Offered {
+            read: 1,
+            written: 2,
+            call: 3,
+            most: 4,
+        });
+        let answering = std::thread::spawn(move || {
+            for reply in [
+                Reply::Price { price },
+                Reply::Price { price: None },
+                Reply::Cost { told },
+            ] {
+                let asked = read_frame(&theirs).unwrap();
+                assert_eq!(asked, br#"{"request":"price","model":"qwen/a"}"#);
+                send(&theirs, &reply).unwrap();
+            }
+        });
+        assert_eq!(link.price_of("qwen/a"), Ok(price));
+        assert_eq!(link.price_of("qwen/a"), Ok(None));
+        assert_eq!(link.price_of("qwen/a"), Err(Refusal::failed(UNAVAILABLE)));
         answering.join().unwrap();
         assert!(link.lost.load(Ordering::SeqCst));
     }

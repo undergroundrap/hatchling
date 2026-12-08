@@ -78,11 +78,15 @@ pub const MAX_REQUEST_BYTES: usize = 1024 * 1024; // 1 MiB
 /// asks by.
 pub const GENERATION_ID: &str = "x-generation-id";
 
-/// `OpenRouter`'s API, the one destination [`Proxy::generation`] asks.
+/// `OpenRouter`'s API, the one destination [`Proxy::generation`] and
+/// [`Proxy::offers`] ask.
 pub const OPENROUTER: &str = "openrouter.ai:443";
 
-/// The longest [`Proxy::generation`] may take.
+/// The longest [`Proxy::generation`] may take, or [`Proxy::offers`].
 const GENERATION_TIME: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The longest model's id [`Proxy::offers`] asks about, in bytes.
+const MAX_MODEL_ID: usize = 128;
 
 /// The longest id [`Proxy::generation`] asks about, in bytes.
 const MAX_GENERATION_ID: usize = 128;
@@ -395,7 +399,7 @@ where
     /// Asks `OpenRouter` about the call it made as `id` (#1054): what it
     /// cost, which a reply that ended early doesn't say.
     ///
-    /// The one request the broker makes of its own accord with a
+    /// The one request made of the broker's own accord with a
     /// destination's credential. All of it but `id` is fixed, and `id` is
     /// held to the letters of one, so it can ask nothing else. No cell can
     /// make it, and its answer is for the broker's count alone, never a
@@ -425,6 +429,53 @@ where
                 reason: "a call's cost is asked by its id",
             });
         }
+        let path = format!("/api/v1/generation?id={id}");
+        self.asked(destination, path, true, time)
+    }
+
+    /// Asks `OpenRouter` who offers `model`, and at what price (#1054).
+    ///
+    /// What it answers anyone, so it's asked with no credential. All of it
+    /// but `model` is fixed, and `model` is held to the letters of one.
+    /// Its answer is for the broker's count alone, never a cell.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::PolicyRefused`] when `model` isn't written as one of
+    /// `OpenRouter`'s; [`Error::DestinationDenied`] when `OpenRouter` isn't
+    /// on the allowlist; [`Error::UpstreamFailed`] or
+    /// [`Error::ResponseTooLarge`] when the answer doesn't come, in time or
+    /// at all.
+    pub fn offers(&self, model: &str) -> Result<EgressResponse> {
+        self.offers_at(OPENROUTER, model, GENERATION_TIME)
+    }
+
+    /// [`Proxy::offers`], of the server at `destination`, taking at most
+    /// `time`.
+    fn offers_at(
+        &self,
+        destination: &str,
+        model: &str,
+        time: std::time::Duration,
+    ) -> Result<EgressResponse> {
+        if !is_model_id(model) {
+            return Err(Error::PolicyRefused {
+                reason: "a model's price is asked by its id",
+            });
+        }
+        let path = format!("/api/v1/models/{model}/endpoints");
+        self.asked(destination, path, false, time)
+    }
+
+    /// What the server at `destination` answers a `GET` of `path`, with its
+    /// credential when `keyed`, in at most `time`.
+    fn asked(
+        &self,
+        destination: &str,
+        path: String,
+        keyed: bool,
+        time: std::time::Duration,
+    ) -> Result<EgressResponse> {
         if self.allowlist.local(destination).is_some() {
             return Err(Error::DestinationDenied);
         }
@@ -435,15 +486,18 @@ where
         let request = EgressRequest {
             method: String::from("GET"),
             destination: destination.to_owned(),
-            path: format!("/api/v1/generation?id={id}"),
+            path,
             headers: vec![(String::from("Accept"), String::from("application/json"))],
             body: Vec::new(),
             surrogate_b64: String::new(),
         };
-        // A public source has no credential to ask with.
-        let credential = self
-            .credential_for(&request)?
-            .ok_or(Error::DestinationDenied)?;
+        let credential = if keyed {
+            // A public source has no credential to ask with.
+            let credential = self.credential_for(&request)?;
+            Some(credential.ok_or(Error::DestinationDenied)?)
+        } else {
+            None
+        };
         let cut = crate::Cut::default();
         let (done, ended) = std::sync::mpsc::channel::<()>();
         std::thread::scope(|scope| {
@@ -457,7 +511,7 @@ where
                 &self.tls,
                 pinned,
                 &request,
-                Some(&credential),
+                credential.as_ref().map(|credential| credential.as_slice()),
                 &cut,
                 &|_| {},
             );
@@ -507,6 +561,23 @@ pub(crate) fn is_generation_id(id: &str) -> bool {
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
         })
+}
+
+/// Whether `model` is written as `OpenRouter` writes a model's id: who
+/// made it, a slash and its name, each of letters, digits, hyphens,
+/// underscores and dots, and starting with none of the dots.
+fn is_model_id(model: &str) -> bool {
+    let part = |part: &str| {
+        !part.is_empty()
+            && !part.starts_with('.')
+            && part
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+    };
+    model.len() <= MAX_MODEL_ID
+        && model
+            .split_once('/')
+            .is_some_and(|(maker, name)| part(maker) && part(name))
 }
 
 /// A public source is read, never written: `GET`, with no body.
@@ -769,8 +840,72 @@ mod tests {
         );
     }
 
-    /// A server that doesn't answer what a call cost is let go of in time
-    /// (#1054).
+    /// Who offers a model is asked by its id, with no credential, and
+    /// nothing else is (#1054).
+    #[test]
+    fn who_offers_a_model_is_asked_by_its_id_alone() {
+        use crate::https::tests::{Ending, pki, serve};
+        let pki = pki("localhost");
+        let answer = b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n{\"data\":{}}".to_vec();
+        let (addr, seen) = serve(&pki, answer, Ending::Notify);
+        let destination = format!("localhost:{}", addr.port());
+        let proxy = |entry: &str| {
+            Proxy::new(&format!("{entry}{destination}"), |_: &str| {
+                unreachable!("it takes no credential")
+            })
+            .unwrap()
+            .with_tls(TlsClient::with_operator_bundle(pki.ca_pem.as_bytes()).unwrap())
+        };
+        let time = std::time::Duration::from_secs(10);
+        let allowed = proxy("internal:");
+        let longest = format!("qwen/Qwen_3.5-{}", "a".repeat(114));
+        for model in [
+            "",
+            "qwen",
+            "qwen/",
+            "/qwen",
+            "qwen/a/b",
+            "qwen/..",
+            "../key",
+            "qwen/a?x=b",
+            "qwen/a#b",
+            "qwen/a%2fb",
+            "qwen/a b",
+            "qwen/a:free",
+            "~qwen/a",
+            "qwen/a\r\nX: y",
+            "qwen/\u{e9}",
+            &format!("{longest}a"),
+        ] {
+            assert!(
+                matches!(
+                    allowed.offers_at(&destination, model, time),
+                    Err(Error::PolicyRefused { .. })
+                ),
+                "{model:?}"
+            );
+        }
+        // Not OpenRouter's, unless the operator allows it; nor a server on
+        // this machine.
+        for refused in [
+            allowed.offers("qwen/a"),
+            proxy("local:").offers_at(&destination, "qwen/a", time),
+        ] {
+            assert!(matches!(refused, Err(Error::DestinationDenied)));
+        }
+        let told = allowed.offers_at(&destination, &longest, time).unwrap();
+        assert_eq!(
+            (told.status, told.body.as_slice()),
+            (200, &b"{\"data\":{}}"[..])
+        );
+        let seen = seen.recv().unwrap();
+        let asked = format!("GET /api/v1/models/{longest}/endpoints HTTP/1.1\r\n");
+        assert!(seen.starts_with(&asked), "{seen}");
+        assert!(!seen.to_lowercase().contains("authorization"), "{seen}");
+    }
+
+    /// A server that doesn't answer what a call cost, or who offers a
+    /// model, is let go of in time (#1054).
     #[test]
     fn a_cost_that_isnt_answered_is_let_go() {
         let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -785,8 +920,12 @@ mod tests {
             proxy.generation_at(&destination, "gen-1", time),
             Err(Error::UpstreamFailed)
         ));
+        assert!(matches!(
+            proxy.offers_at(&destination, "qwen/a", time),
+            Err(Error::UpstreamFailed)
+        ));
         let took = began.elapsed();
-        assert!(took >= time && took.as_secs() < 20, "{took:?}");
+        assert!(took >= time * 2 && took.as_secs() < 20, "{took:?}");
     }
 
     /// A reply that echoes the credential in a form the agent would put

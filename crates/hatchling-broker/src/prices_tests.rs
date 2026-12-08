@@ -639,3 +639,207 @@ fn a_million_tokens_costs_at_most_its_dearest_read_and_its_output() {
         );
     }
 }
+
+/// `OpenRouter`'s answer about who offers `qwen/a`: `hosts`.
+fn offers(hosts: &serde_json::Value) -> Option<Offered> {
+    let answer = json!({"data": {"id": "qwen/a", "endpoints": hosts}});
+    offered(answer.to_string().as_bytes(), "qwen/a")
+}
+
+/// Sets `key` of the object at `within` in `host`.
+fn set(host: &mut serde_json::Value, within: &str, key: &str, value: serde_json::Value) {
+    let object = host.pointer_mut(within).unwrap().as_object_mut().unwrap();
+    object.insert(key.to_owned(), value);
+}
+
+/// A model's price on `OpenRouter` is the dearest of each part of it, of
+/// every host it may send a call on to (#1054).
+#[test]
+fn a_models_price_is_its_dearest_hosts() {
+    let one = json!({
+        "pricing": {"prompt": "0.000000065", "completion": "0.00000026", "discount": 0},
+        "max_completion_tokens": 65_536, "context_length": 1_000_000,
+    });
+    let price = Offered {
+        read: 65_000,
+        written: 260_000,
+        call: 0,
+        most: 65_536,
+    };
+    assert_eq!(offers(&json!([one])), Some(price));
+    // The dearer host, part by part; one that doesn't say the most it
+    // writes may write all it holds.
+    let other = json!({
+        "pricing": {"prompt": "0.00000007", "completion": "0.00000014"},
+        "max_completion_tokens": null, "context_length": 131_072,
+    });
+    let dearer = Offered {
+        read: 70_000,
+        most: 131_072,
+        ..price
+    };
+    for hosts in [json!([one, other]), json!([other, one])] {
+        assert_eq!(offers(&hosts), Some(dearer));
+    }
+    // The dearest way a token is read or written, and what a call costs.
+    let with = |part: &str, value: serde_json::Value| {
+        let mut host = one.clone();
+        set(&mut host, "/pricing", part, value);
+        offers(&json!([host]))
+    };
+    for part in [
+        "prompt",
+        "input_cache_read",
+        "input_cache_write",
+        "input_cache_write_1h",
+        "image",
+        "audio",
+        "input_audio_cache",
+    ] {
+        let read = Offered {
+            read: 1_000_000,
+            ..price
+        };
+        assert_eq!(with(part, json!("0.000001")), Some(read), "{part}");
+    }
+    for part in [
+        "completion",
+        "internal_reasoning",
+        "image_output",
+        "audio_output",
+    ] {
+        let written = Offered {
+            written: 1_000_000,
+            ..price
+        };
+        assert_eq!(with(part, json!("0.000001")), Some(written), "{part}");
+    }
+    let called = Offered {
+        call: 1_500,
+        ..price
+    };
+    assert_eq!(with("request", json!("0.0015")), Some(called));
+    // A search isn't one a call may have made.
+    assert_eq!(with("web_search", json!("0.014")), Some(price));
+    // A long prompt's price, or another time of day's.
+    let overrides = json!([
+        {"min_prompt_tokens": 256_000, "prompt": "0.000001", "completion": "0.000002"},
+        {"utc_start": 1, "utc_end": 2, "utc_days": [1], "input_cache_write": "0.000003"},
+    ]);
+    let long = Offered {
+        read: 3_000_000,
+        written: 2_000_000,
+        ..price
+    };
+    assert_eq!(with("overrides", overrides), Some(long));
+    // Before its discount: 0.065 is 35% off 0.1.
+    let whole = Offered {
+        read: 100_000,
+        written: 400_000,
+        ..price
+    };
+    assert_eq!(with("discount", json!(0.35)), Some(whole));
+    // Something new that costs nothing.
+    assert_eq!(with("holograms", json!("0")), Some(price));
+}
+
+/// What isn't every host's price is none: a call is never counted low for
+/// want of one (#1054).
+#[test]
+fn a_price_that_isnt_all_there_is_none() {
+    let one = json!({
+        "pricing": {"prompt": "0.000001", "completion": "0.000002"},
+        "max_completion_tokens": 9,
+    });
+    assert!(offers(&json!([one])).is_some());
+    for host in [
+        json!({}),
+        json!({"pricing": {"prompt": "0.000001", "completion": "0.000002"}}),
+        json!({"pricing": {"prompt": "0.000001"}, "context_length": 9}),
+        json!({"pricing": {"completion": "0.000001"}, "context_length": 9}),
+    ] {
+        assert_eq!(offers(&json!([one, host])), None, "{host}");
+        assert_eq!(offers(&json!([host, one])), None, "{host}");
+    }
+    for (part, value) in [
+        ("prompt", json!("-1")),
+        ("prompt", json!(null)),
+        ("prompt", json!(0.000_001)),
+        ("completion", json!(null)),
+        ("input_cache_write", json!(null)),
+        ("holograms", json!({"each": "0.000001"})),
+        ("prompt", json!("free")),
+        ("prompt", json!("")),
+        ("completion", json!("-0.000001")),
+        ("request", json!("x")),
+        ("holograms", json!("0.000001")),
+        ("holograms", json!("x")),
+        ("discount", json!(1)),
+        ("discount", json!(1.5)),
+        ("discount", json!(-0.1)),
+        ("discount", json!("0.1")),
+        ("overrides", json!({})),
+        ("overrides", json!([1])),
+        ("overrides", json!([{"prompt": "-1"}])),
+        ("overrides", json!([{"holograms": "1"}])),
+    ] {
+        let mut host = one.clone();
+        set(&mut host, "/pricing", part, value.clone());
+        assert_eq!(offers(&json!([host])), None, "{part} {value}");
+    }
+    // A price of nothing may be one it doesn't say; nor does it write
+    // nothing.
+    let free = json!({
+        "pricing": {"prompt": "0", "completion": "0"}, "max_completion_tokens": 9,
+    });
+    assert_eq!(offers(&json!([one, free])), None);
+    let silent = json!({
+        "pricing": {"prompt": "0.000001", "completion": "0"},
+        "max_completion_tokens": 0, "context_length": 7,
+    });
+    assert_eq!(offers(&json!([silent])).map(|price| price.most), Some(7));
+    // One that searches by itself.
+    for (takes, priced) in [
+        (json!(["web_search_options"]), false),
+        (json!(["web_search_options", "tools"]), true),
+        (json!(["tools"]), true),
+        (json!([]), true),
+    ] {
+        let mut host = one.clone();
+        set(&mut host, "", "supported_parameters", takes.clone());
+        assert_eq!(offers(&json!([host])).is_some(), priced, "{takes}");
+    }
+    assert_eq!(offers(&json!([])), None);
+    assert_eq!(offers(&json!({})), None);
+    for answer in ["", "{}", r#"{"data":{"endpoints":[]}}"#] {
+        assert_eq!(offered(answer.as_bytes(), "qwen/a"), None);
+    }
+    // About another model.
+    let other = json!({"data": {"id": "qwen/b", "endpoints": [one]}});
+    assert_eq!(offered(other.to_string().as_bytes(), "qwen/a"), None);
+}
+
+/// What a call costs at a price listed: what it read however it read it,
+/// what it wrote, and the call, rounded up (#1054).
+#[test]
+fn a_call_costs_what_the_price_listed_says() {
+    let price = Offered {
+        read: 3_000_000,
+        written: 500_000,
+        call: 7,
+        most: 1,
+    };
+    let used = Used {
+        input: 100,
+        cache_read: 10,
+        cache_write: 20,
+        cache_write_long: 30,
+        output: 3,
+    };
+    assert_eq!(price.cost(&used), 300 + 2 + 7);
+    let most = Offered {
+        call: u64::MAX,
+        ..price
+    };
+    assert_eq!(most.cost(&used), u64::MAX);
+}

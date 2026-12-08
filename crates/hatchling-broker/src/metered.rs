@@ -25,7 +25,8 @@
 //! - **may be answered by another model:** fallback models (`models`,
 //!   `fallbacks`, `route`) or a preset (`preset`, or a `model` named
 //!   `@preset/…`, or anything else beginning `@`). A call cut short is
-//!   priced at the model it named, which may not be the one billed;
+//!   priced at the model it named, which may not be the one billed. So is
+//!   one that chooses who serves it (`provider`), at what they charge;
 //! - **asks for more than one answer** (`n` other than 1): each is billed,
 //!   and a call cut short is counted as one;
 //! - **is a chat-completions stream that doesn't ask for its usage**
@@ -60,12 +61,13 @@ const NO_USAGE: Refusal =
 const NOT_AN_OBJECT: Refusal = "a paid model call's body must be a JSON object";
 const NOT_CARRIED: Refusal = "a paid model call must carry its whole input: not previous_response_id or conversation, nor an input item, file or audio the provider keeps, by its id";
 
-const ROUTED: Refusal = "a paid model call must name the one model it's priced at: no fallback models (models, fallbacks, route) or preset";
+const ROUTED: Refusal = "a paid model call must name the one model it's priced at: no fallback models (models, fallbacks, route), preset or provider";
 const CHOICES: Refusal = "a paid model call may ask for one answer: n must be 1";
 
 /// The root keys that let another model answer a call than the one it
-/// names: `OpenRouter`'s fallbacks and presets. `null` names none.
-const ROUTING_KEYS: [&str; 4] = ["models", "fallbacks", "route", "preset"];
+/// names, or at another price: `OpenRouter`'s fallbacks, presets and choice
+/// of who serves it. `null` names none.
+const ROUTING_KEYS: [&str; 5] = ["models", "fallbacks", "route", "preset", "provider"];
 
 /// The root keys that name input the provider keeps: a stored response
 /// or conversation, read into the call unseen. `null` names none.
@@ -317,6 +319,8 @@ mod tests {
             ("fallbacks", json!([{"model": "anthropic/claude-opus-5.5"}])),
             ("route", json!("fallback")),
             ("preset", json!("mine")),
+            ("provider", json!({"only": ["x/fast"]})),
+            ("provider", json!({})),
             ("model", json!("@preset/mine")),
             ("model", json!(" @preset/mine:free")),
         ] {
@@ -351,6 +355,7 @@ mod tests {
             ("fallbacks", json!(null)),
             ("route", json!(null)),
             ("preset", json!(null)),
+            ("provider", json!(null)),
             ("n", json!(null)),
             ("n", json!(1)),
             ("model", json!("openai/gpt-6-luna")),
