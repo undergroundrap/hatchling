@@ -733,8 +733,7 @@ pub fn tool_of(request: &SessionRequest) -> Option<ToolUse> {
         // it starts (#1078): reading one, or running one, is. A list that
         // names one still taints (`conversation_taint::listed`).
         SessionRequest::Egress(_)
-        | SessionRequest::Chat(_)
-        | SessionRequest::Skill(SkillOp::List) => return None,
+        | SessionRequest::Chat(_) => return None,
         SessionRequest::Channel(ChannelOp::Send { .. }) => ToolUse::MessageSend,
         SessionRequest::Channel(_) => ToolUse::MessageRead,
         SessionRequest::Memory(MemoryOp::Propose { .. }) => ToolUse::MemoryPropose,
