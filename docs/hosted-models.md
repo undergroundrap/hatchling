@@ -44,7 +44,14 @@ events; the agent still gets the whole reply, scrubbed, when it ends.
 - An error the provider sends as an event, after part of the reply (as
   OpenRouter does when its upstream fails mid-answer), is asked again as a
   server's failure (5xx) is, among the same three tries. One whose `code`
-  says the request was refused (a 4xx, such as 429) isn't.
+  says the request was refused (a 4xx) isn't, unless it's a 429.
+- When the provider has too many requests (429), Hatchling waits and asks
+  again, up to seven times: 2 seconds the first time and up to a minute later,
+  about three minutes in all. If the provider's `Retry-After` says to wait
+  longer, up to two minutes, it waits that long. One that comes as an event,
+  after the answer began, is waited for twice at most, as each such call may be
+  billed. Nothing is waited for in the last 30 seconds of a run's time, nor is
+  a longer `Retry-After`, or an OpenAI account that's out of credit.
 - A stream that ends with neither `[DONE]` nor a finish reason was cut off on
   its way, and is a bad reply, not a short answer.
 - Its usage is read from the stream's last event. A stream that leaves a count

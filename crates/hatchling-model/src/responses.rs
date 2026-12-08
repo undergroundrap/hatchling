@@ -58,7 +58,9 @@ use crate::messages::{
     DEFAULT_EFFORT, Said, Seen, add_to_key, history_key, is_tool_id, made, made_by, retried,
     to_wire,
 };
-use crate::provider::{ATTEMPTS, ProviderConfig, check_context_window, loop_error, room_kept};
+use crate::provider::{
+    ATTEMPTS, ProviderConfig, check_context_window, loop_error, room_kept, when_ready,
+};
 use crate::redact::Redactor;
 use crate::transport::Transport;
 
@@ -452,19 +454,20 @@ impl<T: Transport> ResponsesProvider<T> {
         if let Some(auth) = &self.auth_header {
             headers.push(("authorization", auth.as_str()));
         }
-        let reply = self.transport.post(
-            self.endpoint.destination(),
-            &self.endpoint.responses_path(),
-            &headers,
-            wire,
-        )?;
-        let reply = if is_stream(&reply) {
-            responses_stream::assemble(&reply)?
-        } else {
+        let reply = when_ready(&self.transport, || {
+            let reply = self.transport.post(
+                self.endpoint.destination(),
+                &self.endpoint.responses_path(),
+                &headers,
+                wire,
+            )?;
+            if is_stream(&reply) {
+                return Ok(responses_stream::assemble(&reply)?);
+            }
             serde_json::from_slice(&reply).map_err(|error| Error::BadResponse {
                 reason: format!("response is not JSON: {error}"),
-            })?
-        };
+            })
+        })?;
         if let Some(prompt_tokens) = input_tokens(&reply) {
             // One request is answered at a time: a load and a store don't
             // race.

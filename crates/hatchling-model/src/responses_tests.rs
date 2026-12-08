@@ -94,6 +94,11 @@ impl Transport for Scripted {
             None => Err(TransportError::Failed(String::from("no reply"))),
         }
     }
+
+    /// It waits twice for a request turned away as too many.
+    fn wait(&self, turn: u32) -> bool {
+        turn < 2
+    }
 }
 
 fn config(window: Option<u32>) -> ProviderConfig {
@@ -624,6 +629,31 @@ fn a_failed_server_is_asked_again_and_a_refusal_isnt() {
         Err(LoopError::RequestRefused(_))
     ));
     assert_eq!(refused_mid_stream.transport.seen().len(), 1);
+}
+
+/// A server with too many requests, at once or mid-stream, is waited for
+/// and asked again, for as long as the transport waits (#1066).
+#[test]
+fn a_busy_server_is_waited_for() {
+    let busy = String::from(
+        "event: error\ndata: {\"type\":\"error\",\"code\":\"rate_limit_exceeded\",\"message\":\"busy\"}\n\n",
+    );
+    let served = provider(Scripted::new([
+        Err(429),
+        Ok(busy),
+        Ok(stream(&[message("Hi.")])),
+    ]));
+    let action = served.next_action(&opening(), &[]);
+    assert!(matches!(action, Ok(ModelAction::Text(_))));
+    let asked = served.transport.seen();
+    assert_eq!(asked.len(), 3);
+    let mut bodies: Vec<_> = asked.into_iter().map(|request| request.body).collect();
+    bodies.dedup();
+    assert_eq!(bodies.len(), 1, "asked as it was");
+    let still = provider(Scripted::new([Err(429)]));
+    let failed = still.next_action(&opening(), &[]);
+    assert!(matches!(failed, Err(LoopError::ModelFailed(_))));
+    assert_eq!(still.transport.seen().len(), 3);
 }
 
 /// A reply sent whole, not streamed, is read too, each field it gives as

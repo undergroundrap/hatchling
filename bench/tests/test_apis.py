@@ -385,10 +385,12 @@ class TurnedAway(unittest.TestCase):
 
     def test_it_is_said(self):
         self.assertEqual(self.outcome(429, answer=None, failed="busy")["provider_refused"], 429)
-        # Answered, or stopped by the harness, or asked again and answered.
+        # Still waiting to ask again when its time was up.
+        self.assertEqual(self.outcome(429, answer=None, timed_out=True)["provider_refused"], 429)
+        # Answered, or asked again and answered.
         self.assertIsNone(self.outcome(429)["provider_refused"])
-        self.assertIsNone(self.outcome(429, answer=None, timed_out=True)["provider_refused"])
         self.assertIsNone(self.outcome(200, answer=None, failed="x")["provider_refused"])
+        self.assertIsNone(self.outcome(200, answer=None, timed_out=True)["provider_refused"])
 
     def test_calls_the_broker_held_back_are_counted(self):
         held = {"model_calls": 3, "model_calls_refused": 2}
