@@ -1,3 +1,0 @@
-- **The chat says when a model's provider is busy** ([#656](https://github.com/undergroundrap/hatchling/issues/656), [#1066](https://github.com/undergroundrap/hatchling/issues/1066)). While Hatchling waits for a provider with too many requests, the chat says the model is busy. If the run ends because of it, the chat says that and what you can do. It used to say to check that the model was running.
-
-  **Breaking for hatchling-loop, hatchling-agent and hatchling-core:** `hatchling_loop::Error::ModelBusy`, `hatchling_agent::Error::ModelBusy` and `RunFailure::ModelBusy` (exit status 86) are new variants; `RunFailure::ALL` has thirteen. `UiEventBody::AgentStep` has a new field, `busy` (UI schema 36).

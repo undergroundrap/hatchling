@@ -1,1 +1,0 @@
-- **A busy model provider doesn't end the work at once** ([#1066](https://github.com/undergroundrap/hatchling/issues/1066)). When a provider said it had too many requests, the run ended there, however far it had got. Now Hatchling waits and asks again, for about three minutes, or longer if the provider says to.

@@ -1,1 +1,0 @@
-- **A model may ask for hundreds of things at once** ([#1057](https://github.com/undergroundrap/hatchling/issues/1057)). A streamed reply with more than 64 tool calls (128 from Claude or GPT) was thrown away, and the run ended with advice to check that the model is running. The limit is now 512.
