@@ -1,1 +1,0 @@
-- **Settings shows how much of what your model read came from its cache** (part of [#814](https://github.com/undergroundrap/hatchling/issues/814)): under Usage, for today and for each model, when the model's server says. Providers charge less for it, so a higher share is a cheaper chat.

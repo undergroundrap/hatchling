@@ -6,6 +6,44 @@ Each pull request adds its line under **Unreleased**. When a version is cut, tha
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-09
+
+### In short
+
+Hatchling 0.11 makes cheap and free models work better, and fixes two things that could cost you money or privacy.
+
+**Update if you use a local model and a hosted one, or OpenRouter**
+
+- **A chat with a model on your computer stays there.** If you then switched to a hosted model, the memory loop sent it your earlier local messages. Now it doesn't, unless you allow it on the Memory page.
+- **A stopped call no longer uses up your spend limit.** On OpenRouter, a call you stopped could be counted at up to $283, for a call that cost under a cent. Now Hatchling asks OpenRouter what the model costs.
+
+**Cheap and free models do real work**
+
+- Small slips cheap models make in a tool call no longer cost them a turn, and a run that reads a lot at once goes on instead of ending with no answer.
+- Hatchling works with a server that won't force a tool call, as Meta's own server for Muse Ember won't.
+- We tested again on 0.11 and [published every answer](https://github.com/undergroundrap/hatchling/blob/main/docs/evidence/models/README.md#qwen-and-deepseek-again-on-011). **Meta's Muse Ember 1.1 got all 75 right, for free.** DeepSeek got 74 for 21 cents, and Qwen 73 for 11. All three are Hatchling Ready.
+
+**Cheaper long chats, if your model's server caches**
+
+- The date and time now come after your conversation, so its earlier messages can be read from the model's cache, which providers charge less for. Settings shows the share that was. Our tests are one message long, so they don't show the saving yet.
+
+### Added
+
+- **Settings shows how much of what your model read came from its cache** (part of [#814](https://github.com/undergroundrap/hatchling/issues/814)): under Usage, for today and for each model, when the model's server says. Providers charge less for it, so a higher share is a cheaper chat.
+
+### Changed
+
+- **The slips cheap models make most in a tool call no longer cost them a turn** ([#1073](https://github.com/undergroundrap/hatchling/issues/1073)). Some models give a command as one string, where the tool takes a list, or a new file's text under another tool's name for it. Both were refused, with everything else the model asked for in that turn. Now each runs as what it plainly means. Nothing that decides what a call may reach is guessed: a path is always the model's own. And a long job isn't ended by three slips far apart: 10 turns in a row without one, and those before are forgotten.
+- **A chat's earlier messages can be read from the model's cache** (part of [#814](https://github.com/undergroundrap/hatchling/issues/814)). Providers charge less for the start of a prompt they've just read, and a model on your own machine may skip reading it again. But the date and time, which change every minute, came ahead of the conversation, so each message you sent had the model read the whole chat afresh. Now they come just before your message. (Claude models don't gain from this yet.)
+
+### Fixed
+
+- **Reading a lot at once no longer ends a run with no answer** ([#1060](https://github.com/undergroundrap/hatchling/issues/1060)). When a model asked for many big things in one turn, what came back could be more than its next request may hold (the context window you declared, or 1 MiB), and the run ended there. Now the longest are cut to make room, and the model is told, so it goes on, or answers with what it has. A run that reaches either ends with an answer too, on Anthropic's and OpenAI's own APIs as well.
+- **A dropped call to a cheap model on OpenRouter no longer uses up your spend limit** ([#1054](https://github.com/undergroundrap/hatchling/issues/1054)). Hatchling doesn't have most of OpenRouter's models on its price list, so a call you stopped, or one that never answered, was counted at the dearest price on it: up to $283 for a call that cost under a cent. And while one call was out, a second was refused. Now Hatchling asks OpenRouter what the model costs, and counts and holds the call at the most any of its hosts charges.
+- **A model whose server won't force a tool call no longer fails before it starts** ([#1100](https://github.com/undergroundrap/hatchling/issues/1100)). Hatchling's first check of a model asks for a call to one tool, and Meta's own server for Muse Ember refused that as written, so a run sent there stopped with "refused Hatchling's request as it was sent", blaming thinking. The check now asks again without forcing the call, which no task call sends, and still passes only on a call to its tool. A server on your computer that refuses the check now keeps `max_tokens` and streaming when it takes the check unforced; before, it lost both.
+- **A chat with a local model stays local in the background too** ([#806](https://github.com/undergroundrap/hatchling/issues/806)). The memory loop reads your recent messages with whichever model is chosen when it runs. If you'd chatted with a model on this computer and then switched to a hosted one, it sent the hosted one those messages. Now it sends a hosted model only messages you sent to that server; the rest wait, and the Memory page says how many. You can let it send them all, there.
+- **The security notice for something 0.10.0 fixed is public** ([GHSA-86g7-4vfq-27h7](https://github.com/undergroundrap/hatchling/security/advisories/GHSA-86g7-4vfq-27h7)). Hostile code in a cell could have a model provider fetch a web address, and so send data out: in a `file_data` or `input_audio` field, where the model request policy didn't look for an address, or in either way [#681](https://github.com/undergroundrap/hatchling/issues/681) and [#685](https://github.com/undergroundrap/hatchling/issues/685) closed. If you're on 0.9.0 or older, update.
+
 ## [0.10.0] - 2026-12-08
 
 ### In short
@@ -1126,7 +1164,8 @@ The first public release. [Release notes](https://github.com/undergroundrap/hatc
 
 Published in [the trust boundary](docs/arch/trust-boundary.md#known-limitations), each with a work order and an issue.
 
-[Unreleased]: https://github.com/undergroundrap/hatchling/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/undergroundrap/hatchling/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/undergroundrap/hatchling/releases/tag/v0.11.0
 [0.10.0]: https://github.com/undergroundrap/hatchling/releases/tag/v0.10.0
 [0.9.0]: https://github.com/undergroundrap/hatchling/releases/tag/v0.9.0
 [0.8.0]: https://github.com/undergroundrap/hatchling/releases/tag/v0.8.0

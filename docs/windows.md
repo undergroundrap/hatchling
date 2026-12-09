@@ -9,7 +9,7 @@ Hatchling is Linux software: it needs Linux's kernel to keep your agent's work a
 Windows Setup is unsigned in v0.10. Install the [GitHub CLI](https://cli.github.com/) independently. Download Setup from the [matching release](https://github.com/undergroundrap/hatchling/releases), then run this in PowerShell from the download directory. For other releases, use their exact filename and tag.
 
 ```powershell
-gh attestation verify .\Hatchling-0.10.0-Setup.exe --repo undergroundrap/hatchling --signer-workflow undergroundrap/hatchling/.github/workflows/release.yml --source-ref refs/tags/v0.10.0 --deny-self-hosted-runners
+gh attestation verify .\Hatchling-0.11.0-Setup.exe --repo undergroundrap/hatchling --signer-workflow undergroundrap/hatchling/.github/workflows/release.yml --source-ref refs/tags/v0.11.0 --deny-self-hosted-runners
 ```
 
 **Stop if verification fails.** Run the same file only after the command succeeds. The attestation covers the Setup file and its embedded Room checksum manifest. WSL checks the image, verity tree and expected root against that manifest before it writes the Room admission record.

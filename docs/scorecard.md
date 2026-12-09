@@ -14,7 +14,7 @@ What Hatchling really does on a fresh install, one row at a time.
 | 🚧 | Built, but off by default, or part of it is missing |
 | ❌ | Not there |
 
-**Last checked:** 2026-12-07, ahead of 0.10.0: the rows it changes, from the [evidence](evidence/) of the work that changed them, by an agent on installs made for it. 0.9.0's three rows: 2026-11-22, by an agent on its release candidate. The rest: Windows setup, 2026-11-07, ahead of 0.8.0, by Ocean on the setup and by an agent on the final build. Linux installs are covered by CI, which isn't a person, so their rows wait for someone to do them.
+**Last checked:** 2026-12-09, ahead of 0.11.0, which changes no row's mark: an agent drove its release build on a fresh install, and did again what these rows say of memory, its computer, and files each way. 2026-12-07, ahead of 0.10.0: the rows it changes, from the [evidence](evidence/) of the work that changed them, by an agent on installs made for it. 0.9.0's three rows: 2026-11-22, by an agent on its release candidate. The rest: Windows setup, 2026-11-07, ahead of 0.8.0, by Ocean on the setup and by an agent on the final build. Linux installs are covered by CI, which isn't a person, so their rows wait for someone to do them.
 
 ## Install and vault
 
