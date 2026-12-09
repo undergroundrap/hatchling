@@ -445,13 +445,21 @@ fn local_provider(port: u16) -> ProviderConfig {
     }
 }
 
+/// Whether `seen` is the capability probe: forced or, asked again, not
+/// (#1100).
 fn is_probe(seen: &Seen) -> bool {
-    seen.body.get("tool_choice") == Some(&json!("required"))
-        && seen
-            .body
-            .pointer("/tools/0/function/name")
-            .and_then(Value::as_str)
-            == Some(PROBE_TOOL)
+    seen.body
+        .pointer("/tools/0/function/name")
+        .and_then(Value::as_str)
+        == Some(PROBE_TOOL)
+}
+
+/// What a request carried: the bound, and a forced tool call.
+fn carried(seen: &Seen) -> (bool, bool) {
+    (
+        seen.body.get("max_tokens").is_some(),
+        seen.body.get("tool_choice") == Some(&json!("required")),
+    )
 }
 
 /// WO-009's acceptance test: a 512 KiB request and a 512 KiB answer
@@ -952,12 +960,17 @@ fn a_model_that_does_not_call_tools_is_refused_before_the_task() {
     assert!(seen.iter().all(is_probe));
 }
 
-/// A server that refuses the probe as written, even without its output
-/// bound, is said as refusing the request, not as one that can't be
-/// reached (WO-063): the task never starts.
+/// A server that refuses the probe as written, even unforced and
+/// without its output bound, is said as refusing the request, not as one
+/// that can't be reached (WO-063): the task never starts.
 #[test]
 fn a_server_that_refuses_the_request_is_said_as_refusing_it() {
-    let server = LocalServer::start(vec![refused_reply(), refused_reply()]);
+    let server = LocalServer::start(vec![
+        refused_reply(),
+        refused_reply(),
+        refused_reply(),
+        refused_reply(),
+    ]);
     let broker = local_broker("local-refused", server.port);
     let cell = ready_cell(&broker);
     let error = cell
@@ -971,8 +984,13 @@ fn a_server_that_refuses_the_request_is_said_as_refusing_it() {
     assert!(matches!(error, Error::RequestRefused(_)), "{error:?}");
     assert_eq!(error.run_failure(), Some(RunFailure::RequestRefused));
     let seen = server.seen();
-    assert_eq!(seen.len(), 2, "the probe, then again without its bound");
     assert!(seen.iter().all(is_probe));
+    // Asked again unforced (#1100), then without its bound, forced
+    // again, then both.
+    assert_eq!(
+        seen.iter().map(carried).collect::<Vec<_>>(),
+        [(true, true), (true, false), (false, true), (false, false)]
+    );
 }
 
 /// A server that passes the probe and then refuses a task's request as

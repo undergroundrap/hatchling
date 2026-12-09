@@ -473,7 +473,8 @@ impl<T: Transport> ChatCompletionsProvider<T> {
     }
 
     /// The capability handshake: one short request offering a
-    /// single probe tool, with a tool call required. A model that calls
+    /// single probe tool, with a tool call required (unless its server
+    /// won't take that, below). A model that calls
     /// it can drive the loop; one that answers in text, calls something
     /// else, or answers nothing usable cannot, and is refused here,
     /// before a task, rather than letting the loop run without the tool
@@ -2970,6 +2971,20 @@ B."}),
             carried(&late),
             [(true, true), (true, true), (true, true), (true, false)]
         );
+        // A server's failure between refusals uses up a try, and what was
+        // left out stays out.
+        let failed = Script::of(&[Err(400), Err(500), Ok(&probe)]);
+        scripted(&failed).verify_capabilities().unwrap();
+        assert_eq!(
+            carried(&failed),
+            [(true, true), (true, false), (true, false)]
+        );
+        let spent = Script::of(&[Err(400), Err(500), Err(500), Err(500), Ok(&probe)]);
+        assert!(matches!(
+            scripted(&spent).verify_capabilities(),
+            Err(Error::Transport(TransportError::HttpStatus(500)))
+        ));
+        assert_eq!(carried(&spent).len(), 4);
         // A task's refusal is the failure, said as a refused request
         // (WO-063): the probe is where the bound is tried. Only the
         // stream is let go, once (WO-064); the bound stays.
@@ -3433,8 +3448,21 @@ B."}),
         let script = Script::of(&[Ok(&text_reply("done"))]);
         ask(&scripted(&script).with_bounded(false)).unwrap();
         assert_eq!(asked_streams(&script), [false]);
-        // A local server that refuses the bound at the probe is asked for
-        // no stream after it.
+        // A local server that refuses the bound at the probe (refused
+        // unforced too, then taken forced without it) is asked for no
+        // stream after it.
+        let script = Script::of(&[
+            Err(400),
+            Err(400),
+            Ok(&probe_reply(PROBE_TOOL)),
+            Ok(&text_reply("ok")),
+        ]);
+        let provider = scripted(&script);
+        provider.verify_capabilities().unwrap();
+        ask(&provider).unwrap();
+        assert_eq!(asked_streams(&script), [false, false, false, false]);
+        // One that refuses only the forced call keeps the bound, and the
+        // stream with it (#1100).
         let script = Script::of(&[
             Err(400),
             Ok(&probe_reply(PROBE_TOOL)),
@@ -3443,7 +3471,7 @@ B."}),
         let provider = scripted(&script);
         provider.verify_capabilities().unwrap();
         ask(&provider).unwrap();
-        assert_eq!(asked_streams(&script), [false, false, false]);
+        assert_eq!(asked_streams(&script), [false, false, true]);
     }
 
     /// Asking again without a stream isn't one of a call's tries: a

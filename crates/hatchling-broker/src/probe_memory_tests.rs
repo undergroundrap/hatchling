@@ -87,6 +87,18 @@ fn a_probe_its_model_passed_is_noted_with_its_bound() {
         Some(false),
         "a server that refused max_tokens"
     );
+    // A probe asked again unforced, for a server that won't force a
+    // call (#1100), is a pass all the same.
+    let unforced = model("pass-unforced");
+    let mut body = probe("pass-unforced");
+    body.as_object_mut().unwrap().remove("tool_choice");
+    note(
+        &unforced,
+        &request(&body),
+        &reply(200, &calling(PROBE_TOOL)),
+        100,
+    );
+    assert_eq!(passed(&unforced, 100), Some(true));
     assert_eq!(passed(&model("never-probed"), 100), None);
     let thinking_off = Model::of(
         ENDPOINT,
