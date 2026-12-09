@@ -123,13 +123,16 @@ If the model had started its answer or a tool call when it was cut off,
 the chat says it ran out of room, as when its window fills.
 
 A server that won't take `max_tokens` refuses the request (400 or 422).
-The capability probe is asked once more without it, and if the server
-takes that, no request of that run carries the bound.
+The capability probe is then asked again without forcing a tool call
+(#1100), then without `max_tokens`, forced again, then without both, and
+if the server takes it without `max_tokens`, no request of that run
+carries the bound.
 
 ## The capability probe, once a day
 
 Before a task, a run checks that its model calls tools: one short
-request offering a single tool, with a call required. A model that
+request offering a single tool, with a call required (asked again
+without that if its server won't take it). A model that
 answers in text can't drive the agent, so its run stops there and the
 chat says so.
 

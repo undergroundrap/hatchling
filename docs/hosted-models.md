@@ -1,8 +1,13 @@
 # Using a hosted model
 
 Hatchling uses an OpenAI-compatible chat-completions API through the broker.
-The model must support function calling and `tool_choice: "required"`: the
-agent checks that capability before asking its task. The agent currently sends
+The model must support function calling: the agent checks that capability
+before asking its task, with one short call that offers one tool and asks for
+a call to it (`tool_choice: "required"`). A server that refuses that call as
+written (HTTP 400 or 422) is asked again without forcing the tool call, which
+no task call sends anyway (#1100); then without `max_tokens`, where the agent
+sends it, forced again; then without both. Unforced, the check still passes
+only on a call to its tool. The agent currently sends
 `model`, `messages` and `tools`, plus `reasoning` when thinking is turned off
 ([model thinking mode](model-thinking.md)); it does not send `response_format`.
 
