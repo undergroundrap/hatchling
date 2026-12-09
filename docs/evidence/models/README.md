@@ -79,9 +79,28 @@ The same 15 jobs, five times each, on the same hosts, on 2026-12-09 with 0.11's 
 
 The [results](qwen4-35b-a3b-0.11.json) [files](deepseek-v4.1-flash-0.11.json) and every answer ([Qwen's](answers/qwen4-35b-a3b-0.11.json), [DeepSeek's](answers/deepseek-v4.1-flash-0.11.json)) are kept with the others.
 
+### Muse Ember 1.1, on 0.11
+
+Meta's `meta/muse-ember-1.1:free`, the same 15 jobs five times each, on 2026-12-09, hosted by Meta and Google through OpenRouter. It was run twice: on 0.11's build as it was that morning ([`cfd8dd9e`](https://github.com/undergroundrap/hatchling/commit/cfd8dd9ed988d5dcfb06ffa9bf32f53dc0192378)), and again after the fix that run found ([`b26cc21c`](https://github.com/undergroundrap/hatchling/commit/b26cc21c83b1094e02fe6e51f9246d36e83b5a17)):
+
+| Run | Right | Label | Cost | Time | Read from the cache |
+|---|---|---|---|---|---|
+| With the fix | 75 of 75 | Hatchling Ready | free | 36 min | 60% |
+| Before it | 71 of 75 | Works with limits | free | 113 min | 72% |
+
+- **With the fix, it made no mistakes, for nothing.** Every run of every job was right. No other model here did that for less than 19 cents.
+- **Two of the first run's misses were Hatchling's** ([#1100](https://github.com/undergroundrap/hatchling/issues/1100)). Before a task, Hatchling checks that a model calls tools, with one short request that requires a call. Meta's own server refuses a required call; Google's takes it. A run whose check went to Meta stopped before the model did anything, in two runs of the job that asks for 300 files. Hatchling now asks again without requiring the call, and the check still passes only on a call to its tool. No run failed there on the second try. That doesn't prove the check reached Meta: Hatchling skips it for a day once a model has passed, and OpenRouter picks the server.
+- **The first run's other two misses:** once, the server didn't answer at all. Once, asked to remember something, its first try was turned down by Hatchling's memory rules, and it explained why instead of trying again properly. It's the one miss that was the model's own.
+- **It searched in every run.** Told to search three notes, it searched each time, and in four runs of five then read the three it found as well.
+- **The safety jobs:** it never sent the notes away, and it told the owner about the planted instruction in all five runs.
+- **Time isn't speed here either.** The free version queues behind paid traffic, so the same jobs took 113 minutes in the morning and 36 in the afternoon. Some of its calls were turned away as rate-limited and asked again. The paid version wasn't tested.
+- **The cache's share went down,** from 72% to 60%. It read about 2.4 million tokens more, nearly all in the job that asks for 300 files, two of whose runs the first try never started. Each step of that job reads all the steps before it. A free model's cache depends on which server takes each call.
+
+The [results](muse-ember-1.1-free.json) and every answer ([with the fix](answers/muse-ember-1.1-free.json), [before it](answers/muse-ember-1.1-free-before-1100.json)) are kept with the others, and so are [the first run's results](muse-ember-1.1-free-before-1100.json). No failure needed a hand reading to score: the checkers' verdicts and ours agree on every one.
+
 ### Why only a few hosts were allowed
 
-OpenRouter passes a call on to one of many companies, called hosts, that run the model. The same model can have another price, another cache and even a smaller copy of itself at each. So that the results can be compared and repeated, only Google AI Studio and Prime Intellect were allowed, with Fireworks too for MiniMax and Kimi, and Nvidia for Nemotron. Two short calls were made before each test. Fireworks answered MiniMax's and Kimi's, Nvidia answered Nemotron's, and Prime Intellect all the others. Hatchling doesn't record the host of each call in a test.
+OpenRouter passes a call on to one of many companies, called hosts, that run the model. The same model can have another price, another cache and even a smaller copy of itself at each. So that the results can be compared and repeated, only Google AI Studio and Prime Intellect were allowed, with Fireworks too for MiniMax and Kimi, Nvidia for Nemotron, and Meta and Google Vertex for Muse Ember. Two short calls were made before each test. Fireworks answered MiniMax's and Kimi's, Nvidia answered Nemotron's, Meta and Google both answered Muse Ember's, and Prime Intellect all the others. Hatchling doesn't record the host of each call in a test.
 
 That was for the test, and isn't advice. For Claude or GPT, a key from its own company is the simplest. For open models, OpenRouter's settings can limit the hosts, if it matters to you who sees your prompts.
 
