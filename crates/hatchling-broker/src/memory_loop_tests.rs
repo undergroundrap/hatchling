@@ -146,6 +146,7 @@ fn facts(run: &Run) -> Facts<'_> {
         holds_secret: &no_secret,
         refused: &not_refused,
         curated_before: None,
+        read_before: None,
     }
 }
 
@@ -1391,6 +1392,52 @@ fn what_rests_on_words_from_before_a_curation_waits() {
     );
 }
 
+/// #866: what the owner forgot doesn't come back beside something they
+/// said since. A keep citing a message from before their curation and one
+/// after waits. Before what the loop has read (#806), only one resting
+/// wholly there does: joining an earlier message with a new one is how
+/// most keeps are made.
+#[test]
+fn a_keep_citing_one_message_from_before_a_curation_waits() {
+    let mut said = exchanges();
+    said.push((
+        6,
+        ChatExchange {
+            user: String::from("My dog Rook loves the river walk."),
+            assistant: String::from("Lovely."),
+        },
+    ));
+    let (snapshot, given) = snapshot(&memories(), "c1", &said);
+    let run = Run { snapshot, given };
+    let joined = json!([{"claim": "keep", "kind": "owner",
+    "words": "Pepper is the owner's cat, and their dog Rook loves the river walk.",
+    "cites": [
+        {"handle": "message:c1/4-owner", "quote": "Pepper is a cat."},
+        {"handle": owner_message(6), "quote": "My dog Rook loves the river walk."}
+    ]}]);
+    for (curated_before, read_before, expected) in [
+        (None, None, Verdict::Apply),
+        (Some(5), None, Verdict::Wait(Waits::BeforeCuration)),
+        (Some(4), None, Verdict::Apply),
+        (None, Some(5), Verdict::Apply),
+        (None, Some(7), Verdict::Wait(Waits::BeforeCuration)),
+        (Some(4), Some(7), Verdict::Wait(Waits::BeforeCuration)),
+    ] {
+        let facts = Facts {
+            curated_before,
+            read_before,
+            ..facts(&run)
+        };
+        assert_eq!(
+            judged_with(&joined, &run, &facts)
+                .first()
+                .map(|judged| judged.verdict),
+            Some(expected),
+            "curated before {curated_before:?}, read before {read_before:?}"
+        );
+    }
+}
+
 /// #866: which messages a claim rests on, by their handles' numbers.
 #[test]
 fn a_claim_rests_before_a_curation_only_on_messages_all_before_it() {
@@ -1415,6 +1462,23 @@ fn a_claim_rests_before_a_curation_only_on_messages_all_before_it() {
     assert!(!rests_before(&[], 4));
     // A number that doesn't read is taken as before.
     assert!(rests_before(&[cite("message:chat/x-owner")], 1));
+    // Any one before is enough for what the owner curated.
+    assert!(cites_before(
+        &[cite("message:chat/3-owner"), cite("message:chat/9-owner")],
+        4
+    ));
+    assert!(!cites_before(
+        &[cite("message:chat/4-owner"), cite("memory:user/m1")],
+        4
+    ));
+    assert!(!cites_before(&[], 4));
+    // The agent's replies aren't the owner's words.
+    assert!(!cites_before(
+        &[cite("message:chat/9-owner"), cite("message:chat/1-agent")],
+        4
+    ));
+    assert!(!rests_before(&[cite("message:chat/1-agent")], 4));
+    assert!(cites_before(&[cite("message:chat/x-owner")], 1));
 }
 
 /// Why a keep is, and when it applies, hold no secret either.

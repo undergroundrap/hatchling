@@ -399,7 +399,8 @@ impl MemoryRun<'_, '_> {
             now,
             holds_secret: &holds_secret,
             refused: &refused,
-            curated_before: curated.max(late),
+            curated_before: curated,
+            read_before: late,
         };
         judged(said, &self.snapshot, &facts)
     }

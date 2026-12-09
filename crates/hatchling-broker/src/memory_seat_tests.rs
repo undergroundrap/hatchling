@@ -31,6 +31,7 @@ fn clean_facts(given: &Given) -> Facts<'_> {
         holds_secret: &no_secret,
         refused: &not_refused,
         curated_before: None,
+        read_before: None,
     }
 }
 
@@ -542,6 +543,74 @@ fn what_a_run_passed_over_waits_once_it_ends() {
     crate::memory_apply::keep_state(&config.scheduler, &key, &start).unwrap();
     ending(&config, &key, start).done(&[], false, "background-memory");
     assert_eq!((kept(), held()), ((Some(7), vec![5]), vec![5]));
+}
+
+/// #866 and #806, through the seat: a keep citing exchanges 7 and 9 waits
+/// once the owner curates after 7, and is kept at once when only the
+/// loop's reading has passed 7. An agent's reply it cites as well counts
+/// for neither.
+#[test]
+fn the_seat_tells_a_curation_from_what_the_loop_has_read() {
+    let scratch = crate::api_auth::tests::scratch("seat-two-marks");
+    let mut config = crate::api_auth::tests::owner_config(None);
+    config.vault.root = scratch.0.join("vault");
+    config.memory.root = scratch.0.join("memory");
+    config.scheduler.root = scratch.0.join("schedules");
+    let key = hatchling_vault::MasterKey::generate().unwrap();
+    let said = [
+        (
+            7,
+            ChatExchange {
+                user: String::from("My dog is called Rook."),
+                assistant: String::from("Noted."),
+            },
+        ),
+        (
+            9,
+            ChatExchange {
+                user: String::from("Rook loves the river walk."),
+                assistant: String::from("Lovely."),
+            },
+        ),
+    ];
+    let joined = json!({"claims": [{
+        "claim": "keep",
+        "words": "The owner's dog Rook loves the river walk.",
+        "kind": "owner",
+        "cites": [
+            {"handle": "message:chat/7-owner", "quote": "My dog is called Rook."},
+            {"handle": "message:chat/9-owner", "quote": "Rook loves the river walk."},
+            {"handle": "message:chat/9-agent", "quote": "Lovely."}
+        ],
+    }]});
+    let verdict = |read_to| {
+        let (snapshot, given) = crate::memory_loop::snapshot(&[], CHAT, &said);
+        let run = MemoryRun {
+            state: LoopState {
+                read_to,
+                ..LoopState::default()
+            },
+            snapshot,
+            given,
+            ..ending(&config, &key, LoopState::default())
+        };
+        run.judge_said(&finished(&joined, false), 1_800_000_000)
+            .map(|(judged, _)| judged.first().map(|each| each.verdict))
+            .map_err(|came| came.to_string())
+    };
+    let apply = Ok(Some(crate::memory_loop::Verdict::Apply));
+    let wait = Ok(Some(crate::memory_loop::Verdict::Wait(
+        crate::memory_loop::Waits::BeforeCuration,
+    )));
+    assert_eq!(verdict(None), apply);
+    // Read up to 7: 9 is new, so it's kept.
+    assert_eq!(verdict(Some(7)), apply);
+    // Read up to 9: it rests only on what was read.
+    assert_eq!(verdict(Some(9)), wait);
+    // Curated after 7: what was forgotten may be in it.
+    crate::memory_curated::mark(&config.scheduler.owners(), 8).unwrap();
+    assert_eq!(verdict(None), wait);
+    assert_eq!(verdict(Some(7)), wait);
 }
 
 /// #806: what's read late waits for the owner, as it may be out of date.

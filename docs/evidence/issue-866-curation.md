@@ -15,6 +15,7 @@ The maintainer's decision (2026-11-30): **kept at once only from words the owner
 
 - **A curation** (`memory_curated`) is a forget, or a saved MEMORY file. Either marks the number the conversation's next exchange will have (`ConversationStore::next_number`), which counts every exchange across new conversations. The mark never moves back, and one that can't be read counts every exchange as before it, the strictest reading.
 - **The memory loop:** a keep or correction whose every citation of the owner is to a message before the mark waits on the Memory page (`Waits::BeforeCuration`), and gives its place in the day's keeps back. One citing a message said since is kept as before.
+  - **Since 0.12:** one that cites any of the owner's messages from before the mark waits too, even beside one said since, so what they forgot can't come back with something new. The loop's own read mark (#806) is a separate mark and keeps the rule above.
 - **A chat:** a memory is kept at once only when the owner's message for this turn supports it, read as the loop's support check reads support (#805). Otherwise it waits on the Review page, saying "Asked from something you said before your last message…" (`Heard::Earlier`).
 
 Unchanged: exact-word refusals, the paste and outside-reading rules, and everything outside automatic memory.

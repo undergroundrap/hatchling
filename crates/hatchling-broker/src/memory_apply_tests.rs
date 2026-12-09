@@ -136,6 +136,7 @@ fn judging_curated(
             holds_secret: &|_: &str| false,
             refused: &|_: &crate::memory_proposal::Checked| false,
             curated_before,
+            read_before: None,
         };
         judge(checked, &snapshot, &facts)
     };
