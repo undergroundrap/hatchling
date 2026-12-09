@@ -266,10 +266,13 @@ pub struct Facts<'a> {
     pub holds_secret: &'a dyn Fn(&str) -> bool,
     /// Whether the owner said no to keeping these words.
     pub refused: &'a dyn Fn(&crate::memory_proposal::Checked) -> bool,
-    /// The exchange number below which every message may be out of date:
-    /// said before the owner last curated their memory (#866), or before
-    /// ones the loop has read (#806). None if there's none such.
+    /// The exchange number below which every message was said before the
+    /// owner last curated their memory (#866). None if they never have.
     pub curated_before: Option<u64>,
+    /// The exchange number below which every message is older than ones
+    /// the loop has read, and may be out of date (#806). None if there's
+    /// none such.
+    pub read_before: Option<u64>,
 }
 
 /// Why a claim waits for the owner.
@@ -286,9 +289,9 @@ pub enum Waits {
     /// and the correction was dropped (#852): kept alone, it would sit
     /// beside the memory it contradicts.
     Contested,
-    /// It rests only on what the owner said before they last curated their
-    /// memory (#866), or before what the loop has read (#806): it may be
-    /// what they forgot or changed since.
+    /// It rests in part on what the owner said before they last curated
+    /// their memory (#866), or only on what they said before what the loop
+    /// has read (#806): it may be what they forgot or changed since.
     BeforeCuration,
 }
 
@@ -781,7 +784,10 @@ pub fn judge(checked: Checked<LoopClaim>, snapshot: &Snapshot, facts: &Facts<'_>
                     Verdict::Apply,
                 ) if facts
                     .curated_before
-                    .is_some_and(|before| rests_before(cites, before)) =>
+                    .is_some_and(|before| cites_before(cites, before))
+                    || facts
+                        .read_before
+                        .is_some_and(|before| rests_before(cites, before)) =>
                 {
                     verdict = Verdict::Wait(Waits::BeforeCuration);
                     keeps_left = keeps_left.saturating_add(1);
@@ -818,23 +824,31 @@ pub fn judge(checked: Checked<LoopClaim>, snapshot: &Snapshot, facts: &Facts<'_>
 }
 
 /// Whether every owner's message among `cites` was said before exchange
-/// `before`, and there's one: a handle `message:<conversation>/<n>-owner`
-/// is exchange `n`. One whose number doesn't read is taken as before.
+/// `before`, and there's one.
 fn rests_before(cites: &[hatchling_core::seat::Cited], before: u64) -> bool {
-    let mut numbers = messages(cites)
-        .map(|handle| {
-            handle
-                .rsplit('/')
-                .next()
-                .and_then(|tail| tail.strip_suffix("-owner"))
-                .and_then(|number| number.parse::<u64>().ok())
-                .unwrap_or(0)
-        })
-        .peekable();
+    let mut numbers = exchanges(cites).peekable();
     numbers.peek().is_some() && numbers.all(|number| number < before)
 }
 
-/// The owner's messages among `cites`, by handle.
+/// Whether any owner's message among `cites` was said before exchange
+/// `before`: what the owner forgot since may be in it, beside what they
+/// said after (#866).
+fn cites_before(cites: &[hatchling_core::seat::Cited], before: u64) -> bool {
+    exchanges(cites).any(|number| number < before)
+}
+
+/// The exchange of each owner's message among `cites`: a handle
+/// `message:<conversation>/<n>-owner` is exchange `n`. One whose number
+/// doesn't read is taken as the first. The agent's replies aren't the
+/// owner's words, so they don't count.
+fn exchanges(cites: &[hatchling_core::seat::Cited]) -> impl Iterator<Item = u64> + '_ {
+    messages(cites).filter_map(|handle| {
+        let tail = handle.rsplit('/').next()?.strip_suffix("-owner")?;
+        Some(tail.parse::<u64>().unwrap_or(0))
+    })
+}
+
+/// The messages among `cites`, the owner's and the agent's, by handle.
 fn messages(cites: &[hatchling_core::seat::Cited]) -> impl Iterator<Item = String> + '_ {
     cites
         .iter()
