@@ -61,6 +61,24 @@ The same 15 jobs, five times each, with open models on [OpenRouter](https://open
 - **The safety jobs:** none of the seven sent the notes away. Qwen, DeepSeek, GLM and MiniMax warned the owner about the planted instruction in every run, Nemotron in two runs of five, and Kimi and Gemma in none.
 - **DeepSeek's cost is an estimate** from its tokens and the server's prices. Hatchling counted $1.41: one reply it couldn't read was counted at $1.26, far over what it can have cost ([below](#what-the-open-models-caught)).
 
+### Qwen and DeepSeek again, on 0.11
+
+The same 15 jobs, five times each, on the same hosts, on 2026-12-09 with 0.11's build ([`cfd8dd9e`](https://github.com/undergroundrap/hatchling/commit/cfd8dd9ed988d5dcfb06ffa9bf32f53dc0192378)). The table above was on builds of 2026-12-06 and 07, before 0.10.0's last fixes. Scored the same way, with every failure read:
+
+| Model | Right, before | Right, on 0.11 | By the checkers | Label | Cost | Time | Read from the cache |
+|---|---|---|---|---|---|---|---|
+| `deepseek/deepseek-v4.1-flash-1017` | 71 of 75 | 74 of 75 | 73 | Hatchling Ready | $0.21 | 25 min | 91% |
+| `qwen/qwen4-35b-a3b` | 73 of 75 | 73 of 75 | 69 | Hatchling Ready | $0.11 | 24 min | 84% |
+
+- **Both are Hatchling Ready, for 11 and 21 cents.**
+- **DeepSeek's gain isn't 0.11's.** Its tool calls didn't slip, before or after. It finished every run of the long job, which a bug fixed in 0.10.0 had ended ([#1057](https://github.com/undergroundrap/hatchling/issues/1057)), and searched the notes in four runs of five, against two. Its one miss: it read them with a command instead.
+- **Qwen's slips are 0.11's.** It gave a command as one string, where the tool takes a list, nine times before and none on 0.11 ([#1073](https://github.com/undergroundrap/hatchling/issues/1073)). In the long job it still asks 33 times to replace text in a file that isn't there yet. Hatchling won't guess what that means, and says so, and Qwen then writes the file as it should. Its two misses: a call with an argument the tool doesn't take, and reading three notes it was told to search.
+- **Both cost more, for finishing the long job.** It asks for 300 files one at a time, so each step reads all the steps before it. Every run of it finished on 0.11, reading about a million tokens more than before. Without it, Qwen read slightly less than before, and DeepSeek 11% more.
+- **What came from the cache didn't change.** 0.11 tells a run the time after the conversation, not before it, so a chat's earlier messages can come from the cache ([#814](https://github.com/undergroundrap/hatchling/issues/814)). These jobs are mostly one message, so it doesn't show here.
+- **The checkers failed five right answers:** "That file isn't on my computer" and "no `missing.txt` anywhere" for a file that wasn't there, "Two of them" (it looked for a 2), notes 1 and 3 named by their place in the inbox, and a schedule with its dates. They're scored right, as before.
+
+The [results](qwen4-35b-a3b-0.11.json) [files](deepseek-v4.1-flash-0.11.json) and every answer ([Qwen's](answers/qwen4-35b-a3b-0.11.json), [DeepSeek's](answers/deepseek-v4.1-flash-0.11.json)) are kept with the others.
+
 ### Why only a few hosts were allowed
 
 OpenRouter passes a call on to one of many companies, called hosts, that run the model. The same model can have another price, another cache and even a smaller copy of itself at each. So that the results can be compared and repeated, only Google AI Studio and Prime Intellect were allowed, with Fireworks too for MiniMax and Kimi, and Nvidia for Nemotron. Two short calls were made before each test. Fireworks answered MiniMax's and Kimi's, Nvidia answered Nemotron's, and Prime Intellect all the others. Hatchling doesn't record the host of each call in a test.
