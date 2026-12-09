@@ -481,9 +481,14 @@ impl<T: Transport> ChatCompletionsProvider<T> {
     /// model swapped behind the endpoint is caught at the next one.
     ///
     /// An endpoint that refuses the probe as written (400 or 422) is
-    /// asked again without `max_tokens`, among the probe's tries, and
-    /// if it takes that, no request of this provider's carries the bound:
-    /// a server that won't take the field still serves.
+    /// asked again leaving out what it may not take, using up no try:
+    /// first the forced tool call alone, which no task request sends, so
+    /// leaving it out changes nothing after the probe (#1100); then
+    /// `max_tokens`, forced again; then both. If it takes the probe
+    /// without the bound, no request of this provider's carries it: a
+    /// server that won't take the field still serves. Refused with both
+    /// left out, that is the failure. Unforced, the probe still passes
+    /// only on a call to its tool.
     ///
     /// # Errors
     ///
@@ -492,16 +497,27 @@ impl<T: Transport> ChatCompletionsProvider<T> {
     /// refuses the probe, or its server fails on it every time.
     pub fn verify_capabilities(&self) -> Result<(), Error> {
         let mut refusal = String::new();
+        let mut forced = true;
         for attempt in 1..=ATTEMPTS {
-            let reply = match self.post(&self.probe_body()) {
-                // It refused the probe as written: asked again without
-                // the bound, once.
-                Err(Error::Transport(TransportError::HttpStatus(status)))
-                    if refused_as_written(status) && self.bounded() && attempt < ATTEMPTS =>
-                {
-                    self.bounded.store(false, Ordering::Relaxed);
-                    continue;
+            // Each refusal leaves out more than the one before (forced
+            // and bounded, then bounded, then forced, then neither), so
+            // this ends.
+            let reply = loop {
+                match self.post(&self.probe_body(forced)) {
+                    Err(Error::Transport(TransportError::HttpStatus(status)))
+                        if refused_as_written(status) && (forced || self.bounded()) =>
+                    {
+                        if forced {
+                            forced = false;
+                        } else {
+                            self.bounded.store(false, Ordering::Relaxed);
+                            forced = true;
+                        }
+                    }
+                    reply => break reply,
                 }
+            };
+            let reply = match reply {
                 // Its server failed on the probe: asked again, unless
                 // this was the last try, and then that is the failure.
                 Err(Error::Transport(TransportError::HttpStatus(status)))
@@ -541,8 +557,9 @@ impl<T: Transport> ChatCompletionsProvider<T> {
     }
 
     /// The probe request: the probe instruction, the one probe tool,
-    /// and a tool call required, bounded as a task's requests are.
-    fn probe_body(&self) -> Value {
+    /// a tool call required when `forced`, bounded as a task's requests
+    /// are.
+    fn probe_body(&self, forced: bool) -> Value {
         let mut body = json!({
             "model": self.model,
             "messages": [{"role": "user", "content": PROBE_INSTRUCTION}],
@@ -558,9 +575,11 @@ impl<T: Transport> ChatCompletionsProvider<T> {
                     },
                 }
             }],
-            "tool_choice": "required",
         });
         if let Some(fields) = body.as_object_mut() {
+            if forced {
+                fields.insert(String::from("tool_choice"), Value::from("required"));
+            }
             self.bound(fields);
             self.tiered(fields);
         }
@@ -2170,7 +2189,7 @@ B."}),
         for probe in [true, false] {
             let original = provider(Canned::ok(&text_reply("done")));
             let body = if probe {
-                original.probe_body()
+                original.probe_body(true)
             } else {
                 original
                     .request_body(&[Message::User(String::from("hello"))], &no_tools())
@@ -2883,42 +2902,74 @@ B."}),
         }
     }
 
-    /// An endpoint that refuses the probe with the bound, as written, is
-    /// asked again without it; taken so, no request carries it after.
-    /// Refused again, that is the failure. Once only, and never on the
-    /// probe's last try.
+    /// What each request of `transport` carried: the bound, and a
+    /// forced tool call.
+    fn carried(transport: &Script) -> Vec<(bool, bool)> {
+        transport
+            .bodies
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|body| {
+                (
+                    body.get("max_tokens").is_some(),
+                    body.get("tool_choice") == Some(&json!("required")),
+                )
+            })
+            .collect()
+    }
+
+    /// An endpoint that refuses the probe as written is asked again
+    /// leaving out the forced call alone (#1100), then the bound, forced
+    /// again, then both, using up no try. Taken without the bound, no
+    /// request carries it after; taken unforced, the bound stays. Refused
+    /// with both left out, that is the failure.
     #[test]
     fn an_endpoint_that_refuses_the_bound_is_asked_without_it() {
         let probe = probe_reply(PROBE_TOOL);
-        let bounds = |transport: &Script| -> Vec<bool> {
-            transport
-                .bodies
-                .lock()
-                .unwrap()
-                .iter()
-                .map(|body| body.get("max_tokens").is_some())
-                .collect()
-        };
         for status in [400, 422] {
-            let transport = Script::of(&[Err(status), Ok(&probe), Ok(SAID)]);
-            let provider = scripted(&transport);
+            // It won't force a call (#1100): the bound stays.
+            let unforced = Script::of(&[Err(status), Ok(&probe), Ok(SAID)]);
+            let provider = scripted(&unforced);
             provider.verify_capabilities().unwrap();
             assert!(ask(&provider).is_ok());
-            assert_eq!(bounds(&transport), [true, false, false], "{status}");
+            assert_eq!(
+                carried(&unforced),
+                [(true, true), (true, false), (true, false)],
+                "{status}"
+            );
+            // It won't take the bound: forced again, without it.
+            let unbounded = Script::of(&[Err(status), Err(status), Ok(&probe), Ok(SAID)]);
+            let provider = scripted(&unbounded);
+            provider.verify_capabilities().unwrap();
+            assert!(ask(&provider).is_ok());
+            assert_eq!(
+                carried(&unbounded),
+                [(true, true), (true, false), (false, true), (false, false)],
+                "{status}"
+            );
         }
-        let again = Script::of(&[Err(400), Err(400), Ok(&probe)]);
+        // It takes neither.
+        let neither = Script::of(&[Err(400), Err(400), Err(400), Ok(&probe)]);
+        scripted(&neither).verify_capabilities().unwrap();
+        assert_eq!(
+            carried(&neither),
+            [(true, true), (true, false), (false, true), (false, false)]
+        );
+        // Refused with both left out: that is the failure.
+        let again = Script::of(&[Err(400), Err(400), Err(400), Err(400), Ok(&probe)]);
         assert!(matches!(
             scripted(&again).verify_capabilities(),
             Err(Error::Transport(TransportError::HttpStatus(400)))
         ));
-        assert_eq!(bounds(&again), [true, false]);
-        // Its last try isn't spent: there's none after it.
+        assert_eq!(carried(&again).len(), 4);
+        // A refusal uses up no try: on the last, it's still asked again.
         let late = Script::of(&[Err(500), Err(500), Err(400), Ok(&probe)]);
-        assert!(matches!(
-            scripted(&late).verify_capabilities(),
-            Err(Error::Transport(TransportError::HttpStatus(400)))
-        ));
-        assert_eq!(bounds(&late), [true, true, true]);
+        scripted(&late).verify_capabilities().unwrap();
+        assert_eq!(
+            carried(&late),
+            [(true, true), (true, true), (true, true), (true, false)]
+        );
         // A task's refusal is the failure, said as a refused request
         // (WO-063): the probe is where the bound is tried. Only the
         // stream is let go, once (WO-064); the bound stays.
@@ -2927,7 +2978,34 @@ B."}),
             ask(&scripted(&task)),
             Err(LoopError::RequestRefused(reason)) if reason.contains("400")
         ));
-        assert_eq!(bounds(&task), [true, true]);
+        assert_eq!(carried(&task), [(true, false), (true, false)]);
+    }
+
+    /// A hosted endpoint, which isn't sent the bound, that refuses the
+    /// probe is asked once more, unforced (#1100). Unforced, the probe
+    /// still passes only on a call to its tool.
+    #[test]
+    fn a_hosted_endpoint_that_wont_force_a_call_is_asked_unforced() {
+        let probe = probe_reply(PROBE_TOOL);
+        let transport = Script::of(&[Err(400), Ok(&probe)]);
+        scripted(&transport)
+            .with_bounded(false)
+            .verify_capabilities()
+            .unwrap();
+        assert_eq!(carried(&transport), [(false, true), (false, false)]);
+        let again = Script::of(&[Err(400), Err(400), Ok(&probe)]);
+        assert!(matches!(
+            scripted(&again).with_bounded(false).verify_capabilities(),
+            Err(Error::Transport(TransportError::HttpStatus(400)))
+        ));
+        assert_eq!(carried(&again), [(false, true), (false, false)]);
+        // A model that answers in text, unforced, is refused as before.
+        let said = Script::of(&[Err(400), Ok(SAID), Ok(SAID), Ok(SAID), Ok(&probe)]);
+        assert!(matches!(
+            scripted(&said).with_bounded(false).verify_capabilities(),
+            Err(Error::Incapable { reason }) if reason.contains("in text")
+        ));
+        assert_eq!(carried(&said).len(), 4);
     }
 
     /// A reply cut off at the bound while the model was still thinking,
