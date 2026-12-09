@@ -747,7 +747,7 @@ jobs:
   release:
     name: GitHub release
     if: github.ref_type == 'tag'
-    needs: [notes, reproducible, sbom, crates, windows-setup, room-image-verified, room-image-scan]
+    needs: [notes, reproducible, sbom, crates, windows-setup, room-image-verified, room-image-scan, bench]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
