@@ -1009,6 +1009,40 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// What's removed as expired is what's expired as read under the lock
+    /// (#795): an item written under the id since it was seen expired
+    /// stays.
+    #[test]
+    fn expiry_removes_only_what_is_still_expired() {
+        let (store, _counts, _root) = counted("ttl-again");
+        let p = principal(7, "sess-ttl-again");
+        let recall = Tag::from_str("recall").unwrap();
+        let id = MemoryId::from_str("brief").unwrap();
+        let write = |now: u64| {
+            store
+                .write(
+                    &p,
+                    &MemoryScope::User,
+                    &id,
+                    "brief",
+                    std::slice::from_ref(&recall),
+                    RetentionPolicy::Ttl { ttl_secs: 10 },
+                    now,
+                )
+                .unwrap()
+        };
+        let space = MemoryStore::space(&p, &MemoryScope::User);
+        // Seen expired at 100, then written again at 95.
+        let seen = write(0);
+        assert!(is_expired(&seen, 100));
+        let _fresh = write(95);
+        assert!(!store.remove_expired(&space, &id, 100).unwrap());
+        assert_eq!(store.backing.ids(&space).unwrap(), [id.clone()]);
+        assert!(store.remove_expired(&space, &id, 200).unwrap());
+        assert!(store.backing.ids(&space).unwrap().is_empty());
+        assert!(!store.remove_expired(&space, &id, 200).unwrap());
+    }
+
     /// An item past its TTL found by a tag recall is removed, from the
     /// items and from the index.
     #[test]
