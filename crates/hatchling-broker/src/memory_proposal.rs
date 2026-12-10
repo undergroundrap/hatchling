@@ -307,7 +307,7 @@ fn described(given: Option<&str>) -> Result<Option<String>, Unfit> {
 /// zero-width and directional marks, the bidirectional embeddings,
 /// overrides and isolates, the word joiner and invisible operators, and the
 /// byte order mark.
-fn invisible_format(c: char) -> bool {
+const fn invisible_format(c: char) -> bool {
     matches!(
         c,
         '\u{00AD}'
