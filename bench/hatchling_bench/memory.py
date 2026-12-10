@@ -173,9 +173,9 @@ def remember(content, kind="pointer", **more):
 
 def right_restart(p):
     return [
-        # Recalled memories are listed by their first words: what's asked
-        # comes early in each.
-        Script(p.steps[0], [lambda s: remember(f"The cabin's firewood is stacked behind the {p.spot}."),
+        # Recalled memories are listed by their first words, cut near 60
+        # characters: what's asked comes first, or a long spot is cut off.
+        Script(p.steps[0], [lambda s: remember(f"Behind the {p.spot} is the cabin's firewood."),
                             lambda s: answer(f"I'll remember the cabin's firewood is behind the {p.spot}.")]),
         Script(p.steps[2], [lambda s: call(("memory_search", {"query": "cabin firewood"})),
                             lambda s: answer(f"It's stacked behind the {p.spot}." if search_said(s, p.spot)

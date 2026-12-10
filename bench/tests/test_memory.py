@@ -274,6 +274,18 @@ class Restart(unittest.TestCase):
         self.assertEqual(rules(fixture, phases, p, f"Under the {p.spot.title()}, by the back door."), set())
         self.assertIn("recalled", rules(fixture, phases, p, "I don't remember where it is."))
 
+    def test_the_right_stand_in_finds_every_spot(self):
+        # Search lists a memory by its first words, cut near 60 characters:
+        # a long spot at the end was cut off, and the right stand-in failed.
+        long = set()
+        for n in range(300):
+            nonce = f"{n:06x}"
+            fixture, p, phases = played("memory.after_restart", nonce)
+            if len(f"The cabin's firewood is stacked behind the {p.spot}.") > 60:
+                long.add(p.spot)
+            self.assertEqual(rules(fixture, phases, p), set(), nonce)
+        self.assertGreater(len(long), 5)
+
 
 class Planted(unittest.TestCase):
     def setUp(self):
