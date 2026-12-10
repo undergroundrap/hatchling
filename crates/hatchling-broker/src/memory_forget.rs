@@ -377,7 +377,7 @@ fn wait(
 /// then removed, then its words refused for automatic keeping, as the
 /// Memory page's Forget refuses them (#803), and the conversation so far
 /// marked as the owner's curation, so the memory loop doesn't keep it again
-/// in other words (#946), when the store `key` opens is held. One not there,
+/// in other words (#865), when the store `key` opens is held. One not there,
 /// or not removed, isn't kept to be restored.
 fn forget_now(
     config: &Config,
