@@ -525,6 +525,7 @@ pub fn said_of(result: &MemoryResult) -> Option<String> {
         MemoryResult::Unasked { reason } => reason,
         MemoryResult::Proposed
         | MemoryResult::Kept { .. }
+        | MemoryResult::Forgotten
         | MemoryResult::Stored
         | MemoryResult::Item { .. }
         | MemoryResult::Items { .. }
@@ -1003,7 +1004,7 @@ pub(crate) fn keep_as(
 pub const SUPERSEDED_TAG: &str = "superseded";
 
 /// The memory the owner approved that's recalled with the id `raw`.
-fn recalled_kept(
+pub(crate) fn recalled_kept(
     store: &MemoryStore,
     principal: &MemoryPrincipal,
     raw: &str,
@@ -1132,6 +1133,9 @@ pub fn handle_kept_op(config: &Config, op: &KeptOp) -> KeptResult {
             return KeptResult::Failed;
         }
         KeptOp::Usage => return crate::memory_usage::usage(config),
+        // What the agent forgot (WO-068): kept sealed, apart from the items.
+        KeptOp::RecentlyForgotten => return crate::memory_forget::recently_forgotten(config),
+        KeptOp::Restore { id } => return crate::memory_forget::restore(config, id),
         KeptOp::List { .. } | KeptOp::Forget { .. } | KeptOp::Confirm { .. } | KeptOp::Document => {
         }
     }
@@ -1154,7 +1158,9 @@ pub fn handle_kept_op(config: &Config, op: &KeptOp) -> KeptResult {
         | KeptOp::SetLoopReads { .. }
         | KeptOp::RunLoop
         | KeptOp::SaveDocument { .. }
-        | KeptOp::Usage => KeptResult::Failed,
+        | KeptOp::Usage
+        | KeptOp::RecentlyForgotten
+        | KeptOp::Restore { .. } => KeptResult::Failed,
         KeptOp::List { after } => match listed(&store, &principal, now) {
             Ok(kept) => page(kept, after.as_deref()),
             Err(failed) => failed,
@@ -2060,6 +2066,8 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
             KeptResult::Document { text, version } => Some((text, version)),
             KeptResult::Listed { .. }
             | KeptResult::Forgotten
+            | KeptResult::RecentlyForgotten { .. }
+            | KeptResult::Restored
             | KeptResult::Confirmed
             | KeptResult::Mode { .. }
             | KeptResult::Loop { .. }

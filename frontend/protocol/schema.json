@@ -4342,6 +4342,36 @@
       ],
       "type": "object"
     },
+    "ForgottenMemory": {
+      "description": "A memory the agent forgot (v41, WO-068), which the owner may restore.",
+      "properties": {
+        "content": {
+          "description": "Its words, as they were kept.",
+          "type": "string"
+        },
+        "forgotten_at": {
+          "description": "When it was forgotten, in Unix seconds.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "id": {
+          "description": "What restores it.",
+          "type": "string"
+        },
+        "until": {
+          "description": "The last day it may be restored, in Unix seconds.",
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "content",
+        "forgotten_at",
+        "until"
+      ],
+      "type": "object"
+    },
     "GoalOp": {
       "description": "An operation on the owner's goals, from their app: the same goals the\nagent reads in a chat and a feed.",
       "oneOf": [
@@ -5895,6 +5925,37 @@
             "op"
           ],
           "type": "object"
+        },
+        {
+          "description": "List what the agent forgot in the last 30 days (v41, WO-068), the\nnewest first: at the owner's word, or with their approval.",
+          "properties": {
+            "op": {
+              "const": "recently_forgotten",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Keep one of those again, as it was (v41): the agent is given it\nfrom the next run, and its words may be kept automatically again.\nThe owner's alone.",
+          "properties": {
+            "id": {
+              "description": "It, as listed.",
+              "type": "string"
+            },
+            "op": {
+              "const": "restore",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "id"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -6155,6 +6216,40 @@
           "required": [
             "result",
             "usage"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "What the agent forgot in the last 30 days (v41, WO-068), the\nnewest first, as many as one answer holds.",
+          "properties": {
+            "forgotten": {
+              "description": "Them.",
+              "items": {
+                "$ref": "#/$defs/ForgottenMemory"
+              },
+              "type": "array"
+            },
+            "result": {
+              "const": "recently_forgotten",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "forgotten"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "It's kept again (v41).",
+          "properties": {
+            "result": {
+              "const": "restored",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result"
           ],
           "type": "object"
         },
@@ -6859,6 +6954,19 @@
           "required": [
             "result",
             "id"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A memory was forgotten at once (v42, WO-068), at the owner's word.\nThey're told in the chat, and may restore it for 30 days.",
+          "properties": {
+            "result": {
+              "const": "forgotten",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result"
           ],
           "type": "object"
         },
@@ -8101,6 +8209,11 @@
         {
           "const": "tidy",
           "description": "Memories the owner might forget, each kept or forgotten by them\n(v29, WO-062): proposed by the memory loop when the memory outgrows\nwhat a run can be shown. Only the owner's choice forgets one.",
+          "type": "string"
+        },
+        {
+          "const": "forget",
+          "description": "Forget one of the owner's memories (v41, WO-068): asked by the agent\nwhere the owner's word didn't settle it. Approved, the broker\nforgets it at once, and the owner may restore it for 30 days.",
           "type": "string"
         }
       ]
@@ -10620,6 +10733,24 @@
               "required": [
                 "op",
                 "content"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Forget one of the owner's memories this run was given (v42,\nWO-068), by its id as recalled. The broker forgets it at once only\nfor the chat's own run, in a conversation that read nothing from\noutside and was given no paste, when the owner's last message names\nit; otherwise it waits for the owner's approval. Forgotten, the\nowner may restore it for 30 days.",
+              "properties": {
+                "id": {
+                  "description": "The memory, as recalled.",
+                  "type": "string"
+                },
+                "op": {
+                  "const": "forget",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "op",
+                "id"
               ],
               "type": "object"
             }
@@ -18984,8 +19115,8 @@
       "backend_newer": "broker v{backend} needs frontend ≥ v{backend}; frontend is v{frontend} — reload the frontend to update",
       "frontend_newer": "frontend v{frontend} needs broker ≥ v{frontend}; broker is v{backend} — restart the broker to update"
     },
-    "session_protocol": 41,
-    "ui_schema_version": 40
+    "session_protocol": 42,
+    "ui_schema_version": 41
   },
   "x-roots": {
     "ActivityEvent": {

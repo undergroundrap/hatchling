@@ -293,6 +293,17 @@ pub enum MemoryOp {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         supersedes: Option<String>,
     },
+    /// Forget one of the owner's memories this run was given (v42,
+    /// WO-068), by its id as recalled. The broker forgets it at once only
+    /// for the chat's own run, in a conversation that read nothing from
+    /// outside and was given no paste, when the owner's last message names
+    /// it; otherwise it waits for the owner's approval. Forgotten, the
+    /// owner may restore it for 30 days.
+    #[serde(rename = "forget")]
+    Forget {
+        /// The memory, as recalled.
+        id: String,
+    },
 }
 
 /// The broker's reply to one [`MemoryOp`].
@@ -381,6 +392,10 @@ pub enum MemoryResult {
         /// The kept memory's id: what a later correction names.
         id: String,
     },
+    /// A memory was forgotten at once (v42, WO-068), at the owner's word.
+    /// They're told in the chat, and may restore it for 30 days.
+    #[serde(rename = "forgotten")]
+    Forgotten,
     /// A proposal wasn't put to the owner (v18): they said no to the same
     /// one already, or their requests are paused or full. `reason` says
     /// which, for the agent to tell them.
@@ -5756,7 +5771,7 @@ mod room_tests {
             serde_json::from_str::<SessionResponse>(&json).unwrap(),
             none
         );
-        assert_eq!(crate::PROTOCOL_VERSION, 41);
+        assert_eq!(crate::PROTOCOL_VERSION, 42);
     }
 
     /// A write, an edit and what they come to go as the protocol document
@@ -5861,7 +5876,7 @@ mod room_tests {
             },
             r#"{"kind":"room","result":"no-change","reason":"the Room has no such file"}"#,
         );
-        assert_eq!(crate::PROTOCOL_VERSION, 41);
+        assert_eq!(crate::PROTOCOL_VERSION, 42);
     }
 
     /// A hand-over and its results go on the wire as written, and a field
@@ -5940,7 +5955,7 @@ mod room_tests {
         assert!(
             serde_json::from_str::<LeftOut>(r#"{"links":0,"mounts":0,"others":0,"x":1}"#).is_err()
         );
-        assert_eq!(crate::PROTOCOL_VERSION, 41);
+        assert_eq!(crate::PROTOCOL_VERSION, 42);
     }
 
     /// A suggested idea says what it needs and the goal it comes from
@@ -5999,7 +6014,7 @@ mod room_tests {
         ] {
             assert!(asked(&format!("{start}{rest}")).is_err(), "{why}");
         }
-        assert_eq!(crate::PROTOCOL_VERSION, 41);
+        assert_eq!(crate::PROTOCOL_VERSION, 42);
     }
 
     /// v40 (WO-057): a proposal kept at once is answered `kept`, with the
@@ -6013,7 +6028,7 @@ mod room_tests {
         assert_eq!(json, r#"{"result":"kept","id":"kept-0a1b"}"#);
         assert_eq!(serde_json::from_str::<MemoryResult>(&json).unwrap(), kept);
         assert!(serde_json::from_str::<MemoryResult>(r#"{"result":"kept"}"#).is_err());
-        assert_eq!(crate::PROTOCOL_VERSION, 41);
+        assert_eq!(crate::PROTOCOL_VERSION, 42);
     }
 
     /// v41 (WO-068): a recall says which of what it gives has a correction
@@ -6041,6 +6056,27 @@ mod room_tests {
             )
             .is_err()
         );
-        assert_eq!(crate::PROTOCOL_VERSION, 41);
+        assert_eq!(crate::PROTOCOL_VERSION, 42);
+    }
+
+    /// v42 (WO-068): a run asks to forget a memory by its id, and hears
+    /// whether it was forgotten at once.
+    #[test]
+    fn a_run_asks_to_forget_a_memory_by_its_id() {
+        let forget = MemoryOp::Forget {
+            id: String::from("kept-0a1b"),
+        };
+        let json = serde_json::to_string(&forget).unwrap();
+        assert_eq!(json, r#"{"op":"forget","id":"kept-0a1b"}"#);
+        assert_eq!(serde_json::from_str::<MemoryOp>(&json).unwrap(), forget);
+        assert!(serde_json::from_str::<MemoryOp>(r#"{"op":"forget"}"#).is_err());
+        assert!(serde_json::from_str::<MemoryOp>(r#"{"op":"forget","id":"x","why":"y"}"#).is_err());
+        let json = serde_json::to_string(&MemoryResult::Forgotten).unwrap();
+        assert_eq!(json, r#"{"result":"forgotten"}"#);
+        assert_eq!(
+            serde_json::from_str::<MemoryResult>(&json).unwrap(),
+            MemoryResult::Forgotten
+        );
+        assert_eq!(crate::PROTOCOL_VERSION, 42);
     }
 }

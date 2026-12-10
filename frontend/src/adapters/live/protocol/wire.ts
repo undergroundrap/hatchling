@@ -2116,6 +2116,29 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
         ],
         "type": "object"
     },
+    "ForgottenMemory": {
+        "properties": {
+            "content": {
+                "type": "string"
+            },
+            "forgotten_at": {
+                "type": "integer"
+            },
+            "id": {
+                "type": "string"
+            },
+            "until": {
+                "type": "integer"
+            }
+        },
+        "required": [
+            "id",
+            "content",
+            "forgotten_at",
+            "until"
+        ],
+        "type": "object"
+    },
     "GoalOp": {
         "oneOf": [
             {
@@ -3008,6 +3031,34 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                     "op"
                 ],
                 "type": "object"
+            },
+            {
+                "properties": {
+                    "op": {
+                        "const": "recently_forgotten",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "op"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "id": {
+                        "type": "string"
+                    },
+                    "op": {
+                        "const": "restore",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "op",
+                    "id"
+                ],
+                "type": "object"
             }
         ]
     },
@@ -3230,6 +3281,37 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                 "required": [
                     "result",
                     "usage"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "forgotten": {
+                        "items": {
+                            "$ref": "#/$defs/ForgottenMemory"
+                        },
+                        "type": "array"
+                    },
+                    "result": {
+                        "const": "recently_forgotten",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result",
+                    "forgotten"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "result": {
+                        "const": "restored",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result"
                 ],
                 "type": "object"
             },
@@ -4138,6 +4220,10 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             },
             {
                 "const": "tidy",
+                "type": "string"
+            },
+            {
+                "const": "forget",
                 "type": "string"
             }
         ]

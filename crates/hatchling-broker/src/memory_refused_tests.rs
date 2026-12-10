@@ -105,3 +105,24 @@ fn a_file_that_cant_be_opened_refuses_everything() {
     std::fs::create_dir_all(a_dir.owner_dir().join(REFUSED_FILE)).unwrap();
     assert!(refused(&a_dir, "Anything at all."));
 }
+
+/// A refusal the owner lifts (WO-068) is gone, and only it: whatever the
+/// spacing or case, the others kept; one never kept lifts nothing; a file
+/// that doesn't read keeps everything refused.
+#[test]
+fn a_lifted_refusal_is_gone_and_only_it() {
+    let (scheduler, _scratch) = scheduler("lift");
+    refuse(&scheduler, "Pepper is a cat.").unwrap();
+    refuse(&scheduler, "They park in B14.").unwrap();
+    assert!(lift(&scheduler, "pepper is A  cat.").unwrap());
+    assert!(!refused(&scheduler, "Pepper is a cat."));
+    assert!(refused(&scheduler, "They park in B14."));
+    assert_eq!(kept(&scheduler), [digest("They park in B14.")]);
+    assert!(!lift(&scheduler, "Pepper is a cat.").unwrap(), "already");
+    let dir = scheduler.owner_dir();
+    std::fs::write(dir.join(REFUSED_FILE), b"not json").unwrap();
+    assert!(lift(&scheduler, "They park in B14.").is_err());
+    assert_eq!(std::fs::read(dir.join(REFUSED_FILE)).unwrap(), b"not json");
+    assert!(refused(&scheduler, "They park in B14."));
+    assert!(lift(&SchedulerConfig::disabled(), "They park in B14.").is_err());
+}

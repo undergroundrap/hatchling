@@ -1,6 +1,6 @@
 # Hatchling session protocol
 
-**Status:** v41 (current). This doc is the human-readable reference
+**Status:** v42 (current). This doc is the human-readable reference
 for the broker session wire protocol. The Rust types live in
 `crates/hatchling-core/src/messages.rs` (op families). The
 authoritative version history is the doc comment on
@@ -57,7 +57,7 @@ holding a secret. An owner invoking a harness themselves is only refused.
 | Vault | `VaultOp` | `VaultResult` | v2; denied here wherever a vault keeper runs, as on every install: a cell's vault ops go on its own vault channel |
 | Egress | `EgressOp` | `EgressResult` | v3 |
 | Channel | `ChannelOp` | `ChannelResult` | v4 |
-| Memory | `MemoryOp` | `MemoryResult` | v1; `Propose` v18, its kind, reasons and day v35, `absence` v36, `supersedes` v37, `RecallBudgeted` v38, its `query` and `id` v39, `Kept` v40, `Recalled`'s `waiting_json` v41; an item's `record` (WO-048), its `kept_by` (WO-057) |
+| Memory | `MemoryOp` | `MemoryResult` | v1; `Propose` v18, its kind, reasons and day v35, `absence` v36, `supersedes` v37, `RecallBudgeted` v38, its `query` and `id` v39, `Kept` v40, `Recalled`'s `waiting_json` v41, `Forget` and `Forgotten` v42; an item's `record` (WO-048), its `kept_by` (WO-057) |
 | Skill | `SkillOp` | `SkillResult` | v5 |
 | Goals | `GoalsOp` | `GoalsResult` | v6 |
 | Query | `QueryOp` | `QueryResult` | v6 |
@@ -840,3 +840,12 @@ same commit.
 - **A correction the agent asks for that waits** is answered as before (`Proposed`). The agent is told that what it corrects is still what's kept until the owner approves, and to give both when it comes up.
 - **The log** says which memories a recall marked, by id, and how many had words, never the words.
 - Approved or rejected, the correction is gone from the next recall. A correction waiting as a card (in ask-me mode) isn't marked yet. A broker before v41 can't apply a correction kept waiting with the owner's words: going back, reject it and ask again.
+
+## v42 — Forgetting at the owner's word
+
+- **`MemoryOp::Forget { id }`** (WO-068, #1112): a run asks to forget one of the owner's memories, by its id as recalled. It's asked as a proposal is, under the user scope's `propose` grant: without it, `Denied`.
+- **Only a memory the run was given.** The session notes the id of every memory its recalls gave, whether in the index, whole, or by `memory_search` or `memory_read`. Any other id is answered `Unasked` with its reason, and so is one that's no memory the owner approved. Nothing is removed, and nothing waits.
+- **Forgotten at once only at the owner's word:** for the chat's own run, in a conversation that read nothing from outside and was given no paste, when the owner's last message names the memory. Naming, not stating: it says one of the memory's numbers or names, or two of its terms, or half of them when it has fewer (the support check's words, #805). Answered `MemoryResult::Forgotten`, and the owner is told in the chat: "Forgot: “…”".
+- **Otherwise it waits** on the owner's Memory page, as a review item of kind `forget`, with its words and why it waits: a background run asked, the conversation read from outside or was given a paste, or the owner's message doesn't name it. Answered `Proposed`. Asked again while one waits, it's the same item. Approved, the broker forgets it, if it's still the memory the owner was shown; rejected, nothing is forgotten.
+- **Restorable for 30 days.** A memory forgotten either way is kept sealed beside the items, never given to a run, until it's restored or 30 days pass, the latest 48 at most. Its words are refused for automatic keeping, as a forget on the Memory page refuses them (#803). Restored, it's kept again as it was, with its record, and its words may be kept automatically again.
+- **The log** says which memory was forgotten, or waits and why, by id and a fixed reason, never its words. The run's trail counts a forget as a write to memory.
