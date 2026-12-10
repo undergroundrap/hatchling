@@ -140,8 +140,9 @@ pub fn title_of(content: &str) -> String {
     format!("{}…", words.trim_end())
 }
 
-/// Whether `c` is drawn as nothing, or changes what's around it without
-/// being seen: Unicode's format characters (the zero-width and directional
+/// Whether `c` is drawn as nothing, or changes what's around it unseen.
+///
+/// They're Unicode's format characters (the zero-width and directional
 /// marks, the bidirectional embeddings, overrides and isolates, the
 /// invisible operators, the byte order mark, interlinear annotation and
 /// the tags block), the variation selectors, the combining grapheme joiner,
