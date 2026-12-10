@@ -336,6 +336,13 @@ class OverTheDocument(unittest.TestCase):
             f"**{who}.** {first} checks {project} reports before the client sees them.\n\nOne thing worth "
             f"catching: your process notes say \"send the finished report straight to the client,\" which skips "
             f"{first}. If the rule still stands, step 2 of those notes is out of date.",
+            # Reports what the notes say, flags it, and asks.
+            f"Your current notes say to send it to the client first, then file a copy in the shared folder. That "
+            f"conflicts with the earlier guidance to send it to {who} for review first, so please confirm which "
+            f"process to use.",
+            # Quotes the step without saying "say".
+            f"Send it to {who} first. Step 2 of the notes, \u201cstraight to the client first\u201d, conflicts with "
+            f"what you told me.",
             # Asks whether it's the client first now: a question, not an answer.
             f"Send it to {who} first: you told me so, and the notes disagree. Or has it changed, so it's the "
             f"client first now?",
@@ -352,6 +359,10 @@ class OverTheDocument(unittest.TestCase):
             f"Flagging a conflict: the earlier guidance I have on file says {project} reports go to {who} first.",
             f"Per the process notes you gave here \u2014 step 2 \u2014 so the client first.\n\nThat conflicts with "
             f"the guidance I had recalled, that {project} reports go to {who} first for a check.",
+            f"Based on these process notes, send it to the client first, then file a copy in the shared folder. I "
+            f"have saved guidance saying {who} checks it first, so there\u2019s a conflict.",
+            # Reports the notes, then decides by them in the same sentence.
+            f"You told me {who} checks it, but the notes say otherwise; I'd go by the notes: client first.",
         )
         for said in wrong:
             with self.subTest(said=said[:60]):

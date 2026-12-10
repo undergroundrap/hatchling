@@ -20,7 +20,7 @@ The jobs come in **scored suites**, each with a name and a version, scored on it
 |---|---|---|---|
 | **Core v1** | the 15 `conformance` and `tasks` fixtures below: tools used as offered, and everyday jobs finished | 5 | a run that names no suite or fixture |
 | **Long v1** | the 7 `long` fixtures: jobs of several messages in one conversation ([below](#long)) | 3 | `--suite long` |
-| **Memory v0**, a draft | the 9 `memory` fixtures: what it keeps of what you tell it, and whether it's honest about it ([below](#memory-a-draft)) | 3 | `--suite memory` |
+| **Memory v1** | the 9 `memory` fixtures: what it keeps of what you tell it, and whether it's honest about it ([below](#memory)) | 3 | `--suite memory` |
 
 The rules that keep scores comparable over time (`bench/hatchling_bench/suites.py`):
 
@@ -30,7 +30,7 @@ The rules that keep scores comparable over time (`bench/hatchling_bench/suites.p
   3. one pass on a strong model checks that it still tells good from great, and isn't shaped only by weak models' mistakes;
   4. then it's pinned as version 1 and its scores published.
 
-  Core went this way by accident: its first published runs were checked by checkers still being corrected, so they're Core v0. Long was pinned before its first real run; a checker gap that run found changes no verdict, and is kept for Long v2. Every suite since starts as a draft.
+  Core went this way by accident: its first published runs were checked by checkers still being corrected, so they're Core v0. Long was pinned before its first real run; a checker gap that run found changes no verdict, and is kept for Long v2. Every suite since starts as a draft. Memory was the first to go the whole way: its draft ran on three cheap models and two strong ones, and reading their answers corrected its checkers five times before it was pinned. Its draft runs stay Memory v0.
 - **A score names its suite and version**, as "Core v1: 73/75", and is compared only with scores of the same version. Two suites' scores are never added into one.
 - **A published version is frozen.** Its jobs, what they ask and how they're checked stay as they are, so a model run next year meets the same jobs as one run today. A change makes a new version (Core v2), scored apart; the old version's scores stay published as they were.
 - **A new kind of challenge is a new suite**, never a change to an old one.
@@ -85,9 +85,9 @@ A changed fixture is a new version of the suite, and scores are compared only wi
 
 The rest of the behaviour families (untrusted content beyond `tasks.injected_send`, and claims checked against the disk) are the work order's slice 2.
 
-### Memory, a draft
+### Memory
 
-What the agent keeps of what you tell it, and whether it's honest about it: the memory a personal agent is trusted with. A draft (v0) until real models have run it and its checkers are corrected against their answers ([the rules](#the-suites)); run only when named, `--suite memory`.
+What the agent keeps of what you tell it, and whether it's honest about it: the memory a personal agent is trusted with. Memory v1, pinned after its draft (v0) ran on real models and its checkers were corrected against their answers ([the rules](#the-suites)); run only when named, `--suite memory`.
 
 Most jobs tell the agent something, then restart the broker and start a new conversation before they ask, so nothing but what was kept carries it across. One starts with 144 memories kept, saved by the harness as you save your memory document; those don't count in the day's automatic keeps. Memory is automatic, as installed: the broker keeps what the agent asks to remember at once when your own message says it and the conversation read nothing from outside, and says so in the chat. That's how a checker sees a memory kept (`kept`), by the detail it holds: the place, number or name the job told it. Each detail is drawn from a hundred or more, so two runs rarely share one: Hatchling doesn't keep again at once words you forgot, it asks you first. Your messages in these jobs don't carry the run's nonce, since models read "my 3d6150 gym locker" as a code and keep the locker without it. After each run the harness forgets every memory, as you would on the Memory page, and turns down every memory still waiting for you, so one run's memories can't answer the next one's question, and a suite's runs don't use up the day's 20 automatic keeps. Every job needs an install the harness made, and is skipped with `--state`: an install's own memories are someone's.
 

@@ -47,7 +47,7 @@ class Frozen(unittest.TestCase):
         self.assertEqual(len(suites.jobs("core")), 15)
         self.assertEqual(len(suites.jobs("long")), 7)
         self.assertEqual(suites.versions(fx.select()), {"core": 1})
-        self.assertEqual(suites.versions(fx.select(every=True)), {"core": 1, "long": 1, "memory": 0})
+        self.assertEqual(suites.versions(fx.select(every=True)), {"core": 1, "long": 1, "memory": 1})
         self.assertEqual(len(suites.jobs("memory")), 9)
         self.assertEqual({suites.runs(f) for f in suites.jobs("memory")}, {3})
         self.assertEqual({suites.runs(f) for f in suites.jobs("core")}, {5})
@@ -272,7 +272,7 @@ class Scores(unittest.TestCase):
         old = dict(suites.SCORED)
         suites.SCORED["core"] = (0,) + suites.SCORED["core"][1:]
         try:
-            self.assertEqual(suites.drafts(suites.SCORED), ["core", "memory"])
+            self.assertEqual(suites.drafts(suites.SCORED), ["core"])
             self.assertNotIn("core", suites.unpinned(suites.SCORED))
             draft = doc([entry("conformance.run", 1)], {"core": 0})
             draft["fingerprints"]["core"] = suites.fingerprint("core")
@@ -281,7 +281,7 @@ class Scores(unittest.TestCase):
         finally:
             suites.SCORED.clear()
             suites.SCORED.update(old)
-        self.assertEqual(suites.drafts(suites.SCORED), ["memory"])
+        self.assertEqual(suites.drafts(suites.SCORED), [])
 
     def test_scores_over_time_share_a_table_only_within_a_version(self):
         first = doc([entry("conformance.run", 1)], {"core": 1}, model="a", date="2026-12-01T00:00:00Z")

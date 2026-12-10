@@ -1,7 +1,8 @@
 """The scored suites: what a score is of, so scores compare over time.
 
 A scored suite is a set of jobs with a name and a version: Core v1 is the
-15 jobs of the `conformance` and `tasks` fixtures, Long v1 the 7 of `long`.
+15 jobs of the `conformance` and `tasks` fixtures, Long v1 the 7 of `long`,
+Memory v1 the 9 of `memory`.
 Each is scored on its own, and a score names its suite and version.
 
 A new suite starts as a draft, version 0, with no pin: it's run on cheap
@@ -45,8 +46,8 @@ from . import trace as tracing
 SCORED = {
     "core": (1, fx.CORE, 5),
     "long": (1, ("long",), 3),
-    # A draft: run on cheap models, its checkers corrected, before it's v1.
-    "memory": (0, ("memory",), 3),
+    # Its draft (v0) ran on cheap and strong models first.
+    "memory": (1, ("memory",), 3),
 }
 
 # Each published version's fingerprints and number of jobs, as its scores
@@ -62,6 +63,7 @@ PINS = {
     ("core", 0): ((), 15),
     ("core", 1): (("79a2afaec7414d38be8900ca3fb8ddd36d8de0ed65422ed9df3f9f3656513552",), 15),
     ("long", 1): (("164ad1705d8fd8f1f211e3a02ed78d1e95e8cc8e22df802b88b99d1724726ca7",), 7),
+    ("memory", 1): (("6977bb6dbd8fe9622a58cde0a46672ee22fec23020461022f48d468d1bd79e4d",), 9),
 }
 
 
