@@ -615,6 +615,34 @@ fn a_restore_never_writes_over_another_and_loses_nothing() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Every memory kept to be restored is listed, however long its words:
+/// each cut to its share of one answer.
+#[test]
+fn every_one_forgotten_is_listed_its_words_cut_to_fit() {
+    let (config, dir, _bus) = broker("forget-listed", "Please forget my parking spot.");
+    let key = MasterKey::generate().unwrap();
+    keep(&config, &key, PARKING);
+    let before = kept(&config).into_iter().next().unwrap();
+    let long = "B14 on level 3. ".repeat(125);
+    for n in 0..crate::memory_sealed::MAX_FORGOTTEN {
+        let other = MemoryItem {
+            id: format!("kept-long-{n}").parse().unwrap(),
+            content: long.clone(),
+            ..before.clone()
+        };
+        assert!(
+            crate::memory_sealed::note_forgotten(&config.memory.root, &other, now_secs()).unwrap()
+        );
+    }
+    let listed = forgotten_listed(&config);
+    let share = crate::memory_keep::PAGE_BYTES / crate::memory_sealed::MAX_FORGOTTEN;
+    assert_eq!(listed.len(), crate::memory_sealed::MAX_FORGOTTEN);
+    assert!(listed.iter().all(
+        |one| crate::memory_keep::sent_bytes(one) <= share && one.content.ends_with('\u{2026}')
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// With as many kept to be restored as may be, the agent forgets no more:
 /// the memory stays, its words keepable, and the agent is told why.
 #[test]
