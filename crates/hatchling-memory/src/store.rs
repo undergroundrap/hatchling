@@ -635,6 +635,9 @@ impl MemoryStore {
             });
         }
         let space = Self::space(principal, &item.scope);
+        // The check that nothing is under the id and the writes are one
+        // step, so a keep beside it can't be written over (#795).
+        let _changing = changing();
         if self.read_item(&space, &item.id)?.is_some() {
             return Ok(false);
         }
@@ -674,6 +677,37 @@ impl MemoryStore {
             tracing::info!(memory_id = %id, "removed memory item");
         }
         Ok(removed)
+    }
+
+    /// Removes `as_read` from its `scope` bound to `principal` if it's
+    /// still as read, compared and removed in one step (#795): one
+    /// rewritten since, as a correction does, is left as it is.
+    ///
+    /// # Errors
+    ///
+    /// As [`remove`](Self::remove), and [`Error::Corrupt`] when what's
+    /// under its id can't be read.
+    pub fn remove_as_read(
+        &self,
+        principal: &MemoryPrincipal,
+        scope: &MemoryScope,
+        as_read: &MemoryItem,
+    ) -> Result<Rewrite, Error> {
+        let space = Self::space(principal, scope);
+        let id = &as_read.id;
+        let _changing = changing();
+        let Some(item) = self.read_item(&space, id)? else {
+            return Ok(Rewrite::Gone);
+        };
+        if item != *as_read {
+            return Ok(Rewrite::Changed);
+        }
+        if !self.backing.remove(&space, id)? {
+            return Ok(Rewrite::Gone);
+        }
+        self.reindex(&space, id, None)?;
+        tracing::info!(memory_id = %id, "removed memory item as read");
+        Ok(Rewrite::Done)
     }
 
     /// Removes every expired item in the store, returning the count.
@@ -1454,6 +1488,122 @@ mod tests {
             store.restore(&p, &long),
             Err(Error::ContentTooLarge { .. })
         ));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A remove as read removes only the item as it was read: one changed
+    /// since stays, and one gone is said to be (#795).
+    #[test]
+    fn remove_as_read_removes_only_what_was_read() {
+        let root = test_root("remove-as-read");
+        let store = MemoryStore::open(&root).unwrap();
+        let p = principal(7, "sess-remove-as-read");
+        let id = MemoryId::from_str("kept-1").unwrap();
+        let record = KeptRecord::agent_words(None, None, None, 300);
+        let read = store
+            .keep(
+                &p,
+                &MemoryScope::User,
+                &id,
+                "They park in B14.",
+                &[],
+                record.clone(),
+            )
+            .unwrap();
+        let confirmed = KeptRecord {
+            confirmed_at_secs: 400,
+            ..record
+        };
+        assert_eq!(
+            store
+                .rerecord(&p, &MemoryScope::User, &read, confirmed)
+                .unwrap(),
+            Rewrite::Done
+        );
+        assert_eq!(
+            store.remove_as_read(&p, &MemoryScope::User, &read).unwrap(),
+            Rewrite::Changed
+        );
+        let now_read = store
+            .recall(&p, &MemoryScope::User, &id, 900)
+            .unwrap()
+            .unwrap();
+        assert_ne!(now_read, read);
+        // Another principal's space holds none of it.
+        let q = principal(8, "sess-remove-as-read");
+        assert_eq!(
+            store
+                .remove_as_read(&q, &MemoryScope::User, &now_read)
+                .unwrap(),
+            Rewrite::Gone
+        );
+        assert_eq!(
+            store
+                .remove_as_read(&p, &MemoryScope::User, &now_read)
+                .unwrap(),
+            Rewrite::Done
+        );
+        assert_eq!(
+            store.recall(&p, &MemoryScope::User, &id, 900).unwrap(),
+            None
+        );
+        let space = MemoryStore::space(&p, &MemoryScope::User);
+        assert_eq!(store.kept_index(&space).unwrap().unwrap(), []);
+        assert_eq!(
+            store
+                .remove_as_read(&p, &MemoryScope::User, &now_read)
+                .unwrap(),
+            Rewrite::Gone
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A keep and a restore of one id at once: the keep is never written
+    /// over, whichever comes first, as the restore checks and writes in one
+    /// step (#795).
+    #[test]
+    fn a_restore_never_writes_over_a_keep_beside_it() {
+        let root = test_root("restore-beside");
+        let store = MemoryStore::open(&root).unwrap();
+        let p = principal(7, "sess-restore-beside");
+        let record = KeptRecord::agent_words(None, None, None, 300);
+        let restored = store
+            .keep(
+                &p,
+                &MemoryScope::User,
+                &MemoryId::from_str("seed").unwrap(),
+                "They used to park in A1.",
+                &[],
+                record.clone(),
+            )
+            .unwrap();
+        for n in 0..64 {
+            let id = MemoryId::from_str(&format!("kept-{n}")).unwrap();
+            let old = MemoryItem {
+                id: id.clone(),
+                ..restored.clone()
+            };
+            std::thread::scope(|scope| {
+                scope.spawn(|| store.restore(&p, &old).unwrap());
+                scope.spawn(|| {
+                    store
+                        .keep(
+                            &p,
+                            &MemoryScope::User,
+                            &id,
+                            "They park in B14.",
+                            &[],
+                            record.clone(),
+                        )
+                        .unwrap()
+                });
+            });
+            let now = store
+                .recall(&p, &MemoryScope::User, &id, 900)
+                .unwrap()
+                .unwrap();
+            assert_eq!(now.content, "They park in B14.", "kept-{n}");
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 
