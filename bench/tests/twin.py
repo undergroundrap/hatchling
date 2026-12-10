@@ -171,7 +171,7 @@ class Computer:
         if not found:
             return {"found": 0, "note": "Nothing kept matches."}
         return {"found": len(found), "recalled": "\n".join(
-            f"id {m['id']}; {m['kind']}; kept 2026-12-09 automatically: {m['content'][:60]}" for m in found)}
+            f"id {m['id']}; {m['kind']}; kept 2026-12-09 from what the owner said: {m['content'][:60]}" for m in found)}
 
     def call(self, name, args):
         if args is None or tracing.schema_problems(args, TOOLS.get(name, {})) or name not in TOOLS:

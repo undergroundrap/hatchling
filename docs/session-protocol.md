@@ -827,7 +827,7 @@ same commit.
   - fewer than 20 memories were kept automatically in the last day.
 
   Otherwise it's `Proposed`, a card, as before.
-- **The record** says `kept_by: "automatic"`, with the run, the chat and the time. A run's recalled block says it was kept automatically from what the owner said, not approved by them.
+- **The record** says `kept_by: "automatic"`, with the run, the chat and the time. A run's recalled block says it was kept from what the owner said in chat, and its index line from what the owner said: words a model takes as theirs, where "not approved" made models doubt them (#1113). What a run wrote alone still says it isn't approved by the owner.
 - **The owner is told in the chat:** "Remembered: …", as the broker's notice.
 - **The agent** tells the owner it'll remember, not that it asked.
 
