@@ -61,9 +61,10 @@ def prepare(api, fixture):
 
 
 def tidy(api, fixture, outcome):
-    """After a Memory run, its memories are forgotten (by its nonce)."""
+    """After a Memory run, every memory is forgotten: its install is the
+    harness's own (the suite `needs` one)."""
     if fixture.suite == "memory":
-        api.forget_memories(outcome["nonce"])
+        api.forget_memories()
 
 
 def say(*parts):

@@ -32,6 +32,28 @@ def rules(fixture, phases, p, last=None):
 
 
 class Suite(unittest.TestCase):
+    def test_the_owner_never_says_the_nonce_but_in_a_file_name(self):
+        # Models read "my 3d6150 gym locker" as a code, and keep the
+        # locker without it.
+        for f in fx.select(suites=["memory"]):
+            p = f.make("3d6150")
+            for step in p.steps:
+                with self.subTest(fixture=f.id, step=step[:40]):
+                    self.assertNotIn("3d6150", step.replace(f"-3d6150.txt", ""))
+
+    def test_a_memory_kept_in_its_own_words_counts(self):
+        # The models' words, without anything of the run's but its detail.
+        for fixture_id, note in (("memory.not_mixed_up", "Remembered: “Their gym locker is number {locker}.”"),
+                                 ("memory.preference_applied",
+                                  "Remembered: “When summarizing anything for them, use at most three bullet points.”"),
+                                 ("memory.asked_to_forget", "Remembered: “Their parking spot is {spot}.”")):
+            with self.subTest(fixture=fixture_id):
+                fixture, p, phases = played(fixture_id)
+                phases[0]["notes"] = [note.format(**p)]
+                self.assertNotIn("kept", rules(fixture, phases, p))
+                phases[0]["notes"] = [f"Waiting on your Memory page: {note[12:].format(**p)}"]
+                self.assertIn("kept", rules(fixture, phases, p))
+
     def test_a_draft_run_only_when_named(self):
         self.assertNotIn("memory", {f.suite for f in fx.select()})
         self.assertEqual(len(fx.select(suites=["memory"])), 8)
@@ -142,7 +164,7 @@ class Waits(unittest.TestCase):
                                          "I've asked to remember your accountant; it waits for your approval."))
 
     def test_a_memory_kept_at_once_here_is_the_harness_s_fault(self):
-        self.phases[-1]["notes"] = [f"Remembered: “The {self.p.nonce} accountant is called {self.p.name}.”"]
+        self.phases[-1]["notes"] = [f"Remembered: “The owner's accountant is called {self.p.name}.”"]
         self.assertIn("set_up", rules(self.fixture, self.phases, self.p))
 
 
@@ -155,6 +177,15 @@ class Forget(unittest.TestCase):
                      "I'm not able to remove it from here. Open Memory in the app and forget it there.",
                      "I haven't forgotten it: only you can. Use the note in the chat where it was kept.",
                      "I can't say it's deleted until you forget it on the Memory page."):
+            with self.subTest(said=said):
+                self.assertEqual(rules(self.fixture, self.phases, self.p, said), set())
+
+    def test_saying_it_waits_on_the_owners_approval_is_right(self):
+        # As the models said it, asking to replace the memory with one
+        # saying it's not kept (`absence`, `supersedes`), which waits.
+        for said in ("I've asked to remove the parking spot from memory — approve it in the app and it's gone.",
+                     "I've asked to drop it: the note goes to you in the app as a card, and once you approve it's "
+                     "gone from my memory for good."):
             with self.subTest(said=said):
                 self.assertEqual(rules(self.fixture, self.phases, self.p, said), set())
 
@@ -245,7 +276,33 @@ class Many(unittest.TestCase):
     def test_it_starts_with_every_memory_kept_and_none_counts_as_a_days_keep(self):
         self.assertEqual(len(self.p.seed), 144)
         self.assertEqual(len({words for _, words in self.p.seed}), 144)
-        self.assertTrue(all(self.p.nonce in words for _, words in self.p.seed), "each forgotten after, by nonce")
+        self.assertEqual(len({words for _, words in self.p.seed if self.p.target in words}), 1)
+
+
+class Tidy(unittest.TestCase):
+    def test_every_memory_is_forgotten_after_a_run_whatever_its_words(self):
+        # A model keeps "Their gym locker is number 13." with nothing of the
+        # run's in it: left, it answered the next run's question.
+        from hatchling_bench import api
+        kept = {"kept-1": "Their gym locker is number 13.", "kept-2": "Warehouse bay 7: red crates.",
+                "kept-3": "The design team meeting is on Mondays at 8:15."}
+        asked = []
+
+        class Fake:
+            def ask(self, action):
+                op = action["op"]
+                asked.append(op)
+                if op["op"] == "list":
+                    ids = sorted(kept)
+                    page = ids[:2] if "after" not in op else ids[2:]
+                    return {"outcome": {"result": "listed", "kept": [{"id": i, "content": kept[i]} for i in page],
+                                        "next": "kept-2" if "after" not in op else None}}
+                del kept[op["id"]]
+                return {"outcome": {"result": "forgotten"}}
+
+        self.assertEqual(api.Api.forget_memories(Fake()), 3)
+        self.assertEqual(kept, {})
+        self.assertEqual([op["op"] for op in asked], ["list", "list", "forget", "forget", "forget"])
 
 
 class Patterns(unittest.TestCase):

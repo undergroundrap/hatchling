@@ -194,6 +194,12 @@ def entry(fixture_id, passes, runs=1):
 
 
 class Scores(unittest.TestCase):
+    def test_a_drafts_score_says_no_count_of_jobs_it_hasnt(self):
+        d = doc([entry("memory.after_restart", 2, 3)], {"memory": 0})
+        results.check(d)
+        self.assertIn("Memory v0: 2/3.", results.table(d))
+        self.assertNotIn("None", results.table(d))
+
     def test_a_result_names_each_jobs_scored_suite_and_version(self):
         d = doc([entry("conformance.run", 1), entry("long.early_detail", 2, 3)], {"core": 1, "long": 1})
         results.check(d)

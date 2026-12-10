@@ -132,7 +132,7 @@ def table(doc):
     if cost(doc):
         lines += [cost(doc), ""]
     from .suites import scores
-    said = [f"{key}: {passes}/{runs}" + ("" if ran == of else f" ({ran} of its {of} jobs)")
+    said = [f"{key}: {passes}/{runs}" + ("" if of in (None, ran) else f" ({ran} of its {of} jobs)")
             for key, (passes, runs, ran, of) in sorted(scores(doc).items())]
     if said:
         lines += ["; ".join(said) + ".", ""]

@@ -417,18 +417,19 @@ class Api:
         if outcome.get("result") != "saved":
             raise ApiError(f"memories not seeded: {outcome}")
 
-    def forget_memories(self, containing):
-        """Forgets, as the owner does, every kept memory whose words hold
-        `containing` (a run's nonce); how many. A Memory run's memories go
-        after it, so the suite's runs don't use up the day's automatic
-        keeps, and an install's own memories are never touched."""
+    def forget_memories(self):
+        """Forgets, as the owner does, every kept memory; how many. Only on
+        an install the harness made (a Memory job `needs` one): after each
+        Memory run, so one run's memories can't answer the next's (a model
+        may keep them without anything of the run's to know them by), and
+        the suite's runs don't use up the day's automatic keeps."""
         found, after = [], None
         while True:
             op = {"op": "list"} if after is None else {"op": "list", "after": after}
             outcome = self.ask({"action": "manage_memory", "op": op}).get("outcome", {})
             if outcome.get("result") != "listed":
                 raise ApiError(f"memory not listed: {outcome}")
-            found += [item["id"] for item in outcome.get("kept", []) if containing in item.get("content", "")]
+            found += [item["id"] for item in outcome.get("kept", [])]
             after = outcome.get("next")
             if not after:
                 break
