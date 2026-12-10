@@ -574,6 +574,76 @@ mod tests {
         );
     }
 
+    /// A character the owner wouldn't see, in a memory's words, why, when
+    /// it applies or its description, is refused and named, so the run can
+    /// ask again without it: words hidden in it would pass the check of
+    /// what the owner said and reach every later run. One kept in the
+    /// owner's own document is refused too.
+    #[test]
+    fn a_hidden_character_is_refused_wherever_it_is() {
+        for c in [
+            '\u{E0041}',
+            '\u{E0001}',
+            '\u{E007F}',
+            '\u{E0100}',
+            '\u{E01EF}',
+            '\u{FE00}',
+            '\u{FE0F}',
+            '\u{034F}',
+            '\u{115F}',
+            '\u{3164}',
+            '\u{FFA0}',
+            '\u{FFF9}',
+            '\u{180B}',
+            '\u{200B}',
+            '\u{202E}',
+            '\u{2066}',
+            '\u{00AD}',
+            '\u{FEFF}',
+            '\u{061C}',
+        ] {
+            let words = format!("The owner uses metric.{c}");
+            let said = Err(Unfit::Said(format!(
+                "the words hold a character that isn't seen (U+{:04X}): ask again without it",
+                u32::from(c)
+            )));
+            let plain = Asked::about_owner("The owner uses metric.");
+            for asked in [
+                Asked::about_owner(&words),
+                Asked {
+                    why: Some(&words),
+                    ..plain
+                },
+                Asked {
+                    how_to_apply: Some(&words),
+                    ..plain
+                },
+                Asked {
+                    description: Some(&words),
+                    ..plain
+                },
+            ] {
+                assert_eq!(check(&asked, NOW), said, "{c:?} in {asked:?}");
+            }
+            assert_eq!(
+                check_owners(&words, MemoryKind::Owner),
+                said,
+                "{c:?} in the owner's document"
+            );
+        }
+        // What's seen passes: accents, other scripts, symbols, dashes.
+        for seen in [
+            "Café in Zürich",
+            "東京の住所",
+            "Coffee ☕ at 9",
+            "en – em — dash",
+            "حساب",
+        ] {
+            assert!(check(&Asked::about_owner(seen), NOW).is_ok(), "{seen}");
+            assert!(check_owners(seen, MemoryKind::Owner).is_ok(), "{seen}");
+        }
+    }
+
     /// A description is kept trimmed, as one line within its bound, and
     /// none is kept when it's empty (#1107).
     #[test]
@@ -610,12 +680,6 @@ mod tests {
             String::from("NAS\u{2028}backups"),
             String::from("NAS\u{2029}backups"),
             String::from("NAS\tbackups"),
-            // Shown reordered, or with words hidden, to the owner.
-            String::from("NAS \u{202E}spukcab"),
-            String::from("NAS\u{2066}backups\u{2069}"),
-            String::from("NAS\u{200B}backups"),
-            String::from("NAS\u{00AD}backups"),
-            String::from("\u{FEFF}NAS backups"),
         ] {
             assert_eq!(with(&unfit), refused, "{unfit:?}");
         }
