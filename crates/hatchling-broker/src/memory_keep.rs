@@ -2076,6 +2076,7 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
             kind: hatchling_memory::MemoryKind::Guidance,
             why: Some(String::from("They live in Europe.")),
             how_to_apply: Some(String::from("Any measurement.")),
+            description: Some(String::from("Units for measurements")),
             check_by: Some(String::from("2000-01-01")),
             ..crate::memory_proposal::Checked::owner("Use metric units.")
         };
@@ -2147,6 +2148,7 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
         assert_eq!(rule.kind.as_deref(), Some("guidance"));
         assert_eq!(rule.why.as_deref(), Some("They live in Europe."));
         assert_eq!(rule.how_to_apply.as_deref(), Some("Any measurement."));
+        assert_eq!(rule.description.as_deref(), Some("Units for measurements"));
         assert_eq!((rule.kept_at, rule.confirmed_at), (10, Some(10)));
         assert_eq!(rule.check_by.as_deref(), Some("2000-01-01"));
         assert!(rule.due, "its day has come");
