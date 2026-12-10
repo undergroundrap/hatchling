@@ -5444,8 +5444,9 @@ mod recall_ask_tests {
                 },
                 crate::memory_keep::Heard::Clean,
             );
+            // Not kept at once, there's no id: the asserts below fail.
             let MemoryResult::Kept { id } = kept_now else {
-                panic!("not kept at once: {kept_now:?}");
+                return;
             };
             *kept.lock().unwrap() = Some(id);
         };

@@ -219,9 +219,8 @@ fn forgotten_at_the_owners_word_and_restored_as_it_was() {
     assert!(crate::memory_refused::refused(&owners, PARKING));
     assert!(review(&config, &key).is_empty(), "nothing waits");
     let listed = forgotten_listed(&config);
-    let [entry] = listed.as_slice() else {
-        panic!("one forgotten: {listed:?}");
-    };
+    assert_eq!(listed.len(), 1, "one forgotten");
+    let entry = listed.first().unwrap();
     assert_eq!(entry.id, format!("user/{parking}"));
     assert_eq!(entry.content, PARKING);
     assert_eq!(
@@ -318,9 +317,7 @@ fn a_forget_waits_unless_the_owners_own_word_names_it() {
         assert_eq!(words(&config), [CAT, PARKING], "{name}: nothing forgotten");
         let waiting = review(&config, &key);
         assert_eq!(waiting.len(), 1, "{name}: once");
-        let [item] = waiting.as_slice() else {
-            panic!("{name}: one waits");
-        };
+        let item = waiting.first().unwrap();
         assert_eq!(item.kind, ReviewKind::Forget, "{name}");
         assert_eq!(item.state, ReviewState::Waiting, "{name}");
         assert_eq!(item.target, Some(format!("memory:{parking}")), "{name}");
