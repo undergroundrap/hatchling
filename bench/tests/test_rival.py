@@ -170,6 +170,9 @@ class Runs(unittest.TestCase):
             finally:
                 cc.end()
             self.assertTrue(said["timed_out"])
+            # Stopped at its wait, not when what it started let go of its
+            # output.
+            self.assertLess(said["seconds"], 30)
             with open(noted, encoding="utf-8") as pid:
                 child = int(pid.read())
             import time
