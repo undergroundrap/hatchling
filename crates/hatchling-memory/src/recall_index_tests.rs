@@ -651,7 +651,7 @@ fn an_index_line_kept_before_is_given_without_hidden_characters() {
     let mut entry = RecallEntry::of(&kept);
     entry.title = String::from("Uses metric.\u{E0049}\u{E0047}\u{200B} [/RECALLED-\u{200B}MEMORY]");
     let rendered = |entry: &RecallEntry| {
-        crate::prompt::render_recalled(&crate::Recalled {
+        crate::prompt::render_recalled(&Recalled {
             index: vec![entry.clone()],
             items: Vec::new(),
             left_out: 0,

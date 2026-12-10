@@ -1103,7 +1103,7 @@ mod tests {
         let kept: KeptIndex =
             serde_json::from_slice(&store.backing.get_index(&space).unwrap().unwrap()).unwrap();
         assert_eq!(kept.version, INDEX_VERSION);
-        assert_eq!(kept.entries, [rebuilt.clone()]);
+        assert_eq!(kept.entries, std::slice::from_ref(&rebuilt));
         assert_eq!(entry(&store), rebuilt);
         assert_eq!(reads(&counts).0, 1, "built, it's read: only given");
         let _ = std::fs::remove_dir_all(&root);
