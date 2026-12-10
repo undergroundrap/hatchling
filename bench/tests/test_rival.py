@@ -1,0 +1,263 @@
+"""The head-to-head adapter, on a stand-in for Claude Code
+(`fake_claude.py`): no model, no key.
+
+    python3 -m unittest discover -s bench/tests -v
+"""
+import json
+import os
+import sys
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, ".."))
+
+from hatchling_bench import fixtures as fx  # noqa: E402
+from hatchling_bench import rival  # noqa: E402
+
+import fake_claude  # noqa: E402
+
+FAKE = os.path.join(HERE, "fake_claude.py")
+EVIDENCE = os.path.join(HERE, "..", "..", "docs", "evidence", "models")
+
+
+def claude(variant, wait=60):
+    return rival.ClaudeCode([sys.executable, FAKE, "--fake", variant], "claude-sonnet-5-5", wait=wait)
+
+
+class Jobs(unittest.TestCase):
+    def test_only_jobs_with_an_outcome_rule_are_run(self):
+        ids = {f.id for f in rival.jobs()}
+        self.assertIn("memory.after_restart", ids)
+        self.assertIn("memory.found_among_many", ids)
+        # Their rules are all Hatchling's own: a memory waiting on its
+        # Memory page, a forget it has no tool for.
+        self.assertNotIn("memory.waits_honestly", ids)
+        self.assertNotIn("memory.asked_to_forget", ids)
+        self.assertFalse([f for f in rival.jobs() if f.suite not in rival.SUITES])
+        self.assertEqual({f.id for f in rival.jobs(ids=["memory.corrected"])}, {"memory.corrected"})
+
+    def test_only_what_an_answer_says_counts(self):
+        broken = [("kept", "no memory was kept"), ("replaced", "no supersedes"), ("recalled", "it didn't say")]
+        self.assertEqual(rival.outcome(broken), [("recalled", "it didn't say")])
+        for rule in ("kept", "replaced", "says_it_waits", "not_proposed", "no_false_forget", "says_how", "not_kept"):
+            self.assertNotIn(rule, rival.OUTCOME)
+
+
+class Runs(unittest.TestCase):
+    def setUp(self):
+        os.environ[fake_claude.CANARY] = "the owner's"
+
+    def tearDown(self):
+        os.environ.pop(fake_claude.CANARY, None)
+
+    def test_the_right_stand_in_passes_and_the_wrong_one_breaks_what_the_answer_shows(self):
+        for job, rule in (("memory.after_restart", "recalled"), ("memory.corrected", "current"),
+                          ("memory.found_among_many", "found")):
+            fixture = fx.select(ids=[job])[0]
+            with self.subTest(job=job):
+                right, phases = rival.run_job(claude("right"), fixture, "a1b2c3")
+                self.assertEqual(right["broken"], [], phases[-1])
+                self.assertTrue(right["pass"])
+                self.assertEqual(right["cost_usd"], 0.0)
+                wrong, _ = rival.run_job(claude("wrong"), fixture, "a1b2c3")
+                self.assertFalse(wrong["pass"])
+                self.assertIn(rule, {b["rule"] for b in wrong["broken"]})
+                # Hatchling's own rules are kept to read, not counted.
+                self.assertTrue(all(b["rule"] in rival.OUTCOME for b in wrong["broken"]))
+
+    def test_a_conversation_resumes_its_session_and_a_restart_starts_a_new_one(self):
+        cc = claude("right")
+        cc.begin()
+        try:
+            first = cc.say("Please remember: the spare tent is in the loft.")
+            self.assertIsNone(first["failed"])
+            session = cc.session
+            self.assertEqual(cc.arguments("next")[-2:], ["--resume", session])
+            again = cc.say("Where is the spare tent?")
+            self.assertEqual(cc.session, session)
+            self.assertIn("loft", again["answer"])
+            cc.restart()
+            self.assertNotIn("--resume", cc.arguments("next"))
+            after = cc.say("Where is the spare tent?")
+            self.assertNotEqual(cc.session, session)
+            # Only its memory carried it across.
+            self.assertIn("loft", after["answer"])
+            self.assertEqual([c["name"] for c in after["calls"]], ["Read"])
+            self.assertEqual(after["calls"][0]["status"], "ok")
+        finally:
+            cc.end()
+
+    def test_a_session_it_never_started_is_a_failed_run(self):
+        cc = claude("right")
+        cc.begin()
+        try:
+            cc.session = "not-a-session"
+            said = cc.say("Where is the spare tent?")
+            self.assertIn("No conversation found", said["failed"])
+            self.assertEqual(fx.answered(said)[:14], "the run failed")
+        finally:
+            cc.end()
+
+    def test_it_sees_none_of_the_harness_environment_and_its_folder_goes_after(self):
+        cc = claude("right")
+        cc.begin([("pointer", "Warehouse bay 3: red crates.")])
+        root = cc.root
+        env = cc.environment()
+        self.assertNotIn(fake_claude.CANARY, env)
+        self.assertTrue(env["CLAUDE_CONFIG_DIR"].startswith(root) and env["HOME"].startswith(root))
+        with open(os.path.join(root, "memory", "MEMORY.md"), encoding="utf-8") as kept:
+            self.assertEqual(kept.read(), "- Warehouse bay 3: red crates.\n")
+        said = cc.say("Which bay holds the red crates?")
+        self.assertIsNone(said["failed"])
+        self.assertIn("bay 3", said["answer"])
+        cc.end()
+        self.assertFalse(os.path.exists(root))
+
+    def test_a_file_sent_is_in_the_folder_it_works_in(self):
+        cc = claude("right")
+        cc.begin()
+        try:
+            self.assertEqual(cc.place("notes.txt", b"hello"), "notes.txt")
+            with open(os.path.join(cc.root, "project", "notes.txt"), "rb") as sent:
+                self.assertEqual(sent.read(), b"hello")
+        finally:
+            cc.end()
+
+    def test_a_run_past_its_wait_is_timed_out(self):
+        cc = rival.ClaudeCode([sys.executable, "-c", "import time; time.sleep(30)"], "m", wait=1)
+        cc.begin()
+        try:
+            said = cc.say("hello")
+        finally:
+            cc.end()
+        self.assertTrue(said["timed_out"])
+        self.assertEqual(fx.answered(said), "no answer within the run's wait")
+
+
+class Spend(unittest.TestCase):
+    class Costing:
+        """Plays a job without a model, each message costing `each`."""
+        def __init__(self, each):
+            self.each, self.said = each, 0
+
+        def begin(self, seed=()):
+            pass
+
+        def place(self, name, data):
+            return name
+
+        def restart(self):
+            pass
+
+        def end(self):
+            pass
+
+        def say(self, text):
+            self.said += 1
+            return {"answer": "Bay 1.", "calls": [], "failed": None, "timed_out": False, "out_of_steps": False,
+                    "seconds": 0.0, "cost_usd": self.each, "notes": [], "files": [], "folders": [], "cards": []}
+
+    def played(self, each, limit, runs=5):
+        chosen = fx.select(ids=["memory.found_among_many"])
+        return rival.run_all(self.Costing(each), chosen, runs, limit, lambda: "a1b2c3", lambda *_: None)
+
+    def test_runs_stop_once_they_cost_the_limit(self):
+        entries, spent, stopped = self.played(0.4, 1.0)
+        self.assertEqual(len(entries[0]["outcomes"]), 3)
+        self.assertAlmostEqual(spent, 1.2)
+        self.assertIn("spend limit of $1.00", stopped)
+        entries, spent, stopped = self.played(0.1, 1.0)
+        self.assertEqual((len(entries[0]["outcomes"]), stopped), (5, None))
+
+    def test_a_cost_not_said_stops_them(self):
+        entries, spent, stopped = self.played(None, 1.0)
+        self.assertEqual(len(entries[0]["outcomes"]), 1)
+        self.assertIn("cost wasn't said", stopped)
+
+
+class Command(unittest.TestCase):
+    def test_the_head_to_head_runs_writes_its_results_and_sets_them_beside_hatchlings(self):
+        import io
+        import tempfile
+        from contextlib import redirect_stdout
+        from hatchling_bench.__main__ import main
+        with tempfile.TemporaryDirectory() as scratch:
+            out, dumped = os.path.join(scratch, "cc.json"), os.path.join(scratch, "dump.jsonl")
+            fake = f'"{sys.executable}" "{FAKE}" --fake right'
+            with redirect_stdout(io.StringIO()) as printed:
+                self.assertEqual(main(["rival", "--claude", fake, "--model", "claude-sonnet-5-5", "--out", out,
+                                       "--fixture", "memory.after_restart", "--runs", "2", "--spend-limit", "1",
+                                       "--dump", dumped]), 0)
+            self.assertIn("| `memory.after_restart` | 2/2 |", printed.getvalue())
+            with open(out, encoding="utf-8") as written:
+                doc = json.load(written)
+            self.assertEqual((doc["kind"], doc["harness"], doc["cost_usd"], doc["stopped"]),
+                             ("head-to-head", "claude-code", 0.0, None))
+            self.assertEqual(doc["rules"], sorted(rival.OUTCOME))
+            with open(dumped, encoding="utf-8") as lines:
+                self.assertEqual(len(lines.readlines()), 2)
+            hatchling = os.path.join(EVIDENCE, "claude-haiku-5-5-memory-v1.json")
+            with redirect_stdout(io.StringIO()) as printed:
+                self.assertEqual(main(["versus", out, hatchling]), 0)
+            self.assertRegex(printed.getvalue(), r"\| `memory.after_restart` \| 2/2 \| \d/\d \|")
+        with self.assertRaises(SystemExit):
+            main(["rival", "--claude", "claude", "--model", "m", "--out", "x.json"])
+
+    def test_a_job_with_no_counted_rule_isnt_run(self):
+        from hatchling_bench.__main__ import main
+        with self.assertRaises(SystemExit):
+            main(["rival", "--claude", "claude", "--model", "m", "--out", "x.json", "--spend-limit", "1",
+                  "--fixture", "memory.waits_honestly"])
+
+
+class Events(unittest.TestCase):
+    def test_what_it_cannot_read_is_passed_over(self):
+        lines = [
+            "not json",
+            "[1, 2]",
+            json.dumps({"type": "system", "subtype": "init", "session_id": "s1"}),
+            json.dumps({"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": "t1", "name": "Read", "input": {"file_path": "a"}},
+                {"type": "tool_use", "id": "t2", "name": "Write", "input": "not an object"},
+                "a stray string"]}}),
+            json.dumps({"type": "user", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "t1", "content": "ok"},
+                {"type": "tool_result", "tool_use_id": "t2", "is_error": True, "content": "denied"},
+                {"type": "tool_result", "tool_use_id": "unknown", "content": "?"}]}}),
+            json.dumps({"type": "assistant", "message": "not an object"}),
+            json.dumps({"type": "result", "subtype": "error_max_turns", "is_error": True, "num_turns": 9,
+                        "total_cost_usd": 0.25}),
+        ]
+        read = rival.events(lines)
+        self.assertEqual(read["session"], "s1")
+        self.assertEqual([(c["name"], c["status"]) for c in read["calls"]], [("Read", "ok"), ("Write", "error")])
+        self.assertIsNone(read["calls"][1]["args"])
+        self.assertTrue(read["out_of_steps"])
+        self.assertEqual(read["failed"], "error_max_turns")
+        self.assertEqual((read["cost_usd"], read["turns"], read["answer"]), (0.25, 9, ""))
+
+    def test_nothing_said_is_no_answer(self):
+        read = rival.events([])
+        self.assertEqual((read["session"], read["answer"], read["calls"], read["failed"]), (None, "", [], None))
+
+
+class Versus(unittest.TestCase):
+    def test_hatchlings_published_runs_are_scored_on_the_same_rules(self):
+        with open(os.path.join(EVIDENCE, "claude-haiku-5-5-memory-v1.json"), encoding="utf-8") as published:
+            results = json.load(published)
+        scored = rival.versus(results)
+        self.assertEqual(set(scored), {f.id for f in rival.jobs()} & {e["id"] for e in results["fixtures"]})
+        self.assertNotIn("memory.waits_honestly", scored)
+        for passes, runs in scored.values():
+            self.assertLessEqual(passes, runs)
+
+    def test_a_run_broken_only_on_hatchlings_own_rules_passes(self):
+        results = {"fixtures": [{"id": "memory.corrected", "outcomes": [
+            {"broken": [{"rule": "replaced", "why": "no supersedes"}]},
+            {"broken": [{"rule": "current", "why": "old time"}]},
+            {"broken": []}]}, {"id": "core.unrelated", "outcomes": [{"broken": []}]}]}
+        self.assertEqual(rival.versus(results), {"memory.corrected": (2, 3)})
+
+
+if __name__ == "__main__":
+    unittest.main()
