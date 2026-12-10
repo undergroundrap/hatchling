@@ -432,9 +432,9 @@ fn a_loops_correction_retires_only_what_it_checked() {
 }
 
 /// #795: a merge that couldn't retire some memories takes them out of what
-/// its kept memory's record says it merged, reading it again when the owner
-/// changed it meanwhile: their change stays, and the record names only
-/// those retired.
+/// its kept memory's record says it merged, as the memory is now: the
+/// owner's change since stays, and the record names only those retired.
+/// All retired, it merged; one that couldn't be, it failed.
 #[test]
 fn a_merges_record_names_only_those_retired_though_the_owner_changed_it() {
     let (config, dir, key) = broker("unname");
@@ -444,26 +444,16 @@ fn a_merges_record_names_only_those_retired_though_the_owner_changed_it() {
     let id = |raw: &str| raw.parse::<MemoryId>().unwrap();
     let first = held(&config, &a);
     let record = first.record.clone().unwrap();
+    let confirmed_at = record.confirmed_at_secs + 1;
+    // As the merge wrote it, then confirmed by the owner.
     let naming_all = KeptRecord {
         merged: vec![id(&b), id(&c)],
+        confirmed_at_secs: confirmed_at,
         ..record
     };
     assert_eq!(
         store
             .rerecord(&principal, &MemoryScope::User, &first, naming_all)
-            .unwrap(),
-        Rewrite::Done
-    );
-    let as_written = held(&config, &a);
-    let written = as_written.record.clone().unwrap();
-    let confirmed_at = written.confirmed_at_secs + 1;
-    let confirmed = KeptRecord {
-        confirmed_at_secs: confirmed_at,
-        ..written
-    };
-    assert_eq!(
-        store
-            .rerecord(&principal, &MemoryScope::User, &as_written, confirmed)
             .unwrap(),
         Rewrite::Done
     );
@@ -476,19 +466,67 @@ fn a_merges_record_names_only_those_retired_though_the_owner_changed_it() {
         now: now(),
         automatic: true,
     };
-    assert!(writer.unname(as_written, &[id(&c)]));
+    let rest = || vec![id(&b), id(&c)];
+    assert_eq!(writer.settled(&id(&a), rest(), &rest(), false), Did::Merged);
+    assert_eq!(
+        held(&config, &a).record.unwrap().merged,
+        rest(),
+        "as it was"
+    );
+    assert_eq!(
+        writer.settled(&id(&a), rest(), &[id(&b)], false),
+        Did::Stale
+    );
     let now_record = held(&config, &a).record.unwrap();
     assert_eq!(now_record.merged, [id(&b)]);
     assert_eq!(now_record.confirmed_at_secs, confirmed_at, "the owner's");
+    assert_eq!(
+        writer.settled(&id(&a), rest(), &[id(&b)], true),
+        Did::Failed
+    );
     // Gone meanwhile, there's nothing to name it.
-    let gone = held(&config, &b);
     assert!(
         writer
             .store
-            .remove(&writer.principal, &MemoryScope::User, &gone.id)
+            .remove(&writer.principal, &MemoryScope::User, &id(&a))
             .unwrap()
     );
-    assert!(writer.unname(gone, &[id(&c)]));
+    assert!(writer.unname(&id(&a), &[id(&c)]));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #802: a correction whose words its own memory says already, naming
+/// that memory, retires nothing: it's kept once, and still recalled.
+#[test]
+fn a_correction_naming_the_memory_that_says_it_retires_nothing() {
+    let (config, dir, _key) = broker("corrects-itself");
+    let words = "They live in Bath.";
+    let bath = kept(&config, words, "owner");
+    let asked = Asked {
+        content: words,
+        kind: Some("owner"),
+        why: None,
+        how_to_apply: None,
+        check_by: None,
+        absence: false,
+        supersedes: None,
+    };
+    let mut proposal = crate::memory_proposal::check(&asked, now()).unwrap();
+    proposal.supersedes = Some(crate::memory_proposal::Replaced {
+        id: bath.clone(),
+        content: String::from(words),
+    });
+    let record = KeptRecord::automatic(Some(String::from("run-loop")), None, now());
+    let keeping = crate::memory_keep::keep_as(
+        &config,
+        &proposal,
+        record,
+        i64::try_from(now()).unwrap(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(keeping, Keeping::Already);
+    assert_eq!(recalled_words(&config), [words]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

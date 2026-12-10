@@ -474,12 +474,10 @@ impl Writer<'_> {
         let naming_all = KeptRecord { merged, ..record };
         // Each rewritten only as the snapshot took it (#795): one the owner
         // changed meanwhile is theirs, and the merge stops there.
-        match self.store.rerecord(
-            &self.principal,
-            &MemoryScope::User,
-            &kept,
-            naming_all.clone(),
-        ) {
+        match self
+            .store
+            .rerecord(&self.principal, &MemoryScope::User, &kept, naming_all)
+        {
             Ok(Rewrite::Done) => {}
             Ok(Rewrite::Changed | Rewrite::Gone) => return Did::Stale,
             Err(error) => {
@@ -499,33 +497,52 @@ impl Writer<'_> {
                 }
             }
         }
+        let rest = rest.into_iter().map(|item| item.id).collect();
+        self.settled(&kept.id, rest, &retired, failed)
+    }
+
+    /// What a merge into `kept` did once `retired` of the `rest` it merged
+    /// stopped being recalled, `failed` when one couldn't be: one changed or
+    /// gone meanwhile stays recalled, and `kept`'s record names only those
+    /// retired.
+    fn settled(
+        &self,
+        kept: &MemoryId,
+        rest: Vec<MemoryId>,
+        retired: &[MemoryId],
+        failed: bool,
+    ) -> Did {
         if retired.len() == rest.len() {
             return Did::Merged;
         }
-        // One changed or gone meanwhile stays recalled: the kept memory's
-        // record names only those retired.
         let still: Vec<MemoryId> = rest
             .into_iter()
-            .map(|item| item.id)
             .filter(|id| !retired.contains(id))
             .collect();
-        let as_written = MemoryItem {
-            record: Some(naming_all),
-            ..kept
-        };
-        if !self.unname(as_written, &still) || failed {
+        if !self.unname(kept, &still) || failed {
             return Did::Failed;
         }
         Did::Stale
     }
 
     /// Takes `still`, memories still recalled, out of what `kept`'s record
-    /// says it merged: as read, read again when it changed meanwhile (the
-    /// owner's confirm, say) up to [`UNNAME_TRIES`] times (#795). Whether
-    /// its record names none of them now, or it's gone.
-    fn unname(&self, mut kept: MemoryItem, still: &[MemoryId]) -> bool {
+    /// says it merged: as it's read now, and read again when it changed
+    /// meanwhile (the owner's confirm, say), up to [`UNNAME_TRIES`] times
+    /// (#795). Whether its record names none of them now, or it's gone.
+    fn unname(&self, kept: &MemoryId, still: &[MemoryId]) -> bool {
         for _ in 0..UNNAME_TRIES {
-            let Some(record) = kept.record.clone() else {
+            let item = match self
+                .store
+                .recall(&self.principal, &MemoryScope::User, kept, self.now)
+            {
+                Ok(Some(item)) => item,
+                Ok(None) => return true,
+                Err(error) => {
+                    tracing::error!(%error, "a merge's record names a memory still recalled");
+                    return false;
+                }
+            };
+            let Some(record) = item.record.clone() else {
                 return true;
             };
             let merged = record
@@ -534,11 +551,12 @@ impl Writer<'_> {
                 .filter(|id| !still.contains(id))
                 .cloned()
                 .collect();
-            let named = KeptRecord { merged, ..record };
-            match self
-                .store
-                .rerecord(&self.principal, &MemoryScope::User, &kept, named)
-            {
+            match self.store.rerecord(
+                &self.principal,
+                &MemoryScope::User,
+                &item,
+                KeptRecord { merged, ..record },
+            ) {
                 Ok(Rewrite::Done | Rewrite::Gone) => return true,
                 Ok(Rewrite::Changed) => {}
                 Err(error) => {
@@ -546,19 +564,8 @@ impl Writer<'_> {
                     return false;
                 }
             }
-            match self
-                .store
-                .recall(&self.principal, &MemoryScope::User, &kept.id, self.now)
-            {
-                Ok(Some(now)) => kept = now,
-                Ok(None) => return true,
-                Err(error) => {
-                    tracing::error!(%error, "a merge's record names a memory still recalled");
-                    return false;
-                }
-            }
         }
-        tracing::error!(memory_id = %kept.id, "a merge's record names a memory still recalled: it kept changing");
+        tracing::error!(memory_id = %kept, "a merge's record names a memory still recalled: it kept changing");
         false
     }
 
