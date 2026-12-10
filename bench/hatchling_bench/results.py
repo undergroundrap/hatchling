@@ -68,7 +68,7 @@ def check(doc):
     if doc.get("format") != FORMAT:
         raise ResultsError(f"format {doc.get('format')!r}, not {FORMAT}")
     _need("results", doc, {"mode": str, "date": str, "configuration": dict, "hatchling": dict,
-                           "harness_commit": (str, type(None)), "runs_per_fixture": int,
+                           "harness_commit": (str, type(None)), "runs_per_fixture": (int, type(None)),
                            "fixtures_seen_by": str, "stopped": (str, type(None)), "fixtures": list})
     if doc["mode"] not in ("models", "selftest"):
         raise ResultsError(f"mode {doc['mode']!r}")
@@ -83,7 +83,14 @@ def check(doc):
         _need("fixture", entry, {"id": str, "suite": str, "runs": int, "passes": int, "outcomes": list})
         if entry["id"] in seen:
             raise ResultsError(f"{entry['id']} twice")
-        if suites is not None and entry.get("scored") not in suites:
+        from .suites import scored
+        try:
+            held = scored(entry["suite"])
+        except KeyError:
+            raise ResultsError(f"{entry['id']}: no scored suite holds its suite {entry['suite']!r}") from None
+        if entry.get("scored", held) != held:
+            raise ResultsError(f"{entry['id']}: a {entry['suite']} job, scored as {entry['scored']}")
+        if suites is not None and held not in suites:
             raise ResultsError(f"{entry['id']}: its scored suite isn't one the file names")
         seen.add(entry["id"])
         if entry["runs"] != len(entry["outcomes"]):

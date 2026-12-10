@@ -5,6 +5,7 @@ only within one.
     python3 -m unittest discover -s bench/tests -v
 """
 import ast
+import functools
 import os
 import sys
 import unittest
@@ -13,43 +14,38 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 from hatchling_bench import fixtures as fx  # noqa: E402
 from hatchling_bench import longjobs as lj  # noqa: E402
-from hatchling_bench import results, suites  # noqa: E402
+from hatchling_bench import results, runner, suites  # noqa: E402
+from hatchling_bench import trace as tracing  # noqa: E402
 
-# Each published version's fingerprint, as its scores were made. A change
-# that fails here is a change to what a published suite asks or how it
-# checks: make it a new version (bump it in `suites.SCORED`, pin the new
-# fingerprint beside the old one's scores), never an edit of this one. A
-# change shown to alter no job (a refactor: the same messages, the same
-# verdict on every answer) may update the pin, saying so in its pull
-# request.
-PINNED = {
-    ("core", 1): "f9bd9d9ff1eb0da7cdc43445d76e1d1210390b79407aaefc8870e7821e6ca773",
-    ("long", 1): "08c5926b3eba0d5e6af2dea90999c4f12c5ed393cb21bb696da5dac9483a1046",
-}
+PINNED = suites.PINS
 
 FROZEN = ("{label} changed: its jobs or how they're checked aren't as its published scores were made. "
           "A published suite is frozen: make this {next}, scored apart, or, if it changes no job, update the "
-          "pin in test_suites.py and say why in the pull request.")
+          "pin in suites.PINS and say why in the pull request.")
 
 
 class Frozen(unittest.TestCase):
     def test_each_published_version_is_as_it_was_scored(self):
-        for name, (version, _) in suites.SCORED.items():
+        for name, (version, _, _) in suites.SCORED.items():
             with self.subTest(suite=name):
                 pinned = PINNED.get((name, version))
                 self.assertIsNotNone(pinned, f"{suites.label(name)} has no pinned fingerprint")
-                self.assertEqual(suites.fingerprint(name), pinned,
+                self.assertEqual(suites.fingerprint(name), pinned[0],
                                  FROZEN.format(label=suites.label(name), next=suites.label(name, version + 1)))
+                self.assertEqual(len(suites.jobs(name)), pinned[1], f"{suites.label(name)}'s jobs")
+        self.assertEqual(suites.unpinned(suites.SCORED), [])
 
     def test_every_job_is_in_one_scored_suite(self):
         for f in fx.FIXTURES:
-            held = [name for name, (_, parts) in suites.SCORED.items() if f.suite in parts]
+            held = [name for name, (_, parts, _) in suites.SCORED.items() if f.suite in parts]
             self.assertEqual(len(held), 1, f.id)
         self.assertEqual(suites.SCORED["core"][1], fx.CORE, "Core is what a plain run takes")
         self.assertEqual(len(suites.jobs("core")), 15)
         self.assertEqual(len(suites.jobs("long")), 7)
         self.assertEqual(suites.versions(fx.select()), {"core": 1})
         self.assertEqual(suites.versions(fx.select(every=True)), {"core": 1, "long": 1})
+        self.assertEqual({suites.runs(f) for f in suites.jobs("core")}, {5})
+        self.assertEqual({suites.runs(f) for f in suites.jobs("long")}, {3})
 
 
 class Fingerprint(unittest.TestCase):
@@ -90,11 +86,84 @@ class Fingerprint(unittest.TestCase):
         finally:
             early.make = make
 
+    def test_how_a_job_is_run_and_its_trace_read_is_seen(self):
+        self.assertEqual(self.changed(runner, "WAIT", runner.WAIT + 1), {"core", "long"})
+
+        def read(calls, task):
+            return []
+        read.__module__ = tracing.__name__
+        read.__qualname__ = "read"
+        self.assertEqual(self.changed(tracing, "read", read), {"core", "long"})
+
+    def test_code_reached_only_by_a_default_a_table_or_a_decorator_is_seen(self):
+        early = next(f for f in fx.FIXTURES if f.id == "long.early_detail")
+        check = early.check
+        for name, swap, value in (("LIMIT", "LIMIT", 4), ("TABLE", "TABLED", 4),
+                                  ("decorated", "_helper", _other)):
+            with self.subTest(by=name):
+                early.check = globals()[f"_check_{name.lower()}"]
+                try:
+                    before = suites.fingerprint("long")
+                    old = globals()[swap]
+                    globals()[swap] = value
+                    try:
+                        self.assertNotEqual(suites.fingerprint("long"), before)
+                    finally:
+                        globals()[swap] = old
+                finally:
+                    early.check = check
+
     def test_comments_and_docstrings_are_not_a_change(self):
         plain = "def f(x):\n    return x + 1\n"
         said = 'def f(x):\n    """Adds one."""\n    # one more\n    return x + 1  # so\n'
         self.assertEqual(suites._shape(ast.parse(plain)), suites._shape(ast.parse(said)))
         self.assertNotEqual(suites._shape(ast.parse(plain)), suites._shape(ast.parse(plain.replace("1", "2"))))
+
+
+# Checkers of the harness's kind, reaching code only as the tests above say.
+LIMIT = 3
+
+
+def _helper(phases, p):
+    return []
+
+
+def _other(phases, p):
+    return [("x", "y")]
+
+
+TABLED = 3
+
+
+def _tabled(phases, p):
+    return [] if TABLED else [("x", "y")]
+
+
+TABLE = {"a": _tabled}
+
+
+def _deco(fn):
+    @functools.wraps(fn)
+    def wrapped(*args):
+        return fn(*args)
+    return wrapped
+
+
+def _check_limit(phases, p, n=LIMIT):
+    return []
+
+
+def _check_table(phases, p):
+    return TABLE["a"](phases, p)
+
+
+@_deco
+def _check_decorated(phases, p):
+    return _helper(phases, p)
+
+
+for _f in (_helper, _other, _tabled, _deco, _check_limit, _check_table, _check_decorated, _check_decorated.__wrapped__):
+    _f.__module__ = "hatchling_bench.as_a_test"
 
 
 def doc(entries, versions=None, model="m", date="2026-12-09T00:00:00Z"):
@@ -104,6 +173,7 @@ def doc(entries, versions=None, model="m", date="2026-12-09T00:00:00Z"):
     d["date"] = date
     if versions is not None:
         d["suites"] = versions
+        d["fingerprints"] = {name: (PINNED.get((name, v)) or ("not pinned",))[0] for name, v in versions.items()}
     d["fixtures"] = entries
     return d
 
@@ -129,15 +199,38 @@ class Scores(unittest.TestCase):
             results.check(doc([entry("long.early_detail", 1)], {"core": 1}))
         with self.assertRaises(results.ResultsError):
             results.check(doc([entry("conformance.run", 1)], {"core": "1"}))
+        misfiled = doc([entry("conformance.run", 1)], {"core": 1, "long": 1})
+        misfiled["fixtures"][0]["scored"] = "long"
+        with self.assertRaises(results.ResultsError):
+            results.check(misfiled)
+        unknown = doc([entry("conformance.run", 1)], {"core": 1})
+        unknown["fixtures"][0]["suite"] = "nobody's"
+        with self.assertRaises(results.ResultsError):
+            results.check(unknown)
+        del unknown["suites"], unknown["fingerprints"], unknown["fixtures"][0]["scored"]
+        with self.assertRaises(results.ResultsError):
+            results.check(unknown)
+
+    def test_a_file_whose_fingerprint_isnt_its_versions_pin_is_scored_apart(self):
+        changed = doc([entry("conformance.run", 1)], {"core": 1})
+        changed["fingerprints"]["core"] = "deadbeef"
+        results.check(changed)
+        self.assertEqual(suites.scores(changed), {"Core, not as pinned": (1, 1, 1, None)})
+        unprinted = doc([entry("conformance.run", 1)], {"core": 1})
+        del unprinted["fingerprints"]
+        self.assertEqual(list(suites.scores(unprinted)), ["Core, not as pinned"])
+        self.assertIn("### Core, not as pinned", suites.history([changed]))
+        self.assertIn("| 1/1 | 1 |", suites.history([changed]))
 
     def test_a_file_from_before_versions_is_v0_unless_its_harness_ran_a_pinned_one(self):
         old = doc([entry("conformance.run", 1), entry("long.early_detail", 1)])
         for e in old["fixtures"]:
             del e["scored"]
         results.check(old)
-        self.assertEqual(suites.scores(old), {"Core v0": (1, 1, 1, 15), "Long v0": (1, 1, 1, 7)})
+        # Core ran 15 jobs before it was pinned; Long was pinned as it was first published.
+        self.assertEqual(suites.scores(old), {"Core v0": (1, 1, 1, 15), "Long v0": (1, 1, 1, None)})
         old["harness_commit"] = "cfd8dd9ed988d5dcfb06ffa9bf32f53dc0192378"
-        self.assertEqual(suites.scores(old), {"Core v1": (1, 1, 1, 15), "Long v0": (1, 1, 1, 7)})
+        self.assertEqual(suites.scores(old), {"Core v1": (1, 1, 1, 15), "Long v0": (1, 1, 1, None)})
         old["harness_commit"] = "c2c1a69cbce903e9954d007704f808195915efa7"
         self.assertEqual(suites.scores(old), {"Core v1": (1, 1, 1, 15), "Long v1": (1, 1, 1, 7)})
 
@@ -152,13 +245,30 @@ class Scores(unittest.TestCase):
         first = doc([entry("conformance.run", 1)], {"core": 1}, model="a", date="2026-12-01T00:00:00Z")
         later = doc([entry("conformance.run", 0)], {"core": 2}, model="b", date="2026-12-05T00:00:00Z")
         long = doc([entry("long.early_detail", 3, 3)], {"long": 1}, model="c", date="2026-12-03T00:00:00Z")
-        text = suites.history([later, long, first])
+        tenth = doc([entry("conformance.run", 1)], {"core": 10}, model="d")
+        selftest = doc([entry("conformance.run", 1)], {"core": 1}, model="stand-in")
+        selftest["mode"] = "selftest"
+        text = suites.history([later, long, first, tenth, selftest])
         self.assertEqual([line for line in text.splitlines() if line.startswith("###")],
-                         ["### Core v1", "### Core v2", "### Long v1"])
-        core_v1 = text.split("### Core v2")[0]
+                         ["### Core, not as pinned", "### Core v1", "### Long v1"])
+        self.assertNotIn("stand-in", text)
+        core_v1 = text.split("### Core v1")[1].split("### Long")[0]
         self.assertIn("| 2026-12-01 | a | 0.11.0 (x) | 1/1 | 1 of 15 (partial) |", core_v1)
         self.assertNotIn("| b |", core_v1)
         self.assertIn("| 2026-12-03 | c | 0.11.0 (x) | 3/3 | 1 of 7 (partial) |", text)
+        with_pins = dict(PINNED)
+        with_pins[("core", 2)] = (PINNED[("core", 1)][0], 16)
+        with_pins[("core", 10)] = (PINNED[("core", 1)][0], 17)
+        later["fingerprints"]["core"] = tenth["fingerprints"]["core"] = PINNED[("core", 1)][0]
+        old, suites.PINS = suites.PINS, with_pins
+        try:
+            text = suites.history([later, first, tenth])
+        finally:
+            suites.PINS = old
+        self.assertEqual([line for line in text.splitlines() if line.startswith("###")],
+                         ["### Core v1", "### Core v2", "### Core v10"])
+        self.assertIn("| b | 0.11.0 (x) | 0/1 | 1 of 16 (partial) |", text)
+        self.assertIn("| a | 0.11.0 (x) | 1/1 | 1 of 15 (partial) |", text)
 
 
 if __name__ == "__main__":
