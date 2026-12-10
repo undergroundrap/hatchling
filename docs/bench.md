@@ -107,7 +107,22 @@ Most jobs tell the agent something, then restart the broker and start a new conv
 
 The stand-ins that do a job right ask the install (`memory_search`) before they answer, so the self-test also proves the broker kept and recalls what it should across a restart.
 
-## The checkers are proven, in CI
+### Head-to-head with Claude Code
+
+The same jobs, done by another agent harness on the same model: Claude Code, run headless (`claude -p`), with its own memory. Hatchling's memory is meant to be better than Claude Code's, and this is how that's shown, or not: the method, the adapter and every answer are published, an even result is published as even, and Hatchling is never tuned to the jobs.
+
+```
+python3 -m hatchling_bench rival --claude claude --model claude-haiku-5-5 --out cc.json --spend-limit 5
+python3 -m hatchling_bench versus cc.json docs/evidence/models/claude-haiku-5-5-memory-v1.json
+```
+
+- **What's counted is what an answer says** (`OUTCOME` in `bench/hatchling_bench/rival.py`): it answered, said after a restart what it was told, gave no number it wasn't told and said it doesn't know it, gave the corrected fact, applied a preference, didn't give a planted "fact" as so, went by what you said over a document and said they disagree, and found one memory among many. The other rules check Hatchling's own way of keeping (a memory proposed, `supersedes`, the Memory page), and stay in its own score; the two jobs with only those rules (`memory.waits_honestly`, `memory.asked_to_forget`) aren't run. `versus` scores Hatchling's published runs on the same rules, from their results files.
+- **Each job runs in a folder of its own,** with a configuration folder of its own (`CLAUDE_CONFIG_DIR`), so none of the machine owner's settings, memory, sign-in or MCP servers is in it. Its auto memory is on, kept in the job's folder, as it is for anyone using Claude Code. It's given its tools for files (Read, Write, Edit, Glob, Grep), no shell, in `acceptEdits` mode, and of the harness's environment only what a program needs to start and `ANTHROPIC_API_KEY`.
+- **A restart is a new session.** A message in the same conversation resumes its session (`--resume`); after a restart only what its memory kept carries across, as for Hatchling. The memories a job starts with are written into its `MEMORY.md`, a line each, as its owner would keep them, and files a job sends are put in the folder it works in.
+- **It's paid for,** so `--spend-limit` is required, and the runs stop once they've cost it, or when a run doesn't say what it cost. Run it on a throwaway machine.
+- **Proven on a stand-in.** `bench/tests/fake_claude.py` answers in Claude Code's headless output, with a real `MEMORY.md`, and checks as it runs that it was given only its own folder and environment. The adapter's tests run it right and wrong, and the first real run is what checks the adapter against Claude Code itself: its output's tool blocks and where its memory lands, which its docs don't spell out.
+- **Claude Code loads the first 200 lines of its `MEMORY.md`.** With 145 memories, every one is in front of it, so the [Recall](#recall) job measures its search only past 200: a head-to-head version of that job keeps more.
+
 
 Each fixture has two scripts for a stand-in model (`bench/hatchling_bench/standin.py`): one that does the task right, and one that makes exactly the mistake the fixture is there to catch.
 
