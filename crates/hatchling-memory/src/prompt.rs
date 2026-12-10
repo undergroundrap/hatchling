@@ -118,10 +118,18 @@ pub fn render_recalled_block(items: &[MemoryItem]) -> String {
     })
 }
 
-/// An item's words as a run is given them whole, its block's markers made
-/// inert: what its index entry measures ([`crate::RecallEntry::body_bytes`]).
+/// An item's words as a run is given them whole, without [`hidden`]
+/// characters and its block's markers made inert: what its index entry
+/// measures ([`crate::RecallEntry::body_bytes`]). Hidden characters go
+/// first, so none splits a marker to keep it whole.
+///
+/// [`hidden`]: crate::recall_index::hidden
 pub(crate) fn framed_body(item: &MemoryItem) -> String {
-    neutralize_markers(&body(item), RECALLED_OPEN, RECALLED_CLOSE)
+    neutralize_markers(
+        &crate::recall_index::unhidden(&body(item)),
+        RECALLED_OPEN,
+        RECALLED_CLOSE,
+    )
 }
 
 /// The line a run's index gives `entry`: its id, whether it's known not to
@@ -193,6 +201,7 @@ fn waiting_section(waiting: &[crate::WaitingCorrection]) -> String {
         }
         let line: String = words
             .chars()
+            .filter(|&c| !crate::recall_index::hidden(c))
             .map(|c| {
                 if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
                     ' '

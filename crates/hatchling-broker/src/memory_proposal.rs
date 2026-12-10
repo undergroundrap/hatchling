@@ -16,6 +16,7 @@
 //! The agent is told which, and to name the calendar date instead.
 
 use hatchling_memory::MemoryKind;
+use hatchling_memory::recall_index::hidden;
 
 use crate::memory_keep::MAX_PROPOSAL_BYTES;
 
@@ -168,6 +169,18 @@ impl Unfit {
 /// [`Unfit`] when it isn't to be put to the owner.
 pub fn check(asked: &Asked<'_>, now_secs: u64) -> Result<Checked, Unfit> {
     let content = asked.content.trim();
+    if let Some(unseen) = [
+        Some(content),
+        asked.why,
+        asked.how_to_apply,
+        asked.description,
+    ]
+    .into_iter()
+    .flatten()
+    .find_map(unseen_in)
+    {
+        return Err(Unfit::Said(unseen));
+    }
     if !fit_text(content, MAX_PROPOSAL_BYTES) {
         return Err(Unfit::Words);
     }
@@ -238,6 +251,9 @@ pub fn check(asked: &Asked<'_>, now_secs: u64) -> Result<Checked, Unfit> {
 /// Why they can't be kept, in the owner's terms.
 pub(crate) fn check_owners(content: &str, kind: MemoryKind) -> Result<Checked, Unfit> {
     let content = content.trim();
+    if let Some(unseen) = unseen_in(content) {
+        return Err(Unfit::Said(unseen));
+    }
     if !fit_text(content, MAX_PROPOSAL_BYTES) {
         return Err(Unfit::Words);
     }
@@ -263,6 +279,17 @@ fn said(why: &str) -> Unfit {
 
 /// Whether `text` is something to keep: not empty, at most `max` bytes,
 /// and no control characters but line breaks.
+/// What's said of `text` when it holds a character the owner wouldn't see
+/// ([`hidden`]): which one, so it can be asked again without it.
+fn unseen_in(text: &str) -> Option<String> {
+    text.chars().find(|&c| hidden(c)).map(|c| {
+        format!(
+            "the words hold a character that isn't seen (U+{:04X}): ask again without it",
+            u32::from(c)
+        )
+    })
+}
+
 fn fit_text(text: &str, max: usize) -> bool {
     !text.is_empty() && text.len() <= max && text.chars().all(|c| c == '\n' || !c.is_control())
 }
@@ -292,7 +319,7 @@ fn described(given: Option<&str>) -> Result<Option<String>, Unfit> {
     if text.len() <= MAX_DESCRIPTION_BYTES
         && !text
             .chars()
-            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') || invisible_format(c))
+            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') || hidden(c))
     {
         Ok(Some(text.to_owned()))
     } else {
@@ -300,25 +327,6 @@ fn described(given: Option<&str>) -> Result<Option<String>, Unfit> {
             "description is one line of at most {MAX_DESCRIPTION_BYTES} bytes"
         )))
     }
-}
-
-/// Whether `c` is one of the invisible formatting characters: the soft
-/// hyphen, the Arabic letter mark, the Mongolian vowel separator, the
-/// zero-width and directional marks, the bidirectional embeddings,
-/// overrides and isolates, the word joiner and invisible operators, and the
-/// byte order mark.
-const fn invisible_format(c: char) -> bool {
-    matches!(
-        c,
-        '\u{00AD}'
-            | '\u{061C}'
-            | '\u{180E}'
-            | '\u{200B}'..='\u{200F}'
-            | '\u{202A}'..='\u{202E}'
-            | '\u{2060}'..='\u{2064}'
-            | '\u{2066}'..='\u{206F}'
-            | '\u{FEFF}'
-    )
 }
 
 /// The day number since 1970-01-01 of `raw`, when it's a real calendar

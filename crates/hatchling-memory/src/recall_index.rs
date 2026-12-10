@@ -140,11 +140,67 @@ pub fn title_of(content: &str) -> String {
     format!("{}…", words.trim_end())
 }
 
+/// Whether `c` is drawn as nothing, or changes what's around it without
+/// being seen: Unicode's format characters (the zero-width and directional
+/// marks, the bidirectional embeddings, overrides and isolates, the
+/// invisible operators, the byte order mark, interlinear annotation and
+/// the tags block), the variation selectors, the combining grapheme joiner,
+/// the Mongolian selectors and the Hangul fillers.
+///
+/// What the owner is shown of a memory is checked against what they said;
+/// a character they can't see would carry words past that check, to every
+/// later run that reads it.
+#[must_use]
+pub const fn hidden(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{0600}'..='\u{0605}'
+            | '\u{061C}'
+            | '\u{06DD}'
+            | '\u{070F}'
+            | '\u{0890}'..='\u{0891}'
+            | '\u{08E2}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180B}'..='\u{180F}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{110BD}'
+            | '\u{110CD}'
+            | '\u{13430}'..='\u{1343F}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0000}'..='\u{E0FFF}'
+    )
+}
+
+/// `text` without its [`hidden`] characters: what a run is given of a
+/// memory kept before they were refused.
+#[must_use]
+pub fn unhidden(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.chars().any(hidden) {
+        std::borrow::Cow::Owned(text.chars().filter(|&c| !hidden(c)).collect())
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    }
+}
+
 /// `text` on one line: each control character and line or paragraph
-/// separator a space, trimmed, so nothing in it reads as a line of its own.
+/// separator a space, its [`hidden`] characters dropped, trimmed, so
+/// nothing in it reads as a line of its own.
 #[must_use]
 pub fn one_line(text: &str) -> String {
     text.chars()
+        .filter(|&c| !hidden(c))
         .map(|c| {
             if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
                 ' '
