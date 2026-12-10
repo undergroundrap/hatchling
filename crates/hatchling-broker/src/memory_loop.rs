@@ -683,6 +683,9 @@ fn judge_correct(
         kind: Some(kind_said(kind)),
         why: record.and_then(|record| record.why.as_deref()),
         how_to_apply: record.and_then(|record| record.how_to_apply.as_deref()),
+        // The corrected words may be about something else: the index shows
+        // them until a run describes them again.
+        description: None,
         check_by: None,
         absence: record.is_some_and(|record| record.absence),
         supersedes: None,
@@ -789,6 +792,7 @@ fn judge_one(
                 kind: Some(keep_said(*kind)),
                 why: why.as_deref(),
                 how_to_apply: how_to_apply.as_deref(),
+                description: None,
                 check_by: None,
                 absence: false,
                 supersedes: None,

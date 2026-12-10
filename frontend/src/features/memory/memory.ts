@@ -276,6 +276,8 @@ function memoryDetails(ctx: AppContext, id: string): HTMLElement[] {
         lines.push(h('p', { class: 'muted' }, `Why: ${detail.why}`));
     if (detail.howToApply)
         lines.push(h('p', { class: 'muted' }, `When it applies: ${detail.howToApply}`));
+    if (detail.description)
+        lines.push(h('p', { class: 'muted' }, `The agent’s description, shown in its index: ${detail.description}`));
     if (detail.replaces)
         lines.push(h('p', { class: 'muted' }, `It replaced “${detail.replaces}”`));
     if (detail.merged.length)

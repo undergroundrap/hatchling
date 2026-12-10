@@ -335,6 +335,8 @@ pub struct Proposing<'a> {
     pub why: Option<&'a str>,
     /// When it applies.
     pub how_to_apply: Option<&'a str>,
+    /// What it's about, in one line, for recall (#1107).
+    pub description: Option<&'a str>,
     /// The day after which the owner is asked to confirm it, `YYYY-MM-DD`.
     pub check_by: Option<&'a str>,
     /// Whether it records something known not to be so.
@@ -359,6 +361,7 @@ pub fn propose(stream: &UnixStream, asked: &Proposing<'_>) -> Result<Proposal, E
         memory_kind: Some(asked.kind.to_owned()),
         why: owned(asked.why),
         how_to_apply: owned(asked.how_to_apply),
+        description: owned(asked.description),
         check_by: owned(asked.check_by),
         absence: asked.absence,
         supersedes: owned(asked.supersedes),

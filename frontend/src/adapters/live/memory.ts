@@ -206,6 +206,7 @@ export function detailOf(kept: Kept): MemoryDetail {
         kind: kept.kind ? KINDS[kept.kind] ?? null : null,
         why: kept.why ?? null,
         howToApply: kept.how_to_apply ?? null,
+        description: kept.description ?? null,
         absence: kept.absence ?? false,
         origin: originOf(kept),
         confirmed: kept.confirmed_at === undefined || kept.confirmed_at === null || kept.confirmed_at === kept.kept_at ? null : `Last confirmed ${dayOf(kept.confirmed_at)}`,

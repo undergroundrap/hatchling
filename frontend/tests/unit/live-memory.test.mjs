@@ -235,14 +235,15 @@ test('forgetting reads the list again, and every answer is said', async () => {
 test('a kept memory\'s details read in the page\'s words', () => {
     assert.deepEqual(detailOf(kept('user/a', 'Use metric units.', true, {
         from: { from: 'chat', chat: 'local' }, kind: 'guidance', why: 'They live in Europe.', how_to_apply: 'Any measurement.',
+        description: 'Units for measurements',
         confirmed_at: AT + 86400, check_by: '2000-01-01', due: true, replaces: 'They use miles.',
     })), {
-        kind: 'How you want it to work', why: 'They live in Europe.', howToApply: 'Any measurement.', absence: false,
+        kind: 'How you want it to work', why: 'They live in Europe.', howToApply: 'Any measurement.', description: 'Units for measurements', absence: false,
         origin: 'Asked to remember in your chat', confirmed: 'Last confirmed Nov 4, 2026', due: true, replaces: 'They use miles.', automatic: false,
         byLoop: false, merged: [], loopAsked: null,
     });
     const plain = detailOf(kept('user/b', 'x'));
-    assert.deepEqual(plain, { kind: null, why: null, howToApply: null, absence: false, origin: 'Where it came from isn’t recorded', confirmed: null, due: false, replaces: null, automatic: false, byLoop: false, merged: [], loopAsked: null });
+    assert.deepEqual(plain, { kind: null, why: null, howToApply: null, description: null, absence: false, origin: 'Where it came from isn’t recorded', confirmed: null, due: false, replaces: null, automatic: false, byLoop: false, merged: [], loopAsked: null });
     // #857: the loop asked, and why.
     const asked = detailOf(kept('user/c', 'The user lives in York.', false, { check_by: '2026-11-28', due: true, loop_asked: 'They may relocate next spring.' }));
     assert.deepEqual([asked.due, asked.loopAsked], [true, 'They may relocate next spring.']);
