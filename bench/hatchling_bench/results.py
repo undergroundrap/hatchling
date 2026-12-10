@@ -9,6 +9,7 @@ broken rules and counts. `load` reads one back and refuses one that
 doesn't hold all of that; a file from before suites had versions has
 neither, and ran their first.
 """
+import copy
 import datetime
 import json
 
@@ -104,6 +105,42 @@ def check(doc):
     return doc
 
 
+def recheck(doc, dumped, commit):
+    """`doc` judged again by this harness's checkers, from `dumped`, the
+    rows its run wrote with `--dump`: each run's messages are made again
+    from its nonce, and what it said and did is checked again. It's for a
+    suite's draft, corrected before its version is published, and for
+    nothing else: a published version's checkers never change. Each run's
+    first verdict stays beside the new one (`first_broken`), and
+    `rechecked` says by which harness, when, and each job's first passes."""
+    from . import fixtures as fx
+    from .suites import fingerprint
+    from . import trace as tracing
+    by_id = {f.id: f for f in fx.FIXTURES}
+    rows = {(row["fixture"], row["outcome"]["nonce"]): row for row in dumped}
+    doc = copy.deepcopy(doc)
+    first = {}
+    for entry in doc["fixtures"]:
+        fixture = by_id[entry["id"]]
+        first[entry["id"]] = entry["passes"]
+        for outcome in entry["outcomes"]:
+            row = rows.get((entry["id"], outcome.get("nonce")))
+            if row is None:
+                raise ResultsError(f"{entry['id']}: run {outcome.get('nonce')} isn't in the dump")
+            # A dump keeps each call's arguments as the model wrote them;
+            # they're read as the run read them.
+            phases = [dict(phase, calls=[dict(c, args=tracing.arguments(c["raw"] or "")) for c in phase["calls"]])
+                      for phase in row["phases"]]
+            broken = fixture.check(phases, fixture.make(outcome["nonce"]))
+            outcome.setdefault("first_broken", outcome["broken"])
+            outcome["broken"] = [{"rule": rule, "why": why} for rule, why in broken]
+            outcome["pass"] = not broken
+        entry["passes"] = sum(1 for o in entry["outcomes"] if o["pass"])
+    doc["fingerprints"] = {name: fingerprint(name) for name in doc.get("fingerprints", {})}
+    doc["rechecked"] = {"harness_commit": commit, "date": now(), "first_passes": first}
+    return check(doc)
+
+
 def load(path):
     with open(path, encoding="utf-8") as file:
         return check(json.load(file))
@@ -132,7 +169,7 @@ def table(doc):
     if cost(doc):
         lines += [cost(doc), ""]
     from .suites import scores
-    said = [f"{key}: {passes}/{runs}" + ("" if ran == of else f" ({ran} of its {of} jobs)")
+    said = [f"{key}: {passes}/{runs}" + ("" if of in (None, ran) else f" ({ran} of its {of} jobs)")
             for key, (passes, runs, ran, of) in sorted(scores(doc).items())]
     if said:
         lines += ["; ".join(said) + ".", ""]

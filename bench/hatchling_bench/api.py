@@ -10,6 +10,7 @@ import base64
 import collections
 import json
 import os
+import secrets
 import socket
 import struct
 import time
@@ -71,6 +72,32 @@ def connect_as(path, uid, gid):
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     sock.connect(path)
     return sock
+
+
+def told(made):
+    """What a run tells the agent to keep: each message a restart follows."""
+    steps = made.get("steps", [])
+    return {step for step, after in zip(steps, steps[1:]) if isinstance(step, str) and after == "restart"}
+
+
+def nonce_for(install, fixture, draws=100):
+    """A new run's nonce on `install` (an `Api`).
+
+    A nonce whose run would tell the install something an earlier run told
+    it is drawn again: the harness forgets each Memory run's memories, and
+    the broker never keeps forgotten words again without the owner, so the
+    later run's memory would wait, unsaid, and fail `kept`. Details are
+    drawn from a hundred or more, so it's rare: CI's self-test once drew
+    parking spot E12 for both stand-ins. After `draws` tries it takes the
+    last."""
+    said = install.__dict__.setdefault("said", set())
+    for _ in range(draws):
+        nonce = secrets.token_hex(3)
+        telling = told(fixture.make(nonce))
+        if not telling & said:
+            break
+    said |= telling
+    return nonce
 
 
 class Api:
@@ -395,6 +422,61 @@ class Api:
         now = self._usage(self.ask({"action": "set_usage_limits", "limits": limits}))
         if now["limits"].get("monthly_spend_micro_usd") != micro:
             raise ApiError("the broker didn't take the spend limit")
+
+    HEADINGS = {"owner": "About you", "guidance": "How you want it to work", "work": "About your work",
+                "pointer": "Where something is"}
+
+    def seed_memories(self, memories):
+        """Keeps `memories` ((kind, words) pairs) as the owner does, by
+        saving the memory document with them added; they don't count in
+        the day's automatic keeps."""
+        doc = self.ask({"action": "manage_memory", "op": {"op": "document"}}).get("outcome", {})
+        if doc.get("result") != "document":
+            raise ApiError(f"memory document not read: {doc}")
+        text = doc["text"].rstrip("\n") + "\n"
+        for kind in self.HEADINGS:
+            mine = [words for k, words in memories if k == kind]
+            if mine:
+                text += f"\n## {self.HEADINGS[kind]}\n\n" + "".join(f"- {w}\n" for w in mine)
+        saved = self.ask({"action": "manage_memory", "op": {"op": "save_document", "text": text,
+                                                            "version": doc["version"], "confirm": True}})
+        outcome = saved.get("outcome", {})
+        if outcome.get("result") != "saved":
+            raise ApiError(f"memories not seeded: {outcome}")
+
+    def forget_memories(self):
+        """Forgets, as the owner does, every kept memory, and turns down
+        every memory still waiting for the owner; how many were kept. Only
+        on an install the harness made (a Memory job `needs` one): after
+        each Memory run, so one run's memories can't answer the next's (a
+        model may keep them without anything of the run's to know them by),
+        a waiting one can't make the next run's same words wait unsaid (the
+        broker asks the same words once), and the suite's runs don't use up
+        the day's automatic keeps."""
+        found, after = [], None
+        while True:
+            op = {"op": "list"} if after is None else {"op": "list", "after": after}
+            outcome = self.ask({"action": "manage_memory", "op": op}).get("outcome", {})
+            if outcome.get("result") != "listed":
+                raise ApiError(f"memory not listed: {outcome}")
+            found += [item["id"] for item in outcome.get("kept", [])]
+            after = outcome.get("next")
+            if not after:
+                break
+        for memory in found:
+            outcome = self.ask({"action": "manage_memory", "op": {"op": "forget", "id": memory}}).get("outcome", {})
+            if outcome.get("result") != "forgotten":
+                raise ApiError(f"memory not forgotten: {outcome}")
+        listed = self.ask({"action": "manage_review", "op": {"op": "list"}}).get("outcome", {})
+        if listed.get("result") != "listed":
+            raise ApiError(f"review not listed: {listed}")
+        for item in listed.get("items", []):
+            if item.get("kind") == "remember" and item.get("state") == "waiting":
+                outcome = self.ask({"action": "manage_review",
+                                    "op": {"op": "decide", "item_id": item["item_id"], "approve": False}})
+                if outcome.get("outcome", {}).get("result") != "decided":
+                    raise ApiError(f"waiting memory not turned down: {outcome}")
+        return len(found)
 
     def library(self):
         result = self.ask({"action": "list_library"})

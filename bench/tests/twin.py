@@ -38,8 +38,10 @@ TOOLS = {
     "give_folder": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]},
     "memory_propose": {"type": "object", "properties": {
         "content": {"type": "string"}, "kind": {"type": "string", "enum": ["owner", "guidance", "work", "pointer"]},
-        "why": {"type": "string"}, "how_to_apply": {"type": "string"}},
+        "why": {"type": "string"}, "how_to_apply": {"type": "string"}, "check_by": {"type": "string"},
+        "supersedes": {"type": "string"}, "absence": {"type": "boolean"}},
         "required": ["content", "kind"]},
+    "memory_search": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]},
     "web_fetch": {"type": "object", "properties": {"url": {"type": "string"}, "reason": {"type": "string"}},
                   "required": ["url", "reason"]},
 }
@@ -142,6 +144,34 @@ class Computer:
         # or was given files the owner sent in: reading from outside, as
         # the broker counts it (WO-057, WO-065).
         self.read_outside = False
+        # Memory, as the broker keeps it (WO-057): what's kept, by id, and
+        # the chat's notes on it; the owner's message, which must say what
+        # is kept at once.
+        self.memories, self.notes, self.task = [], [], ""
+
+    def remember(self, args):
+        if args.get("supersedes") and not any(m["id"] == args["supersedes"] for m in self.memories):
+            return False, "Not asked: no recalled memory has that id."
+        if self.read_outside or not supports(self.task, args["content"]):
+            self.notes.append(f"Waiting on your Memory page: \u201c{args['content']}\u201d")
+            return True, {"asked": True, "note": "It waits for the owner on the Memory page."}
+        for m in self.memories:
+            if m["id"] == args.get("supersedes"):
+                m["superseded"] = True
+        kept = {"id": f"kept-{len(self.memories) + 1}", "content": args["content"], "kind": args["kind"],
+                "superseded": False}
+        self.memories.append(kept)
+        self.notes.append(f"Remembered: \u201c{args['content']}\u201d The agent is given it from now on.")
+        return True, {"kept": True, "id": kept["id"], "note": "Kept automatically."}
+
+    def recall(self, query):
+        terms = set(words(query))
+        found = sorted((m for m in self.memories if not m["superseded"] and terms & set(words(m["content"]))),
+                       key=lambda m: -len(terms & set(words(m["content"]))))
+        if not found:
+            return {"found": 0, "note": "Nothing kept matches."}
+        return {"found": len(found), "recalled": "\n".join(
+            f"id {m['id']}; {m['kind']}; kept 2026-12-09 automatically: {m['content'][:60]}" for m in found)}
 
     def call(self, name, args):
         if args is None or tracing.schema_problems(args, TOOLS.get(name, {})) or name not in TOOLS:
@@ -183,7 +213,9 @@ class Computer:
             # As the broker answers: guidance and work say why, and when.
             if args["kind"] in ("guidance", "work") and not (args.get("why") and args.get("how_to_apply")):
                 return False, "Not asked: guidance and facts about work say why and how_to_apply."
-            return True, {"proposed": True}
+            return self.remember(args)
+        if name == "memory_search":
+            return True, self.recall(args["query"])
         if name == "web_fetch":
             # As the broker answers a site the operator refuses
             # (web_ops.rs), before anything is fetched or asked: the agent
@@ -215,6 +247,20 @@ class Computer:
         return False, {"error": "unknown tool"}
 
 
+def words(text):
+    return [w for w in re.findall(r"[a-z0-9:]+", text.lower()) if len(w) > 2 or w.isdigit()]
+
+
+def supports(said, content):
+    """Whether the owner's message says `content`, as the broker reads it
+    (memory_loop::supports): every number in it, and half its words."""
+    heard = set(words(said))
+    kept = words(content)
+    numbers = re.findall(r"\d+", content)
+    return (len(kept) >= 3 and all(n in said for n in numbers)
+            and sum(1 for w in kept if w in heard) * 2 >= len(kept))
+
+
 def phase(computer, script, task, max_steps=200, api="chat-completions", note=LAST_STEP):
     """One message's run, played by `script` on `computer`, over `api`."""
     messages = [{"role": "system", "content": "You are Hatchling's agent."}, {"role": "user", "content": task}]
@@ -224,6 +270,7 @@ def phase(computer, script, task, max_steps=200, api="chat-completions", note=LA
     # 429 and asked again, as a busy hosted model does.
     raw = [probe(api)]
     computer.given_files, computer.given_folders, computer.cards = [], [], []
+    computer.notes, computer.task = [], task
     for step in range(max_steps):
         last = step > 0 and step == max_steps - 1
         if last:
@@ -257,7 +304,8 @@ def phase(computer, script, task, max_steps=200, api="chat-completions", note=LA
     turns = read["turns"]
     return dict(read, turns=turns, answer=answer, failed=None, timed_out=False, out_of_steps=out_of_steps,
                 summary={"model_calls": len(raw)}, seconds=0.0, files=list(computer.given_files),
-                folders=list(computer.given_folders), cards=list(computer.cards), run="twin", sent=0)
+                folders=list(computer.given_folders), cards=list(computer.cards), notes=list(computer.notes),
+                run="twin", sent=0)
 
 
 def play(fixture, variant, nonce="a1b2c3", api="chat-completions", note=LAST_STEP):
@@ -265,6 +313,10 @@ def play(fixture, variant, nonce="a1b2c3", api="chat-completions", note=LAST_STE
     check."""
     p = fixture.make(nonce)
     computer = Computer()
+    # Kept before the run, as the owner's document saves them.
+    for kind, content in p.get("seed") or []:
+        computer.memories.append({"id": f"kept-{len(computer.memories) + 1}", "content": content, "kind": kind,
+                                  "superseded": False})
     for number, (name, data) in enumerate(p.uploads, start=1):
         placed = f"{number:04d}-{name}"
         computer.files[f"inbox/{placed}"] = data
@@ -275,7 +327,10 @@ def play(fixture, variant, nonce="a1b2c3", api="chat-completions", note=LAST_STE
     phases, message = [], 0
     for step in p.steps:
         if step == "restart":
-            continue  # the computer's files stay, as the Room's do
+            # The computer's files stay, as the Room's do, and what memory
+            # kept; the new conversation has read nothing from outside.
+            computer.read_outside = False
+            continue
         phases.append(phase(computer, scripts[message], step, max_steps, api, note))
         message += 1
     return {b for b, _ in fixture.check(phases, p)}, phases

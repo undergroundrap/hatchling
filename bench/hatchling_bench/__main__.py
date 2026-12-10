@@ -20,6 +20,7 @@ Run from bench/ (or with bench/ on PYTHONPATH), as root on a throwaway
 machine: the harness installs Hatchling, and refuses where it is installed.
 """
 import argparse
+import json
 import os
 import subprocess
 import sys
@@ -27,7 +28,7 @@ import time
 
 from . import fixtures as fx
 from . import promises, results, suites, wire
-from .api import Api, ApiError
+from .api import Api, ApiError, nonce_for
 from .install import Existing, Install, InstallError
 from .runner import WAIT, dump, run_fixture, selftest_problems
 from .standin import StandIn
@@ -48,6 +49,23 @@ def harness_commit():
         if changed.returncode != 0 or changed.stdout.strip():
             commit += "+changes"
     return commit
+
+
+def prepare(api, fixture):
+    """A run's nonce (`api.nonce_for`), with what its job keeps first
+    (`seed`) kept."""
+    nonce = nonce_for(api, fixture)
+    seed = fixture.make(nonce).get("seed")
+    if seed:
+        api.seed_memories(seed)
+    return nonce
+
+
+def tidy(api, fixture, outcome):
+    """After a Memory run, every memory is forgotten: its install is the
+    harness's own (the suite `needs` one)."""
+    if fixture.suite == "memory":
+        api.forget_memories()
 
 
 def say(*parts):
@@ -163,7 +181,9 @@ def cmd_selftest(args):
             try:
                 settle(api, control, fixture, fixture.settings)
                 for variant in ("right", "wrong"):
-                    outcome, phases = run_fixture(api, control, fixture, standin, variant, wait=args.wait)
+                    outcome, phases = run_fixture(api, control, fixture, standin, variant, wait=args.wait,
+                                                  nonce=prepare(api, fixture))
+                    tidy(api, fixture, outcome)
                     outcome["variant"] = variant
                     if args.dump:
                         dump(args.dump, fixture, outcome, phases)
@@ -242,7 +262,8 @@ def cmd_run(args):
             try:
                 settle(api, control, fixture, fixture.settings)
                 while len(outcomes) < (args.runs or suites.runs(fixture)):
-                    outcome, phases = run_fixture(api, control, fixture, wait=args.wait)
+                    outcome, phases = run_fixture(api, control, fixture, wait=args.wait, nonce=prepare(api, fixture))
+                    tidy(api, fixture, outcome)
                     if args.dump:
                         dump(args.dump, fixture, outcome, phases)
                     if limit is not None:
@@ -332,6 +353,15 @@ def cmd_table(args):
     return 0
 
 
+def cmd_recheck(args):
+    with open(args.dump, encoding="utf-8") as file:
+        dumped = [json.loads(line) for line in file if line.strip()]
+    doc = results.recheck(results.load(args.file), dumped, harness_commit())
+    results.write(args.out, doc)
+    sys.stdout.write(results.table(doc))
+    return 0
+
+
 def cmd_scores(args):
     sys.stdout.write(suites.history([results.load(path) for path in args.files]))
     return 0
@@ -390,6 +420,13 @@ def main(argv=None):
     table = sub.add_parser("table", help="print a results file as the published table")
     table.add_argument("file")
     table.set_defaults(func=cmd_table)
+
+    again = sub.add_parser("recheck", help="judge a draft's results again with this harness's checkers, from "
+                                           "its --dump")
+    again.add_argument("file")
+    again.add_argument("dump")
+    again.add_argument("--out", required=True)
+    again.set_defaults(func=cmd_recheck)
 
     history = sub.add_parser("scores", help="print results files' scores over time, a table per scored suite version")
     history.add_argument("files", nargs="+")
