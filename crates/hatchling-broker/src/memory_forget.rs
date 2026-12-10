@@ -177,7 +177,7 @@ enum Forgot {
 /// to be restored, then removed; put back, then let go), so two can't cross.
 static FORGETTING: Mutex<()> = Mutex::new(());
 
-fn forgetting() -> MutexGuard<'static, ()> {
+pub(crate) fn forgetting() -> MutexGuard<'static, ()> {
     FORGETTING.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -387,7 +387,9 @@ fn wait(
 /// marked as the owner's curation, so the memory loop doesn't keep it again
 /// in other words (#865), when the store `key` opens is held. One not there,
 /// not removed, or changed since it was read, isn't kept to be restored:
-/// it's removed only as read, under the store's lock (#795).
+/// it's removed only as read, under the store's lock (#795). One the store
+/// failed on after taking it out is gone all the same, and stays to be
+/// restored.
 fn forget_now(
     config: &Config,
     key: Option<&dyn hatchling_vault::OpensStores>,
@@ -400,7 +402,18 @@ fn forget_now(
     if !crate::memory_sealed::note_forgotten(root, item, now)? {
         return Ok(Forgot::Full);
     }
-    let removed = store.remove_as_read(principal, &MemoryScope::User, item);
+    let removed = match store.remove_as_read(principal, &MemoryScope::User, item) {
+        Err(error)
+            if matches!(
+                store.recall(principal, &MemoryScope::User, &item.id, now),
+                Ok(None)
+            ) =>
+        {
+            tracing::error!(%error, "a forgotten memory was removed, with an error after");
+            Ok(Rewrite::Done)
+        }
+        removed => removed,
+    };
     if !matches!(removed, Ok(Rewrite::Done)) {
         // Held, so what's listed under its id is what this noted.
         if let Err(error) = crate::memory_sealed::take_forgotten(root, &item.id, now) {

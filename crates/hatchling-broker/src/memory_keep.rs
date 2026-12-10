@@ -1258,12 +1258,24 @@ pub fn handle_kept_op(config: &Config, op: &KeptOp) -> KeptResult {
             let Some((scope, id)) = parse_kept_id(id, &principal) else {
                 return KeptResult::NotFound;
             };
+            // Not while the agent forgets it (WO-068).
+            let _forgetting = crate::memory_forget::forgetting();
             // What it said, so its words are refused once it's gone (#803).
             let said = store
                 .recall(&principal, &scope, &id, now)
                 .ok()
                 .flatten()
                 .map(|item| item.content);
+            // For good, as the page says: a copy kept to be restored, from an
+            // agent's forget cut short, goes with it.
+            if said.is_some() && scope == MemoryScope::User {
+                if let Err(error) =
+                    crate::memory_sealed::take_forgotten(&config.memory.root, &id, now)
+                {
+                    tracing::error!(%error, "a memory forgotten for good is still kept to be restored");
+                    return KeptResult::Failed;
+                }
+            }
             match store.remove(&principal, &scope, &id) {
                 Ok(true) => {
                     if let Some(said) = said {
