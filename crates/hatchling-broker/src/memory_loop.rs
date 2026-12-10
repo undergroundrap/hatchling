@@ -361,17 +361,41 @@ fn owners_quotes(cites: &[hatchling_core::seat::Cited], snapshot: &Snapshot) -> 
 ///
 /// Names and numbers are what poisoning changes.
 pub(crate) fn supports(quoted: &str, words: &str) -> bool {
+    unsaid(quoted, words).is_none()
+}
+
+/// What of `words` the owner's `quoted` words don't say, by
+/// [`supports`]' rules (#1110).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Unsaid {
+    /// They're fewer than [`MIN_SUPPORT_WORDS`] words.
+    TooFew,
+    /// Its numbers and names they don't say, as `words` writes them, each
+    /// once, in order.
+    Names(Vec<String>),
+    /// They say every number and name, but fewer than half its terms.
+    MostTerms,
+}
+
+/// What of `words` the owner's `quoted` words don't say: none when they
+/// support it ([`supports`]).
+pub(crate) fn unsaid(quoted: &str, words: &str) -> Option<Unsaid> {
     let said: std::collections::BTreeSet<String> = words_in(quoted).map(compared).collect();
     let count = quoted.split_whitespace().count();
     if count < MIN_SUPPORT_WORDS {
-        return false;
+        return Some(Unsaid::TooFew);
     }
-    let numbers = words_in(words)
-        .filter(|word| !word.eq_ignore_ascii_case("one"))
-        .filter_map(number);
-    for value in numbers {
-        if !said.contains(&value.to_string()) {
-            return false;
+    let mut missing: Vec<String> = Vec::new();
+    let mut miss = |word: &str| {
+        if !missing.iter().any(|seen| seen == word) {
+            missing.push(word.to_owned());
+        }
+    };
+    for word in words_in(words).filter(|word| !word.eq_ignore_ascii_case("one")) {
+        if let Some(value) = number(word) {
+            if !said.contains(&value.to_string()) {
+                miss(word);
+            }
         }
     }
     // A word every memory shares ("My", "The") isn't a name.
@@ -382,17 +406,19 @@ pub(crate) fn supports(quoted: &str, words: &str) -> bool {
             word.chars().any(|c| c.is_ascii_digit())
                 || word.chars().next().is_some_and(char::is_uppercase)
         })
-        .map(str::to_lowercase)
-        .filter(|word| terms(word).len() == 1);
+        .filter(|word| terms(&word.to_lowercase()).len() == 1);
     for name in names {
-        if !said.contains(&name) {
-            return false;
+        if !said.contains(&name.to_lowercase()) {
+            miss(name);
         }
+    }
+    if !missing.is_empty() {
+        return Some(Unsaid::Names(missing));
     }
     let kept: std::collections::BTreeSet<String> =
         terms(words).iter().map(|term| compared(term)).collect();
     let found = kept.iter().filter(|term| said.contains(*term)).count();
-    found * 2 >= kept.len()
+    (found * 2 < kept.len()).then_some(Unsaid::MostTerms)
 }
 
 /// The words of `text`: its runs of letters and digits.

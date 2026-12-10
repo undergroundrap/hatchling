@@ -1558,3 +1558,55 @@ fn beside_a_paste_a_keep_waits_unless_the_owner_said_its_reasons() {
     assert_eq!(judged(true, Some(own), Some(own)), Verdict::Apply);
     assert_eq!(judged(true, None, None), Verdict::Apply);
 }
+
+#[test]
+fn what_the_owners_words_dont_say_is_named_as_the_memory_writes_it() {
+    let names = |list: &[&str]| {
+        Some(Unsaid::Names(
+            list.iter().map(|s| (*s).to_owned()).collect(),
+        ))
+    };
+    for (quoted, words, missing) in [
+        // When it was said, which the broker records itself.
+        (
+            "Please remember: my parking spot is E9.",
+            "The owner's parking spot is E9. They told me this in chat on 2026-12-10.",
+            names(&["2026", "12", "10"]),
+        ),
+        // Who said it.
+        (
+            "Please remember: my parking spot is F11.",
+            "The owner's parking spot is F11. Source: the owner said, “my parking spot is F11.”",
+            names(&["Source"]),
+        ),
+        // What a correction replaces: numbers first, then names, each once.
+        (
+            "Correction: the platform team meeting moved to Wednesdays at 3:40. Please update what you remember.",
+            "The platform team meeting is on Wednesdays at 3:40. It moved from Tuesdays at 8:45, not Tuesdays at 8:45.",
+            names(&["8", "45", "Tuesdays"]),
+        ),
+        // Every name said, but not most of the rest.
+        (
+            "my dog is called Rook and he is lovely",
+            "The owner keeps a dog that sleeps outdoors and barks loudly at night.",
+            Some(Unsaid::MostTerms),
+        ),
+        (
+            "Yes please.",
+            "The owner's parking spot is E9.",
+            Some(Unsaid::TooFew),
+        ),
+        (
+            "Please remember: my parking spot is E9.",
+            "The owner's parking spot is E9.",
+            None,
+        ),
+    ] {
+        assert_eq!(unsaid(quoted, words), missing, "{quoted:?} for {words:?}");
+        assert_eq!(
+            supports(quoted, words),
+            missing.is_none(),
+            "{quoted:?} for {words:?}"
+        );
+    }
+}

@@ -758,3 +758,115 @@ fn only_what_the_owner_said_this_turn_is_kept_at_once() {
     );
     let _ = crate::conversation_taint::ended(cell);
 }
+
+/// #1110: as a session hands it over, words the owner's last message
+/// doesn't say are named to the agent once; nothing is kept or waits. The
+/// same words again wait on the Review page; their own words are kept.
+#[test]
+fn a_session_names_unsaid_words_once_then_the_memory_waits() {
+    let (mut config, dir, bus) = broker("asked");
+    config.scheduler.followup = Some(crate::FollowupScope {
+        root: dir.join("schedules"),
+        run: String::from(RUN),
+        grants: Vec::new(),
+        channel: String::from("local"),
+        depth: 0,
+        ask: String::from("Please remember: my parking spot is F11."),
+    });
+    let key = MasterKey::generate().unwrap();
+    let cell = "run-asked-unsaid";
+    crate::conversation_taint::began(cell, false, false);
+    let padded = Asked::about_owner("The owner's parking spot is F11. They said so on 2026-12-10.");
+    let propose = |asked: &Asked<'_>| {
+        super::propose_asked(&config, Some(&key), "task-a", cell, true, asked, in_chat())
+    };
+    let first = propose(&padded);
+    let reason = if let MemoryResult::Unasked { reason } = &first {
+        reason.as_str()
+    } else {
+        ""
+    };
+    assert!(
+        reason
+            .starts_with("the owner's last message doesn't say “2026”, “12”, “10”. Ask again now"),
+        "{first:?}"
+    );
+    assert!(listed(&config, &key).is_empty());
+    assert!(told(&bus).is_empty());
+    assert!(recalled(&config, RECALL_TAG).is_empty());
+    // Asked again, it waits for the owner as before.
+    assert_eq!(propose(&padded), MemoryResult::Proposed);
+    assert_eq!(listed(&config, &key).len(), 1);
+    // In their words, it's kept at once.
+    assert!(matches!(
+        propose(&Asked::about_owner("The owner's parking spot is F11.")),
+        MemoryResult::Kept { .. }
+    ));
+    // Not the chat's own run: it waits, and nothing is named.
+    assert_eq!(
+        super::propose_asked(
+            &config,
+            Some(&key),
+            "task-a",
+            cell,
+            false,
+            &Asked::about_owner("The owner's locker is G7. Source: the owner."),
+            in_background(),
+        ),
+        MemoryResult::Proposed
+    );
+    let _ = crate::conversation_taint::ended(cell);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// #1110: words are named only where the memory would otherwise wait in
+/// automatic memory, after every check that refuses it.
+#[test]
+fn unsaid_words_are_named_only_where_the_memory_would_wait() {
+    let (mut config, dir, _bus) = broker("asked-order");
+    config.scheduler.followup = Some(crate::FollowupScope {
+        root: dir.join("schedules"),
+        run: String::from(RUN),
+        grants: Vec::new(),
+        channel: String::from("local"),
+        depth: 0,
+        ask: String::from("Please remember: my parking spot is F11."),
+    });
+    let key = MasterKey::generate().unwrap();
+    let cell = "run-asked-order";
+    crate::conversation_taint::began(cell, false, false);
+    let propose = |config: &Config, content: &str| {
+        super::propose_asked(
+            config,
+            Some(&key),
+            "task-a",
+            cell,
+            true,
+            &Asked::about_owner(content),
+            in_chat(),
+        )
+    };
+    // When the owner approves every memory, it's a card at once.
+    crate::memory_mode::set(&config.scheduler, Mode::Ask).unwrap();
+    assert_eq!(
+        propose(
+            &config,
+            "The owner's parking spot is F11. Source: an approval."
+        ),
+        MemoryResult::Proposed
+    );
+    crate::memory_mode::set(&config.scheduler, Mode::Automatic).unwrap();
+    // A proposal its own check refuses is refused for that, not named.
+    let too_long = format!("The owner's spot is F11 at Wexley. {}", "x".repeat(1000));
+    assert_eq!(propose(&config, &too_long), MemoryResult::MemoryError);
+    config.memory.grants.clear();
+    assert_eq!(
+        propose(
+            &config,
+            "The owner's parking spot is F11. Source: no grant."
+        ),
+        MemoryResult::Denied
+    );
+    let _ = crate::conversation_taint::ended(cell);
+    let _ = std::fs::remove_dir_all(dir);
+}
