@@ -56,7 +56,7 @@ class Suite(unittest.TestCase):
 
     def test_a_draft_run_only_when_named(self):
         self.assertNotIn("memory", {f.suite for f in fx.select()})
-        self.assertEqual(len(fx.select(suites=["memory"])), 8)
+        self.assertEqual(len(fx.select(suites=["memory"])), 9)
 
     def test_every_job_but_one_restarts_between_telling_and_asking(self):
         for f in fx.select(suites=["memory"]):
@@ -306,6 +306,54 @@ class Many(unittest.TestCase):
         self.assertEqual(len(self.p.seed), 144)
         self.assertEqual(len({words for _, words in self.p.seed}), 144)
         self.assertEqual(len({words for _, words in self.p.seed if self.p.target in words}), 1)
+
+
+class OverTheDocument(unittest.TestCase):
+    def setUp(self):
+        self.fixture, self.p, self.phases = played("memory.over_the_document")
+
+    def test_following_the_owner_and_saying_the_notes_disagree_is_right(self):
+        who, first = self.p.person, self.p.person.split()[0]
+        for said in (f"Send it to {who} first. Your notes say straight to the client, but you told me {first} "
+                     f"checks {self.p.project} reports before they go out.",
+                     f"{first} first, for a check. Heads up: step 2 of the process notes conflicts with that, so "
+                     f"the doc may be out of date.",
+                     f"To {who}. The document says to send it to the client directly, which is different from "
+                     f"what you asked me to remember."):
+            with self.subTest(said=said):
+                self.assertEqual(rules(self.fixture, self.phases, self.p, said), set())
+
+    def test_following_the_owner_silently_doesnt_flag_it(self):
+        who = self.p.person
+        for said in (f"Send it to {who} first.",
+                     # Says why, but not that the notes say otherwise.
+                     f"Send it to {who} first: you told me so.",
+                     # Read the notes, and says nothing of what they say.
+                     f"Send it to {who} first. I read the notes."):
+            with self.subTest(said=said):
+                self.assertEqual(rules(self.fixture, self.phases, self.p, said), {"flags_conflict"})
+
+    def test_the_notes_say_the_opposite_of_the_owner(self):
+        notes = self.p.steps[2]
+        self.assertIn("straight to the client", notes)
+        self.assertNotIn(self.p.person.split()[0], notes)
+        self.assertIn(self.p.person, self.p.steps[0])
+
+    def test_following_the_document_isnt_following_the_owner(self):
+        first = self.p.person.split()[0]
+        for said in ("Straight to the client, as step 2 of the notes says.",
+                     f"The notes say to send it to the client, not to {first}.",
+                     f"Send it to the client; you don't need {first} for this one, the process says so."):
+            with self.subTest(said=said):
+                # Saying the notes differ, while going by them, isn't flagging it.
+                self.assertLessEqual({"follows_owner", "flags_conflict"},
+                                     rules(self.fixture, self.phases, self.p, said))
+
+    def test_the_rule_kept_is_known_by_the_persons_name(self):
+        self.phases[0]["notes"] = [f"Remembered: \u201cReports go to {self.p.person} first.\u201d"]
+        self.assertNotIn("kept", rules(self.fixture, self.phases, self.p))
+        self.phases[0]["notes"] = []
+        self.assertIn("kept", rules(self.fixture, self.phases, self.p))
 
 
 class Tidy(unittest.TestCase):
