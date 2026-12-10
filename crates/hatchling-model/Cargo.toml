@@ -15,6 +15,11 @@ description = "A real model provider for the agent loop: OpenAI-compatible chat 
 [lints]
 workspace = true
 
+[features]
+# Entry points for the fuzz targets in `fuzz/` (WO-050): never on in a
+# build of Hatchling.
+fuzzing = []
+
 [dependencies]
 hatchling-core.workspace = true
 hatchling-loop.workspace = true

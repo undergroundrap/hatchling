@@ -1,0 +1,99 @@
+# The fuzz targets (WO-050): every parser of what comes from outside, run
+# by `cargo fuzz` on its own pinned nightly (`rust-toolchain.toml`). Not
+# a member of the workspace, and never published. See
+# docs/testing-patterns.md, "Fuzzing".
+[package]
+name = "hatchling-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "AGPL-3.0-or-later"
+
+[package.metadata]
+cargo-fuzz = true
+
+# CI builds it with the workspace's own Cargo.lock copied in, so the
+# targets fuzz the versions Hatchling ships; only what fuzzing adds is
+# resolved anew, and libfuzzer-sys is pinned.
+[dependencies]
+base64 = "0.22"
+libfuzzer-sys = "=0.4.13"
+serde = "1"
+serde_json = "1"
+zeroize = "1"
+hatchling-core = { path = "../crates/hatchling-core" }
+hatchling-egress = { path = "../crates/hatchling-egress" }
+hatchling-loop = { path = "../crates/hatchling-loop" }
+hatchling-model = { path = "../crates/hatchling-model", features = ["fuzzing"] }
+hatchling-skill = { path = "../crates/hatchling-skill" }
+hatchling-broker = { path = "../crates/hatchling-broker", features = ["fuzzing"] }
+
+# Its own workspace: the fuzz targets build only under `cargo fuzz`.
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "egress_policy"
+path = "fuzz_targets/egress_policy.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "session_messages"
+path = "fuzz_targets/session_messages.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "session_frames"
+path = "fuzz_targets/session_frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "model_reply"
+path = "fuzz_targets/model_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "skill_manifest"
+path = "fuzz_targets/skill_manifest.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "trust_roots"
+path = "fuzz_targets/trust_roots.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "web_text"
+path = "fuzz_targets/web_text.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "held_secret"
+path = "fuzz_targets/held_secret.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "strict_json"
+path = "fuzz_targets/strict_json.rs"
+test = false
+doc = false
+bench = false

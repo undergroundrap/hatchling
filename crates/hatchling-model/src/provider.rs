@@ -1174,6 +1174,30 @@ pub(crate) fn loop_error(error: &Error) -> LoopError {
     }
 }
 
+/// A chat-completions reply read as the provider reads it, for the fuzz
+/// targets (WO-050).
+///
+/// # Errors
+///
+/// As the provider's own reading.
+#[cfg(feature = "fuzzing")]
+pub fn fuzz_parse_reply(body: &[u8]) -> Result<ModelAction, Error> {
+    /// A transport no reply comes from: the reading alone is fuzzed.
+    struct NoTransport;
+    impl Transport for NoTransport {
+        fn post(
+            &self,
+            _destination: &str,
+            _path: &str,
+            _headers: &[(&str, &str)],
+            _body: &[u8],
+        ) -> Result<Vec<u8>, TransportError> {
+            Err(TransportError::Failed(String::from("fuzzing")))
+        }
+    }
+    ChatCompletionsProvider::<NoTransport>::parse_response(body)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
