@@ -140,11 +140,133 @@ pub fn title_of(content: &str) -> String {
     format!("{}…", words.trim_end())
 }
 
+/// Whether `c` is drawn as nothing, or changes what's around it unseen.
+///
+/// They're Unicode's invisible format characters (the zero-width and
+/// directional marks, the bidirectional embeddings, overrides and
+/// isolates, the invisible operators, the byte order mark, interlinear
+/// annotation and the tags block), its other default-ignorable code
+/// points, the variation selectors, the combining grapheme joiner, the
+/// Mongolian selectors and the Hangul fillers. The format characters that
+/// are drawn, such as the Arabic number sign, aren't.
+///
+/// What the owner is shown of a memory is checked against what they said;
+/// a character they can't see would carry words past that check, to every
+/// later run that reads it. [`unseen`] says which of them a memory may
+/// still hold, where they mean something.
+#[must_use]
+pub const fn hidden(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180B}'..='\u{180F}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF0}'..='\u{FFFB}'
+            | '\u{13430}'..='\u{1343F}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0000}'..='\u{E0FFF}'
+    )
+}
+
+/// The tag letters of the three flags written with tags: England,
+/// Scotland and Wales, each after U+1F3F4 and before U+E007F.
+const TAG_FLAGS: [&str; 3] = ["gbeng", "gbsct", "gbwls"];
+
+/// The first [`hidden`] character in `text` that it may not hold, if any.
+///
+/// A few are part of how text is written, and are allowed where they mean
+/// that: one carries at most a bit beside a character that's seen.
+/// - A zero-width joiner or non-joiner between two characters that are
+///   seen and not ASCII: an emoji sequence, or Persian, Indic and Arabic
+///   writing.
+/// - One emoji or text variation selector after a character that's seen
+///   and not ASCII, or after a digit, `#` or `*` (a keycap).
+/// - One left-to-right, right-to-left or Arabic letter mark between two
+///   characters that are seen, as messaging apps write them in
+///   right-to-left text.
+/// - The tags of the England, Scotland and Wales flags, in their flag.
+///
+/// Every other one is refused anywhere, and so is a run of them.
+#[must_use]
+pub fn unseen(text: &str) -> Option<char> {
+    let chars: Vec<char> = text.chars().collect();
+    let seen = |at: Option<&char>| at.is_some_and(|&c| !hidden(c));
+    let seen_wide = |at: Option<&char>| at.is_some_and(|&c| !hidden(c) && !c.is_ascii());
+    let mut at = 0;
+    while let Some(&c) = chars.get(at) {
+        if c == '\u{1F3F4}' {
+            let letters: String = chars
+                .get(at.saturating_add(1)..)
+                .unwrap_or_default()
+                .iter()
+                .take(5)
+                .filter_map(|&tag| {
+                    u32::from(tag)
+                        .checked_sub(0xE0000)
+                        .and_then(|ascii| u8::try_from(ascii).ok())
+                        .map(char::from)
+                })
+                .collect();
+            if TAG_FLAGS.contains(&letters.as_str())
+                && chars.get(at.saturating_add(6)) == Some(&'\u{E007F}')
+                && chars
+                    .get(at.saturating_add(1)..at.saturating_add(6))
+                    .is_some_and(|tags| tags.iter().all(|&tag| hidden(tag)))
+            {
+                at = at.saturating_add(7);
+                continue;
+            }
+        }
+        let before = at.checked_sub(1).and_then(|before| chars.get(before));
+        let after = chars.get(at.saturating_add(1));
+        let allowed = match c {
+            '\u{200C}' | '\u{200D}' => {
+                (seen_wide(before) || before == Some(&'\u{FE0F}')) && seen_wide(after)
+            }
+            '\u{FE0E}' | '\u{FE0F}' => {
+                seen_wide(before)
+                    || before.is_some_and(|&b| b.is_ascii_digit() || b == '#' || b == '*')
+            }
+            '\u{200E}' | '\u{200F}' | '\u{061C}' => seen(before) && seen(after),
+            _ => !hidden(c),
+        };
+        if !allowed {
+            return Some(c);
+        }
+        at = at.saturating_add(1);
+    }
+    None
+}
+
+/// `text` without its [`hidden`] characters: what a run is given of a
+/// memory kept before they were refused.
+#[must_use]
+pub fn unhidden(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.chars().any(hidden) {
+        std::borrow::Cow::Owned(text.chars().filter(|&c| !hidden(c)).collect())
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    }
+}
+
 /// `text` on one line: each control character and line or paragraph
-/// separator a space, trimmed, so nothing in it reads as a line of its own.
+/// separator a space, its [`hidden`] characters dropped, trimmed, so
+/// nothing in it reads as a line of its own.
 #[must_use]
 pub fn one_line(text: &str) -> String {
     text.chars()
+        .filter(|&c| !hidden(c))
         .map(|c| {
             if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
                 ' '

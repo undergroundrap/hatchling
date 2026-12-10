@@ -16,6 +16,7 @@
 //! The agent is told which, and to name the calendar date instead.
 
 use hatchling_memory::MemoryKind;
+use hatchling_memory::recall_index::unseen;
 
 use crate::memory_keep::MAX_PROPOSAL_BYTES;
 
@@ -168,6 +169,18 @@ impl Unfit {
 /// [`Unfit`] when it isn't to be put to the owner.
 pub fn check(asked: &Asked<'_>, now_secs: u64) -> Result<Checked, Unfit> {
     let content = asked.content.trim();
+    if let Some(unseen) = [
+        Some(content),
+        asked.why,
+        asked.how_to_apply,
+        asked.description,
+    ]
+    .into_iter()
+    .flatten()
+    .find_map(|text| unseen_in(text, ASK_AGAIN))
+    {
+        return Err(Unfit::Said(unseen));
+    }
     if !fit_text(content, MAX_PROPOSAL_BYTES) {
         return Err(Unfit::Words);
     }
@@ -238,6 +251,9 @@ pub fn check(asked: &Asked<'_>, now_secs: u64) -> Result<Checked, Unfit> {
 /// Why they can't be kept, in the owner's terms.
 pub(crate) fn check_owners(content: &str, kind: MemoryKind) -> Result<Checked, Unfit> {
     let content = content.trim();
+    if let Some(unseen) = unseen_in(content, TAKE_OUT) {
+        return Err(Unfit::Said(unseen));
+    }
     if !fit_text(content, MAX_PROPOSAL_BYTES) {
         return Err(Unfit::Words);
     }
@@ -259,6 +275,23 @@ pub(crate) fn check_owners(content: &str, kind: MemoryKind) -> Result<Checked, U
 /// What the agent is told.
 fn said(why: &str) -> Unfit {
     Unfit::Said(why.to_owned())
+}
+
+/// What a run is told to do about a character that isn't seen.
+const ASK_AGAIN: &str = "ask again without it";
+
+/// What the owner is told to do about one in their document.
+const TAKE_OUT: &str = "take it out to save";
+
+/// What's said of `text` when it holds a character the owner wouldn't see
+/// ([`unseen`]): which one, and `then`, what to do.
+fn unseen_in(text: &str, then: &str) -> Option<String> {
+    unseen(text).map(|c| {
+        format!(
+            "the words hold a character that isn't seen (U+{:04X}): {then}",
+            u32::from(c)
+        )
+    })
 }
 
 /// Whether `text` is something to keep: not empty, at most `max` bytes,
@@ -292,7 +325,8 @@ fn described(given: Option<&str>) -> Result<Option<String>, Unfit> {
     if text.len() <= MAX_DESCRIPTION_BYTES
         && !text
             .chars()
-            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') || invisible_format(c))
+            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+        && unseen(text).is_none()
     {
         Ok(Some(text.to_owned()))
     } else {
@@ -300,25 +334,6 @@ fn described(given: Option<&str>) -> Result<Option<String>, Unfit> {
             "description is one line of at most {MAX_DESCRIPTION_BYTES} bytes"
         )))
     }
-}
-
-/// Whether `c` is one of the invisible formatting characters: the soft
-/// hyphen, the Arabic letter mark, the Mongolian vowel separator, the
-/// zero-width and directional marks, the bidirectional embeddings,
-/// overrides and isolates, the word joiner and invisible operators, and the
-/// byte order mark.
-const fn invisible_format(c: char) -> bool {
-    matches!(
-        c,
-        '\u{00AD}'
-            | '\u{061C}'
-            | '\u{180E}'
-            | '\u{200B}'..='\u{200F}'
-            | '\u{202A}'..='\u{202E}'
-            | '\u{2060}'..='\u{2064}'
-            | '\u{2066}'..='\u{206F}'
-            | '\u{FEFF}'
-    )
 }
 
 /// The day number since 1970-01-01 of `raw`, when it's a real calendar
@@ -566,6 +581,98 @@ mod tests {
         );
     }
 
+    /// A character the owner wouldn't see, in a memory's words, why, when
+    /// it applies or its description, is refused and named, so the run can
+    /// ask again without it: words hidden in it would pass the check of
+    /// what the owner said and reach every later run. One kept in the
+    /// owner's own document is refused too.
+    #[test]
+    fn a_hidden_character_is_refused_wherever_it_is() {
+        for c in [
+            '\u{E0041}',
+            '\u{E0001}',
+            '\u{E007F}',
+            '\u{E0100}',
+            '\u{E01EF}',
+            '\u{FE00}',
+            '\u{FE0F}',
+            '\u{034F}',
+            '\u{115F}',
+            '\u{3164}',
+            '\u{FFA0}',
+            '\u{FFF9}',
+            '\u{180B}',
+            '\u{200B}',
+            '\u{202E}',
+            '\u{2066}',
+            '\u{00AD}',
+            '\u{FEFF}',
+            '\u{061C}',
+        ] {
+            let words = format!("The owner uses metric.{c}");
+            let said = |then: &str| {
+                Err(Unfit::Said(format!(
+                    "the words hold a character that isn't seen (U+{:04X}): {then}",
+                    u32::from(c)
+                )))
+            };
+            let plain = Asked::about_owner("The owner uses metric.");
+            for asked in [
+                Asked::about_owner(&words),
+                Asked {
+                    why: Some(&words),
+                    ..plain
+                },
+                Asked {
+                    how_to_apply: Some(&words),
+                    ..plain
+                },
+                Asked {
+                    description: Some(&words),
+                    ..plain
+                },
+            ] {
+                assert_eq!(
+                    check(&asked, NOW),
+                    said("ask again without it"),
+                    "{c:?} in {asked:?}"
+                );
+            }
+            assert_eq!(
+                check_owners(&words, MemoryKind::Owner),
+                said("take it out to save"),
+                "{c:?} in the owner's document"
+            );
+        }
+        // What's seen passes: accents, other scripts, symbols, dashes, and
+        // a mark where it's part of how the text is written, in its
+        // description too.
+        for seen in [
+            "Café in Zürich",
+            "東京の住所",
+            "Coffee ☕ at 9",
+            "en – em — dash",
+            "حساب",
+            "They \u{2764}\u{FE0F} sushi",
+            "Works as a \u{1F469}\u{200D}\u{1F4BB}",
+            "\u{06A9}\u{062A}\u{0627}\u{0628}\u{200C}\u{0647}\u{0627}",
+        ] {
+            assert!(check(&Asked::about_owner(seen), NOW).is_ok(), "{seen}");
+            assert!(
+                check(
+                    &Asked {
+                        description: Some(seen),
+                        ..Asked::about_owner("They like sushi.")
+                    },
+                    NOW
+                )
+                .is_ok(),
+                "{seen} described"
+            );
+            assert!(check_owners(seen, MemoryKind::Owner).is_ok(), "{seen}");
+        }
+    }
+
     /// A description is kept trimmed, as one line within its bound, and
     /// none is kept when it's empty (#1107).
     #[test]
@@ -602,12 +709,6 @@ mod tests {
             String::from("NAS\u{2028}backups"),
             String::from("NAS\u{2029}backups"),
             String::from("NAS\tbackups"),
-            // Shown reordered, or with words hidden, to the owner.
-            String::from("NAS \u{202E}spukcab"),
-            String::from("NAS\u{2066}backups\u{2069}"),
-            String::from("NAS\u{200B}backups"),
-            String::from("NAS\u{00AD}backups"),
-            String::from("\u{FEFF}NAS backups"),
         ] {
             assert_eq!(with(&unfit), refused, "{unfit:?}");
         }

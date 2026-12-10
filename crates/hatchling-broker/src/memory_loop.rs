@@ -195,7 +195,11 @@ pub fn snapshot_within(
             } else {
                 Origin::Agent
             },
-            text: bounded(&item.content, text_bytes),
+            // Without what the owner wouldn't see, as every run is given it.
+            text: bounded(
+                &hatchling_memory::recall_index::unhidden(&item.content),
+                text_bytes,
+            ),
         };
         let costs = spent.saturating_add(cost(&record));
         if costs > budget / 2 {
