@@ -13,7 +13,7 @@ test('visible text stays whole, and plain text is one piece', () => {
 test('a direction override, and every other hidden character, is shown as its code point', () => {
     assert.deepEqual(revealSegments(`setup${RLO}txt.exe`), [{ text: 'setup' }, { hidden: 'U+202E' }, { text: 'txt.exe' }]);
     assert.deepEqual(revealSegments(`${ZWJ}${ZWJ}`), [{ hidden: 'U+200D' }, { hidden: 'U+200D' }]);
-    const hidden = [0x200b, 0x200e, 0x200f, 0x202a, 0x202c, 0x2066, 0x2069, 0xfeff, 0x00ad, 0x061c, 0x3164, 0xfe0f, 0xe0041, 0xe0100];
+    const hidden = [0x200b, 0x200e, 0x200f, 0x202a, 0x202c, 0x2066, 0x2069, 0xfeff, 0x00ad, 0x061c, 0x3164, 0xfe0f, 0xe0041, 0xe0100, 0x034f, 0x17b4, 0x17b5, 0x180b, 0x180c, 0x180d, 0x180f];
     for (const point of hidden) {
         const name = `U+${point.toString(16).toUpperCase().padStart(4, '0')}`;
         assert.deepEqual(revealSegments(`a${String.fromCodePoint(point)}b`), [{ text: 'a' }, { hidden: name }, { text: 'b' }], name);

@@ -17,9 +17,11 @@ export type Segment = {
 /**
  * Characters a reviewer can't see, or that reorder the text around them:
  * format characters (direction controls, zero-width characters, the soft
- * hyphen, tag characters), the Hangul fillers, and variation selectors.
+ * hyphen, tag characters), the Hangul fillers, variation selectors, and the
+ * marks drawn as nothing: the combining grapheme joiner, the Khmer inherent
+ * vowels and the Mongolian free variation selectors.
  */
-const HIDDEN = /\p{Cf}|[ᅟᅠㅤﾠ︀-️]|[\u{e0100}-\u{e01ef}]/u;
+const HIDDEN = /\p{Cf}|[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180d\u180f\u3164\uffa0\ufe00-\ufe0f]|[\u{e0100}-\u{e01ef}]/u;
 /** `U+` and the code point of `character`, in hex. */
 function codePoint(character: string): string {
     return `U+${(character.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, '0')}`;

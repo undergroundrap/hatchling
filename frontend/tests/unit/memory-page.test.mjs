@@ -196,6 +196,20 @@ test('a memory the agent described shows its description, said to be the agent\'
     const plain = text(page({ memory: [ENTRY], details: { [ENTRY.id]: DETAIL } }).root);
     assert.doesNotMatch(plain, /description/);
 });
+test('a kept memory\'s words and the agent\'s show every hidden character as its code point', () => {
+    const ZWSP = String.fromCodePoint(0x200b);
+    const kept = { ...ENTRY, body: `Sam is${ZWSP} vegetarian.` };
+    const odd = { ...DETAIL, why: `asked${ZWSP}`, howToApply: `at${ZWSP} dinner`, description: `diet${String.fromCodePoint(0x202e)}`, replaces: `Sam eats${String.fromCodePoint(0x034f)} meat.`, merged: [`a${String.fromCodePoint(0x180b)}`, 'b'] };
+    const said = text(page({ memory: [kept], details: { [kept.id]: odd } }).root);
+    assert.match(said, /Sam is⟨U\+200B⟩ vegetarian\./);
+    assert.match(said, /Why: asked⟨U\+200B⟩/);
+    assert.match(said, /When it applies: at⟨U\+200B⟩ dinner/);
+    assert.match(said, /shown in its index: diet⟨U\+202E⟩/);
+    assert.match(said, /It replaced “Sam eats⟨U\+034F⟩ meat\.”/);
+    assert.match(said, /It merged these, as saying the same: “a⟨U\+180B⟩”, “b”/);
+    const forgotten = text(page({ forgotten: { kind: 'read', entries: [{ id: 'user/k', body: `B14${ZWSP}`, date: 'Forgotten' }] } }).root);
+    assert.match(forgotten, /B14⟨U\+200B⟩/);
+});
 test('the owner can tidy now while the loop is on, and is told what happens (#846)', async () => {
     const { root, asked, toasts } = page({ loop: { kind: 'read', on: true, said: 'Tidied 2 hours ago: merged 1.', elsewhere: null, reads: null } });
     buttonNamed(root, 'Tidy now').fire('click');
