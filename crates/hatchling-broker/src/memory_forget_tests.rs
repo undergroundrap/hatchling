@@ -184,11 +184,14 @@ fn forgotten_listed(config: &Config) -> Vec<ForgottenMemory> {
 }
 
 /// "Forget my parking spot", in a clean chat that was given it: forgotten
-/// at once, the owner told, its words refused for automatic keeping; listed
-/// to restore, and restored exactly as it was, its words keepable again.
+/// at once, the owner told, its words refused for automatic keeping, and
+/// the conversation so far marked as their curation, so the memory loop
+/// doesn't keep it again in other words; listed to restore, and restored
+/// exactly as it was, its words keepable again.
 #[test]
 fn forgotten_at_the_owners_word_and_restored_as_it_was() {
-    let (config, dir, bus) = broker("word", "Please forget my parking spot.");
+    let (mut config, dir, bus) = broker("word", "Please forget my parking spot.");
+    config.scheduler.conversation = dir.join("conversation");
     let key = MasterKey::generate().unwrap();
     let parking = keep(&config, &key, PARKING);
     keep(&config, &key, CAT);
@@ -196,6 +199,8 @@ fn forgotten_at_the_owners_word_and_restored_as_it_was() {
         .into_iter()
         .find(|item| item.content == PARKING)
         .unwrap();
+    let owners = config.scheduler.owners();
+    assert_eq!(crate::memory_curated::before(&owners), None);
     let cell = "run-forget-word";
     crate::conversation_taint::began(cell, false, false);
     let forgot = forget_asked(
@@ -215,8 +220,11 @@ fn forgotten_at_the_owners_word_and_restored_as_it_was() {
             "Forgot: “Their parking spot is B14 on level 3.” You can restore it from your Memory page for 30 days."
         )
     );
-    let owners = config.scheduler.owners();
     assert!(crate::memory_refused::refused(&owners, PARKING));
+    assert!(
+        crate::memory_curated::before(&owners).is_some(),
+        "marked as curated"
+    );
     assert!(review(&config, &key).is_empty(), "nothing waits");
     let listed = forgotten_listed(&config);
     assert_eq!(listed.len(), 1, "one forgotten");
@@ -528,7 +536,7 @@ fn only_a_message_asking_to_forget_forgets_at_once() {
     let _ = crate::conversation_taint::ended(clean);
 }
 
-fn store_of(config: &Config) -> (MemoryPrincipal, hatchling_memory::MemoryStore) {
+fn store_of(config: &Config) -> (MemoryPrincipal, MemoryStore) {
     let principal = MemoryPrincipal {
         peer_uid: config.agent_uid.as_u32(),
         session_id: SessionId::generate().unwrap(),
@@ -559,7 +567,7 @@ fn a_restore_never_writes_over_another_and_loses_nothing() {
     assert!(crate::memory_sealed::note_forgotten(root, &before, now_secs()).unwrap());
     assert_eq!(restore(&listed_id), KeptResult::Restored);
     assert!(forgotten_listed(&config).is_empty());
-    assert_eq!(kept(&config), [before.clone()]);
+    assert_eq!(kept(&config), std::slice::from_ref(&before));
     // Another memory under its id: left as it is, and so is the forgotten.
     assert!(crate::memory_sealed::note_forgotten(root, &before, now_secs()).unwrap());
     let (principal, store) = store_of(&config);
@@ -570,7 +578,7 @@ fn a_restore_never_writes_over_another_and_loses_nothing() {
     );
     let other = MemoryItem {
         content: String::from("Their parking spot is C2."),
-        ..before.clone()
+        ..before
     };
     assert!(store.restore(&principal, &other).unwrap());
     assert_eq!(restore(&listed_id), KeptResult::Failed);
