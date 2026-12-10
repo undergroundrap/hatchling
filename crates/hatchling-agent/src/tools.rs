@@ -472,6 +472,10 @@ impl Tool for MemoryProposeTool<'_> {
                     "type": "string",
                     "description": "For guidance and work: when it matters. At most 500 bytes."
                 },
+                "description": {
+                    "type": "string",
+                    "description": "One line saying what it's about, in the words someone would search for it by, such as 'Weekly NAS backup check before the report'. Your memory index shows it in place of the first words. At most 160 bytes."
+                },
                 "check_by": {
                     "type": "string",
                     "description": "Optional: a calendar day, YYYY-MM-DD, after which the owner should be asked whether it's still so."
@@ -503,6 +507,7 @@ impl Tool for MemoryProposeTool<'_> {
             kind: required("kind")?,
             why: text("why"),
             how_to_apply: text("how_to_apply"),
+            description: text("description"),
             check_by: text("check_by"),
             absence: arguments
                 .get("absence")
@@ -5444,6 +5449,7 @@ mod tests {
                 "kind": "guidance",
                 "why": "They live in Europe.",
                 "how_to_apply": "Any measurement.",
+                "description": "Units for measurements",
                 "check_by": "2027-06-01",
                 "absence": true,
                 "supersedes": "kept-1"
@@ -5451,6 +5457,10 @@ mod tests {
             .unwrap();
         drop(agent);
         let sent = broker.join().unwrap().unwrap();
+        assert_eq!(
+            sent.get("description"),
+            Some(&json!("Units for measurements"))
+        );
         assert_eq!(sent.get("why"), Some(&json!("They live in Europe.")));
         assert_eq!(sent.get("how_to_apply"), Some(&json!("Any measurement.")));
         assert_eq!(sent.get("check_by"), Some(&json!("2027-06-01")));

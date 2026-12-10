@@ -1019,6 +1019,7 @@ pub(crate) fn keep_as(
         kind: Some(proposal.kind),
         why: proposal.why.clone(),
         how_to_apply: proposal.how_to_apply.clone(),
+        description: proposal.description.clone(),
         check_by: proposal.check_by.clone(),
         absence: proposal.absence,
         supersedes: proposal
@@ -1413,6 +1414,9 @@ fn kept_of(
         how_to_apply: record
             .as_ref()
             .and_then(|record| record.how_to_apply.clone()),
+        description: record
+            .as_ref()
+            .and_then(|record| record.description.clone()),
         absence: record.as_ref().is_some_and(|record| record.absence),
         confirmed_at: record.as_ref().map(|record| record.confirmed_at_secs),
         due: check_by.as_deref().is_some_and(|day| is_due(day, now)),
@@ -1970,6 +1974,7 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
             kind: Some("guidance"),
             why: Some("They live in Europe."),
             how_to_apply: Some("Any measurement."),
+            description: Some("Units for measurements"),
             check_by: Some("2099-01-01"),
             absence: false,
             supersedes: None,
@@ -1998,6 +2003,7 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
                 ),
                 ("Why", "They live in Europe.", agent),
                 ("When it applies", "Any measurement.", agent),
+                ("Described as", "Units for measurements", agent),
                 ("Ask you to check it again after", "2099-01-01", agent),
             ]
         );
@@ -2024,6 +2030,10 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
         assert_eq!(record.kind, Some(hatchling_memory::MemoryKind::Guidance));
         assert_eq!(record.why.as_deref(), Some("They live in Europe."));
         assert_eq!(record.how_to_apply.as_deref(), Some("Any measurement."));
+        assert_eq!(
+            record.description.as_deref(),
+            Some("Units for measurements")
+        );
         assert_eq!(record.check_by.as_deref(), Some("2099-01-01"));
         // Said with a relative date, nothing is put to the owner.
         let relative =
@@ -3020,6 +3030,7 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
             kind: None,
             why: None,
             how_to_apply: None,
+            description: None,
             absence: false,
             confirmed_at: None,
             check_by: None,

@@ -42,6 +42,7 @@ fn kept(config: &Config, words: &str, kind: &str) -> String {
         kind: Some(kind),
         why: reasons.then_some("They said so."),
         how_to_apply: reasons.then_some("When it comes up."),
+        description: None,
         check_by: None,
         absence: false,
         supersedes: None,

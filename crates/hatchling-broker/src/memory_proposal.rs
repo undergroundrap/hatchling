@@ -22,6 +22,9 @@ use crate::memory_keep::MAX_PROPOSAL_BYTES;
 /// The longest a reason, or when one applies, is, in bytes.
 pub const MAX_REASON_BYTES: usize = 500;
 
+/// The longest a memory's description is, in bytes (#1107).
+pub const MAX_DESCRIPTION_BYTES: usize = 160;
+
 /// Seconds in a day.
 const DAY_SECS: u64 = 86_400;
 
@@ -36,6 +39,8 @@ pub struct Asked<'a> {
     pub why: Option<&'a str>,
     /// When it applies.
     pub how_to_apply: Option<&'a str>,
+    /// What it's about, in one line, for recall (#1107).
+    pub description: Option<&'a str>,
     /// The day after which the owner is asked to confirm it.
     pub check_by: Option<&'a str>,
     /// Whether it records something known not to be so.
@@ -53,6 +58,7 @@ impl<'a> Asked<'a> {
             kind: Some("owner"),
             why: None,
             how_to_apply: None,
+            description: None,
             check_by: None,
             absence: false,
             supersedes: None,
@@ -84,6 +90,9 @@ pub struct Checked {
     pub why: Option<String>,
     /// When it applies, when given.
     pub how_to_apply: Option<String>,
+    /// What it's about, in one line, when given (#1107).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     /// The day to check it again, `YYYY-MM-DD`, when given.
     pub check_by: Option<String>,
     /// Whether it records something known not to be so.
@@ -102,6 +111,7 @@ impl Checked {
             kind: MemoryKind::Owner,
             why: None,
             how_to_apply: None,
+            description: None,
             check_by: None,
             absence: false,
             supersedes: None,
@@ -182,9 +192,15 @@ pub fn check(asked: &Asked<'_>, now_secs: u64) -> Result<Checked, Unfit> {
             "guidance and facts about work say why and how_to_apply, in the owner's terms",
         ));
     }
-    for text in [Some(content), why.as_deref(), how_to_apply.as_deref()]
-        .into_iter()
-        .flatten()
+    let description = described(asked.description)?;
+    for text in [
+        Some(content),
+        why.as_deref(),
+        how_to_apply.as_deref(),
+        description.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
     {
         if let Some(phrase) = relative_date(text) {
             return Err(Unfit::Dated(phrase));
@@ -206,6 +222,7 @@ pub fn check(asked: &Asked<'_>, now_secs: u64) -> Result<Checked, Unfit> {
         kind,
         why,
         how_to_apply,
+        description,
         check_by,
         absence: asked.absence,
         supersedes: None,
@@ -233,6 +250,7 @@ pub(crate) fn check_owners(content: &str, kind: MemoryKind) -> Result<Checked, U
         kind,
         why: None,
         how_to_apply: None,
+        description: None,
         check_by: None,
         absence: false,
         supersedes: None,
@@ -260,6 +278,25 @@ fn reason(given: Option<&str>, name: &str) -> Result<Option<String>, Unfit> {
     } else {
         Err(Unfit::Said(format!(
             "{name} is at most {MAX_REASON_BYTES} bytes, without control characters"
+        )))
+    }
+}
+
+/// A description given, trimmed, or none when it's empty: one line, with
+/// no control characters or line separators, within its bound (#1107).
+fn described(given: Option<&str>) -> Result<Option<String>, Unfit> {
+    let Some(text) = given.map(str::trim).filter(|text| !text.is_empty()) else {
+        return Ok(None);
+    };
+    if text.len() <= MAX_DESCRIPTION_BYTES
+        && !text
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+    {
+        Ok(Some(text.to_owned()))
+    } else {
+        Err(Unfit::Said(format!(
+            "description is one line of at most {MAX_DESCRIPTION_BYTES} bytes"
         )))
     }
 }
@@ -370,6 +407,7 @@ mod tests {
                 kind: MemoryKind::Owner,
                 why: None,
                 how_to_apply: None,
+                description: None,
                 check_by: None,
                 absence: false,
                 supersedes: None,
@@ -505,6 +543,51 @@ mod tests {
             Err(Unfit::Said(String::from(
                 "how_to_apply is at most 500 bytes, without control characters"
             )))
+        );
+    }
+
+    /// A description is kept trimmed, as one line within its bound, and
+    /// none is kept when it's empty (#1107).
+    #[test]
+    fn a_description_is_one_line_within_its_bound() {
+        let with = |description: &str| {
+            check(
+                &Asked {
+                    description: Some(description),
+                    ..Asked::about_owner("They back up the NAS on Fridays.")
+                },
+                NOW,
+            )
+        };
+        assert_eq!(
+            with("  NAS backups  ").unwrap().description.as_deref(),
+            Some("NAS backups")
+        );
+        assert_eq!(with("   ").unwrap().description, None);
+        assert_eq!(
+            check(&Asked::about_owner("x"), NOW).unwrap().description,
+            None
+        );
+        let longest = "d".repeat(MAX_DESCRIPTION_BYTES);
+        assert_eq!(
+            with(&longest).unwrap().description.as_deref(),
+            Some(longest.as_str())
+        );
+        let refused = Err(Unfit::Said(String::from(
+            "description is one line of at most 160 bytes",
+        )));
+        for unfit in [
+            format!("{longest}d"),
+            String::from("NAS\nbackups"),
+            String::from("NAS\u{2028}backups"),
+            String::from("NAS\u{2029}backups"),
+            String::from("NAS\tbackups"),
+        ] {
+            assert_eq!(with(&unfit), refused, "{unfit:?}");
+        }
+        assert_eq!(
+            with("Dentist next Thursday"),
+            Err(Unfit::Dated(String::from("next thursday")))
         );
     }
 

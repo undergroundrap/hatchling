@@ -280,6 +280,10 @@ pub enum MemoryOp {
         /// When it matters: required for `guidance` and `work`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         how_to_apply: Option<String>,
+        /// What it's about, in one line, for recall (v43, #1107): a run's
+        /// memory index shows it in place of the first words.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
         /// A calendar day, `YYYY-MM-DD`, after which the owner is asked to
         /// confirm it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -5771,7 +5775,7 @@ mod room_tests {
             serde_json::from_str::<SessionResponse>(&json).unwrap(),
             none
         );
-        assert_eq!(crate::PROTOCOL_VERSION, 42);
+        assert_eq!(crate::PROTOCOL_VERSION, 43);
     }
 
     /// A write, an edit and what they come to go as the protocol document
@@ -5876,7 +5880,7 @@ mod room_tests {
             },
             r#"{"kind":"room","result":"no-change","reason":"the Room has no such file"}"#,
         );
-        assert_eq!(crate::PROTOCOL_VERSION, 42);
+        assert_eq!(crate::PROTOCOL_VERSION, 43);
     }
 
     /// A hand-over and its results go on the wire as written, and a field
@@ -5955,7 +5959,7 @@ mod room_tests {
         assert!(
             serde_json::from_str::<LeftOut>(r#"{"links":0,"mounts":0,"others":0,"x":1}"#).is_err()
         );
-        assert_eq!(crate::PROTOCOL_VERSION, 42);
+        assert_eq!(crate::PROTOCOL_VERSION, 43);
     }
 
     /// A suggested idea says what it needs and the goal it comes from
@@ -6014,7 +6018,7 @@ mod room_tests {
         ] {
             assert!(asked(&format!("{start}{rest}")).is_err(), "{why}");
         }
-        assert_eq!(crate::PROTOCOL_VERSION, 42);
+        assert_eq!(crate::PROTOCOL_VERSION, 43);
     }
 
     /// v40 (WO-057): a proposal kept at once is answered `kept`, with the
@@ -6028,7 +6032,7 @@ mod room_tests {
         assert_eq!(json, r#"{"result":"kept","id":"kept-0a1b"}"#);
         assert_eq!(serde_json::from_str::<MemoryResult>(&json).unwrap(), kept);
         assert!(serde_json::from_str::<MemoryResult>(r#"{"result":"kept"}"#).is_err());
-        assert_eq!(crate::PROTOCOL_VERSION, 42);
+        assert_eq!(crate::PROTOCOL_VERSION, 43);
     }
 
     /// v41 (WO-068): a recall says which of what it gives has a correction
@@ -6056,7 +6060,7 @@ mod room_tests {
             )
             .is_err()
         );
-        assert_eq!(crate::PROTOCOL_VERSION, 42);
+        assert_eq!(crate::PROTOCOL_VERSION, 43);
     }
 
     /// v42 (WO-068): a run asks to forget a memory by its id, and hears
@@ -6077,6 +6081,6 @@ mod room_tests {
             serde_json::from_str::<MemoryResult>(&json).unwrap(),
             MemoryResult::Forgotten
         );
-        assert_eq!(crate::PROTOCOL_VERSION, 42);
+        assert_eq!(crate::PROTOCOL_VERSION, 43);
     }
 }
