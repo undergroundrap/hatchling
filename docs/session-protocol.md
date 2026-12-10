@@ -1,6 +1,6 @@
 # Hatchling session protocol
 
-**Status:** v40 (current). This doc is the human-readable reference
+**Status:** v41 (current). This doc is the human-readable reference
 for the broker session wire protocol. The Rust types live in
 `crates/hatchling-core/src/messages.rs` (op families). The
 authoritative version history is the doc comment on
@@ -57,7 +57,7 @@ holding a secret. An owner invoking a harness themselves is only refused.
 | Vault | `VaultOp` | `VaultResult` | v2; denied here wherever a vault keeper runs, as on every install: a cell's vault ops go on its own vault channel |
 | Egress | `EgressOp` | `EgressResult` | v3 |
 | Channel | `ChannelOp` | `ChannelResult` | v4 |
-| Memory | `MemoryOp` | `MemoryResult` | v1; `Propose` v18, its kind, reasons and day v35, `absence` v36, `supersedes` v37, `RecallBudgeted` v38, its `query` and `id` v39, `Kept` v40; an item's `record` (WO-048), its `kept_by` (WO-057) |
+| Memory | `MemoryOp` | `MemoryResult` | v1; `Propose` v18, its kind, reasons and day v35, `absence` v36, `supersedes` v37, `RecallBudgeted` v38, its `query` and `id` v39, `Kept` v40, `Recalled`'s `waiting_json` v41; an item's `record` (WO-048), its `kept_by` (WO-057) |
 | Skill | `SkillOp` | `SkillResult` | v5 |
 | Goals | `GoalsOp` | `GoalsResult` | v6 |
 | Query | `QueryOp` | `QueryResult` | v6 |
@@ -830,3 +830,13 @@ same commit.
 - **The record** says `kept_by: "automatic"`, with the run, the chat and the time. A run's recalled block says it was kept automatically from what the owner said, not approved by them.
 - **The owner is told in the chat:** "Remembered: …", as the broker's notice.
 - **The agent** tells the owner it'll remember, not that it asked.
+
+## v41 — A correction that waits, said with what it replaces
+
+- **`MemoryResult::Recalled` gains `waiting_json`** (WO-068, #1109): the corrections waiting on the owner's Review page of the memories the recall gives (listed or whole), one for each memory, each JSON `{"id", "words"?}`. `id` is the memory it would replace.
+- **`words` only when they're the owner's own:** asked by a clean chat's own run, from words that aren't a paste's, either replacing what the owner approved in words their last message says, or resting on an earlier message in a conversation given no paste. A paste the model reworded isn't caught by its words, so a conversation given one never counts. A correction asked after the conversation read from outside, in one given a paste, or by a background run is given without its words: nothing from outside reaches a run before the owner approves it. Of several corrections of one memory, the newest with the owner's words gives them, so ones from outside can't hide them. The words given are at most 2,000 bytes in all, newest first; past that, a correction is given without them.
+- **The index stays within its bound.** The recall is chosen once, and when corrections of what it gives wait, chosen again with what they add (what the run is told, the marks and the words) kept out of the index's room. Corrections of memories the run isn't given take no room.
+- **The run's recalled block** marks each memory with a correction waiting, "A CORRECTION WAITS FOR THE OWNER", in its index line and its item header. It tells the agent once to give both, what's kept and the correction, to say the correction waits for the owner's OK, and never to give what's kept as settled. Corrections with words are listed after the items, each length-framed, on one line, with the block's markers made inert, as data. `memory_search` and `memory_read` show the same.
+- **A correction the agent asks for that waits** is answered as before (`Proposed`). The agent is told that what it corrects is still what's kept until the owner approves, and to give both when it comes up.
+- **The log** says which memories a recall marked, by id, and how many had words, never the words.
+- Approved or rejected, the correction is gone from the next recall. A correction waiting as a card (in ask-me mode) isn't marked yet. A broker before v41 can't apply a correction kept waiting with the owner's words: going back, reject it and ask again.

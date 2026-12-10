@@ -496,6 +496,7 @@ impl MemoryStore {
             .filter_map(|&position| entries.get(position).cloned())
             .collect();
         Ok(Recalled {
+            waiting: Vec::new(),
             index,
             items,
             left_out: chosen.left_out,

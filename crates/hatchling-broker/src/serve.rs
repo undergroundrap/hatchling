@@ -1131,7 +1131,8 @@ fn serve_session(
                     ))
                 }
                 // A run's recall is ranked by what it's for, as the broker
-                // received it (WO-048).
+                // received it (WO-048), and says which memories have a
+                // correction waiting for the owner (WO-068).
                 SessionRequest::Memory(op @ MemoryOp::RecallBudgeted { .. }) => {
                     SessionResponse::Memory(crate::memory_ops::recall_budgeted(
                         &config.memory,
@@ -1142,6 +1143,7 @@ fn serve_session(
                             .followup
                             .as_ref()
                             .map(|scope| scope.ask.as_str()),
+                        &crate::memory_keep::waiting_corrections(config, key),
                     )?)
                 }
                 SessionRequest::Memory(op) => {
@@ -5224,6 +5226,19 @@ mod recall_ask_tests {
         attended: bool,
         known: bool,
     ) -> (Vec<SessionResponse>, Vec<(String, String)>) {
+        served_prepared(dir, cell, ask, requests, (attended, known), &|_, _| {})
+    }
+
+    /// [`served_in_turn`], its stores and settings first readied by
+    /// `prepare`.
+    fn served_prepared(
+        dir: &std::path::Path,
+        cell: &str,
+        ask: &str,
+        requests: &[SessionRequest],
+        (attended, known): (bool, bool),
+        prepare: &dyn Fn(&mut Config, &MasterKey),
+    ) -> (Vec<SessionResponse>, Vec<(String, String)>) {
         // Each session's own stores, sealed under its own key.
         let dir = dir.join(cell);
         std::fs::create_dir_all(&dir).unwrap();
@@ -5245,6 +5260,7 @@ mod recall_ask_tests {
             ask: ask.to_owned(),
         });
         let key = MasterKey::generate().unwrap();
+        prepare(&mut config, &key);
         let skills = Skills::default();
         let (agent, broker) = UnixStream::pair().unwrap();
         agent
@@ -5285,6 +5301,74 @@ mod recall_ask_tests {
                 .collect();
             (answers, waiting)
         })
+    }
+
+    /// A run's recall, through its session, says which memories have a
+    /// correction waiting for the owner, with its words when they're the
+    /// owner's own (WO-068).
+    #[test]
+    fn a_runs_recall_says_the_corrections_waiting() {
+        let dir = crate::api_auth::tests::scratch("serve-waiting");
+        let run = "run-00000000000000000000000000001117";
+        let kept: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+        let prepare = |config: &mut Config, key: &MasterKey| {
+            // The session's peer is this test: what's kept is its own.
+            config.agent_uid = crate::api_auth::tests::real_uid();
+            config.memory.grants.push(MemoryGrant {
+                scope: String::from("user"),
+                action: MemoryAction::Recall,
+            });
+            let in_chat = crate::memory_keep::ProposedIn {
+                run: Some(String::from(run)),
+                chat: Some(String::from("local")),
+            };
+            let heard = |asked, heard| {
+                crate::memory_keep::propose_heard(
+                    config,
+                    Some(key),
+                    "task",
+                    asked,
+                    in_chat.clone(),
+                    heard,
+                )
+            };
+            let first = crate::memory_proposal::Asked::about_owner("They live in Bath.");
+            let MemoryResult::Kept { id } = heard(&first, crate::memory_keep::Heard::Clean) else {
+                return;
+            };
+            let correcting = crate::memory_proposal::Asked {
+                supersedes: Some(id.as_str()),
+                ..crate::memory_proposal::Asked::about_owner("They live in Bristol now.")
+            };
+            let _ = heard(&correcting, crate::memory_keep::Heard::Replaces);
+            *kept.lock().unwrap() = Some(id);
+        };
+        let recall = SessionRequest::Memory(MemoryOp::RecallBudgeted {
+            tag: String::from(crate::memory_keep::RECALL_TAG),
+            index_bytes: 4096,
+            full_bytes: 4096,
+            query: None,
+            id: None,
+        });
+        let (answers, _) = served_prepared(
+            &dir.0,
+            run,
+            "Where do I live?",
+            &[recall],
+            (true, true),
+            &prepare,
+        );
+        let _ = std::fs::remove_dir_all(&dir.0);
+        let id = kept.lock().unwrap().clone().unwrap_or_default();
+        assert!(!id.is_empty());
+        assert!(
+            matches!(
+                answers.first(),
+                Some(SessionResponse::Memory(MemoryResult::Recalled { waiting_json, .. }))
+                    if *waiting_json == [format!(r#"{{"id":"{id}","words":"They live in Bristol now."}}"#)]
+            ),
+            "{answers:?}"
+        );
     }
 
     fn proposing(content: &str) -> SessionRequest {

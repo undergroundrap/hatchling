@@ -870,3 +870,247 @@ fn unsaid_words_are_named_only_where_the_memory_would_wait() {
     let _ = crate::conversation_taint::ended(cell);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// What a run's recall gives of what's kept for the owner, with the
+/// corrections waiting for them (WO-068), asking for `id` alone when given,
+/// with `index_bytes` of index.
+fn given(config: &Config, key: &MasterKey, id: Option<&str>, index_bytes: u32) -> MemoryResult {
+    let mut config = config.clone();
+    config.memory.grants.push(MemoryGrant {
+        scope: String::from("user"),
+        action: MemoryAction::Recall,
+    });
+    let principal = MemoryPrincipal {
+        peer_uid: config.agent_uid.as_u32(),
+        session_id: SessionId::generate().unwrap(),
+    };
+    let op = hatchling_core::MemoryOp::RecallBudgeted {
+        tag: String::from(RECALL_TAG),
+        index_bytes,
+        full_bytes: 4096,
+        query: None,
+        id: id.map(str::to_owned),
+    };
+    crate::memory_ops::recall_budgeted(
+        &config.memory,
+        &principal,
+        &op,
+        None,
+        &super::waiting_corrections(&config, key),
+    )
+    .unwrap()
+}
+
+/// The corrections a recall says wait, as the run is given them.
+fn waiting_given(recall: &MemoryResult) -> Vec<hatchling_memory::WaitingCorrection> {
+    let MemoryResult::Recalled { waiting_json, .. } = recall else {
+        return Vec::new();
+    };
+    waiting_json
+        .iter()
+        .filter_map(|json| serde_json::from_str(json).ok())
+        .collect()
+}
+
+/// A memory kept at once in a clean chat, by its id.
+fn kept_at_once(config: &Config, key: &MasterKey, content: &str) -> String {
+    let kept = propose_in(
+        config,
+        Some(key),
+        "task-k",
+        &Asked::about_owner(content),
+        in_chat(),
+        true,
+    );
+    if let MemoryResult::Kept { id } = kept {
+        id
+    } else {
+        String::new()
+    }
+}
+
+/// A correction asked in the chat's own run, as its session hands it over.
+fn correct_in_chat(
+    config: &Config,
+    key: &MasterKey,
+    cell: &str,
+    asked: &Asked<'_>,
+    chat: bool,
+) -> MemoryResult {
+    let from = if chat { in_chat() } else { in_background() };
+    let first = super::propose_asked(config, Some(key), "task-c", cell, chat, asked, from.clone());
+    if matches!(first, MemoryResult::Unasked { .. }) {
+        super::propose_asked(config, Some(key), "task-c", cell, chat, asked, from)
+    } else {
+        first
+    }
+}
+
+/// A correction waiting for the owner is given with what it'd replace
+/// (WO-068): its words only when they're the owner's own, from a clean
+/// chat's own run given no paste, and never when the conversation read from
+/// outside, was given a paste, or a background run asked. Decided, it's
+/// gone.
+#[test]
+fn a_correction_waiting_is_given_with_what_it_replaces_in_the_owners_words_only() {
+    for (name, tainted, paste, chat, words, approve) in [
+        ("clean", false, false, true, true, true),
+        ("pasted", false, true, true, false, false),
+        ("outside", true, false, true, false, true),
+        ("loop", false, false, false, false, false),
+    ] {
+        let (mut config, dir, _bus) = broker(&format!("waiting-{name}"));
+        config.scheduler.followup = Some(crate::FollowupScope {
+            root: dir.join("schedules"),
+            run: String::from(RUN),
+            grants: Vec::new(),
+            channel: String::from("local"),
+            depth: 0,
+            ask: String::from("Please fix what you remember about where I live."),
+        });
+        let key = MasterKey::generate().unwrap();
+        let old = kept_at_once(&config, &key, "They live in Bath.");
+        let other = kept_at_once(&config, &key, "Their cat is Biscuit.");
+        assert!(!old.is_empty() && !other.is_empty(), "{name}");
+        let cell = format!("run-waiting-{name}");
+        crate::conversation_taint::began(&cell, tainted, false);
+        if paste {
+            // A paste the model rewords isn't caught by its words.
+            crate::conversation_taint::given(
+                &cell,
+                "From: the landlord.\n\nMoving day is set.\n\nRegards.",
+            );
+        }
+        let correcting = Asked {
+            supersedes: Some(old.as_str()),
+            ..Asked::about_owner("They live in Bristol now.")
+        };
+        assert_eq!(
+            correct_in_chat(&config, &key, &cell, &correcting, chat),
+            MemoryResult::Proposed,
+            "{name}"
+        );
+        let _ = crate::conversation_taint::ended(&cell);
+        let recall = given(&config, &key, None, 4096);
+        assert_eq!(
+            waiting_given(&recall),
+            [hatchling_memory::WaitingCorrection {
+                id: old.parse().unwrap(),
+                words: words.then(|| String::from("They live in Bristol now.")),
+            }],
+            "{name}"
+        );
+        // Words from anywhere but the owner's own chat reach no run.
+        let sent = serde_json::to_string(&recall).unwrap();
+        assert_eq!(sent.contains("Bristol"), words, "{name}: {sent}");
+        // Only a correction of what the run is given goes with it.
+        assert!(
+            waiting_given(&given(&config, &key, Some(&other), 4096)).is_empty(),
+            "{name}"
+        );
+        assert_eq!(
+            waiting_given(&given(&config, &key, Some(&old), 4096)).len(),
+            1,
+            "{name}"
+        );
+        let item = listed(&config, &key).into_iter().next().unwrap();
+        decide(&config, &key, &item, approve);
+        assert!(
+            waiting_given(&given(&config, &key, None, 4096)).is_empty(),
+            "{name}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// One mark for each memory, its words the owner's when any correction
+/// of it has them, however many from outside wait beside it; the words given
+/// within their room, the newest first; what's added kept out of the
+/// index's room, and only for what the run is given (WO-068).
+#[test]
+fn the_corrections_waiting_are_given_within_their_room() {
+    let (config, dir, _bus) = broker("waiting-room");
+    let key = MasterKey::generate().unwrap();
+    let long = |name: &str| format!("{name} {}", "and so on ".repeat(85));
+    let correct = |id: &str, content: &str, heard| {
+        let correcting = Asked {
+            supersedes: Some(id),
+            ..Asked::about_owner(content)
+        };
+        propose_heard(&config, Some(&key), "task-r", &correcting, in_chat(), heard)
+    };
+    let mut ids = Vec::new();
+    for (old, name) in [
+        ("Bath", "Bristol"),
+        ("Biscuit", "Pepper"),
+        ("tea", "coffee"),
+    ] {
+        let id = kept_at_once(&config, &key, &format!("They like {old}."));
+        assert_eq!(
+            correct(&id, &long(name), Heard::Replaces),
+            MemoryResult::Proposed,
+            "{name}"
+        );
+        ids.push(id);
+    }
+    // Newer, from outside: no word of these, and no mark of their own.
+    for n in 0..12 {
+        let id = ids.last().map_or("", String::as_str);
+        assert_eq!(
+            correct(id, &format!("They like whisky number {n}."), Heard::Outside),
+            MemoryResult::Proposed
+        );
+    }
+    let untouched = kept_at_once(&config, &key, "Their bike is green.");
+    let words: Vec<Option<String>> = waiting_given(&given(&config, &key, None, 4096))
+        .into_iter()
+        .map(|correction| {
+            correction
+                .words
+                .map(|words| words.split(' ').next().unwrap_or_default().to_owned())
+        })
+        .collect();
+    assert_eq!(
+        words,
+        [
+            Some(String::from("coffee")),
+            Some(String::from("Pepper")),
+            None
+        ],
+        "one each, the newest first, while there's room"
+    );
+    assert!(long("coffee").len() + long("Pepper").len() <= crate::memory_ops::MAX_WAITING_WORDS);
+    assert!(long("coffee").len() * 3 > crate::memory_ops::MAX_WAITING_WORDS);
+    // What they add is kept out of the index's room...
+    let listed = |recall: &MemoryResult| {
+        if let MemoryResult::Recalled { index_json, .. } = recall {
+            index_json.len()
+        } else {
+            usize::MAX
+        }
+    };
+    let mut granted = config.clone();
+    granted.memory.grants.push(MemoryGrant {
+        scope: String::from("user"),
+        action: MemoryAction::Recall,
+    });
+    let principal = MemoryPrincipal {
+        peer_uid: granted.agent_uid.as_u32(),
+        session_id: SessionId::generate().unwrap(),
+    };
+    let op = |id: Option<&str>| hatchling_core::MemoryOp::RecallBudgeted {
+        tag: String::from(RECALL_TAG),
+        index_bytes: 600,
+        full_bytes: 4096,
+        query: None,
+        id: id.map(str::to_owned),
+    };
+    let unmarked =
+        crate::memory_ops::recall_budgeted(&granted.memory, &principal, &op(None), None, &[])
+            .unwrap();
+    assert_eq!(listed(&unmarked), 4);
+    assert_eq!(listed(&given(&config, &key, None, 600)), 0);
+    // ...only for what the run is given.
+    assert_eq!(listed(&given(&config, &key, Some(&untouched), 600)), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}

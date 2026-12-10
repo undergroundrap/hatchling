@@ -75,6 +75,11 @@ struct Waiting {
     proposal: crate::memory_proposal::Checked,
     run: Option<String>,
     chat: Option<String>,
+    /// Whether its words are the owner's own (WO-068): asked by a clean
+    /// chat's own run, not from a paste. Only then is a correction's words
+    /// given to a later run before the owner approves it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    owners_words: bool,
 }
 
 /// Where a proposal was made, as the broker knows it, never as the agent
@@ -439,8 +444,13 @@ fn propose_from(
         {
             return told;
         }
+        // Its words may be given to later runs as the owner's only when
+        // the conversation was given no paste (WO-068): a reworded paste
+        // isn't caught by its words.
+        let unpasted =
+            said.is_some_and(|(cell, _)| !crate::conversation_taint::given_a_paste(cell));
         if let Some(waits) =
-            key.and_then(|key| wait_for_review(config, key, &proposal, &from, heard))
+            key.and_then(|key| wait_for_review(config, key, &proposal, &from, heard, unpasted))
         {
             return waits;
         }
@@ -641,15 +651,69 @@ const fn waits_because(in_chat: bool, heard: Heard) -> &'static str {
     }
 }
 
+/// The corrections waiting on the owner's Review page (WO-068), one for
+/// each memory they'd replace, as a run's recall marks it.
+///
+/// A correction's words come only when they're the owner's own
+/// ([`Waiting::owners_words`]): of a memory with several waiting, the
+/// newest of those, so words from outside can't hide them. None when the
+/// page can't be read, which the log says.
+pub(crate) fn waiting_corrections(
+    config: &Config,
+    key: &dyn hatchling_vault::OpensStores,
+) -> Vec<hatchling_memory::WaitingCorrection> {
+    let scheduler = &config.scheduler.owners();
+    let items = match crate::review_queue::list(scheduler, key) {
+        Ok(items) => items,
+        Err(error) => {
+            tracing::warn!(%error, "the corrections waiting for the owner couldn't be read");
+            return Vec::new();
+        }
+    };
+    let mut waiting: Vec<hatchling_memory::WaitingCorrection> = Vec::new();
+    for item in items {
+        if item.kind != hatchling_core::ui::ReviewKind::Remember
+            || item.state != hatchling_core::ui::ReviewState::Waiting
+        {
+            continue;
+        }
+        let Some(id) = item
+            .target
+            .as_deref()
+            .and_then(|target| target.strip_prefix("memory:"))
+            .and_then(|id| id.parse::<MemoryId>().ok())
+        else {
+            continue;
+        };
+        let words = crate::review_queue::detail(scheduler, key, &item.item_id)
+            .ok()
+            .flatten()
+            .and_then(|detail| serde_json::from_value::<Waiting>(detail).ok())
+            .filter(|asked| asked.owners_words)
+            .map(|asked| asked.proposal.content);
+        match waiting.iter_mut().find(|marked| marked.id == id) {
+            Some(marked) => {
+                if marked.words.is_none() {
+                    marked.words = words;
+                }
+            }
+            None => waiting.push(hatchling_memory::WaitingCorrection { id, words }),
+        }
+    }
+    waiting
+}
+
 /// Puts `proposal` on the owner's Review page, asked where `from` says,
-/// from words `heard` so, with the store `key` opens: what the agent is
-/// told, or none when it couldn't be, and it's a card instead.
+/// from words `heard` so, in a conversation given no paste when
+/// `unpasted`, with the store `key` opens: what the agent is told, or none
+/// when it couldn't be, and it's a card instead.
 pub(crate) fn wait_for_review(
     config: &Config,
     key: &dyn hatchling_vault::OpensStores,
     proposal: &crate::memory_proposal::Checked,
     from: &ProposedIn,
     heard: Heard,
+    unpasted: bool,
 ) -> Option<MemoryResult> {
     let scheduler = &config.scheduler.owners();
     // The same words waiting already: asked once.
@@ -681,6 +745,12 @@ pub(crate) fn wait_for_review(
         proposal: proposal.clone(),
         run: from.run.clone(),
         chat: from.chat.clone(),
+        // `Earlier` and `Replaces` are heard only in a clean chat's own
+        // run, from words that aren't a paste's. `Replaces` is what the
+        // owner's last message says; `Earlier` may rest on a paste
+        // reworded, so only where none was given.
+        owners_words: from.chat.is_some()
+            && (heard == Heard::Replaces || (heard == Heard::Earlier && unpasted)),
     })
     .ok()?;
     let queued = crate::review_queue::propose_with(
