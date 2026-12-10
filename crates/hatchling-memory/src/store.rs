@@ -29,6 +29,7 @@
 //! vault's one-shot migrate/rekey — never an agent-reachable op.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::backing::{Backing, Files, Space};
 use crate::item::{
@@ -57,6 +58,32 @@ fn past_its_ttl(item: &MemoryItem, now_secs: u64) -> bool {
 /// per-connection threads. Every method takes `&self`; the backing
 /// serializes.
 #[derive(Debug)]
+/// One change to memory at a time, across every store this process opens
+/// (#795): a rewrite reads, compares and writes under it, so no other
+/// change lands between what it read and what it writes. A forget can't be
+/// undone by a rewrite that read the memory before it, and a confirm the
+/// owner made can't be overwritten by the memory loop's.
+static CHANGING: Mutex<()> = Mutex::new(());
+
+/// Holds [`CHANGING`] while a change is made. A change that panicked holding
+/// it left no half-written item: each is written whole, so it's taken
+/// again.
+fn changing() -> MutexGuard<'static, ()> {
+    CHANGING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What a rewrite of a memory did (#795).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
+pub enum Rewrite {
+    /// It was as read, and it's rewritten.
+    Done,
+    /// It changed since it was read: nothing is written.
+    Changed,
+    /// It's gone: nothing is written.
+    Gone,
+}
+
 pub struct MemoryStore {
     /// The validated `0700` root: the broker's own records beside the
     /// items (`sessions/`, `context/`) live under it.
@@ -293,6 +320,7 @@ impl MemoryStore {
             });
         }
         let space = Self::space(principal, scope);
+        let _changing = changing();
         // Preserve the original creation time across overwrites: TTL
         // is measured from creation, not from the last edit.
         let created_at_secs = self
@@ -356,6 +384,7 @@ impl MemoryStore {
             // then report absence. Best-effort: a racing purge may
             // have taken it first, and a failure here just means the
             // next recall (or purge) filters it again.
+            let _changing = changing();
             if past_its_ttl(&item, now_secs) && self.backing.remove(&space, id).is_ok() {
                 let _ = self.reindex(&space, id, None);
             }
@@ -391,6 +420,7 @@ impl MemoryStore {
                 continue;
             };
             if is_expired(&item, now_secs) {
+                let _changing = changing();
                 if past_its_ttl(&item, now_secs) && self.backing.remove(&space, &id).is_ok() {
                     let _ = self.reindex(&space, &id, None);
                 }
@@ -405,13 +435,27 @@ impl MemoryStore {
     }
 
     /// The recall index of `space`: kept, or built from its items when none
-    /// is, or what's kept can't be read.
+    /// is, or what's kept can't be read. Built under [`CHANGING`], so no
+    /// change lands between the items it reads and the index it keeps.
     fn index_of(&self, space: &Space) -> Result<Vec<RecallEntry>, Error> {
-        if let Some(entries) = self
+        if let Some(entries) = self.kept_index(space)? {
+            return Ok(entries);
+        }
+        let _changing = changing();
+        self.index_held(space)
+    }
+
+    /// The recall index `space` keeps, if it can be read.
+    fn kept_index(&self, space: &Space) -> Result<Option<Vec<RecallEntry>>, Error> {
+        Ok(self
             .backing
             .get_index(space)?
-            .and_then(|bytes| serde_json::from_slice::<Vec<RecallEntry>>(&bytes).ok())
-        {
+            .and_then(|bytes| serde_json::from_slice::<Vec<RecallEntry>>(&bytes).ok()))
+    }
+
+    /// [`index_of`](Self::index_of), by a change holding [`CHANGING`].
+    fn index_held(&self, space: &Space) -> Result<Vec<RecallEntry>, Error> {
+        if let Some(entries) = self.kept_index(space)? {
             return Ok(entries);
         }
         let mut entries = Vec::new();
@@ -439,7 +483,7 @@ impl MemoryStore {
         id: &MemoryId,
         entry: Option<RecallEntry>,
     ) -> Result<(), Error> {
-        let mut entries = self.index_of(space)?;
+        let mut entries = self.index_held(space)?;
         entries.retain(|kept| kept.id != *id);
         entries.extend(entry);
         self.put_index(space, &mut entries)
@@ -502,9 +546,9 @@ impl MemoryStore {
         })
     }
 
-    /// Rewrites the record of the item under `id` in the principal-bound
-    /// scope to `record`, keeping everything else as it was. `Ok(false)`
-    /// when there's none. The broker's alone, on the owner's word.
+    /// Rewrites the record of `as_read`, in the principal-bound scope, to
+    /// `record`, keeping everything else as it was: only while the item is
+    /// still as it was read (#795). The broker's alone, on the owner's word.
     ///
     /// # Errors
     ///
@@ -513,23 +557,16 @@ impl MemoryStore {
         &self,
         principal: &MemoryPrincipal,
         scope: &MemoryScope,
-        id: &MemoryId,
+        as_read: &MemoryItem,
         record: KeptRecord,
-    ) -> Result<bool, Error> {
-        let space = Self::space(principal, scope);
-        let Some(mut item) = self.read_item(&space, id)? else {
-            return Ok(false);
-        };
-        item.record = Some(record);
-        let bytes = serde_json::to_vec(&item).map_err(|_| Error::Corrupt)?;
-        self.reindex(&space, id, Some(RecallEntry::of(&item)))?;
-        self.backing.put(&space, id, &bytes)?;
-        Ok(true)
+    ) -> Result<Rewrite, Error> {
+        self.rewrite(principal, scope, as_read, |item| item.record = Some(record))
     }
 
-    /// Rewrites the tags of the item under `id` in the principal-bound
-    /// scope to `tags`, keeping everything else as it was: its words, its
-    /// times, its retention and its record. `Ok(false)` when there's none.
+    /// Rewrites the tags of `as_read`, in the principal-bound scope, to
+    /// `tags`, keeping everything else as it was: its words, its times, its
+    /// retention and its record. Only while the item is still as it was
+    /// read (#795).
     ///
     /// # Errors
     ///
@@ -538,18 +575,35 @@ impl MemoryStore {
         &self,
         principal: &MemoryPrincipal,
         scope: &MemoryScope,
-        id: &MemoryId,
+        as_read: &MemoryItem,
         tags: &[Tag],
-    ) -> Result<bool, Error> {
+    ) -> Result<Rewrite, Error> {
+        self.rewrite(principal, scope, as_read, |item| item.tags = tags.to_vec())
+    }
+
+    /// Changes the item `as_read` names by `change`, if it's still as it
+    /// was read: compared and written in one step, under [`CHANGING`].
+    fn rewrite(
+        &self,
+        principal: &MemoryPrincipal,
+        scope: &MemoryScope,
+        as_read: &MemoryItem,
+        change: impl FnOnce(&mut MemoryItem),
+    ) -> Result<Rewrite, Error> {
         let space = Self::space(principal, scope);
+        let id = &as_read.id;
+        let _changing = changing();
         let Some(mut item) = self.read_item(&space, id)? else {
-            return Ok(false);
+            return Ok(Rewrite::Gone);
         };
-        item.tags = tags.to_vec();
+        if item != *as_read {
+            return Ok(Rewrite::Changed);
+        }
+        change(&mut item);
         let bytes = serde_json::to_vec(&item).map_err(|_| Error::Corrupt)?;
         self.reindex(&space, id, Some(RecallEntry::of(&item)))?;
         self.backing.put(&space, id, &bytes)?;
-        Ok(true)
+        Ok(Rewrite::Done)
     }
 
     /// Removes the item under `id` in the principal-bound scope.
@@ -565,6 +619,7 @@ impl MemoryStore {
         id: &MemoryId,
     ) -> Result<bool, Error> {
         let space = Self::space(principal, scope);
+        let _changing = changing();
         let removed = self.backing.remove(&space, id)?;
         if removed {
             self.reindex(&space, id, None)?;
@@ -592,6 +647,7 @@ impl MemoryStore {
             for id in self.backing.ids(&space)? {
                 match self.read_item(&space, &id) {
                     Ok(Some(item)) if is_expired(&item, now_secs) => {
+                        let _changing = changing();
                         if past_its_ttl(&item, now_secs) && self.backing.remove(&space, &id)? {
                             self.reindex(&space, &id, None)?;
                             purged += 1;
@@ -1102,15 +1158,20 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(given(&store), ["kept-a", "kept-b", "kept-c"]);
-        assert!(
+        let b = store
+            .recall(&p, &MemoryScope::User, &id("kept-b"), 1)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
             store
                 .retag(
                     &p,
                     &MemoryScope::User,
-                    &id("kept-b"),
+                    &b,
                     &[Tag::from_str("superseded").unwrap()]
                 )
-                .unwrap()
+                .unwrap(),
+            Rewrite::Done
         );
         assert!(store.remove(&p, &MemoryScope::User, &id("kept-c")).unwrap());
         assert_eq!(given(&store), ["kept-a"]);
@@ -1167,10 +1228,11 @@ mod tests {
             confirmed_at_secs: 900,
             ..record
         };
-        assert!(
+        assert_eq!(
             store
-                .rerecord(&p, &MemoryScope::User, &id, confirmed.clone())
-                .unwrap()
+                .rerecord(&p, &MemoryScope::User, &kept, confirmed.clone())
+                .unwrap(),
+            Rewrite::Done
         );
         let read = store
             .recall(&p, &MemoryScope::User, &id, 1000)
@@ -1180,19 +1242,83 @@ mod tests {
             read,
             MemoryItem {
                 record: Some(confirmed.clone()),
-                ..kept
+                ..kept.clone()
             }
         );
-        let none = MemoryId::from_str("kept-none").unwrap();
-        assert!(
-            !store
-                .rerecord(&p, &MemoryScope::User, &none, confirmed)
-                .unwrap()
+        // Read before it was rerecorded, it's changed: nothing is written.
+        let later = KeptRecord {
+            confirmed_at_secs: 950,
+            ..confirmed.clone()
+        };
+        assert_eq!(
+            store
+                .rerecord(&p, &MemoryScope::User, &kept, later.clone())
+                .unwrap(),
+            Rewrite::Changed
         );
         assert_eq!(
-            store.recall(&p, &MemoryScope::User, &none, 1000).unwrap(),
+            store.recall(&p, &MemoryScope::User, &id, 1000).unwrap(),
+            Some(read.clone())
+        );
+        // Forgotten since it was read, it stays forgotten (#795).
+        assert!(store.remove(&p, &MemoryScope::User, &id).unwrap());
+        assert_eq!(
+            store
+                .rerecord(&p, &MemoryScope::User, &read, later)
+                .unwrap(),
+            Rewrite::Gone
+        );
+        assert_eq!(
+            store.recall(&p, &MemoryScope::User, &id, 1000).unwrap(),
             None
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Changes from many threads at once, each to its own memory in one
+    /// space, all land: none is lost from the index another rewrote
+    /// beside it (#795).
+    #[test]
+    fn changes_at_once_each_land() {
+        let root = test_root("at-once");
+        let store = MemoryStore::open(&root).unwrap();
+        let p = principal(7, "sess-at-once");
+        let recall = Tag::from_str("recall").unwrap();
+        let record = KeptRecord::agent_words(None, None, None, 1);
+        std::thread::scope(|scope| {
+            for thread in 0..8 {
+                let (store, p, recall, record) = (&store, &p, &recall, &record);
+                scope.spawn(move || {
+                    for n in 0..12 {
+                        let raw = format!("kept-{thread}-{n}");
+                        let id = MemoryId::from_str(&raw).unwrap();
+                        let kept = store
+                            .keep(
+                                p,
+                                &MemoryScope::User,
+                                &id,
+                                &raw,
+                                std::slice::from_ref(recall),
+                                record.clone(),
+                            )
+                            .unwrap();
+                        let confirmed = KeptRecord {
+                            confirmed_at_secs: 2,
+                            ..record.clone()
+                        };
+                        assert_eq!(
+                            store
+                                .rerecord(p, &MemoryScope::User, &kept, confirmed)
+                                .unwrap(),
+                            Rewrite::Done
+                        );
+                    }
+                });
+            }
+        });
+        let space = MemoryStore::space(&p, &MemoryScope::User);
+        let indexed = store.kept_index(&space).unwrap().unwrap();
+        assert_eq!(indexed.len(), 8 * 12);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1216,7 +1342,15 @@ mod tests {
             )
             .unwrap();
         let old = [Tag::from_str("superseded").unwrap()];
-        assert!(store.retag(&p, &MemoryScope::User, &id, &old).unwrap());
+        assert_eq!(
+            store.retag(&p, &MemoryScope::User, &kept, &old).unwrap(),
+            Rewrite::Done
+        );
+        // Read before it was retagged, it's changed: nothing is written.
+        assert_eq!(
+            store.retag(&p, &MemoryScope::User, &kept, &[]).unwrap(),
+            Rewrite::Changed
+        );
         let read = store
             .recall(&p, &MemoryScope::User, &id, 400)
             .unwrap()
@@ -1228,10 +1362,13 @@ mod tests {
                 ..kept
             }
         );
-        let none = MemoryId::from_str("kept-none").unwrap();
-        assert!(!store.retag(&p, &MemoryScope::User, &none, &old).unwrap());
+        assert!(store.remove(&p, &MemoryScope::User, &id).unwrap());
         assert_eq!(
-            store.recall(&p, &MemoryScope::User, &none, 400).unwrap(),
+            store.retag(&p, &MemoryScope::User, &read, &old).unwrap(),
+            Rewrite::Gone
+        );
+        assert_eq!(
+            store.recall(&p, &MemoryScope::User, &id, 400).unwrap(),
             None
         );
         let _ = std::fs::remove_dir_all(&root);

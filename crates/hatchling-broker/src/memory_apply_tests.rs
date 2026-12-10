@@ -213,18 +213,22 @@ fn a_target_that_changed_since_the_snapshot_is_skipped_as_stale() {
     let checking = judging(&config, &[], &check, false);
     // The owner confirms one meanwhile: its record changes.
     let (principal, store) = crate::memory_keep::open(&config).unwrap();
-    let record = held(&config, &second).record.unwrap();
-    store
-        .rerecord(
-            &principal,
-            &MemoryScope::User,
-            &second.parse().unwrap(),
-            KeptRecord {
-                confirmed_at_secs: record.confirmed_at_secs + 1,
-                ..record
-            },
-        )
-        .unwrap();
+    let as_held = held(&config, &second);
+    let record = as_held.record.clone().unwrap();
+    assert_eq!(
+        store
+            .rerecord(
+                &principal,
+                &MemoryScope::User,
+                &as_held,
+                KeptRecord {
+                    confirmed_at_secs: record.confirmed_at_secs + 1,
+                    ..record
+                },
+            )
+            .unwrap(),
+        hatchling_memory::Rewrite::Done
+    );
     let counts = [
         applied(&config, &key, &merging),
         applied(&config, &key, &checking),
@@ -311,6 +315,44 @@ fn a_correction_or_a_keep_is_kept_by_the_loops_run_and_a_check_is_due_now() {
     );
     // #857: the record says the loop asked, and why, as the page shows it.
     assert_eq!(record.loop_asked.as_deref(), Some("It's from a while ago."));
+}
+
+/// #802: the loop's correction to words kept already, as another memory,
+/// still retires what it corrects, counted as corrected, and that memory's
+/// record names it.
+#[test]
+fn a_loops_correction_already_kept_still_retires_what_it_corrects() {
+    let (config, dir, key) = broker("corrected-already");
+    let build = kept(&config, "The build runs on the sandbox.", "work");
+    let ci = kept(&config, "The build runs on CI.", "work");
+    let exchanges = owner_said("We moved the build to CI.");
+    let claims = json!([
+        {"claim": "correct", "memory": handle(&build), "words": "The build runs on CI.",
+         "cites": [{"handle": "message:chat/1-owner", "quote": "We moved the build to CI."}]},
+    ]);
+    let counts = applied(&config, &key, &judging(&config, &exchanges, &claims, false));
+    let words = recalled_words(&config);
+    let corrected = held(&config, &build);
+    let kept_already = held(&config, &ci);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        counts,
+        Applied {
+            corrected: 1,
+            ..Applied::default()
+        }
+    );
+    assert_eq!(words, ["The build runs on CI."]);
+    assert!(
+        corrected
+            .tags
+            .iter()
+            .any(|tag| tag.as_str() == SUPERSEDED_TAG)
+    );
+    assert_eq!(
+        kept_already.record.unwrap().supersedes,
+        Some(build.parse().unwrap())
+    );
 }
 
 /// #857: the loop's reason, as the owner's page shows it: each run of

@@ -39,7 +39,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use hatchling_core::MemoryResult;
 use hatchling_core::ui::{Kept, KeptOp, KeptResult};
 use hatchling_memory::{
-    KeptRecord, MemoryId, MemoryPrincipal, MemoryScope, MemoryStore, SessionId, Tag,
+    KeptRecord, MemoryId, MemoryPrincipal, MemoryScope, MemoryStore, Rewrite, SessionId, Tag,
 };
 
 use crate::Config;
@@ -381,8 +381,15 @@ fn propose_from(
     };
     let content = proposal.content.as_str();
     // What the owner already approved isn't asked again (#596). A store
-    // that can't be read asks: keeping checks again.
-    if open(config).is_ok_and(|(principal, store)| already_kept(&store, &principal, content, now)) {
+    // that can't be read asks: keeping checks again. A correction to words
+    // kept already is asked all the same: what it corrects is retired once
+    // it's approved (#802).
+    let corrects = asked.supersedes.is_some_and(|raw| !raw.trim().is_empty());
+    if !corrects
+        && open(config).is_ok_and(|(principal, store)| {
+            already_kept(&store, &principal, content, now).is_some()
+        })
+    {
         return unasked(ALREADY_KEPT);
     }
     // What it corrects is a memory the owner approved, recalled as it is.
@@ -579,13 +586,13 @@ fn keep_at_once(
             );
             let board = board(config);
             match &keeping {
-                Keeping::Kept { id } | Keeping::Replaced { id, .. } => {
+                Keeping::Kept { id } | Keeping::Replaced { id, .. } | Keeping::Corrected { id } => {
                     board.tell_owner_kept(&text, format!("user/{id}"));
                 }
                 Keeping::Already => board.tell_owner(&text),
             }
             match keeping {
-                Keeping::Kept { id } | Keeping::Replaced { id, .. } => {
+                Keeping::Kept { id } | Keeping::Replaced { id, .. } | Keeping::Corrected { id } => {
                     MemoryResult::Kept { id: id.to_string() }
                 }
                 Keeping::Already => unasked(ALREADY_KEPT),
@@ -836,6 +843,9 @@ pub fn said(content: &str, keeping: &Keeping) -> String {
             format!("Remembered: “{content}” The agent is given it from now on.")
         }
         Keeping::Already => format!("Already remembered: “{content}” It's kept once."),
+        Keeping::Corrected { .. } => format!(
+            "Already remembered: “{content}” What it corrects isn't given to the agent any more."
+        ),
         Keeping::Replaced { retired: true, .. } => format!(
             "Remembered: “{content}” It replaces what it corrects, which the agent isn't given any more."
         ),
@@ -885,9 +895,23 @@ pub(crate) fn keep_as(
 ) -> Result<Keeping, hatchling_memory::Error> {
     let content = proposal.content.as_str();
     let (principal, store) = open(config)?;
+    let now_secs = u64::try_from(now).unwrap_or(0);
     // Approved while the same words were kept some other way: one copy.
-    if already_kept(&store, &principal, content, u64::try_from(now).unwrap_or(0)) {
-        return Ok(Keeping::Already);
+    // What they correct is retired all the same, and the memory that says
+    // them names it (#802): the outdated one isn't recalled beside it.
+    if let Some(kept) = already_kept(&store, &principal, content, now_secs) {
+        let Some(replaced) = proposal
+            .supersedes
+            .as_ref()
+            .filter(|replaced| replaced.id != kept.id.as_str())
+        else {
+            return Ok(Keeping::Already);
+        };
+        if !retire(&store, &principal, replaced, now_secs) {
+            return Ok(Keeping::Already);
+        }
+        name_replaced(&store, &principal, &kept, &replaced.id.parse()?);
+        return Ok(Keeping::Corrected { id: kept.id });
     }
     let id = crate::approval::random_hex("kept-")
         .map_err(|source| hatchling_memory::Error::Io { source })?;
@@ -919,12 +943,7 @@ pub(crate) fn keep_as(
     };
     Ok(Keeping::Replaced {
         id,
-        retired: retire(
-            &store,
-            &principal,
-            replaced,
-            u64::try_from(now).unwrap_or(0),
-        ),
+        retired: retire(&store, &principal, replaced, now_secs),
     })
 }
 
@@ -972,12 +991,39 @@ fn retire(
                 .cloned(),
         )
         .collect();
-    store
-        .retag(principal, &MemoryScope::User, &old.id, &tags)
-        .unwrap_or_else(|error| {
+    // Only as read (#795): changed or forgotten meanwhile, it's the owner's.
+    match store.retag(principal, &MemoryScope::User, &old, &tags) {
+        Ok(Rewrite::Done) => true,
+        Ok(Rewrite::Changed | Rewrite::Gone) => false,
+        Err(error) => {
             tracing::error!(%error, "a replaced memory is still recalled");
             false
-        })
+        }
+    }
+}
+
+/// Names `replaced` in the record of `kept`, the memory whose words
+/// corrected it (#802), unless its record names another already.
+fn name_replaced(
+    store: &MemoryStore,
+    principal: &MemoryPrincipal,
+    kept: &hatchling_memory::MemoryItem,
+    replaced: &MemoryId,
+) {
+    let Some(record) = kept
+        .record
+        .clone()
+        .filter(|record| record.supersedes.is_none())
+    else {
+        return;
+    };
+    let named = KeptRecord {
+        supersedes: Some(replaced.clone()),
+        ..record
+    };
+    if let Err(error) = store.rerecord(principal, &MemoryScope::User, kept, named) {
+        tracing::warn!(%error, "a memory doesn't name what its words corrected");
+    }
 }
 
 /// What [`keep`] did.
@@ -999,6 +1045,12 @@ pub enum Keeping {
         /// Whether the one it replaces stopped being recalled.
         retired: bool,
     },
+    /// The same words were kept already, as `id`, and the memory they
+    /// correct isn't recalled any more (#802).
+    Corrected {
+        /// The memory that says them.
+        id: MemoryId,
+    },
 }
 
 /// Whether `a` and `b` are the same words, however they're spaced.
@@ -1014,17 +1066,13 @@ fn already_kept(
     principal: &MemoryPrincipal,
     content: &str,
     now_secs: u64,
-) -> bool {
-    let Ok(recall) = RECALL_TAG.parse::<Tag>() else {
-        return false;
-    };
+) -> Option<hatchling_memory::MemoryItem> {
+    let recall = RECALL_TAG.parse::<Tag>().ok()?;
     store
         .recall_by_tag(principal, &MemoryScope::User, &recall, now_secs)
-        .is_ok_and(|items| {
-            items
-                .iter()
-                .any(|item| item.kept() && same_words(&item.content, content))
-        })
+        .ok()?
+        .into_iter()
+        .find(|item| item.kept() && same_words(&item.content, content))
 }
 
 /// Lists or forgets what the agent is given from the owner's memory, or
@@ -1133,32 +1181,42 @@ fn confirm(
     id: &MemoryId,
     now: u64,
 ) -> KeptResult {
-    let record = match store.recall(principal, scope, id, now) {
-        Ok(Some(item)) => item.record,
-        Ok(None) => None,
-        Err(error) => {
-            tracing::error!(%error, "a kept memory couldn't be read to confirm");
-            return KeptResult::Failed;
-        }
-    };
-    let Some(record) = record else {
-        return KeptResult::NotFound;
-    };
-    let confirmed = KeptRecord {
-        confirmed_at_secs: now,
-        check_by: None,
-        loop_asked: None,
-        ..record
-    };
-    match store.rerecord(principal, scope, id, confirmed) {
-        Ok(true) => KeptResult::Confirmed,
-        Ok(false) => KeptResult::NotFound,
-        Err(error) => {
-            tracing::error!(%error, "a kept memory couldn't be confirmed");
-            KeptResult::Failed
+    // Read again when it changed between the read and the write (#795):
+    // the owner's confirm is of what it says now.
+    for _ in 0..CONFIRM_TRIES {
+        let item = match store.recall(principal, scope, id, now) {
+            Ok(Some(item)) => item,
+            Ok(None) => return KeptResult::NotFound,
+            Err(error) => {
+                tracing::error!(%error, "a kept memory couldn't be read to confirm");
+                return KeptResult::Failed;
+            }
+        };
+        let Some(record) = item.record.clone() else {
+            return KeptResult::NotFound;
+        };
+        let confirmed = KeptRecord {
+            confirmed_at_secs: now,
+            check_by: None,
+            loop_asked: None,
+            ..record
+        };
+        match store.rerecord(principal, scope, &item, confirmed) {
+            Ok(Rewrite::Done) => return KeptResult::Confirmed,
+            Ok(Rewrite::Gone) => return KeptResult::NotFound,
+            Ok(Rewrite::Changed) => {}
+            Err(error) => {
+                tracing::error!(%error, "a kept memory couldn't be confirmed");
+                return KeptResult::Failed;
+            }
         }
     }
+    tracing::warn!(memory_id = %id, "a kept memory changed each time it was confirmed");
+    KeptResult::Failed
 }
+
+/// How many times a confirm reads a memory that changed while it wrote.
+const CONFIRM_TRIES: usize = 3;
 
 /// Whether `check_by`, a `YYYY-MM-DD` day, has come by `now`.
 pub(crate) fn is_due(check_by: &str, now: u64) -> bool {
@@ -2100,20 +2158,19 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
         assert_eq!(rule.loop_asked, None, "the owner agreed the day");
         // #857: the memory loop asked about it, and its list says why.
         let id: MemoryId = rule.id.trim_start_matches("user/").parse().unwrap();
-        let record = store
+        let as_read = store
             .recall(&principal, &MemoryScope::User, &id, 20)
             .unwrap()
-            .unwrap()
-            .record
             .unwrap();
         let asked = KeptRecord {
             loop_asked: Some(String::from("They may use miles now.")),
-            ..record
+            ..as_read.record.clone().unwrap()
         };
-        assert!(
+        assert_eq!(
             store
-                .rerecord(&principal, &MemoryScope::User, &id, asked)
-                .unwrap()
+                .rerecord(&principal, &MemoryScope::User, &as_read, asked)
+                .unwrap(),
+            Rewrite::Done
         );
         let listed = listing(handle_kept_op(&config, &KeptOp::List { after: None }));
         let rule = listed

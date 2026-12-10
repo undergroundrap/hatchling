@@ -40,7 +40,9 @@
 
 use hatchling_core::memory_loop::LoopClaim;
 use hatchling_core::seat::{Handle, Snapshot};
-use hatchling_memory::{KeptRecord, MemoryItem, MemoryPrincipal, MemoryScope, MemoryStore, Tag};
+use hatchling_memory::{
+    KeptRecord, MemoryItem, MemoryPrincipal, MemoryScope, MemoryStore, Rewrite, Tag,
+};
 use hatchling_vault::{OpensStores, SealedVault};
 use serde::{Deserialize, Serialize};
 
@@ -465,26 +467,38 @@ impl Writer<'_> {
         let mut merged = record.merged.clone();
         merged.extend(rest.iter().map(|item| item.id.clone()));
         let record = KeptRecord { merged, ..record };
-        if !matches!(
-            self.store
-                .rerecord(&self.principal, &MemoryScope::User, &kept.id, record),
-            Ok(true)
-        ) {
-            return Did::Failed;
+        // Each rewritten only as the snapshot took it (#795): one the owner
+        // changed meanwhile is theirs, and the merge stops there.
+        match self
+            .store
+            .rerecord(&self.principal, &MemoryScope::User, &kept, record)
+        {
+            Ok(Rewrite::Done) => {}
+            Ok(Rewrite::Changed | Rewrite::Gone) => return Did::Stale,
+            Err(error) => {
+                tracing::error!(%error, "a memory the loop would merge into wasn't changed");
+                return Did::Failed;
+            }
         }
-        if rest.iter().all(|item| self.retire(item)) {
-            Did::Merged
-        } else {
-            Did::Failed
+        let mut did = Did::Merged;
+        for item in &rest {
+            match self.retire(item) {
+                Ok(Rewrite::Done) => {}
+                Ok(Rewrite::Changed | Rewrite::Gone) => did = Did::Stale,
+                Err(error) => {
+                    tracing::error!(%error, "a memory the loop merged is still recalled");
+                    return Did::Failed;
+                }
+            }
         }
+        did
     }
 
-    /// Stops `item` being recalled: it's tagged `superseded`, and the tag
-    /// that says the owner approved it, from before records, stays.
-    fn retire(&self, item: &MemoryItem) -> bool {
-        let Ok(superseded) = SUPERSEDED_TAG.parse::<Tag>() else {
-            return false;
-        };
+    /// Stops `item` being recalled, while it's as read: it's tagged
+    /// `superseded`, and the tag that says the owner approved it, from
+    /// before records, stays.
+    fn retire(&self, item: &MemoryItem) -> Result<Rewrite, hatchling_memory::Error> {
+        let superseded = SUPERSEDED_TAG.parse::<Tag>()?;
         let tags: Vec<Tag> = std::iter::once(superseded)
             .chain(
                 item.tags
@@ -494,11 +508,7 @@ impl Writer<'_> {
             )
             .collect();
         self.store
-            .retag(&self.principal, &MemoryScope::User, &item.id, &tags)
-            .unwrap_or_else(|error| {
-                tracing::error!(%error, "a memory the loop merged is still recalled");
-                false
-            })
+            .retag(&self.principal, &MemoryScope::User, item, &tags)
     }
 
     /// Keeps `judged`'s words automatically, by the loop's run: `did` when
@@ -511,7 +521,11 @@ impl Writer<'_> {
             KeptRecord::automatic(Some(crate::memory_keep::by_loop(self.run)), None, self.now);
         let now = i64::try_from(self.now).unwrap_or(i64::MAX);
         match crate::memory_keep::keep_as(self.config, proposal, record, now) {
-            Ok(Keeping::Kept { .. } | Keeping::Replaced { retired: true, .. }) => did,
+            Ok(
+                Keeping::Kept { .. }
+                | Keeping::Replaced { retired: true, .. }
+                | Keeping::Corrected { .. },
+            ) => did,
             // Kept, but what it corrects had changed or gone meanwhile.
             Ok(Keeping::Replaced { retired: false, .. }) => Did::Stale,
             Ok(Keeping::Already) => Did::Nothing,
@@ -554,7 +568,7 @@ impl Writer<'_> {
             Target::Unchanged(..) | Target::Unknown => return Did::Failed,
             Target::Changed => return Did::Stale,
         };
-        let Some(record) = item.record else {
+        let Some(record) = item.record.clone() else {
             return Did::Failed;
         };
         let record = KeptRecord {
@@ -566,10 +580,10 @@ impl Writer<'_> {
         };
         match self
             .store
-            .rerecord(&self.principal, &MemoryScope::User, &item.id, record)
+            .rerecord(&self.principal, &MemoryScope::User, &item, record)
         {
-            Ok(true) => Did::Asked,
-            Ok(false) => Did::Stale,
+            Ok(Rewrite::Done) => Did::Asked,
+            Ok(Rewrite::Changed | Rewrite::Gone) => Did::Stale,
             Err(error) => {
                 tracing::error!(%error, "a memory the loop would ask about wasn't changed");
                 Did::Failed
