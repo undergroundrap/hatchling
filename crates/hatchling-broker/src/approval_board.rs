@@ -1289,6 +1289,7 @@ fn memory_action(proposal: &crate::memory_proposal::Checked, action: bool) -> se
     for (name, value) in [
         ("why", &proposal.why),
         ("how_to_apply", &proposal.how_to_apply),
+        ("description", &proposal.description),
         ("check_by", &proposal.check_by),
     ] {
         if let Some(value) = value {
@@ -1427,6 +1428,7 @@ pub(crate) fn memory_fields(proposal: &crate::memory_proposal::Checked) -> Vec<C
     for (label, value) in [
         ("Why", &proposal.why),
         ("When it applies", &proposal.how_to_apply),
+        ("Described as", &proposal.description),
         ("Ask you to check it again after", &proposal.check_by),
     ] {
         if let Some(value) = value {
@@ -1626,12 +1628,13 @@ mod tests {
             kind: hatchling_memory::MemoryKind::Guidance,
             why: Some(String::from("w")),
             how_to_apply: Some(String::from("h")),
+            description: Some(String::from("d")),
             check_by: Some(String::from("2099-01-01")),
             ..crate::memory_proposal::Checked::owner("x")
         };
         assert_eq!(
             memory_action(&full, true),
-            json!({"format": 2, "scope": "user", "op": "memory.keep", "content": "x", "kind": "guidance", "why": "w", "how_to_apply": "h", "check_by": "2099-01-01"})
+            json!({"format": 2, "scope": "user", "op": "memory.keep", "content": "x", "kind": "guidance", "why": "w", "how_to_apply": "h", "description": "d", "check_by": "2099-01-01"})
         );
         assert_eq!(
             memory_action(&crate::memory_proposal::Checked::owner("x"), false),

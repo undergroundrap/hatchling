@@ -472,6 +472,10 @@ impl Tool for MemoryProposeTool<'_> {
                     "type": "string",
                     "description": "For guidance and work: when it matters. At most 500 bytes."
                 },
+                "description": {
+                    "type": "string",
+                    "description": "One line saying what it's about, in the words someone would search for it by, such as 'Weekly NAS backup check before the report'. Your memory index shows it in place of the first words. At most 160 bytes."
+                },
                 "check_by": {
                     "type": "string",
                     "description": "Optional: a calendar day, YYYY-MM-DD, after which the owner should be asked whether it's still so."
@@ -503,6 +507,7 @@ impl Tool for MemoryProposeTool<'_> {
             kind: required("kind")?,
             why: text("why"),
             how_to_apply: text("how_to_apply"),
+            description: text("description"),
             check_by: text("check_by"),
             absence: arguments
                 .get("absence")
@@ -5393,6 +5398,34 @@ mod tests {
         assert_eq!(
             listed(corrected),
             json!({"asked": true, "note": "The owner was asked in the app to approve the correction: on a card with anything else you asked them to remember in this answer, or on their Memory page. Until they do, what it corrects is still what's kept: when it comes up, give both, and say the correction waits for their OK."})
+        );
+    }
+
+    /// A memory's one-line description is sent as given (#1107), and
+    /// offered in the tool's schema.
+    #[test]
+    fn memory_propose_sends_a_description() {
+        let (a, _b) = socket_pair();
+        let schema = MemoryProposeTool::new(&a).parameters_schema();
+        assert!(
+            schema
+                .pointer("/properties/description/description")
+                .and_then(Value::as_str)
+                .is_some_and(|said| said.starts_with("One line saying what it's about"))
+        );
+        let (agent, broker) = remembered(hatchling_core::MemoryResult::Proposed);
+        MemoryProposeTool::new(&agent)
+            .execute(json!({
+                "content": "Use metric units.",
+                "kind": "guidance",
+                "description": "Units for measurements"
+            }))
+            .unwrap();
+        drop(agent);
+        let sent = broker.join().unwrap().unwrap();
+        assert_eq!(
+            sent.get("description"),
+            Some(&json!("Units for measurements"))
         );
     }
 

@@ -1,6 +1,6 @@
 # Hatchling session protocol
 
-**Status:** v42 (current). This doc is the human-readable reference
+**Status:** v43 (current). This doc is the human-readable reference
 for the broker session wire protocol. The Rust types live in
 `crates/hatchling-core/src/messages.rs` (op families). The
 authoritative version history is the doc comment on
@@ -57,7 +57,7 @@ holding a secret. An owner invoking a harness themselves is only refused.
 | Vault | `VaultOp` | `VaultResult` | v2; denied here wherever a vault keeper runs, as on every install: a cell's vault ops go on its own vault channel |
 | Egress | `EgressOp` | `EgressResult` | v3 |
 | Channel | `ChannelOp` | `ChannelResult` | v4 |
-| Memory | `MemoryOp` | `MemoryResult` | v1; `Propose` v18, its kind, reasons and day v35, `absence` v36, `supersedes` v37, `RecallBudgeted` v38, its `query` and `id` v39, `Kept` v40, `Recalled`'s `waiting_json` v41, `Forget` and `Forgotten` v42; an item's `record` (WO-048), its `kept_by` (WO-057) |
+| Memory | `MemoryOp` | `MemoryResult` | v1; `Propose` v18, its kind, reasons and day v35, `absence` v36, `supersedes` v37, `RecallBudgeted` v38, its `query` and `id` v39, `Kept` v40, `Recalled`'s `waiting_json` v41, `Forget` and `Forgotten` v42, `Propose`'s `description` v43; an item's `record` (WO-048), its `kept_by` (WO-057) |
 | Skill | `SkillOp` | `SkillResult` | v5 |
 | Goals | `GoalsOp` | `GoalsResult` | v6 |
 | Query | `QueryOp` | `QueryResult` | v6 |
@@ -849,3 +849,11 @@ same commit.
 - **Otherwise it waits** on the owner's Memory page, as a review item of kind `forget`, with its words and why it waits: a background run asked, the conversation read from outside or was given a paste, or the owner's message doesn't name it. Answered `Proposed`. Asked again while one waits, it's the same item. Approved, the broker forgets it, if it's still the memory the owner was shown; rejected, nothing is forgotten.
 - **Restorable for 30 days.** A memory forgotten either way is kept sealed beside the items, never given to a run, until it's restored or 30 days pass, the latest 48 at most. Its words are refused for automatic keeping, as a forget on the Memory page refuses them (#803). Restored, it's kept again as it was, with its record, and its words may be kept automatically again.
 - **The log** says which memory was forgotten, or waits and why, by id and a fixed reason, never its words. The run's trail counts a forget as a write to memory.
+
+## v43 — A memory described in one line
+
+- **`MemoryOp::Propose` gains `description`** (#1107): what the memory is about, in one line, in the words someone would search for it by. It's optional, at most 160 bytes, trimmed, with no control characters or line or paragraph separators, and names no day relative to today; anything else is answered as unfit words are, saying why. An empty one is none.
+- **The owner sees it** on the memory's card, "Described as", as the agent's words, and their approval covers it: it's frozen with the rest of what they're shown.
+- **It's kept in the item's `record`** (`description`) with the memory, and its words are among those a recall's search finds the memory by.
+- **A run's index line** gives it in place of the memory's first words, marked `described:`, on one line with the block's markers made inert. A run whose index has one is told once that a description is a run's words about the memory, not the memory's, and to rely on the memory's own words. What it's told counts against the index's room.
+- **A memory without one** keeps its first words in the index, as before: the owner's own, the memory loop's, and any whose words a correction changed.

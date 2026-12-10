@@ -5529,6 +5529,13 @@
           "description": "The words kept.",
           "type": "string"
         },
+        "description": {
+          "description": "What it's about, in one line, as a run described it (v42, #1107).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "due": {
           "description": "Whether that day has come: the owner is asked now.",
           "type": "boolean"
@@ -10696,6 +10703,13 @@
                 "content": {
                   "description": "What to keep. Untrusted text: shown to the owner as the\nagent's words.",
                   "type": "string"
+                },
+                "description": {
+                  "description": "What it's about, in one line, for recall (v43, #1107): a run's\nmemory index shows it in place of the first words.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 },
                 "how_to_apply": {
                   "description": "When it matters: required for `guidance` and `work`.",
@@ -19115,8 +19129,8 @@
       "backend_newer": "broker v{backend} needs frontend ≥ v{backend}; frontend is v{frontend} — reload the frontend to update",
       "frontend_newer": "frontend v{frontend} needs broker ≥ v{frontend}; broker is v{backend} — restart the broker to update"
     },
-    "session_protocol": 42,
-    "ui_schema_version": 41
+    "session_protocol": 43,
+    "ui_schema_version": 42
   },
   "x-roots": {
     "ActivityEvent": {

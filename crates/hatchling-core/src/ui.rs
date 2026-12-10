@@ -168,7 +168,9 @@ pub use surfaces::{
 /// 41: what the agent forgets (WO-068): a review item's kind `forget`, and
 /// `manage_memory`'s `recently_forgotten`, answered `recently_forgotten`,
 /// and `restore`, answered `restored`.
-pub const UI_SCHEMA_VERSION: u16 = 41;
+/// 42: a kept memory's one-line description (#1107): `Kept`'s
+/// `description`.
+pub const UI_SCHEMA_VERSION: u16 = 42;
 
 /// The incompatibility sentence when the frontend is newer than the
 /// backend. `{frontend}` and `{backend}` are replaced by the versions.
@@ -1929,6 +1931,9 @@ pub struct Kept {
     /// When it applies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub how_to_apply: Option<String>,
+    /// What it's about, in one line, as a run described it (v42, #1107).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     /// Whether it records something known not to be so.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub absence: bool,
@@ -3445,7 +3450,7 @@ mod tests {
                 &expected,
             );
         }
-        assert_eq!(UI_SCHEMA_VERSION, 41);
+        assert_eq!(UI_SCHEMA_VERSION, 42);
     }
 
     /// A batch card's items on the wire (WO-055, v15): each memory's fields
@@ -5420,6 +5425,7 @@ mod tests {
             kind: None,
             why: None,
             how_to_apply: None,
+            description: None,
             absence: false,
             confirmed_at: None,
             check_by: None,
@@ -5878,7 +5884,7 @@ mod tests {
             );
         }
         assert!(serde_json::from_str::<SuggestionState>("\"retired\"").is_err());
-        assert_eq!(PROTOCOL_VERSION, 42);
+        assert_eq!(PROTOCOL_VERSION, 43);
     }
 
     /// v30: a chat answer says when its run ran out of steps, and is
@@ -5944,6 +5950,6 @@ mod tests {
             )
         );
         assert_eq!(serde_json::from_str::<Suggestion>(&json).unwrap(), said);
-        assert_eq!(PROTOCOL_VERSION, 42);
+        assert_eq!(PROTOCOL_VERSION, 43);
     }
 }

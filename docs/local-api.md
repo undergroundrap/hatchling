@@ -180,6 +180,7 @@ The agent's browser can open a site signed in as you, in a browser of that site'
   - `list`: everything the agent is given from your memory, the newest first, by the page (v37, #863): an answer with a `next` has more after it, read by asking again with that as `after`. One memory too long for an answer has its words cut, ending in an ellipsis. Each item gives its `id`, `content`, `kept_at` and whether you `approved` it, and from v14 (WO-048) its record:
     - `from`: `chat` with its `chat`, `run` for a scheduled run, `approval`, `edit` (v25, WO-059) for one you wrote in your MEMORY file, `loop` (v28, WO-062) for one the memory loop kept or proposed, or `not_recorded` for one kept before records;
     - `kind`, `why` and `how_to_apply`;
+    - `description` (v42, #1107): what it's about, in one line, as the agent described it when it asked to keep it. A run's memory index shows it in place of the first words. Left out when there's none;
     - `absence`;
     - `confirmed_at`;
     - `check_by`, and `due` once that day has passed;
