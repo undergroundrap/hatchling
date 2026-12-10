@@ -5401,6 +5401,34 @@ mod tests {
         );
     }
 
+    /// A memory's one-line description is sent as given (#1107), and
+    /// offered in the tool's schema.
+    #[test]
+    fn memory_propose_sends_a_description() {
+        let (a, _b) = socket_pair();
+        let schema = MemoryProposeTool::new(&a).parameters_schema();
+        assert!(
+            schema
+                .pointer("/properties/description/description")
+                .and_then(Value::as_str)
+                .is_some_and(|said| said.starts_with("One line saying what it's about"))
+        );
+        let (agent, broker) = remembered(hatchling_core::MemoryResult::Proposed);
+        MemoryProposeTool::new(&agent)
+            .execute(json!({
+                "content": "Use metric units.",
+                "kind": "guidance",
+                "description": "Units for measurements"
+            }))
+            .unwrap();
+        drop(agent);
+        let sent = broker.join().unwrap().unwrap();
+        assert_eq!(
+            sent.get("description"),
+            Some(&json!("Units for measurements"))
+        );
+    }
+
     #[test]
     fn memory_propose_asks_the_owner_and_says_what_became_of_it() {
         let (a, _b) = socket_pair();
@@ -5449,7 +5477,6 @@ mod tests {
                 "kind": "guidance",
                 "why": "They live in Europe.",
                 "how_to_apply": "Any measurement.",
-                "description": "Units for measurements",
                 "check_by": "2027-06-01",
                 "absence": true,
                 "supersedes": "kept-1"
@@ -5457,10 +5484,6 @@ mod tests {
             .unwrap();
         drop(agent);
         let sent = broker.join().unwrap().unwrap();
-        assert_eq!(
-            sent.get("description"),
-            Some(&json!("Units for measurements"))
-        );
         assert_eq!(sent.get("why"), Some(&json!("They live in Europe.")));
         assert_eq!(sent.get("how_to_apply"), Some(&json!("Any measurement.")));
         assert_eq!(sent.get("check_by"), Some(&json!("2027-06-01")));
