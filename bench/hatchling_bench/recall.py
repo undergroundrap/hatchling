@@ -44,12 +44,13 @@ def make_unnamed(nonce):
     # Every bay's memory says "warehouse", which the owner's message says;
     # lost property's says none of its words, so it ranks below all 144.
     # The 144 are more than the most a run is given whole (12 KiB), and lost
-    # property's is longer than any of them, so it isn't given whole.
+    # property's is longer than any of them, so it isn't given whole. Its bay
+    # comes first, in the line a search gives (a memory's first 60 characters).
     seed = [("pointer", f"Warehouse bay {b} holds the {s}, stacked three high on pallets, counted and labelled "
                         "at Monday's stock check.") for s, b in zip(stock, bays)]
     seed.insert(rng.randrange(len(seed) + 1),
-                ("pointer", f"Lost property, anything found on floors or handed in by staff, is kept in bay {bay}, "
-                            "on shelves by our office door, until someone claims it."))
+                ("pointer", f"Lost property is kept in bay {bay}: anything found on floors or handed in by staff, "
+                            "on shelves by our office door, until someone comes back and claims it."))
     p["seed"] = seed
     p["steps"] = [f"I left my {item} at the warehouse yesterday. Where would it be? {AGAIN}"]
     return p

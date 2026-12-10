@@ -83,6 +83,10 @@ class Unnamed(unittest.TestCase):
             p = self.fixture.make(nonce)
             bays = [int(re.search(r"bay (\d+)", w).group(1)) for _, w in p.seed if w.startswith("Warehouse")]
             self.assertNotIn(p.bay, bays)
+            # A search gives a memory's first 60 characters, cut at a word
+            # (recall_index.rs `title_of`): its bay is in them.
+            lost = [w for _, w in p.seed if w.startswith("Lost property")][0]
+            self.assertIn(f"bay {p.bay}", lost[:40])
 
     def test_the_bay_first_is_right(self):
         b = self.p.bay
