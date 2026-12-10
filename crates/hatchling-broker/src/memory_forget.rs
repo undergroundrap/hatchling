@@ -514,11 +514,16 @@ pub fn recently_forgotten(config: &Config) -> KeptResult {
 fn shortened(mut listed: ForgottenMemory, bytes: usize) -> ForgottenMemory {
     let whole = listed.content.clone();
     let mut keep = whole.len();
-    while crate::memory_keep::sent_bytes(&listed) > bytes && keep > 0 {
-        keep /= 2;
-        while !whole.is_char_boundary(keep) {
-            keep -= 1;
+    // Halved each time: to nothing at last, never past it.
+    for _ in 0..usize::BITS {
+        if crate::memory_keep::sent_bytes(&listed) <= bytes {
+            break;
         }
+        keep /= 2;
+        keep = (0..=keep.min(whole.len()))
+            .rev()
+            .find(|at| whole.is_char_boundary(*at))
+            .unwrap_or_default();
         listed.content = format!("{}\u{2026}", whole.get(..keep).unwrap_or_default());
     }
     listed

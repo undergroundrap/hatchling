@@ -1633,6 +1633,8 @@ fn the_owner_names_a_memory_by_a_name_a_number_or_its_terms() {
     assert!(names("forget biscuit", cat));
     assert!(names("Forget my cat.", cat), "half of two terms");
     assert!(!names("Forget their name, it is the one.", cat));
+    // A memory with no terms is named by none of them.
+    assert!(!names("Please forget that.", "!!!"));
     // "one" alone is no count, as for support.
     assert!(!names(
         "Forget one thing.",

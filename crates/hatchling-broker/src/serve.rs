@@ -5490,7 +5490,29 @@ mod recall_ask_tests {
             &prepare,
         );
         let _ = crate::conversation_taint::ended(run);
+        // A run the owner isn't there for: its forget waits for them.
+        let background = "run-00000000000000000000000000003112";
+        crate::conversation_taint::began(background, false, false);
+        let (waited, _) = served_built(
+            &dir.0,
+            background,
+            ask,
+            &|| vec![recall(), forget()],
+            (false, true),
+            &prepare,
+        );
+        let _ = crate::conversation_taint::ended(background);
         let _ = std::fs::remove_dir_all(&dir.0);
+        assert!(
+            matches!(
+                waited.as_slice(),
+                [
+                    SessionResponse::Memory(MemoryResult::Recalled { .. }),
+                    SessionResponse::Memory(MemoryResult::Proposed),
+                ]
+            ),
+            "{waited:?}"
+        );
         assert!(
             matches!(
                 then.as_slice(),

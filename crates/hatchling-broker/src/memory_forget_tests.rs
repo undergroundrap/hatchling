@@ -228,6 +228,18 @@ fn forgotten_at_the_owners_word_and_restored_as_it_was() {
     );
     let _ = crate::conversation_taint::ended(cell);
     assert_eq!(forgot, MemoryResult::Forgotten);
+    // Stamped with the time it was forgotten: the clock's.
+    let clock = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let sealed = crate::memory_sealed::forgotten(&config.memory.root, clock).unwrap();
+    assert!(
+        sealed
+            .iter()
+            .any(|kept| kept.item == before && kept.at_secs >= clock.saturating_sub(60)),
+        "{sealed:?}"
+    );
     assert_eq!(words(&config), [CAT]);
     assert_eq!(
         told(&bus).last().map(String::as_str),
@@ -689,5 +701,55 @@ fn forgets_waiting_at_once_are_bounded() {
         MAX_WAITING_FORGETS + 1,
         "nothing forgotten"
     );
+    // One decided is no longer waiting: another may wait in its place.
+    decide(&config, &key, &review(&config, &key)[0], false);
+    assert_eq!(
+        forget_asked(
+            &config,
+            Some(&key),
+            (cell, false),
+            &ids[MAX_WAITING_FORGETS],
+            &in_background(),
+            &given,
+        ),
+        MemoryResult::Proposed
+    );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Each reason a forget waits is told and logged in its own words.
+#[test]
+fn each_wait_is_told_and_logged_in_its_own_words() {
+    let all = [Waits::ByRun, Waits::Outside, Waits::Pasted, Waits::Unnamed];
+    for waits in all {
+        assert!(
+            waits
+                .told()
+                .ends_with("so it's forgotten only if you approve it."),
+            "{waits:?}"
+        );
+        assert!(!waits.logged().is_empty(), "{waits:?}");
+    }
+    let logged: BTreeSet<&str> = all.iter().map(|waits| waits.logged()).collect();
+    let told: BTreeSet<&str> = all.iter().map(|waits| waits.told()).collect();
+    assert_eq!((logged.len(), told.len()), (all.len(), all.len()));
+}
+
+/// Words listed to restore are cut at a character to fit, halved until
+/// they do: to nothing at last.
+#[test]
+fn listed_words_are_cut_at_a_character_to_fit() {
+    let listed = |content: &str| ForgottenMemory {
+        id: String::from("user/kept-1"),
+        content: content.to_owned(),
+        forgotten_at: 1,
+        until: 2,
+    };
+    // 42 bytes, halved to 21: inside a character, so cut at 20.
+    let whole = "\u{e9}".repeat(21);
+    let cut = format!("{}\u{2026}", "\u{e9}".repeat(10));
+    let fits = crate::memory_keep::sent_bytes(&listed(&cut));
+    assert_eq!(shortened(listed(&whole), fits).content, cut);
+    assert_eq!(shortened(listed(&whole), usize::MAX).content, whole);
+    assert_eq!(shortened(listed(&whole), 0).content, "\u{2026}");
 }

@@ -1290,6 +1290,55 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// A restore takes words up to the bound exactly, and an item encoding
+    /// to the bound exactly; one byte more of either is refused.
+    #[test]
+    fn restore_bounds_are_exact() {
+        let root = test_root("restore-bounds");
+        let store = MemoryStore::open(&root).unwrap();
+        let p = principal(7, "sess-restore-bounds");
+        let kept = store
+            .keep(
+                &p,
+                &MemoryScope::User,
+                &MemoryId::from_str("kept-1").unwrap(),
+                "seed",
+                &[],
+                KeptRecord::agent_words(None, None, None, 300),
+            )
+            .unwrap();
+        let at = |n: &str, content: String| MemoryItem {
+            id: MemoryId::from_str(n).unwrap(),
+            content,
+            ..kept.clone()
+        };
+        let full = at("full-words", "x".repeat(MAX_CONTENT_BYTES));
+        assert!(store.restore(&p, &full).unwrap());
+        assert!(matches!(
+            store.restore(&p, &at("over-words", "x".repeat(MAX_CONTENT_BYTES + 1))),
+            Err(Error::ContentTooLarge { .. })
+        ));
+        let encoded = |item: &MemoryItem| {
+            crate::item::reply_encoded_len(&serde_json::to_vec(item).unwrap()).unwrap()
+        };
+        let spare = MAX_ENCODED_ITEM_BYTES - encoded(&at("full-code", String::new()));
+        let content = format!("{}{}", "\"".repeat(spare / 4), "a".repeat(spare % 4));
+        let exact = at("full-code", content.clone());
+        assert_eq!(encoded(&exact), MAX_ENCODED_ITEM_BYTES);
+        assert!(store.restore(&p, &exact).unwrap());
+        let over = at("over-code", format!("{content}a"));
+        let refused = store.restore(&p, &over);
+        assert!(
+            matches!(
+                &refused,
+                Err(Error::EncodedTooLarge { len, max })
+                    if *len == MAX_ENCODED_ITEM_BYTES + 1 && *max == MAX_ENCODED_ITEM_BYTES
+            ),
+            "{refused:?}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// Retagging changes the tags alone: the words, times and record stay,
     /// and an item that isn't there is said not to be.
     #[test]
