@@ -40,8 +40,14 @@ fn report(config: &Config, key: &MasterKey, op: &KeptOp) -> Option<LoopReport> {
 /// Keeps `words` as the owner's, recorded as `record`: its id.
 fn kept_as(config: &Config, words: &str, record: KeptRecord) -> String {
     let proposal = crate::memory_proposal::check(&Asked::about_owner(words), now()).unwrap();
-    match crate::memory_keep::keep_as(config, &proposal, record, i64::try_from(now()).unwrap())
-        .unwrap()
+    match crate::memory_keep::keep_as(
+        config,
+        &proposal,
+        record,
+        i64::try_from(now()).unwrap(),
+        None,
+    )
+    .unwrap()
     {
         Keeping::Kept { id } => id.to_string(),
         Keeping::Already | Keeping::Replaced { .. } | Keeping::Corrected { .. } => String::new(),

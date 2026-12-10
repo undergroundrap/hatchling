@@ -41,7 +41,7 @@
 use hatchling_core::memory_loop::LoopClaim;
 use hatchling_core::seat::{Handle, Snapshot};
 use hatchling_memory::{
-    KeptRecord, MemoryItem, MemoryPrincipal, MemoryScope, MemoryStore, Rewrite, Tag,
+    KeptRecord, MemoryId, MemoryItem, MemoryPrincipal, MemoryScope, MemoryStore, Rewrite, Tag,
 };
 use hatchling_vault::{OpensStores, SealedVault};
 use serde::{Deserialize, Serialize};
@@ -53,6 +53,10 @@ use crate::{Config, Error, SchedulerConfig};
 
 /// The loop's entry in the schedule store.
 const STATE: &str = "memory-loop-state";
+
+/// How many times a merge reads its kept memory again to take out what
+/// it couldn't retire, while the owner changes it meanwhile.
+const UNNAME_TRIES: usize = 3;
 
 /// What one run's apply did: counts, never text.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -396,22 +400,23 @@ impl Writer<'_> {
             LoopClaim::Merge { .. } if !self.automatic => Did::Held,
             LoopClaim::Merge { memories, keep, .. } => self.merge(memories, keep, snapshot, given),
             LoopClaim::Correct { memory, .. } => {
-                match self.unchanged(memory, snapshot, given) {
-                    Target::Unchanged(MemoryScope::User, _) => {}
+                let target = match self.unchanged(memory, snapshot, given) {
+                    Target::Unchanged(MemoryScope::User, item) => item,
                     Target::Unchanged(..) | Target::Unknown => return Did::Failed,
                     Target::Changed => return Did::Stale,
-                }
+                };
                 if waits {
                     self.wait(judged)
                 } else {
-                    self.keep(judged, Did::Corrected)
+                    // Retired only as checked here (#795).
+                    self.keep(judged, Did::Corrected, Some(&target))
                 }
             }
             LoopClaim::Keep { .. } => {
                 if waits {
                     self.wait(judged)
                 } else {
-                    self.keep(judged, Did::Kept)
+                    self.keep(judged, Did::Kept, None)
                 }
             }
             LoopClaim::Check { memory, why, .. } => self.ask(memory, why, snapshot, given),
@@ -466,10 +471,7 @@ impl Writer<'_> {
         };
         let mut merged = record.merged.clone();
         merged.extend(rest.iter().map(|item| item.id.clone()));
-        let naming_all = KeptRecord {
-            merged,
-            ..record.clone()
-        };
+        let naming_all = KeptRecord { merged, ..record };
         // Each rewritten only as the snapshot took it (#795): one the owner
         // changed meanwhile is theirs, and the merge stops there.
         match self.store.rerecord(
@@ -501,23 +503,63 @@ impl Writer<'_> {
             return Did::Merged;
         }
         // One changed or gone meanwhile stays recalled: the kept memory's
-        // record names only those retired, as it was written above.
-        let mut merged = record.merged;
-        merged.extend(retired);
+        // record names only those retired.
+        let still: Vec<MemoryId> = rest
+            .into_iter()
+            .map(|item| item.id)
+            .filter(|id| !retired.contains(id))
+            .collect();
         let as_written = MemoryItem {
             record: Some(naming_all),
             ..kept
         };
-        if let Err(error) = self.store.rerecord(
-            &self.principal,
-            &MemoryScope::User,
-            &as_written,
-            KeptRecord { merged, ..record },
-        ) {
-            tracing::error!(%error, "a merge's record names a memory still recalled");
+        if !self.unname(as_written, &still) || failed {
             return Did::Failed;
         }
-        if failed { Did::Failed } else { Did::Stale }
+        Did::Stale
+    }
+
+    /// Takes `still`, memories still recalled, out of what `kept`'s record
+    /// says it merged: as read, read again when it changed meanwhile (the
+    /// owner's confirm, say) up to [`UNNAME_TRIES`] times (#795). Whether
+    /// its record names none of them now, or it's gone.
+    fn unname(&self, mut kept: MemoryItem, still: &[MemoryId]) -> bool {
+        for _ in 0..UNNAME_TRIES {
+            let Some(record) = kept.record.clone() else {
+                return true;
+            };
+            let merged = record
+                .merged
+                .iter()
+                .filter(|id| !still.contains(id))
+                .cloned()
+                .collect();
+            let named = KeptRecord { merged, ..record };
+            match self
+                .store
+                .rerecord(&self.principal, &MemoryScope::User, &kept, named)
+            {
+                Ok(Rewrite::Done | Rewrite::Gone) => return true,
+                Ok(Rewrite::Changed) => {}
+                Err(error) => {
+                    tracing::error!(%error, "a merge's record names a memory still recalled");
+                    return false;
+                }
+            }
+            match self
+                .store
+                .recall(&self.principal, &MemoryScope::User, &kept.id, self.now)
+            {
+                Ok(Some(now)) => kept = now,
+                Ok(None) => return true,
+                Err(error) => {
+                    tracing::error!(%error, "a merge's record names a memory still recalled");
+                    return false;
+                }
+            }
+        }
+        tracing::error!(memory_id = %kept.id, "a merge's record names a memory still recalled: it kept changing");
+        false
     }
 
     /// Stops `item` being recalled, while it's as read: it's tagged
@@ -538,22 +580,26 @@ impl Writer<'_> {
     }
 
     /// Keeps `judged`'s words automatically, by the loop's run: `did` when
-    /// they're kept, nothing when they were already.
-    fn keep(&self, judged: &Judged, did: Did) -> Did {
+    /// they're kept, nothing when they were already. What they correct is
+    /// retired only as `as_read`, when it's given.
+    fn keep(&self, judged: &Judged, did: Did, as_read: Option<&MemoryItem>) -> Did {
         let Some(proposal) = &judged.proposal else {
             return Did::Failed;
         };
         let record =
             KeptRecord::automatic(Some(crate::memory_keep::by_loop(self.run)), None, self.now);
         let now = i64::try_from(self.now).unwrap_or(i64::MAX);
-        match crate::memory_keep::keep_as(self.config, proposal, record, now) {
+        match crate::memory_keep::keep_as(self.config, proposal, record, now, as_read) {
             Ok(
                 Keeping::Kept { .. }
                 | Keeping::Replaced { retired: true, .. }
-                | Keeping::Corrected { .. },
+                | Keeping::Corrected { retired: true, .. },
             ) => did,
             // Kept, but what it corrects had changed or gone meanwhile.
-            Ok(Keeping::Replaced { retired: false, .. }) => Did::Stale,
+            Ok(
+                Keeping::Replaced { retired: false, .. }
+                | Keeping::Corrected { retired: false, .. },
+            ) => Did::Stale,
             Ok(Keeping::Already) => Did::Nothing,
             Err(error) => {
                 tracing::error!(%error, "a memory the loop would keep wasn't kept");

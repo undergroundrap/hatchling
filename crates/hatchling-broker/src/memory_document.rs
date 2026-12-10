@@ -686,8 +686,14 @@ fn apply(
     for change in &planned.changes {
         match change {
             Change::Keep { proposal, .. } | Change::Correct { proposal, .. } => {
-                crate::memory_keep::keep_as(config, proposal, KeptRecord::owner_words(now), at)
-                    .map_err(|error| error.to_string())?;
+                crate::memory_keep::keep_as(
+                    config,
+                    proposal,
+                    KeptRecord::owner_words(now),
+                    at,
+                    None,
+                )
+                .map_err(|error| error.to_string())?;
             }
             Change::Rekind { id, kind } => {
                 let bare = bare_id(id)?;

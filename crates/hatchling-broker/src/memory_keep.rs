@@ -578,7 +578,7 @@ pub fn keep(
         from.chat.clone(),
         u64::try_from(now).unwrap_or(0),
     );
-    keep_as(config, proposal, record, now)
+    keep_as(config, proposal, record, now, None)
 }
 
 /// Keeps `proposal` at once, by the broker's rule (WO-057), at `now` (Unix
@@ -591,7 +591,7 @@ fn keep_at_once(
 ) -> MemoryResult {
     let record = KeptRecord::automatic(from.run.clone(), from.chat.clone(), now);
     let now = i64::try_from(now).unwrap_or(i64::MAX);
-    match keep_as(config, proposal, record, now) {
+    match keep_as(config, proposal, record, now, None) {
         Ok(keeping) => {
             let said = said(&proposal.content, &keeping);
             let text = format!(
@@ -600,15 +600,17 @@ fn keep_at_once(
             );
             let board = board(config);
             match &keeping {
-                Keeping::Kept { id } | Keeping::Replaced { id, .. } | Keeping::Corrected { id } => {
+                Keeping::Kept { id }
+                | Keeping::Replaced { id, .. }
+                | Keeping::Corrected { id, .. } => {
                     board.tell_owner_kept(&text, format!("user/{id}"));
                 }
                 Keeping::Already => board.tell_owner(&text),
             }
             match keeping {
-                Keeping::Kept { id } | Keeping::Replaced { id, .. } | Keeping::Corrected { id } => {
-                    MemoryResult::Kept { id: id.to_string() }
-                }
+                Keeping::Kept { id }
+                | Keeping::Replaced { id, .. }
+                | Keeping::Corrected { id, .. } => MemoryResult::Kept { id: id.to_string() },
                 Keeping::Already => unasked(ALREADY_KEPT),
             }
         }
@@ -917,8 +919,11 @@ pub fn said(content: &str, keeping: &Keeping) -> String {
             format!("Remembered: “{content}” The agent is given it from now on.")
         }
         Keeping::Already => format!("Already remembered: “{content}” It's kept once."),
-        Keeping::Corrected { .. } => format!(
+        Keeping::Corrected { retired: true, .. } => format!(
             "Already remembered: “{content}” What it corrects isn't given to the agent any more."
+        ),
+        Keeping::Corrected { retired: false, .. } => format!(
+            "Already remembered: “{content}” What it corrects had changed or been forgotten meanwhile, so nothing else changed."
         ),
         Keeping::Replaced { retired: true, .. } => format!(
             "Remembered: “{content}” It replaces what it corrects, which the agent isn't given any more."
@@ -960,12 +965,15 @@ fn kept_automatically_since(
 }
 
 /// Keeps `proposal` with `record`, filled in from it, at `now` (Unix
-/// seconds).
+/// seconds). What it corrects is retired only as `as_read` when that's
+/// given, the memory as its caller checked it (#795): the memory loop's
+/// correction of one the owner changed since isn't theirs to retire.
 pub(crate) fn keep_as(
     config: &Config,
     proposal: &crate::memory_proposal::Checked,
     record: KeptRecord,
     now: i64,
+    as_read: Option<&hatchling_memory::MemoryItem>,
 ) -> Result<Keeping, hatchling_memory::Error> {
     let content = proposal.content.as_str();
     let (principal, store) = open(config)?;
@@ -981,8 +989,12 @@ pub(crate) fn keep_as(
         else {
             return Ok(Keeping::Already);
         };
-        if !retire(&store, &principal, replaced, now_secs) {
-            return Ok(Keeping::Already);
+        let replaced_id: MemoryId = replaced.id.parse()?;
+        if !retire(&store, &principal, replaced, now_secs, as_read) {
+            return Ok(Keeping::Corrected {
+                id: kept.id,
+                retired: false,
+            });
         }
         // Who retired it, by whose approval: the record that says the words
         // was written by whoever kept them, and may name another already.
@@ -993,8 +1005,11 @@ pub(crate) fn keep_as(
             run = record.run.as_deref().unwrap_or("none"),
             "a correction already kept retired what it corrects"
         );
-        name_replaced(&store, &principal, &kept, &replaced.id.parse()?);
-        return Ok(Keeping::Corrected { id: kept.id });
+        name_replaced(&store, &principal, &kept, &replaced_id);
+        return Ok(Keeping::Corrected {
+            id: kept.id,
+            retired: true,
+        });
     }
     let id = crate::approval::random_hex("kept-")
         .map_err(|source| hatchling_memory::Error::Io { source })?;
@@ -1026,7 +1041,7 @@ pub(crate) fn keep_as(
     };
     Ok(Keeping::Replaced {
         id,
-        retired: retire(&store, &principal, replaced, now_secs),
+        retired: retire(&store, &principal, replaced, now_secs, as_read),
     })
 }
 
@@ -1050,16 +1065,20 @@ pub(crate) fn recalled_kept(
 }
 
 /// Stops `replaced` being recalled, when it's still recalled in the words
-/// the owner was shown: whether it was.
+/// the owner was shown, and still as `as_read` when that's given: whether
+/// it was.
 fn retire(
     store: &MemoryStore,
     principal: &MemoryPrincipal,
     replaced: &crate::memory_proposal::Replaced,
     now_secs: u64,
+    as_read: Option<&hatchling_memory::MemoryItem>,
 ) -> bool {
-    let Some(old) = recalled_kept(store, principal, &replaced.id, now_secs)
-        .filter(|old| old.content == replaced.content)
-    else {
+    let read = match as_read {
+        Some(item) => Some(item.clone()).filter(|item| item.id.as_str() == replaced.id),
+        None => recalled_kept(store, principal, &replaced.id, now_secs),
+    };
+    let Some(old) = read.filter(|old| old.content == replaced.content) else {
         return false;
     };
     let Ok(superseded) = SUPERSEDED_TAG.parse::<Tag>() else {
@@ -1135,10 +1154,13 @@ pub enum Keeping {
         retired: bool,
     },
     /// The same words were kept already, as `id`, and the memory they
-    /// correct isn't recalled any more (#802).
+    /// correct isn't recalled any more (#802): `retired` when it isn't,
+    /// and not when it had changed or gone meanwhile.
     Corrected {
         /// The memory that says them.
         id: MemoryId,
+        /// Whether the one they correct stopped being recalled.
+        retired: bool,
     },
 }
 

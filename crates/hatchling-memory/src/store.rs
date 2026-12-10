@@ -702,12 +702,23 @@ impl MemoryStore {
         if item != *as_read {
             return Ok(Rewrite::Changed);
         }
-        if !self.backing.remove(&space, id)? {
-            return Ok(Rewrite::Gone);
-        }
+        // Out of the index first, as a recall's index lines are read from
+        // it: removed or not, it's never named there without its item, and
+        // an error says nothing was removed.
         self.reindex(&space, id, None)?;
-        tracing::info!(memory_id = %id, "removed memory item as read");
-        Ok(Rewrite::Done)
+        match self.backing.remove(&space, id) {
+            Ok(true) => {
+                tracing::info!(memory_id = %id, "removed memory item as read");
+                Ok(Rewrite::Done)
+            }
+            Ok(false) => Ok(Rewrite::Gone),
+            Err(error) => {
+                if let Err(index) = self.reindex(&space, id, Some(RecallEntry::of(&item))) {
+                    tracing::error!(error = %index, memory_id = %id, "a memory not removed is out of the recall index");
+                }
+                Err(error)
+            }
+        }
     }
 
     /// Removes every expired item in the store, returning the count.
@@ -1395,8 +1406,8 @@ mod tests {
     /// beside it (#795).
     #[test]
     fn changes_at_once_each_land() {
-        let root = test_root("at-once");
-        let store = MemoryStore::open(&root).unwrap();
+        // A backing that keeps the recall index, as the sealed one does.
+        let (store, _counts, root) = counted("at-once");
         let p = principal(7, "sess-at-once");
         let recall = Tag::from_str("recall").unwrap();
         let record = KeptRecord::agent_words(None, None, None, 1);
@@ -1498,8 +1509,8 @@ mod tests {
     /// since stays, and one gone is said to be (#795).
     #[test]
     fn remove_as_read_removes_only_what_was_read() {
-        let root = test_root("remove-as-read");
-        let store = MemoryStore::open(&root).unwrap();
+        // A backing that keeps the recall index, as the sealed one does.
+        let (store, _counts, root) = counted("remove-as-read");
         let p = principal(7, "sess-remove-as-read");
         let id = MemoryId::from_str("kept-1").unwrap();
         let record = KeptRecord::agent_words(None, None, None, 300);
