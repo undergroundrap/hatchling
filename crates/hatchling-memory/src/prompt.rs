@@ -289,9 +289,9 @@ mod tests {
         assert!(block.contains("item 1 (4 bytes; kept 2026-11-26 from what the owner said in chat, last confirmed 2026-11-26; id test-item):
 auto
 "), "{block}");
-        let item = block.split("item 1").nth(1).unwrap_or_default();
+        let said = block.split("item 1").nth(1).unwrap_or_default();
         for unsure in ["approved", "automatically"] {
-            assert!(!item.contains(unsure), "{block}");
+            assert!(!said.contains(unsure), "{block}");
         }
         let entry = crate::RecallEntry::of(&automatic);
         assert!(entry.automatic && !entry.approved);
