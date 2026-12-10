@@ -45,6 +45,8 @@ from . import trace as tracing
 SCORED = {
     "core": (1, fx.CORE, 5),
     "long": (1, ("long",), 3),
+    # A draft: run on cheap models, its checkers corrected, before it's v1.
+    "memory": (0, ("memory",), 3),
 }
 
 # Each published version's fingerprint and number of jobs, as its scores

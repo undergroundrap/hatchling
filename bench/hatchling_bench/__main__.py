@@ -50,6 +50,12 @@ def harness_commit():
     return commit
 
 
+def tidy(api, fixture, outcome):
+    """After a Memory run, its memories are forgotten (by its nonce)."""
+    if fixture.suite == "memory":
+        api.forget_memories(outcome["nonce"])
+
+
 def say(*parts):
     print(*parts, flush=True)
 
@@ -164,6 +170,7 @@ def cmd_selftest(args):
                 settle(api, control, fixture, fixture.settings)
                 for variant in ("right", "wrong"):
                     outcome, phases = run_fixture(api, control, fixture, standin, variant, wait=args.wait)
+                    tidy(api, fixture, outcome)
                     outcome["variant"] = variant
                     if args.dump:
                         dump(args.dump, fixture, outcome, phases)
@@ -243,6 +250,7 @@ def cmd_run(args):
                 settle(api, control, fixture, fixture.settings)
                 while len(outcomes) < (args.runs or suites.runs(fixture)):
                     outcome, phases = run_fixture(api, control, fixture, wait=args.wait)
+                    tidy(api, fixture, outcome)
                     if args.dump:
                         dump(args.dump, fixture, outcome, phases)
                     if limit is not None:

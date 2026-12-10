@@ -1121,6 +1121,10 @@ from .longjobs import LONG  # noqa: E402
 
 FIXTURES += LONG
 
+from .memory import MEMORY  # noqa: E402
+
+FIXTURES += MEMORY
+
 SUITES = sorted({f.suite for f in FIXTURES})
 # Core v1: what a run takes when it names no suite or fixture. Its 15 jobs
 # stay as published; another suite is run by name.

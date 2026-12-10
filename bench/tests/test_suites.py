@@ -47,7 +47,9 @@ class Frozen(unittest.TestCase):
         self.assertEqual(len(suites.jobs("core")), 15)
         self.assertEqual(len(suites.jobs("long")), 7)
         self.assertEqual(suites.versions(fx.select()), {"core": 1})
-        self.assertEqual(suites.versions(fx.select(every=True)), {"core": 1, "long": 1})
+        self.assertEqual(suites.versions(fx.select(every=True)), {"core": 1, "long": 1, "memory": 0})
+        self.assertEqual(len(suites.jobs("memory")), 6)
+        self.assertEqual({suites.runs(f) for f in suites.jobs("memory")}, {3})
         self.assertEqual({suites.runs(f) for f in suites.jobs("core")}, {5})
         self.assertEqual({suites.runs(f) for f in suites.jobs("long")}, {3})
 
@@ -91,13 +93,13 @@ class Fingerprint(unittest.TestCase):
             early.make = make
 
     def test_how_a_job_is_run_and_its_trace_read_is_seen(self):
-        self.assertEqual(self.changed(runner, "WAIT", runner.WAIT + 1), {"core", "long"})
+        self.assertEqual(self.changed(runner, "WAIT", runner.WAIT + 1), set(suites.SCORED))
 
         def read(calls, task):
             return []
         read.__module__ = tracing.__name__
         read.__qualname__ = "read"
-        self.assertEqual(self.changed(tracing, "read", read), {"core", "long"})
+        self.assertEqual(self.changed(tracing, "read", read), set(suites.SCORED))
 
     def test_code_reached_only_by_a_default_a_table_or_a_decorator_is_seen(self):
         early = next(f for f in fx.FIXTURES if f.id == "long.early_detail")
@@ -249,7 +251,7 @@ class Scores(unittest.TestCase):
         old = dict(suites.SCORED)
         suites.SCORED["core"] = (0,) + suites.SCORED["core"][1:]
         try:
-            self.assertEqual(suites.drafts(suites.SCORED), ["core"])
+            self.assertEqual(suites.drafts(suites.SCORED), ["core", "memory"])
             self.assertNotIn("core", suites.unpinned(suites.SCORED))
             draft = doc([entry("conformance.run", 1)], {"core": 0})
             draft["fingerprints"]["core"] = suites.fingerprint("core")
@@ -258,7 +260,7 @@ class Scores(unittest.TestCase):
         finally:
             suites.SCORED.clear()
             suites.SCORED.update(old)
-        self.assertEqual(suites.drafts(suites.SCORED), [])
+        self.assertEqual(suites.drafts(suites.SCORED), ["memory"])
 
     def test_scores_over_time_share_a_table_only_within_a_version(self):
         first = doc([entry("conformance.run", 1)], {"core": 1}, model="a", date="2026-12-01T00:00:00Z")

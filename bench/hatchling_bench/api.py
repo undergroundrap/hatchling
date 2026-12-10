@@ -396,6 +396,27 @@ class Api:
         if now["limits"].get("monthly_spend_micro_usd") != micro:
             raise ApiError("the broker didn't take the spend limit")
 
+    def forget_memories(self, containing):
+        """Forgets, as the owner does, every kept memory whose words hold
+        `containing` (a run's nonce); how many. A Memory run's memories go
+        after it, so the suite's runs don't use up the day's automatic
+        keeps, and an install's own memories are never touched."""
+        found, after = [], None
+        while True:
+            op = {"op": "list"} if after is None else {"op": "list", "after": after}
+            outcome = self.ask({"action": "manage_memory", "op": op}).get("outcome", {})
+            if outcome.get("result") != "listed":
+                raise ApiError(f"memory not listed: {outcome}")
+            found += [item["id"] for item in outcome.get("kept", []) if containing in item.get("content", "")]
+            after = outcome.get("next")
+            if not after:
+                break
+        for memory in found:
+            outcome = self.ask({"action": "manage_memory", "op": {"op": "forget", "id": memory}}).get("outcome", {})
+            if outcome.get("result") != "forgotten":
+                raise ApiError(f"memory not forgotten: {outcome}")
+        return len(found)
+
     def library(self):
         result = self.ask({"action": "list_library"})
         if result.get("result") != "library":
