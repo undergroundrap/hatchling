@@ -59,6 +59,27 @@ fn past_its_ttl(item: &MemoryItem, now_secs: u64) -> bool {
 /// owner made can't be overwritten by the memory loop's.
 static CHANGING: Mutex<()> = Mutex::new(());
 
+/// The version of the recall index a space keeps. Version 2 gives the
+/// words of an entry without the characters the owner wouldn't see, and
+/// measures what a run is given of them so; an index of version 1, a bare
+/// list, is built again from the items.
+const INDEX_VERSION: u32 = 2;
+
+/// A space's recall index as it's kept.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KeptIndex {
+    version: u32,
+    entries: Vec<RecallEntry>,
+}
+
+/// [`KeptIndex`], to keep.
+#[derive(serde::Serialize)]
+struct KeepingIndex<'a> {
+    version: u32,
+    entries: &'a [RecallEntry],
+}
+
 /// Holds [`CHANGING`] while a change is made. A change that panicked holding
 /// it left no half-written item: each is written whole, so it's taken
 /// again.
@@ -439,12 +460,15 @@ impl MemoryStore {
         self.index_held(space)
     }
 
-    /// The recall index `space` keeps, if it can be read.
+    /// The recall index `space` keeps, if it can be read and is of this
+    /// version: one of another is built again from the items.
     fn kept_index(&self, space: &Space) -> Result<Option<Vec<RecallEntry>>, Error> {
         Ok(self
             .backing
             .get_index(space)?
-            .and_then(|bytes| serde_json::from_slice::<Vec<RecallEntry>>(&bytes).ok()))
+            .and_then(|bytes| serde_json::from_slice::<KeptIndex>(&bytes).ok())
+            .filter(|kept| kept.version == INDEX_VERSION)
+            .map(|kept| kept.entries))
     }
 
     /// [`index_of`](Self::index_of), by a change holding [`CHANGING`].
@@ -465,7 +489,11 @@ impl MemoryStore {
     /// Keeps `entries`, sorted by id, as `space`'s recall index.
     fn put_index(&self, space: &Space, entries: &mut [RecallEntry]) -> Result<(), Error> {
         entries.sort_by(|a, b| a.id.as_str().cmp(b.id.as_str()));
-        let bytes = serde_json::to_vec(entries).map_err(|_| Error::Corrupt)?;
+        let bytes = serde_json::to_vec(&KeepingIndex {
+            version: INDEX_VERSION,
+            entries,
+        })
+        .map_err(|_| Error::Corrupt)?;
         self.backing.put_index(space, &bytes)
     }
 
@@ -1018,6 +1046,66 @@ mod tests {
         );
         assert_eq!(recalled.index.len() + recalled.left_out, 500);
         assert!(recalled.left_out > 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// An index kept before version 2, a bare list, is built again from
+    /// the items, once: what it said of an item's words, hidden characters
+    /// and their size, isn't given. One of version 2 is read as it is.
+    #[test]
+    fn an_index_of_the_version_before_is_built_again() {
+        let (store, counts, root) = counted("index-version");
+        let p = principal(7, "sess-version");
+        let recall = Tag::from_str("recall").unwrap();
+        let id = MemoryId::from_str("kept-h").unwrap();
+        store
+            .keep(
+                &p,
+                &MemoryScope::User,
+                &id,
+                "Uses metric.\u{E0041}\u{E0042}",
+                std::slice::from_ref(&recall),
+                KeptRecord::agent_words(None, None, None, 1),
+            )
+            .unwrap();
+        let item = store
+            .recall(&p, &MemoryScope::User, &id, 5)
+            .unwrap()
+            .unwrap();
+        let space = MemoryStore::space(&p, &MemoryScope::User);
+        let mut old = RecallEntry::of(&item);
+        old.title.clone_from(&item.content);
+        old.body_bytes = 1;
+        store
+            .backing
+            .put_index(&space, &serde_json::to_vec(&vec![old]).unwrap())
+            .unwrap();
+        let ask = RecallAsk {
+            query: &[],
+            only: None,
+            index_bytes: 3 * 1024,
+            full_bytes: 5 * 1024,
+        };
+        let entry = |store: &MemoryStore| {
+            store
+                .recall_budgeted(&p, &[MemoryScope::User], &recall, 5, &ask)
+                .unwrap()
+                .index
+                .into_iter()
+                .next()
+                .unwrap()
+        };
+        let _ = reads(&counts);
+        let rebuilt = entry(&store);
+        assert_eq!(rebuilt.title, "Uses metric.");
+        assert_eq!(rebuilt.body_bytes, crate::prompt::framed_body(&item).len());
+        assert_eq!(reads(&counts).0, 2, "read to build it, and given");
+        let kept: KeptIndex =
+            serde_json::from_slice(&store.backing.get_index(&space).unwrap().unwrap()).unwrap();
+        assert_eq!(kept.version, INDEX_VERSION);
+        assert_eq!(kept.entries, [rebuilt.clone()]);
+        assert_eq!(entry(&store), rebuilt);
+        assert_eq!(reads(&counts).0, 1, "built, it's read: only given");
         let _ = std::fs::remove_dir_all(&root);
     }
 

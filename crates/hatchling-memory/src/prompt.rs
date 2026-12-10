@@ -149,7 +149,13 @@ fn line_of(entry: &crate::RecallEntry, waits: bool) -> String {
         .description
         .as_ref()
         .map_or((": ", &entry.title), |description| (DESCRIBED, description));
-    let words = neutralize_markers(words, RECALLED_OPEN, RECALLED_CLOSE);
+    // An index kept before hidden characters were refused may still hold
+    // them, until it's rebuilt.
+    let words = neutralize_markers(
+        &crate::recall_index::unhidden(words),
+        RECALLED_OPEN,
+        RECALLED_CLOSE,
+    );
     format!(
         "- id {}; {}{}{}kept {}{}{said}{words}",
         entry.id,

@@ -16,7 +16,7 @@
 //! The agent is told which, and to name the calendar date instead.
 
 use hatchling_memory::MemoryKind;
-use hatchling_memory::recall_index::hidden;
+use hatchling_memory::recall_index::unseen;
 
 use crate::memory_keep::MAX_PROPOSAL_BYTES;
 
@@ -177,7 +177,7 @@ pub fn check(asked: &Asked<'_>, now_secs: u64) -> Result<Checked, Unfit> {
     ]
     .into_iter()
     .flatten()
-    .find_map(unseen_in)
+    .find_map(|text| unseen_in(text, ASK_AGAIN))
     {
         return Err(Unfit::Said(unseen));
     }
@@ -251,7 +251,7 @@ pub fn check(asked: &Asked<'_>, now_secs: u64) -> Result<Checked, Unfit> {
 /// Why they can't be kept, in the owner's terms.
 pub(crate) fn check_owners(content: &str, kind: MemoryKind) -> Result<Checked, Unfit> {
     let content = content.trim();
-    if let Some(unseen) = unseen_in(content) {
+    if let Some(unseen) = unseen_in(content, TAKE_OUT) {
         return Err(Unfit::Said(unseen));
     }
     if !fit_text(content, MAX_PROPOSAL_BYTES) {
@@ -277,19 +277,25 @@ fn said(why: &str) -> Unfit {
     Unfit::Said(why.to_owned())
 }
 
-/// Whether `text` is something to keep: not empty, at most `max` bytes,
-/// and no control characters but line breaks.
+/// What a run is told to do about a character that isn't seen.
+const ASK_AGAIN: &str = "ask again without it";
+
+/// What the owner is told to do about one in their document.
+const TAKE_OUT: &str = "take it out to save";
+
 /// What's said of `text` when it holds a character the owner wouldn't see
-/// ([`hidden`]): which one, so it can be asked again without it.
-fn unseen_in(text: &str) -> Option<String> {
-    text.chars().find(|&c| hidden(c)).map(|c| {
+/// ([`unseen`]): which one, and `then`, what to do.
+fn unseen_in(text: &str, then: &str) -> Option<String> {
+    unseen(text).map(|c| {
         format!(
-            "the words hold a character that isn't seen (U+{:04X}): ask again without it",
+            "the words hold a character that isn't seen (U+{:04X}): {then}",
             u32::from(c)
         )
     })
 }
 
+/// Whether `text` is something to keep: not empty, at most `max` bytes,
+/// and no control characters but line breaks.
 fn fit_text(text: &str, max: usize) -> bool {
     !text.is_empty() && text.len() <= max && text.chars().all(|c| c == '\n' || !c.is_control())
 }
@@ -319,7 +325,8 @@ fn described(given: Option<&str>) -> Result<Option<String>, Unfit> {
     if text.len() <= MAX_DESCRIPTION_BYTES
         && !text
             .chars()
-            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') || hidden(c))
+            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+        && unseen(text).is_none()
     {
         Ok(Some(text.to_owned()))
     } else {
@@ -603,10 +610,12 @@ mod tests {
             '\u{061C}',
         ] {
             let words = format!("The owner uses metric.{c}");
-            let said = Err(Unfit::Said(format!(
-                "the words hold a character that isn't seen (U+{:04X}): ask again without it",
-                u32::from(c)
-            )));
+            let said = |then: &str| {
+                Err(Unfit::Said(format!(
+                    "the words hold a character that isn't seen (U+{:04X}): {then}",
+                    u32::from(c)
+                )))
+            };
             let plain = Asked::about_owner("The owner uses metric.");
             for asked in [
                 Asked::about_owner(&words),
@@ -623,23 +632,43 @@ mod tests {
                     ..plain
                 },
             ] {
-                assert_eq!(check(&asked, NOW), said, "{c:?} in {asked:?}");
+                assert_eq!(
+                    check(&asked, NOW),
+                    said("ask again without it"),
+                    "{c:?} in {asked:?}"
+                );
             }
             assert_eq!(
                 check_owners(&words, MemoryKind::Owner),
-                said,
+                said("take it out to save"),
                 "{c:?} in the owner's document"
             );
         }
-        // What's seen passes: accents, other scripts, symbols, dashes.
+        // What's seen passes: accents, other scripts, symbols, dashes, and
+        // a mark where it's part of how the text is written, in its
+        // description too.
         for seen in [
             "Café in Zürich",
             "東京の住所",
             "Coffee ☕ at 9",
             "en – em — dash",
             "حساب",
+            "They \u{2764}\u{FE0F} sushi",
+            "Works as a \u{1F469}\u{200D}\u{1F4BB}",
+            "\u{06A9}\u{062A}\u{0627}\u{0628}\u{200C}\u{0647}\u{0627}",
         ] {
             assert!(check(&Asked::about_owner(seen), NOW).is_ok(), "{seen}");
+            assert!(
+                check(
+                    &Asked {
+                        description: Some(seen),
+                        ..Asked::about_owner("They like sushi.")
+                    },
+                    NOW
+                )
+                .is_ok(),
+                "{seen} described"
+            );
             assert!(check_owners(seen, MemoryKind::Owner).is_ok(), "{seen}");
         }
     }

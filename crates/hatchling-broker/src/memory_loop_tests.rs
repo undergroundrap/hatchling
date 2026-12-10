@@ -323,6 +323,21 @@ fn the_snapshot_keeps_the_newest_memories_and_the_oldest_exchanges() {
     assert_eq!(given.read_to, None);
 }
 
+/// A memory kept before hidden characters were refused is read by the
+/// loop without them, as every run is given it.
+#[test]
+fn the_loop_reads_a_memory_without_its_hidden_characters() {
+    let kept = [item(
+        "m1",
+        "Pepper\u{E0041}\u{E0042} is a cat.\u{200B}",
+        Some(MemoryKind::Owner),
+        true,
+    )];
+    let (snapshot, _) = snapshot(&kept, "c1", &[]);
+    let record = snapshot.get(&handle("memory:user/m1")).unwrap();
+    assert_eq!(record.text, "Pepper is a cat.");
+}
+
 #[test]
 fn a_record_over_its_bound_is_cut_at_a_characters_edge() {
     let long = format!("{}é", "a".repeat(MAX_RECORD_BYTES - 1));
