@@ -5433,7 +5433,7 @@ mod recall_ask_tests {
             });
             let asked =
                 crate::memory_proposal::Asked::about_owner("Their parking spot is B14 on level 3.");
-            let id = match crate::memory_keep::propose_heard(
+            let kept_now = crate::memory_keep::propose_heard(
                 config,
                 Some(key),
                 "task",
@@ -5443,11 +5443,11 @@ mod recall_ask_tests {
                     chat: Some(String::from("local")),
                 },
                 crate::memory_keep::Heard::Clean,
-            ) {
-                MemoryResult::Kept { id } => Some(id),
-                _ => None,
+            );
+            let MemoryResult::Kept { id } = kept_now else {
+                panic!("not kept at once: {kept_now:?}");
             };
-            *kept.lock().unwrap() = id;
+            *kept.lock().unwrap() = Some(id);
         };
         let forget = || {
             SessionRequest::Memory(MemoryOp::Forget {

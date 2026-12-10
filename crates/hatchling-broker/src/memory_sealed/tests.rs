@@ -576,7 +576,11 @@ fn what_the_agent_forgot_is_kept_sealed_for_30_days() {
     }
     let all = forgotten(&root, at(MAX_FORGOTTEN)).unwrap();
     assert_eq!(all.len(), MAX_FORGOTTEN, "bounded");
-    assert_eq!(all[0].item.id, id("kept-1"), "the oldest let go");
+    assert_eq!(
+        all.first().map(|kept| &kept.item.id),
+        Some(&id("kept-1")),
+        "the oldest let go"
+    );
     let last = at(MAX_FORGOTTEN);
     let restorable = forgotten(&root, last + RESTORE_SECS - 1).unwrap();
     assert_eq!(restorable.len(), 1, "only the newest is under 30 days");

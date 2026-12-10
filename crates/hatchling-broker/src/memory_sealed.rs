@@ -414,8 +414,9 @@ fn write_forgotten(vault: &SealedVault<'_>, all: &[Forgotten]) -> Result<(), Fai
     sealed_blobs::write(vault, &forgotten_key(), &bytes)
 }
 
-/// Keeps `item`, which the agent forgets at `now`, to be restored
-/// (WO-068): before it's removed, so a forget cut short loses nothing.
+/// Keeps `item`, which the agent forgets at `now`, to be restored (WO-068).
+///
+/// It's kept before it's removed, so a forget cut short loses nothing.
 /// Those past [`RESTORE_SECS`] are dropped, and past [`MAX_FORGOTTEN`],
 /// the oldest.
 ///

@@ -216,11 +216,13 @@ fn forgotten_at_the_owners_word_and_restored_as_it_was() {
     assert!(crate::memory_refused::refused(&owners, PARKING));
     assert!(review(&config, &key).is_empty(), "nothing waits");
     let listed = forgotten_listed(&config);
-    assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0].id, format!("user/{parking}"));
-    assert_eq!(listed[0].content, PARKING);
+    let [entry] = listed.as_slice() else {
+        panic!("one forgotten: {listed:?}");
+    };
+    assert_eq!(entry.id, format!("user/{parking}"));
+    assert_eq!(entry.content, PARKING);
     assert_eq!(
-        listed[0].until - listed[0].forgotten_at,
+        entry.until - entry.forgotten_at,
         i64::try_from(crate::memory_sealed::RESTORE_SECS).unwrap()
     );
     // Restored: the same item, its record and times, recalled again.
@@ -228,7 +230,7 @@ fn forgotten_at_the_owners_word_and_restored_as_it_was() {
         crate::memory_keep::handle_kept_op(
             &config,
             &KeptOp::Restore {
-                id: listed[0].id.clone()
+                id: entry.id.clone()
             }
         ),
         KeptResult::Restored
@@ -236,7 +238,7 @@ fn forgotten_at_the_owners_word_and_restored_as_it_was() {
     assert!(kept(&config).contains(&before));
     assert!(!crate::memory_refused::refused(&owners, PARKING));
     assert!(forgotten_listed(&config).is_empty());
-    for gone in [listed[0].id.clone(), format!("project/{parking}"), parking] {
+    for gone in [entry.id.clone(), format!("project/{parking}"), parking] {
         assert_eq!(
             crate::memory_keep::handle_kept_op(&config, &KeptOp::Restore { id: gone.clone() }),
             KeptResult::NotFound,
@@ -251,6 +253,10 @@ fn forgotten_at_the_owners_word_and_restored_as_it_was() {
 /// waits on their Memory page, once, and forgets nothing until approved;
 /// approved, it's forgotten, and rejected, it's kept.
 #[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one case table, each case read whole"
+)]
 fn a_forget_waits_unless_the_owners_own_word_names_it() {
     for (name, ask, tainted, paste, chat, approve) in [
         (
@@ -309,7 +315,9 @@ fn a_forget_waits_unless_the_owners_own_word_names_it() {
         assert_eq!(words(&config), [CAT, PARKING], "{name}: nothing forgotten");
         let waiting = review(&config, &key);
         assert_eq!(waiting.len(), 1, "{name}: once");
-        let item = &waiting[0];
+        let [item] = waiting.as_slice() else {
+            panic!("{name}: one waits");
+        };
         assert_eq!(item.kind, ReviewKind::Forget, "{name}");
         assert_eq!(item.state, ReviewState::Waiting, "{name}");
         assert_eq!(item.target, Some(format!("memory:{parking}")), "{name}");

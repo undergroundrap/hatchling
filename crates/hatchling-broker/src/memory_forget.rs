@@ -320,9 +320,11 @@ fn forget_now(
 }
 
 /// Applies the owner's decision on `item`, a forget that waited on their
-/// Memory page, with the store `key` opens: approved, the memory is
-/// forgotten if it's still what they were shown, and they're told in the
-/// chat; rejected, nothing is.
+/// Memory page.
+///
+/// With the store `key` opens: approved, the memory is forgotten if it's
+/// still what they were shown, and they're told in the chat; rejected,
+/// nothing is.
 pub fn reviewed(config: &Config, key: &dyn hatchling_vault::OpensStores, item: &ReviewItem) {
     if item.state != ReviewState::Approved {
         return;
