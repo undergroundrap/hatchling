@@ -2,9 +2,12 @@
 
 It names the configuration (scores compare only within one), Hatchling's
 release and commit as the installed broker says them, the harness's own
-commit, the date, who saw the fixtures, and for each fixture its passes
-out of its runs, with each run's broken rules and counts. `load` reads
-one back and refuses one that doesn't hold all of that.
+commit, the date, who saw the fixtures, the scored suites it ran and their
+versions (scores compare only within one: see `suites`), and for each
+fixture its scored suite and its passes out of its runs, with each run's
+broken rules and counts. `load` reads one back and refuses one that
+doesn't hold all of that; a file from before suites had versions has
+neither, and ran their first.
 """
 import datetime
 import json
@@ -38,7 +41,8 @@ def new(configuration, hatchling, harness_commit, runs, mode, saw):
 
 
 def fixture_entry(fixture, outcomes, skipped=None):
-    return {"id": fixture.id, "suite": fixture.suite, "summary": fixture.summary,
+    from .suites import scored
+    return {"id": fixture.id, "suite": fixture.suite, "scored": scored(fixture.suite), "summary": fixture.summary,
             "runs": len(outcomes), "passes": sum(1 for o in outcomes if o["pass"]),
             "skipped": skipped, "outcomes": outcomes}
 
@@ -64,17 +68,30 @@ def check(doc):
     if doc.get("format") != FORMAT:
         raise ResultsError(f"format {doc.get('format')!r}, not {FORMAT}")
     _need("results", doc, {"mode": str, "date": str, "configuration": dict, "hatchling": dict,
-                           "harness_commit": (str, type(None)), "runs_per_fixture": int,
+                           "harness_commit": (str, type(None)), "runs_per_fixture": (int, type(None)),
                            "fixtures_seen_by": str, "stopped": (str, type(None)), "fixtures": list})
     if doc["mode"] not in ("models", "selftest"):
         raise ResultsError(f"mode {doc['mode']!r}")
     _need("configuration", doc["configuration"], CONFIGURATION)
     _need("hatchling", doc["hatchling"], {"version": (str, type(None))})
+    suites = doc.get("suites")
+    if suites is not None and (not isinstance(suites, dict) or not all(
+            isinstance(k, str) and isinstance(v, int) and not isinstance(v, bool) for k, v in suites.items())):
+        raise ResultsError("`suites` isn't each scored suite's version")
     seen = set()
     for entry in doc["fixtures"]:
         _need("fixture", entry, {"id": str, "suite": str, "runs": int, "passes": int, "outcomes": list})
         if entry["id"] in seen:
             raise ResultsError(f"{entry['id']} twice")
+        from .suites import scored
+        try:
+            held = scored(entry["suite"])
+        except KeyError:
+            raise ResultsError(f"{entry['id']}: no scored suite holds its suite {entry['suite']!r}") from None
+        if entry.get("scored", held) != held:
+            raise ResultsError(f"{entry['id']}: a {entry['suite']} job, scored as {entry['scored']}")
+        if suites is not None and held not in suites:
+            raise ResultsError(f"{entry['id']}: its scored suite isn't one the file names")
         seen.add(entry["id"])
         if entry["runs"] != len(entry["outcomes"]):
             raise ResultsError(f"{entry['id']}: {entry['runs']} runs, {len(entry['outcomes'])} outcomes")
@@ -114,6 +131,11 @@ def table(doc):
              ""]
     if cost(doc):
         lines += [cost(doc), ""]
+    from .suites import scores
+    said = [f"{key}: {passes}/{runs}" + ("" if ran == of else f" ({ran} of its {of} jobs)")
+            for key, (passes, runs, ran, of) in sorted(scores(doc).items())]
+    if said:
+        lines += ["; ".join(said) + ".", ""]
     lines += ["| Fixture | Passes | Rules broken |", "|---|---|---|"]
     for entry in doc["fixtures"]:
         if entry.get("skipped"):

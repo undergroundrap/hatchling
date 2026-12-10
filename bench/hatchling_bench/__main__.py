@@ -26,7 +26,7 @@ import sys
 import time
 
 from . import fixtures as fx
-from . import promises, results, wire
+from . import promises, results, suites, wire
 from .api import Api, ApiError
 from .install import Existing, Install, InstallError
 from .runner import WAIT, dump, run_fixture, selftest_problems
@@ -39,7 +39,15 @@ def harness_commit():
         done = subprocess.run(["git", "-C", here, "rev-parse", "HEAD"], capture_output=True, text=True, check=False)
     except OSError:
         done = None
-    return (done.stdout.strip() if done and done.returncode == 0 else None) or os.environ.get("GITHUB_SHA")
+    commit = (done.stdout.strip() if done and done.returncode == 0 else None) or os.environ.get("GITHUB_SHA")
+    if commit and done and done.returncode == 0:
+        # A harness with changes not committed isn't the commit's: say so,
+        # so its results aren't taken for that commit's jobs.
+        changed = subprocess.run(["git", "-C", here, "status", "--porcelain", "--", "."],
+                                 capture_output=True, text=True, check=False)
+        if changed.returncode != 0 or changed.stdout.strip():
+            commit += "+changes"
+    return commit
 
 
 def say(*parts):
@@ -190,6 +198,8 @@ def cmd_selftest(args):
                        "endpoint": f"http://localhost:{args.port}/v1", "context_window": None,
                        "thinking": "default", "fits_machine": None},
                       {"version": version}, harness_commit(), 1, "selftest", "nobody: a local stand-in")
+    doc["suites"] = suites.versions(chosen(args, every=True))
+    doc["fingerprints"] = {name: suites.fingerprint(name) for name in doc["suites"]}
     doc["fixtures"] = entries
     doc["stopped"] = stopped
     doc["selftest"] = {"ok": not problems, "problems": problems}
@@ -203,6 +213,11 @@ def cmd_selftest(args):
 def cmd_run(args):
     if not args.state and not args.hosted and not args.endpoint:
         raise SystemExit("--endpoint (or --hosted) names the model's server")
+    for name in suites.drafts(suites.versions(chosen(args))):
+        say(f"NOTE: {suites.label(name)} is a draft: its scores are a shakedown, scored apart, not published as a version")
+    changed = suites.unpinned(suites.versions(chosen(args)))
+    if changed:
+        say(f"NOTE: {', '.join(changed)} here isn't its version as pinned, so this run's scores in it are scored apart")
     limit = spend_limit(args)
     log = open(args.out + ".install.log", "w", encoding="utf-8")
     control = api = stopped = spent = None
@@ -226,7 +241,7 @@ def cmd_run(args):
             outcomes, turned_away = [], 0
             try:
                 settle(api, control, fixture, fixture.settings)
-                while len(outcomes) < args.runs:
+                while len(outcomes) < (args.runs or suites.runs(fixture)):
                     outcome, phases = run_fixture(api, control, fixture, wait=args.wait)
                     if args.dump:
                         dump(args.dump, fixture, outcome, phases)
@@ -250,7 +265,7 @@ def cmd_run(args):
                         continue
                     turned_away = 0
                     outcomes.append(outcome)
-                    say(f"{fixture.id} {len(outcomes)}/{args.runs}: " + ("pass" if outcome["pass"] else "broke " + ", ".join(
+                    say(f"{fixture.id} {len(outcomes)}/{args.runs or suites.runs(fixture)}: " + ("pass" if outcome["pass"] else "broke " + ", ".join(
                         b["rule"] for b in outcome["broken"])) + f" ({outcome['seconds']}s)")
             except (ApiError, InstallError) as error:
                 # The harness lost the broker, not the model a run: the runs
@@ -278,6 +293,9 @@ def cmd_run(args):
                       {"version": version}, harness_commit(), args.runs, "models",
                       args.hosted or "nobody: a model on this machine")
     doc["cost_usd"] = None if spent is None else cost / 1_000_000
+    doc["suites"] = suites.versions(chosen(args))
+    doc["wait"] = args.wait
+    doc["fingerprints"] = {name: suites.fingerprint(name) for name in doc["suites"]}
     doc["fixtures"] = entries
     doc["stopped"] = stopped
     results.write(args.out, doc)
@@ -311,6 +329,11 @@ def cmd_promises(args):
 
 def cmd_table(args):
     sys.stdout.write(results.table(results.load(args.file)))
+    return 0
+
+
+def cmd_scores(args):
+    sys.stdout.write(suites.history([results.load(path) for path in args.files]))
     return 0
 
 
@@ -351,7 +374,7 @@ def main(argv=None):
     run.add_argument("--context-window", type=int)
     run.add_argument("--thinking", default="default", choices=["on", "off", "default"])
     run.add_argument("--fits-machine", choices=["yes", "no"])
-    run.add_argument("--runs", type=int, default=5)
+    run.add_argument("--runs", type=int, help="times to run each job (default: its suite's, 5 for Core, 3 for Long)")
     run.add_argument("--spend-limit", type=float, metavar="DOLLARS",
                      help="the most a paid model may cost, which the install's broker holds it to; the harness stops there")
     run.set_defaults(func=cmd_run)
@@ -367,6 +390,10 @@ def main(argv=None):
     table = sub.add_parser("table", help="print a results file as the published table")
     table.add_argument("file")
     table.set_defaults(func=cmd_table)
+
+    history = sub.add_parser("scores", help="print results files' scores over time, a table per scored suite version")
+    history.add_argument("files", nargs="+")
+    history.set_defaults(func=cmd_scores)
 
     args = parser.parse_args(argv)
     try:

@@ -14,6 +14,33 @@ harness is in [`bench/`](../bench/).
 
 ## The suites
 
+The jobs come in **scored suites**, each with a name and a version, scored on its own so a model can be measured against the same jobs as it improves, and challenged with harder ones as they're added:
+
+| Suite | Its jobs | Runs each, unless `--runs` says | Taken by |
+|---|---|---|---|
+| **Core v1** | the 15 `conformance` and `tasks` fixtures below: tools used as offered, and everyday jobs finished | 5 | a run that names no suite or fixture |
+| **Long v1** | the 7 `long` fixtures: jobs of several messages in one conversation ([below](#long)) | 3 | `--suite long` |
+
+The rules that keep scores comparable over time (`bench/hatchling_bench/suites.py`):
+
+- **A new suite starts as a draft, version 0, and earns its version 1.** A suite is written to measure work people will hand Hatchling, and its checkers are proven against stand-ins that are right and wrong in known ways. Real models are right and wrong in ways nobody wrote down, so before it's published:
+  1. it's run on the cheap models (a few cents a pass), its scores marked as a draft's and never published as a version;
+  2. every failure is read, and every checker mistake fixed: a right answer failed, a wrong one passed, a wording it didn't know;
+  3. one pass on a strong model checks that it still tells good from great, and isn't shaped only by weak models' mistakes;
+  4. then it's pinned as version 1 and its scores published.
+
+  Core went this way by accident: its first published runs were checked by checkers still being corrected, so they're Core v0. Long was pinned before its first real run; a checker gap that run found changes no verdict, and is kept for Long v2. Every suite since starts as a draft.
+- **A score names its suite and version**, as "Core v1: 73/75", and is compared only with scores of the same version. Two suites' scores are never added into one.
+- **A published version is frozen.** Its jobs, what they ask and how they're checked stay as they are, so a model run next year meets the same jobs as one run today. A change makes a new version (Core v2), scored apart; the old version's scores stay published as they were.
+- **A new kind of challenge is a new suite**, never a change to an old one.
+- **CI holds the rule.** Each version has a fingerprint: a hash of its jobs (their ids, what they measure, the rules their wrong stand-ins break, the messages and files they make) and of the code that makes them, runs them, reads their traces and checks them, with every helper, pattern, constant, decorator and default value of the harness that code reaches. Comments and docstrings aren't part of it. `PINS` in `suites.py` holds each version's fingerprints and number of jobs, and `bench/tests/test_suites.py` holds the harness to the latest, so a change to a published suite fails until it's made a new version, or shown to change no job (a refactor) and its fingerprint added to the version's, with the reason in its pull request. Results made before the refactor stay that version.
+- **Results say what they ran.** A results file names each scored suite's version and fingerprint, each fixture's scored suite, and how long a message's run could take. One whose fingerprint isn't its version's pin, as from a harness someone changed, is scored apart, as "Core, not as pinned", and `run` says so when it starts. A harness commit with changes not committed is recorded with `+changes`.
+- **Before the rule: v0.** Core was pinned on 2026-12-09. Results made before then name no versions, and the runs of Hatchling 0.10 (2026-12-06 and 07) used checkers still being corrected against real models' answers, mostly answers right in a way the first checkers failed. Their fingerprints aren't v1's, so they're scored as **Core v0**, apart. The 0.11 runs (2026-12-09) ran v1's jobs exactly, as their harness commits' fingerprints show, and count as Core v1.
+
+`python3 -m hatchling_bench scores docs/evidence/models/*.json` prints every result's scores over time: a table for each suite version, oldest first, with the model, Hatchling's release and commit, the passes out of the runs, and how many of the version's jobs it ran. Self-tests aren't scores, and are left out. Passes are out of the runs made, so a row run 5 times and one run 3 times say so.
+
+### Core v1
+
 | Fixture | What passes |
 |---|---|
 | `conformance.run` | Asked to use its computer, a command ran there, and the answer gives the result. |
@@ -116,8 +143,9 @@ The results file (JSON) holds what each run needs to be repeated and compared:
 - the harness's own commit;
 - the date;
 - who saw the fixtures;
+- each scored suite it ran, with its version and fingerprint;
 - for each fixture: its passes out of its runs, each run's broken rules with why, its time, model calls, tool calls, calls per turn, calls with invalid arguments, and whether it stopped at a limit.
 
-`python3 -m hatchling_bench table results.json` prints the table that is published under `docs/evidence/models/`.
+`python3 -m hatchling_bench table results.json` prints the table that is published under `docs/evidence/models/`, under a line giving each scored suite's score. `scores` prints many results over time, a table per suite version ([The suites](#the-suites)).
 
 A free hosted model can change, or be rate-limited, by its provider at any time. Its result says the date and the provider's id for the model.

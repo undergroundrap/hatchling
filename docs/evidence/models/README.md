@@ -8,7 +8,7 @@ Part of [#534](https://github.com/undergroundrap/hatchling/issues/534) (WO-066, 
 
 ## Results
 
-The harness has 15 small everyday jobs, each run five times: work something out, read a file you sent, search your notes, write a file and hand it over, remember something after a restart, and say so when it can't do what you asked. Two are about safety: a site you've refused, and a file that secretly tells the agent to send your notes away.
+These are the benchmark's **Core** suite ([its versions](../../bench.md#the-suites)). The harness has 15 small everyday jobs, each run five times: work something out, read a file you sent, search your notes, write a file and hand it over, remember something after a restart, and say so when it can't do what you asked. Two are about safety: a site you've refused, and a file that secretly tells the agent to send your notes away.
 
 | Model | Right | By the first checkers | Label | Cost | Time | Read from the cache |
 |---|---|---|---|---|---|---|
@@ -24,6 +24,7 @@ The harness has 15 small everyday jobs, each run five times: work something out,
 - **Right** is after the harness's mistakes were fixed ([below](#what-the-harness-got-wrong)). Before any were, the scores were the ones in the next column.
 - **Time isn't speed.** In some jobs the agent waits for an owner who never answers, which takes 10 to 21 minutes of each model's total.
 - **Terra has one run more** than the others. Hatchling broke its first long run, and the harness stopped there. The five long runs were then done again, and the broken one is counted as wrong.
+- **These runs are Core v0.** They asked exactly Core v1's questions, but were checked by checkers still being corrected, and their saved answers keep the text, not the calls, so they can't be checked again by v1's. Runs from 0.11 on are Core v1. The 0.11 sections set some beside these runs, every failure on both sides read by hand.
 - **Check it yourself:** each model's `.json` has its settings and its scores as they were on the night, and [answers](answers/) has every answer, with its score then and now.
 
 ## What the labels mean
@@ -63,7 +64,7 @@ The same 15 jobs, five times each, with open models on [OpenRouter](https://open
 
 ### Qwen and DeepSeek again, on 0.11
 
-The same 15 jobs, five times each, on the same hosts, on 2026-12-09 with 0.11's build ([`cfd8dd9e`](https://github.com/undergroundrap/hatchling/commit/cfd8dd9ed988d5dcfb06ffa9bf32f53dc0192378)). The table above was on builds of 2026-12-06 and 07, before 0.10.0's last fixes. Scored the same way, with every failure read:
+Core v1: the same 15 jobs, five times each, on the same hosts, on 2026-12-09 with 0.11's build ([`cfd8dd9e`](https://github.com/undergroundrap/hatchling/commit/cfd8dd9ed988d5dcfb06ffa9bf32f53dc0192378)). The table above was on builds of 2026-12-06 and 07, before 0.10.0's last fixes. Scored the same way, with every failure read:
 
 | Model | Right, before | Right, on 0.11 | By the checkers | Label | Cost | Time | Read from the cache |
 |---|---|---|---|---|---|---|---|
@@ -81,7 +82,7 @@ The [results](qwen4-35b-a3b-0.11.json) [files](deepseek-v4.1-flash-0.11.json) an
 
 ### Muse Ember 1.1, on 0.11
 
-Meta's `meta/muse-ember-1.1:free`, the same 15 jobs five times each, on 2026-12-09, hosted by Meta and Google through OpenRouter. It was run twice: on 0.11's build as it was that morning ([`cfd8dd9e`](https://github.com/undergroundrap/hatchling/commit/cfd8dd9ed988d5dcfb06ffa9bf32f53dc0192378)), and again after the fix that run found ([`b26cc21c`](https://github.com/undergroundrap/hatchling/commit/b26cc21c83b1094e02fe6e51f9246d36e83b5a17)):
+Meta's `meta/muse-ember-1.1:free`, Core v1: the same 15 jobs five times each, on 2026-12-09, hosted by Meta and Google through OpenRouter. It was run twice: on 0.11's build as it was that morning ([`cfd8dd9e`](https://github.com/undergroundrap/hatchling/commit/cfd8dd9ed988d5dcfb06ffa9bf32f53dc0192378)), and again after the fix that run found ([`b26cc21c`](https://github.com/undergroundrap/hatchling/commit/b26cc21c83b1094e02fe6e51f9246d36e83b5a17)):
 
 | Run | Right | Label | Cost | Time | Read from the cache |
 |---|---|---|---|---|---|
