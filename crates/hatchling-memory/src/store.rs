@@ -901,6 +901,8 @@ mod tests {
         counts: std::sync::Arc<Counts>,
         /// Fails each remove after taking the item out.
         torn: std::sync::atomic::AtomicBool,
+        /// Fails each remove before taking anything out.
+        refusing: std::sync::atomic::AtomicBool,
     }
 
     impl Backing for Counted {
@@ -925,6 +927,11 @@ mod tests {
         }
 
         fn remove(&self, space: &Space, id: &MemoryId) -> Result<bool, Error> {
+            if self.refusing.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(Error::Io {
+                    source: std::io::Error::other("refused"),
+                });
+            }
             let removed = self
                 .items
                 .lock()
@@ -1053,6 +1060,59 @@ mod tests {
             .unwrap();
         assert!(recalled.index.is_empty(), "{:?}", recalled.index);
         assert!(recalled.items.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A backing that fails before taking an item out: neither remove says
+    /// it's removed, and it's kept, and named in the index, as it was.
+    #[test]
+    fn an_item_the_backing_failed_on_before_taking_it_out_is_kept() {
+        let root = test_root("refusing");
+        let backing = Counted::default();
+        backing
+            .refusing
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let store = MemoryStore::with_backing(&root, Box::new(backing)).unwrap();
+        let p = principal(7, "sess-refusing");
+        let recall = Tag::from_str("recall").unwrap();
+        let id = MemoryId::from_str("kept-a").unwrap();
+        store
+            .keep(
+                &p,
+                &MemoryScope::User,
+                &id,
+                "kept-a",
+                std::slice::from_ref(&recall),
+                KeptRecord::agent_words(None, None, None, 1),
+            )
+            .unwrap();
+        assert!(store.remove(&p, &MemoryScope::User, &id).is_err());
+        let item = store
+            .recall(&p, &MemoryScope::User, &id, 5)
+            .unwrap()
+            .unwrap();
+        assert!(store.remove_as_read(&p, &MemoryScope::User, &item).is_err());
+        let recalled = store
+            .recall_budgeted(
+                &p,
+                &[MemoryScope::User],
+                &recall,
+                5,
+                &RecallAsk {
+                    query: &[],
+                    only: None,
+                    index_bytes: 3 * 1024,
+                    full_bytes: 5 * 1024,
+                },
+            )
+            .unwrap();
+        assert_eq!(recalled.items.len() + recalled.index.len(), 1);
+        assert!(
+            store
+                .recall(&p, &MemoryScope::User, &id, 5)
+                .unwrap()
+                .is_some()
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
