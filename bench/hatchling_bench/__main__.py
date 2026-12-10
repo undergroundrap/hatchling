@@ -53,8 +53,8 @@ def open_install(args, endpoint, model, log):
                    verified=args.verified, ollama_context=args.ollama_context, log=log)
 
 
-def chosen(args):
-    return fx.select(args.suite or None, args.fixture or None)
+def chosen(args, every=False):
+    return fx.select(args.suite or None, args.fixture or None, every)
 
 
 def skip_reason(fixture, control):
@@ -144,7 +144,8 @@ def cmd_selftest(args):
         api = Api(control.state_dir)
         version = control.version() or str(api.welcome.get("version"))
         say(f"installed: {version}")
-        for fixture in chosen(args):
+        # The self-test proves every suite's checkers.
+        for fixture in chosen(args, every=True):
             reason = skip_reason(fixture, control)
             if reason:
                 say(f"{fixture.id}: skipped, {reason}")

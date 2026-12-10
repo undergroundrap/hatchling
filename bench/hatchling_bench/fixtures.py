@@ -1116,10 +1116,22 @@ FIXTURES = [
             settings=WEB_ON),
 ]
 
+# The Long suite (v0.12) is scored apart from Core v1, above.
+from .longjobs import LONG  # noqa: E402
+
+FIXTURES += LONG
+
 SUITES = sorted({f.suite for f in FIXTURES})
+# Core v1: what a run takes when it names no suite or fixture. Its 15 jobs
+# stay as published; another suite is run by name.
+CORE = ("conformance", "tasks")
 
 
-def select(suites=None, ids=None):
+def select(suites=None, ids=None, every=False):
+    """The fixtures named by suite or id; with neither, Core v1's, or every
+    suite's when `every`."""
+    if not suites and not ids and not every:
+        suites = CORE
     chosen = [f for f in FIXTURES if (not suites or f.suite in suites) and (not ids or f.id in ids)]
     if ids:
         unknown = set(ids) - {f.id for f in chosen}

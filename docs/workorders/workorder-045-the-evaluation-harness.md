@@ -52,7 +52,7 @@ Filled in at close.
 
 ## Notes
 
-- Slices: (1) the runner, the result format, five conformance fixtures and the tasks, with their stand-ins; (2) the behaviour families; (3) the first real runs, published; (4) after #534, the direct OpenAI and Anthropic configurations.
+- Slices: (1) the runner, the result format, five conformance fixtures and the tasks, with their stand-ins; (2) the behaviour families; (3) the first real runs, published; (4) after #534, the direct OpenAI and Anthropic configurations. Then, for v0.12, (5) the Long suite: jobs of several messages in one conversation, scored apart from Core v1 ([evidence](../evidence/wo045-long-suite.md)).
 - The local models need their own copy in the harness's install: a one-time download, done with the maintainer's approval.
 - A free hosted model can change or be rate-limited by its provider at any time: each result records the date and the provider's model id, and the published table says so.
 - Comes last, at the end of v0.11.0, by the maintainer's decisions of 2026-11-22: after v0.10.0 and the rest of v0.11.0 (WO-048, #600, #601, #509, #518, #608, #532), so the benchmarks measure the agent people will run, recall, the browser and files included.
