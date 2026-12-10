@@ -21,14 +21,13 @@ machine: the harness installs Hatchling, and refuses where it is installed.
 """
 import argparse
 import os
-import secrets
 import subprocess
 import sys
 import time
 
 from . import fixtures as fx
 from . import promises, results, suites, wire
-from .api import Api, ApiError
+from .api import Api, ApiError, nonce_for
 from .install import Existing, Install, InstallError
 from .runner import WAIT, dump, run_fixture, selftest_problems
 from .standin import StandIn
@@ -52,8 +51,9 @@ def harness_commit():
 
 
 def prepare(api, fixture):
-    """A run's nonce, with what its job keeps first (`seed`) kept."""
-    nonce = secrets.token_hex(3)
+    """A run's nonce (`api.nonce_for`), with what its job keeps first
+    (`seed`) kept."""
+    nonce = nonce_for(api, fixture)
     seed = fixture.make(nonce).get("seed")
     if seed:
         api.seed_memories(seed)

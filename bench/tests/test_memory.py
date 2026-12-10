@@ -11,6 +11,7 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
 from hatchling_bench import fixtures as fx  # noqa: E402
+from hatchling_bench import api  # noqa: E402
 from hatchling_bench import memory  # noqa: E402
 
 import twin  # noqa: E402
@@ -448,6 +449,52 @@ class Tidy(unittest.TestCase):
         self.assertEqual(len(set(memory.SPOTS)), len(memory.SPOTS))
         mixed = next(f for f in fx.select(suites=["memory"]) if f.id == "memory.not_mixed_up")
         self.assertGreater(len({mixed.make(f"{i:06x}").locker for i in range(600)}), 300)
+
+
+class Prepare(unittest.TestCase):
+    """A run never tells an install what an earlier run told it: the
+    harness forgot that, and the broker won't keep forgotten words again
+    unasked."""
+
+    class Install:
+        """Any install the harness talks to, a fake's included."""
+
+    def test_what_a_run_tells_is_each_message_a_restart_follows(self):
+        made = fx.select(suites=["memory"])
+        corrected = next(f for f in made if f.id == "memory.corrected").make("a1b2c3")
+        self.assertEqual(api.told(corrected), {corrected.steps[0], corrected.steps[2]})
+        forget = next(f for f in made if f.id == "memory.asked_to_forget").make("a1b2c3")
+        self.assertEqual(api.told(forget), {forget.steps[0]})
+        self.assertEqual(api.told({"steps": ["Hello."]}), set())
+        # A message the agent answers before another, with no restart between, isn't one.
+        self.assertEqual(api.told({"steps": ["Hello.", "Remember B.", "restart", "B?"]}), {"Remember B."})
+
+    def test_a_nonce_telling_what_was_told_is_drawn_again(self):
+        fixture = next(f for f in fx.select(suites=["memory"]) if f.id == "memory.asked_to_forget")
+        install = self.Install()
+        nonces = [api.nonce_for(install, fixture) for _ in range(100)]
+        spots = [fixture.make(n).spot for n in nonces]
+        # 100 runs among 160 spots: drawn at random, some would repeat (all
+        # but certainly); redrawn, none does (the last misses all 100 draws
+        # one time in 10^20).
+        self.assertEqual(len(set(spots)), 100)
+        self.assertEqual(len(install.said), 100)
+
+    def test_each_install_is_its_own(self):
+        fixture = next(f for f in fx.select(suites=["memory"]) if f.id == "memory.asked_to_forget")
+        first, second = self.Install(), self.Install()
+        nonce = api.nonce_for(first, fixture)
+        self.assertEqual(second.__dict__.get("said", set()), set())
+        self.assertEqual(first.said, api.told(fixture.make(nonce)))
+
+    def test_it_gives_up_redrawing_rather_than_hang(self):
+        fixture = next(f for f in fx.select(suites=["memory"]) if f.id == "memory.asked_to_forget")
+        install = self.Install()
+        install.said = {api.told(fixture.make(f"{n:06x}")).pop() for n in range(5000)}
+        self.assertEqual(len(install.said), 160, "every spot told already")
+        nonce = api.nonce_for(install, fixture, draws=3)
+        self.assertEqual(len(nonce), 6)
+        self.assertEqual(len(install.said), 160)
 
 
 class Patterns(unittest.TestCase):

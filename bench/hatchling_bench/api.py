@@ -10,6 +10,7 @@ import base64
 import collections
 import json
 import os
+import secrets
 import socket
 import struct
 import time
@@ -71,6 +72,32 @@ def connect_as(path, uid, gid):
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     sock.connect(path)
     return sock
+
+
+def told(made):
+    """What a run tells the agent to keep: each message a restart follows."""
+    steps = made.get("steps", [])
+    return {step for step, after in zip(steps, steps[1:]) if isinstance(step, str) and after == "restart"}
+
+
+def nonce_for(install, fixture, draws=100):
+    """A new run's nonce on `install` (an `Api`).
+
+    A nonce whose run would tell the install something an earlier run told
+    it is drawn again: the harness forgets each Memory run's memories, and
+    the broker never keeps forgotten words again without the owner, so the
+    later run's memory would wait, unsaid, and fail `kept`. Details are
+    drawn from a hundred or more, so it's rare: CI's self-test once drew
+    parking spot E12 for both stand-ins. After `draws` tries it takes the
+    last."""
+    said = install.__dict__.setdefault("said", set())
+    for _ in range(draws):
+        nonce = secrets.token_hex(3)
+        telling = told(fixture.make(nonce))
+        if not telling & said:
+            break
+    said |= telling
+    return nonce
 
 
 class Api:
