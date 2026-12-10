@@ -6,7 +6,8 @@
 //! after the prefix; a declared length over the bound is refused.
 //!
 //! The input is sent whole before it's read, from the one thread
-//! ([`hatchling_fuzz::sent_whole`], #1124); one too long to hold isn't tried.
+//! ([`hatchling_fuzz::sent_whole`], #1124). One too long to hold isn't
+//! tried; one within the workflow's `-max_len` always fits, or it's a crash.
 #![no_main]
 
 use hatchling_core::framing::{MAX_FRAME_BYTES, read_frame_or_eof};
@@ -14,6 +15,10 @@ use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
     let Some(reader) = hatchling_fuzz::sent_whole(data) else {
+        assert!(
+            data.len() > hatchling_fuzz::MAX_SENT_BYTES,
+            "an input within the bound couldn't be sent whole"
+        );
         return;
     };
     let read = read_frame_or_eof(&reader);

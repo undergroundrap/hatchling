@@ -96,17 +96,30 @@ pub fn lines<const N: usize>(data: &[u8]) -> ([String; N], &[u8]) {
 pub const MAX_SENT_BYTES: usize = 70_000;
 
 /// `data` sent whole from the one thread, then closed, and the end it's
-/// read from, or none when the socket pair can't hold it without blocking.
+/// read from; none only when the socket pair can't hold it without
+/// blocking, which [`MAX_SENT_BYTES`] or less always fits.
 ///
 /// A thread per input to write it left that thread's thread-locals for the
 /// leak check to find, after a scoped join returned (#1124).
+///
+/// # Panics
+///
+/// When the socket pair can't be made or set up, so a run that can't send
+/// anything fails instead of passing having checked nothing.
+#[cfg(unix)]
 #[must_use]
 pub fn sent_whole(data: &[u8]) -> Option<std::os::unix::net::UnixStream> {
-    use std::io::Write as _;
-    let (sender, reader) = std::os::unix::net::UnixStream::pair().ok()?;
-    sender.set_nonblocking(true).ok()?;
-    (&sender).write_all(data).ok()?;
-    sender.shutdown(std::net::Shutdown::Write).ok()?;
+    use std::io::{ErrorKind, Write as _};
+    let (sender, reader) = std::os::unix::net::UnixStream::pair().expect("a socket pair");
+    sender.set_nonblocking(true).expect("a non-blocking sender");
+    match (&sender).write_all(data) {
+        Ok(()) => {}
+        Err(error) if error.kind() == ErrorKind::WouldBlock => return None,
+        Err(error) => panic!("an input couldn't be sent: {error}"),
+    }
+    sender
+        .shutdown(std::net::Shutdown::Write)
+        .expect("the sender closed");
     Some(reader)
 }
 
@@ -117,7 +130,9 @@ mod tests {
     use super::*;
 
     /// The longest input the frames target is given goes whole, so none is
-    /// passed over for not fitting.
+    /// passed over for not fitting; one far longer is passed over without
+    /// blocking.
+    #[cfg(unix)]
     #[test]
     fn the_longest_frames_input_is_sent_whole() {
         let data: Vec<u8> = (0..MAX_SENT_BYTES)
@@ -128,6 +143,7 @@ mod tests {
         (&reader).read_to_end(&mut read).unwrap();
         assert_eq!(read, data);
         assert!(sent_whole(&[]).is_some());
+        assert!(sent_whole(&vec![0; 64 << 20]).is_none());
     }
 
     #[test]
