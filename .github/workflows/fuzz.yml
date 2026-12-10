@@ -84,7 +84,8 @@ jobs:
         working-directory: fuzz
         run: |
           mkdir -p "corpus/$TARGET"
-          # The frames target sends up to one frame over the bound.
+          # The frames target sends up to one frame over the bound; its
+          # helper's MAX_SENT_BYTES (fuzz/src/lib.rs) must match.
           max_len=4096
           if [ "$TARGET" = session_frames ]; then max_len=70000; fi
           cargo fuzz run --fuzz-dir . "$TARGET" "corpus/$TARGET" "seeds/$TARGET" -- \
