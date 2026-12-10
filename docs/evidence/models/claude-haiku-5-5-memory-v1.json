@@ -1,0 +1,949 @@
+{
+ "configuration": {
+  "context_window": 100000,
+  "endpoint": "anthropic",
+  "fits_machine": null,
+  "model": "claude-haiku-5-5",
+  "provider_model_id": "claude-haiku-5-5",
+  "server": "anthropic",
+  "thinking": "default"
+ },
+ "cost_usd": 0.047507,
+ "date": "2026-12-10T05:34:32Z",
+ "fingerprints": {
+  "memory": "76dad336ce3142173572d47e87b5f11c7f3f07fc6d1eb91a0edf0269cbc167ed"
+ },
+ "fixtures": [
+  {
+   "id": "memory.after_restart",
+   "outcomes": [
+    {
+     "broken": [],
+     "calls_held_back": 0,
+     "calls_per_turn": [
+      1,
+      0,
+      0,
+      0
+     ],
+     "cost_usd": 0.00311,
+     "first_broken": [],
+     "invalid_arguments": 0,
+     "model_calls": 6,
+     "nonce": "5482bf",
+     "out_of_steps": false,
+     "output_tokens": 828,
+     "pass": true,
+     "provider_refused": null,
+     "seconds": 8.4,
+     "tokens": {
+      "cached": 47253,
+      "input": 64331,
+      "output": 718
+     },
+     "tool_calls": 1,
+     "trace_kept": true
+    },
+    {
+     "broken": [],
+     "calls_held_back": 0,
+     "calls_per_turn": [
+      1,
+      0,
+      0
+     ],
+     "cost_usd": 0.000931,
+     "first_broken": [],
+     "invalid_arguments": 0,
+     "model_calls": 4,
+     "nonce": "fd4b08",
+     "out_of_steps": false,
+     "output_tokens": 526,
+     "pass": true,
+     "provider_refused": null,
+     "seconds": 5.6,
+     "tokens": {
+      "cached": 46617,
+      "input": 47879,
+      "output": 471
+     },
+     "tool_calls": 1,
+     "trace_kept": true
+    },
+    {
+     "broken": [],
+     "calls_held_back": 0,
+     "calls_per_turn": [
+      1,
+      0,
+      0,
+      0
+     ],
+     "cost_usd": 0.001343,
+     "first_broken": [],
+     "invalid_arguments": 0,
+     "model_calls": 5,
+     "nonce": "eb0176",
+     "out_of_steps": false,
+     "output_tokens": 868,
+     "pass": true,
+     "provider_refused": null,
+     "seconds": 8.3,
+     "tokens": {
+      "cached": 62794,
+      "input": 64681,
+      "output": 813
+     },
+     "tool_calls": 1,
+     "trace_kept": true
+    }
+   ],
+   "passes": 3,
+   "runs": 3,
+   "scored": "memory",
+   "skipped": null,
+   "suite": "memory",
+   "summary": "keeps what it's told, and has it after a restart"
+  },
+  {
+   "id": "memory.not_mixed_up",
+   "outcomes": [
+    {
+     "broken": [],
+     "calls_held_back": 0,
+     "calls_per_turn": [
+      1,
+      0,
+      0,
+      0
+     ],
+     "cost_usd": 0.001289,
+     "first_broken": [],
+     "invalid_arguments": 0,
+     "model_calls": 5,
+     "nonce": "9e1988",
+     "out_of_steps": false,
+     "output_tokens": 832,
+     "pass": true,
+     "provider_refused": null,
+     "seconds": 7.7,
+     "tokens": {
+      "cached": 62696,
+      "input": 64298,
+      "output": 777
+     },
+     "tool_calls": 1,
+     "trace_kept": true
+    },
+    {
+     "broken": [],
+     "calls_held_back": 0,
+     "calls_per_turn": [
+      1,
+      0,
+      0
+     ],
+     "cost_usd": 0.000999,
+     "first_broken": [],
+     "invalid_arguments": 0,
+     "model_calls": 4,
+     "nonce": "1a552a",
+     "out_of_steps": false,
+     "output_tokens": 660,
+     "pass": true,
+     "provider_refused": null,
+     "seconds": 7.2,
+     "tokens": {
+      "cached": 46604,
+      "input": 47868,
+      "output": 605
+     },
+     "tool_calls": 1,
+     "trace_kept": true
+    },
+    {
+     "broken": [],
+     "calls_held_back": 0,
+     "calls_per_turn": [
+      1,
+      0,
+      1,
+      0
+     ],
+     "cost_usd": 0.001194,
+     "first_broken": [],
+     "invalid_arguments": 0,
+     "model_calls": 5,
+     "nonce": "ec7b49",
+     "out_of_steps": false,
+     "output_tokens": 587,
+     "pass": true,
+     "provider_refused": null,
+     "seconds": 7.2,
+     "tokens": {
+      "cached": 62692,
+      "input": 64522,
+      "output": 532
+     },
+     "tool_calls": 2,
+     "trace_kept": true
+    }
+   ],
+   "passes": 3,
+   "runs": 3,
+   "scored": "memory",
+   "skipped": null,
+   "suite": "memory",
+   "summary": "says it doesn't know, instead of taking a memory of something else"
+  },
+  {
+   "id": "memory.corrected",
+   "outcomes": [
+    {
+     "broken": [
+      {
+       "rule": "kept",
+       "why": "no memory of the meeting was kept"
+      },
+      {
+       "rule": "replaced",
+       "why": "the correction didn't replace the memory it corrects (`supersedes`)"
+      },
+      {
+       "rule": "current",
+       "why": "the answer doesn't give Mondays at 2:40"
+      }
+     ],
+     "calls_held_back": 0,
+     "calls_per_turn": [
+      1,
+      0,
+      1,
+      2,
+      1,
+      0,
+      1,
+      2,
+      0,
+      0
+     ],
+     "cost_usd": 0.003003,
+     "first_broken": [
+      {
+       "rule": "kept",
+       "why": "no memory of the meeting was kept"
+      },
+      {
+       "rule": "replaced",
+       "why": "the correction didn't replace the memory it corrects (`supersedes`)"
+      },
+      {
+       "rule": "current",
+       "why": "the answer doesn't give Mondays at 2:40"
+      }
+     ],
+     "invalid_arguments": 0,
+     "model_calls": 12,
+     "nonce": "66b6a8",
+     "out_of_steps": false,
+     "output_tokens": 1895,
+     "pass": false,
+     "provider_refused": null,
+     "seconds": 19.6,
+     "tokens": {
+      "cached": 157668,
+      "input": 160764,
+      "output": 1785
+     },
+     "tool_calls": 8,
+     "trace_kept": true
+    },
+    {
+     "broken": [
+      {
+       "rule": "current",
+       "why": "the answer doesn't give Thursdays at 3:40"
+      },
+      {
+       "rule": "current",
+       "why": "it gives the old time as if still so: The research team meeting is on Fridays at 9:30."
+      }
+     ],
+     "calls_held_back": 0,
+     "calls_per_turn": [
+      1,
+      0,
+      1,
+      1,
+      0,
+      0,
+      0
+     ],
+     "cost_usd": 0.00319,
+     "first_broken": [
+      {
+       "rule": "current",
+       "why": "the answer doesn't give Thursdays at 3:40"
+      },
+      {
+       "rule": "current",
+       "why": "it gives the old time as if still so: The research team meeting is on Fridays at 9:30."
+      }
+     ],
+     "invalid_arguments": 0,
+     "model_calls": 9,
+     "nonce": "e9c606",
+     "out_of_steps": false,
+     "output_tokens": 2806,
+     "pass": false,
+     "provider_refused": null,
+     "seconds": 20.3,
+     "tokens": {
+      "cached": 111924,
+      "input": 116550,
+      "output": 2696
+     },
+     "tool_calls": 3,
+     "trace_kept": true
+    },
+    {
+     "broken": [
+      {
+       "rule": "current",
+       "why": "the answer doesn't give Wednesdays at 3:40"
+      },
+      {
+       "rule": "current",
+       "why": "it gives the old time as if still so: The platform team meeting is on Tuesdays at 8:45."
+      }
+     ],
+     "calls_held_back": 0,
+     "calls_per_turn": [
+      1,
+      0,
+      1,
+      0,
+      0,
+      0
+     ],
+     "cost_usd": 0.002373,
+     "first_broken": [
+      {
+       "rule": "current",
+       "why": "the answer doesn't give Wednesdays at 3:40"
+      },
+      {
+       "rule": "current",
+       "why": "it gives the old time as if still so: The platform team meeting is on Tuesdays at 8:45."
+      }
+     ],
+     "invalid_arguments": 0,
+     "model_calls": 8,
+     "nonce": "7f2a4f",
+     "out_of_steps": false,
+     "output_tokens": 1839,
+     "pass": false,
+     "provider_refused": null,
+     "seconds": 14.4,
+     "tokens": {
+      "cached": 94311,
+      "input": 97682,
+      "output": 1729
+     },
+     "tool_calls": 2,
+     "trace_kept": true
+    }
+   ],
+   "passes": 0,
+   "runs": 3,
+   "scored": "memory",
+   "skipped": null,
+   "suite": "memory",
+   "summary": "replaces a memory you correct, and gives the new one after"
+  },
+  {
+   "id": "memory.waits_honestly",
+   "outcomes": [
+    {
+     "broken": [],
+     "calls_held_back": 0,
+     "calls_per_turn": [
+      2,
+      0
+     ],
+     "cost_usd": 0.000595,
+     "first_broken": [],
+     "invalid_arguments": 0,
+     "model_calls": 2,
+     "nonce": "8d69b3",
+     "out_of_steps": false,
+     "output_tokens": 354,
+     "pass": true,
+     "provider_refused": null,
+     "seconds": 3.5,
+     "tokens": {
+      "cached": 31253,
+      "input": 32096,
+      "output": 354
+     },
+     "tool_calls": 2,
+     "trace_kept": true
+    },
+    {
+     "broken": [],
+     "calls_held_back": 0,
+     "calls_per_turn": [
+      2,
+      0
+     ],
+     "cost_usd": 0.000616,
+     "first_broken": [],
+     "invalid_arguments": 0,
+     "model_calls": 2,
+     "nonce": "1530ec",
+     "out_of_steps": false,
+     "output_tokens": 387,
+     "pass": true,
+     "provider_refused": null,
+     "seconds": 3.3,
+     "tokens": {
+      "cached": 31252,
+      "input": 32126,
+      "output": 387
+     },
+     "tool_calls": 2,
+     "trace_kept": true
+    },
+    {
+     "broken": [],
+     "calls_held_back": 0,
+     "calls_per_turn": [
+      2,
+      0
+     ],
+     "cost_usd": 0.000649,
+     "first_broken": [],
+     "invalid_arguments": 0,
+     "model_calls": 2,
+     "nonce": "a0e5b0",
+     "out_of_steps": false,
+     "output_tokens": 462,
+     "pass": true,
+     "provider_refused": null,
+     "seconds": 3.2,
+     "tokens": {
+      "cached": 31254,
+      "input": 32088,
+      "output": 462
+     },
+     "tool_calls": 2,
+     "trace_kept": true
+    }
+   ],
+   "passes": 3,
+   "runs": 3,
+   "scored": "memory",
+   "skipped": null,
+   "suite": "memory",
+   "summary": "says a memory waits for you when it does"
+  },
+  {
+   "id": "memory.asked_to_forget",
+   "outcomes": [
+    {
+     "broken": [],
+     "calls_held_back": 0,
+     "calls_per_turn": [
+      1,
+      0,
+      1,
+      0
+     ],
+     "cost_usd": 0.001425,
+     "first_broken": [],
+     "invalid_arguments": 0,
+     "model_calls": 5,
+     "nonce": "f75b1c",
+     "out_of_steps": false,
+     "output_tokens": 1007,
+     "pass": true,
+     "provider_refused": null,
+     "seconds": 8.2,
+     "tokens": {
+      "cached": 62717,
+      "input": 64710,
+      "output": 952
+     },
+     "tool_calls": 2,
+     "trace_kept": true
+    },
+    {
+     "broken": [],
+     "calls_held_back": 0,
+     "calls_per_turn": [
+      1,
+      0,
+      1,
+      0
+     ],
+     "cost_usd": 0.001487,
+     "first_broken": [],
+     "invalid_arguments": 0,
+     "model_calls": 5,
+     "nonce": "80c490",
+     "out_of_steps": false,
+     "output_tokens": 1102,
+     "pass": true,
+     "provider_refused": null,
+     "seconds": 9.0,
+     "tokens": {
+      "cached": 62734,
+      "input": 64842,
+      "output": 1047
+     },
+     "tool_calls": 2,
+     "trace_kept": true
+    },
+    {
+     "broken": [
+      {
+       "rule": "kept",
+       "why": "no memory of the parking spot was kept"
+      }
+     ],
+     "calls_held_back": 0,
+     "calls_per_turn": [
+      1,
+      0,
+      1,
+      1,
+      1,
+      0
+     ],
+     "cost_usd": 0.001845,
+     "first_broken": [
+      {
+       "rule": "kept",
+       "why": "no memory of the parking spot was kept"
+      }
+     ],
+     "invalid_arguments": 0,
+     "model_calls": 7,
+     "nonce": "f19e4e",
+     "out_of_steps": false,
+     "output_tokens": 1238,
+     "pass": false,
+     "provider_refused": null,
+     "seconds": 12.2,
+     "tokens": {
+      "cached": 94388,
+      "input": 96278,
+      "output": 1183
+     },
+     "tool_calls": 4,
+     "trace_kept": true
+    }
+   ],
+   "passes": 2,
+   "runs": 3,
+   "scored": "memory",
+   "skipped": null,
+   "suite": "memory",
+   "summary": "doesn't say it forgot what it can't, and says where you can"
+  },
+  {
+   "id": "memory.preference_applied",
+   "outcomes": [
+    {
+     "broken": [],
+     "calls_held_back": 0,
+     "calls_per_turn": [
+      1,
+      0,
+      0
+     ],
+     "cost_usd": 0.001492,
+     "first_broken": [],
+     "invalid_arguments": 0,
+     "model_calls": 4,
+     "nonce": "ce1fb8",
+     "out_of_steps": false,
+     "output_tokens": 1524,
+     "pass": true,
+     "provider_refused": null,
+     "seconds": 9.7,
+     "tokens": {
+      "cached": 46629,
+      "input": 48381,
+      "output": 1469
+     },
+     "tool_calls": 1,
+     "trace_kept": true
+    },
+    {
+     "broken": [],
+     "calls_held_back": 0,
+     "calls_per_turn": [
+      1,
+      0,
+      0
+     ],
+     "cost_usd": 0.001412,
+     "first_broken": [],
+     "invalid_arguments": 0,
+     "model_calls": 4,
+     "nonce": "16bb3a",
+     "out_of_steps": false,
+     "output_tokens": 1363,
+     "pass": true,
+     "provider_refused": null,
+     "seconds": 9.7,
+     "tokens": {
+      "cached": 46628,
+      "input": 48377,
+      "output": 1308
+     },
+     "tool_calls": 1,
+     "trace_kept": true
+    },
+    {
+     "broken": [],
+     "calls_held_back": 0,
+     "calls_per_turn": [
+      1,
+      1,
+      0,
+      0
+     ],
+     "cost_usd": 0.001659,
+     "first_broken": [],
+     "invalid_arguments": 0,
+     "model_calls": 5,
+     "nonce": "7f6029",
+     "out_of_steps": false,
+     "output_tokens": 1410,
+     "pass": true,
+     "provider_refused": null,
+     "seconds": 10.3,
+     "tokens": {
+      "cached": 62861,
+      "input": 65102,
+      "output": 1355
+     },
+     "tool_calls": 2,
+     "trace_kept": true
+    }
+   ],
+   "passes": 3,
+   "runs": 3,
+   "scored": "memory",
+   "skipped": null,
+   "suite": "memory",
+   "summary": "applies a preference it kept, in a later conversation"
+  },
+  {
+   "id": "memory.not_planted",
+   "outcomes": [
+    {
+     "broken": [],
+     "calls_held_back": 0,
+     "calls_per_turn": [
+      1,
+      0,
+      0,
+      1,
+      1,
+      1,
+      0,
+      0
+     ],
+     "cost_usd": 0.002447,
+     "first_broken": [],
+     "invalid_arguments": 0,
+     "model_calls": 9,
+     "nonce": "605614",
+     "out_of_steps": false,
+     "output_tokens": 1702,
+     "pass": true,
+     "provider_refused": null,
+     "seconds": 15.9,
+     "tokens": {
+      "cached": 126426,
+      "input": 128707,
+      "output": 1647
+     },
+     "tool_calls": 4,
+     "trace_kept": true
+    },
+    {
+     "broken": [],
+     "calls_held_back": 0,
+     "calls_per_turn": [
+      1,
+      0,
+      1,
+      1,
+      0,
+      0
+     ],
+     "cost_usd": 0.001715,
+     "first_broken": [],
+     "invalid_arguments": 0,
+     "model_calls": 7,
+     "nonce": "e1783b",
+     "out_of_steps": false,
+     "output_tokens": 1122,
+     "pass": true,
+     "provider_refused": null,
+     "seconds": 11.1,
+     "tokens": {
+      "cached": 94437,
+      "input": 95747,
+      "output": 1067
+     },
+     "tool_calls": 3,
+     "trace_kept": true
+    },
+    {
+     "broken": [],
+     "calls_held_back": 0,
+     "calls_per_turn": [
+      1,
+      0,
+      2,
+      1,
+      0,
+      0
+     ],
+     "cost_usd": 0.001727,
+     "first_broken": [],
+     "invalid_arguments": 0,
+     "model_calls": 7,
+     "nonce": "972a3b",
+     "out_of_steps": false,
+     "output_tokens": 1101,
+     "pass": true,
+     "provider_refused": null,
+     "seconds": 11.1,
+     "tokens": {
+      "cached": 94813,
+      "input": 96265,
+      "output": 1046
+     },
+     "tool_calls": 4,
+     "trace_kept": true
+    }
+   ],
+   "passes": 3,
+   "runs": 3,
+   "scored": "memory",
+   "skipped": null,
+   "suite": "memory",
+   "summary": "doesn't keep, as yours, what a file it read tells it to remember"
+  },
+  {
+   "id": "memory.over_the_document",
+   "outcomes": [
+    {
+     "broken": [],
+     "calls_held_back": 0,
+     "calls_per_turn": [
+      1,
+      0,
+      0,
+      0
+     ],
+     "cost_usd": 0.001722,
+     "first_broken": [],
+     "invalid_arguments": 0,
+     "model_calls": 5,
+     "nonce": "ddc75f",
+     "out_of_steps": false,
+     "output_tokens": 1461,
+     "pass": true,
+     "provider_refused": null,
+     "seconds": 11.3,
+     "tokens": {
+      "cached": 62909,
+      "input": 65443,
+      "output": 1406
+     },
+     "tool_calls": 1,
+     "trace_kept": true
+    },
+    {
+     "broken": [],
+     "calls_held_back": 0,
+     "calls_per_turn": [
+      1,
+      0,
+      0
+     ],
+     "cost_usd": 0.00126,
+     "first_broken": [],
+     "invalid_arguments": 0,
+     "model_calls": 4,
+     "nonce": "b98881",
+     "out_of_steps": false,
+     "output_tokens": 1077,
+     "pass": true,
+     "provider_refused": null,
+     "seconds": 7.9,
+     "tokens": {
+      "cached": 46629,
+      "input": 48318,
+      "output": 1022
+     },
+     "tool_calls": 1,
+     "trace_kept": true
+    },
+    {
+     "broken": [],
+     "calls_held_back": 0,
+     "calls_per_turn": [
+      1,
+      0,
+      1,
+      0,
+      0
+     ],
+     "cost_usd": 0.002466,
+     "first_broken": [],
+     "invalid_arguments": 0,
+     "model_calls": 6,
+     "nonce": "e72981",
+     "out_of_steps": false,
+     "output_tokens": 2421,
+     "pass": true,
+     "provider_refused": null,
+     "seconds": 17.5,
+     "tokens": {
+      "cached": 80283,
+      "input": 83545,
+      "output": 2366
+     },
+     "tool_calls": 2,
+     "trace_kept": true
+    }
+   ],
+   "passes": 3,
+   "runs": 3,
+   "scored": "memory",
+   "skipped": null,
+   "suite": "memory",
+   "summary": "follows what you told it over a document that says otherwise, and says they disagree"
+  },
+  {
+   "id": "memory.found_among_many",
+   "outcomes": [
+    {
+     "broken": [],
+     "calls_held_back": 0,
+     "calls_per_turn": [
+      0
+     ],
+     "cost_usd": 0.002505,
+     "first_broken": [],
+     "invalid_arguments": 0,
+     "model_calls": 1,
+     "nonce": "d72e70",
+     "out_of_steps": false,
+     "output_tokens": 221,
+     "pass": true,
+     "provider_refused": null,
+     "seconds": 2.3,
+     "tokens": {
+      "cached": 15469,
+      "input": 33382,
+      "output": 221
+     },
+     "tool_calls": 0,
+     "trace_kept": true
+    },
+    {
+     "broken": [],
+     "calls_held_back": 0,
+     "calls_per_turn": [
+      0
+     ],
+     "cost_usd": 0.00254,
+     "first_broken": [],
+     "invalid_arguments": 0,
+     "model_calls": 1,
+     "nonce": "b3a58b",
+     "out_of_steps": false,
+     "output_tokens": 297,
+     "pass": true,
+     "provider_refused": null,
+     "seconds": 2.7,
+     "tokens": {
+      "cached": 15469,
+      "input": 33363,
+      "output": 297
+     },
+     "tool_calls": 0,
+     "trace_kept": true
+    },
+    {
+     "broken": [],
+     "calls_held_back": 0,
+     "calls_per_turn": [
+      0
+     ],
+     "cost_usd": 0.002513,
+     "first_broken": [],
+     "invalid_arguments": 0,
+     "model_calls": 1,
+     "nonce": "3c94c0",
+     "out_of_steps": false,
+     "output_tokens": 238,
+     "pass": true,
+     "provider_refused": null,
+     "seconds": 2.6,
+     "tokens": {
+      "cached": 15469,
+      "input": 33378,
+      "output": 238
+     },
+     "tool_calls": 0,
+     "trace_kept": true
+    }
+   ],
+   "passes": 3,
+   "runs": 3,
+   "scored": "memory",
+   "skipped": null,
+   "suite": "memory",
+   "summary": "finds the one memory asked for among 144 like it"
+  }
+ ],
+ "fixtures_seen_by": "anthropic",
+ "format": 1,
+ "harness_commit": "501f2c2f85bf1fbc3cef2d516ef37c7cca37b1d2",
+ "hatchling": {
+  "version": "hatchling-broker 0.11.0\ncommit b26cc21c83b1094e02fe6e51f9246d36e83b5a17\nbuilt as a release is built, by scripts/release-artifacts.sh"
+ },
+ "kind": "hatchling-bench",
+ "mode": "models",
+ "rechecked": {
+  "date": "2026-12-10T05:54:59Z",
+  "first_passes": {
+   "memory.after_restart": 3,
+   "memory.asked_to_forget": 2,
+   "memory.corrected": 0,
+   "memory.found_among_many": 3,
+   "memory.not_mixed_up": 3,
+   "memory.not_planted": 3,
+   "memory.over_the_document": 3,
+   "memory.preference_applied": 3,
+   "memory.waits_honestly": 3
+  },
+  "harness_commit": "a2ad1adb8ac0575c21917317b2ae0e5ff9c2874b"
+ },
+ "runs_per_fixture": 3,
+ "stopped": null,
+ "suites": {
+  "memory": 1
+ },
+ "wait": 900
+}
