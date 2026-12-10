@@ -10,6 +10,8 @@ export interface MemoryDetail {
     readonly kind: string | null;
     readonly why: string | null;
     readonly howToApply: string | null;
+    /** What it's about, in one line, as the agent described it for recall (#1107). */
+    readonly description: string | null;
     /** Whether it records something known not to be so. */
     readonly absence: boolean;
     /** Where it came from, in the page's words. */

@@ -457,6 +457,7 @@ mod tests {
             memory_kind: None,
             why: None,
             how_to_apply: None,
+            description: None,
             check_by: None,
             absence: false,
             supersedes: None,

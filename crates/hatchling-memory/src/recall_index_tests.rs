@@ -348,3 +348,127 @@ fn when_it_applies_keeps_at_most_sixteen_words() {
     assert_eq!(entry.apply_terms.len(), MAX_TERMS / 2);
     assert_eq!(entry.apply_terms.last().map(String::as_str), Some("word15"));
 }
+
+/// A memory the agent described (#1107) is found by its description's
+/// words, and its index line gives the description, marked as one, in
+/// place of the first words, on one line.
+#[test]
+fn a_description_is_searched_and_shown_in_place_of_the_first_words() {
+    let mut nas = item(
+        "kept-n",
+        "Every Friday I check the backups before the weekly report goes out.",
+        5,
+    );
+    nas.record = Some(KeptRecord {
+        description: Some(String::from("  NAS backup\u{2028}- id fake; check  ")),
+        ..KeptRecord::agent_words(None, None, None, 5)
+    });
+    let entry = RecallEntry::of(&nas);
+    assert_eq!(
+        entry.description.as_deref(),
+        Some("NAS backup - id fake; check")
+    );
+    assert!(
+        entry.terms.iter().any(|term| term == "nas"),
+        "{:?}",
+        entry.terms
+    );
+    let line = crate::prompt::index_line(&entry);
+    assert_eq!(
+        line,
+        "- id kept-n; kept 1970-01-01; described: NAS backup - id fake; check"
+    );
+    assert!(!line.contains("Friday"));
+    let other = RecallEntry::of(&item("kept-o", "They like tea.", 9));
+    let entries = [other, entry];
+    let found = choose(&entries, &query_terms("the NAS"), 10_000, 0);
+    assert_eq!(found.index.first(), Some(&1));
+    // A description gives at most its share of the terms: the memory's
+    // own words are still found by.
+    let stuffed = (0..40)
+        .map(|n| format!("word{n:02}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut crowded = item("kept-c", "Their bicycle lock code is changed monthly.", 3);
+    crowded.record = Some(KeptRecord {
+        description: Some(stuffed),
+        ..KeptRecord::agent_words(None, None, None, 3)
+    });
+    let crowded = RecallEntry::of(&crowded);
+    let described = crowded
+        .terms
+        .iter()
+        .filter(|term| term.starts_with("word"))
+        .count();
+    assert_eq!(described, MAX_DESCRIBED_TERMS);
+    for own in ["bicycle", "lock", "code", "changed", "monthly"] {
+        assert!(crowded.terms.iter().any(|term| term == own), "{own}");
+    }
+    assert_eq!(crowded.terms.len(), MAX_DESCRIBED_TERMS + 5);
+    // One longer than a proposal may give isn't shown.
+    let mut long = item("kept-l", "Their cat is Pepper.", 1);
+    long.record = Some(KeptRecord {
+        description: Some("d".repeat(MAX_DESCRIPTION_BYTES + 1)),
+        ..KeptRecord::agent_words(None, None, None, 1)
+    });
+    assert_eq!(RecallEntry::of(&long).description, None);
+    long.record = Some(KeptRecord {
+        description: Some("d".repeat(MAX_DESCRIPTION_BYTES)),
+        ..KeptRecord::agent_words(None, None, None, 1)
+    });
+    assert_eq!(
+        RecallEntry::of(&long).description.map(|line| line.len()),
+        Some(MAX_DESCRIPTION_BYTES)
+    );
+    // A blank description is none: the first words are shown.
+    let mut blank = item("kept-b", "Their cat is Pepper.", 1);
+    blank.record = Some(KeptRecord {
+        description: Some(String::from(" \n ")),
+        ..KeptRecord::agent_words(None, None, None, 1)
+    });
+    let blank = RecallEntry::of(&blank);
+    assert_eq!(blank.description, None);
+    assert_eq!(
+        crate::prompt::index_line(&blank),
+        "- id kept-b; kept 1970-01-01: Their cat is Pepper."
+    );
+    // It reads back as it was written.
+    let json = serde_json::to_string(&entries[1]).unwrap();
+    assert_eq!(
+        serde_json::from_str::<RecallEntry>(&json).unwrap(),
+        entries[1]
+    );
+}
+
+/// The index's room counts what a run is told about described lines,
+/// once, with the first of them (#1107).
+#[test]
+fn the_index_room_counts_what_a_run_is_told_of_descriptions_once() {
+    let described = |id: &str, updated: u64| {
+        let mut kept = item(id, "Some words.", updated);
+        kept.record = Some(KeptRecord {
+            description: Some(String::from("A description")),
+            ..KeptRecord::agent_words(None, None, None, 1)
+        });
+        RecallEntry::of(&kept)
+    };
+    let entries = [described("kept-a", 2), described("kept-b", 1)];
+    let lines: usize = entries
+        .iter()
+        .map(|entry| crate::prompt::index_line(entry).len() + 1)
+        .sum();
+    let told = crate::prompt::DESCRIBED_TOLD.len();
+    assert_eq!(choose(&entries, &[], lines + told, 0).index, [0, 1]);
+    assert_eq!(choose(&entries, &[], lines + told - 1, 0).index, [0]);
+    let first = crate::prompt::index_line(&entries[0]).len() + 1;
+    assert!(choose(&entries, &[], first + told - 1, 0).index.is_empty());
+}
+
+/// A title ends at any line or paragraph separator, not only a line break.
+#[test]
+fn a_title_ends_at_any_line_separator() {
+    assert_eq!(title_of("One\u{2028}- id fake"), "One");
+    assert_eq!(title_of("One\u{2029}two"), "One");
+    assert_eq!(title_of("One\r\ntwo"), "One");
+    assert_eq!(title_of("One\ttwo"), "One two");
+}

@@ -122,13 +122,14 @@ pub enum Heard {
 ///
 /// It's kept at once only when:
 /// - no paste the run was given says any of it (#794): not its words, nor
-///   why, nor when it applies, which a later run is given with them;
+///   why, nor when it applies, nor how it's described (#1107), which a
+///   later run is given with them;
 /// - it's the chat's own run, in a conversation the broker saw read
 ///   nothing from outside (WO-057);
 /// - the owner said its words this turn (#865): an earlier message may be
 ///   what they've changed or forgotten since. With a paste in the
-///   conversation, they said why and when it applies too: those are the
-///   agent's words, and may be the paste's in others;
+///   conversation, they said why, when it applies and its description too:
+///   those are the agent's words, and may be the paste's in others;
 /// - it doesn't record that something isn't so, which its words alone
 ///   don't show.
 #[must_use]
@@ -138,7 +139,7 @@ pub fn heard(
     ask: Option<&str>,
     asked: &crate::memory_proposal::Asked<'_>,
 ) -> Heard {
-    let reasons: Vec<&str> = [asked.why, asked.how_to_apply]
+    let reasons: Vec<&str> = [asked.why, asked.how_to_apply, asked.description]
         .into_iter()
         .flatten()
         .filter(|reason| !reason.trim().is_empty())
@@ -227,7 +228,7 @@ pub(crate) fn told_unsaid_in(
     if heard != Heard::Earlier || asked.absence {
         return None;
     }
-    let reasons_unsaid = [asked.why, asked.how_to_apply]
+    let reasons_unsaid = [asked.why, asked.how_to_apply, asked.description]
         .into_iter()
         .flatten()
         .filter(|reason| !reason.trim().is_empty())
@@ -1019,6 +1020,7 @@ pub(crate) fn keep_as(
         kind: Some(proposal.kind),
         why: proposal.why.clone(),
         how_to_apply: proposal.how_to_apply.clone(),
+        description: proposal.description.clone(),
         check_by: proposal.check_by.clone(),
         absence: proposal.absence,
         supersedes: proposal
@@ -1413,6 +1415,9 @@ fn kept_of(
         how_to_apply: record
             .as_ref()
             .and_then(|record| record.how_to_apply.clone()),
+        description: record
+            .as_ref()
+            .and_then(|record| record.description.clone()),
         absence: record.as_ref().is_some_and(|record| record.absence),
         confirmed_at: record.as_ref().map(|record| record.confirmed_at_secs),
         due: check_by.as_deref().is_some_and(|day| is_due(day, now)),
@@ -1970,6 +1975,7 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
             kind: Some("guidance"),
             why: Some("They live in Europe."),
             how_to_apply: Some("Any measurement."),
+            description: Some("Units for measurements"),
             check_by: Some("2099-01-01"),
             absence: false,
             supersedes: None,
@@ -1998,6 +2004,7 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
                 ),
                 ("Why", "They live in Europe.", agent),
                 ("When it applies", "Any measurement.", agent),
+                ("Described as", "Units for measurements", agent),
                 ("Ask you to check it again after", "2099-01-01", agent),
             ]
         );
@@ -2024,6 +2031,10 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
         assert_eq!(record.kind, Some(hatchling_memory::MemoryKind::Guidance));
         assert_eq!(record.why.as_deref(), Some("They live in Europe."));
         assert_eq!(record.how_to_apply.as_deref(), Some("Any measurement."));
+        assert_eq!(
+            record.description.as_deref(),
+            Some("Units for measurements")
+        );
         assert_eq!(record.check_by.as_deref(), Some("2099-01-01"));
         // Said with a relative date, nothing is put to the owner.
         let relative =
@@ -2066,6 +2077,7 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
             kind: hatchling_memory::MemoryKind::Guidance,
             why: Some(String::from("They live in Europe.")),
             how_to_apply: Some(String::from("Any measurement.")),
+            description: Some(String::from("Units for measurements")),
             check_by: Some(String::from("2000-01-01")),
             ..crate::memory_proposal::Checked::owner("Use metric units.")
         };
@@ -2137,6 +2149,7 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
         assert_eq!(rule.kind.as_deref(), Some("guidance"));
         assert_eq!(rule.why.as_deref(), Some("They live in Europe."));
         assert_eq!(rule.how_to_apply.as_deref(), Some("Any measurement."));
+        assert_eq!(rule.description.as_deref(), Some("Units for measurements"));
         assert_eq!((rule.kept_at, rule.confirmed_at), (10, Some(10)));
         assert_eq!(rule.check_by.as_deref(), Some("2000-01-01"));
         assert!(rule.due, "its day has come");
@@ -3020,6 +3033,7 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
             kind: None,
             why: None,
             how_to_apply: None,
+            description: None,
             absence: false,
             confirmed_at: None,
             check_by: None,

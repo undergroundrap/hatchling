@@ -23,6 +23,12 @@ pub const MAX_TITLE_CHARS: usize = 60;
 /// The most terms an entry keeps.
 pub const MAX_TERMS: usize = 32;
 
+/// The most of a memory's [`MAX_TERMS`] its description gives (#1107).
+pub const MAX_DESCRIBED_TERMS: usize = MAX_TERMS / 4;
+
+/// The longest a memory's description is, in bytes (#1107).
+pub const MAX_DESCRIPTION_BYTES: usize = 160;
+
 /// Words too common to tell items apart.
 const STOP_WORDS: [&str; 30] = [
     "the", "and", "for", "are", "with", "that", "this", "they", "their", "them", "was", "were",
@@ -58,6 +64,9 @@ pub struct RecallEntry {
     pub expires_at_secs: Option<u64>,
     /// Its first words.
     pub title: String,
+    /// What it's about, as the agent described it (#1107), on one line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     /// The words it can be found by.
     pub terms: Vec<String>,
     /// The words of when it applies, for guidance and work facts.
@@ -83,6 +92,11 @@ impl RecallEntry {
             updated_at_secs: item.updated_at_secs,
             expires_at_secs: crate::item::expires_at(item),
             title: title_of(&item.content),
+            // One past its bound, which a proposal is checked to, isn't shown.
+            description: record
+                .and_then(|record| record.description.as_deref())
+                .map(one_line)
+                .filter(|line| !line.is_empty() && line.len() <= MAX_DESCRIPTION_BYTES),
             terms: terms_of(item),
             apply_terms: gather(
                 record
@@ -108,7 +122,12 @@ impl RecallEntry {
 /// [`MAX_TITLE_CHARS`] characters.
 #[must_use]
 pub fn title_of(content: &str) -> String {
-    let line = content.lines().next().unwrap_or_default().trim();
+    let first = content
+        .split(['\n', '\r', '\u{2028}', '\u{2029}'])
+        .next()
+        .unwrap_or_default();
+    let line = one_line(first);
+    let line = line.as_str();
     if line.chars().count() <= MAX_TITLE_CHARS {
         return line.to_owned();
     }
@@ -121,18 +140,52 @@ pub fn title_of(content: &str) -> String {
     format!("{}…", words.trim_end())
 }
 
-/// The words `item` can be found by: its words, why and when it applies,
-/// lowercased and split on anything not a letter or digit, without the
-/// commonest words, each once, the first [`MAX_TERMS`] of them.
+/// `text` on one line: each control character and line or paragraph
+/// separator a space, trimmed, so nothing in it reads as a line of its own.
+#[must_use]
+pub fn one_line(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
+
+/// The words `item` can be found by, the first [`MAX_TERMS`] of them.
+///
+/// Its description's first [`MAX_DESCRIBED_TERMS`], so a description can't
+/// crowd out the memory's own words, then its words, why and when it
+/// applies: lowercased and split on anything not a letter or digit, without
+/// the commonest words, each once.
 #[must_use]
 pub fn terms_of(item: &MemoryItem) -> Vec<String> {
     let record = item.record.as_ref();
+    let mut terms = gather(
+        record
+            .and_then(|record| record.description.as_deref())
+            .into_iter(),
+        MAX_DESCRIBED_TERMS,
+    );
     let texts = [
         Some(item.content.as_str()),
         record.and_then(|record| record.why.as_deref()),
         record.and_then(|record| record.how_to_apply.as_deref()),
     ];
-    gather(texts.into_iter().flatten(), MAX_TERMS)
+    for term in gather(texts.into_iter().flatten(), MAX_TERMS) {
+        if terms.len() == MAX_TERMS {
+            break;
+        }
+        if !terms.contains(&term) {
+            terms.push(term);
+        }
+    }
+    terms
 }
 
 /// The words of `texts` a recall finds by, by [`terms_of`]'s rule, at most
@@ -297,12 +350,21 @@ pub fn choose(
     });
     let mut index = Vec::new();
     let mut used = 0;
+    let mut told = false;
     for &(position, entry) in &ordered {
-        let line = crate::prompt::index_line(entry).len() + 1;
+        let described = entry.description.is_some();
+        // The first described line brings what a run is told about them.
+        let told_now = if described && !told {
+            crate::prompt::DESCRIBED_TOLD.len()
+        } else {
+            0
+        };
+        let line = crate::prompt::index_line(entry).len() + 1 + told_now;
         if used + line > index_bytes {
             break;
         }
         used += line;
+        told |= described;
         index.push(position);
     }
     let left_out = ordered.len() - index.len();

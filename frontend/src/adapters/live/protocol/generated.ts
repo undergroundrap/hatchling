@@ -2,9 +2,9 @@
 // generated from hatchling-core by `cargo run -p hatchling-dev -- protocol-schema --write`.
 // Do not edit: regenerate with `npm run protocol:generate`. `npm run protocol:check` fails on drift.
 /** The frontend protocol version this build speaks. */
-export const UI_SCHEMA_VERSION = 41;
+export const UI_SCHEMA_VERSION = 42;
 /** The broker session protocol version the schema was generated at. */
-export const SESSION_PROTOCOL_VERSION = 42;
+export const SESSION_PROTOCOL_VERSION = 43;
 /** The mismatch sentence when this frontend is the newer side. */
 export const INCOMPATIBLE_FRONTEND_NEWER = 'frontend v{frontend} needs broker ≥ v{frontend}; broker is v{backend} — restart the broker to update';
 /** The mismatch sentence when the backend is the newer side. */
@@ -2268,6 +2268,10 @@ export type Kept = {
      */
     readonly content: string;
     /**
+     * What it's about, in one line, as a run described it (v42, #1107).
+     */
+    readonly description?: string | null;
+    /**
      * Whether that day has come: the owner is asked now.
      */
     readonly due?: boolean;
@@ -4464,6 +4468,11 @@ export type SessionRequest = {
      * agent's words.
      */
     readonly content: string;
+    /**
+     * What it's about, in one line, for recall (v43, #1107): a run's
+     * memory index shows it in place of the first words.
+     */
+    readonly description?: string | null;
     /**
      * When it matters: required for `guidance` and `work`.
      */
