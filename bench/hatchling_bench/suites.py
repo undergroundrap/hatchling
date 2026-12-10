@@ -2,7 +2,7 @@
 
 A scored suite is a set of jobs with a name and a version: Core v1 is the
 15 jobs of the `conformance` and `tasks` fixtures, Long v1 the 7 of `long`,
-Memory v1 the 9 of `memory`.
+Memory v1 the 9 of `memory`, and Recall v0, a draft, those of `recall`.
 Each is scored on its own, and a score names its suite and version.
 
 A new suite starts as a draft, version 0, with no pin: it's run on cheap
@@ -48,6 +48,8 @@ SCORED = {
     "long": (1, ("long",), 3),
     # Its draft (v0) ran on cheap and strong models first.
     "memory": (1, ("memory",), 3),
+    # A draft (#1108): run on cheap models before it's pinned.
+    "recall": (0, ("recall",), 3),
 }
 
 # Each published version's fingerprints and number of jobs, as its scores

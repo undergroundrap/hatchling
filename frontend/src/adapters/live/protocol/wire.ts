@@ -2684,6 +2684,12 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             "content": {
                 "type": "string"
             },
+            "description": {
+                "type": [
+                    "string",
+                    "null"
+                ]
+            },
             "due": {
                 "type": "boolean"
             },

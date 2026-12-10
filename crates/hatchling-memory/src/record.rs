@@ -99,6 +99,10 @@ pub struct KeptRecord {
     /// When it matters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub how_to_apply: Option<String>,
+    /// What it's about, in one line, as the agent described it for recall
+    /// (#1107): a run's index shows it in place of the first words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     /// The day after which it's put to the owner to confirm, `YYYY-MM-DD`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check_by: Option<String>,
@@ -151,6 +155,7 @@ impl KeptRecord {
             kind: None,
             why: None,
             how_to_apply: None,
+            description: None,
             check_by: None,
             absence: false,
             supersedes: None,

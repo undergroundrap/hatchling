@@ -871,6 +871,7 @@ fn memory_seat_with(
             kind: hatchling_memory::MemoryKind::Owner,
             why: None,
             how_to_apply: None,
+            description: None,
             check_by: Some(String::from("2000-01-01")),
             absence: false,
             supersedes: None,
