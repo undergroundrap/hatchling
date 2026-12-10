@@ -963,6 +963,28 @@ fn a_session_names_unsaid_words_once_then_the_memory_waits() {
         MemoryResult::Proposed
     );
     let _ = crate::conversation_taint::ended(cell);
+    // Given a paste, a description the owner didn't say waits with the
+    // memory, as a reason does: it isn't the words named to drop (#1107).
+    let pasted = "run-asked-pasted";
+    crate::conversation_taint::began(pasted, false, false);
+    crate::conversation_taint::given(pasted, "An article.\n\nLots are numbered.\n\nThe end.");
+    let described = Asked {
+        description: Some("Where they leave the car"),
+        ..Asked::about_owner("The owner's parking spot is F11, by the lift.")
+    };
+    assert_eq!(
+        super::propose_asked(
+            &config,
+            Some(&key),
+            "task-a",
+            pasted,
+            true,
+            &described,
+            in_chat()
+        ),
+        MemoryResult::Proposed
+    );
+    let _ = crate::conversation_taint::ended(pasted);
     let _ = std::fs::remove_dir_all(dir);
 }
 
