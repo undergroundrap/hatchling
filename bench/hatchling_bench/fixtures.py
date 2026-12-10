@@ -1125,6 +1125,11 @@ from .memory import MEMORY  # noqa: E402
 
 FIXTURES += MEMORY
 
+# The Recall suite's draft: what's kept among hundreds, found (#1108).
+from .recall import RECALL  # noqa: E402
+
+FIXTURES += RECALL
+
 SUITES = sorted({f.suite for f in FIXTURES})
 # Core v1: what a run takes when it names no suite or fixture. Its 15 jobs
 # stay as published; another suite is run by name.
