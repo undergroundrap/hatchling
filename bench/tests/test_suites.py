@@ -20,8 +20,8 @@ from hatchling_bench import trace as tracing  # noqa: E402
 PINNED = suites.PINS
 
 FROZEN = ("{label} changed: its jobs or how they're checked aren't as its published scores were made. "
-          "A published suite is frozen: make this {next}, scored apart, or, if it changes no job, update the "
-          "pin in suites.PINS and say why in the pull request.")
+          "A published suite is frozen: make this {next}, scored apart, or, if it changes no job, add its "
+          "fingerprint to the version's in suites.PINS and say why in the pull request.")
 
 
 class Frozen(unittest.TestCase):
@@ -29,12 +29,12 @@ class Frozen(unittest.TestCase):
         for name, (version, _, _) in suites.SCORED.items():
             if version == 0:
                 # A draft: no fingerprint to hold it to, until it's published as v1.
-                self.assertIsNone(PINNED.get((name, 0), (None,))[0], f"{name} v0 is a draft, never pinned")
+                self.assertEqual(PINNED.get((name, 0), ((),))[0], (), f"{name} v0 is a draft, never pinned")
                 continue
             with self.subTest(suite=name):
                 pinned = PINNED.get((name, version))
                 self.assertIsNotNone(pinned, f"{suites.label(name)} has no pinned fingerprint")
-                self.assertEqual(suites.fingerprint(name), pinned[0],
+                self.assertEqual(suites.fingerprint(name), pinned[0][-1],
                                  FROZEN.format(label=suites.label(name), next=suites.label(name, version + 1)))
                 self.assertEqual(len(suites.jobs(name)), pinned[1], f"{suites.label(name)}'s jobs")
         self.assertEqual(suites.unpinned(suites.SCORED), [])
@@ -179,7 +179,8 @@ def doc(entries, versions=None, model="m", date="2026-12-09T00:00:00Z"):
     d["date"] = date
     if versions is not None:
         d["suites"] = versions
-        d["fingerprints"] = {name: (PINNED.get((name, v)) or ("not pinned",))[0] for name, v in versions.items()}
+        d["fingerprints"] = {name: ((PINNED.get((name, v)) or ((),))[0] or ("not pinned",))[-1]
+                             for name, v in versions.items()}
     d["fixtures"] = entries
     return d
 
@@ -247,6 +248,20 @@ class Scores(unittest.TestCase):
             for name, version in versions.items():
                 self.assertIn((name, version), PINNED, commit)
 
+    def test_a_refactor_adds_a_fingerprint_and_older_results_stay_their_version(self):
+        made_before = doc([entry("conformance.run", 1)], {"core": 1})
+        made_after = doc([entry("conformance.run", 1)], {"core": 1})
+        made_after["fingerprints"]["core"] = "after-a-refactor"
+        old = suites.PINS
+        suites.PINS = dict(old)
+        suites.PINS[("core", 1)] = (old[("core", 1)][0] + ("after-a-refactor",), 15)
+        try:
+            self.assertEqual(list(suites.scores(made_before)), ["Core v1"])
+            self.assertEqual(list(suites.scores(made_after)), ["Core v1"])
+        finally:
+            suites.PINS = old
+        self.assertEqual(list(suites.scores(made_after)), ["Core, not as pinned"])
+
     def test_a_draft_is_v0_scored_apart_and_never_pinned(self):
         old = dict(suites.SCORED)
         suites.SCORED["core"] = (0,) + suites.SCORED["core"][1:]
@@ -280,7 +295,7 @@ class Scores(unittest.TestCase):
         with_pins = dict(PINNED)
         with_pins[("core", 2)] = (PINNED[("core", 1)][0], 16)
         with_pins[("core", 10)] = (PINNED[("core", 1)][0], 17)
-        later["fingerprints"]["core"] = tenth["fingerprints"]["core"] = PINNED[("core", 1)][0]
+        later["fingerprints"]["core"] = tenth["fingerprints"]["core"] = PINNED[("core", 1)][0][-1]
         old, suites.PINS = suites.PINS, with_pins
         try:
             text = suites.history([later, first, tenth])
