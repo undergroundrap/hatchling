@@ -368,6 +368,121 @@ pub fn recalls_of(
     Ok(recalls)
 }
 
+/// The key of what the agent forgot, kept to be restored (WO-068).
+fn forgotten_key() -> String {
+    sealed_blobs::key_of(&[b"forgotten"])
+}
+
+/// How long a memory the agent forgot may be restored: 30 days.
+pub const RESTORE_SECS: u64 = 30 * 86_400;
+
+/// The most forgotten memories kept to be restored, the oldest let go:
+/// all of them, each at its largest, fit one sealed value.
+pub const MAX_FORGOTTEN: usize = 48;
+
+const _: () = assert!(
+    MAX_FORGOTTEN * (hatchling_memory::MAX_ENCODED_ITEM_BYTES + 64)
+        < sealed_blobs::MAX_CHUNKS * hatchling_vault::MAX_SECRET_BYTES
+);
+
+/// A memory the agent forgot (WO-068), sealed beside the items until it's
+/// restored or 30 days pass, and never given to a run.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Forgotten {
+    /// It, as it was kept.
+    pub item: hatchling_memory::MemoryItem,
+    /// When it was forgotten, in Unix seconds.
+    pub at_secs: u64,
+}
+
+/// Those kept, oldest first, without any past [`RESTORE_SECS`] at `now`:
+/// whether any were.
+fn forgotten_now(vault: &SealedVault<'_>, now: u64) -> Result<(Vec<Forgotten>, bool), Failure> {
+    let mut all: Vec<Forgotten> = sealed_blobs::read(vault, &forgotten_key())?.map_or_else(
+        || Ok(Vec::new()),
+        |bytes| serde_json::from_slice(&bytes).map_err(|_| Failure::Corrupt),
+    )?;
+    let before = all.len();
+    all.retain(|forgotten| now < forgotten.at_secs.saturating_add(RESTORE_SECS));
+    let dropped = all.len() != before;
+    Ok((all, dropped))
+}
+
+fn write_forgotten(vault: &SealedVault<'_>, all: &[Forgotten]) -> Result<(), Failure> {
+    let bytes = serde_json::to_vec(all).map_err(|_| Failure::Corrupt)?;
+    sealed_blobs::write(vault, &forgotten_key(), &bytes)
+}
+
+/// Keeps `item`, which the agent forgets at `now`, to be restored
+/// (WO-068): before it's removed, so a forget cut short loses nothing.
+/// Those past [`RESTORE_SECS`] are dropped, and past [`MAX_FORGOTTEN`],
+/// the oldest.
+///
+/// # Errors
+///
+/// When the store can't be opened, read or written.
+pub fn note_forgotten(
+    root: &Path,
+    item: &hatchling_memory::MemoryItem,
+    now: u64,
+) -> Result<(), hatchling_memory::Error> {
+    let sealed = published(root)?;
+    let _held = lock();
+    let vault = sealed.vault().map_err(told)?;
+    let (mut all, _) = forgotten_now(&vault, now).map_err(told)?;
+    all.retain(|forgotten| forgotten.item.id != item.id);
+    all.push(Forgotten {
+        item: item.clone(),
+        at_secs: now,
+    });
+    let over = all.len().saturating_sub(MAX_FORGOTTEN);
+    all.drain(..over);
+    write_forgotten(&vault, &all).map_err(told)
+}
+
+/// What the agent forgot that may still be restored at `now`, oldest
+/// first (WO-068). Those past [`RESTORE_SECS`] are dropped for good.
+///
+/// # Errors
+///
+/// When the store can't be opened, read or written.
+pub fn forgotten(root: &Path, now: u64) -> Result<Vec<Forgotten>, hatchling_memory::Error> {
+    let sealed = published(root)?;
+    let _held = lock();
+    let vault = sealed.vault().map_err(told)?;
+    let (all, dropped) = forgotten_now(&vault, now).map_err(told)?;
+    if dropped {
+        write_forgotten(&vault, &all).map_err(told)?;
+    }
+    Ok(all)
+}
+
+/// Takes the memory `id` the agent forgot out of what may be restored at
+/// `now` (WO-068): it, when it's there.
+///
+/// # Errors
+///
+/// When the store can't be opened, read or written.
+pub fn take_forgotten(
+    root: &Path,
+    id: &MemoryId,
+    now: u64,
+) -> Result<Option<Forgotten>, hatchling_memory::Error> {
+    let sealed = published(root)?;
+    let _held = lock();
+    let vault = sealed.vault().map_err(told)?;
+    let (mut all, dropped) = forgotten_now(&vault, now).map_err(told)?;
+    let taken = all
+        .iter()
+        .position(|forgotten| forgotten.item.id == *id)
+        .map(|at| all.remove(at));
+    if dropped || taken.is_some() {
+        write_forgotten(&vault, &all).map_err(told)?;
+    }
+    Ok(taken)
+}
+
 /// What a migration did: items moved into the sealed store, and plaintext
 /// files left where they were because they weren't an item.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]

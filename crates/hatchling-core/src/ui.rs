@@ -165,7 +165,10 @@ pub use surfaces::{
 /// 40: messages the memory loop passes over (#806): its report's
 /// `elsewhere`, `server` and `reads_all`, and `manage_memory`'s
 /// `set_loop_reads`, answered `loop`.
-pub const UI_SCHEMA_VERSION: u16 = 40;
+/// 41: what the agent forgets (WO-068): a review item's kind `forget`, and
+/// `manage_memory`'s `recently_forgotten`, answered `recently_forgotten`,
+/// and `restore`, answered `restored`.
+pub const UI_SCHEMA_VERSION: u16 = 41;
 
 /// The incompatibility sentence when the frontend is newer than the
 /// backend. `{frontend}` and `{backend}` are replaced by the versions.
@@ -947,6 +950,10 @@ pub enum ReviewKind {
     /// (v29, WO-062): proposed by the memory loop when the memory outgrows
     /// what a run can be shown. Only the owner's choice forgets one.
     Tidy,
+    /// Forget one of the owner's memories (v41, WO-068): asked by the agent
+    /// where the owner's word didn't settle it. Approved, the broker
+    /// forgets it at once, and the owner may restore it for 30 days.
+    Forget,
 }
 
 /// Where a review item stands.
@@ -1759,6 +1766,30 @@ pub enum KeptOp {
     /// How much is kept, where it came from, and how much of it a run can
     /// be shown (v28, WO-062): the memory map. The owner's alone.
     Usage,
+    /// List what the agent forgot in the last 30 days (v41, WO-068), the
+    /// newest first: at the owner's word, or with their approval.
+    RecentlyForgotten,
+    /// Keep one of those again, as it was (v41): the agent is given it
+    /// from the next run, and its words may be kept automatically again.
+    /// The owner's alone.
+    Restore {
+        /// It, as listed.
+        id: String,
+    },
+}
+
+/// A memory the agent forgot (v41, WO-068), which the owner may restore.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ForgottenMemory {
+    /// What restores it.
+    pub id: String,
+    /// Its words, as they were kept.
+    pub content: String,
+    /// When it was forgotten, in Unix seconds.
+    pub forgotten_at: i64,
+    /// The last day it may be restored, in Unix seconds.
+    pub until: i64,
 }
 
 /// The owner's memory, measured (WO-062): what the memory map shows.
@@ -2044,6 +2075,14 @@ pub enum KeptResult {
         /// The owner's memory, measured.
         usage: Box<MemoryUsage>,
     },
+    /// What the agent forgot in the last 30 days (v41, WO-068), the
+    /// newest first, as many as one answer holds.
+    RecentlyForgotten {
+        /// Them.
+        forgotten: Vec<ForgottenMemory>,
+    },
+    /// It's kept again (v41).
+    Restored,
     /// Nothing kept has the id.
     NotFound,
     /// The broker keeps no memory: the operator hasn't given it a place to.
@@ -3406,7 +3445,7 @@ mod tests {
                 &expected,
             );
         }
-        assert_eq!(UI_SCHEMA_VERSION, 40);
+        assert_eq!(UI_SCHEMA_VERSION, 41);
     }
 
     /// A batch card's items on the wire (WO-055, v15): each memory's fields
@@ -5479,6 +5518,43 @@ mod tests {
             &json!({"action": "manage_memory", "op": {
                 "op": "set_loop_reads", "server": "openrouter.ai:443", "on": true
             }}),
+        );
+        // v41 (WO-068): what the agent forgot, and restoring one.
+        pinned(
+            &UiAction::ManageMemory {
+                op: KeptOp::RecentlyForgotten,
+            },
+            &json!({"action": "manage_memory", "op": {"op": "recently_forgotten"}}),
+        );
+        pinned(
+            &UiAction::ManageMemory {
+                op: KeptOp::Restore {
+                    id: s("user/kept-1"),
+                },
+            },
+            &json!({"action": "manage_memory", "op": {"op": "restore", "id": "user/kept-1"}}),
+        );
+        pinned(
+            &UiActionResult::Memory {
+                outcome: KeptResult::RecentlyForgotten {
+                    forgotten: vec![ForgottenMemory {
+                        id: s("user/kept-1"),
+                        content: s("The owner parks in spot B14."),
+                        forgotten_at: 1_795_000_000,
+                        until: 1_797_592_000,
+                    }],
+                },
+            },
+            &json!({"result": "memory", "outcome": {"result": "recently_forgotten", "forgotten": [{
+                "id": "user/kept-1", "content": "The owner parks in spot B14.",
+                "forgotten_at": 1_795_000_000, "until": 1_797_592_000
+            }]}}),
+        );
+        pinned(
+            &UiActionResult::Memory {
+                outcome: KeptResult::Restored,
+            },
+            &json!({"result": "memory", "outcome": {"result": "restored"}}),
         );
         // v24 (WO-059): the owner's memory as one document.
         pinned(

@@ -1610,3 +1610,39 @@ fn what_the_owners_words_dont_say_is_named_as_the_memory_writes_it() {
         );
     }
 }
+
+/// The owner names a memory (WO-068) by one of its numbers or names, or
+/// two of its terms, or half of them when it has fewer: naming, not
+/// stating, and never by words every memory shares.
+#[test]
+fn the_owner_names_a_memory_by_a_name_a_number_or_its_terms() {
+    let parking = "Their parking spot is B14 on level 3.";
+    for (quoted, named) in [
+        ("Please forget my parking spot.", true),
+        ("forget b14", true),
+        ("Forget what I said about level three.", true),
+        ("Forget the one about my parking.", false),
+        ("Please forget that one.", false),
+        ("Forget it.", false),
+        ("Forget everything about their spot on the level.", true),
+        ("", false),
+    ] {
+        assert_eq!(names(quoted, parking), named, "{quoted:?}");
+    }
+    let cat = "Their cat is Biscuit.";
+    assert!(names("forget biscuit", cat));
+    assert!(names("Forget my cat.", cat), "half of two terms");
+    assert!(!names("Forget their name, it is the one.", cat));
+    // "one" alone is no count, as for support.
+    assert!(!names(
+        "Forget one thing.",
+        "They have one car and 2 bikes."
+    ));
+    assert!(names(
+        "Forget the 2 bikes.",
+        "They have one car and 2 bikes."
+    ));
+    // A number alone names it, where its terms wouldn't.
+    assert!(names("forget 4417", "Their locker code is 4417."));
+    assert!(!names("forget 4418", "Their locker code is 4417."));
+}

@@ -120,7 +120,45 @@ pub fn refuse(scheduler: &SchedulerConfig, words: &str) -> std::io::Result<()> {
     kept.digests.push(digest);
     let over = kept.digests.len().saturating_sub(MAX_REFUSED);
     kept.digests.drain(..over);
-    DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
+    write(&dir, &kept)
+}
+
+/// Lifts the owner's refusal of `words` (WO-068): a memory they restored
+/// may be kept automatically again. Whether one was lifted. A file that
+/// doesn't read is left as it is: every memory stays refused.
+///
+/// # Errors
+///
+/// Why it couldn't be lifted: scheduling keeps nothing
+/// ([`std::io::ErrorKind::Unsupported`]), the file doesn't read, or the
+/// write failed.
+pub fn lift(scheduler: &SchedulerConfig, words: &str) -> std::io::Result<bool> {
+    if !scheduler.enabled() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "scheduling is off: there's no refusal to lift",
+        ));
+    }
+    let dir = scheduler.owner_dir();
+    let _held = WRITES.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut kept = read(&dir).ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "the owner's refused memories don't read",
+        )
+    })?;
+    let digest = digest(words);
+    let before = kept.digests.len();
+    kept.digests.retain(|kept| *kept != digest);
+    if kept.digests.len() == before {
+        return Ok(false);
+    }
+    write(&dir, &kept).map(|()| true)
+}
+
+/// Writes `kept` in `dir`, whole beside and put in place.
+fn write(dir: &Path, kept: &Kept) -> std::io::Result<()> {
+    DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
     let next = dir.join(format!("{REFUSED_FILE}.next"));
     OpenOptions::new()
         .create(true)
@@ -128,7 +166,7 @@ pub fn refuse(scheduler: &SchedulerConfig, words: &str) -> std::io::Result<()> {
         .truncate(true)
         .mode(0o600)
         .open(&next)?
-        .write_all(&serde_json::to_vec(&kept)?)?;
+        .write_all(&serde_json::to_vec(kept)?)?;
     std::fs::rename(&next, dir.join(REFUSED_FILE))
 }
 

@@ -947,6 +947,9 @@ fn serve_session(
     // Egress bodies too large for one frame, in transit (see
     // `crate::egress_pages`): one staged request and one answer at most.
     let mut egress_pages = crate::egress_pages::Pages::default();
+    // The memories this session was given, by id, as the broker gave them:
+    // what its run may ask to forget (WO-068).
+    let mut memories_given: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     // The session id is minted per connection; the agent never supplies
     // it. It names the session's output gate scope, forgotten
     // when the session ends, however it ends.
@@ -1134,7 +1137,7 @@ fn serve_session(
                 // received it (WO-048), and says which memories have a
                 // correction waiting for the owner (WO-068).
                 SessionRequest::Memory(op @ MemoryOp::RecallBudgeted { .. }) => {
-                    SessionResponse::Memory(crate::memory_ops::recall_budgeted(
+                    SessionResponse::Memory(crate::memory_ops::recall_budgeted_noting(
                         &config.memory,
                         &principal,
                         &op,
@@ -1144,7 +1147,24 @@ fn serve_session(
                             .as_ref()
                             .map(|scope| scope.ask.as_str()),
                         &crate::memory_keep::waiting_corrections(config, key),
+                        &mut memories_given,
                     )?)
+                }
+                // A forget, of a memory this session was given: at the
+                // owner's word, or waiting for their approval (WO-068).
+                SessionRequest::Memory(MemoryOp::Forget { id }) => {
+                    let from = crate::memory_keep::ProposedIn {
+                        run: run_cell.map(|cell| cell.as_str().to_owned()),
+                        chat: chat_of(config, chat_run),
+                    };
+                    SessionResponse::Memory(crate::memory_forget::forget_asked(
+                        config,
+                        Some(key),
+                        (cell_id.as_str(), chat_run && run_cell.is_some()),
+                        &id,
+                        &from,
+                        &memories_given,
+                    ))
                 }
                 SessionRequest::Memory(op) => {
                     SessionResponse::Memory(crate::memory_ops::handle_memory_op(
@@ -5236,6 +5256,26 @@ mod recall_ask_tests {
         cell: &str,
         ask: &str,
         requests: &[SessionRequest],
+        attended_known: (bool, bool),
+        prepare: &dyn Fn(&mut Config, &MasterKey),
+    ) -> (Vec<SessionResponse>, Vec<(String, String)>) {
+        served_built(
+            dir,
+            cell,
+            ask,
+            &|| requests.to_vec(),
+            attended_known,
+            prepare,
+        )
+    }
+
+    /// [`served_prepared`], its requests built once `prepare` has run: what
+    /// they name may be what it made.
+    fn served_built(
+        dir: &std::path::Path,
+        cell: &str,
+        ask: &str,
+        requests: &dyn Fn() -> Vec<SessionRequest>,
         (attended, known): (bool, bool),
         prepare: &dyn Fn(&mut Config, &MasterKey),
     ) -> (Vec<SessionResponse>, Vec<(String, String)>) {
@@ -5261,6 +5301,7 @@ mod recall_ask_tests {
         });
         let key = MasterKey::generate().unwrap();
         prepare(&mut config, &key);
+        let requests = requests();
         let skills = Skills::default();
         let (agent, broker) = UnixStream::pair().unwrap();
         agent
@@ -5368,6 +5409,86 @@ mod recall_ask_tests {
                     if *waiting_json == [format!(r#"{{"id":"{id}","words":"They live in Bristol now."}}"#)]
             ),
             "{answers:?}"
+        );
+    }
+
+    /// A run forgets, at the owner's word, only a memory its session was
+    /// given (WO-068): asked before its recall gave it, it's refused, and
+    /// nothing is forgotten; after, it's forgotten.
+    #[test]
+    fn a_run_forgets_only_what_its_session_was_given() {
+        let dir = crate::api_auth::tests::scratch("serve-forget");
+        let ask = "Please forget my parking spot.";
+        let kept: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+        let prepare = |config: &mut Config, key: &MasterKey| {
+            config.agent_uid = crate::api_auth::tests::real_uid();
+            config.memory.grants.push(MemoryGrant {
+                scope: String::from("user"),
+                action: MemoryAction::Recall,
+            });
+            let asked =
+                crate::memory_proposal::Asked::about_owner("Their parking spot is B14 on level 3.");
+            let id = match crate::memory_keep::propose_heard(
+                config,
+                Some(key),
+                "task",
+                &asked,
+                crate::memory_keep::ProposedIn {
+                    run: Some(String::from("run-forget")),
+                    chat: Some(String::from("local")),
+                },
+                crate::memory_keep::Heard::Clean,
+            ) {
+                MemoryResult::Kept { id } => Some(id),
+                _ => None,
+            };
+            *kept.lock().unwrap() = id;
+        };
+        let forget = || {
+            SessionRequest::Memory(MemoryOp::Forget {
+                id: kept.lock().unwrap().clone().unwrap_or_default(),
+            })
+        };
+        let recall = SessionRequest::Memory(MemoryOp::RecallBudgeted {
+            tag: String::from(crate::memory_keep::RECALL_TAG),
+            index_bytes: 4096,
+            full_bytes: 4096,
+            query: None,
+            id: None,
+        });
+        let (first, _) = served_built(
+            &dir.0,
+            "run-00000000000000000000000000001112",
+            ask,
+            &|| vec![forget()],
+            (true, true),
+            &prepare,
+        );
+        assert_eq!(
+            first,
+            [SessionResponse::Memory(MemoryResult::Unasked {
+                reason: String::from(crate::memory_forget::NOT_GIVEN)
+            })]
+        );
+        let (then, _) = served_built(
+            &dir.0,
+            "run-00000000000000000000000000002112",
+            ask,
+            &|| vec![recall.clone(), forget(), forget()],
+            (true, true),
+            &prepare,
+        );
+        let _ = std::fs::remove_dir_all(&dir.0);
+        assert!(
+            matches!(
+                then.as_slice(),
+                [
+                    SessionResponse::Memory(MemoryResult::Recalled { index_json, .. }),
+                    SessionResponse::Memory(MemoryResult::Forgotten),
+                    SessionResponse::Memory(MemoryResult::Unasked { reason }),
+                ] if index_json.len() == 1 && reason == crate::memory_forget::NONE_KEPT
+            ),
+            "{then:?}"
         );
     }
 

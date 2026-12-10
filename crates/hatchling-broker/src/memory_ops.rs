@@ -139,7 +139,10 @@ pub fn handle_memory_op(
         // Here, nothing is written.
         // A budgeted recall is answered before the grant check, across
         // the scopes it may recall.
-        MemoryOp::Propose { .. } | MemoryOp::RecallBudgeted { .. } => Ok(MemoryResult::Denied),
+        // A forget, likewise (WO-068: `memory_forget::forget_asked`).
+        MemoryOp::Propose { .. } | MemoryOp::RecallBudgeted { .. } | MemoryOp::Forget { .. } => {
+            Ok(MemoryResult::Denied)
+        }
     }
 }
 
@@ -169,6 +172,30 @@ pub fn recall_budgeted(
     op: &MemoryOp,
     ask: Option<&str>,
     waiting: &[hatchling_memory::WaitingCorrection],
+) -> Result<MemoryResult, Error> {
+    recall_budgeted_noting(
+        config,
+        principal,
+        op,
+        ask,
+        waiting,
+        &mut std::collections::BTreeSet::new(),
+    )
+}
+
+/// [`recall_budgeted`], adding the id of each memory it gives to `given`:
+/// what the run may ask to forget (WO-068).
+///
+/// # Errors
+///
+/// As [`recall_budgeted`].
+pub fn recall_budgeted_noting(
+    config: &MemoryConfig,
+    principal: &MemoryPrincipal,
+    op: &MemoryOp,
+    ask: Option<&str>,
+    waiting: &[hatchling_memory::WaitingCorrection],
+    noted: &mut std::collections::BTreeSet<String>,
 ) -> Result<MemoryResult, Error> {
     let MemoryOp::RecallBudgeted {
         tag,
@@ -245,6 +272,7 @@ pub fn recall_budgeted(
     if let Err(error) = crate::memory_sealed::note_recalled(&config.root, &given, now_secs) {
         tracing::warn!(%error, "when memories were given to a run wasn't noted");
     }
+    noted.extend(given);
     let corrupt = || Error::Memory {
         source: hatchling_memory::Error::Corrupt,
     };
@@ -427,7 +455,8 @@ const fn memory_action(op: &MemoryOp) -> MemoryAction {
         MemoryOp::Remove { .. } => MemoryAction::Remove,
         MemoryOp::ContextAppend { .. } => MemoryAction::ContextAppend,
         MemoryOp::ContextRead { .. } => MemoryAction::ContextRead,
-        MemoryOp::Propose { .. } => MemoryAction::Propose,
+        // Asked as a proposal is: of the owner, or at their word.
+        MemoryOp::Propose { .. } | MemoryOp::Forget { .. } => MemoryAction::Propose,
     }
 }
 
@@ -439,7 +468,9 @@ fn op_scope_str(op: &MemoryOp) -> &str {
         | MemoryOp::RecallByTag { scope, .. }
         | MemoryOp::Remove { scope, .. } => scope,
         MemoryOp::ContextAppend { .. } | MemoryOp::ContextRead { .. } => "session",
-        MemoryOp::Propose { .. } | MemoryOp::RecallBudgeted { .. } => "user",
+        MemoryOp::Propose { .. } | MemoryOp::RecallBudgeted { .. } | MemoryOp::Forget { .. } => {
+            "user"
+        }
     }
 }
 

@@ -70,7 +70,7 @@ export function elsewhereSaid(report: LoopReport): string | null {
         ? `It hasn’t read 1 message. As far as Hatchling knows, you didn’t send it to ${here}, so the memory loop doesn’t either. It’s read once you switch back to where you sent it, or to a model on this computer.`
         : `It hasn’t read ${count} messages. As far as Hatchling knows, you didn’t send them to ${here}, so the memory loop doesn’t either. They’re read once you switch back to where you sent them, or to a model on this computer.`;
 }
-const SAID: Readonly<Record<Exclude<KeptResult['result'], 'listed' | 'forgotten' | 'confirmed' | 'mode' | 'loop' | 'document' | 'would_save' | 'saved' | 'changed_since' | 'not_saved' | 'usage'>, string>> = {
+const SAID: Readonly<Record<Exclude<KeptResult['result'], 'listed' | 'forgotten' | 'confirmed' | 'mode' | 'loop' | 'document' | 'would_save' | 'saved' | 'changed_since' | 'not_saved' | 'usage' | 'recently_forgotten' | 'restored'>, string>> = {
     not_found: 'That was no longer kept.',
     off: 'Hatchling keeps no memory on this install: its configuration doesn’t give it a place (HATCHLING_MEMORY_DIR).',
     failed: 'Hatchling couldn’t change your memory. Its log says why.',
@@ -481,6 +481,8 @@ export class LiveMemory implements MemoryDetailsPort {
             case 'changed_since':
             case 'not_saved':
             case 'usage':
+            case 'recently_forgotten':
+            case 'restored':
                 return UNEXPECTED;
         }
     }

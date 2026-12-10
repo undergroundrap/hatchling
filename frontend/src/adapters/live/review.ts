@@ -20,6 +20,7 @@ const KINDS: Readonly<Record<ReviewKind, string>> = {
     guidance: 'New guidance for how the agent works',
     remember: 'Something to remember about you',
     tidy: 'Memories you might not need',
+    forget: 'Something the agent would forget',
 };
 /** What became of a tidy's memory, as the page says it. */
 const CHOSEN: Readonly<Record<NonNullable<TidyCandidate['choice']>, string>> = {
@@ -53,6 +54,9 @@ const APPROVED = 'Approved. It’s applied the next time that work runs.';
 /** A memory approved: the broker kept it as it was approved. */
 const REMEMBERED_OUTCOME = 'You approved it, so it’s remembered: the agent is given it from now on.';
 const REMEMBERED = 'Approved. It’s remembered.';
+/** A forget approved: the broker forgot it as it was approved (WO-068). */
+const FORGOTTEN_OUTCOME = 'You approved it, so it’s forgotten. You can restore it from Forgotten on this page for 30 days.';
+const FORGOTTEN = 'Approved. It’s forgotten.';
 const REJECTED = 'Rejected. Nothing changes.';
 const GONE = 'That is no longer waiting for you.';
 const DECIDED = 'That was already decided.';
@@ -72,8 +76,8 @@ export function entryOf(item: ReviewItem): ReviewEntry {
         why: item.why,
         date: Number.isNaN(at.getTime()) ? '' : `Proposed ${at.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}`,
         state: item.state,
-        outcome: item.kind === 'remember' && item.state === 'approved' ? REMEMBERED_OUTCOME : OUTCOMES[item.state],
-        atOnce: item.kind === 'remember',
+        outcome: item.state !== 'approved' ? OUTCOMES[item.state] : item.kind === 'remember' ? REMEMBERED_OUTCOME : item.kind === 'forget' ? FORGOTTEN_OUTCOME : OUTCOMES[item.state],
+        atOnce: item.kind === 'remember' || item.kind === 'forget',
         candidates: (item.candidates ?? []).map(tidyOf),
         fields: item.fields ?? [],
     };
@@ -118,7 +122,7 @@ export class LiveReview implements ReviewPort {
         if (outcome.result === 'decided' || outcome.result === 'not_waiting' || outcome.result === 'not_found')
             await this.refresh();
         if (outcome.result === 'decided')
-            return { ok: true, message: approve ? (outcome.item.kind === 'remember' ? REMEMBERED : APPROVED) : REJECTED };
+            return { ok: true, message: approve ? (outcome.item.kind === 'remember' ? REMEMBERED : outcome.item.kind === 'forget' ? FORGOTTEN : APPROVED) : REJECTED };
         return { ok: false, message: this.#says(outcome) };
     }
     async tidy(id: string, forget: readonly number[]): Promise<CommandResult> {

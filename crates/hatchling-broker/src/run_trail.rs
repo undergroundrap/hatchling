@@ -752,7 +752,10 @@ pub fn tool_of(request: &SessionRequest) -> Option<ToolUse> {
         )
         | SessionRequest::Query(QueryOp::Memory { .. }) => ToolUse::MemoryRecall,
         SessionRequest::Memory(
-            MemoryOp::Write { .. } | MemoryOp::Remove { .. } | MemoryOp::ContextAppend { .. },
+            MemoryOp::Write { .. }
+            | MemoryOp::Remove { .. }
+            | MemoryOp::ContextAppend { .. }
+            | MemoryOp::Forget { .. },
         ) => ToolUse::MemoryWrite,
         SessionRequest::Skill(SkillOp::Read { .. } | SkillOp::Invoke { .. }) => ToolUse::Skill,
         SessionRequest::Goals(_) => ToolUse::GoalsWrite,
@@ -867,6 +870,7 @@ const fn memory_ending(result: &MemoryResult) -> Ending {
         MemoryResult::Denied | MemoryResult::Unasked { .. } => Refused,
         MemoryResult::MemoryError => Failed,
         MemoryResult::Kept { .. }
+        | MemoryResult::Forgotten
         | MemoryResult::Stored
         | MemoryResult::Item { .. }
         | MemoryResult::Items { .. }
