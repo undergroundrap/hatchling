@@ -4,8 +4,9 @@
 //! ([`hatchling_core::messages::MemoryOp::Forget`]). The broker forgets it
 //! at once only for the chat's own run, in a conversation that read nothing
 //! from outside and was given no paste, when the owner's last message
-//! names it ([`crate::memory_loop::names`]). Otherwise it waits on the
-//! owner's Memory page, and is forgotten only if they approve.
+//! names it ([`crate::memory_loop::names`]) in one line that quotes no one.
+//! Otherwise it waits on the owner's Memory page, and is forgotten only if
+//! they approve.
 //!
 //! Forgotten either way, it's kept sealed beside the items for 30 days
 //! ([`crate::memory_sealed::note_forgotten`]), never given to a run, so the
@@ -48,6 +49,10 @@ pub enum Waits {
     Pasted,
     /// The owner's last message doesn't name the memory.
     Unnamed,
+    /// The owner's last message is more than one paragraph, or quotes
+    /// someone: words too short to count as a paste may still not be
+    /// theirs.
+    Quoted,
 }
 
 impl Waits {
@@ -59,6 +64,7 @@ impl Waits {
             Self::Outside => "the conversation read from outside",
             Self::Pasted => "the conversation was given a paste",
             Self::Unnamed => "the owner's last message doesn't name it",
+            Self::Quoted => "the owner's last message isn't one line of their own",
         }
     }
 
@@ -78,6 +84,9 @@ impl Waits {
             Self::Unnamed => {
                 "Your last message doesn't name it, so it's forgotten only if you approve it."
             }
+            Self::Quoted => {
+                "Your last message has more than one line or quotes someone, so it's forgotten only if you approve it."
+            }
         }
     }
 }
@@ -96,10 +105,62 @@ pub fn waits(cell: &str, chat: bool, ask: Option<&str>, words: &str) -> Option<W
     if crate::conversation_taint::given_a_paste(cell) {
         return Some(Waits::Pasted);
     }
-    if !ask.is_some_and(|ask| asks_to_forget(ask) && crate::memory_loop::names(ask, words)) {
+    let Some(ask) = ask.filter(|ask| asks_to_forget(ask) && crate::memory_loop::names(ask, words))
+    else {
         return Some(Waits::Unnamed);
+    };
+    if quoted(ask) {
+        return Some(Waits::Quoted);
     }
     None
+}
+
+/// What breaks a message into lines: a newline, a carriage return, and
+/// Unicode's next-line, line and paragraph separators.
+const LINE_BREAKS: [char; 5] = ['\n', '\r', '\u{0085}', '\u{2028}', '\u{2029}'];
+
+/// Words that say someone else's words follow, anywhere in a line.
+const QUOTE_MARKS: [&str; 8] = [
+    "wrote:",
+    "said:",
+    "says:",
+    "schrieb",
+    "a écrit",
+    "escribió",
+    "forwarded message",
+    "original message",
+];
+
+/// A forwarded or replied-to message's header words, when a line starts
+/// with one and a colon.
+const HEADERS: [&str; 8] = ["from", "sent", "date", "subject", "cc", "fwd", "fw", "von"];
+
+/// What starts a quoted line: a reply's `>`, or its full-width form.
+const QUOTE_STARTS: [char; 2] = ['>', '\u{FF1E}'];
+
+/// Whether `ask`, the owner's message, may hold words not theirs, though
+/// it's too short to be a paste: more than one line, a line that quotes
+/// (`>`), one that starts with a forwarded or replied-to message's header,
+/// or one that says someone wrote what follows. A forget is asked in a
+/// line; a note that says to forget something may be anyone's, and its
+/// sender's name can't be told from the owner's own words.
+fn quoted(ask: &str) -> bool {
+    let line = ask.trim();
+    if line.contains(LINE_BREAKS) {
+        return true;
+    }
+    let line = line.to_lowercase();
+    if line.starts_with(QUOTE_STARTS) || QUOTE_MARKS.iter().any(|mark| line.contains(mark)) {
+        return true;
+    }
+    let first = line
+        .split(|c: char| !c.is_alphanumeric())
+        .next()
+        .unwrap_or_default();
+    HEADERS.contains(&first)
+        && line
+            .strip_prefix(first)
+            .is_some_and(|rest| rest.trim_start().starts_with(':'))
 }
 
 /// Words that ask to forget, in the owner's message.
