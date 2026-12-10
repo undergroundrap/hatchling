@@ -1074,10 +1074,10 @@ fn retire(
     now_secs: u64,
     as_read: Option<&hatchling_memory::MemoryItem>,
 ) -> bool {
-    let read = match as_read {
-        Some(item) => Some(item.clone()).filter(|item| item.id.as_str() == replaced.id),
-        None => recalled_kept(store, principal, &replaced.id, now_secs),
-    };
+    let read = as_read.map_or_else(
+        || recalled_kept(store, principal, &replaced.id, now_secs),
+        |item| Some(item.clone()).filter(|item| item.id.as_str() == replaced.id),
+    );
     let Some(old) = read.filter(|old| old.content == replaced.content) else {
         return false;
     };
