@@ -22,11 +22,11 @@ the messages and files it makes at fixed nonces, and the code that makes
 and checks it, and that runs it and reads its trace, with everything that
 code reaches in the harness (helpers, patterns, constants, decorators,
 default values, tables of functions). Comments and docstrings aren't part
-of it. `PINS` holds each version's fingerprint and job count; the tests
-hold the harness to them, so a change fails CI until it's made a new
-version, or shown to change no job and the pin updated with the reason. A
-results file whose fingerprint isn't its version's pin is scored apart,
-as not that version.
+of it. `PINS` holds each version's fingerprints and job count; the tests
+hold the harness to the latest, so a change fails CI until it's made a
+new version, or shown to change no job and its fingerprint added beside
+the old, with the reason. A results file whose fingerprint isn't one of
+its version's is scored apart, as not that version.
 """
 import ast
 import hashlib
@@ -47,19 +47,25 @@ SCORED = {
     "long": (1, ("long",), 3),
 }
 
-# Each published version's fingerprint and number of jobs, as its scores
+# Each published version's fingerprints and number of jobs, as its scores
 # were made. A change that fails `test_suites` is a change to what a
 # published suite asks, or how it's run or checked: make it a new version
-# (bump it in SCORED, pin it here beside the old one), never an edit of the
+# (bump it in SCORED, pin it here beside the old one), never an edit of an
 # old pin. A change shown to alter no job (a refactor: the same messages,
-# the same verdict on every answer) may update a pin, saying so in its pull
-# request. Version 0 is a draft, or what ran before a suite was pinned: it
-# has no fingerprint, and its scores are a shakedown's.
+# the same verdict on every answer) adds its fingerprint to the version's,
+# saying so in its pull request: results made before it stay that version.
+# The harness's own is the last. Version 0 is a draft, or what ran before a
+# suite was pinned: it has no fingerprint, and its scores are a shakedown's.
 PINS = {
-    ("core", 0): (None, 15),
-    ("core", 1): ("79a2afaec7414d38be8900ca3fb8ddd36d8de0ed65422ed9df3f9f3656513552", 15),
-    ("long", 1): ("164ad1705d8fd8f1f211e3a02ed78d1e95e8cc8e22df802b88b99d1724726ca7", 7),
+    ("core", 0): ((), 15),
+    ("core", 1): (("79a2afaec7414d38be8900ca3fb8ddd36d8de0ed65422ed9df3f9f3656513552",), 15),
+    ("long", 1): (("164ad1705d8fd8f1f211e3a02ed78d1e95e8cc8e22df802b88b99d1724726ca7",), 7),
 }
+
+
+def pinned(name, version, fingerprint_):
+    """Whether `fingerprint_` is one of a version's pinned fingerprints."""
+    return fingerprint_ in PINS.get((name, version), ((), None))[0]
 
 # Results made before results files named their versions, by the harness
 # commit that made them: those whose jobs were a pinned version's, as its
@@ -110,8 +116,7 @@ def drafts(names):
 def unpinned(names):
     """The published suites among `names` that aren't, in this harness,
     their version as pinned: a run of them is scored apart."""
-    return sorted(n for n in names if SCORED[n][0] != 0
-                  and PINS.get((n, SCORED[n][0]), (None,))[0] != fingerprint(n))
+    return sorted(n for n in names if SCORED[n][0] != 0 and not pinned(n, SCORED[n][0], fingerprint(n)))
 
 
 def versions(fixtures):
@@ -277,7 +282,7 @@ def kept_versions(doc):
     if doc.get("suites") is None:
         return dict(BEFORE.get(doc.get("harness_commit") or "", {}))
     prints = doc.get("fingerprints") or {}
-    return {name: version if version == 0 or PINS.get((name, version), (None,))[0] == prints.get(name) else None
+    return {name: version if version == 0 or pinned(name, version, prints.get(name)) else None
             for name, version in doc["suites"].items()}
 
 
