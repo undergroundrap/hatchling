@@ -5477,14 +5477,18 @@ mod recall_ask_tests {
                 reason: String::from(crate::memory_forget::NOT_GIVEN)
             })]
         );
+        // The chat's run, in a conversation that read nothing from outside.
+        let run = "run-00000000000000000000000000002112";
+        crate::conversation_taint::began(run, false, false);
         let (then, _) = served_built(
             &dir.0,
-            "run-00000000000000000000000000002112",
+            run,
             ask,
             &|| vec![recall(), forget(), forget()],
             (true, true),
             &prepare,
         );
+        let _ = crate::conversation_taint::ended(run);
         let _ = std::fs::remove_dir_all(&dir.0);
         assert!(
             matches!(
