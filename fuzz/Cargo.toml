@@ -12,8 +12,12 @@ license = "AGPL-3.0-or-later"
 [package.metadata]
 cargo-fuzz = true
 
+# CI builds it with the workspace's own Cargo.lock copied in, so the
+# targets fuzz the versions Hatchling ships; only what fuzzing adds is
+# resolved anew, and libfuzzer-sys is pinned.
 [dependencies]
-libfuzzer-sys = "0.4.13"
+base64 = "0.22"
+libfuzzer-sys = "=0.4.13"
 serde = "1"
 serde_json = "1"
 zeroize = "1"
@@ -83,6 +87,13 @@ bench = false
 [[bin]]
 name = "held_secret"
 path = "fuzz_targets/held_secret.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "strict_json"
+path = "fuzz_targets/strict_json.rs"
 test = false
 doc = false
 bench = false

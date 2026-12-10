@@ -116,9 +116,10 @@ the kill floor. Report missed, timed out and unviable counts separately.
 ## Fuzzing
 
 Every parser of what comes from outside has a fuzz target in `fuzz/`
-(WO-050): the egress request policy, the session's messages and frames, a
-model's chat-completions reply, a skill's manifest, the trust-roots file, a
-web page read as text, and the output gate's held-secret matcher. Each
+(WO-050): the egress request policy, the strict JSON every frame from a
+cell passes, the session's messages and frames, a model's chat-completions
+reply, a skill's manifest, the trust-roots file, a web page read as text,
+and the output gate's held-secret matcher. Each
 target checks properties, not only that nothing panics: a round trip, two
 readings agreeing, a bound held. Its doc comment says which.
 
@@ -137,7 +138,14 @@ cargo fuzz run --fuzz-dir . egress_policy corpus/egress_policy seeds/egress_poli
 
 `seeds/` holds each target's starting inputs, taken from the crates' own
 tests, and is kept in the repo. `corpus/` is what a run found reaching new
-code: kept between CI runs on main, never committed.
+code: kept between CI runs on main, never committed. Now and then, shrink
+it to what still adds coverage (`cargo fuzz cmin`), since a run's 60
+seconds include reading it.
+
+CI copies the workspace's `Cargo.lock` into `fuzz/` before building, so the
+targets fuzz the versions Hatchling ships. Locally, do the same. The
+helpers the targets share (`fuzz/src/lib.rs`) have unit tests: `cargo test
+--lib` in `fuzz/`.
 
 To add a target: write `fuzz/fuzz_targets/<name>.rs`, add its `[[bin]]` to
 `fuzz/Cargo.toml`, put a few inputs in `seeds/<name>/`, and add it to the

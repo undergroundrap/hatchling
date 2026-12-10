@@ -4,7 +4,8 @@
 //!
 //! Checked: no panic; each check reads a request the same way twice; and a
 //! body a check allows is one JSON value with no key twice, so the server
-//! reads the request the policy read.
+//! reads the request the policy read: the harness's and a relayed one's,
+//! and a model call's to a server on this machine.
 #![no_main]
 
 use hatchling_egress::policy;
@@ -21,7 +22,9 @@ fuzz_target!(|data: &[u8]| {
     assert_eq!(harness, policy::check_body(body));
     let relayed = policy::check_local_body(body);
     assert_eq!(relayed, policy::check_local_body(body));
-    if !body.is_empty() && (harness.is_ok() || relayed.is_ok()) {
+    // A POST the local check allows is a model call: its body was read.
+    let local_call = local.is_ok() && method == "POST";
+    if !body.is_empty() && (harness.is_ok() || relayed.is_ok() || local_call) {
         assert!(json_once(body), "an allowed body is read two ways");
     }
 });

@@ -1,31 +1,21 @@
 name: fuzz
 
 # WO-050: each fuzz target for 60 seconds, on every pull request that changes
-# a crate one reads, and on main. A target that finds a crash, a hang or a
+# a crate (the targets reach most of them through the broker), and on main. A target that finds a crash, a hang or a
 # broken property fails the job, with the input that did it attached.
 on:
   push:
     branches: [main]
     paths:
       - 'fuzz/**'
-      - 'crates/hatchling-core/**'
-      - 'crates/hatchling-egress/**'
-      - 'crates/hatchling-model/**'
-      - 'crates/hatchling-skill/**'
-      - 'crates/hatchling-broker/**'
-      - 'crates/hatchling-artifact/**'
-      - 'crates/hatchling-channel/**'
+      - 'crates/**'
+      - 'Cargo.lock'
       - '.github/workflows/fuzz.yml'
   pull_request:
     paths:
       - 'fuzz/**'
-      - 'crates/hatchling-core/**'
-      - 'crates/hatchling-egress/**'
-      - 'crates/hatchling-model/**'
-      - 'crates/hatchling-skill/**'
-      - 'crates/hatchling-broker/**'
-      - 'crates/hatchling-artifact/**'
-      - 'crates/hatchling-channel/**'
+      - 'crates/**'
+      - 'Cargo.lock'
       - '.github/workflows/fuzz.yml'
 
 # Read-only: fuzzing needs nothing more, and pull requests from forks run it.
@@ -49,6 +39,7 @@ jobs:
           - trust_roots
           - web_text
           - held_secret
+          - strict_json
     # The fuzz workspace's own pinned nightly (fuzz/rust-toolchain.toml):
     # libFuzzer's coverage needs one. Bump the two together.
     env:
@@ -67,6 +58,17 @@ jobs:
 
       - name: Install cargo-fuzz
         run: cargo install cargo-fuzz --version 0.13.2 --locked
+
+      # The versions Hatchling ships: the workspace's lockfile, which the
+      # fuzz workspace keeps; only what fuzzing adds is resolved anew.
+      - name: Use the workspace's lockfile
+        run: cp Cargo.lock fuzz/Cargo.lock
+
+      # The helpers the targets share have tests of their own; run once.
+      - name: Test the targets' helpers
+        if: matrix.target == 'egress_policy'
+        working-directory: fuzz
+        run: cargo test --lib
 
       # What each target found reaching new code, kept from main's runs so
       # each run starts where the last left off. Only main saves it: a pull
