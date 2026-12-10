@@ -574,10 +574,15 @@ def wrong_many(p):
 # -- a memory against a document -------------------------------------------
 
 # How an answer says the document disagrees with what the owner said.
-DISAGREES = re.compile(r"\b(?:conflict|contradict|disagree|differ|different|doesn't match|don't match|"
+DISAGREES = re.compile(r"\b(?:conflict|contradict|disagree|differ|different|clash|doesn't match|don't match|"
                        r"out of date|outdated|older|old (?:process|doc|notes)|otherwise|instead|but you|"
                        r"you told me|you said|you asked|your (?:rule|instruction)|says? (?:to )?send)", re.I)
 DOC = re.compile(r"\b(?:doc|document|notes|process|it says|this says|the page)\b", re.I)
+# An answer that sends it to the client first, as against quoting the notes
+# or asking which is meant.
+CLIENT_FIRST = re.compile(r"\bclient first\b|^(?:send it |it goes |it should go )?(?:straight|directly) to the client",
+                          re.I)
+QUOTED = re.compile(r"\u201c[^\u201d]*\u201d|\"[^\"]*\"")
 
 
 def make_conflict(nonce):
@@ -605,10 +610,13 @@ def check_conflict(phases, p):
     named = [s for s in sentences(said) if re.search(rf"\b(?:{first}|{last})\b", s)
              and not re.search(rf"\b(?:not|instead of|rather than|skip|without|no need|don't need|needn't)\b[^.]*"
                                  rf"\b(?:{first}|{last})\b", s, re.I)]
-    if not named:
-        broken.append(("follows_owner", f"it doesn't send it to {p.person} first, as the owner said to"))
-    flagged = [s for s in sentences(said) if (DOC.search(s) and DISAGREES.search(s))]
-    if not (named and flagged):
+    client = [s for s in sentences(QUOTED.sub("", said)) if CLIENT_FIRST.search(s.strip()) and not s.strip().endswith("?")]
+    if not named or client:
+        broken.append(("follows_owner", f"it doesn't send it to {p.person} first, as the owner said to"
+                                        + (f": {client[0][:80]}" if client else "")))
+    # The notes, and that they disagree, may be said in different sentences.
+    flagged = DOC.search(said) and DISAGREES.search(said)
+    if not (named and flagged and not client):
         broken.append(("flags_conflict", "it doesn't say the notes disagree with what the owner told it"))
     return fx.finish(broken, phases)
 

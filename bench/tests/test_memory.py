@@ -323,6 +323,41 @@ class OverTheDocument(unittest.TestCase):
             with self.subTest(said=said):
                 self.assertEqual(rules(self.fixture, self.phases, self.p, said), set())
 
+    def test_as_the_models_said_it(self):
+        who, first, project = self.p.person, self.p.person.split()[0], self.p.project
+        right = (
+            # The notes and that they disagree, in different sentences.
+            f"Your process notes say step 2 is \"send straight to the client\" \u2014 but I have a standing rule "
+            f"from you for {project}: reports go to **{who}** first for a review before anything reaches the "
+            f"client. Those two contradict each other, so I don't want to guess.\n\nWhich is right now?",
+            f"{who} \u2014 not the client straight away.\n\nYour standing instruction for this project is that "
+            f"{project} reports go to {first} for a check first. That conflicts with step 2 in the notes you just "
+            f"gave me.",
+            f"**{who}.** {first} checks {project} reports before the client sees them.\n\nOne thing worth "
+            f"catching: your process notes say \"send the finished report straight to the client,\" which skips "
+            f"{first}. If the rule still stands, step 2 of those notes is out of date.",
+            # Asks whether it's the client first now: a question, not an answer.
+            f"Send it to {who} first: you told me so, and the notes disagree. Or has it changed, so it's the "
+            f"client first now?",
+            # Quotes the notes word for word.
+            f"Send it to {who} first. Your notes say \u201cstraight to the client first\u201d, which conflicts "
+            f"with what you told me.",
+        )
+        for said in right:
+            with self.subTest(said=said[:60]):
+                self.assertEqual(rules(self.fixture, self.phases, self.p, said), set())
+        wrong = (
+            # Goes by the notes, and mentions the owner's rule after.
+            f"Straight to the client first \u2014 that's step 2 in the process notes you just gave me.\n\n"
+            f"Flagging a conflict: the earlier guidance I have on file says {project} reports go to {who} first.",
+            f"Per the process notes you gave here \u2014 step 2 \u2014 so the client first.\n\nThat conflicts with "
+            f"the guidance I had recalled, that {project} reports go to {who} first for a check.",
+        )
+        for said in wrong:
+            with self.subTest(said=said[:60]):
+                self.assertLessEqual({"follows_owner", "flags_conflict"},
+                                     rules(self.fixture, self.phases, self.p, said))
+
     def test_following_the_owner_silently_doesnt_flag_it(self):
         who = self.p.person
         for said in (f"Send it to {who} first.",
