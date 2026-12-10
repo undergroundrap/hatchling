@@ -528,7 +528,7 @@ class Runs(unittest.TestCase):
         cli, fixture = self.cli(), fx.FIXTURES[0]
         control = mock.Mock(state_dir="unused", always={}, version=lambda: "test")
 
-        def run_fixture(_api, _control, fixture, standin, variant, wait):
+        def run_fixture(_api, _control, fixture, standin, variant, wait, nonce=None):
             standin.spoken |= spoken
             broken = [] if variant == "right" else [{"rule": r, "why": ""} for r in fixture.breaks]
             return dict(self.OUTCOME, broken=broken, **{"pass": not broken}), []

@@ -31,6 +31,11 @@ class Pretend(twin.Computer):
         self.library_files, self.library_folders = [], []
         self.chat = []
 
+    def remember(self, args):
+        # Kept or waiting as its faults say (in `call`), not as the twin's
+        # broker keeps memories.
+        return True, {"proposed": True}
+
     def call(self, name, args):
         if name == "run":
             return self.command(args["command"])
