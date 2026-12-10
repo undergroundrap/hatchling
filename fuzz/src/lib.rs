@@ -91,9 +91,44 @@ pub fn lines<const N: usize>(data: &[u8]) -> ([String; N], &[u8]) {
     (parts, rest)
 }
 
+/// The most a frames input is (`-max_len` in the fuzz workflow): one frame
+/// at its bound, its prefix and a little over.
+pub const MAX_SENT_BYTES: usize = 70_000;
+
+/// `data` sent whole from the one thread, then closed, and the end it's
+/// read from, or none when the socket pair can't hold it without blocking.
+///
+/// A thread per input to write it left that thread's thread-locals for the
+/// leak check to find, after a scoped join returned (#1124).
+#[must_use]
+pub fn sent_whole(data: &[u8]) -> Option<std::os::unix::net::UnixStream> {
+    use std::io::Write as _;
+    let (sender, reader) = std::os::unix::net::UnixStream::pair().ok()?;
+    sender.set_nonblocking(true).ok()?;
+    (&sender).write_all(data).ok()?;
+    sender.shutdown(std::net::Shutdown::Write).ok()?;
+    Some(reader)
+}
+
 #[cfg(test)]
 mod tests {
+    use std::io::Read as _;
+
     use super::*;
+
+    /// The longest input the frames target is given goes whole, so none is
+    /// passed over for not fitting.
+    #[test]
+    fn the_longest_frames_input_is_sent_whole() {
+        let data: Vec<u8> = (0..MAX_SENT_BYTES)
+            .map(|n| u8::try_from(n % 251).unwrap())
+            .collect();
+        let reader = sent_whole(&data).expect("held without blocking");
+        let mut read = Vec::new();
+        (&reader).read_to_end(&mut read).unwrap();
+        assert_eq!(read, data);
+        assert!(sent_whole(&[]).is_some());
+    }
 
     #[test]
     fn a_key_twice_anywhere_is_refused() {
