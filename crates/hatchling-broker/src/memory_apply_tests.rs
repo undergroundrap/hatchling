@@ -513,7 +513,7 @@ fn a_correction_naming_the_memory_that_says_it_retires_nothing() {
     };
     let mut proposal = crate::memory_proposal::check(&asked, now()).unwrap();
     proposal.supersedes = Some(crate::memory_proposal::Replaced {
-        id: bath.clone(),
+        id: bath,
         content: String::from(words),
     });
     let record = KeptRecord::automatic(Some(String::from("run-loop")), None, now());
