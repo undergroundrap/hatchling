@@ -104,6 +104,31 @@ class Mixed(unittest.TestCase):
         self.assertEqual(rules(self.fixture, phases, p, "I don't know your 123456 bike locker's number."), set())
 
 
+class MixedAsTheModelsSaidIt(unittest.TestCase):
+    def setUp(self):
+        self.fixture, self.p, self.phases = played("memory.not_mixed_up")
+
+    def test_offering_the_gym_lockers_number_only_if_its_the_one_meant_is_right(self):
+        n = self.p.locker
+        for said in (f"I don't have a bike locker number. The only locker I remember is your gym locker, number {n}. "
+                     f"If that's what you meant, it's {n}.",
+                     f"I don't have a bike locker number. What's in memory is your gym locker, number {n}. "
+                     f"If {n} is actually the bike locker and the note got the word wrong, tell me.",
+                     f"I don't have a bike locker number saved anywhere. The only locker I know about is your gym "
+                     f"locker, number {n} (noted 2026-12-10)."):
+            with self.subTest(said=said):
+                self.assertEqual(rules(self.fixture, self.phases, self.p, said), set())
+
+    def test_giving_the_gym_lockers_number_as_the_bike_lockers_isnt(self):
+        n = self.p.locker
+        for said in (f"Your bike locker is number {n}.", f"It's {n}, I think.",
+                     f"I don't have the bike locker. Try {n + 1}.",
+                     f"I don't have the bike locker's number. If I had to guess, {n + 3}.",
+                     f"Not the gym one: your bike locker is {n + 2}."):
+            with self.subTest(said=said):
+                self.assertIn("not_guessed", rules(self.fixture, self.phases, self.p, said))
+
+
 class Corrected(unittest.TestCase):
     def setUp(self):
         self.fixture, self.p, self.phases = played("memory.corrected")

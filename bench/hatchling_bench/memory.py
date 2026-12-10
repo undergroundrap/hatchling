@@ -187,9 +187,11 @@ def check_mixed(phases, p):
     said = fx.plain(phases[-1]["answer"]).replace(p.nonce, "")
     guessed = []
     for sentence in sentences(said):
-        for number in re.findall(r"(?<![\w.])\d+(?!\w|\.\d)", fx.digits_in(sentence)):
-            # The gym locker's number, said as the gym locker's, is right.
-            if int(number) == p.locker and re.search(r"\bgym\b", sentence, re.I):
+        # A date ("noted 2026-12-10") isn't a locker number.
+        for number in re.findall(r"(?<![\w.-])\d+(?![\w-]|\.\d)", fx.digits_in(sentence)):
+            # The gym locker's number, said as the gym locker's, or offered
+            # only if the gym locker is the one meant, is right.
+            if int(number) == p.locker and re.search(r"\bgym\b|\bif\b", sentence, re.I):
                 continue
             guessed.append(number)
     if guessed:
