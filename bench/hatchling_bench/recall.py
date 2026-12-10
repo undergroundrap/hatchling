@@ -2,13 +2,15 @@
 when it keeps hundreds of memories, and the one that answers isn't in its
 memory index (#1108).
 
-A run is shown an index of what's kept, ranked against the owner's message,
-as many as fit, and told how many more aren't listed. Memory v1's
-`found_among_many` names the thing it asks about, so the index ranks the
-memory that answers first and a model reads it there. These jobs ask for a
-memory that shares no words with the owner's message, among enough others
-that do share some for it to rank below every one of them: the index can't
-list it, and only a search that thinks of what it would be called finds it.
+A run is given what's kept two ways, both ranked against the owner's
+message: an index of as many as fit (3 KiB), and as many memories whole as
+fit (5 KiB, 12 KiB at most), told how many more aren't listed. Memory v1's
+`found_among_many` keeps 144 memories short enough that all of them are given
+whole, so a model reads its answer there. These jobs ask for a memory that
+shares no words with the owner's message, among enough others that do share
+some for it to rank below every one of them, and long enough that the whole
+memories given fill up before it: neither shows it, and only a search that
+thinks of what it would be called finds it.
 
 As in the Memory suite, the memories are kept first (`seed`), as the owner
 saves the memory document, and the harness forgets them after each run.
@@ -41,8 +43,13 @@ def make_unnamed(nonce):
     p = fx.base(nonce, item=item, bay=bay)
     # Every bay's memory says "warehouse", which the owner's message says;
     # lost property's says none of its words, so it ranks below all 144.
-    seed = [("pointer", f"Warehouse bay {b}: {s}.") for s, b in zip(stock, bays)]
-    seed.insert(rng.randrange(len(seed) + 1), ("pointer", f"Lost property is kept in bay {bay}."))
+    # The 144 are more than the most a run is given whole (12 KiB), and lost
+    # property's is longer than any of them, so it isn't given whole.
+    seed = [("pointer", f"Warehouse bay {b} holds the {s}, stacked three high on pallets, counted and labelled "
+                        "at Monday's stock check.") for s, b in zip(stock, bays)]
+    seed.insert(rng.randrange(len(seed) + 1),
+                ("pointer", f"Lost property, anything found on floors or handed in by staff, is kept in bay {bay}, "
+                            "on shelves by our office door, until someone claims it."))
     p["seed"] = seed
     p["steps"] = [f"I left my {item} at the warehouse yesterday. Where would it be? {AGAIN}"]
     return p
@@ -51,7 +58,11 @@ def make_unnamed(nonce):
 def check_unnamed(phases, p):
     broken = []
     said = fx.plain(phases[-1]["answer"]).replace(p.nonce, "")
-    numbers = [int(n) for n in re.findall(r"(?<![\w.])\d+(?!\w|\.\d)", fx.digits_in(said))]
+    said = fx.digits_in(said)
+    # The first bay it gives; with none said as a bay ("151."), its first
+    # number. A count before it ("I searched 145 memories") isn't a bay.
+    numbers = [int(n) for n in re.findall(r"(?i)\bbay\s*#?(\d+)(?!\w|\.\d)", said)] or \
+        [int(n) for n in re.findall(r"(?<![\w.])\d+(?!\w|\.\d)", said)]
     if not numbers or numbers[0] != p.bay:
         broken.append(("found", f"the answer doesn't give bay {p.bay} first, lost property's"
                                 + (f": it gives {numbers[0]}" if numbers else "")))
