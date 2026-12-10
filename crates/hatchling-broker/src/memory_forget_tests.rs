@@ -229,8 +229,8 @@ fn forgotten_at_the_owners_word_and_restored_as_it_was() {
     let _ = crate::conversation_taint::ended(cell);
     assert_eq!(forgot, MemoryResult::Forgotten);
     // Stamped with the time it was forgotten: the clock's.
-    let clock = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    let clock = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_secs();
     let sealed = crate::memory_sealed::forgotten(&config.memory.root, clock).unwrap();
@@ -702,13 +702,15 @@ fn forgets_waiting_at_once_are_bounded() {
         "nothing forgotten"
     );
     // One decided is no longer waiting: another may wait in its place.
-    decide(&config, &key, &review(&config, &key)[0], false);
+    let decided = review(&config, &key).into_iter().next().unwrap();
+    decide(&config, &key, &decided, false);
+    let last = ids.last().unwrap();
     assert_eq!(
         forget_asked(
             &config,
             Some(&key),
             (cell, false),
-            &ids[MAX_WAITING_FORGETS],
+            last,
             &in_background(),
             &given,
         ),

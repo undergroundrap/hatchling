@@ -1318,9 +1318,8 @@ mod tests {
             store.restore(&p, &at("over-words", "x".repeat(MAX_CONTENT_BYTES + 1))),
             Err(Error::ContentTooLarge { .. })
         ));
-        let encoded = |item: &MemoryItem| {
-            crate::item::reply_encoded_len(&serde_json::to_vec(item).unwrap()).unwrap()
-        };
+        let encoded =
+            |item: &MemoryItem| reply_encoded_len(&serde_json::to_vec(item).unwrap()).unwrap();
         let spare = MAX_ENCODED_ITEM_BYTES - encoded(&at("full-code", String::new()));
         let content = format!("{}{}", "\"".repeat(spare / 4), "a".repeat(spare % 4));
         let exact = at("full-code", content.clone());

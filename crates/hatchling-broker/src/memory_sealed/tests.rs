@@ -561,8 +561,8 @@ fn what_the_agent_forgot_is_kept_sealed_for_30_days() {
         // Under its own key in the sealed store.
         let sealed = published(&root).unwrap();
         let vault = sealed.vault().unwrap();
-        let key = crate::sealed_blobs::key_of(&[b"forgotten"]);
-        assert!(crate::sealed_blobs::read(&vault, &key).unwrap().is_some());
+        let key = sealed_blobs::key_of(&[b"forgotten"]);
+        assert!(sealed_blobs::read(&vault, &key).unwrap().is_some());
     }
     assert!(store.remove(&me, &MemoryScope::User, &first.id).unwrap());
     for (path, bytes) in every_file(&root) {
