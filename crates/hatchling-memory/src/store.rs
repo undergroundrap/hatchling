@@ -1106,7 +1106,7 @@ mod tests {
                 },
             )
             .unwrap();
-        assert_eq!(recalled.items.len() + recalled.index.len(), 1);
+        assert_eq!(recalled.index.len(), 1, "still named in the index");
         assert!(
             store
                 .recall(&p, &MemoryScope::User, &id, 5)
