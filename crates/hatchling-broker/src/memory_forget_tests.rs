@@ -753,7 +753,7 @@ fn a_memory_the_store_failed_on_is_forgotten_only_if_its_gone() {
                 crate::memory_keep::handle_kept_op(
                     &config,
                     &KeptOp::Restore {
-                        id: listed[0].id.clone()
+                        id: listed.first().unwrap().id.clone()
                     }
                 ),
                 KeptResult::Restored
