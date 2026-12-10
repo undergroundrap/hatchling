@@ -22,8 +22,7 @@ use crate::memory_keep::MAX_PROPOSAL_BYTES;
 /// The longest a reason, or when one applies, is, in bytes.
 pub const MAX_REASON_BYTES: usize = 500;
 
-/// The longest a memory's description is, in bytes (#1107).
-pub const MAX_DESCRIPTION_BYTES: usize = 160;
+pub use hatchling_memory::recall_index::MAX_DESCRIPTION_BYTES;
 
 /// Seconds in a day.
 const DAY_SECS: u64 = 86_400;
@@ -283,7 +282,9 @@ fn reason(given: Option<&str>, name: &str) -> Result<Option<String>, Unfit> {
 }
 
 /// A description given, trimmed, or none when it's empty: one line, with
-/// no control characters or line separators, within its bound (#1107).
+/// no control characters, line separators or invisible formatting, within
+/// its bound (#1107). Formatting such as a right-to-left override would
+/// show the owner its words in another order than a run reads them.
 fn described(given: Option<&str>) -> Result<Option<String>, Unfit> {
     let Some(text) = given.map(str::trim).filter(|text| !text.is_empty()) else {
         return Ok(None);
@@ -291,7 +292,7 @@ fn described(given: Option<&str>) -> Result<Option<String>, Unfit> {
     if text.len() <= MAX_DESCRIPTION_BYTES
         && !text
             .chars()
-            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') || invisible_format(c))
     {
         Ok(Some(text.to_owned()))
     } else {
@@ -299,6 +300,25 @@ fn described(given: Option<&str>) -> Result<Option<String>, Unfit> {
             "description is one line of at most {MAX_DESCRIPTION_BYTES} bytes"
         )))
     }
+}
+
+/// Whether `c` is one of the invisible formatting characters: the soft
+/// hyphen, the Arabic letter mark, the Mongolian vowel separator, the
+/// zero-width and directional marks, the bidirectional embeddings,
+/// overrides and isolates, the word joiner and invisible operators, and the
+/// byte order mark.
+fn invisible_format(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{061C}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206F}'
+            | '\u{FEFF}'
+    )
 }
 
 /// The day number since 1970-01-01 of `raw`, when it's a real calendar
@@ -582,9 +602,17 @@ mod tests {
             String::from("NAS\u{2028}backups"),
             String::from("NAS\u{2029}backups"),
             String::from("NAS\tbackups"),
+            // Shown reordered, or with words hidden, to the owner.
+            String::from("NAS \u{202E}spukcab"),
+            String::from("NAS\u{2066}backups\u{2069}"),
+            String::from("NAS\u{200B}backups"),
+            String::from("NAS\u{00AD}backups"),
+            String::from("\u{FEFF}NAS backups"),
         ] {
             assert_eq!(with(&unfit), refused, "{unfit:?}");
         }
+        // Words in any script are its words.
+        assert!(with("النسخ الاحتياطي").is_ok());
         assert_eq!(
             with("Dentist next Thursday"),
             Err(Unfit::Dated(String::from("next thursday")))

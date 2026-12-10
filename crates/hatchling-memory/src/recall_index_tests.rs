@@ -383,6 +383,40 @@ fn a_description_is_searched_and_shown_in_place_of_the_first_words() {
     let entries = [other, entry];
     let found = choose(&entries, &query_terms("the NAS"), 10_000, 0);
     assert_eq!(found.index.first(), Some(&1));
+    // A description gives at most its share of the terms: the memory's
+    // own words are still found by.
+    let stuffed: String = (0..40).map(|n| format!("word{n:02} ")).collect();
+    let mut crowded = item("kept-c", "Their bicycle lock code is changed monthly.", 3);
+    crowded.record = Some(KeptRecord {
+        description: Some(stuffed.trim().to_owned()),
+        ..KeptRecord::agent_words(None, None, None, 3)
+    });
+    let crowded = RecallEntry::of(&crowded);
+    let described = crowded
+        .terms
+        .iter()
+        .filter(|term| term.starts_with("word"))
+        .count();
+    assert_eq!(described, MAX_DESCRIBED_TERMS);
+    for own in ["bicycle", "lock", "code", "changed", "monthly"] {
+        assert!(crowded.terms.iter().any(|term| term == own), "{own}");
+    }
+    assert_eq!(crowded.terms.len(), MAX_DESCRIBED_TERMS + 5);
+    // One longer than a proposal may give isn't shown.
+    let mut long = item("kept-l", "Their cat is Pepper.", 1);
+    long.record = Some(KeptRecord {
+        description: Some("d".repeat(MAX_DESCRIPTION_BYTES + 1)),
+        ..KeptRecord::agent_words(None, None, None, 1)
+    });
+    assert_eq!(RecallEntry::of(&long).description, None);
+    long.record = Some(KeptRecord {
+        description: Some("d".repeat(MAX_DESCRIPTION_BYTES)),
+        ..KeptRecord::agent_words(None, None, None, 1)
+    });
+    assert_eq!(
+        RecallEntry::of(&long).description.map(|line| line.len()),
+        Some(MAX_DESCRIPTION_BYTES)
+    );
     // A blank description is none: the first words are shown.
     let mut blank = item("kept-b", "Their cat is Pepper.", 1);
     blank.record = Some(KeptRecord {

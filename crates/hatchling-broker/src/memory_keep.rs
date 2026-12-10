@@ -122,13 +122,14 @@ pub enum Heard {
 ///
 /// It's kept at once only when:
 /// - no paste the run was given says any of it (#794): not its words, nor
-///   why, nor when it applies, which a later run is given with them;
+///   why, nor when it applies, nor how it's described (#1107), which a
+///   later run is given with them;
 /// - it's the chat's own run, in a conversation the broker saw read
 ///   nothing from outside (WO-057);
 /// - the owner said its words this turn (#865): an earlier message may be
 ///   what they've changed or forgotten since. With a paste in the
-///   conversation, they said why and when it applies too: those are the
-///   agent's words, and may be the paste's in others;
+///   conversation, they said why, when it applies and its description too:
+///   those are the agent's words, and may be the paste's in others;
 /// - it doesn't record that something isn't so, which its words alone
 ///   don't show.
 #[must_use]
@@ -138,7 +139,7 @@ pub fn heard(
     ask: Option<&str>,
     asked: &crate::memory_proposal::Asked<'_>,
 ) -> Heard {
-    let reasons: Vec<&str> = [asked.why, asked.how_to_apply]
+    let reasons: Vec<&str> = [asked.why, asked.how_to_apply, asked.description]
         .into_iter()
         .flatten()
         .filter(|reason| !reason.trim().is_empty())
@@ -227,7 +228,7 @@ pub(crate) fn told_unsaid_in(
     if heard != Heard::Earlier || asked.absence {
         return None;
     }
-    let reasons_unsaid = [asked.why, asked.how_to_apply]
+    let reasons_unsaid = [asked.why, asked.how_to_apply, asked.description]
         .into_iter()
         .flatten()
         .filter(|reason| !reason.trim().is_empty())

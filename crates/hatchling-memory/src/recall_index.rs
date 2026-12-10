@@ -23,6 +23,12 @@ pub const MAX_TITLE_CHARS: usize = 60;
 /// The most terms an entry keeps.
 pub const MAX_TERMS: usize = 32;
 
+/// The most of a memory's [`MAX_TERMS`] its description gives (#1107).
+pub const MAX_DESCRIBED_TERMS: usize = MAX_TERMS / 4;
+
+/// The longest a memory's description is, in bytes (#1107).
+pub const MAX_DESCRIPTION_BYTES: usize = 160;
+
 /// Words too common to tell items apart.
 const STOP_WORDS: [&str; 30] = [
     "the", "and", "for", "are", "with", "that", "this", "they", "their", "them", "was", "were",
@@ -86,10 +92,11 @@ impl RecallEntry {
             updated_at_secs: item.updated_at_secs,
             expires_at_secs: crate::item::expires_at(item),
             title: title_of(&item.content),
+            // One past its bound, which a proposal is checked to, isn't shown.
             description: record
                 .and_then(|record| record.description.as_deref())
                 .map(one_line)
-                .filter(|line| !line.is_empty()),
+                .filter(|line| !line.is_empty() && line.len() <= MAX_DESCRIPTION_BYTES),
             terms: terms_of(item),
             apply_terms: gather(
                 record
@@ -150,20 +157,34 @@ pub fn one_line(text: &str) -> String {
         .to_owned()
 }
 
-/// The words `item` can be found by: its description, its words, why and
-/// when it applies,
+/// The words `item` can be found by: its description's first
+/// [`MAX_DESCRIBED_TERMS`], then its words, why and when it applies,
 /// lowercased and split on anything not a letter or digit, without the
-/// commonest words, each once, the first [`MAX_TERMS`] of them.
+/// commonest words, each once, the first [`MAX_TERMS`] of them. A
+/// description can't crowd out the memory's own words.
 #[must_use]
 pub fn terms_of(item: &MemoryItem) -> Vec<String> {
     let record = item.record.as_ref();
+    let mut terms = gather(
+        record
+            .and_then(|record| record.description.as_deref())
+            .into_iter(),
+        MAX_DESCRIBED_TERMS,
+    );
     let texts = [
-        record.and_then(|record| record.description.as_deref()),
         Some(item.content.as_str()),
         record.and_then(|record| record.why.as_deref()),
         record.and_then(|record| record.how_to_apply.as_deref()),
     ];
-    gather(texts.into_iter().flatten(), MAX_TERMS)
+    for term in gather(texts.into_iter().flatten(), MAX_TERMS) {
+        if terms.len() == MAX_TERMS {
+            break;
+        }
+        if !terms.contains(&term) {
+            terms.push(term);
+        }
+    }
+    terms
 }
 
 /// The words of `texts` a recall finds by, by [`terms_of`]'s rule, at most
