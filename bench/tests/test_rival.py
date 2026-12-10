@@ -20,8 +20,9 @@ FAKE = os.path.join(HERE, "fake_claude.py")
 EVIDENCE = os.path.join(HERE, "..", "..", "docs", "evidence", "models")
 
 
-def claude(variant, wait=60):
-    return rival.ClaudeCode([sys.executable, FAKE, "--fake", variant], "claude-sonnet-5-5", wait=wait)
+def claude(variant, wait=60, cost=0.0):
+    return rival.ClaudeCode([sys.executable, FAKE, "--fake", variant, "--fake-cost", str(cost)], "claude-sonnet-5-5",
+                            wait=wait)
 
 
 class Jobs(unittest.TestCase):
@@ -263,6 +264,7 @@ class Spend(unittest.TestCase):
                              {"a": ["x [the key] y", 3]})
             costing = self.Costing(0.1)
             costing.say = (lambda say: lambda text: dict(say(text), answer="sk-ant-test-not-a-key"))(costing.say)
+            costing.kept = lambda: {"MEMORY.md": "- sk-ant-test-not-a-key"}
             with tempfile.TemporaryDirectory() as scratch:
                 dumped = os.path.join(scratch, "d.jsonl")
                 saved = []
@@ -276,6 +278,21 @@ class Spend(unittest.TestCase):
             self.assertEqual(len(saved), 1)
         finally:
             os.environ.pop(rival.KEY, None)
+
+    def test_no_message_is_sent_once_the_runs_have_cost_the_limit(self):
+        cc = claude("right", cost=0.4)
+        entries, spent, stopped = rival.run_all(cc, fx.select(ids=["memory.found_among_many"]), 5, 1.0,
+                                                lambda: "a1b2c3", lambda *_: None)
+        self.assertEqual(len(entries[0]["outcomes"]), 3)
+        self.assertAlmostEqual(spent, 1.2)
+        self.assertIn("spend limit", stopped)
+        cc.begin()
+        try:
+            cc.left = 0.0
+            with self.assertRaises(rival.OverBudget):
+                cc.say("hello")
+        finally:
+            cc.end()
 
     def test_a_cost_not_said_stops_them(self):
         entries, spent, stopped = self.played(None, 1.0)
@@ -343,6 +360,18 @@ class Events(unittest.TestCase):
         self.assertTrue(read["out_of_steps"])
         self.assertEqual(read["failed"], "error_max_turns")
         self.assertEqual((read["cost_usd"], read["turns"], read["answer"]), (0.25, 9, ""))
+
+    def test_a_line_separator_in_an_answer_doesnt_split_its_line(self):
+        # Claude Code writes JSON as JavaScript does, U+2028 unescaped.
+        speak = ("import json, sys; sys.stdout.buffer.write(json.dumps({'type': 'result', 'result': "
+                 "'one\\u2028two\\u0085three', 'total_cost_usd': 0.0}, ensure_ascii=False).encode())")
+        cc = rival.ClaudeCode([sys.executable, "-c", speak], "m")
+        cc.begin()
+        try:
+            said = cc.say("hello")
+        finally:
+            cc.end()
+        self.assertEqual(said["answer"], "one\u2028two\u0085three")
 
     def test_nothing_said_is_no_answer(self):
         read = rival.events([])

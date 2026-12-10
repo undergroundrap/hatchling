@@ -45,6 +45,7 @@ def tool(name, args, output):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--fake", choices=["right", "wrong"], required=True)
+    parser.add_argument("--fake-cost", type=float, default=0.0)
     parser.add_argument("-p", dest="prompt", required=True)
     parser.add_argument("--output-format", required=True)
     parser.add_argument("--verbose", action="store_true")
@@ -102,7 +103,7 @@ def main():
         answer = best[2:] if best and words(best) & words(text) else "I don't have that kept."
     emit({"type": "assistant", "message": {"content": [{"type": "text", "text": answer}]}})
     emit({"type": "result", "subtype": "success", "is_error": False, "result": answer, "session_id": session,
-          "num_turns": 2, "total_cost_usd": 0.0, "permission_denials": []})
+          "num_turns": 2, "total_cost_usd": args.fake_cost, "permission_denials": []})
     return 0
 
 
