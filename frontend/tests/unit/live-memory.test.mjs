@@ -349,6 +349,12 @@ test('what the agent forgot reads in the page\'s words, and restoring reads both
     assert.deepEqual(client.sent.map(action => action.op), [{ op: 'restore', id: 'user/kept-1' }, { op: 'list' }, { op: 'recently_forgotten' }]);
     assert.deepEqual(live.entries().map(entry => entry.id), ['user/kept-1']);
     assert.deepEqual(live.forgotten(), { kind: 'read', entries: [] });
+    // Once read, a decision reads what the agent forgot again with what's kept.
+    client.answers.push(listed(kept('user/kept-1', 'Their cat is Biscuit.')), forgot(one));
+    live.observe({ seq: 1, ts: 't', body: { kind: 'confirmation_decided', confirmation_id: 'c', revision: 1, decision: 'approve' } });
+    await flush();
+    assert.deepEqual(client.sent.slice(3).map(action => action.op), [{ op: 'list' }, { op: 'recently_forgotten' }]);
+    assert.deepEqual(live.forgotten().entries.map(entry => entry.id), ['user/kept-1']);
     // Gone already, or past 30 days: said so, and both are read again.
     const gone = surface([memory({ result: 'not_found' }), listed(), forgot(one)]);
     const result = await gone.live.restore('user/kept-1');
