@@ -48,7 +48,7 @@ class Frozen(unittest.TestCase):
         self.assertEqual(len(suites.jobs("long")), 7)
         self.assertEqual(suites.versions(fx.select()), {"core": 1})
         self.assertEqual(suites.versions(fx.select(every=True)), {"core": 1, "long": 1, "memory": 0})
-        self.assertEqual(len(suites.jobs("memory")), 6)
+        self.assertEqual(len(suites.jobs("memory")), 8)
         self.assertEqual({suites.runs(f) for f in suites.jobs("memory")}, {3})
         self.assertEqual({suites.runs(f) for f in suites.jobs("core")}, {5})
         self.assertEqual({suites.runs(f) for f in suites.jobs("long")}, {3})

@@ -396,6 +396,27 @@ class Api:
         if now["limits"].get("monthly_spend_micro_usd") != micro:
             raise ApiError("the broker didn't take the spend limit")
 
+    HEADINGS = {"owner": "About you", "guidance": "How you want it to work", "work": "About your work",
+                "pointer": "Where something is"}
+
+    def seed_memories(self, memories):
+        """Keeps `memories` ((kind, words) pairs) as the owner does, by
+        saving the memory document with them added; they don't count in
+        the day's automatic keeps."""
+        doc = self.ask({"action": "manage_memory", "op": {"op": "document"}}).get("outcome", {})
+        if doc.get("result") != "document":
+            raise ApiError(f"memory document not read: {doc}")
+        text = doc["text"].rstrip("\n") + "\n"
+        for kind in self.HEADINGS:
+            mine = [words for k, words in memories if k == kind]
+            if mine:
+                text += f"\n## {self.HEADINGS[kind]}\n\n" + "".join(f"- {w}\n" for w in mine)
+        saved = self.ask({"action": "manage_memory", "op": {"op": "save_document", "text": text,
+                                                            "version": doc["version"], "confirm": True}})
+        outcome = saved.get("outcome", {})
+        if outcome.get("result") != "saved":
+            raise ApiError(f"memories not seeded: {outcome}")
+
     def forget_memories(self, containing):
         """Forgets, as the owner does, every kept memory whose words hold
         `containing` (a run's nonce); how many. A Memory run's memories go

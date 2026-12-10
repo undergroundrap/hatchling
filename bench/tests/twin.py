@@ -313,6 +313,10 @@ def play(fixture, variant, nonce="a1b2c3", api="chat-completions", note=LAST_STE
     check."""
     p = fixture.make(nonce)
     computer = Computer()
+    # Kept before the run, as the owner's document saves them.
+    for kind, content in p.get("seed") or []:
+        computer.memories.append({"id": f"kept-{len(computer.memories) + 1}", "content": content, "kind": kind,
+                                  "superseded": False})
     for number, (name, data) in enumerate(p.uploads, start=1):
         placed = f"{number:04d}-{name}"
         computer.files[f"inbox/{placed}"] = data

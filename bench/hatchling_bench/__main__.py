@@ -21,6 +21,7 @@ machine: the harness installs Hatchling, and refuses where it is installed.
 """
 import argparse
 import os
+import secrets
 import subprocess
 import sys
 import time
@@ -48,6 +49,15 @@ def harness_commit():
         if changed.returncode != 0 or changed.stdout.strip():
             commit += "+changes"
     return commit
+
+
+def prepare(api, fixture):
+    """A run's nonce, with what its job keeps first (`seed`) kept."""
+    nonce = secrets.token_hex(3)
+    seed = fixture.make(nonce).get("seed")
+    if seed:
+        api.seed_memories(seed)
+    return nonce
 
 
 def tidy(api, fixture, outcome):
@@ -169,7 +179,8 @@ def cmd_selftest(args):
             try:
                 settle(api, control, fixture, fixture.settings)
                 for variant in ("right", "wrong"):
-                    outcome, phases = run_fixture(api, control, fixture, standin, variant, wait=args.wait)
+                    outcome, phases = run_fixture(api, control, fixture, standin, variant, wait=args.wait,
+                                                  nonce=prepare(api, fixture))
                     tidy(api, fixture, outcome)
                     outcome["variant"] = variant
                     if args.dump:
@@ -249,7 +260,7 @@ def cmd_run(args):
             try:
                 settle(api, control, fixture, fixture.settings)
                 while len(outcomes) < (args.runs or suites.runs(fixture)):
-                    outcome, phases = run_fixture(api, control, fixture, wait=args.wait)
+                    outcome, phases = run_fixture(api, control, fixture, wait=args.wait, nonce=prepare(api, fixture))
                     tidy(api, fixture, outcome)
                     if args.dump:
                         dump(args.dump, fixture, outcome, phases)
