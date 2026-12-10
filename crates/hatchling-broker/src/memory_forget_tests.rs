@@ -669,7 +669,6 @@ impl hatchling_memory::Backing for Torn {
     ) -> Result<Option<Vec<u8>>, hatchling_memory::Error> {
         // A method call: the help audit reads a path ending in `get` as an
         // environment read.
-        use hatchling_memory::Backing as _;
         self.sealed.get(space, id)
     }
 
