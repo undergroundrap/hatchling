@@ -112,3 +112,41 @@ For a failure or flake, retain the first failure and diagnose it; test the
 repair and report both the failure and the successful proof. A false
 failure can make a mutant look caught, so classify outcomes before claiming
 the kill floor. Report missed, timed out and unviable counts separately.
+
+## Fuzzing
+
+Every parser of what comes from outside has a fuzz target in `fuzz/`
+(WO-050): the egress request policy, the session's messages and frames, a
+model's chat-completions reply, a skill's manifest, the trust-roots file, a
+web page read as text, and the output gate's held-secret matcher. Each
+target checks properties, not only that nothing panics: a round trip, two
+readings agreeing, a bound held. Its doc comment says which.
+
+The targets build with `cargo fuzz` on the fuzz workspace's own pinned
+nightly (`fuzz/rust-toolchain.toml`). `fuzz/` is its own Cargo workspace,
+outside the gate. A private parser is reached through a `fuzz_*` function
+behind its crate's `fuzzing` feature, which no build of Hatchling turns on.
+
+Run one, from `fuzz/`:
+
+```bash
+cargo install cargo-fuzz --version 0.13.2 --locked
+cargo fuzz run --fuzz-dir . egress_policy corpus/egress_policy seeds/egress_policy -- \
+  -max_total_time=3600 -timeout=10 -rss_limit_mb=2048
+```
+
+`seeds/` holds each target's starting inputs, taken from the crates' own
+tests, and is kept in the repo. `corpus/` is what a run found reaching new
+code: kept between CI runs on main, never committed.
+
+To add a target: write `fuzz/fuzz_targets/<name>.rs`, add its `[[bin]]` to
+`fuzz/Cargo.toml`, put a few inputs in `seeds/<name>/`, and add it to the
+matrix in `.github/workflows/fuzz.yml`. CI runs each target for 60 seconds
+on every pull request that changes a crate it reads, and attaches what a
+failing one found.
+
+A finding is fixed in the parser, and its input becomes a regression test
+in that crate's own tests, so `cargo test` keeps it without the fuzzer:
+`cargo fuzz fmt <target> <artifact>` prints the input to copy into it. A
+finding that's a security bug is fixed under the security policy, with no
+public word of it until the fix ships.

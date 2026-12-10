@@ -1,0 +1,4 @@
+api.anthropic.com:443
+POST
+/v1/messages
+{"model":"c","max_tokens":10,"messages":[{"role":"user","content":[{"type":"tool_use","id":"a","name":"n","input":{"url":"https://example.com"}}]}]}
