@@ -63,7 +63,7 @@ PINS = {
     ("core", 0): ((), 15),
     ("core", 1): (("79a2afaec7414d38be8900ca3fb8ddd36d8de0ed65422ed9df3f9f3656513552",), 15),
     ("long", 1): (("164ad1705d8fd8f1f211e3a02ed78d1e95e8cc8e22df802b88b99d1724726ca7",), 7),
-    ("memory", 1): (("6977bb6dbd8fe9622a58cde0a46672ee22fec23020461022f48d468d1bd79e4d",), 9),
+    ("memory", 1): (("76dad336ce3142173572d47e87b5f11c7f3f07fc6d1eb91a0edf0269cbc167ed",), 9),
 }
 
 

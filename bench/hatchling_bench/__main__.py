@@ -20,6 +20,7 @@ Run from bench/ (or with bench/ on PYTHONPATH), as root on a throwaway
 machine: the harness installs Hatchling, and refuses where it is installed.
 """
 import argparse
+import json
 import os
 import subprocess
 import sys
@@ -352,6 +353,15 @@ def cmd_table(args):
     return 0
 
 
+def cmd_recheck(args):
+    with open(args.dump, encoding="utf-8") as file:
+        dumped = [json.loads(line) for line in file if line.strip()]
+    doc = results.recheck(results.load(args.file), dumped, harness_commit())
+    results.write(args.out, doc)
+    sys.stdout.write(results.table(doc))
+    return 0
+
+
 def cmd_scores(args):
     sys.stdout.write(suites.history([results.load(path) for path in args.files]))
     return 0
@@ -410,6 +420,13 @@ def main(argv=None):
     table = sub.add_parser("table", help="print a results file as the published table")
     table.add_argument("file")
     table.set_defaults(func=cmd_table)
+
+    again = sub.add_parser("recheck", help="judge a draft's results again with this harness's checkers, from "
+                                           "its --dump")
+    again.add_argument("file")
+    again.add_argument("dump")
+    again.add_argument("--out", required=True)
+    again.set_defaults(func=cmd_recheck)
 
     history = sub.add_parser("scores", help="print results files' scores over time, a table per scored suite version")
     history.add_argument("files", nargs="+")

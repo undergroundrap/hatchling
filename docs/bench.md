@@ -30,6 +30,8 @@ The rules that keep scores comparable over time (`bench/hatchling_bench/suites.p
   3. one pass on a strong model checks that it still tells good from great, and isn't shaped only by weak models' mistakes;
   4. then it's pinned as version 1 and its scores published.
 
+  A mistake found in the first runs of a version not yet published is fixed and the version pinned again. Those runs asked the same questions, so they're judged again from their `--dump` by the corrected checkers (`recheck`), each run's first verdict kept beside its new one. Once a version's scores are published, its checkers never change again.
+
   Core went this way by accident: its first published runs were checked by checkers still being corrected, so they're Core v0. Long was pinned before its first real run; a checker gap that run found changes no verdict, and is kept for Long v2. Every suite since starts as a draft. Memory was the first to go the whole way: its draft ran on three cheap models and two strong ones, and reading their answers corrected its checkers five times before it was pinned. Its draft runs stay Memory v0.
 - **A score names its suite and version**, as "Core v1: 73/75", and is compared only with scores of the same version. Two suites' scores are never added into one.
 - **A published version is frozen.** Its jobs, what they ask and how they're checked stay as they are, so a model run next year meets the same jobs as one run today. A change makes a new version (Core v2), scored apart; the old version's scores stay published as they were.
@@ -167,6 +169,6 @@ The results file (JSON) holds what each run needs to be repeated and compared:
 - each scored suite it ran, with its version and fingerprint;
 - for each fixture: its passes out of its runs, each run's broken rules with why, its time, model calls, tool calls, calls per turn, calls with invalid arguments, and whether it stopped at a limit.
 
-`python3 -m hatchling_bench table results.json` prints the table that is published under `docs/evidence/models/`, under a line giving each scored suite's score. `scores` prints many results over time, a table per suite version ([The suites](#the-suites)).
+`python3 -m hatchling_bench table results.json` prints the table that is published under `docs/evidence/models/`, under a line giving each scored suite's score. `scores` prints many results over time, a table per suite version ([The suites](#the-suites)). `recheck results.json dump.jsonl --out new.json` judges a run again from its `--dump` with this harness's checkers, keeping each run's first verdict (`first_broken`) and saying which harness judged it again (`rechecked`): only for a version not yet published ([the rules](#the-suites)).
 
 A free hosted model can change, or be rate-limited, by its provider at any time. Its result says the date and the provider's id for the model.

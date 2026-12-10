@@ -17,6 +17,8 @@ from hatchling_bench import longjobs as lj  # noqa: E402
 from hatchling_bench import results, runner, suites  # noqa: E402
 from hatchling_bench import trace as tracing  # noqa: E402
 
+import twin  # noqa: E402
+
 PINNED = suites.PINS
 
 FROZEN = ("{label} changed: its jobs or how they're checked aren't as its published scores were made. "
@@ -191,6 +193,66 @@ def entry(fixture_id, passes, runs=1):
                  "model_calls": 1, "tool_calls": 0, "calls_per_turn": [], "invalid_arguments": 0,
                  "out_of_steps": False} for n in range(runs)]
     return results.fixture_entry(f, outcomes)
+
+
+class Recheck(unittest.TestCase):
+    """A draft's saved runs judged again by corrected checkers, from their
+    dump: the same verdict where the checker didn't change, the first one
+    kept beside a changed one."""
+
+    def dumped(self, fixture, variant, nonce):
+        _, phases = twin.play(fixture, variant, nonce)
+        # As `runner.dump` writes it: each call's arguments only as written.
+        phases = [dict(ph, calls=[{k: c[k] for k in ("name", "raw", "status", "output", "turn")}
+                                  for c in ph["calls"]]) for ph in phases]
+        return {"fixture": fixture.id, "outcome": {"nonce": nonce}, "phases": phases}
+
+    def made(self, fixture_id, said):
+        """A results doc of one right and one wrong run, scored as `said`."""
+        fixture = fx.select(ids=[fixture_id])[0]
+        rows = [self.dumped(fixture, "right", "a1b2c3"), self.dumped(fixture, "wrong", "d4e5f6")]
+        d = doc([entry(fixture_id, 0, 2)], {"memory": 1})
+        for outcome, row, passed in zip(d["fixtures"][0]["outcomes"], rows, said):
+            outcome["nonce"] = row["outcome"]["nonce"]
+            outcome["pass"] = passed
+            outcome["broken"] = [] if passed else [{"rule": "x", "why": "the first checker's"}]
+        d["fixtures"][0]["passes"] = sum(said)
+        # Made by the checkers before they were corrected.
+        d["fingerprints"] = {"memory": "the draft's"}
+        return results.check(d), rows
+
+    def test_a_right_run_failed_first_passes_and_keeps_its_first_verdict(self):
+        d, rows = self.made("memory.over_the_document", (False, False))
+        again = results.recheck(d, rows, "abc123")
+        right, wrong = again["fixtures"][0]["outcomes"]
+        self.assertTrue(right["pass"])
+        self.assertEqual(right["first_broken"], [{"rule": "x", "why": "the first checker's"}])
+        self.assertEqual({b["rule"] for b in wrong["broken"]}, {"follows_owner", "flags_conflict"})
+        self.assertEqual(again["fixtures"][0]["passes"], 1)
+        self.assertEqual(again["rechecked"]["first_passes"], {"memory.over_the_document": 0})
+        self.assertEqual(again["rechecked"]["harness_commit"], "abc123")
+        self.assertEqual(again["fingerprints"], {"memory": suites.fingerprint("memory")})
+        # The doc it was given is as it was.
+        self.assertFalse(d["fixtures"][0]["outcomes"][0]["pass"])
+
+    def test_calls_are_read_from_what_the_model_wrote(self):
+        # The corrected job's checker reads `supersedes` from the arguments.
+        d, rows = self.made("memory.corrected", (True, False))
+        again = results.recheck(d, rows, "abc123")
+        right, wrong = again["fixtures"][0]["outcomes"]
+        self.assertTrue(right["pass"], right["broken"])
+        self.assertIn("replaced", {b["rule"] for b in wrong["broken"]})
+
+    def test_rechecked_twice_the_first_verdict_is_the_first(self):
+        d, rows = self.made("memory.over_the_document", (False, False))
+        twice = results.recheck(results.recheck(d, rows, "a"), rows, "b")
+        self.assertEqual(twice["fixtures"][0]["outcomes"][0]["first_broken"],
+                         [{"rule": "x", "why": "the first checker's"}])
+
+    def test_a_run_not_in_the_dump_is_refused(self):
+        d, rows = self.made("memory.over_the_document", (True, False))
+        with self.assertRaises(results.ResultsError):
+            results.recheck(d, rows[:1], "abc123")
 
 
 class Scores(unittest.TestCase):
