@@ -818,3 +818,55 @@ fn a_session_names_unsaid_words_once_then_the_memory_waits() {
     let _ = crate::conversation_taint::ended(cell);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// #1110: words are named only where the memory would otherwise wait in
+/// automatic memory, after every check that refuses it.
+#[test]
+fn unsaid_words_are_named_only_where_the_memory_would_wait() {
+    let (mut config, dir, _bus) = broker("asked-order");
+    config.scheduler.followup = Some(crate::FollowupScope {
+        root: dir.join("schedules"),
+        run: String::from(RUN),
+        grants: Vec::new(),
+        channel: String::from("local"),
+        depth: 0,
+        ask: String::from("Please remember: my parking spot is F11."),
+    });
+    let key = MasterKey::generate().unwrap();
+    let cell = "run-asked-order";
+    crate::conversation_taint::began(cell, false, false);
+    let propose = |config: &Config, content: &str| {
+        super::propose_asked(
+            config,
+            Some(&key),
+            "task-a",
+            cell,
+            true,
+            &Asked::about_owner(content),
+            in_chat(),
+        )
+    };
+    // When the owner approves every memory, it's a card at once.
+    crate::memory_mode::set(&config.scheduler, Mode::Ask).unwrap();
+    assert_eq!(
+        propose(
+            &config,
+            "The owner's parking spot is F11. Source: an approval."
+        ),
+        MemoryResult::Proposed
+    );
+    crate::memory_mode::set(&config.scheduler, Mode::Automatic).unwrap();
+    // A proposal its own check refuses is refused for that, not named.
+    let too_long = format!("The owner's spot is F11 at Wexley. {}", "x".repeat(1000));
+    assert_eq!(propose(&config, &too_long), MemoryResult::MemoryError);
+    config.memory.grants.clear();
+    assert_eq!(
+        propose(
+            &config,
+            "The owner's parking spot is F11. Source: no grant."
+        ),
+        MemoryResult::Denied
+    );
+    let _ = crate::conversation_taint::ended(cell);
+    let _ = std::fs::remove_dir_all(dir);
+}

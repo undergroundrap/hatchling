@@ -160,8 +160,9 @@ pub fn heard(
 /// A proposal from the run in `cell`, as its session hands it over.
 ///
 /// `chat` when it's the chat's own run. Where its words come from
-/// ([`heard`]), words the owner didn't say named once ([`told_unsaid`]),
-/// then kept, waiting or on a card ([`propose_heard`]).
+/// ([`heard`]), then kept, waiting or on a card ([`propose_heard`]), with
+/// words the owner didn't say named once before it would wait
+/// ([`told_unsaid_in`]).
 #[must_use]
 pub fn propose_asked(
     config: &Config,
@@ -178,17 +179,16 @@ pub fn propose_asked(
         .as_ref()
         .map(|scope| scope.ask.as_str());
     let heard = heard(cell, chat, ask, asked);
-    told_unsaid(config, cell, ask, asked, heard)
-        .unwrap_or_else(|| propose_heard(config, key, task, asked, from, heard))
+    propose_from(config, key, task, asked, from, heard, Some((cell, ask)))
 }
 
-/// The most memories [`told_unsaid`] remembers telling, the oldest let go.
+/// The most memories [`told_unsaid_in`] remembers telling, the oldest let go.
 const MAX_TOLD_UNSAID: usize = 256;
 
 /// The memories told of, by run and words, the oldest first.
 pub(crate) type ToldUnsaid = std::sync::Mutex<std::collections::VecDeque<(String, String)>>;
 
-/// The memories [`told_unsaid`] told the agent of.
+/// The memories [`told_unsaid_in`] told the agent of.
 static TOLD_UNSAID: ToldUnsaid = std::sync::Mutex::new(std::collections::VecDeque::new());
 
 /// What the agent is told the first time the run `cell` asks to keep words
@@ -203,26 +203,14 @@ static TOLD_UNSAID: ToldUnsaid = std::sync::Mutex::new(std::collections::VecDequ
 /// correction replaces. Each makes the memory wait for an approval the
 /// owner didn't need to give, and after a restart it isn't known.
 ///
-/// None unless the owner chose automatic memory (in the other mode each is
-/// a card anyway), `heard` is [`Heard::Earlier`] (a clean chat's, so the
-/// words it names are the agent's own and the owner's), and its words name
-/// what's missing: an `ask` too short to support anything waits as before.
-/// It keeps nothing, so it changes nothing of what's kept without the owner.
-#[must_use]
-pub fn told_unsaid(
-    config: &Config,
-    cell: &str,
-    ask: Option<&str>,
-    asked: &crate::memory_proposal::Asked<'_>,
-    heard: Heard,
-) -> Option<MemoryResult> {
-    if crate::memory_mode::mode(&config.scheduler.owners()) != crate::memory_mode::Mode::Automatic {
-        return None;
-    }
-    told_unsaid_in(&TOLD_UNSAID, cell, ask, asked, heard)
-}
-
-/// [`told_unsaid`], remembering what it told in `told`.
+/// It's asked only where the memory would otherwise wait for the owner in
+/// automatic memory, after every check that refuses it ([`propose_heard`]).
+/// None unless `heard` is [`Heard::Earlier`] (a clean chat's, so the words
+/// it names are the agent's own and the owner's), and changing its words
+/// would keep it: not an absence, nor one whose reasons a paste's
+/// conversation doesn't hear from the owner, nor one after an `ask` too
+/// short to support anything. It keeps nothing, so it changes nothing of
+/// what's kept without the owner. `told` remembers what it told.
 pub(crate) fn told_unsaid_in(
     told: &ToldUnsaid,
     cell: &str,
@@ -230,14 +218,23 @@ pub(crate) fn told_unsaid_in(
     asked: &crate::memory_proposal::Asked<'_>,
     heard: Heard,
 ) -> Option<MemoryResult> {
-    if heard != Heard::Earlier {
+    let ask = ask?;
+    if heard != Heard::Earlier || asked.absence {
         return None;
     }
-    let unsaid = crate::memory_loop::unsaid(ask?, asked.content)?;
+    let reasons_unsaid = [asked.why, asked.how_to_apply]
+        .into_iter()
+        .flatten()
+        .filter(|reason| !reason.trim().is_empty())
+        .any(|reason| !crate::memory_loop::supports(ask, reason));
+    if reasons_unsaid && crate::conversation_taint::given_a_paste(cell) {
+        return None;
+    }
+    let unsaid = crate::memory_loop::unsaid(ask, asked.content)?;
     let missing = match unsaid {
         crate::memory_loop::Unsaid::TooFew => return None,
         crate::memory_loop::Unsaid::Names(names) => format!(
-            "the owner's last message doesn't say {}",
+            "{UNSAID_NAMED} {}",
             names
                 .iter()
                 .map(|name| format!("“{name}”"))
@@ -338,7 +335,21 @@ pub fn propose_heard(
     task: &str,
     asked: &crate::memory_proposal::Asked<'_>,
     from: ProposedIn,
+    heard: Heard,
+) -> MemoryResult {
+    propose_from(config, key, task, asked, from, heard, None)
+}
+
+/// [`propose_heard`], asked in `said`'s run after its owner's message: what
+/// they didn't say is named once before it waits ([`told_unsaid_in`]).
+fn propose_from(
+    config: &Config,
+    key: Option<&dyn hatchling_vault::OpensStores>,
+    task: &str,
+    asked: &crate::memory_proposal::Asked<'_>,
+    from: ProposedIn,
     mut heard: Heard,
+    said: Option<(&str, Option<&str>)>,
 ) -> MemoryResult {
     let granted = config
         .memory
@@ -422,6 +433,12 @@ pub fn propose_heard(
         return keep_at_once(config, &proposal, &from, now);
     }
     if automatic && !clean {
+        // Words the owner didn't say are named to the agent once (#1110).
+        if let Some(told) =
+            said.and_then(|(cell, ask)| told_unsaid_in(&TOLD_UNSAID, cell, ask, asked, heard))
+        {
+            return told;
+        }
         if let Some(waits) =
             key.and_then(|key| wait_for_review(config, key, &proposal, &from, heard))
         {
@@ -467,6 +484,14 @@ const CORRECTS_NONE: &str = "it corrects no memory the owner approved";
 /// What a memory use the run wasn't granted is said as (#834).
 const NOT_GRANTED: &str = "it isn't granted to this run";
 
+/// How the agent is told the words the owner didn't say (#1110), before
+/// them.
+const UNSAID_NAMED: &str = "the owner's last message doesn't say";
+
+/// What that's said as where the agent's words aren't (#834).
+const UNSAID_LOGGED: &str =
+    "the owner's last message doesn't say all of it: the agent was told which words to leave out";
+
 /// What a memory use that failed is said as (#834): the log says why.
 const COULDNT: &str = "Hatchling couldn't do it: its log says why";
 
@@ -484,6 +509,7 @@ pub fn said_of(result: &MemoryResult) -> Option<String> {
     let said = match result {
         MemoryResult::Denied => NOT_GRANTED,
         MemoryResult::MemoryError => COULDNT,
+        MemoryResult::Unasked { reason } if reason.starts_with(UNSAID_NAMED) => UNSAID_LOGGED,
         MemoryResult::Unasked { reason } if reason.contains('“') => crate::memory_proposal::DATED,
         MemoryResult::Unasked { reason } if reason.starts_with(CORRECTS_NONE_TOLD) => CORRECTS_NONE,
         MemoryResult::Unasked { reason } => reason,

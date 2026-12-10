@@ -5211,6 +5211,19 @@ mod recall_ask_tests {
         ask: &str,
         requests: &[SessionRequest],
     ) -> (Vec<SessionResponse>, Vec<(String, String)>) {
+        served_in_turn(dir, cell, ask, requests, true, true)
+    }
+
+    /// [`served_in_chat_turn`], in a session its person is there for when
+    /// `attended`, from a cell the broker started when `known`.
+    fn served_in_turn(
+        dir: &std::path::Path,
+        cell: &str,
+        ask: &str,
+        requests: &[SessionRequest],
+        attended: bool,
+        known: bool,
+    ) -> (Vec<SessionResponse>, Vec<(String, String)>) {
         // Each session's own stores, sealed under its own key.
         let dir = dir.join(cell);
         std::fs::create_dir_all(&dir).unwrap();
@@ -5222,7 +5235,7 @@ mod recall_ask_tests {
             scope: String::from("user"),
             action: MemoryAction::Propose,
         }];
-        config.web.attended = true;
+        config.web.attended = attended;
         config.scheduler.followup = Some(crate::FollowupScope {
             root: dir.join("schedules"),
             run: String::from(cell),
@@ -5247,7 +5260,7 @@ mod recall_ask_tests {
                     &key,
                     &skills,
                     &cell_id,
-                    true,
+                    known,
                     creds,
                     None,
                     None,
@@ -5600,6 +5613,34 @@ mod recall_ask_tests {
                 )
             )]
         );
+    }
+
+    /// WO-057, end to end: only the chat's own run keeps the owner's words at
+    /// once. A run nobody is there for, or a cell the broker didn't start,
+    /// waits, in a clean conversation, with words the owner said.
+    #[test]
+    fn only_the_chats_own_run_keeps_at_once() {
+        let dir = crate::api_auth::tests::scratch("serve-chat-own");
+        let ask = "Also, remember that I work from home on Fridays.";
+        let said = [proposing("They work from home on Fridays.")];
+        for (run, attended, known, kept) in [
+            ("run-0000000000000000000000000001c057", true, true, true),
+            ("run-0000000000000000000000000001a057", false, true, false),
+            ("run-0000000000000000000000000001b057", true, false, false),
+        ] {
+            crate::conversation_taint::began(run, false, false);
+            let (answers, _) = served_in_turn(&dir.0, run, ask, &said, attended, known);
+            let _ = crate::conversation_taint::ended(run);
+            assert_eq!(
+                matches!(
+                    answers.first(),
+                    Some(SessionResponse::Memory(MemoryResult::Kept { .. }))
+                ),
+                kept,
+                "{run}: {answers:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir.0);
     }
 
     /// #794, end to end: the chat's run in a clean conversation keeps what

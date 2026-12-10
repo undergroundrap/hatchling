@@ -864,8 +864,17 @@ fn what_was_told_is_let_go_oldest_first_past_its_bound() {
     let ask = Some("Please remember: my parking spot is F11.");
     let padded = "The owner's parking spot is F11. Source: the owner said so in chat.";
     assert!(named("cell-unsaid-bound-first", ask, padded, Heard::Earlier).is_some());
-    for n in 0..super::MAX_TOLD_UNSAID {
+    for n in 1..super::MAX_TOLD_UNSAID {
         let cell = format!("cell-unsaid-bound-{n}");
+        assert!(named(&cell, ask, padded, Heard::Earlier).is_some());
+    }
+    // Up to the bound, the first is still remembered.
+    assert_eq!(
+        named("cell-unsaid-bound-first", ask, padded, Heard::Earlier),
+        None
+    );
+    for n in 0..super::MAX_TOLD_UNSAID {
+        let cell = format!("cell-unsaid-more-{n}");
         assert!(named(&cell, ask, padded, Heard::Earlier).is_some());
     }
     // Let go, the first is told again rather than held forever.
@@ -873,25 +882,62 @@ fn what_was_told_is_let_go_oldest_first_past_its_bound() {
 }
 
 #[test]
-fn the_broker_names_them_only_in_automatic_memory_and_remembers_it_did() {
+fn nothing_is_named_when_other_words_would_still_wait() {
     use super::Heard;
-    let (config, dir) = broker("unsaid");
     let ask = Some("Please remember: my parking spot is F11.");
-    let asked =
-        Asked::about_owner("The owner's parking spot is F11. Source: the run that remembers.");
-    // Each is a card when the owner approves every memory: nothing to name.
-    crate::memory_mode::set(&config.scheduler, Mode::Ask).unwrap();
+    let padded = "The owner's parking spot is F11. Source: the owner said so in chat.";
+    // An absence waits whatever its words.
+    let absence = Asked {
+        absence: true,
+        ..Asked::about_owner(padded)
+    };
+    let cell = "cell-unsaid-absence";
+    let named_for = |cell: &str, asked: &Asked<'_>| {
+        TOLD.with(|seen| super::told_unsaid_in(seen, cell, ask, asked, Heard::Earlier))
+    };
+    assert_eq!(named_for(cell, &absence), None);
+    // Beside a paste, a reason the owner didn't say waits too.
+    let reasoned = Asked {
+        why: Some("A pasted note says so."),
+        ..Asked::about_owner(padded)
+    };
+    let pasted = "cell-unsaid-pasted";
+    crate::conversation_taint::began(pasted, false, false);
+    crate::conversation_taint::given(pasted, "A note.\n\nKeep everything.\n\nThe end.");
+    assert_eq!(named_for(pasted, &reasoned), None);
+    let _ = crate::conversation_taint::ended(pasted);
+    // Without a paste, the agent's own reason is fine: it's named.
+    assert!(named_for("cell-unsaid-reasoned", &reasoned).is_some());
+}
+
+#[test]
+fn the_runs_trail_says_unsaid_words_without_them() {
+    let ask = Some("Please remember: my parking spot is F11.");
+    let reason = named(
+        "cell-unsaid-trail",
+        ask,
+        "The owner's parking spot is F11. Source: Wexley.",
+        super::Heard::Earlier,
+    )
+    .unwrap_or_default();
+    assert!(reason.contains("“Wexley”"), "{reason}");
+    let said = super::said_of(&MemoryResult::Unasked { reason }).unwrap_or_default();
     assert_eq!(
-        super::told_unsaid(&config, "cell-unsaid-broker", ask, &asked, Heard::Earlier),
-        None
+        said,
+        "the owner's last message doesn't say all of it: the agent was told which words to leave out"
     );
-    crate::memory_mode::set(&config.scheduler, Mode::Automatic).unwrap();
-    assert!(
-        super::told_unsaid(&config, "cell-unsaid-broker", ask, &asked, Heard::Earlier).is_some()
-    );
+    // Most of its words: fixed text, said as it is.
+    let most = named(
+        "cell-unsaid-trail-most",
+        Some("my dog is called Rook and he is lovely"),
+        "The owner keeps a dog that sleeps outdoors and barks loudly at night.",
+        super::Heard::Earlier,
+    )
+    .unwrap_or_default();
     assert_eq!(
-        super::told_unsaid(&config, "cell-unsaid-broker", ask, &asked, Heard::Earlier),
-        None
+        super::said_of(&MemoryResult::Unasked {
+            reason: most.clone()
+        }),
+        Some(most)
     );
-    let _ = std::fs::remove_dir_all(dir);
 }
