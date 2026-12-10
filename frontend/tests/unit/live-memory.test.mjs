@@ -392,12 +392,12 @@ test('setting the mode says what it is now, or why it is not set', async () => {
     assert.equal(live.mode(), 'automatic');
 });
 test('a mode that does not read leaves what was read', async () => {
-    const { client, live } = surface([listed(), moded('ask'), looped(), listed(), memory({ result: 'failed' }), looped(), memory({ result: 'failed' })]);
+    const { client, live } = surface([listed(), moded('ask'), looped(), listed(), memory({ result: 'failed' }), looped(), memory({ result: 'failed' }), forgot()]);
     client.set('ready');
     await flush();
     assert.equal(live.usage().kind, 'unread', 'not read on connecting');
     await live.opened();
-    assert.equal(client.sent.length, 7);
+    assert.equal(client.sent.length, 8);
     assert.equal(live.usage().kind, 'failed');
     assert.equal(live.mode(), 'ask');
 });

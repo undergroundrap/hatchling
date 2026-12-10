@@ -104,10 +104,11 @@ function liveMemory(ctx: AppContext): HTMLElement {
 function appendForgotten(ctx: AppContext, page: HTMLElement): void {
     const port = ctx.memoryDetails;
     const forgotten = port?.forgotten();
-    if (!port || !forgotten || forgotten.kind === 'unread' || forgotten.kind === 'off')
+    if (!port || !forgotten)
         return;
-    if (forgotten.kind === 'failed') {
-        page.append(h('p', { class: 'notice muted' }, 'Hatchling couldn’t read what the agent forgot.'));
+    if (forgotten.kind !== 'read') {
+        if (forgotten.kind === 'failed')
+            page.append(h('p', { class: 'notice muted' }, 'Hatchling couldn’t read what the agent forgot.'));
         return;
     }
     if (!forgotten.entries.length)
