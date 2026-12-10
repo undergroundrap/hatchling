@@ -340,18 +340,18 @@ test('whether memory is automatic is read as a page that says it opens, and set 
 });
 test('what the agent forgot reads in the page\'s words, and restoring reads both lists again (WO-068)', async () => {
     const day = 86400;
-    assert.deepEqual(forgottenOf({ id: 'kept-1', content: 'Their cat is Biscuit.', forgotten_at: AT, until: AT + 30 * day }), {
-        id: 'kept-1', body: 'Their cat is Biscuit.', date: 'Forgotten Nov 3, 2026. You can restore it until Dec 3, 2026.',
+    assert.deepEqual(forgottenOf({ id: 'user/kept-1', content: 'Their cat is Biscuit.', forgotten_at: AT, until: AT + 30 * day }), {
+        id: 'user/kept-1', body: 'Their cat is Biscuit.', date: 'Forgotten Nov 3, 2026. You can restore it until Dec 3, 2026.',
     });
-    const one = { id: 'kept-1', content: 'Their cat is Biscuit.', forgotten_at: AT, until: AT + 30 * day };
+    const one = { id: 'user/kept-1', content: 'Their cat is Biscuit.', forgotten_at: AT, until: AT + 30 * day };
     const { client, live } = surface([memory({ result: 'restored' }), listed(kept('user/kept-1', 'Their cat is Biscuit.')), forgot()]);
-    assert.deepEqual(await live.restore('kept-1'), { ok: true, message: 'Restored. The agent is given it again from the next chat.' });
-    assert.deepEqual(client.sent.map(action => action.op), [{ op: 'restore', id: 'kept-1' }, { op: 'list' }, { op: 'recently_forgotten' }]);
+    assert.deepEqual(await live.restore('user/kept-1'), { ok: true, message: 'Restored. The agent is given it again from the next chat.' });
+    assert.deepEqual(client.sent.map(action => action.op), [{ op: 'restore', id: 'user/kept-1' }, { op: 'list' }, { op: 'recently_forgotten' }]);
     assert.deepEqual(live.entries().map(entry => entry.id), ['user/kept-1']);
     assert.deepEqual(live.forgotten(), { kind: 'read', entries: [] });
     // Gone already, or past 30 days: said so, and both are read again.
     const gone = surface([memory({ result: 'not_found' }), listed(), forgot(one)]);
-    const result = await gone.live.restore('kept-1');
+    const result = await gone.live.restore('user/kept-1');
     assert.equal(result.ok, false);
     assert.match(result.message, /can’t be restored any more/);
     assert.equal(gone.live.forgotten().kind, 'read');

@@ -42,7 +42,7 @@ const ENTRY = { id: 'user/a', kind: 'memory', title: 'Sam is vegetarian.', body:
 const AUTOMATIC_INTRO = /kept at once, and the chat says so/;
 const ASK_INTRO = /kept only once you approve the words/;
 /** The page as live, its memory port saying `mode` and `listed`. */
-function page({ mode = 'automatic', listed = 'read', memory = [], loop = { kind: 'unread' }, details = {}, usage = { kind: 'unread' }, review = undefined, forgotten = { kind: 'unread' } } = {}) {
+function page({ mode = 'automatic', listed = 'read', memory = [], loop = { kind: 'unread' }, details = {}, usage = { kind: 'unread' }, review = undefined, forgotten = { kind: 'unread' }, restore = undefined } = {}) {
     const asked = [];
     const toasts = [];
     const port = {
@@ -51,7 +51,7 @@ function page({ mode = 'automatic', listed = 'read', memory = [], loop = { kind:
         loop: () => loop,
         usage: () => usage,
         forgotten: () => forgotten,
-        restore: (id) => { asked.push(`restore ${id}`); return Promise.resolve({ ok: true, message: 'restored' }); },
+        restore: restore ?? ((id) => { asked.push(`restore ${id}`); return Promise.resolve({ ok: true, message: 'restored' }); }),
         setLoop: (on) => { asked.push(`set_loop ${on}`); return Promise.resolve({ ok: true, message: on ? 'on' : 'off' }); },
         setLoopReads: (server, on) => { asked.push(`set_loop_reads ${server} ${on}`); return Promise.resolve({ ok: true, message: 'reads' }); },
         runLoop: () => { asked.push('run_loop'); return Promise.resolve({ ok: true, message: 'soon' }); },
@@ -327,7 +327,7 @@ test('while a tidy decision is on its way, the card waits: a second click sends 
     assert.ok(!buttonNamed(after.root, 'Keep them all').attributes.has('disabled'));
 });
 test('what the agent forgot is listed with a way to restore it, and only once read (WO-068)', async () => {
-    const entry = { id: 'kept-1', body: 'Their parking spot is B14 on level 3.', date: 'Forgotten Dec 10, 2026. You can restore it until Jan 9, 2027.' };
+    const entry = { id: 'user/kept-1', body: 'Their parking spot is B14 on level 3.', date: 'Forgotten Dec 10, 2026. You can restore it until Jan 9, 2027.' };
     const { root, asked, toasts } = page({ forgotten: { kind: 'read', entries: [entry] } });
     const said = text(root);
     assert.match(said, /Forgotten by the agent/);
@@ -335,7 +335,7 @@ test('what the agent forgot is listed with a way to restore it, and only once re
     assert.match(said, /You can restore it until Jan 9, 2027\./);
     buttonNamed(root, 'Restore').fire('click');
     await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(asked, ['restore kept-1']);
+    assert.deepEqual(asked, ['restore user/kept-1']);
     assert.deepEqual(toasts, [['restored', false]]);
     // Nothing read, none forgotten, or no memory: no section at all.
     for (const forgotten of [{ kind: 'unread' }, { kind: 'off' }, { kind: 'read', entries: [] }]) {
@@ -345,4 +345,20 @@ test('what the agent forgot is listed with a way to restore it, and only once re
     }
     // A list it couldn't read is said to be, never "nothing forgotten".
     assert.match(text(page({ forgotten: { kind: 'failed' } }).root), /couldn’t read what the agent forgot/);
+});
+test('while a restore is on its way, its button waits: a second click sends nothing', async () => {
+    const restored = [];
+    let answer;
+    const entry = { id: 'user/kept-1', body: 'Their cat is Biscuit.', date: '' };
+    const restore = (id) => { restored.push(id); return new Promise(resolve => { answer = resolve; }); };
+    const forgotten = { kind: 'read', entries: [entry] };
+    const first = page({ forgotten, restore });
+    buttonNamed(first.root, 'Restore').fire('click');
+    buttonNamed(first.root, 'Restore').fire('click');
+    assert.ok(buttonNamed(page({ forgotten, restore }).root, 'Restore').attributes.has('disabled'));
+    buttonNamed(page({ forgotten, restore }).root, 'Restore').fire('click');
+    assert.deepEqual(restored, ['user/kept-1'], 'one restore sent');
+    answer({ ok: true, message: 'Restored.' });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(!buttonNamed(page({ forgotten, restore }).root, 'Restore').attributes.has('disabled'));
 });

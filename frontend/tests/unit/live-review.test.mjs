@@ -58,7 +58,7 @@ test('a proposal reads as the page shows it, each kind and state in the page\'s 
     assert.match(entryOf(item('a', 'rejected', 'remember')).outcome, /Nothing changed/);
     // A forget approved is forgotten as it's approved (WO-068), and may be restored.
     assert.equal(entryOf(item('a', 'waiting', 'forget')).atOnce, true);
-    assert.equal(entryOf(item('a', 'approved', 'forget')).outcome, 'You approved it, so it’s forgotten. You can restore it from Forgotten on this page for 30 days.');
+    assert.equal(entryOf(item('a', 'approved', 'forget')).outcome, 'You approved it. The chat says whether it was forgotten; if it was, you can restore it from your Memory page for 30 days.');
     assert.match(entryOf(item('a', 'rejected', 'forget')).outcome, /Nothing changed/);
     assert.match(entryOf(item('a', 'approved')).outcome, /approved it/);
     assert.match(entryOf(item('a', 'rejected')).outcome, /Nothing changed/);
@@ -109,7 +109,7 @@ test('deciding sends the owner\'s choice and reads the list again, and every ans
     const memory = surface([review({ result: 'decided', item: item('m', 'approved', 'remember') }), listed()]);
     assert.deepEqual(await memory.live.decide('m', true), { ok: true, message: 'Approved. It’s remembered.' });
     const forget = surface([review({ result: 'decided', item: item('f', 'approved', 'forget') }), listed()]);
-    assert.deepEqual(await forget.live.decide('f', true), { ok: true, message: 'Approved. It’s forgotten.' });
+    assert.deepEqual(await forget.live.decide('f', true), { ok: true, message: 'Approved. The chat says whether it was forgotten.' });
     assert.deepEqual(client.sent[0], { action: 'manage_review', op: { op: 'decide', item_id: 'a', approve: true } });
     assert.equal(client.sent.length, 2);
     assert.equal(live.current().entries[0].state, 'approved');

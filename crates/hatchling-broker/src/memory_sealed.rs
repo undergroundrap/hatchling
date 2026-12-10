@@ -376,7 +376,8 @@ fn forgotten_key() -> String {
 /// How long a memory the agent forgot may be restored: 30 days.
 pub const RESTORE_SECS: u64 = 30 * 86_400;
 
-/// The most forgotten memories kept to be restored, the oldest let go:
+/// The most forgotten memories kept to be restored; past it, the agent
+/// forgets no more until one's 30 days pass:
 /// all of them, each at its largest, fit one sealed value.
 pub const MAX_FORGOTTEN: usize = 48;
 
@@ -414,11 +415,13 @@ fn write_forgotten(vault: &SealedVault<'_>, all: &[Forgotten]) -> Result<(), Fai
     sealed_blobs::write(vault, &forgotten_key(), &bytes)
 }
 
-/// Keeps `item`, which the agent forgets at `now`, to be restored (WO-068).
+/// Keeps `item`, which the agent forgets at `now`, to be restored (WO-068):
+/// whether it's kept.
 ///
 /// It's kept before it's removed, so a forget cut short loses nothing.
-/// Those past [`RESTORE_SECS`] are dropped, and past [`MAX_FORGOTTEN`],
-/// the oldest.
+/// Those past [`RESTORE_SECS`] are dropped. With [`MAX_FORGOTTEN`] kept
+/// already, it isn't, and none is let go before its 30 days: the owner was
+/// told each may be restored for that long.
 ///
 /// # Errors
 ///
@@ -427,19 +430,21 @@ pub fn note_forgotten(
     root: &Path,
     item: &hatchling_memory::MemoryItem,
     now: u64,
-) -> Result<(), hatchling_memory::Error> {
+) -> Result<bool, hatchling_memory::Error> {
     let sealed = published(root)?;
     let _held = lock();
     let vault = sealed.vault().map_err(told)?;
     let (mut all, _) = forgotten_now(&vault, now).map_err(told)?;
     all.retain(|forgotten| forgotten.item.id != item.id);
+    if all.len() >= MAX_FORGOTTEN {
+        return Ok(false);
+    }
     all.push(Forgotten {
         item: item.clone(),
         at_secs: now,
     });
-    let over = all.len().saturating_sub(MAX_FORGOTTEN);
-    all.drain(..over);
-    write_forgotten(&vault, &all).map_err(told)
+    write_forgotten(&vault, &all).map_err(told)?;
+    Ok(true)
 }
 
 /// What the agent forgot that may still be restored at `now`, oldest

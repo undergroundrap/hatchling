@@ -54,9 +54,12 @@ const APPROVED = 'Approved. It’s applied the next time that work runs.';
 /** A memory approved: the broker kept it as it was approved. */
 const REMEMBERED_OUTCOME = 'You approved it, so it’s remembered: the agent is given it from now on.';
 const REMEMBERED = 'Approved. It’s remembered.';
-/** A forget approved: the broker forgot it as it was approved (WO-068). */
-const FORGOTTEN_OUTCOME = 'You approved it, so it’s forgotten. You can restore it from Forgotten on this page for 30 days.';
-const FORGOTTEN = 'Approved. It’s forgotten.';
+/**
+ * A forget approved (WO-068): the broker forgets it if it's still as it was
+ * shown, and says in the chat what became of it.
+ */
+const FORGOTTEN_OUTCOME = 'You approved it. The chat says whether it was forgotten; if it was, you can restore it from your Memory page for 30 days.';
+const FORGOTTEN = 'Approved. The chat says whether it was forgotten.';
 const REJECTED = 'Rejected. Nothing changes.';
 const GONE = 'That is no longer waiting for you.';
 const DECIDED = 'That was already decided.';

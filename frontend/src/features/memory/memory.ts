@@ -115,9 +115,19 @@ function appendForgotten(ctx: AppContext, page: HTMLElement): void {
         return;
     const said = (result: CommandResult): void => { ctx.toast(result.message, !result.ok); ctx.render(); };
     page.append(h('h2', { class: 'idea-section-title' }, 'Forgotten by the agent'), h('p', { class: 'muted' }, 'What the agent forgot in the last 30 days, at your word or once you approved it. Restore one to keep it again as it was.'));
-    for (const entry of forgotten.entries)
-        page.append(h('article', { class: 'memory-entry memory-forgotten' }, h('header', {}, h('div', {}, h('p', {}, entry.body), h('time', { class: 'tiny muted' }, entry.date)), button('Restore', () => { void port.restore(entry.id).then(said); }, { variant: 'ghost' }))));
+    for (const entry of forgotten.entries) {
+        const restore = (): void => {
+            if (restoring.has(entry.id))
+                return;
+            restoring.add(entry.id);
+            ctx.render();
+            void port.restore(entry.id).then(said).finally(() => { restoring.delete(entry.id); ctx.render(); });
+        };
+        page.append(h('article', { class: 'memory-entry memory-forgotten' }, h('header', {}, h('div', {}, h('p', {}, entry.body), h('time', { class: 'tiny muted' }, entry.date)), button('Restore', restore, { variant: 'ghost', disabled: restoring.has(entry.id) }))));
+    }
 }
+/** The forgotten memories with a restore on its way: their button waits for the answer, so a second click can't send a second restore. */
+const restoring = new Set<string>();
 /**
  * The memory loop (WO-058): what it last did, and the owner's switch for
  * it. Nothing until the broker has said; a report it couldn't read says so.

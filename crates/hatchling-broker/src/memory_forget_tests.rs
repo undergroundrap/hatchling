@@ -504,3 +504,166 @@ fn why_a_forget_waits_is_a_fixed_reason() {
         assert!(!reason.logged().is_empty() && !reason.told().is_empty());
     }
 }
+
+/// The owner's message must ask to forget, not only name the memory: one
+/// about something else that shares a number or a name, or that asks to
+/// remember, waits.
+#[test]
+fn only_a_message_asking_to_forget_forgets_at_once() {
+    let clean = "run-forget-asks";
+    crate::conversation_taint::began(clean, false, false);
+    for (ask, at_once) in [
+        ("Forget my parking spot.", true),
+        ("Please delete the parking spot one.", true),
+        ("Stop remembering where I park, the B14 spot.", true),
+        ("Remind me in 3 hours.", false),
+        ("Is the parking spot on level 2 free?", false),
+        ("Don't forget my parking spot on level 3.", false),
+        ("Don\u{2019}t forget my parking spot on level 3.", false),
+        ("Never forget the B14 spot.", false),
+    ] {
+        let waited = waits(clean, true, Some(ask), PARKING);
+        assert_eq!(waited, (!at_once).then_some(Waits::Unnamed), "{ask}");
+    }
+    let _ = crate::conversation_taint::ended(clean);
+}
+
+fn store_of(config: &Config) -> (MemoryPrincipal, hatchling_memory::MemoryStore) {
+    let principal = MemoryPrincipal {
+        peer_uid: config.agent_uid.as_u32(),
+        session_id: SessionId::generate().unwrap(),
+    };
+    let store = crate::memory_sealed::open_published(&config.memory.root).unwrap();
+    (principal, store)
+}
+
+/// A restore puts the memory back before it's let go from what may be
+/// restored: one a forget cut short left kept is let go as restored, and
+/// another memory under its id is never written over, the forgotten one
+/// still there to restore.
+#[test]
+fn a_restore_never_writes_over_another_and_loses_nothing() {
+    let (config, dir, _bus) = broker("restore-over", "Please forget my parking spot.");
+    let key = MasterKey::generate().unwrap();
+    let parking = keep(&config, &key, PARKING);
+    let before = kept(&config)
+        .into_iter()
+        .find(|item| item.content == PARKING)
+        .unwrap();
+    let root = &config.memory.root;
+    let listed_id = format!("user/{parking}");
+    let restore = |id: &str| {
+        crate::memory_keep::handle_kept_op(&config, &KeptOp::Restore { id: id.to_owned() })
+    };
+    // A forget cut short: noted, never removed.
+    assert!(crate::memory_sealed::note_forgotten(root, &before, now_secs()).unwrap());
+    assert_eq!(restore(&listed_id), KeptResult::Restored);
+    assert!(forgotten_listed(&config).is_empty());
+    assert_eq!(kept(&config), [before.clone()]);
+    // Another memory under its id: left as it is, and so is the forgotten.
+    assert!(crate::memory_sealed::note_forgotten(root, &before, now_secs()).unwrap());
+    let (principal, store) = store_of(&config);
+    assert!(
+        store
+            .remove(&principal, &MemoryScope::User, &before.id)
+            .unwrap()
+    );
+    let other = MemoryItem {
+        content: String::from("Their parking spot is C2."),
+        ..before.clone()
+    };
+    assert!(store.restore(&principal, &other).unwrap());
+    assert_eq!(restore(&listed_id), KeptResult::Failed);
+    assert_eq!(kept(&config), [other]);
+    assert_eq!(forgotten_listed(&config).len(), 1, "still there to restore");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// With as many kept to be restored as may be, the agent forgets no more:
+/// the memory stays, its words keepable, and the agent is told why.
+#[test]
+fn past_the_bound_the_agent_forgets_no_more() {
+    let (config, dir, _bus) = broker("forget-full", "Please forget my parking spot.");
+    let key = MasterKey::generate().unwrap();
+    let parking = keep(&config, &key, PARKING);
+    let before = kept(&config).into_iter().next().unwrap();
+    for n in 0..crate::memory_sealed::MAX_FORGOTTEN {
+        let other = MemoryItem {
+            id: format!("kept-full-{n}").parse().unwrap(),
+            ..before.clone()
+        };
+        assert!(
+            crate::memory_sealed::note_forgotten(&config.memory.root, &other, now_secs()).unwrap()
+        );
+    }
+    let cell = "run-forget-full";
+    crate::conversation_taint::began(cell, false, false);
+    let forgot = forget_asked(
+        &config,
+        Some(&key),
+        (cell, true),
+        &parking,
+        &in_chat(),
+        &given(&config),
+    );
+    let _ = crate::conversation_taint::ended(cell);
+    assert_eq!(
+        forgot,
+        MemoryResult::Unasked {
+            reason: String::from(KEPT_FULL)
+        }
+    );
+    assert_eq!(words(&config), [PARKING]);
+    assert!(!crate::memory_refused::refused(
+        &config.scheduler.owners(),
+        PARKING
+    ));
+    let listed = forgotten_listed(&config);
+    assert_eq!(
+        listed.len(),
+        crate::memory_sealed::MAX_FORGOTTEN,
+        "every one listed"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A run can't fill the owner's Memory page with forgets: past
+/// [`MAX_WAITING_FORGETS`] waiting, the next isn't asked.
+#[test]
+fn forgets_waiting_at_once_are_bounded() {
+    let (config, dir, _bus) = broker("forget-many", "Tidy up my memories.");
+    let key = MasterKey::generate().unwrap();
+    let ids: Vec<String> = (0..=MAX_WAITING_FORGETS)
+        .map(|n| keep(&config, &key, &format!("Their locker number is {n}{n}{n}.")))
+        .collect();
+    let given = given(&config);
+    let cell = "run-forget-many";
+    crate::conversation_taint::began(cell, false, false);
+    let mut answers = ids.iter().map(|id| {
+        forget_asked(
+            &config,
+            Some(&key),
+            (cell, false),
+            id,
+            &in_background(),
+            &given,
+        )
+    });
+    for _ in 0..MAX_WAITING_FORGETS {
+        assert_eq!(answers.next(), Some(MemoryResult::Proposed));
+    }
+    assert_eq!(
+        answers.next(),
+        Some(MemoryResult::Unasked {
+            reason: String::from(FORGETS_WAIT)
+        })
+    );
+    let _ = crate::conversation_taint::ended(cell);
+    assert_eq!(review(&config, &key).len(), MAX_WAITING_FORGETS);
+    assert_eq!(
+        kept(&config).len(),
+        MAX_WAITING_FORGETS + 1,
+        "nothing forgotten"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

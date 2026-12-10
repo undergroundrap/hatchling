@@ -18,8 +18,12 @@
 //! from outside reached, forget without asking them. The log and the run's
 //! trail say which memory and why, by id and a fixed reason, never its
 //! words (#834).
+//!
+//! Forgetting doesn't wait on the memory mode: the mode says what's kept
+//! without asking, and a forget at the owner's word is theirs either way.
 
 use std::collections::BTreeSet;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use hatchling_core::MemoryResult;
@@ -92,10 +96,41 @@ pub fn waits(cell: &str, chat: bool, ask: Option<&str>, words: &str) -> Option<W
     if crate::conversation_taint::given_a_paste(cell) {
         return Some(Waits::Pasted);
     }
-    if !ask.is_some_and(|ask| crate::memory_loop::names(ask, words)) {
+    if !ask.is_some_and(|ask| asks_to_forget(ask) && crate::memory_loop::names(ask, words)) {
         return Some(Waits::Unnamed);
     }
     None
+}
+
+/// Words that ask to forget, in the owner's message.
+const FORGET_WORDS: [&str; 9] = [
+    "forget",
+    "delete",
+    "remove",
+    "erase",
+    "wipe",
+    "get rid of",
+    "stop remembering",
+    "don't remember",
+    "no longer remember",
+];
+
+/// Words that ask to remember, though they hold a word that asks to forget.
+const REMEMBER_WORDS: [&str; 4] = [
+    "don't forget",
+    "do not forget",
+    "never forget",
+    "not forget",
+];
+
+/// Whether `ask`, the owner's message, asks to forget something: a message
+/// that only names a memory, by a number or a name it shares, doesn't.
+fn asks_to_forget(ask: &str) -> bool {
+    let mut ask = ask.to_lowercase().replace(['\u{2019}', '\u{2018}'], "'");
+    for remember in REMEMBER_WORDS {
+        ask = ask.replace(remember, " ");
+    }
+    FORGET_WORDS.iter().any(|word| ask.contains(word))
 }
 
 /// The agent is told: forget only what it was given.
@@ -108,6 +143,36 @@ pub const NONE_KEPT: &str = "no memory the owner approved is recalled with the i
 /// The agent is told: the page is full.
 const FULL: &str =
     "too many things already wait on the owner's Memory page: ask again once they've looked";
+
+/// The agent is told: as many forgets wait as one owner should be asked.
+const FORGETS_WAIT: &str = "as many forgets as the owner is asked at once already wait on their Memory page: ask again once they've looked";
+
+/// The most forgets that wait on the owner's Memory page at once, so a
+/// run can't fill it with them.
+pub const MAX_WAITING_FORGETS: usize = 8;
+
+/// The agent is told: as many forgotten memories are kept to be restored
+/// as may be.
+pub const KEPT_FULL: &str = "as many forgotten memories as are kept for the owner to restore already are: the owner can forget it from their Memory page";
+
+/// What a forget did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Forgot {
+    /// It's forgotten, and kept to be restored.
+    Done,
+    /// It was gone already: nothing is.
+    Gone,
+    /// As many as may be are kept to be restored: nothing is forgotten.
+    Full,
+}
+
+/// Held while a memory is forgotten or restored: each is two writes (kept
+/// to be restored, then removed; put back, then let go), so two can't cross.
+static FORGETTING: Mutex<()> = Mutex::new(());
+
+fn forgetting() -> MutexGuard<'static, ()> {
+    FORGETTING.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// The agent is told: something failed, and the log says what.
 const COULDNT: &str = "Hatchling couldn't do it: its log says why";
@@ -188,8 +253,8 @@ pub fn forget_asked(
         .as_ref()
         .map(|scope| scope.ask.as_str());
     match waits(cell, chat, ask, &item.content) {
-        None => match forget_now(config, &store, &principal, &item, now) {
-            Ok(true) => {
+        None => match forget_now(config, key, (&store, &principal), &item, now) {
+            Ok(Forgot::Done) => {
                 tracing::info!(
                     memory_id = %item.id,
                     "a memory was forgotten at the owner's word"
@@ -197,7 +262,14 @@ pub fn forget_asked(
                 board(config).tell_owner(&forgot(&item.content));
                 MemoryResult::Forgotten
             }
-            Ok(false) => unasked(NONE_KEPT),
+            Ok(Forgot::Gone) => unasked(NONE_KEPT),
+            Ok(Forgot::Full) => {
+                tracing::warn!(
+                    memory_id = %item.id,
+                    "a memory wasn't forgotten: as many as may be are kept to be restored"
+                );
+                unasked(KEPT_FULL)
+            }
             Err(error) => {
                 tracing::error!(%error, memory_id = %item.id, "a memory wasn't forgotten");
                 MemoryResult::MemoryError
@@ -223,16 +295,24 @@ fn wait(
     let scheduler = config.scheduler.owners();
     let target = format!("memory:{}", item.id);
     match crate::review_queue::list(&scheduler, key) {
-        Ok(items)
-            if items.iter().any(|waiting| {
-                waiting.kind == ReviewKind::Forget
-                    && waiting.state == ReviewState::Waiting
-                    && waiting.target.as_deref() == Some(target.as_str())
-            }) =>
-        {
-            return MemoryResult::Proposed;
+        Ok(items) => {
+            let mut waiting = items.iter().filter(|waiting| {
+                waiting.kind == ReviewKind::Forget && waiting.state == ReviewState::Waiting
+            });
+            if waiting
+                .clone()
+                .any(|waiting| waiting.target.as_deref() == Some(target.as_str()))
+            {
+                return MemoryResult::Proposed;
+            }
+            if waiting.nth(MAX_WAITING_FORGETS - 1).is_some() {
+                tracing::info!(
+                    memory_id = %item.id,
+                    "a forget didn't wait: as many already do as the owner is asked at once"
+                );
+                return unasked(FORGETS_WAIT);
+            }
         }
-        Ok(_) => {}
         Err(error) => {
             tracing::error!(%error, "a forget couldn't wait: the Review page doesn't read");
             return unasked(COULDNT);
@@ -295,28 +375,37 @@ fn wait(
 
 /// Forgets `item` from `store` at `now`: kept sealed to be restored first,
 /// then removed, then its words refused for automatic keeping, as the
-/// Memory page's Forget refuses them (#803). Whether it was there to
-/// forget; one not there, or not removed, isn't kept to be restored.
+/// Memory page's Forget refuses them (#803), and the conversation so far
+/// marked as the owner's curation, so the memory loop doesn't keep it again
+/// in other words (#946), when the store `key` opens is held. One not there,
+/// or not removed, isn't kept to be restored.
 fn forget_now(
     config: &Config,
-    store: &MemoryStore,
-    principal: &MemoryPrincipal,
+    key: Option<&dyn hatchling_vault::OpensStores>,
+    (store, principal): (&MemoryStore, &MemoryPrincipal),
     item: &MemoryItem,
     now: u64,
-) -> Result<bool, hatchling_memory::Error> {
+) -> Result<Forgot, hatchling_memory::Error> {
     let root = &config.memory.root;
-    crate::memory_sealed::note_forgotten(root, item, now)?;
+    let _forgetting = forgetting();
+    if !crate::memory_sealed::note_forgotten(root, item, now)? {
+        return Ok(Forgot::Full);
+    }
     let removed = store.remove(principal, &MemoryScope::User, &item.id);
     if !matches!(removed, Ok(true)) {
+        // Held, so what's listed under its id is what this noted.
         if let Err(error) = crate::memory_sealed::take_forgotten(root, &item.id, now) {
             tracing::error!(%error, "a memory that wasn't forgotten is listed as one");
         }
     }
     if removed? {
         crate::memory_refused::refuse_logged(&config.scheduler.owners(), &item.content);
-        return Ok(true);
+        if let Some(key) = key {
+            crate::memory_curated::mark_now(config, key);
+        }
+        return Ok(Forgot::Done);
     }
-    Ok(false)
+    Ok(Forgot::Gone)
 }
 
 /// Applies the owner's decision on `item`, a forget that waited on their
@@ -355,16 +444,20 @@ pub fn reviewed(config: &Config, key: &dyn hatchling_vault::OpensStores, item: &
                 None => String::from(
                     "Approved, but nothing was forgotten: that memory changed or is already gone.",
                 ),
-                Some(kept) => match forget_now(config, &store, &principal, &kept, now) {
-                    Ok(true) => {
+                Some(kept) => match forget_now(config, Some(key), (&store, &principal), &kept, now)
+                {
+                    Ok(Forgot::Done) => {
                         tracing::info!(
                             memory_id = %kept.id,
                             "a memory was forgotten as the owner approved"
                         );
                         forgot(&kept.content)
                     }
-                    Ok(false) => String::from(
+                    Ok(Forgot::Gone) => String::from(
                         "Approved, but nothing was forgotten: that memory is already gone.",
+                    ),
+                    Ok(Forgot::Full) => String::from(
+                        "Approved, but it wasn't forgotten: as many memories the agent forgot as are kept for you to restore already are. Forget it from your Memory page instead.",
                     ),
                     Err(error) => {
                         tracing::error!(%error, memory_id = %kept.id, "a memory wasn't forgotten");
@@ -388,6 +481,7 @@ pub fn recently_forgotten(config: &Config) -> KeptResult {
         Ok(all) => {
             let mut left = crate::memory_keep::PAGE_BYTES;
             let mut forgotten = Vec::new();
+            let each = crate::memory_keep::PAGE_BYTES / crate::memory_sealed::MAX_FORGOTTEN;
             for listed in all.into_iter().rev().map(|forgotten| ForgottenMemory {
                 id: format!("user/{}", forgotten.item.id),
                 content: forgotten.item.content,
@@ -399,6 +493,7 @@ pub fn recently_forgotten(config: &Config) -> KeptResult {
                 )
                 .unwrap_or(i64::MAX),
             }) {
+                let listed = shortened(listed, each);
                 let Some(rest) = left.checked_sub(crate::memory_keep::sent_bytes(&listed)) else {
                     break;
                 };
@@ -414,9 +509,29 @@ pub fn recently_forgotten(config: &Config) -> KeptResult {
     }
 }
 
+/// `listed`, its words cut to fit `bytes` in an answer, so every one kept
+/// is listed (#863): what's restored is the memory whole.
+fn shortened(mut listed: ForgottenMemory, bytes: usize) -> ForgottenMemory {
+    let whole = listed.content.clone();
+    let mut keep = whole.len();
+    while crate::memory_keep::sent_bytes(&listed) > bytes && keep > 0 {
+        keep /= 2;
+        while !whole.is_char_boundary(keep) {
+            keep -= 1;
+        }
+        listed.content = format!("{}\u{2026}", whole.get(..keep).unwrap_or_default());
+    }
+    listed
+}
+
 /// Keeps `id`, a memory the agent forgot, again as it was: given to runs
 /// from the next, and its words may be kept automatically again. The
 /// owner's alone, from their Memory page.
+///
+/// It's put back before it's let go from what may be restored, so one cut
+/// short loses nothing. One already kept under its id, as it was (a forget
+/// cut short), is let go; another memory under its id is left as it is,
+/// and so is what may be restored.
 #[must_use]
 pub fn restore(config: &Config, id: &str) -> KeptResult {
     let (principal, store) = match crate::memory_keep::open(config) {
@@ -431,37 +546,47 @@ pub fn restore(config: &Config, id: &str) -> KeptResult {
     };
     let root = &config.memory.root;
     let now = now_secs();
-    let forgotten = match crate::memory_sealed::take_forgotten(root, &id, now) {
-        Ok(Some(forgotten)) => forgotten,
-        Ok(None) => return KeptResult::NotFound,
+    let _forgetting = forgetting();
+    let forgotten = match crate::memory_sealed::forgotten(root, now) {
+        Ok(all) => match all.into_iter().find(|forgotten| forgotten.item.id == id) {
+            Some(forgotten) => forgotten,
+            None => return KeptResult::NotFound,
+        },
         Err(error) => {
             tracing::error!(%error, "what the agent forgot couldn't be read");
             return KeptResult::Failed;
         }
     };
-    let put_back = || {
-        if let Err(error) =
-            crate::memory_sealed::note_forgotten(root, &forgotten.item, forgotten.at_secs)
-        {
-            tracing::error!(%error, "a memory that wasn't restored can't be restored now");
-        }
-    };
     match store.restore(&principal, &forgotten.item) {
-        Ok(_) => {
-            if let Err(error) =
-                crate::memory_refused::lift(&config.scheduler.owners(), &forgotten.item.content)
-            {
-                tracing::warn!(%error, "a restored memory's words are still refused");
+        Ok(true) => {}
+        Ok(false) => match store.recall(&principal, &MemoryScope::User, &id, now) {
+            Ok(Some(kept)) if kept == forgotten.item => {
+                tracing::info!(memory_id = %id, "a memory to restore was kept still: a forget cut short");
             }
-            tracing::info!(memory_id = %id, "a memory the agent forgot was restored");
-            KeptResult::Restored
-        }
+            Ok(_) => {
+                tracing::error!(memory_id = %id, "a memory the agent forgot wasn't restored: another is kept under its id");
+                return KeptResult::Failed;
+            }
+            Err(error) => {
+                tracing::error!(%error, memory_id = %id, "a memory the agent forgot wasn't restored");
+                return KeptResult::Failed;
+            }
+        },
         Err(error) => {
             tracing::error!(%error, memory_id = %id, "a memory the agent forgot wasn't restored");
-            put_back();
-            KeptResult::Failed
+            return KeptResult::Failed;
         }
     }
+    if let Err(error) = crate::memory_sealed::take_forgotten(root, &id, now) {
+        tracing::error!(%error, memory_id = %id, "a restored memory is still listed as one to restore");
+    }
+    if let Err(error) =
+        crate::memory_refused::lift(&config.scheduler.owners(), &forgotten.item.content)
+    {
+        tracing::warn!(%error, "a restored memory's words are still refused");
+    }
+    tracing::info!(memory_id = %id, "a memory the agent forgot was restored");
+    KeptResult::Restored
 }
 
 #[cfg(test)]
