@@ -742,6 +742,7 @@ fn a_memory_the_store_failed_on_is_forgotten_only_if_its_gone() {
         if after {
             assert!(matches!(forgot, Ok(Forgot::Done)), "{forgot:?}");
             assert!(words(&config).is_empty());
+            assert!(given(&config).is_empty(), "its index line isn't given");
             let listed = forgotten_listed(&config);
             assert_eq!(listed.len(), 1);
             assert!(crate::memory_refused::refused(
@@ -761,6 +762,7 @@ fn a_memory_the_store_failed_on_is_forgotten_only_if_its_gone() {
         } else {
             assert!(forgot.is_err(), "{forgot:?}");
             assert_eq!(words(&config), [PARKING]);
+            assert_eq!(given(&config).len(), 1, "still given");
             assert!(forgotten_listed(&config).is_empty());
             assert!(!crate::memory_refused::refused(
                 &config.scheduler.owners(),
