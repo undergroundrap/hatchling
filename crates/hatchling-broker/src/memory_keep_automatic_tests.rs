@@ -144,6 +144,36 @@ fn kept_before(config: &Config, count: usize, record: &KeptRecord, tag: &str) {
     }
 }
 
+/// A memory kept automatically with a description: the owner is told what
+/// later runs see in its place in their index, as they approve nothing of
+/// it (#1107).
+#[test]
+fn a_description_kept_automatically_is_told_to_the_owner() {
+    let (config, dir) = broker("described");
+    let bus = Arc::new(crate::api_stream::Bus::starting_at(1));
+    board(&config).attach(Arc::clone(&bus));
+    let described = Asked {
+        description: Some("pets: the dog's name"),
+        ..Asked::about_owner("Their dog is Rex.")
+    };
+    kept_as(&propose_in(
+        &config,
+        None,
+        "task-a",
+        &described,
+        in_chat(),
+        true,
+    ));
+    let notices = told(&bus);
+    assert_eq!(
+        notices,
+        [format!(
+            "Remembered: “Their dog is Rex.” The agent is given it from now on. Later runs see it listed as “pets: the dog's name”. Kept automatically: nothing in this conversation came from outside. If it's wrong, forget it here or on the Memory page.{FIRST}"
+        ),]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_clean_chat_proposal_is_kept_at_once_and_the_owner_told() {
     let (config, dir) = broker("clean");

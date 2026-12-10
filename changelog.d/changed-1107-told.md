@@ -1,0 +1,1 @@
+- **A memory kept automatically tells you its description too.** When the agent keeps something automatically with a one-line description, the chat notice now also says how later runs see it listed, since the description stands in for its words in their index.

@@ -595,8 +595,16 @@ fn keep_at_once(
     match keep_as(config, proposal, record, now, None) {
         Ok(keeping) => {
             let said = said(&proposal.content, &keeping);
+            // What later runs see in its place in their index, which the
+            // owner approves nothing of here, so it's said (#1107).
+            let listed = match (&keeping, &proposal.description) {
+                (Keeping::Kept { .. } | Keeping::Replaced { .. }, Some(description)) => {
+                    format!(" Later runs see it listed as “{description}”.")
+                }
+                _ => String::new(),
+            };
             let text = format!(
-                "{said} Kept automatically: nothing in this conversation came from outside. If it's wrong, forget it here or on the Memory page.{}",
+                "{said}{listed} Kept automatically: nothing in this conversation came from outside. If it's wrong, forget it here or on the Memory page.{}",
                 first_automatic(config)
             );
             let board = board(config);
