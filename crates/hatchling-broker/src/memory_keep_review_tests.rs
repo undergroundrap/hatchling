@@ -1080,7 +1080,20 @@ fn the_corrections_waiting_are_given_within_their_room() {
         );
     }
     let untouched = kept_at_once(&config, &key, "Their bike is green.");
-    let words: Vec<Option<String>> = waiting_given(&given(&config, &key, None, 4096))
+    let mut recall = None;
+    let logged = crate::test_log::captured(|| recall = Some(given(&config, &key, None, 4096)));
+    // The log says which were marked, and how many with words: never the words.
+    assert!(
+        logged.contains("a recall marked memories with a correction waiting")
+            && ids.iter().all(|id| logged.contains(id.as_str()))
+            && logged.contains("with_words=2"),
+        "{logged}"
+    );
+    assert!(
+        !logged.contains("coffee") && !logged.contains("Pepper"),
+        "{logged}"
+    );
+    let words: Vec<Option<String>> = waiting_given(&recall.unwrap())
         .into_iter()
         .map(|correction| {
             correction
@@ -1130,5 +1143,46 @@ fn the_corrections_waiting_are_given_within_their_room() {
     assert_eq!(listed(&given(&config, &key, None, 600)), 0);
     // ...only for what the run is given.
     assert_eq!(listed(&given(&config, &key, Some(&untouched), 600)), 1);
+    // Chosen again with less room, what's no longer given is no longer marked.
+    let squeezed = given_whole(&config, &key, None, 600, 1);
+    assert!(
+        matches!(&squeezed, MemoryResult::Recalled { items_json, index_json, .. } if items_json.is_empty() && index_json.is_empty()),
+        "{squeezed:?}"
+    );
+    assert!(waiting_given(&squeezed).is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A background run's correction never gives its words to a run, whatever
+/// it was heard as: only the owner's own chat speaks for them (WO-068).
+#[test]
+fn a_background_runs_correction_never_gives_its_words() {
+    let (config, dir, _bus) = broker("waiting-background");
+    let key = MasterKey::generate().unwrap();
+    let old = kept_at_once(&config, &key, "They live in Bath.");
+    let correcting = Asked {
+        supersedes: Some(old.as_str()),
+        ..Asked::about_owner("They live in Bristol now.")
+    };
+    for heard in [Heard::Replaces, Heard::Earlier] {
+        assert_eq!(
+            propose_heard(
+                &config,
+                Some(&key),
+                "task-b",
+                &correcting,
+                in_background(),
+                heard
+            ),
+            MemoryResult::Proposed
+        );
+    }
+    assert_eq!(
+        waiting_given(&given(&config, &key, None, 4096)),
+        [hatchling_memory::WaitingCorrection {
+            id: old.parse().unwrap(),
+            words: None,
+        }]
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
