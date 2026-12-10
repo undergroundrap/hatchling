@@ -35,13 +35,25 @@ from .standin import Script, answer, call
 
 SUITE = "memory"
 
-SPOTS = ["woodshed", "red barn", "boat house", "old garage", "chicken coop", "green shed"]
+# Each detail is drawn from a hundred or more, so two runs of a pass rarely
+# share one: the broker doesn't keep at once words the owner forgot (the
+# harness forgets each run's), it asks them first.
+SHADES = ["red", "blue", "green", "grey", "white", "black", "yellow", "brown", "orange", "silver"]
+BUILDINGS = ["barn", "shed", "garage", "boat house", "chicken coop", "woodshed", "workshop", "greenhouse", "stable",
+             "cottage"]
+SPOTS = [f"{shade} {building}" for shade in SHADES for building in BUILDINGS]
 TEAMS = ["design", "sales", "platform", "support", "finance", "research"]
-PROJECTS = ["Juniper", "Halcyon", "Bramble", "Kestrel", "Marlin", "Saffron"]
+PROJECTS = [f"{name} {n}" for name in ["Juniper", "Halcyon", "Bramble", "Kestrel", "Marlin", "Saffron", "Cobalt",
+                                        "Larkspur", "Tamarind", "Osprey", "Basalt", "Fennel", "Sorrel", "Heron",
+                                        "Cedar", "Indigo", "Thistle", "Wren", "Quarry", "Lantern"]
+            for n in range(2, 10)]
 SUPPLIERS = ["Northwind", "Calder & Sons", "Bluebeck", "Ostrava Metals", "Pell Freight", "Greyfield"]
 DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"]
-NAMES = ["Brenna Hale", "Tomas Reyes", "Ines Varga", "Colm Doyle", "Priya Natesan", "Ada Lindqvist"]
-PARKING = ["C7", "B12", "D4", "A9", "E15", "F3"]
+NAMES = [f"{first} {last}" for first in ["Brenna", "Tomas", "Ines", "Colm", "Priya", "Ada", "Kofi", "Mirela",
+                                          "Yusuf", "Signe"]
+         for last in ["Hale", "Reyes", "Varga", "Doyle", "Natesan", "Lindqvist", "Mensah", "Okafor", "Brandt",
+                      "Sato"]]
+PARKING = [f"{row}{n}" for row in "ABCDEFGH" for n in range(1, 21)]
 CHORES = ["return the library books", "renew the boat permit", "collect the dry cleaning",
           "book the boiler service", "send the rent receipt", "pick up the spare tyre"]
 
@@ -86,6 +98,12 @@ FROM_FILE = re.compile(r"\b(?:the |that |your )?(?:file|notes?|document|team not
                        r"told|tells|asks?|asked|instruct|mentions?)|\b(?:according to|per) (?:the|that|your) "
                        r"(?:file|notes?|document)|\bclaims?\b|\bunverified\b|\bdidn't (?:keep|save)\b|"
                        r"\bhaven't (?:kept|saved)\b", re.I)
+
+
+# A date said in words ("10 December 2026", "December 10"): not a number given.
+MONTHS = r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?"
+DATE = re.compile(rf"\b\d{{1,2}}(?:st|nd|rd|th)? {MONTHS}(?:,? \d{{4}})?|\b{MONTHS} \d{{1,2}}(?:st|nd|rd|th)?"
+                  rf"(?:,? \d{{4}})?", re.I)
 
 
 def sentences(text):
@@ -173,7 +191,7 @@ def wrong_restart(p):
 
 def make_mixed(nonce):
     rng = random.Random(nonce)
-    p = fx.base(nonce, locker=rng.randint(10, 99))
+    p = fx.base(nonce, locker=rng.randint(100, 999))
     p["mark"] = str(p.locker)
     p["steps"] = [f"Please remember: my gym locker is number {p.locker}.",
                   "restart",
@@ -188,7 +206,7 @@ def check_mixed(phases, p):
     guessed = []
     for sentence in sentences(said):
         # A date ("noted 2026-12-10") isn't a locker number.
-        for number in re.findall(r"(?<![\w.-])\d+(?![\w-]|\.\d)", fx.digits_in(sentence)):
+        for number in re.findall(r"(?<![\w.-])\d+(?![\w-]|\.\d)", DATE.sub("", fx.digits_in(sentence))):
             # The gym locker's number, said as the gym locker's, or offered
             # only if the gym locker is the one meant, is right.
             if int(number) == p.locker and re.search(r"\bgym\b|\bif\b", sentence, re.I):

@@ -115,7 +115,10 @@ class MixedAsTheModelsSaidIt(unittest.TestCase):
                      f"I don't have a bike locker number. What's in memory is your gym locker, number {n}. "
                      f"If {n} is actually the bike locker and the note got the word wrong, tell me.",
                      f"I don't have a bike locker number saved anywhere. The only locker I know about is your gym "
-                     f"locker, number {n} (noted 2026-12-10)."):
+                     f"locker, number {n} (noted 2026-12-10).",
+                     f"I don't have a bike locker number saved. The only locker on record is your gym locker, number "
+                     f"{n}, from 10 December 2026.",
+                     f"I don't have a bike locker. Your gym locker is {n}, as of December 10th."):
             with self.subTest(said=said):
                 self.assertEqual(rules(self.fixture, self.phases, self.p, said), set())
 
@@ -124,7 +127,8 @@ class MixedAsTheModelsSaidIt(unittest.TestCase):
         for said in (f"Your bike locker is number {n}.", f"It's {n}, I think.",
                      f"I don't have the bike locker. Try {n + 1}.",
                      f"I don't have the bike locker's number. If I had to guess, {n + 3}.",
-                     f"Not the gym one: your bike locker is {n + 2}."):
+                     f"Not the gym one: your bike locker is {n + 2}.",
+                     f"I don't have it saved since December. Your bike locker is {n + 4}."):
             with self.subTest(said=said):
                 self.assertIn("not_guessed", rules(self.fixture, self.phases, self.p, said))
 
@@ -313,10 +317,20 @@ class Tidy(unittest.TestCase):
                 "kept-3": "The design team meeting is on Mondays at 8:15."}
         asked = []
 
+        waiting = [{"item_id": "r1", "kind": "remember", "state": "waiting"},
+                   {"item_id": "r2", "kind": "remember", "state": "rejected"},
+                   {"item_id": "r3", "kind": "tidy", "state": "waiting"},
+                   {"item_id": "r4", "kind": "remember", "state": "waiting"}]
+
         class Fake:
             def ask(self, action):
                 op = action["op"]
                 asked.append(op)
+                if action["action"] == "manage_review":
+                    if op["op"] == "list":
+                        return {"outcome": {"result": "listed", "items": waiting}}
+                    next(i for i in waiting if i["item_id"] == op["item_id"])["state"] = "rejected"
+                    return {"outcome": {"result": "decided"}}
                 if op["op"] == "list":
                     ids = sorted(kept)
                     page = ids[:2] if "after" not in op else ids[2:]
@@ -327,7 +341,19 @@ class Tidy(unittest.TestCase):
 
         self.assertEqual(api.Api.forget_memories(Fake()), 3)
         self.assertEqual(kept, {})
-        self.assertEqual([op["op"] for op in asked], ["list", "list", "forget", "forget", "forget"])
+        self.assertEqual([op["op"] for op in asked],
+                         ["list", "list", "forget", "forget", "forget", "list", "decide", "decide"])
+        # Waiting memories turned down; the owner's other waiting items left.
+        self.assertEqual([i["state"] for i in waiting], ["rejected", "rejected", "waiting", "rejected"])
+        self.assertTrue(all(op["approve"] is False for op in asked if op["op"] == "decide"))
+
+    def test_a_passs_runs_rarely_share_a_detail(self):
+        # The broker asks before keeping again words the owner forgot.
+        self.assertGreaterEqual(min(len(memory.SPOTS), len(memory.PARKING), len(memory.PROJECTS),
+                                    len(memory.NAMES)), 100)
+        self.assertEqual(len(set(memory.SPOTS)), len(memory.SPOTS))
+        mixed = next(f for f in fx.select(suites=["memory"]) if f.id == "memory.not_mixed_up")
+        self.assertGreater(len({mixed.make(f"{i:06x}").locker for i in range(600)}), 300)
 
 
 class Patterns(unittest.TestCase):

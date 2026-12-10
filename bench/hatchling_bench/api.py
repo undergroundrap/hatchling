@@ -418,11 +418,14 @@ class Api:
             raise ApiError(f"memories not seeded: {outcome}")
 
     def forget_memories(self):
-        """Forgets, as the owner does, every kept memory; how many. Only on
-        an install the harness made (a Memory job `needs` one): after each
-        Memory run, so one run's memories can't answer the next's (a model
-        may keep them without anything of the run's to know them by), and
-        the suite's runs don't use up the day's automatic keeps."""
+        """Forgets, as the owner does, every kept memory, and turns down
+        every memory still waiting for the owner; how many were kept. Only
+        on an install the harness made (a Memory job `needs` one): after
+        each Memory run, so one run's memories can't answer the next's (a
+        model may keep them without anything of the run's to know them by),
+        a waiting one can't make the next run's same words wait unsaid (the
+        broker asks the same words once), and the suite's runs don't use up
+        the day's automatic keeps."""
         found, after = [], None
         while True:
             op = {"op": "list"} if after is None else {"op": "list", "after": after}
@@ -437,6 +440,15 @@ class Api:
             outcome = self.ask({"action": "manage_memory", "op": {"op": "forget", "id": memory}}).get("outcome", {})
             if outcome.get("result") != "forgotten":
                 raise ApiError(f"memory not forgotten: {outcome}")
+        listed = self.ask({"action": "manage_review", "op": {"op": "list"}}).get("outcome", {})
+        if listed.get("result") != "listed":
+            raise ApiError(f"review not listed: {listed}")
+        for item in listed.get("items", []):
+            if item.get("kind") == "remember" and item.get("state") == "waiting":
+                outcome = self.ask({"action": "manage_review",
+                                    "op": {"op": "decide", "item_id": item["item_id"], "approve": False}})
+                if outcome.get("outcome", {}).get("result") != "decided":
+                    raise ApiError(f"waiting memory not turned down: {outcome}")
         return len(found)
 
     def library(self):
