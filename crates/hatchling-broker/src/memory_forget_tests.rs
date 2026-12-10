@@ -615,6 +615,44 @@ fn a_restore_never_writes_over_another_and_loses_nothing() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A memory changed after it was read, as a correction changes it, isn't
+/// forgotten, nor kept to be restored: the remove compares it under the
+/// store's lock (#795). One gone since is neither.
+#[test]
+fn a_memory_changed_since_it_was_read_is_not_forgotten() {
+    let (config, dir, _bus) = broker("changed", "Please forget my parking spot.");
+    let key = MasterKey::generate().unwrap();
+    keep(&config, &key, PARKING);
+    let read = kept(&config).into_iter().next().unwrap();
+    let (principal, store) = store_of(&config);
+    let record = read.record.clone().unwrap();
+    let confirmed = hatchling_memory::KeptRecord {
+        confirmed_at_secs: record.confirmed_at_secs + 1,
+        ..record
+    };
+    assert_eq!(
+        store
+            .rerecord(&principal, &MemoryScope::User, &read, confirmed)
+            .unwrap(),
+        Rewrite::Done
+    );
+    let now = now_secs();
+    let at_once = forget_now(&config, Some(&key), (&store, &principal), &read, now);
+    assert!(matches!(at_once, Ok(Forgot::Changed)), "{at_once:?}");
+    assert_eq!(words(&config), [PARKING]);
+    assert!(forgotten_listed(&config).is_empty());
+    let now_read = kept(&config).into_iter().next().unwrap();
+    assert!(
+        store
+            .remove(&principal, &MemoryScope::User, &now_read.id)
+            .unwrap()
+    );
+    let gone = forget_now(&config, Some(&key), (&store, &principal), &now_read, now);
+    assert!(matches!(gone, Ok(Forgot::Gone)), "{gone:?}");
+    assert!(forgotten_listed(&config).is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Every memory kept to be restored is listed, however long its words:
 /// each cut to its share of one answer.
 #[test]

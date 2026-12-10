@@ -79,7 +79,7 @@ pub use session::{
     ConfirmationRecord, SessionRecord, SessionStatus, SessionStore, TaskRecord, ToolCallOutcome,
     ToolCallRecord,
 };
-pub use store::MemoryStore;
+pub use store::{MemoryStore, Rewrite};
 
 #[cfg(test)]
 mod frame_bound_tests {

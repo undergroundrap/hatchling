@@ -52,12 +52,18 @@ fn kept(config: &Config, words: &str, kind: &str) -> String {
         Some(String::from("local")),
         now(),
     );
-    match crate::memory_keep::keep_as(config, &proposal, record, i64::try_from(now()).unwrap())
-        .unwrap()
+    match crate::memory_keep::keep_as(
+        config,
+        &proposal,
+        record,
+        i64::try_from(now()).unwrap(),
+        None,
+    )
+    .unwrap()
     {
         Keeping::Kept { id } => id.to_string(),
         // Not kept as new: a test asserting on it fails on the empty id.
-        Keeping::Already | Keeping::Replaced { .. } => String::new(),
+        Keeping::Already | Keeping::Replaced { .. } | Keeping::Corrected { .. } => String::new(),
     }
 }
 
@@ -213,18 +219,22 @@ fn a_target_that_changed_since_the_snapshot_is_skipped_as_stale() {
     let checking = judging(&config, &[], &check, false);
     // The owner confirms one meanwhile: its record changes.
     let (principal, store) = crate::memory_keep::open(&config).unwrap();
-    let record = held(&config, &second).record.unwrap();
-    store
-        .rerecord(
-            &principal,
-            &MemoryScope::User,
-            &second.parse().unwrap(),
-            KeptRecord {
-                confirmed_at_secs: record.confirmed_at_secs + 1,
-                ..record
-            },
-        )
-        .unwrap();
+    let as_held = held(&config, &second);
+    let record = as_held.record.clone().unwrap();
+    assert_eq!(
+        store
+            .rerecord(
+                &principal,
+                &MemoryScope::User,
+                &as_held,
+                KeptRecord {
+                    confirmed_at_secs: record.confirmed_at_secs + 1,
+                    ..record
+                },
+            )
+            .unwrap(),
+        Rewrite::Done
+    );
     let counts = [
         applied(&config, &key, &merging),
         applied(&config, &key, &checking),
@@ -311,6 +321,213 @@ fn a_correction_or_a_keep_is_kept_by_the_loops_run_and_a_check_is_due_now() {
     );
     // #857: the record says the loop asked, and why, as the page shows it.
     assert_eq!(record.loop_asked.as_deref(), Some("It's from a while ago."));
+}
+
+/// #802: the loop's correction to words kept already, as another memory,
+/// still retires what it corrects, counted as corrected, and that memory's
+/// record names it.
+#[test]
+fn a_loops_correction_already_kept_still_retires_what_it_corrects() {
+    let (config, dir, key) = broker("corrected-already");
+    let build = kept(&config, "The build runs on the sandbox.", "work");
+    let ci = kept(&config, "The build runs on CI.", "work");
+    let exchanges = owner_said("We moved the build to CI.");
+    let claims = json!([
+        {"claim": "correct", "memory": handle(&build), "words": "The build runs on CI.",
+         "cites": [{"handle": "message:chat/1-owner", "quote": "We moved the build to CI."}]},
+    ]);
+    let counts = applied(&config, &key, &judging(&config, &exchanges, &claims, false));
+    let words = recalled_words(&config);
+    let corrected = held(&config, &build);
+    let kept_already = held(&config, &ci);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        counts,
+        Applied {
+            corrected: 1,
+            ..Applied::default()
+        }
+    );
+    assert_eq!(words, ["The build runs on CI."]);
+    assert!(
+        corrected
+            .tags
+            .iter()
+            .any(|tag| tag.as_str() == SUPERSEDED_TAG)
+    );
+    assert_eq!(
+        kept_already.record.unwrap().supersedes,
+        Some(build.parse().unwrap())
+    );
+}
+
+/// #795: the loop's correction retires the memory it corrects only as the
+/// loop checked it. One the owner confirmed since stays recalled, whether
+/// the correction's words are kept new or were kept already, and the owner
+/// is told so; as read now, it's retired.
+#[test]
+fn a_loops_correction_retires_only_what_it_checked() {
+    let (config, dir, _key) = broker("correct-as-read");
+    let bath = kept(&config, "They live in Bath.", "owner");
+    let checked = held(&config, &bath);
+    let (principal, store) = crate::memory_keep::open(&config).unwrap();
+    let record = checked.record.clone().unwrap();
+    let confirmed = KeptRecord {
+        confirmed_at_secs: record.confirmed_at_secs + 1,
+        ..record
+    };
+    assert_eq!(
+        store
+            .rerecord(&principal, &MemoryScope::User, &checked, confirmed)
+            .unwrap(),
+        Rewrite::Done
+    );
+    let correcting = |words: &str| {
+        let asked = Asked {
+            content: words,
+            kind: Some("owner"),
+            why: None,
+            how_to_apply: None,
+            check_by: None,
+            absence: false,
+            supersedes: None,
+        };
+        let mut proposal = crate::memory_proposal::check(&asked, now()).unwrap();
+        proposal.supersedes = Some(crate::memory_proposal::Replaced {
+            id: bath.clone(),
+            content: String::from("They live in Bath."),
+        });
+        proposal
+    };
+    let at = i64::try_from(now()).unwrap();
+    let by_loop = || KeptRecord::automatic(Some(String::from("run-loop")), None, now());
+    let keep = |words: &str, as_read: &MemoryItem| {
+        crate::memory_keep::keep_as(&config, &correcting(words), by_loop(), at, Some(as_read))
+            .unwrap()
+    };
+    let new = keep("They moved to Leeds.", &checked);
+    assert!(
+        matches!(new, Keeping::Replaced { retired: false, .. }),
+        "{new:?}"
+    );
+    kept(&config, "They moved to York.", "owner");
+    let already = keep("They moved to York.", &checked);
+    assert!(
+        matches!(already, Keeping::Corrected { retired: false, .. }),
+        "{already:?}"
+    );
+    assert_eq!(
+        crate::memory_keep::said("They moved to York.", &already),
+        "Already remembered: “They moved to York.” What it corrects had changed or been forgotten meanwhile, so nothing else changed."
+    );
+    assert!(recalled_words(&config).contains(&String::from("They live in Bath.")));
+    let as_read_now = held(&config, &bath);
+    let retired = keep("They moved to York.", &as_read_now);
+    assert!(
+        matches!(retired, Keeping::Corrected { retired: true, .. }),
+        "{retired:?}"
+    );
+    assert!(!recalled_words(&config).contains(&String::from("They live in Bath.")));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #795: a merge that couldn't retire some memories takes them out of what
+/// its kept memory's record says it merged, as the memory is now: the
+/// owner's change since stays, and the record names only those retired.
+/// All retired, it merged; one that couldn't be, it failed.
+#[test]
+fn a_merges_record_names_only_those_retired_though_the_owner_changed_it() {
+    let (config, dir, key) = broker("unname");
+    let [a, b, c] = ["They cycle to work.", "They ride to work.", "They bike in."]
+        .map(|words| kept(&config, words, "owner"));
+    let (principal, store) = crate::memory_keep::open(&config).unwrap();
+    let id = |raw: &str| raw.parse::<MemoryId>().unwrap();
+    let first = held(&config, &a);
+    let record = first.record.clone().unwrap();
+    let confirmed_at = record.confirmed_at_secs + 1;
+    // As the merge wrote it, then confirmed by the owner.
+    let naming_all = KeptRecord {
+        merged: vec![id(&b), id(&c)],
+        confirmed_at_secs: confirmed_at,
+        ..record
+    };
+    assert_eq!(
+        store
+            .rerecord(&principal, &MemoryScope::User, &first, naming_all)
+            .unwrap(),
+        Rewrite::Done
+    );
+    let writer = Writer {
+        config: &config,
+        key: &key,
+        principal,
+        store,
+        run: "run-loop",
+        now: now(),
+        automatic: true,
+    };
+    let rest = || vec![id(&b), id(&c)];
+    assert_eq!(writer.settled(&id(&a), rest(), &rest(), false), Did::Merged);
+    assert_eq!(
+        held(&config, &a).record.unwrap().merged,
+        rest(),
+        "as it was"
+    );
+    assert_eq!(
+        writer.settled(&id(&a), rest(), &[id(&b)], false),
+        Did::Stale
+    );
+    let now_record = held(&config, &a).record.unwrap();
+    assert_eq!(now_record.merged, [id(&b)]);
+    assert_eq!(now_record.confirmed_at_secs, confirmed_at, "the owner's");
+    assert_eq!(
+        writer.settled(&id(&a), rest(), &[id(&b)], true),
+        Did::Failed
+    );
+    // Gone meanwhile, there's nothing to name it.
+    assert!(
+        writer
+            .store
+            .remove(&writer.principal, &MemoryScope::User, &id(&a))
+            .unwrap()
+    );
+    assert!(writer.unname(&id(&a), &[id(&c)]));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #802: a correction whose words its own memory says already, naming
+/// that memory, retires nothing: it's kept once, and still recalled.
+#[test]
+fn a_correction_naming_the_memory_that_says_it_retires_nothing() {
+    let (config, dir, _key) = broker("corrects-itself");
+    let words = "They live in Bath.";
+    let bath = kept(&config, words, "owner");
+    let asked = Asked {
+        content: words,
+        kind: Some("owner"),
+        why: None,
+        how_to_apply: None,
+        check_by: None,
+        absence: false,
+        supersedes: None,
+    };
+    let mut proposal = crate::memory_proposal::check(&asked, now()).unwrap();
+    proposal.supersedes = Some(crate::memory_proposal::Replaced {
+        id: bath,
+        content: String::from(words),
+    });
+    let record = KeptRecord::automatic(Some(String::from("run-loop")), None, now());
+    let keeping = crate::memory_keep::keep_as(
+        &config,
+        &proposal,
+        record,
+        i64::try_from(now()).unwrap(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(keeping, Keeping::Already);
+    assert_eq!(recalled_words(&config), [words]);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// #857: the loop's reason, as the owner's page shows it: each run of

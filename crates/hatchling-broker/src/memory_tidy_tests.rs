@@ -38,11 +38,17 @@ fn broker(name: &str) -> (Config, std::path::PathBuf, MasterKey) {
 /// Keeps `words` as the owner's: its listed id.
 fn kept_as(config: &Config, words: &str, record: KeptRecord) -> String {
     let proposal = crate::memory_proposal::check(&Asked::about_owner(words), now()).unwrap();
-    match crate::memory_keep::keep_as(config, &proposal, record, i64::try_from(now()).unwrap())
-        .unwrap()
+    match crate::memory_keep::keep_as(
+        config,
+        &proposal,
+        record,
+        i64::try_from(now()).unwrap(),
+        None,
+    )
+    .unwrap()
     {
         Keeping::Kept { id } => format!("user/{id}"),
-        Keeping::Already | Keeping::Replaced { .. } => String::new(),
+        Keeping::Already | Keeping::Replaced { .. } | Keeping::Corrected { .. } => String::new(),
     }
 }
 
@@ -53,11 +59,17 @@ fn kept_due(config: &Config, words: &str) -> String {
         ..crate::memory_proposal::Checked::owner(words)
     };
     let record = KeptRecord::automatic(None, Some(String::from("local")), now());
-    match crate::memory_keep::keep_as(config, &proposal, record, i64::try_from(now()).unwrap())
-        .unwrap()
+    match crate::memory_keep::keep_as(
+        config,
+        &proposal,
+        record,
+        i64::try_from(now()).unwrap(),
+        None,
+    )
+    .unwrap()
     {
         Keeping::Kept { id } => format!("user/{id}"),
-        Keeping::Already | Keeping::Replaced { .. } => String::new(),
+        Keeping::Already | Keeping::Replaced { .. } | Keeping::Corrected { .. } => String::new(),
     }
 }
 

@@ -686,23 +686,38 @@ fn apply(
     for change in &planned.changes {
         match change {
             Change::Keep { proposal, .. } | Change::Correct { proposal, .. } => {
-                crate::memory_keep::keep_as(config, proposal, KeptRecord::owner_words(now), at)
-                    .map_err(|error| error.to_string())?;
+                crate::memory_keep::keep_as(
+                    config,
+                    proposal,
+                    KeptRecord::owner_words(now),
+                    at,
+                    None,
+                )
+                .map_err(|error| error.to_string())?;
             }
             Change::Rekind { id, kind } => {
                 let bare = bare_id(id)?;
-                let record = store
+                let item = store
                     .recall(principal, &MemoryScope::User, &bare, now)
                     .map_err(|error| error.to_string())?
-                    .and_then(|item| item.record)
+                    .ok_or_else(|| String::from("a memory to move is gone"))?;
+                let record = item
+                    .record
+                    .clone()
                     .ok_or_else(|| String::from("a memory to move has no record"))?;
                 let moved = KeptRecord {
                     kind: Some(*kind),
                     ..record
                 };
-                store
-                    .rerecord(principal, &MemoryScope::User, &bare, moved)
-                    .map_err(|error| error.to_string())?;
+                match store
+                    .rerecord(principal, &MemoryScope::User, &item, moved)
+                    .map_err(|error| error.to_string())?
+                {
+                    hatchling_memory::Rewrite::Done => {}
+                    hatchling_memory::Rewrite::Changed | hatchling_memory::Rewrite::Gone => {
+                        return Err(String::from("a memory to move changed meanwhile"));
+                    }
+                }
             }
             Change::Forget { id } => {
                 let forgot = crate::memory_keep::handle_kept_op(

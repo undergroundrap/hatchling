@@ -28,7 +28,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use hatchling_core::MemoryResult;
 use hatchling_core::ui::{ForgottenMemory, KeptResult, ReviewItem, ReviewKind, ReviewState};
-use hatchling_memory::{MemoryItem, MemoryPrincipal, MemoryScope, MemoryStore};
+use hatchling_memory::{MemoryItem, MemoryPrincipal, MemoryScope, MemoryStore, Rewrite};
 
 use crate::Config;
 use crate::approval_board::board;
@@ -155,6 +155,10 @@ pub const MAX_WAITING_FORGETS: usize = 8;
 /// as may be.
 pub const KEPT_FULL: &str = "as many forgotten memories as are kept for the owner to restore already are: the owner can forget it from their Memory page";
 
+/// The agent is told: the memory changed between its read and its forget.
+pub const CHANGED: &str =
+    "that memory changed as it was forgotten: nothing was; read it again before asking";
+
 /// What a forget did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Forgot {
@@ -162,6 +166,9 @@ enum Forgot {
     Done,
     /// It was gone already: nothing is.
     Gone,
+    /// It changed since it was read, as a correction changes it: nothing
+    /// is forgotten (#795).
+    Changed,
     /// As many as may be are kept to be restored: nothing is forgotten.
     Full,
 }
@@ -263,6 +270,7 @@ pub fn forget_asked(
                 MemoryResult::Forgotten
             }
             Ok(Forgot::Gone) => unasked(NONE_KEPT),
+            Ok(Forgot::Changed) => unasked(CHANGED),
             Ok(Forgot::Full) => {
                 tracing::warn!(
                     memory_id = %item.id,
@@ -378,7 +386,8 @@ fn wait(
 /// Memory page's Forget refuses them (#803), and the conversation so far
 /// marked as the owner's curation, so the memory loop doesn't keep it again
 /// in other words (#865), when the store `key` opens is held. One not there,
-/// or not removed, isn't kept to be restored.
+/// not removed, or changed since it was read, isn't kept to be restored:
+/// it's removed only as read, under the store's lock (#795).
 fn forget_now(
     config: &Config,
     key: Option<&dyn hatchling_vault::OpensStores>,
@@ -391,21 +400,24 @@ fn forget_now(
     if !crate::memory_sealed::note_forgotten(root, item, now)? {
         return Ok(Forgot::Full);
     }
-    let removed = store.remove(principal, &MemoryScope::User, &item.id);
-    if !matches!(removed, Ok(true)) {
+    let removed = store.remove_as_read(principal, &MemoryScope::User, item);
+    if !matches!(removed, Ok(Rewrite::Done)) {
         // Held, so what's listed under its id is what this noted.
         if let Err(error) = crate::memory_sealed::take_forgotten(root, &item.id, now) {
             tracing::error!(%error, "a memory that wasn't forgotten is listed as one");
         }
     }
-    if removed? {
-        crate::memory_refused::refuse_logged(&config.scheduler.owners(), &item.content);
-        if let Some(key) = key {
-            crate::memory_curated::mark_now(config, key);
+    match removed? {
+        Rewrite::Done => {
+            crate::memory_refused::refuse_logged(&config.scheduler.owners(), &item.content);
+            if let Some(key) = key {
+                crate::memory_curated::mark_now(config, key);
+            }
+            Ok(Forgot::Done)
         }
-        return Ok(Forgot::Done);
+        Rewrite::Gone => Ok(Forgot::Gone),
+        Rewrite::Changed => Ok(Forgot::Changed),
     }
-    Ok(Forgot::Gone)
 }
 
 /// Applies the owner's decision on `item`, a forget that waited on their
@@ -456,6 +468,9 @@ pub fn reviewed(config: &Config, key: &dyn hatchling_vault::OpensStores, item: &
                     Ok(Forgot::Gone) => String::from(
                         "Approved, but nothing was forgotten: that memory is already gone.",
                     ),
+                    Ok(Forgot::Changed) => {
+                        String::from("Approved, but nothing was forgotten: that memory changed.")
+                    }
                     Ok(Forgot::Full) => String::from(
                         "Approved, but it wasn't forgotten: as many memories the agent forgot as are kept for you to restore already are. Forget it from your Memory page instead.",
                     ),

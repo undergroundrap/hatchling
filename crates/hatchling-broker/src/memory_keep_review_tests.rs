@@ -314,6 +314,138 @@ fn a_correction_waits_naming_what_it_corrects_and_approved_retires_it() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A correction whose words are kept already, as another memory, still
+/// retires what it corrects, and that memory's record names it (#802).
+#[test]
+fn a_correction_already_kept_still_retires_what_it_corrects() {
+    let (config, dir, bus) = broker("correct-already");
+    let key = MasterKey::generate().unwrap();
+    let keep_now = |content: &str| {
+        let MemoryResult::Kept { id } = propose_in(
+            &config,
+            Some(&key),
+            "task-k",
+            &Asked::about_owner(content),
+            in_chat(),
+            true,
+        ) else {
+            unreachable!("not kept at once")
+        };
+        id
+    };
+    let old = keep_now("They live in Bath.");
+    let new = keep_now("They moved to Leeds.");
+    let correcting = Asked {
+        supersedes: Some(old.as_str()),
+        ..Asked::about_owner("They moved to  Leeds.")
+    };
+    assert_eq!(
+        propose_in(&config, Some(&key), "task-g", &correcting, in_chat(), false),
+        MemoryResult::Proposed
+    );
+    let item = listed(&config, &key).into_iter().next().unwrap();
+    decide(&config, &key, &item, true);
+    let given = recalled(&config, RECALL_TAG);
+    let retired = recalled(&config, SUPERSEDED_TAG);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        given
+            .iter()
+            .map(|kept| kept.content.as_str())
+            .collect::<Vec<_>>(),
+        ["They moved to Leeds."],
+        "kept once, and the outdated one isn't recalled beside it"
+    );
+    assert_eq!(given.first().unwrap().id.as_str(), new);
+    assert_eq!(
+        given.first().unwrap().record.as_ref().unwrap().supersedes,
+        Some(old.parse().unwrap())
+    );
+    assert_eq!(
+        retired
+            .iter()
+            .map(|kept| kept.id.as_str())
+            .collect::<Vec<_>>(),
+        [old.as_str()]
+    );
+    assert!(
+        told(&bus).iter().any(|said| said
+            == "Already remembered: “They moved to  Leeds.” What it corrects isn't given to the agent any more."),
+        "{:?}",
+        told(&bus)
+    );
+}
+
+/// Corrections to words kept already leave alone a record that names what
+/// it replaced already, and a correction of a memory to its own words isn't
+/// asked at all (#802).
+#[test]
+fn a_correction_already_kept_names_once_and_never_retires_itself() {
+    let (config, dir, _bus) = broker("correct-already-twice");
+    let key = MasterKey::generate().unwrap();
+    let keep_now = |content: &str| {
+        let MemoryResult::Kept { id } = propose_in(
+            &config,
+            Some(&key),
+            "task-k",
+            &Asked::about_owner(content),
+            in_chat(),
+            true,
+        ) else {
+            unreachable!("not kept at once")
+        };
+        id
+    };
+    let bath = keep_now("They live in Bath.");
+    let york = keep_now("They live in York.");
+    let leeds = keep_now("They moved to Leeds.");
+    let approve = |supersedes: &str| {
+        let correcting = Asked {
+            supersedes: Some(supersedes),
+            ..Asked::about_owner("They moved to Leeds.")
+        };
+        if propose_in(&config, Some(&key), "task-g", &correcting, in_chat(), false)
+            != MemoryResult::Proposed
+        {
+            return false;
+        }
+        let target = format!("memory:{supersedes}");
+        let item = listed(&config, &key)
+            .into_iter()
+            .find(|item| {
+                item.state == ReviewState::Waiting && item.target.as_deref() == Some(&target)
+            })
+            .unwrap();
+        decide(&config, &key, &item, true);
+        true
+    };
+    assert!(approve(&bath));
+    assert!(approve(&york));
+    assert!(!approve(&leeds), "a correction to its own words is asked");
+    let given = recalled(&config, RECALL_TAG);
+    let mut retired: Vec<String> = recalled(&config, SUPERSEDED_TAG)
+        .into_iter()
+        .map(|kept| kept.id.as_str().to_owned())
+        .collect();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        given
+            .iter()
+            .map(|kept| (kept.id.as_str(), kept.content.as_str()))
+            .collect::<Vec<_>>(),
+        [(leeds.as_str(), "They moved to Leeds.")]
+    );
+    assert_eq!(
+        given.first().unwrap().record.as_ref().unwrap().supersedes,
+        Some(bath.parse().unwrap()),
+        "the first it replaced, named once"
+    );
+    retired.sort();
+    let mut expected = vec![bath, york];
+    expected.sort();
+    assert_eq!(retired, expected);
+}
+
 #[test]
 fn approved_without_its_proposal_the_owner_is_told_it_wasnt_kept() {
     let (config, dir, bus) = broker("lost");
