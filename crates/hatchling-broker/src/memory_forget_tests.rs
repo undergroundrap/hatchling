@@ -193,6 +193,21 @@ fn forgotten_at_the_owners_word_and_restored_as_it_was() {
     let (mut config, dir, bus) = broker("word", "Please forget my parking spot.");
     config.scheduler.conversation = dir.join("conversation");
     let key = MasterKey::generate().unwrap();
+    // The conversation so far: the owner's ask.
+    let mut conversation = hatchling_core::conversation::Conversation::default();
+    conversation.push(
+        hatchling_core::conversation::ChatExchange {
+            user: String::from("Please forget my parking spot."),
+            assistant: String::from("Forgotten."),
+        },
+        &hatchling_core::conversation::Bounds::LEAST,
+    );
+    assert!(
+        crate::conversation_store::ConversationStore::of(&config, &key)
+            .unwrap()
+            .keep_if(|| true, &conversation, None, None, None)
+            .unwrap()
+    );
     let parking = keep(&config, &key, PARKING);
     keep(&config, &key, CAT);
     let before = kept(&config)
@@ -221,8 +236,9 @@ fn forgotten_at_the_owners_word_and_restored_as_it_was() {
         )
     );
     assert!(crate::memory_refused::refused(&owners, PARKING));
-    assert!(
-        crate::memory_curated::before(&owners).is_some(),
+    assert_eq!(
+        crate::memory_curated::before(&owners),
+        Some(1),
         "marked as curated"
     );
     assert!(review(&config, &key).is_empty(), "nothing waits");
