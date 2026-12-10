@@ -320,16 +320,18 @@ fn a_correction_waits_naming_what_it_corrects_and_approved_retires_it() {
 fn a_correction_already_kept_still_retires_what_it_corrects() {
     let (config, dir, bus) = broker("correct-already");
     let key = MasterKey::generate().unwrap();
-    let keep_now = |content: &str| match propose_in(
-        &config,
-        Some(&key),
-        "task-k",
-        &Asked::about_owner(content),
-        in_chat(),
-        true,
-    ) {
-        MemoryResult::Kept { id } => id,
-        other => panic!("not kept at once: {other:?}"),
+    let keep_now = |content: &str| {
+        let MemoryResult::Kept { id } = propose_in(
+            &config,
+            Some(&key),
+            "task-k",
+            &Asked::about_owner(content),
+            in_chat(),
+            true,
+        ) else {
+            unreachable!("not kept at once")
+        };
+        id
     };
     let old = keep_now("They live in Bath.");
     let new = keep_now("They moved to Leeds.");
@@ -354,9 +356,9 @@ fn a_correction_already_kept_still_retires_what_it_corrects() {
         ["They moved to Leeds."],
         "kept once, and the outdated one isn't recalled beside it"
     );
-    assert_eq!(given[0].id.as_str(), new);
+    assert_eq!(given.first().unwrap().id.as_str(), new);
     assert_eq!(
-        given[0].record.as_ref().unwrap().supersedes,
+        given.first().unwrap().record.as_ref().unwrap().supersedes,
         Some(old.parse().unwrap())
     );
     assert_eq!(
@@ -381,16 +383,18 @@ fn a_correction_already_kept_still_retires_what_it_corrects() {
 fn a_correction_already_kept_names_once_and_never_retires_itself() {
     let (config, dir, _bus) = broker("correct-already-twice");
     let key = MasterKey::generate().unwrap();
-    let keep_now = |content: &str| match propose_in(
-        &config,
-        Some(&key),
-        "task-k",
-        &Asked::about_owner(content),
-        in_chat(),
-        true,
-    ) {
-        MemoryResult::Kept { id } => id,
-        other => panic!("not kept at once: {other:?}"),
+    let keep_now = |content: &str| {
+        let MemoryResult::Kept { id } = propose_in(
+            &config,
+            Some(&key),
+            "task-k",
+            &Asked::about_owner(content),
+            in_chat(),
+            true,
+        ) else {
+            unreachable!("not kept at once")
+        };
+        id
     };
     let bath = keep_now("They live in Bath.");
     let york = keep_now("They live in York.");
@@ -432,7 +436,7 @@ fn a_correction_already_kept_names_once_and_never_retires_itself() {
         [(leeds.as_str(), "They moved to Leeds.")]
     );
     assert_eq!(
-        given[0].record.as_ref().unwrap().supersedes,
+        given.first().unwrap().record.as_ref().unwrap().supersedes,
         Some(bath.parse().unwrap()),
         "the first it replaced, named once"
     );
