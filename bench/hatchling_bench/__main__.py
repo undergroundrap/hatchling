@@ -26,7 +26,7 @@ import sys
 import time
 
 from . import fixtures as fx
-from . import promises, results, wire
+from . import promises, results, suites, wire
 from .api import Api, ApiError
 from .install import Existing, Install, InstallError
 from .runner import WAIT, dump, run_fixture, selftest_problems
@@ -190,6 +190,8 @@ def cmd_selftest(args):
                        "endpoint": f"http://localhost:{args.port}/v1", "context_window": None,
                        "thinking": "default", "fits_machine": None},
                       {"version": version}, harness_commit(), 1, "selftest", "nobody: a local stand-in")
+    doc["suites"] = suites.versions(chosen(args, every=True))
+    doc["fingerprints"] = {name: suites.fingerprint(name) for name in doc["suites"]}
     doc["fixtures"] = entries
     doc["stopped"] = stopped
     doc["selftest"] = {"ok": not problems, "problems": problems}
@@ -278,6 +280,8 @@ def cmd_run(args):
                       {"version": version}, harness_commit(), args.runs, "models",
                       args.hosted or "nobody: a model on this machine")
     doc["cost_usd"] = None if spent is None else cost / 1_000_000
+    doc["suites"] = suites.versions(chosen(args))
+    doc["fingerprints"] = {name: suites.fingerprint(name) for name in doc["suites"]}
     doc["fixtures"] = entries
     doc["stopped"] = stopped
     results.write(args.out, doc)
@@ -311,6 +315,11 @@ def cmd_promises(args):
 
 def cmd_table(args):
     sys.stdout.write(results.table(results.load(args.file)))
+    return 0
+
+
+def cmd_scores(args):
+    sys.stdout.write(suites.history([results.load(path) for path in args.files]))
     return 0
 
 
@@ -367,6 +376,10 @@ def main(argv=None):
     table = sub.add_parser("table", help="print a results file as the published table")
     table.add_argument("file")
     table.set_defaults(func=cmd_table)
+
+    history = sub.add_parser("scores", help="print results files' scores over time, a table per scored suite version")
+    history.add_argument("files", nargs="+")
+    history.set_defaults(func=cmd_scores)
 
     args = parser.parse_args(argv)
     try:
