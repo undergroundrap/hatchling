@@ -4,7 +4,7 @@
 /** The frontend protocol version this build speaks. */
 export const UI_SCHEMA_VERSION = 40;
 /** The broker session protocol version the schema was generated at. */
-export const SESSION_PROTOCOL_VERSION = 40;
+export const SESSION_PROTOCOL_VERSION = 41;
 /** The mismatch sentence when this frontend is the newer side. */
 export const INCOMPATIBLE_FRONTEND_NEWER = 'frontend v{frontend} needs broker ≥ v{frontend}; broker is v{backend} — restart the broker to update';
 /** The mismatch sentence when the backend is the newer side. */
@@ -2794,6 +2794,13 @@ export type MemoryResult = {
      */
     readonly left_out: number;
     readonly result: 'recalled';
+    /**
+     * The corrections of what's given that wait for the owner's
+     * approval (v41, WO-068), each JSON-encoded: the memory it would
+     * replace, and its words only when they came from the owner's own
+     * chat.
+     */
+    readonly waiting_json: readonly (string)[];
 } | {
     readonly result: 'not-found';
 } | {

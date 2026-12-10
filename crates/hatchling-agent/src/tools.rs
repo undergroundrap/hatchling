@@ -518,6 +518,12 @@ impl Tool for MemoryProposeTool<'_> {
             self.went_through();
         }
         Ok(match proposed {
+            Ok(crate::memory::Proposal::Asked) if asked.supersedes.is_some() => {
+                ToolOutput::Ok(json!({
+                    "asked": true,
+                    "note": CORRECTION_ASKED
+                }))
+            }
             Ok(crate::memory::Proposal::Asked) => ToolOutput::Ok(json!({
                 "asked": true,
                 "note": "The owner was asked in the app: on a card with anything else you asked them to remember in this answer, or on their Memory page. Each is kept only if they approve it."
@@ -534,6 +540,9 @@ impl Tool for MemoryProposeTool<'_> {
         })
     }
 }
+
+/// What the agent is told when a correction waits for the owner (WO-068).
+const CORRECTION_ASKED: &str = "The owner was asked in the app to approve the correction: on a card with anything else you asked them to remember in this answer, or on their Memory page. Until they do, what it corrects is still what's kept: when it comes up, give both, and say the correction waits for their OK.";
 
 /// What the agent is told when the broker didn't put its proposal to the
 /// owner: an error, never a result, so it can't be taken for one that was
@@ -4946,7 +4955,63 @@ mod tests {
                 .map(|id| serde_json::to_string(&item(id)).unwrap())
                 .collect(),
             left_out: 0,
+            waiting_json: Vec::new(),
         }
+    }
+
+    /// A correction waiting for the owner (WO-068) comes with what a search
+    /// finds: the memory it'd replace marked, and its words as the broker
+    /// gave them, after the items; what the broker sent malformed is no
+    /// recall at all.
+    #[test]
+    fn a_search_marks_a_memory_with_a_correction_waiting() {
+        let looks = Arc::new(MemoryLooks::default());
+        let waiting = |json: &str| {
+            let hatchling_core::MemoryResult::Recalled {
+                index_json,
+                items_json,
+                left_out,
+                ..
+            } = recalled(&["kept-1", "kept-2"], &[])
+            else {
+                return recalled(&[], &[]);
+            };
+            hatchling_core::MemoryResult::Recalled {
+                index_json,
+                items_json,
+                left_out,
+                waiting_json: vec![json.to_owned()],
+            }
+        };
+        let (agent, broker) = remembered(waiting(
+            r#"{"id":"kept-1","words":"The team meeting moved to Wednesdays."}"#,
+        ));
+        let found = listed(
+            MemorySearchTool::new(&agent, Arc::clone(&looks))
+                .execute(json!({"query": "meeting"}))
+                .unwrap(),
+        );
+        drop(agent);
+        drop(broker.join());
+        let block = found
+            .get("recalled")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        for expected in [
+            "- id kept-1; A CORRECTION WAITS FOR THE OWNER; kept",
+            "- id kept-2; kept",
+            "correction of id kept-1 (37 bytes, not approved): The team meeting moved to Wednesdays.\n",
+        ] {
+            assert!(block.contains(expected), "{expected}\n---\n{block}");
+        }
+        let (agent, broker) = remembered(waiting(r#"{"id":"kept-1","said":"x"}"#));
+        let malformed = MemorySearchTool::new(&agent, Arc::clone(&looks))
+            .execute(json!({"query": "meeting"}))
+            .unwrap();
+        drop(agent);
+        drop(broker.join());
+        assert!(matches!(malformed, ToolOutput::Err(_)), "{malformed:?}");
     }
 
     #[test]
@@ -5169,6 +5234,22 @@ mod tests {
             asked
         });
         (agent, handle)
+    }
+
+    /// A correction that waits: what it corrects is still what's kept, and
+    /// both are given until the owner approves (WO-068).
+    #[test]
+    fn a_correction_that_waits_leaves_both_given_until_approved() {
+        let (agent, broker) = remembered(hatchling_core::MemoryResult::Proposed);
+        let corrected = MemoryProposeTool::new(&agent)
+            .execute(json!({"content": "They live in Bristol.", "kind": "owner", "supersedes": "kept-1"}))
+            .unwrap();
+        drop(agent);
+        drop(broker.join());
+        assert_eq!(
+            listed(corrected),
+            json!({"asked": true, "note": "The owner was asked in the app to approve the correction: on a card with anything else you asked them to remember in this answer, or on their Memory page. Until they do, what it corrects is still what's kept: when it comes up, give both, and say the correction waits for their OK."})
+        );
     }
 
     #[test]
