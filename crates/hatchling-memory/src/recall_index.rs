@@ -157,11 +157,12 @@ pub fn one_line(text: &str) -> String {
         .to_owned()
 }
 
-/// The words `item` can be found by: its description's first
-/// [`MAX_DESCRIBED_TERMS`], then its words, why and when it applies,
-/// lowercased and split on anything not a letter or digit, without the
-/// commonest words, each once, the first [`MAX_TERMS`] of them. A
-/// description can't crowd out the memory's own words.
+/// The words `item` can be found by, the first [`MAX_TERMS`] of them.
+///
+/// Its description's first [`MAX_DESCRIBED_TERMS`], so a description can't
+/// crowd out the memory's own words, then its words, why and when it
+/// applies: lowercased and split on anything not a letter or digit, without
+/// the commonest words, each once.
 #[must_use]
 pub fn terms_of(item: &MemoryItem) -> Vec<String> {
     let record = item.record.as_ref();

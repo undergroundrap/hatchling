@@ -385,10 +385,13 @@ fn a_description_is_searched_and_shown_in_place_of_the_first_words() {
     assert_eq!(found.index.first(), Some(&1));
     // A description gives at most its share of the terms: the memory's
     // own words are still found by.
-    let stuffed: String = (0..40).map(|n| format!("word{n:02} ")).collect();
+    let stuffed = (0..40)
+        .map(|n| format!("word{n:02}"))
+        .collect::<Vec<_>>()
+        .join(" ");
     let mut crowded = item("kept-c", "Their bicycle lock code is changed monthly.", 3);
     crowded.record = Some(KeptRecord {
-        description: Some(stuffed.trim().to_owned()),
+        description: Some(stuffed),
         ..KeptRecord::agent_words(None, None, None, 3)
     });
     let crowded = RecallEntry::of(&crowded);

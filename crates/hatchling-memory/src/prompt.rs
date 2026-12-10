@@ -456,7 +456,7 @@ auto
             ..crate::KeptRecord::agent_words(None, None, None, 0)
         });
         let plain = item("They like tea.");
-        let recalled = |entries: &[&crate::MemoryItem]| crate::Recalled {
+        let recalled = |entries: &[&MemoryItem]| crate::Recalled {
             index: entries
                 .iter()
                 .map(|kept| crate::RecallEntry::of(kept))
