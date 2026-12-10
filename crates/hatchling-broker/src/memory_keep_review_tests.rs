@@ -875,6 +875,17 @@ fn unsaid_words_are_named_only_where_the_memory_would_wait() {
 /// corrections waiting for them (WO-068), asking for `id` alone when given,
 /// with `index_bytes` of index.
 fn given(config: &Config, key: &MasterKey, id: Option<&str>, index_bytes: u32) -> MemoryResult {
+    given_whole(config, key, id, index_bytes, 4096)
+}
+
+/// [`given`], with at most `full_bytes` of what's recalled given whole.
+fn given_whole(
+    config: &Config,
+    key: &MasterKey,
+    id: Option<&str>,
+    index_bytes: u32,
+    full_bytes: u32,
+) -> MemoryResult {
     let mut config = config.clone();
     config.memory.grants.push(MemoryGrant {
         scope: String::from("user"),
@@ -887,7 +898,7 @@ fn given(config: &Config, key: &MasterKey, id: Option<&str>, index_bytes: u32) -
     let op = hatchling_core::MemoryOp::RecallBudgeted {
         tag: String::from(RECALL_TAG),
         index_bytes,
-        full_bytes: 4096,
+        full_bytes,
         query: None,
         id: id.map(str::to_owned),
     };
@@ -1013,6 +1024,13 @@ fn a_correction_waiting_is_given_with_what_it_replaces_in_the_owners_words_only(
             1,
             "{name}"
         );
+        // Listed in the index and not given whole, it's marked all the same.
+        let indexed = given_whole(&config, &key, None, 4096, 1);
+        assert!(
+            matches!(&indexed, MemoryResult::Recalled { items_json, index_json, .. } if items_json.is_empty() && index_json.len() == 2),
+            "{name}: {indexed:?}"
+        );
+        assert_eq!(waiting_given(&indexed).len(), 1, "{name}");
         let item = listed(&config, &key).into_iter().next().unwrap();
         decide(&config, &key, &item, approve);
         assert!(
