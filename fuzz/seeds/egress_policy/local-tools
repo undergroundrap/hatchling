@@ -1,0 +1,4 @@
+127.0.0.1:11434
+POST
+/v1/chat/completions
+{"model":"llama","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"t","parameters":{"type":"object"}}}]}

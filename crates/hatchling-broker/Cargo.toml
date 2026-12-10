@@ -87,6 +87,11 @@ base64 = "0.22"
 # the read-only query path.
 hatchling-feed.workspace = true
 
+[features]
+# Entry points for the fuzz targets in `fuzz/` (WO-050): never on in a
+# build of Hatchling.
+fuzzing = []
+
 # The adversarial suite runs its own sequential runner (see the module
 # docs in tests/adversarial.rs): the probe reports through the test
 # process's stdout, which libtest's own output must never share.
