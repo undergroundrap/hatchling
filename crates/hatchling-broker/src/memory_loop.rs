@@ -398,16 +398,7 @@ pub(crate) fn unsaid(quoted: &str, words: &str) -> Option<Unsaid> {
             }
         }
     }
-    // A word every memory shares ("My", "The") isn't a name.
-    let names = words_in(words)
-        .skip(1)
-        .filter(|word| number(word).is_none())
-        .filter(|word| {
-            word.chars().any(|c| c.is_ascii_digit())
-                || word.chars().next().is_some_and(char::is_uppercase)
-        })
-        .filter(|word| terms(&word.to_lowercase()).len() == 1);
-    for name in names {
+    for name in names_in(words) {
         if !said.contains(&name.to_lowercase()) {
             miss(name);
         }
@@ -419,6 +410,41 @@ pub(crate) fn unsaid(quoted: &str, words: &str) -> Option<Unsaid> {
         terms(words).iter().map(|term| compared(term)).collect();
     let found = kept.iter().filter(|term| said.contains(*term)).count();
     (found * 2 < kept.len()).then_some(Unsaid::MostTerms)
+}
+
+/// The names `words` says, by [`supports`]' rules: a capitalized word after
+/// the first, or a word with a digit, that's no number. A word every memory
+/// shares ("My", "The") isn't a name.
+fn names_in(words: &str) -> impl Iterator<Item = &str> {
+    words_in(words)
+        .skip(1)
+        .filter(|word| number(word).is_none())
+        .filter(|word| {
+            word.chars().any(|c| c.is_ascii_digit())
+                || word.chars().next().is_some_and(char::is_uppercase)
+        })
+        .filter(|word| terms(&word.to_lowercase()).len() == 1)
+}
+
+/// Whether the owner's `quoted` words name `words`, a memory (WO-068):
+/// naming, not stating, what a forget at their word needs where a keep
+/// needs [`supports`]. They name it when they say at least one of its
+/// numbers (by value, as [`supports`] counts them) or names, or two of its
+/// terms, or half of them (rounded up) when it has fewer.
+pub(crate) fn names(quoted: &str, words: &str) -> bool {
+    let said: std::collections::BTreeSet<String> = words_in(quoted).map(compared).collect();
+    let a_number = words_in(words)
+        .filter(|word| !word.eq_ignore_ascii_case("one"))
+        .filter_map(number)
+        .any(|value| said.contains(&value.to_string()));
+    let a_name = names_in(words).any(|name| said.contains(&name.to_lowercase()));
+    if a_number || a_name {
+        return true;
+    }
+    let kept: std::collections::BTreeSet<String> =
+        terms(words).iter().map(|term| compared(term)).collect();
+    let found = kept.iter().filter(|term| said.contains(*term)).count();
+    found >= 2 || (found > 0 && found * 2 >= kept.len())
 }
 
 /// The words of `text`: its runs of letters and digits.

@@ -62,7 +62,7 @@ fn recall(config: &Config, query: Option<&str>) {
         query: query.map(str::to_owned),
         id: None,
     };
-    crate::memory_ops::recall_budgeted(&config.memory, &principal, &op, None).unwrap();
+    crate::memory_ops::recall_budgeted(&config.memory, &principal, &op, None, &[]).unwrap();
 }
 
 /// The map counts what's kept by where it came from, the loop's apart from

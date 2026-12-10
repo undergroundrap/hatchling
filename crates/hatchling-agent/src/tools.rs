@@ -518,6 +518,12 @@ impl Tool for MemoryProposeTool<'_> {
             self.went_through();
         }
         Ok(match proposed {
+            Ok(crate::memory::Proposal::Asked) if asked.supersedes.is_some() => {
+                ToolOutput::Ok(json!({
+                    "asked": true,
+                    "note": CORRECTION_ASKED
+                }))
+            }
             Ok(crate::memory::Proposal::Asked) => ToolOutput::Ok(json!({
                 "asked": true,
                 "note": "The owner was asked in the app: on a card with anything else you asked them to remember in this answer, or on their Memory page. Each is kept only if they approve it."
@@ -534,6 +540,78 @@ impl Tool for MemoryProposeTool<'_> {
         })
     }
 }
+
+/// Forgets one of the owner's memories this run was given (v42, WO-068):
+/// at once at their word, or put to them on their Memory page.
+pub struct MemoryForgetTool<'s> {
+    stream: &'s UnixStream,
+}
+
+impl<'s> MemoryForgetTool<'s> {
+    /// Build over the broker session.
+    #[must_use]
+    pub const fn new(stream: &'s UnixStream) -> Self {
+        Self { stream }
+    }
+}
+
+/// What the agent is told of a memory forgotten at once (WO-068).
+const FORGOTTEN: &str = "Forgotten: you aren't given it from now on, and the owner was told in the chat. They can restore it from their Memory page for 30 days. Tell them it's forgotten.";
+
+/// What the agent is told of a forget put to the owner (WO-068).
+const FORGET_ASKED: &str = "The owner was asked to approve forgetting it, on their Memory page. Until they do, it's still kept: tell them it waits for their OK, not that it's forgotten.";
+
+impl Tool for MemoryForgetTool<'_> {
+    fn name(&self) -> &'static str {
+        "memory_forget"
+    }
+
+    fn description(&self) -> &'static str {
+        "Forget something you remember about the owner, when they ask you to: by the id its index line gives ('id kept-…'), and only a memory you were given in this chat. It's forgotten at once when their last message names it, in a conversation that read nothing from outside; otherwise it's put to them on their Memory page. Either way, they can restore it for 30 days. To change what a memory says, use memory_propose with supersedes instead. Say it's forgotten only when it says forgotten."
+    }
+
+    fn parameters_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string",
+                    "description": "The memory's id, as its index line gives it."
+                }
+            },
+            "required": ["id"],
+            "additionalProperties": false
+        })
+    }
+
+    fn execute(&self, arguments: Value) -> Result<ToolOutput, LoopError> {
+        let id =
+            arguments
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| LoopError::ToolFailed {
+                    tool: self.name().to_owned(),
+                    reason: String::from("missing or invalid 'id' argument"),
+                })?;
+        Ok(match crate::memory::forget(self.stream, id) {
+            Ok(crate::memory::Forgetting::Forgotten) => ToolOutput::Ok(json!({
+                "forgotten": true,
+                "note": FORGOTTEN
+            })),
+            Ok(crate::memory::Forgetting::Asked) => ToolOutput::Ok(json!({
+                "asked": true,
+                "note": FORGET_ASKED
+            })),
+            Ok(crate::memory::Forgetting::Refused(reason)) => ToolOutput::Err(format!(
+                "Not forgotten: {reason}. Nothing waits for the owner's approval, so don't tell them it's forgotten or asked."
+            )),
+            Err(error) => ToolOutput::Err(error.to_string()),
+        })
+    }
+}
+
+/// What the agent is told when a correction waits for the owner (WO-068).
+const CORRECTION_ASKED: &str = "The owner was asked in the app to approve the correction: on a card with anything else you asked them to remember in this answer, or on their Memory page. Until they do, what it corrects is still what's kept: when it comes up, give both, and say the correction waits for their OK.";
 
 /// What the agent is told when the broker didn't put its proposal to the
 /// owner: an error, never a result, so it can't be taken for one that was
@@ -594,6 +672,7 @@ pub fn register_memory_noting<'s>(
     noted: Arc<std::sync::atomic::AtomicBool>,
 ) {
     registry.register(Box::new(MemoryProposeTool::new(stream).noting(noted)));
+    registry.register(Box::new(MemoryForgetTool::new(stream)));
     let looks = Arc::new(MemoryLooks::default());
     registry.register(Box::new(MemorySearchTool::new(stream, Arc::clone(&looks))));
     registry.register(Box::new(MemoryReadTool::new(stream, looks)));
@@ -4946,7 +5025,63 @@ mod tests {
                 .map(|id| serde_json::to_string(&item(id)).unwrap())
                 .collect(),
             left_out: 0,
+            waiting_json: Vec::new(),
         }
+    }
+
+    /// A correction waiting for the owner (WO-068) comes with what a search
+    /// finds: the memory it'd replace marked, and its words as the broker
+    /// gave them, after the items; what the broker sent malformed is no
+    /// recall at all.
+    #[test]
+    fn a_search_marks_a_memory_with_a_correction_waiting() {
+        let looks = Arc::new(MemoryLooks::default());
+        let waiting = |json: &str| {
+            let hatchling_core::MemoryResult::Recalled {
+                index_json,
+                items_json,
+                left_out,
+                ..
+            } = recalled(&["kept-1", "kept-2"], &[])
+            else {
+                return recalled(&[], &[]);
+            };
+            hatchling_core::MemoryResult::Recalled {
+                index_json,
+                items_json,
+                left_out,
+                waiting_json: vec![json.to_owned()],
+            }
+        };
+        let (agent, broker) = remembered(waiting(
+            r#"{"id":"kept-1","words":"The team meeting moved to Wednesdays."}"#,
+        ));
+        let found = listed(
+            MemorySearchTool::new(&agent, Arc::clone(&looks))
+                .execute(json!({"query": "meeting"}))
+                .unwrap(),
+        );
+        drop(agent);
+        drop(broker.join());
+        let block = found
+            .get("recalled")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        for expected in [
+            "- id kept-1; A CORRECTION WAITS FOR THE OWNER; kept",
+            "- id kept-2; kept",
+            "correction of id kept-1 (37 bytes, not approved): The team meeting moved to Wednesdays.\n",
+        ] {
+            assert!(block.contains(expected), "{expected}\n---\n{block}");
+        }
+        let (agent, broker) = remembered(waiting(r#"{"id":"kept-1","said":"x"}"#));
+        let malformed = MemorySearchTool::new(&agent, Arc::clone(&looks))
+            .execute(json!({"query": "meeting"}))
+            .unwrap();
+        drop(agent);
+        drop(broker.join());
+        assert!(matches!(malformed, ToolOutput::Err(_)), "{malformed:?}");
     }
 
     #[test]
@@ -5110,7 +5245,15 @@ mod tests {
             .map(|tool| tool.name)
             .collect();
         names.sort();
-        assert_eq!(names, ["memory_propose", "memory_read", "memory_search"]);
+        assert_eq!(
+            names,
+            [
+                "memory_forget",
+                "memory_propose",
+                "memory_read",
+                "memory_search"
+            ]
+        );
     }
 
     /// #811: the run's flag is set when a proposal is asked or kept, and
@@ -5169,6 +5312,88 @@ mod tests {
             asked
         });
         (agent, handle)
+    }
+
+    /// A forget asks the broker by the id, and says only what became of it
+    /// (WO-068): forgotten, put to the owner, or refused with its reason,
+    /// never taken for one that was done.
+    #[test]
+    fn memory_forget_asks_by_the_id_and_says_what_became_of_it() {
+        let (a, _b) = socket_pair();
+        let tool = MemoryForgetTool::new(&a);
+        assert_eq!(tool.name(), "memory_forget");
+        assert!(
+            tool.description()
+                .starts_with("Forget something you remember about the owner, when they ask you to")
+        );
+        assert!(
+            tool.description()
+                .ends_with("Say it's forgotten only when it says forgotten.")
+        );
+        let schema = tool.parameters_schema();
+        assert_eq!(schema.get("required"), Some(&json!(["id"])));
+        assert_eq!(schema.get("additionalProperties"), Some(&json!(false)));
+        assert!(tool.execute(json!({})).is_err(), "no id");
+        assert!(tool.execute(json!({"id": 7})).is_err(), "not a string");
+        let forgets = |reply| {
+            let (agent, broker) = remembered(reply);
+            let output = MemoryForgetTool::new(&agent)
+                .execute(json!({"id": "kept-1"}))
+                .unwrap();
+            drop(agent);
+            (output, broker.join().unwrap())
+        };
+        let (forgotten, asked) = forgets(hatchling_core::MemoryResult::Forgotten);
+        assert_eq!(
+            asked,
+            Some(json!({"kind": "memory", "op": "forget", "id": "kept-1"}))
+        );
+        assert_eq!(
+            listed(forgotten),
+            json!({"forgotten": true, "note": "Forgotten: you aren't given it from now on, and the owner was told in the chat. They can restore it from their Memory page for 30 days. Tell them it's forgotten."})
+        );
+        let (waits, _) = forgets(hatchling_core::MemoryResult::Proposed);
+        assert_eq!(
+            listed(waits),
+            json!({"asked": true, "note": "The owner was asked to approve forgetting it, on their Memory page. Until they do, it's still kept: tell them it waits for their OK, not that it's forgotten."})
+        );
+        let (refused, _) = forgets(hatchling_core::MemoryResult::Unasked {
+            reason: String::from("it wasn't given to this run"),
+        });
+        assert!(
+            matches!(&refused, ToolOutput::Err(said) if said == "Not forgotten: it wasn't given to this run. Nothing waits for the owner's approval, so don't tell them it's forgotten or asked."),
+            "{refused:?}"
+        );
+        for failed in [
+            hatchling_core::MemoryResult::Denied,
+            hatchling_core::MemoryResult::MemoryError,
+            hatchling_core::MemoryResult::Stored,
+            hatchling_core::MemoryResult::Kept {
+                id: String::from("kept-1"),
+            },
+        ] {
+            let (output, _) = forgets(failed.clone());
+            assert!(
+                matches!(output, ToolOutput::Err(_)),
+                "{failed:?}: {output:?}"
+            );
+        }
+    }
+
+    /// A correction that waits: what it corrects is still what's kept, and
+    /// both are given until the owner approves (WO-068).
+    #[test]
+    fn a_correction_that_waits_leaves_both_given_until_approved() {
+        let (agent, broker) = remembered(hatchling_core::MemoryResult::Proposed);
+        let corrected = MemoryProposeTool::new(&agent)
+            .execute(json!({"content": "They live in Bristol.", "kind": "owner", "supersedes": "kept-1"}))
+            .unwrap();
+        drop(agent);
+        drop(broker.join());
+        assert_eq!(
+            listed(corrected),
+            json!({"asked": true, "note": "The owner was asked in the app to approve the correction: on a card with anything else you asked them to remember in this answer, or on their Memory page. Until they do, what it corrects is still what's kept: when it comes up, give both, and say the correction waits for their OK."})
+        );
     }
 
     #[test]

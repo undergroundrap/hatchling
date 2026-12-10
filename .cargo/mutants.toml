@@ -209,4 +209,11 @@ exclude_re = [
     # (a held claim refused after the wait, not before, and not forever),
     # and `< with >` is caught there. Pinned to `<=` alone.
     'hatchling-broker/src/room_disk\.rs:\d+:\d+: replace < with <= in close_waiting',
+    # The fuzz targets' own way in (WO-050): `fuzz_parse_reply` and
+    # `fuzz_holds_secret` only call the parser they're named for, behind
+    # the `fuzzing` feature that no build of Hatchling turns on. Only the
+    # fuzz workspace calls them; the parsers themselves are mutated and
+    # tested where they're defined.
+    "hatchling-model/src/provider\\.rs:.*in fuzz_parse_reply",
+    "hatchling-broker/src/output_gate\\.rs:.*in fuzz_holds_secret",
 ]

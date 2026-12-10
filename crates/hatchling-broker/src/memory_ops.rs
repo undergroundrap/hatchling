@@ -40,7 +40,7 @@ pub fn handle_memory_op(
     session_id: &SessionId,
 ) -> Result<MemoryResult, Error> {
     if let MemoryOp::RecallBudgeted { .. } = op {
-        return recall_budgeted(config, principal, op, None);
+        return recall_budgeted(config, principal, op, None, &[]);
     }
     let action = memory_action(op);
     let scope_str = op_scope_str(op);
@@ -139,7 +139,10 @@ pub fn handle_memory_op(
         // Here, nothing is written.
         // A budgeted recall is answered before the grant check, across
         // the scopes it may recall.
-        MemoryOp::Propose { .. } | MemoryOp::RecallBudgeted { .. } => Ok(MemoryResult::Denied),
+        // A forget, likewise (WO-068: `memory_forget::forget_asked`).
+        MemoryOp::Propose { .. } | MemoryOp::RecallBudgeted { .. } | MemoryOp::Forget { .. } => {
+            Ok(MemoryResult::Denied)
+        }
     }
 }
 
@@ -157,6 +160,9 @@ pub const MAX_FULL_BYTES: u32 = 12 * 1024;
 /// otherwise it's ranked by `ask`, what the run is for as the broker
 /// received it.
 ///
+/// Of `waiting`, the corrections waiting for the owner (WO-068), those of
+/// what's given go with it, their room kept out of the index's.
+///
 /// # Errors
 ///
 /// [`Error`] when the store can't be read or the op is malformed.
@@ -165,6 +171,31 @@ pub fn recall_budgeted(
     principal: &MemoryPrincipal,
     op: &MemoryOp,
     ask: Option<&str>,
+    waiting: &[hatchling_memory::WaitingCorrection],
+) -> Result<MemoryResult, Error> {
+    recall_budgeted_noting(
+        config,
+        principal,
+        op,
+        ask,
+        waiting,
+        &mut std::collections::BTreeSet::new(),
+    )
+}
+
+/// [`recall_budgeted`], adding the id of each memory it gives to `given`:
+/// what the run may ask to forget (WO-068).
+///
+/// # Errors
+///
+/// As [`recall_budgeted`].
+pub fn recall_budgeted_noting(
+    config: &MemoryConfig,
+    principal: &MemoryPrincipal,
+    op: &MemoryOp,
+    ask: Option<&str>,
+    waiting: &[hatchling_memory::WaitingCorrection],
+    noted: &mut std::collections::BTreeSet<String>,
 ) -> Result<MemoryResult, Error> {
     let MemoryOp::RecallBudgeted {
         tag,
@@ -198,20 +229,33 @@ pub fn recall_budgeted(
     let now_secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    let recalled = store
-        .recall_budgeted(
-            principal,
-            &scopes,
-            &tag,
-            now_secs,
-            &hatchling_memory::RecallAsk {
-                query: &words,
-                only: only.as_ref(),
-                index_bytes: usize::try_from((*index_bytes).min(MAX_INDEX_BYTES)).unwrap_or(0),
-                full_bytes: usize::try_from((*full_bytes).min(MAX_FULL_BYTES)).unwrap_or(0),
-            },
-        )
-        .map_err(|source| Error::Memory { source })?;
+    let index_bytes = usize::try_from((*index_bytes).min(MAX_INDEX_BYTES)).unwrap_or(0);
+    let recall = |index_bytes| {
+        store
+            .recall_budgeted(
+                principal,
+                &scopes,
+                &tag,
+                now_secs,
+                &hatchling_memory::RecallAsk {
+                    query: &words,
+                    only: only.as_ref(),
+                    index_bytes,
+                    full_bytes: usize::try_from((*full_bytes).min(MAX_FULL_BYTES)).unwrap_or(0),
+                },
+            )
+            .map_err(|source| Error::Memory { source })
+    };
+    let mut recalled = recall(index_bytes)?;
+    // The corrections of what's given go with it (WO-068), and what they
+    // add is kept out of the index's room: chosen again with less, it gives
+    // no more than before, so no correction is left without its room.
+    let mut marked = marked_of(&recalled, waiting);
+    if !marked.is_empty() {
+        recalled =
+            recall(index_bytes.saturating_sub(hatchling_memory::prompt::waiting_bytes(&marked)))?;
+        marked = marked_of(&recalled, &marked);
+    }
     // What the run is given, noted by the broker for the memory map
     // (WO-062): its own count, never the run's word.
     let given: std::collections::BTreeSet<String> = recalled
@@ -228,43 +272,110 @@ pub fn recall_budgeted(
     if let Err(error) = crate::memory_sealed::note_recalled(&config.root, &given, now_secs) {
         tracing::warn!(%error, "when memories were given to a run wasn't noted");
     }
+    noted.extend(given);
     let corrupt = || Error::Memory {
         source: hatchling_memory::Error::Corrupt,
     };
+    log_marked(&marked);
+    let waiting_json = marked
+        .iter()
+        .map(serde_json::to_string)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| corrupt())?;
     let index_json = recalled
         .index
         .iter()
         .map(serde_json::to_string)
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| corrupt())?;
-    let mut items_json = recalled
+    let items_json = recalled
         .items
         .into_iter()
         .map(|item| serde_json::to_string(&item.shareable()))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| corrupt())?;
     let left_out = u32::try_from(recalled.left_out).unwrap_or(u32::MAX);
-    // Escaping can grow an item past what its words measure: the reply is
-    // fitted to one frame, the last items given whole dropped first.
+    Ok(fitted(index_json, items_json, left_out, waiting_json))
+}
+
+/// The most bytes of words the corrections waiting give a run (WO-068):
+/// two corrections at their longest.
+pub const MAX_WAITING_WORDS: usize = 2 * crate::memory_keep::MAX_PROPOSAL_BYTES;
+
+/// Of `waiting`, the corrections of what `recalled` gives, in order, each
+/// one's words while they fit [`MAX_WAITING_WORDS`].
+fn marked_of(
+    recalled: &hatchling_memory::Recalled,
+    waiting: &[hatchling_memory::WaitingCorrection],
+) -> Vec<hatchling_memory::WaitingCorrection> {
+    let given = |id: &MemoryId| {
+        recalled.index.iter().any(|entry| entry.id == *id)
+            || recalled.items.iter().any(|item| item.id == *id)
+    };
+    let mut room = MAX_WAITING_WORDS;
+    waiting
+        .iter()
+        .filter(|correction| given(&correction.id))
+        .map(|correction| {
+            let words = correction.words.clone().filter(|words| words.len() <= room);
+            if let Some(words) = &words {
+                room -= words.len();
+            }
+            hatchling_memory::WaitingCorrection {
+                id: correction.id.clone(),
+                words,
+            }
+        })
+        .collect()
+}
+
+/// Logs which memories a recall marked (WO-068): by id, and how many have
+/// words, never the words.
+fn log_marked(marked: &[hatchling_memory::WaitingCorrection]) {
+    if marked.is_empty() {
+        return;
+    }
+    let ids: Vec<&str> = marked.iter().map(|marked| marked.id.as_str()).collect();
+    let with_words = marked
+        .iter()
+        .filter(|marked| marked.words.is_some())
+        .count();
+    tracing::info!(
+        ?ids,
+        with_words,
+        "a recall marked memories with a correction waiting"
+    );
+}
+
+/// A recall's reply, fitted to one frame: escaping can grow an item past
+/// what its words measure, so the last items given whole are dropped first.
+fn fitted(
+    index_json: Vec<String>,
+    mut items_json: Vec<String>,
+    left_out: u32,
+    waiting_json: Vec<String>,
+) -> MemoryResult {
     let given = items_json.len();
     for _ in 0..given {
         let reply = MemoryResult::Recalled {
             index_json: index_json.clone(),
             items_json: items_json.clone(),
             left_out,
+            waiting_json: waiting_json.clone(),
         };
         if serde_json::to_vec(&hatchling_core::SessionResponse::Memory(reply.clone()))
             .is_ok_and(|frame| frame.len() <= hatchling_core::MAX_FRAME_BYTES)
         {
-            return Ok(reply);
+            return reply;
         }
         items_json.pop();
     }
-    Ok(MemoryResult::Recalled {
+    MemoryResult::Recalled {
         index_json,
         items_json,
         left_out,
-    })
+        waiting_json,
+    }
 }
 
 /// Maps a write's backend failure onto the session.
@@ -344,7 +455,8 @@ const fn memory_action(op: &MemoryOp) -> MemoryAction {
         MemoryOp::Remove { .. } => MemoryAction::Remove,
         MemoryOp::ContextAppend { .. } => MemoryAction::ContextAppend,
         MemoryOp::ContextRead { .. } => MemoryAction::ContextRead,
-        MemoryOp::Propose { .. } => MemoryAction::Propose,
+        // Asked as a proposal is: of the owner, or at their word.
+        MemoryOp::Propose { .. } | MemoryOp::Forget { .. } => MemoryAction::Propose,
     }
 }
 
@@ -356,7 +468,9 @@ fn op_scope_str(op: &MemoryOp) -> &str {
         | MemoryOp::RecallByTag { scope, .. }
         | MemoryOp::Remove { scope, .. } => scope,
         MemoryOp::ContextAppend { .. } | MemoryOp::ContextRead { .. } => "session",
-        MemoryOp::Propose { .. } | MemoryOp::RecallBudgeted { .. } => "user",
+        MemoryOp::Propose { .. } | MemoryOp::RecallBudgeted { .. } | MemoryOp::Forget { .. } => {
+            "user"
+        }
     }
 }
 
@@ -528,6 +642,7 @@ mod paging_tests {
                 | MemoryResult::MemoryError
                 | MemoryResult::Proposed
                 | MemoryResult::Kept { .. }
+                | MemoryResult::Forgotten
                 | MemoryResult::Recalled { .. }
                 | MemoryResult::Unasked { .. }) => {
                     unreachable!("page {pages}: not a page but {other:?}")
@@ -760,6 +875,7 @@ mod paging_tests {
                 | MemoryResult::MemoryError
                 | MemoryResult::Proposed
                 | MemoryResult::Kept { .. }
+                | MemoryResult::Forgotten
                 | MemoryResult::Recalled { .. }
                 | MemoryResult::Unasked { .. }) => unreachable!("{other:?}"),
             }
@@ -824,6 +940,7 @@ mod paging_tests {
             index_json,
             items_json,
             left_out,
+            ..
         } = handle_memory_op(&config, &ask(4096, 4096), &p, &s).unwrap()
         else {
             unreachable!("a recall's answer");
@@ -845,6 +962,7 @@ mod paging_tests {
             index_json,
             items_json,
             left_out,
+            ..
         } = handle_memory_op(&config, &ask(0, 0), &p, &s).unwrap()
         else {
             unreachable!("a recall's answer");
@@ -971,8 +1089,14 @@ mod paging_tests {
         // What the run is for ranks it too, as the broker received it.
         assert_eq!(
             first(
-                super::recall_budgeted(&config, &p, &ask(None, None, 0), Some("Book the dentist"))
-                    .unwrap()
+                super::recall_budgeted(
+                    &config,
+                    &p,
+                    &ask(None, None, 0),
+                    Some("Book the dentist"),
+                    &[]
+                )
+                .unwrap()
             )
             .as_deref(),
             Some("zz-dentist")
@@ -984,7 +1108,8 @@ mod paging_tests {
                     &config,
                     &p,
                     &ask(Some("garden n03"), None, 0),
-                    Some("zz-dentist")
+                    Some("zz-dentist"),
+                    &[],
                 )
                 .unwrap()
             )

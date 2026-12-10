@@ -460,6 +460,10 @@ pub fn handle(config: &Config, key: &dyn OpensStores, op: &ReviewOp) -> ReviewRe
                     if item.kind == ReviewKind::Remember {
                         crate::memory_keep::reviewed(config, key, item);
                     }
+                    // A forget, too, as it's approved (WO-068).
+                    if item.kind == ReviewKind::Forget {
+                        crate::memory_forget::reviewed(config, key, item);
+                    }
                 }
             })
         }

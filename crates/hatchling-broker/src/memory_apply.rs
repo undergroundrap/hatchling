@@ -579,7 +579,14 @@ impl Writer<'_> {
         } else {
             crate::memory_keep::Heard::Outside
         };
-        match crate::memory_keep::wait_for_review(self.config, self.key, proposal, &from, heard) {
+        match crate::memory_keep::wait_for_review(
+            self.config,
+            self.key,
+            proposal,
+            &from,
+            heard,
+            false,
+        ) {
             Some(hatchling_core::MemoryResult::Proposed) => Did::Waiting,
             _ => Did::Failed,
         }

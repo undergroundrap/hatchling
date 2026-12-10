@@ -549,6 +549,7 @@ impl MemoryStore {
             .filter_map(|&position| entries.get(position).cloned())
             .collect();
         Ok(Recalled {
+            waiting: Vec::new(),
             index,
             items,
             left_out: chosen.left_out,
@@ -613,6 +614,42 @@ impl MemoryStore {
         self.reindex(&space, id, Some(RecallEntry::of(&item)))?;
         self.backing.put(&space, id, &bytes)?;
         Ok(Rewrite::Done)
+    }
+
+    /// Puts back `item`, removed earlier, as it was (WO-068): its words,
+    /// tags, times, retention and record, in its scope bound to
+    /// `principal`. `Ok(false)` when an item is under its id already, which
+    /// is left as it is.
+    ///
+    /// The broker's alone, for a memory the owner restores: a run's writes
+    /// go through [`write`](Self::write).
+    ///
+    /// # Errors
+    ///
+    /// As [`write`](Self::write).
+    pub fn restore(&self, principal: &MemoryPrincipal, item: &MemoryItem) -> Result<bool, Error> {
+        if item.content.len() > MAX_CONTENT_BYTES {
+            return Err(Error::ContentTooLarge {
+                len: item.content.len(),
+                max: MAX_CONTENT_BYTES,
+            });
+        }
+        let space = Self::space(principal, &item.scope);
+        if self.read_item(&space, &item.id)?.is_some() {
+            return Ok(false);
+        }
+        let bytes = serde_json::to_vec(item).map_err(|_| Error::Corrupt)?;
+        let encoded = reply_encoded_len(&bytes)?;
+        if encoded > MAX_ENCODED_ITEM_BYTES {
+            return Err(Error::EncodedTooLarge {
+                len: encoded,
+                max: MAX_ENCODED_ITEM_BYTES,
+            });
+        }
+        self.reindex(&space, &item.id, Some(RecallEntry::of(item)))?;
+        self.backing.put(&space, &item.id, &bytes)?;
+        tracing::info!(memory_id = %item.id, "restored memory item");
+        Ok(true)
     }
 
     /// Removes the item under `id` in the principal-bound scope.
@@ -1360,6 +1397,111 @@ mod tests {
         let space = MemoryStore::space(&p, &MemoryScope::User);
         let indexed = store.kept_index(&space).unwrap().unwrap();
         assert_eq!(indexed.len(), 8 * 12);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A restored item is the one removed, its times and record as they
+    /// were, recalled again; one already there is left as it is.
+    #[test]
+    fn restore_puts_back_what_was_removed_as_it_was() {
+        let root = test_root("restore");
+        let store = MemoryStore::open(&root).unwrap();
+        let p = principal(7, "sess-restore");
+        let id = MemoryId::from_str("kept-1").unwrap();
+        let recall = [Tag::from_str("recall").unwrap()];
+        let record = KeptRecord::agent_words(Some(String::from("confirm-1")), None, None, 300);
+        let kept = store
+            .keep(
+                &p,
+                &MemoryScope::User,
+                &id,
+                "They park in B14.",
+                &recall,
+                record,
+            )
+            .unwrap();
+        assert!(store.remove(&p, &MemoryScope::User, &id).unwrap());
+        assert!(store.restore(&p, &kept).unwrap());
+        assert_eq!(
+            store.recall(&p, &MemoryScope::User, &id, 900).unwrap(),
+            Some(kept.clone())
+        );
+        let tagged = store
+            .recall_by_tag(&p, &MemoryScope::User, &recall[0], 900)
+            .unwrap();
+        assert_eq!(tagged, std::slice::from_ref(&kept));
+        let other = MemoryItem {
+            content: String::from("They park in C3."),
+            ..kept.clone()
+        };
+        assert!(!store.restore(&p, &other).unwrap());
+        assert_eq!(
+            store.recall(&p, &MemoryScope::User, &id, 900).unwrap(),
+            Some(kept.clone())
+        );
+        // Another principal's space is its own.
+        let q = principal(8, "sess-restore");
+        assert_eq!(
+            store.recall(&q, &MemoryScope::User, &id, 900).unwrap(),
+            None
+        );
+        let long = MemoryItem {
+            id: MemoryId::from_str("kept-2").unwrap(),
+            content: "x".repeat(MAX_CONTENT_BYTES + 1),
+            ..kept
+        };
+        assert!(matches!(
+            store.restore(&p, &long),
+            Err(Error::ContentTooLarge { .. })
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A restore takes words up to the bound exactly, and an item encoding
+    /// to the bound exactly; one byte more of either is refused.
+    #[test]
+    fn restore_bounds_are_exact() {
+        let root = test_root("restore-bounds");
+        let store = MemoryStore::open(&root).unwrap();
+        let p = principal(7, "sess-restore-bounds");
+        let kept = store
+            .keep(
+                &p,
+                &MemoryScope::User,
+                &MemoryId::from_str("kept-1").unwrap(),
+                "seed",
+                &[],
+                KeptRecord::agent_words(None, None, None, 300),
+            )
+            .unwrap();
+        let at = |n: &str, content: String| MemoryItem {
+            id: MemoryId::from_str(n).unwrap(),
+            content,
+            ..kept.clone()
+        };
+        let full = at("full-words", "x".repeat(MAX_CONTENT_BYTES));
+        assert!(store.restore(&p, &full).unwrap());
+        assert!(matches!(
+            store.restore(&p, &at("over-words", "x".repeat(MAX_CONTENT_BYTES + 1))),
+            Err(Error::ContentTooLarge { .. })
+        ));
+        let encoded =
+            |item: &MemoryItem| reply_encoded_len(&serde_json::to_vec(item).unwrap()).unwrap();
+        let spare = MAX_ENCODED_ITEM_BYTES - encoded(&at("full-code", String::new()));
+        let content = format!("{}{}", "\"".repeat(spare / 4), "a".repeat(spare % 4));
+        let exact = at("full-code", content.clone());
+        assert_eq!(encoded(&exact), MAX_ENCODED_ITEM_BYTES);
+        assert!(store.restore(&p, &exact).unwrap());
+        let over = at("over-code", format!("{content}a"));
+        let refused = store.restore(&p, &over);
+        assert!(
+            matches!(
+                &refused,
+                Err(Error::EncodedTooLarge { len, max })
+                    if *len == MAX_ENCODED_ITEM_BYTES + 1 && *max == MAX_ENCODED_ITEM_BYTES
+            ),
+            "{refused:?}"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

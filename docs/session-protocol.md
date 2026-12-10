@@ -1,6 +1,6 @@
 # Hatchling session protocol
 
-**Status:** v40 (current). This doc is the human-readable reference
+**Status:** v42 (current). This doc is the human-readable reference
 for the broker session wire protocol. The Rust types live in
 `crates/hatchling-core/src/messages.rs` (op families). The
 authoritative version history is the doc comment on
@@ -57,7 +57,7 @@ holding a secret. An owner invoking a harness themselves is only refused.
 | Vault | `VaultOp` | `VaultResult` | v2; denied here wherever a vault keeper runs, as on every install: a cell's vault ops go on its own vault channel |
 | Egress | `EgressOp` | `EgressResult` | v3 |
 | Channel | `ChannelOp` | `ChannelResult` | v4 |
-| Memory | `MemoryOp` | `MemoryResult` | v1; `Propose` v18, its kind, reasons and day v35, `absence` v36, `supersedes` v37, `RecallBudgeted` v38, its `query` and `id` v39, `Kept` v40; an item's `record` (WO-048), its `kept_by` (WO-057) |
+| Memory | `MemoryOp` | `MemoryResult` | v1; `Propose` v18, its kind, reasons and day v35, `absence` v36, `supersedes` v37, `RecallBudgeted` v38, its `query` and `id` v39, `Kept` v40, `Recalled`'s `waiting_json` v41, `Forget` and `Forgotten` v42; an item's `record` (WO-048), its `kept_by` (WO-057) |
 | Skill | `SkillOp` | `SkillResult` | v5 |
 | Goals | `GoalsOp` | `GoalsResult` | v6 |
 | Query | `QueryOp` | `QueryResult` | v6 |
@@ -830,3 +830,22 @@ same commit.
 - **The record** says `kept_by: "automatic"`, with the run, the chat and the time. A run's recalled block says it was kept from what the owner said in chat, and its index line from what the owner said: words a model takes as theirs, where "not approved" made models doubt them (#1113). What a run wrote alone still says it isn't approved by the owner.
 - **The owner is told in the chat:** "Remembered: …", as the broker's notice.
 - **The agent** tells the owner it'll remember, not that it asked.
+
+## v41 — A correction that waits, said with what it replaces
+
+- **`MemoryResult::Recalled` gains `waiting_json`** (WO-068, #1109): the corrections waiting on the owner's Review page of the memories the recall gives (listed or whole), one for each memory, each JSON `{"id", "words"?}`. `id` is the memory it would replace.
+- **`words` only when they're the owner's own:** asked by a clean chat's own run, from words that aren't a paste's, either replacing what the owner approved in words their last message says, or resting on an earlier message in a conversation given no paste. A paste the model reworded isn't caught by its words, so a conversation given one never counts. A correction asked after the conversation read from outside, in one given a paste, or by a background run is given without its words: nothing from outside reaches a run before the owner approves it. Of several corrections of one memory, the newest with the owner's words gives them, so ones from outside can't hide them. The words given are at most 2,000 bytes in all, newest first; past that, a correction is given without them.
+- **The index stays within its bound.** The recall is chosen once, and when corrections of what it gives wait, chosen again with what they add (what the run is told, the marks and the words) kept out of the index's room. Corrections of memories the run isn't given take no room.
+- **The run's recalled block** marks each memory with a correction waiting, "A CORRECTION WAITS FOR THE OWNER", in its index line and its item header. It tells the agent once to give both, what's kept and the correction, to say the correction waits for the owner's OK, and never to give what's kept as settled. Corrections with words are listed after the items, each length-framed, on one line, with the block's markers made inert, as data. `memory_search` and `memory_read` show the same.
+- **A correction the agent asks for that waits** is answered as before (`Proposed`). The agent is told that what it corrects is still what's kept until the owner approves, and to give both when it comes up.
+- **The log** says which memories a recall marked, by id, and how many had words, never the words.
+- Approved or rejected, the correction is gone from the next recall. A correction waiting as a card (in ask-me mode) isn't marked yet. A broker before v41 can't apply a correction kept waiting with the owner's words: going back, reject it and ask again.
+
+## v42 — Forgetting at the owner's word
+
+- **`MemoryOp::Forget { id }`** (WO-068, #1112): a run asks to forget one of the owner's memories, by its id as recalled. It's asked as a proposal is, under the user scope's `propose` grant: without it, `Denied`.
+- **Only a memory the run was given.** The session notes the id of every memory its recalls gave, whether in the index, whole, or by `memory_search` or `memory_read`. Any other id is answered `Unasked` with its reason, and so is one that's no memory the owner approved. Nothing is removed, and nothing waits.
+- **Forgotten at once only at the owner's word:** for the chat's own run, in a conversation that read nothing from outside and was given no paste, when the owner's last message names the memory. Naming, not stating: it says one of the memory's numbers or names, or two of its terms, or half of them when it has fewer (the support check's words, #805). Answered `MemoryResult::Forgotten`, and the owner is told in the chat: "Forgot: “…”".
+- **Otherwise it waits** on the owner's Memory page, as a review item of kind `forget`, with its words and why it waits: a background run asked, the conversation read from outside or was given a paste, or the owner's message doesn't name it. Answered `Proposed`. Asked again while one waits, it's the same item. Approved, the broker forgets it, if it's still the memory the owner was shown; rejected, nothing is forgotten.
+- **Restorable for 30 days.** A memory forgotten either way is kept sealed beside the items, never given to a run, until it's restored or 30 days pass, the latest 48 at most. Its words are refused for automatic keeping, as a forget on the Memory page refuses them (#803). Restored, it's kept again as it was, with its record, and its words may be kept automatically again.
+- **The log** says which memory was forgotten, or waits and why, by id and a fixed reason, never its words. The run's trail counts a forget as a write to memory.

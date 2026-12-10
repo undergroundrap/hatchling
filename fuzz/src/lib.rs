@@ -1,0 +1,117 @@
+//! What the fuzz targets share (WO-050).
+
+use std::collections::HashSet;
+use std::fmt;
+
+use serde::de::{DeserializeSeed, Error as _, MapAccess, SeqAccess, Visitor};
+
+/// Whether `bytes` is one JSON value, with no key twice in any object.
+///
+/// `serde_json`'s own `Value` keeps the last of two equal keys, so a check
+/// that reads one and a server that reads the other would disagree: this
+/// reads every key, unescaped, as a server would.
+#[must_use]
+pub fn json_once(bytes: &[u8]) -> bool {
+    let mut reader = serde_json::Deserializer::from_slice(bytes);
+    Once.deserialize(&mut reader).is_ok() && reader.end().is_ok()
+}
+
+/// A JSON value read whole, refused at a key seen twice in one object.
+struct Once;
+
+impl<'de> DeserializeSeed<'de> for Once {
+    type Value = ();
+
+    fn deserialize<D: serde::Deserializer<'de>>(self, reader: D) -> Result<(), D::Error> {
+        reader.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for Once {
+    type Value = ();
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a JSON value")
+    }
+
+    fn visit_bool<E>(self, _: bool) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_i64<E>(self, _: i64) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_u64<E>(self, _: u64) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_f64<E>(self, _: f64) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_str<E>(self, _: &str) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_unit<E>(self) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> Result<(), A::Error> {
+        while items.next_element_seed(Once)?.is_some() {}
+        Ok(())
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut entries: A) -> Result<(), A::Error> {
+        let mut seen = HashSet::new();
+        while let Some(key) = entries.next_key::<String>()? {
+            if !seen.insert(key) {
+                return Err(A::Error::custom("a key twice"));
+            }
+            entries.next_value_seed(Once)?;
+        }
+        Ok(())
+    }
+}
+
+/// The input's first `N` lines, read as text, and the rest as bytes: how
+/// a target splits one input into a request's parts.
+#[must_use]
+pub fn lines<const N: usize>(data: &[u8]) -> ([String; N], &[u8]) {
+    let mut rest = data;
+    let parts = std::array::from_fn(|_| {
+        let (line, after) = match rest.iter().position(|byte| *byte == b'\n') {
+            Some(end) => (&rest[..end], &rest[end + 1..]),
+            None => (rest, &rest[rest.len()..]),
+        };
+        rest = after;
+        String::from_utf8_lossy(line).into_owned()
+    });
+    (parts, rest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_key_twice_anywhere_is_refused() {
+        assert!(json_once(br#"{"a":1,"b":[{"c":2,"d":null}]}"#));
+        assert!(!json_once(br#"{"a":1,"a":2}"#));
+        assert!(!json_once(br#"{"b":[{"c":2,"c":3}]}"#));
+        assert!(!json_once(b"{} {}"));
+        assert!(!json_once(b"not json"));
+    }
+
+    #[test]
+    fn an_input_splits_into_lines_then_the_rest() {
+        let ([a, b], rest) = lines::<2>(b"one\ntwo\nthe\nrest");
+        assert_eq!(
+            (a.as_str(), b.as_str(), rest),
+            ("one", "two", &b"the\nrest"[..])
+        );
+        let ([a, b], rest) = lines::<2>(b"only");
+        assert_eq!((a.as_str(), b.as_str(), rest), ("only", "", &b""[..]));
+    }
+}

@@ -172,6 +172,21 @@ export type MemoryUsageView = {
     /** The MEMORY file against its limits, in the page's words. */
     readonly file: string;
 };
+/** A memory the agent forgot (WO-068), as the page shows it. */
+export interface ForgottenEntry {
+    /** What restores it. */
+    readonly id: string;
+    readonly body: string;
+    /** When it was forgotten, and until when it may be restored, in the page's words. */
+    readonly date: string;
+}
+/** What the agent forgot in the last 30 days (WO-068), as last read: not yet, couldn't be, none kept on this install, or read. */
+export type MemoryForgottenView = {
+    readonly kind: 'unread' | 'failed' | 'off';
+} | {
+    readonly kind: 'read';
+    readonly entries: readonly ForgottenEntry[];
+};
 export interface MemoryDetailsPort {
     /** The details of the kept memory `id`, when it's listed. */
     of(id: string): MemoryDetail | undefined;
@@ -209,4 +224,8 @@ export interface MemoryDetailsPort {
     saveDocument(text: string, version: string, confirm: boolean): Promise<MemorySave>;
     /** The memory map (WO-062): read with the rest each time the page opens. */
     usage(): MemoryUsageView;
+    /** What the agent forgot in the last 30 days (WO-068), the newest first: read with the rest each time the page opens. */
+    forgotten(): MemoryForgottenView;
+    /** Keep one the agent forgot again, as it was. Only the owner's own click asks. */
+    restore(id: string): Promise<CommandResult>;
 }

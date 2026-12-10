@@ -430,6 +430,13 @@ fn holds_secret(text: &str, secrets: &[Zeroizing<Vec<u8>>]) -> bool {
     })
 }
 
+/// [`holds_secret`], for the fuzz targets (WO-050).
+#[cfg(feature = "fuzzing")]
+#[must_use]
+pub fn fuzz_holds_secret(text: &str, secrets: &[Zeroizing<Vec<u8>>]) -> bool {
+    holds_secret(text, secrets)
+}
+
 /// `secret` as lower-case hex, the form [`normalize`] leaves of hex written
 /// any way, wiped when dropped. It is made at its final size, so no copy is
 /// left behind in a freed buffer.

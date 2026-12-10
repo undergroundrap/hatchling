@@ -2,9 +2,9 @@
 // generated from hatchling-core by `cargo run -p hatchling-dev -- protocol-schema --write`.
 // Do not edit: regenerate with `npm run protocol:generate`. `npm run protocol:check` fails on drift.
 /** The frontend protocol version this build speaks. */
-export const UI_SCHEMA_VERSION = 40;
+export const UI_SCHEMA_VERSION = 41;
 /** The broker session protocol version the schema was generated at. */
-export const SESSION_PROTOCOL_VERSION = 40;
+export const SESSION_PROTOCOL_VERSION = 42;
 /** The mismatch sentence when this frontend is the newer side. */
 export const INCOMPATIBLE_FRONTEND_NEWER = 'frontend v{frontend} needs broker ≥ v{frontend}; broker is v{backend} — restart the broker to update';
 /** The mismatch sentence when the backend is the newer side. */
@@ -1823,6 +1823,27 @@ export type FolderOffered = {
     readonly message_id: string;
 };
 /**
+ * A memory the agent forgot (v41, WO-068), which the owner may restore.
+ */
+export type ForgottenMemory = {
+    /**
+     * Its words, as they were kept.
+     */
+    readonly content: string;
+    /**
+     * When it was forgotten, in Unix seconds.
+     */
+    readonly forgotten_at: number;
+    /**
+     * What restores it.
+     */
+    readonly id: string;
+    /**
+     * The last day it may be restored, in Unix seconds.
+     */
+    readonly until: number;
+};
+/**
  * An operation on the owner's goals, from their app: the same goals the
  * agent reads in a chat and a feed.
  */
@@ -2387,6 +2408,14 @@ export type KeptOp = {
     readonly version: string;
 } | {
     readonly op: 'usage';
+} | {
+    readonly op: 'recently_forgotten';
+} | {
+    /**
+     * It, as listed.
+     */
+    readonly id: string;
+    readonly op: 'restore';
 };
 /**
  * The result of a [`KeptOp`].
@@ -2494,6 +2523,14 @@ export type KeptResult = {
      * The owner's memory, measured.
      */
     readonly usage: MemoryUsage;
+} | {
+    /**
+     * Them.
+     */
+    readonly forgotten: readonly (ForgottenMemory)[];
+    readonly result: 'recently_forgotten';
+} | {
+    readonly result: 'restored';
 } | {
     readonly result: 'not_found';
 } | {
@@ -2794,6 +2831,13 @@ export type MemoryResult = {
      */
     readonly left_out: number;
     readonly result: 'recalled';
+    /**
+     * The corrections of what's given that wait for the owner's
+     * approval (v41, WO-068), each JSON-encoded: the memory it would
+     * replace, and its words only when they came from the owner's own
+     * chat.
+     */
+    readonly waiting_json: readonly (string)[];
 } | {
     readonly result: 'not-found';
 } | {
@@ -2827,6 +2871,8 @@ export type MemoryResult = {
      */
     readonly id: string;
     readonly result: 'kept';
+} | {
+    readonly result: 'forgotten';
 } | {
     /**
      * Why.
@@ -3393,7 +3439,7 @@ export type ReviewItem = {
  * What kind of change a review item is: each one a loop may not make
  * on its own (WO-054).
  */
-export type ReviewKind = 'replace' | 'remove' | 'identity' | 'unresolved' | 'guidance' | 'remember' | 'tidy';
+export type ReviewKind = 'replace' | 'remove' | 'identity' | 'unresolved' | 'guidance' | 'remember' | 'tidy' | 'forget';
 /**
  * An operation on the owner's Review page (WO-054).
  */
@@ -4439,6 +4485,12 @@ export type SessionRequest = {
      * Why, as the owner gave it: required for `guidance` and `work`.
      */
     readonly why?: string | null;
+} | {
+    /**
+     * The memory, as recalled.
+     */
+    readonly id: string;
+    readonly op: 'forget';
 }) | {
     readonly kind: 'skill';
 } & ({

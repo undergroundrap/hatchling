@@ -248,6 +248,25 @@ pub struct Recalled {
     pub items: Vec<MemoryItem>,
     /// How many recalled items the index had no room for.
     pub left_out: usize,
+    /// The corrections of what's given that wait for the owner's approval
+    /// (WO-068), as the broker found them.
+    pub waiting: Vec<WaitingCorrection>,
+}
+
+/// A correction of a recalled memory that waits for the owner's approval.
+///
+/// The memory it would replace, and its words only when they came from the
+/// owner's own chat (WO-068), so nothing from outside reaches a run before
+/// the owner approves it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WaitingCorrection {
+    /// The memory it would replace.
+    pub id: MemoryId,
+    /// Its words, when they came from the owner's own chat and there was
+    /// room for them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub words: Option<String>,
 }
 
 /// Chooses, from `entries`, what a run is given: the index within

@@ -526,3 +526,84 @@ fn the_recall_record_has_a_name_of_its_own() {
     );
     assert_ne!(recalls_since_key(), recalls_key());
 }
+
+/// What the agent forgot is kept sealed to be restored (WO-068): no word
+/// of it on the disk, noted once, taken once, bounded with none let go
+/// before its 30 days, and gone for good once 30 days pass.
+#[test]
+fn what_the_agent_forgot_is_kept_sealed_for_30_days() {
+    let (_scratch, _key, root) = sealed("forgotten");
+    let store = open_published(&root).unwrap();
+    let me = principal();
+    let item = |n: usize| {
+        store
+            .write(
+                &me,
+                &MemoryScope::User,
+                &id(&format!("kept-{n}")),
+                &format!("{WORDS} {n}"),
+                &[tag("recall")],
+                RetentionPolicy::Keep,
+                100,
+            )
+            .unwrap()
+    };
+    let first = item(0);
+    assert!(note_forgotten(&root, &first, 1000).unwrap());
+    assert_eq!(
+        forgotten(&root, 1000).unwrap(),
+        [Forgotten {
+            item: first.clone(),
+            at_secs: 1000
+        }]
+    );
+    {
+        // Under its own key in the sealed store.
+        let sealed = published(&root).unwrap();
+        let vault = sealed.vault().unwrap();
+        let key = sealed_blobs::key_of(&[b"forgotten"]);
+        assert!(sealed_blobs::read(&vault, &key).unwrap().is_some());
+    }
+    assert!(store.remove(&me, &MemoryScope::User, &first.id).unwrap());
+    for (path, bytes) in every_file(&root) {
+        assert!(!holds(&bytes, WORDS.as_bytes()), "{path:?}");
+    }
+    assert!(note_forgotten(&root, &first, 1100).unwrap());
+    assert_eq!(forgotten(&root, 1100).unwrap().len(), 1, "once");
+    assert_eq!(
+        take_forgotten(&root, &first.id, 1200)
+            .unwrap()
+            .map(|taken| taken.at_secs),
+        Some(1100)
+    );
+    assert_eq!(take_forgotten(&root, &first.id, 1200).unwrap(), None);
+    let at = |n: usize| 2000 + u64::try_from(n).unwrap();
+    for n in 0..MAX_FORGOTTEN {
+        assert!(note_forgotten(&root, &item(n), at(n)).unwrap(), "{n}");
+    }
+    // Full: no more is kept, and none is let go before its 30 days.
+    let over = item(MAX_FORGOTTEN);
+    assert!(!note_forgotten(&root, &over, at(MAX_FORGOTTEN)).unwrap());
+    let all = forgotten(&root, at(MAX_FORGOTTEN)).unwrap();
+    assert_eq!(all.len(), MAX_FORGOTTEN, "bounded");
+    assert_eq!(
+        all.first().map(|kept| &kept.item.id),
+        Some(&id("kept-0")),
+        "none let go"
+    );
+    assert!(!all.iter().any(|kept| kept.item.id == over.id));
+    // Noted again, one already kept takes no more room.
+    assert!(note_forgotten(&root, &item(3), at(MAX_FORGOTTEN)).unwrap());
+    // Once the oldest's 30 days pass, there's room.
+    let first_gone = at(0) + RESTORE_SECS;
+    assert!(note_forgotten(&root, &over, first_gone).unwrap());
+    assert_eq!(forgotten(&root, first_gone).unwrap().len(), MAX_FORGOTTEN);
+    let last = first_gone;
+    let restorable = forgotten(&root, last + RESTORE_SECS - 1).unwrap();
+    assert_eq!(restorable.len(), 1, "only the newest is under 30 days");
+    assert_eq!(forgotten(&root, last + RESTORE_SECS).unwrap(), []);
+    // Dropped for good: not even at an earlier time.
+    assert_eq!(forgotten(&root, last).unwrap(), []);
+    assert_eq!(take_forgotten(&root, &over.id, last).unwrap(), None);
+    assert_eq!(RESTORE_SECS, 30 * 86_400);
+}

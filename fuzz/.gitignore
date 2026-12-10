@@ -1,0 +1,6 @@
+target/
+artifacts/
+coverage/
+# A run's own corpus grows here; the seeds kept in the repo are under seeds/.
+corpus/
+Cargo.lock.bak

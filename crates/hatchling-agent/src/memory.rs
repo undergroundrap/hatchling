@@ -83,6 +83,7 @@ pub fn store(
         | MemoryResult::ContextEntries { .. }
         | MemoryResult::Proposed
         | MemoryResult::Kept { .. }
+        | MemoryResult::Forgotten
         | MemoryResult::Unasked { .. }) => Err(unexpected_reply(&op, &other)),
     }
 }
@@ -117,6 +118,7 @@ pub fn recall(stream: &UnixStream, scope: MemoryScope, id: &str) -> Result<Optio
         | MemoryResult::ContextEntries { .. }
         | MemoryResult::Proposed
         | MemoryResult::Kept { .. }
+        | MemoryResult::Forgotten
         | MemoryResult::Unasked { .. }) => Err(unexpected_reply(&op, &other)),
     }
 }
@@ -175,6 +177,7 @@ pub fn recall_by_tag(
             | MemoryResult::ContextEntries { .. }
             | MemoryResult::Proposed
             | MemoryResult::Kept { .. }
+            | MemoryResult::Forgotten
             | MemoryResult::Unasked { .. }) => return Err(unexpected_reply(&op, &other)),
         }
     }
@@ -207,6 +210,7 @@ pub fn remove(stream: &UnixStream, scope: MemoryScope, id: &str) -> Result<bool,
         | MemoryResult::ContextEntries { .. }
         | MemoryResult::Proposed
         | MemoryResult::Kept { .. }
+        | MemoryResult::Forgotten
         | MemoryResult::Unasked { .. }) => Err(unexpected_reply(&op, &other)),
     }
 }
@@ -235,6 +239,7 @@ pub fn context_append(stream: &UnixStream, text: &str) -> Result<(), Error> {
         | MemoryResult::ContextEntries { .. }
         | MemoryResult::Proposed
         | MemoryResult::Kept { .. }
+        | MemoryResult::Forgotten
         | MemoryResult::Unasked { .. }) => Err(unexpected_reply(&op, &other)),
     }
 }
@@ -284,6 +289,7 @@ pub fn recall_budgeted(
             index_json,
             items_json,
             left_out,
+            waiting_json,
         } => {
             let malformed = |_| Error::MemoryFailed;
             Ok(hatchling_memory::Recalled {
@@ -296,6 +302,10 @@ pub fn recall_budgeted(
                     .map(|json| serde_json::from_str(json).map_err(malformed))
                     .collect::<Result<_, _>>()?,
                 left_out: usize::try_from(left_out).unwrap_or(usize::MAX),
+                waiting: waiting_json
+                    .iter()
+                    .map(|json| serde_json::from_str(json).map_err(malformed))
+                    .collect::<Result<_, _>>()?,
             })
         }
         MemoryResult::Denied => Err(denied(&op)),
@@ -309,6 +319,7 @@ pub fn recall_budgeted(
         | MemoryResult::ContextEntries { .. }
         | MemoryResult::Proposed
         | MemoryResult::Kept { .. }
+        | MemoryResult::Forgotten
         | MemoryResult::Unasked { .. }) => Err(unexpected_reply(&op, &other)),
     }
 }
@@ -365,6 +376,47 @@ pub fn propose(stream: &UnixStream, asked: &Proposing<'_>) -> Result<Proposal, E
         | MemoryResult::Removed { .. }
         | MemoryResult::ContextAppended
         | MemoryResult::ContextEntries { .. }
+        | MemoryResult::Forgotten
+        | MemoryResult::Recalled { .. }) => Err(unexpected_reply(&op, &other)),
+    }
+}
+
+/// What became of a forget (v42, WO-068).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Forgetting {
+    /// Forgotten at once, at the owner's word.
+    Forgotten,
+    /// Put to the owner: forgotten only if they approve.
+    Asked,
+    /// Refused, and why.
+    Refused(String),
+}
+
+/// Asks to forget the owner's memory `id`, one this run was given (v42,
+/// WO-068): forgotten at once at the owner's word, or put to them.
+///
+/// # Errors
+///
+/// Returns [`Error::MemoryDenied`] without the grant to propose,
+/// [`Error::MemoryFailed`] when the broker couldn't do it,
+/// [`Error::MemoryIo`] on transport failure, or
+/// [`Error::MemoryProtocol`] on a malformed broker reply.
+pub fn forget(stream: &UnixStream, id: &str) -> Result<Forgetting, Error> {
+    let op = MemoryOp::Forget { id: id.to_owned() };
+    match request(stream, &op)? {
+        MemoryResult::Forgotten => Ok(Forgetting::Forgotten),
+        MemoryResult::Proposed => Ok(Forgetting::Asked),
+        MemoryResult::Unasked { reason } => Ok(Forgetting::Refused(reason)),
+        MemoryResult::Denied => Err(denied(&op)),
+        MemoryResult::MemoryError => Err(Error::MemoryFailed),
+        other @ (MemoryResult::Stored
+        | MemoryResult::Item { .. }
+        | MemoryResult::Items { .. }
+        | MemoryResult::NotFound
+        | MemoryResult::Removed { .. }
+        | MemoryResult::ContextAppended
+        | MemoryResult::ContextEntries { .. }
+        | MemoryResult::Kept { .. }
         | MemoryResult::Recalled { .. }) => Err(unexpected_reply(&op, &other)),
     }
 }
@@ -413,6 +465,7 @@ pub fn context_read(stream: &UnixStream) -> Result<Vec<String>, Error> {
             | MemoryResult::ContextAppended
             | MemoryResult::Proposed
             | MemoryResult::Kept { .. }
+            | MemoryResult::Forgotten
             | MemoryResult::Unasked { .. }) => return Err(unexpected_reply(&op, &other)),
         }
     }
@@ -455,6 +508,7 @@ const fn action_name(op: &MemoryOp) -> &'static str {
         MemoryOp::ContextRead { .. } => "context-read",
         MemoryOp::Propose { .. } => "propose",
         MemoryOp::RecallBudgeted { .. } => "recall-budgeted",
+        MemoryOp::Forget { .. } => "forget",
     }
 }
 
@@ -466,7 +520,9 @@ fn scope_name(op: &MemoryOp) -> &str {
         | MemoryOp::RecallByTag { scope, .. }
         | MemoryOp::Remove { scope, .. } => scope,
         MemoryOp::ContextAppend { .. } | MemoryOp::ContextRead { .. } => "session",
-        MemoryOp::Propose { .. } | MemoryOp::RecallBudgeted { .. } => "user",
+        MemoryOp::Propose { .. } | MemoryOp::RecallBudgeted { .. } | MemoryOp::Forget { .. } => {
+            "user"
+        }
     }
 }
 

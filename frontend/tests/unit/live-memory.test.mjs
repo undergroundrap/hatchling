@@ -3,7 +3,7 @@
 // Memory page, and every broker answer as a sentence.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { LiveMemory, agoOf, detailOf, elsewhereSaid, entryOf, healthOf, loopSaid, serverNamed, shareOf, since, sizeOf, titleOf, usageOf } from '../../dist/app/adapters/live/memory.js';
+import { LiveMemory, agoOf, detailOf, elsewhereSaid, entryOf, forgottenOf, healthOf, loopSaid, serverNamed, shareOf, since, sizeOf, titleOf, usageOf } from '../../dist/app/adapters/live/memory.js';
 import { readable } from '../../dist/app/session/memory.js';
 process.env.TZ = 'UTC';
 /** A client that answers each request from a script, and records it. */
@@ -38,6 +38,7 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
 /** A memory map as `usage` answers (WO-062): nothing kept, unless `usage` says. */
 const measured = (usage = {}) => ({ items: 0, bytes: 0, sources: [], scopes: [], shown: 0, shown_whole: 0, never_recalled: 0, idle: 0, document_bytes: 9, document_max_bytes: 49152, document_items: 0, document_max_items: 500, ...usage });
 const used = (usage = {}) => memory({ result: 'usage', usage: measured(usage) });
+const forgot = (...forgotten) => memory({ result: 'recently_forgotten', forgotten });
 const looped = (report = {}) => memory({ result: 'loop', report: { on: true, last_run: null, merged: 0, corrected: 0, kept: 0, asked: 0, waiting: 0, ...report } });
 const surface = answers => {
     const client = new FakeClient(answers);
@@ -305,7 +306,7 @@ test('a listed memory\'s details are kept beside it, and confirming reads the li
     assert.match((await odd.live.forget('user/a')).message, /something else/);
 });
 test('whether memory is automatic is read as a page that says it opens, and set only by the owner', async () => {
-    const { client, live, changes } = surface([listed(), moded('automatic'), looped(), listed(kept('user/a', 'A')), moded('automatic'), looped(), used(), moded('ask'), memory({ result: 'off' }), memory({ result: 'off' }), memory({ result: 'off' }), memory({ result: 'off' })]);
+    const { client, live, changes } = surface([listed(), moded('automatic'), looped(), listed(kept('user/a', 'A')), moded('automatic'), looped(), used(), forgot(), moded('ask'), memory({ result: 'off' }), memory({ result: 'off' }), memory({ result: 'off' }), memory({ result: 'off' }), memory({ result: 'off' })]);
     assert.equal(live.mode(), 'unread');
     // Not connected, opening reads nothing.
     await live.opened();
@@ -318,11 +319,13 @@ test('whether memory is automatic is read as a page that says it opens, and set 
     // unchanged, isn't drawn again.
     const read = changes();
     await live.opened();
-    // And the memory map (WO-062), only for the page that shows it.
-    assert.deepEqual(client.sent.slice(3).map(action => action.op.op), ['list', 'mode', 'loop', 'usage']);
+    // And the memory map (WO-062) and what the agent forgot (WO-068), only
+    // for the page that shows them.
+    assert.deepEqual(client.sent.slice(3).map(action => action.op.op), ['list', 'mode', 'loop', 'usage', 'recently_forgotten']);
     assert.deepEqual(live.entries().map(entry => entry.id), ['user/a']);
     assert.equal(live.usage().kind, 'read');
-    assert.equal(changes(), read + 3);
+    assert.deepEqual(live.forgotten(), { kind: 'read', entries: [] });
+    assert.equal(changes(), read + 4);
     const drawn = changes();
     assert.deepEqual(await live.setMode(false), { ok: true, message: 'The agent asks you first now: nothing is kept until you approve its words.' });
     assert.deepEqual(client.sent.at(-1), { action: 'manage_memory', op: { op: 'set_mode', mode: 'ask' } });
@@ -333,6 +336,47 @@ test('whether memory is automatic is read as a page that says it opens, and set 
     assert.equal(live.listed(), 'off');
     assert.equal(live.mode(), 'off');
     assert.equal(live.usage().kind, 'off');
+    assert.equal(live.forgotten().kind, 'off');
+});
+test('what the agent forgot reads in the page\'s words, and restoring reads both lists again (WO-068)', async () => {
+    const day = 86400;
+    assert.deepEqual(forgottenOf({ id: 'user/kept-1', content: 'Their cat is Biscuit.', forgotten_at: AT, until: AT + 30 * day }), {
+        id: 'user/kept-1', body: 'Their cat is Biscuit.', date: 'Forgotten Nov 3, 2026. You can restore it until Dec 3, 2026.',
+    });
+    const one = { id: 'user/kept-1', content: 'Their cat is Biscuit.', forgotten_at: AT, until: AT + 30 * day };
+    const { client, live } = surface([memory({ result: 'restored' }), listed(kept('user/kept-1', 'Their cat is Biscuit.')), forgot()]);
+    assert.deepEqual(await live.restore('user/kept-1'), { ok: true, message: 'Restored. The agent is given it again from the next chat.' });
+    assert.deepEqual(client.sent.map(action => action.op), [{ op: 'restore', id: 'user/kept-1' }, { op: 'list' }, { op: 'recently_forgotten' }]);
+    assert.deepEqual(live.entries().map(entry => entry.id), ['user/kept-1']);
+    assert.deepEqual(live.forgotten(), { kind: 'read', entries: [] });
+    // Gone already, or past 30 days: said so, and both are read again.
+    const gone = surface([memory({ result: 'not_found' }), listed(), forgot(one)]);
+    const result = await gone.live.restore('user/kept-1');
+    assert.equal(result.ok, false);
+    assert.match(result.message, /can’t be restored any more/);
+    assert.equal(gone.live.forgotten().kind, 'read');
+    assert.equal(gone.client.sent.length, 3);
+    // Anything else is said, and nothing is read again.
+    const cases = [
+        [{ kind: 'failed', detail: 'Not connected.' }, /Not connected/],
+        [{ kind: 'answered', result: { result: 'refused', reason: 'not_granted' } }, /may not change your memory/],
+        [memory({ result: 'off' }), /HATCHLING_MEMORY_DIR/],
+        [memory({ result: 'failed' }), /Its log says why/],
+        [listed(), /something else/],
+    ];
+    for (const [reply, says] of cases) {
+        const { client, live } = surface([reply]);
+        const result = await live.restore('kept-1');
+        assert.equal(result.ok, false, JSON.stringify(reply));
+        assert.match(result.message, says);
+        assert.equal(client.sent.length, 1, JSON.stringify(reply));
+    }
+    // A list of what was forgotten that couldn't be read is said to be.
+    const unread = surface([listed(), moded('ask'), looped(), listed(), moded('ask'), looped(), used(), memory({ result: 'failed' })]);
+    unread.client.set('ready');
+    await flush();
+    await unread.live.opened();
+    assert.equal(unread.live.forgotten().kind, 'failed');
 });
 test('setting the mode says what it is now, or why it is not set', async () => {
     const { client, live } = surface([listed(), moded('ask'), looped(), moded('automatic'), memory({ result: 'failed' }), { kind: 'answered', result: { result: 'refused', reason: 'not_granted' } }, memory({ result: 'forgotten' })]);
@@ -348,12 +392,12 @@ test('setting the mode says what it is now, or why it is not set', async () => {
     assert.equal(live.mode(), 'automatic');
 });
 test('a mode that does not read leaves what was read', async () => {
-    const { client, live } = surface([listed(), moded('ask'), looped(), listed(), memory({ result: 'failed' }), looped(), memory({ result: 'failed' })]);
+    const { client, live } = surface([listed(), moded('ask'), looped(), listed(), memory({ result: 'failed' }), looped(), memory({ result: 'failed' }), forgot()]);
     client.set('ready');
     await flush();
     assert.equal(live.usage().kind, 'unread', 'not read on connecting');
     await live.opened();
-    assert.equal(client.sent.length, 7);
+    assert.equal(client.sent.length, 8);
     assert.equal(live.usage().kind, 'failed');
     assert.equal(live.mode(), 'ask');
 });

@@ -1,0 +1,1 @@
+{"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"p","type":"function","function":{"name":"read","arguments":"{\"path\": \"a\"}"}}]}}]}
