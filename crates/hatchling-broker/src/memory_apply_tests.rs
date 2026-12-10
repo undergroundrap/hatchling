@@ -57,7 +57,7 @@ fn kept(config: &Config, words: &str, kind: &str) -> String {
     {
         Keeping::Kept { id } => id.to_string(),
         // Not kept as new: a test asserting on it fails on the empty id.
-        Keeping::Already | Keeping::Replaced { .. } => String::new(),
+        Keeping::Already | Keeping::Replaced { .. } | Keeping::Corrected { .. } => String::new(),
     }
 }
 
@@ -227,7 +227,7 @@ fn a_target_that_changed_since_the_snapshot_is_skipped_as_stale() {
                 },
             )
             .unwrap(),
-        hatchling_memory::Rewrite::Done
+        Rewrite::Done
     );
     let counts = [
         applied(&config, &key, &merging),

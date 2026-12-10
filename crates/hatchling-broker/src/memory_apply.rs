@@ -506,7 +506,7 @@ impl Writer<'_> {
         merged.extend(retired);
         let as_written = MemoryItem {
             record: Some(naming_all),
-            ..kept.clone()
+            ..kept
         };
         if let Err(error) = self.store.rerecord(
             &self.principal,

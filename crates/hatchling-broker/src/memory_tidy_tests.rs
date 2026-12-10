@@ -42,7 +42,7 @@ fn kept_as(config: &Config, words: &str, record: KeptRecord) -> String {
         .unwrap()
     {
         Keeping::Kept { id } => format!("user/{id}"),
-        Keeping::Already | Keeping::Replaced { .. } => String::new(),
+        Keeping::Already | Keeping::Replaced { .. } | Keeping::Corrected { .. } => String::new(),
     }
 }
 
@@ -57,7 +57,7 @@ fn kept_due(config: &Config, words: &str) -> String {
         .unwrap()
     {
         Keeping::Kept { id } => format!("user/{id}"),
-        Keeping::Already | Keeping::Replaced { .. } => String::new(),
+        Keeping::Already | Keeping::Replaced { .. } | Keeping::Corrected { .. } => String::new(),
     }
 }
 

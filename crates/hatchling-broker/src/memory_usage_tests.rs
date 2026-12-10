@@ -39,7 +39,7 @@ fn kept_as(config: &Config, words: &str, record: KeptRecord) -> String {
         .unwrap()
     {
         Keeping::Kept { id } => id.to_string(),
-        Keeping::Already | Keeping::Replaced { .. } => String::new(),
+        Keeping::Already | Keeping::Replaced { .. } | Keeping::Corrected { .. } => String::new(),
     }
 }
 

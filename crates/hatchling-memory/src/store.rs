@@ -863,8 +863,8 @@ mod tests {
 
     #[derive(Debug, Default)]
     struct Counted {
-        items: std::sync::Mutex<Kept>,
-        index: std::sync::Mutex<std::collections::BTreeMap<Vec<String>, Vec<u8>>>,
+        items: Mutex<Kept>,
+        index: Mutex<std::collections::BTreeMap<Vec<String>, Vec<u8>>>,
         counts: std::sync::Arc<Counts>,
     }
 
@@ -1108,7 +1108,10 @@ mod tests {
         assert!(is_expired(&seen, 100));
         let _fresh = write(95);
         assert!(!store.remove_expired(&space, &id, 100).unwrap());
-        assert_eq!(store.backing.ids(&space).unwrap(), [id.clone()]);
+        assert_eq!(
+            store.backing.ids(&space).unwrap(),
+            std::slice::from_ref(&id)
+        );
         assert!(store.remove_expired(&space, &id, 200).unwrap());
         assert!(store.backing.ids(&space).unwrap().is_empty());
         assert!(!store.remove_expired(&space, &id, 200).unwrap());
@@ -1360,7 +1363,7 @@ mod tests {
         // Read before it was rerecorded, it's changed: nothing is written.
         let later = KeptRecord {
             confirmed_at_secs: 950,
-            ..confirmed.clone()
+            ..confirmed
         };
         assert_eq!(
             store
