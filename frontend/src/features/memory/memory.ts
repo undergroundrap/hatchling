@@ -5,7 +5,7 @@ import { button, emptyState, field, markdown, menu, pill, tabs, textareaField, t
 import type { CommandResult } from '../../protocol/models.js';
 import type { MemoryModeView } from '../../session/memory.js';
 import type { ReviewEntry, ReviewPort } from '../../session/review.js';
-import { reviewFields, revealedValue } from '../approvals/fields.js';
+import { reviewFields, revealedText, revealedValue } from '../approvals/fields.js';
 const filters: readonly {
     id: UiState['memoryFilter'];
     label: string;
@@ -208,7 +208,7 @@ function appendReview(ctx: AppContext, page: HTMLElement): void {
     if (decided.length)
         page.append(h('h2', { class: 'idea-section-title' }, 'Decided'));
     for (const entry of decided)
-        page.append(reviewEntry(entry, entry.candidates.length ? h('ul', { class: 'memory-tidy' }, ...entry.candidates.map(candidate => h('li', {}, h('p', {}, candidate.words), h('p', { class: 'tiny muted' }, candidate.outcome)))) : h('p', { class: 'outcome-copy' }, entry.outcome)));
+        page.append(reviewEntry(entry, entry.candidates.length ? h('ul', { class: 'memory-tidy' }, ...entry.candidates.map(candidate => h('li', {}, h('p', {}, revealedValue(candidate.words)), h('p', { class: 'tiny muted' }, candidate.outcome)))) : h('p', { class: 'outcome-copy' }, entry.outcome)));
     if (list.entries.length)
         page.append(h('h2', { class: 'idea-section-title' }, 'Kept'));
 }
@@ -233,7 +233,7 @@ function tidyEntry(ctx: AppContext, port: ReviewPort, entry: ReviewEntry, said: 
         void port.tidy(entry.id, places).then((result) => { ticked.delete(entry.id); said(result); }).finally(() => { deciding.delete(entry.id); ctx.render(); });
     };
     const rows = entry.candidates.map((candidate, place) => {
-        const box = h('input', { type: 'checkbox', checked: chosen.has(place), disabled: busy, 'aria-label': `Forget: ${candidate.words}` });
+        const box = h('input', { type: 'checkbox', checked: chosen.has(place), disabled: busy, 'aria-label': `Forget: ${revealedText(candidate.words)}` });
         box.addEventListener('change', () => {
             if (box.checked)
                 chosen.add(place);
@@ -290,7 +290,7 @@ function memoryDetails(ctx: AppContext, id: string): HTMLElement[] {
         // Who asked, and why (#857): the loop's reason is its model's words.
         const asked = detail.loopAsked === null
             ? [h('p', {}, 'Is this still so? You asked to be asked by now.')]
-            : [h('p', {}, 'Is this still so? The memory loop asks.'), ...(detail.loopAsked ? [h('p', { class: 'muted' }, `Its reason: ${detail.loopAsked}`)] : [])];
+            : [h('p', {}, 'Is this still so? The memory loop asks.'), ...(detail.loopAsked ? [h('p', { class: 'muted' }, 'Its reason: ', revealedValue(detail.loopAsked))] : [])];
         lines.push(h('div', { class: 'notice' }, ...asked, h('div', { class: 'action-row' }, button('Still so', () => { void port.confirm(id).then(said); }, { variant: 'primary' }))));
     }
     return lines;

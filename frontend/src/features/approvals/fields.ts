@@ -17,11 +17,12 @@ export type Segment = {
 /**
  * Characters a reviewer can't see, or that reorder the text around them:
  * format characters (direction controls, zero-width characters, the soft
- * hyphen, tag characters), the Hangul fillers, variation selectors, and the
- * marks drawn as nothing: the combining grapheme joiner, the Khmer inherent
- * vowels and the Mongolian free variation selectors.
+ * hyphen, tag characters), every code point Unicode says to draw as nothing
+ * where it isn't supported (variation selectors, the Hangul fillers, the
+ * combining grapheme joiner, unassigned ones a browser draws as nothing),
+ * and control characters but tab and line breaks.
  */
-const HIDDEN = /\p{Cf}|[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180d\u180f\u3164\uffa0\ufe00-\ufe0f]|[\u{e0100}-\u{e01ef}]/u;
+const HIDDEN = /\p{Cf}|\p{Default_Ignorable_Code_Point}|[^\P{Cc}\t\n\r]/u;
 /** `U+` and the code point of `character`, in hex. */
 function codePoint(character: string): string {
     return `U+${(character.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, '0')}`;
@@ -47,6 +48,10 @@ export function revealSegments(text: string): readonly Segment[] {
 /** The broker's fields first, then the agent's, each kind in the order it came. */
 export function reviewOrder(fields: readonly ReviewField[]): readonly ReviewField[] {
     return [...fields.filter(field => field.source === 'broker'), ...fields.filter(field => field.source === 'agent')];
+}
+/** `text` with each hidden character written as its code point, for a label read aloud. */
+export function revealedText(text: string): string {
+    return revealSegments(text).map(segment => 'hidden' in segment ? `⟨${segment.hidden}⟩` : segment.text).join('');
 }
 /** A value as inert text in an isolated direction, each hidden character shown as its code point. */
 export function revealedValue(value: string): HTMLElement {

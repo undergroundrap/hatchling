@@ -209,6 +209,23 @@ test('a kept memory\'s words and the agent\'s show every hidden character as its
     assert.match(said, /It merged these, as saying the same: “a⟨U\+180B⟩”, “b”/);
     const forgotten = text(page({ forgotten: { kind: 'read', entries: [{ id: 'user/k', body: `B14${ZWSP}`, date: 'Forgotten' }] } }).root);
     assert.match(forgotten, /B14⟨U\+200B⟩/);
+    // The loop's reason for asking, and a decided tidy's words, too.
+    const asked = text(page({ memory: [kept], details: { [kept.id]: { ...odd, due: true, loopAsked: `stale${ZWSP}` } } }).root);
+    assert.match(asked, /Its reason: stale⟨U\+200B⟩/);
+    const decided = { id: 't', kind: 'Memories you might not need', change: 'Forget 1', why: '', date: '', state: 'approved', outcome: '', atOnce: false, fields: [], candidates: [{ words: `bus${ZWSP}`, why: '', outcome: 'Forgotten.' }] };
+    const review = { current: () => ({ kind: 'read', entries: [decided] }), decide: () => Promise.resolve({ ok: true, message: '' }), tidy: () => Promise.resolve({ ok: true, message: '' }), opened: () => { } };
+    const tidied = text(page({ review }).root);
+    assert.match(tidied, /bus⟨U\+200B⟩Forgotten/);
+    // Nowhere on any of these pages is a hidden character shown as itself.
+    for (const shown of [said, forgotten, asked, tidied])
+        assert.ok(![...shown].some(character => [0x200b, 0x202e, 0x034f, 0x180b].includes(character.codePointAt(0))), shown);
+});
+test('a waiting tidy\'s box is read aloud with its words\' hidden characters as code points', () => {
+    const ZWSP = String.fromCodePoint(0x200b);
+    const waiting = { id: 't', kind: 'Memories you might not need', change: 'Forget 1', why: '', date: '', state: 'waiting', outcome: '', atOnce: false, fields: [], candidates: [{ words: `bus${ZWSP}`, why: 'old', outcome: '' }] };
+    const review = { current: () => ({ kind: 'read', entries: [waiting] }), decide: () => Promise.resolve({ ok: true, message: '' }), tidy: () => Promise.resolve({ ok: true, message: '' }), opened: () => { } };
+    const labels = findAll(page({ review }).root, element => element.tagName === 'input').map(element => element.getAttribute('aria-label')).filter(label => label?.startsWith('Forget:'));
+    assert.deepEqual(labels, ['Forget: bus⟨U+200B⟩']);
 });
 test('the owner can tidy now while the loop is on, and is told what happens (#846)', async () => {
     const { root, asked, toasts } = page({ loop: { kind: 'read', on: true, said: 'Tidied 2 hours ago: merged 1.', elsewhere: null, reads: null } });
