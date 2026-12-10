@@ -92,8 +92,30 @@ function liveMemory(ctx: AppContext): HTMLElement {
         page.append(emptyState('memory', 'Nothing kept automatically.', 'What the agent kept at once, from what you said, is listed here.'));
     for (const entry of shown)
         page.append(h('article', { class: 'memory-entry' }, h('header', {}, h('div', {}, h('p', {}, entry.body), h('time', { class: 'tiny muted' }, entry.date)), button('Forget', () => ctx.dialogs.confirm('Forget this?', 'The agent isn’t given it from the next chat on. This can’t be undone.', () => { void ctx.run({ type: 'memory.delete', id: entry.id }); }, { label: 'Forget', danger: true }), { variant: 'ghost' })), ...memoryDetails(ctx, entry.id)));
+    appendForgotten(ctx, page);
     page.append(h('div', { class: 'notice muted' }, icon('lock', 20), 'Passwords, codes, tokens, card and account numbers don’t belong in memory: say no if the agent ever asks to keep one.'));
     return page;
+}
+/**
+ * What the agent forgot in the last 30 days (WO-068), each with a way to
+ * keep it again as it was. Nothing until read, and nothing when none is: a
+ * list that couldn't be read says so.
+ */
+function appendForgotten(ctx: AppContext, page: HTMLElement): void {
+    const port = ctx.memoryDetails;
+    const forgotten = port?.forgotten();
+    if (!port || !forgotten || forgotten.kind === 'unread' || forgotten.kind === 'off')
+        return;
+    if (forgotten.kind === 'failed') {
+        page.append(h('p', { class: 'notice muted' }, 'Hatchling couldn’t read what the agent forgot.'));
+        return;
+    }
+    if (!forgotten.entries.length)
+        return;
+    const said = (result: CommandResult): void => { ctx.toast(result.message, !result.ok); ctx.render(); };
+    page.append(h('h2', { class: 'idea-section-title' }, 'Forgotten by the agent'), h('p', { class: 'muted' }, 'What the agent forgot in the last 30 days, at your word or once you approved it. Restore one to keep it again as it was.'));
+    for (const entry of forgotten.entries)
+        page.append(h('article', { class: 'memory-entry memory-forgotten' }, h('header', {}, h('div', {}, h('p', {}, entry.body), h('time', { class: 'tiny muted' }, entry.date)), button('Restore', () => { void port.restore(entry.id).then(said); }, { variant: 'ghost' }))));
 }
 /**
  * The memory loop (WO-058): what it last did, and the owner's switch for

@@ -3,9 +3,9 @@
 // connection opens and when an approval is decided, and forgotten from the
 // Memory page. The list is the broker's, never this app's guess.
 import type { CommandResult, MemoryEntry } from '../../protocol/models.js';
-import type { MemoryDetail, MemoryDetailsPort, MemoryDocumentView, MemoryListView, MemoryLoopView, MemoryModeView, MemorySave, MemoryUsageView } from '../../session/memory.js';
+import type { ForgottenEntry, MemoryDetail, MemoryDetailsPort, MemoryDocumentView, MemoryForgottenView, MemoryListView, MemoryLoopView, MemoryModeView, MemorySave, MemoryUsageView } from '../../session/memory.js';
 import type { LiveClient } from './client.js';
-import type { Kept, KeptFrom, KeptOp, KeptResult, LoopReport, MemoryUsage, UiEvent } from './protocol/generated.js';
+import type { ForgottenMemory, Kept, KeptFrom, KeptOp, KeptResult, LoopReport, MemoryUsage, UiEvent } from './protocol/generated.js';
 const FORGOTTEN = 'Forgotten. The agent isn’t given it any more.';
 const CONFIRMED = 'Confirmed: it’s still so, as of today.';
 /** What setting the mode is answered, by what it is now. */
@@ -224,6 +224,12 @@ export function detailOf(kept: Kept): MemoryDetail {
 type Changed = Exclude<KeptResult, {
     result: 'listed';
 }>;
+/** A memory the agent forgot (WO-068), as the page shows it. */
+export function forgottenOf(forgotten: ForgottenMemory): ForgottenEntry {
+    return { id: forgotten.id, body: forgotten.content, date: `Forgotten ${dayOf(forgotten.forgotten_at)}. You can restore it until ${dayOf(forgotten.until)}.` };
+}
+const RESTORED = 'Restored. The agent is given it again from the next chat.';
+const NOT_RESTORABLE = 'That can’t be restored any more: it was restored already, or 30 days have passed.';
 export class LiveMemory implements MemoryDetailsPort {
     readonly #client: LiveClient;
     readonly #changed: () => void;
@@ -234,6 +240,7 @@ export class LiveMemory implements MemoryDetailsPort {
     #listed: MemoryListView = 'unread';
     #loop: MemoryLoopView = { kind: 'unread' };
     #usage: MemoryUsageView = { kind: 'unread' };
+    #forgotten: MemoryForgottenView = { kind: 'unread' };
     #document: MemoryDocumentView = { kind: 'unread' };
     #newest: string | null = null;
     /** How many times the list has been asked for. */
@@ -270,7 +277,7 @@ export class LiveMemory implements MemoryDetailsPort {
     }
     opened(): Promise<void> {
         // The memory map (WO-062) is read only for the page that shows it.
-        return this.#ready ? this.retry().then(() => this.#readUsage()) : Promise.resolve();
+        return this.#ready ? this.retry().then(() => this.#readUsage()).then(() => this.#readForgotten()) : Promise.resolve();
     }
     async retry(): Promise<void> {
         await this.refresh();
@@ -285,6 +292,28 @@ export class LiveMemory implements MemoryDetailsPort {
         const outcome = await this.#ask({ op: 'usage' });
         this.#usage = outcome?.result === 'usage' ? usageOf(outcome.usage, this.#now()) : { kind: outcome?.result === 'off' ? 'off' : 'failed' };
         this.#changed();
+    }
+    forgotten(): MemoryForgottenView {
+        return this.#forgotten;
+    }
+    /** What the agent forgot (WO-068): read with the map, settled once read or not. */
+    async #readForgotten(): Promise<void> {
+        const outcome = await this.#ask({ op: 'recently_forgotten' });
+        this.#forgotten = outcome?.result === 'recently_forgotten' ? { kind: 'read', entries: outcome.forgotten.map(forgottenOf) } : { kind: outcome?.result === 'off' ? 'off' : 'failed' };
+        this.#changed();
+    }
+    async restore(id: string): Promise<CommandResult> {
+        const outcome = await this.#change({ op: 'restore', id });
+        if (typeof outcome === 'string')
+            return { ok: false, message: outcome };
+        // Either way, what's kept and what's forgotten may have moved on.
+        if (outcome.result === 'restored' || outcome.result === 'not_found') {
+            await this.refresh();
+            await this.#readForgotten();
+        }
+        if (outcome.result === 'restored')
+            return { ok: true, message: RESTORED };
+        return { ok: false, message: outcome.result === 'not_found' ? NOT_RESTORABLE : this.#says(outcome) };
     }
     loop(): MemoryLoopView {
         return this.#loop;
@@ -398,8 +427,9 @@ export class LiveMemory implements MemoryDetailsPort {
      */
     observe(event: UiEvent): void {
         const body = event.body;
+        // What the agent forgot is read again once the page has read it (WO-068).
         if (body.kind === 'confirmation_decided' || (body.kind === 'chat_message' && body.author === 'system'))
-            void this.refresh();
+            void this.refresh().then(() => this.#forgotten.kind === 'unread' ? undefined : this.#readForgotten());
     }
     /**
      * What's kept, as the broker lists it. Not read, what was last read
