@@ -642,6 +642,7 @@ mod paging_tests {
                 | MemoryResult::MemoryError
                 | MemoryResult::Proposed
                 | MemoryResult::Kept { .. }
+                | MemoryResult::Forgotten
                 | MemoryResult::Recalled { .. }
                 | MemoryResult::Unasked { .. }) => {
                     unreachable!("page {pages}: not a page but {other:?}")
@@ -874,6 +875,7 @@ mod paging_tests {
                 | MemoryResult::MemoryError
                 | MemoryResult::Proposed
                 | MemoryResult::Kept { .. }
+                | MemoryResult::Forgotten
                 | MemoryResult::Recalled { .. }
                 | MemoryResult::Unasked { .. }) => unreachable!("{other:?}"),
             }

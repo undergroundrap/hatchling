@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use hatchling_core::MemoryResult;
 use hatchling_core::ui::{
-    ChatAuthor, KeptOp, KeptResult, ReviewItem, ReviewKind, ReviewOp, ReviewResult, ReviewState,
-    UiEventBody,
+    ChatAuthor, ForgottenMemory, KeptOp, KeptResult, ReviewItem, ReviewKind, ReviewOp,
+    ReviewResult, ReviewState, UiEventBody,
 };
 use hatchling_memory::{MemoryItem, MemoryPrincipal, MemoryScope, SessionId};
 use hatchling_vault::MasterKey;
@@ -171,7 +171,7 @@ fn decide(config: &Config, key: &MasterKey, item: &ReviewItem, approve: bool) {
     );
 }
 
-fn forgotten_listed(config: &Config) -> Vec<hatchling_core::ui::ForgottenMemory> {
+fn forgotten_listed(config: &Config) -> Vec<ForgottenMemory> {
     let KeptResult::RecentlyForgotten { forgotten } =
         crate::memory_keep::handle_kept_op(config, &KeptOp::RecentlyForgotten)
     else {

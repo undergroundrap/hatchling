@@ -5249,6 +5249,11 @@ mod recall_ask_tests {
         served_prepared(dir, cell, ask, requests, (attended, known), &|_, _| {})
     }
 
+    /// A copy of `request`: it's sent as its wire form, so it's read back.
+    fn copied(request: &SessionRequest) -> SessionRequest {
+        serde_json::from_slice(&serde_json::to_vec(request).unwrap()).unwrap()
+    }
+
     /// [`served_in_turn`], its stores and settings first readied by
     /// `prepare`.
     fn served_prepared(
@@ -5263,7 +5268,7 @@ mod recall_ask_tests {
             dir,
             cell,
             ask,
-            &|| requests.to_vec(),
+            &|| requests.iter().map(copied).collect(),
             attended_known,
             prepare,
         )
@@ -5449,13 +5454,15 @@ mod recall_ask_tests {
                 id: kept.lock().unwrap().clone().unwrap_or_default(),
             })
         };
-        let recall = SessionRequest::Memory(MemoryOp::RecallBudgeted {
-            tag: String::from(crate::memory_keep::RECALL_TAG),
-            index_bytes: 4096,
-            full_bytes: 4096,
-            query: None,
-            id: None,
-        });
+        let recall = || {
+            SessionRequest::Memory(MemoryOp::RecallBudgeted {
+                tag: String::from(crate::memory_keep::RECALL_TAG),
+                index_bytes: 4096,
+                full_bytes: 4096,
+                query: None,
+                id: None,
+            })
+        };
         let (first, _) = served_built(
             &dir.0,
             "run-00000000000000000000000000001112",
@@ -5474,7 +5481,7 @@ mod recall_ask_tests {
             &dir.0,
             "run-00000000000000000000000000002112",
             ask,
-            &|| vec![recall.clone(), forget(), forget()],
+            &|| vec![recall(), forget(), forget()],
             (true, true),
             &prepare,
         );

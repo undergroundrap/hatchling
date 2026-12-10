@@ -1262,7 +1262,7 @@ mod tests {
         let tagged = store
             .recall_by_tag(&p, &MemoryScope::User, &recall[0], 900)
             .unwrap();
-        assert_eq!(tagged, [kept.clone()]);
+        assert_eq!(tagged, std::slice::from_ref(&kept));
         let other = MemoryItem {
             content: String::from("They park in C3."),
             ..kept.clone()

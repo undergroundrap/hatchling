@@ -525,6 +525,7 @@ pub fn said_of(result: &MemoryResult) -> Option<String> {
         MemoryResult::Unasked { reason } => reason,
         MemoryResult::Proposed
         | MemoryResult::Kept { .. }
+        | MemoryResult::Forgotten
         | MemoryResult::Stored
         | MemoryResult::Item { .. }
         | MemoryResult::Items { .. }
@@ -2065,6 +2066,8 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
             KeptResult::Document { text, version } => Some((text, version)),
             KeptResult::Listed { .. }
             | KeptResult::Forgotten
+            | KeptResult::RecentlyForgotten { .. }
+            | KeptResult::Restored
             | KeptResult::Confirmed
             | KeptResult::Mode { .. }
             | KeptResult::Loop { .. }

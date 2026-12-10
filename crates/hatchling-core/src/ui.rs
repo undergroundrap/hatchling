@@ -5485,41 +5485,9 @@ mod tests {
         }
     }
 
-    /// v21 (WO-058 slice 3): what the memory loop did and whether it runs,
-    /// the owner's switch for it, and a memory it kept or merged; a
-    /// listing from before says it kept and merged none.
+    /// v41 (WO-068): what the agent forgot, and restoring one, on the wire.
     #[test]
-    fn the_memory_loop_is_on_the_wire() {
-        pinned(
-            &UiAction::ManageMemory { op: KeptOp::Loop },
-            &json!({"action": "manage_memory", "op": {"op": "loop"}}),
-        );
-        pinned(
-            &UiAction::ManageMemory {
-                op: KeptOp::SetLoop { on: false },
-            },
-            &json!({"action": "manage_memory", "op": {"op": "set_loop", "on": false}}),
-        );
-        // v22 (#846): run it now.
-        pinned(
-            &UiAction::ManageMemory {
-                op: KeptOp::RunLoop,
-            },
-            &json!({"action": "manage_memory", "op": {"op": "run_loop"}}),
-        );
-        // v40 (#806): what it may give a model server.
-        pinned(
-            &UiAction::ManageMemory {
-                op: KeptOp::SetLoopReads {
-                    server: s("openrouter.ai:443"),
-                    on: true,
-                },
-            },
-            &json!({"action": "manage_memory", "op": {
-                "op": "set_loop_reads", "server": "openrouter.ai:443", "on": true
-            }}),
-        );
-        // v41 (WO-068): what the agent forgot, and restoring one.
+    fn what_the_agent_forgot_is_on_the_wire() {
         pinned(
             &UiAction::ManageMemory {
                 op: KeptOp::RecentlyForgotten,
@@ -5555,6 +5523,42 @@ mod tests {
                 outcome: KeptResult::Restored,
             },
             &json!({"result": "memory", "outcome": {"result": "restored"}}),
+        );
+    }
+
+    /// v21 (WO-058 slice 3): what the memory loop did and whether it runs,
+    /// the owner's switch for it, and a memory it kept or merged; a
+    /// listing from before says it kept and merged none.
+    #[test]
+    fn the_memory_loop_is_on_the_wire() {
+        pinned(
+            &UiAction::ManageMemory { op: KeptOp::Loop },
+            &json!({"action": "manage_memory", "op": {"op": "loop"}}),
+        );
+        pinned(
+            &UiAction::ManageMemory {
+                op: KeptOp::SetLoop { on: false },
+            },
+            &json!({"action": "manage_memory", "op": {"op": "set_loop", "on": false}}),
+        );
+        // v22 (#846): run it now.
+        pinned(
+            &UiAction::ManageMemory {
+                op: KeptOp::RunLoop,
+            },
+            &json!({"action": "manage_memory", "op": {"op": "run_loop"}}),
+        );
+        // v40 (#806): what it may give a model server.
+        pinned(
+            &UiAction::ManageMemory {
+                op: KeptOp::SetLoopReads {
+                    server: s("openrouter.ai:443"),
+                    on: true,
+                },
+            },
+            &json!({"action": "manage_memory", "op": {
+                "op": "set_loop_reads", "server": "openrouter.ai:443", "on": true
+            }}),
         );
         // v24 (WO-059): the owner's memory as one document.
         pinned(
