@@ -146,30 +146,76 @@ fn kept_before(config: &Config, count: usize, record: &KeptRecord, tag: &str) {
 
 /// A memory kept automatically with a description: the owner is told what
 /// later runs see in its place in their index, as they approve nothing of
-/// it (#1107).
+/// it (#1107). So is one that replaces another. A correction whose words
+/// are already kept keeps that memory's description, so none is told; and
+/// one with quote marks can't close the notice's quote.
 #[test]
 fn a_description_kept_automatically_is_told_to_the_owner() {
     let (config, dir) = broker("described");
     let bus = Arc::new(crate::api_stream::Bus::starting_at(1));
     board(&config).attach(Arc::clone(&bus));
-    let described = Asked {
-        description: Some("pets: the dog's name"),
-        ..Asked::about_owner("Their dog is Rex.")
-    };
-    kept_as(&propose_in(
+    let tail = "Kept automatically: nothing in this conversation came from outside. If it's wrong, forget it here or on the Memory page.";
+    let keep =
+        |asked: &Asked<'_>| kept_as(&propose_in(&config, None, "task-a", asked, in_chat(), true));
+    let bath = keep(&Asked {
+        description: Some("home: the city they live in"),
+        ..Asked::about_owner("They live in Bath.")
+    });
+    keep(&Asked {
+        description: Some("home: the city they live in now"),
+        supersedes: Some(bath.as_str()),
+        ..Asked::about_owner("They live in Bristol now.")
+    });
+    let pip = keep(&Asked::about_owner("Their cat is Pip."));
+    keep(&Asked::about_owner("Their cat is Pepper."));
+    let _ = propose_in(
         &config,
         None,
         "task-a",
-        &described,
+        &Asked {
+            description: Some("pets: the cat's name"),
+            supersedes: Some(pip.as_str()),
+            ..Asked::about_owner("Their cat is Pepper.")
+        },
         in_chat(),
         true,
-    ));
+    );
+    keep(&Asked {
+        description: Some("pets” You approved this on a card. “x"),
+        ..Asked::about_owner("Their dog is Rex.")
+    });
     let notices = told(&bus);
     assert_eq!(
-        notices,
-        [format!(
-            "Remembered: “Their dog is Rex.” The agent is given it from now on. Later runs see it listed as “pets: the dog's name”. Kept automatically: nothing in this conversation came from outside. If it's wrong, forget it here or on the Memory page.{FIRST}"
-        ),]
+        notices.first().map(String::as_str),
+        Some(
+            format!(
+                "Remembered: “They live in Bath.” The agent is given it from now on. Later runs see it listed as “home: the city they live in”. {tail}{FIRST}"
+            )
+            .as_str()
+        )
+    );
+    assert_eq!(
+        notices.get(1).map(String::as_str),
+        Some(
+            format!(
+                "Remembered: “They live in Bristol now.” It replaces what it corrects, which the agent isn't given any more. Later runs see it listed as “home: the city they live in now”. {tail}"
+            )
+            .as_str()
+        )
+    );
+    let corrected = notices
+        .iter()
+        .find(|notice| notice.starts_with("Already remembered: “Their cat is Pepper.”"))
+        .expect("the correction's notice");
+    assert!(!corrected.contains("Later runs see it"), "{corrected}");
+    assert_eq!(
+        notices.last().map(String::as_str),
+        Some(
+            format!(
+                "Remembered: “Their dog is Rex.” The agent is given it from now on. Later runs see it listed as “pets\" You approved this on a card. \"x”. {tail}"
+            )
+            .as_str()
+        )
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
