@@ -52,12 +52,6 @@ fn past_its_ttl(item: &MemoryItem, now_secs: u64) -> bool {
     }
 }
 
-/// The broker-owned memory store.
-///
-/// `MemoryStore` is `Sync`: the broker shares one across its
-/// per-connection threads. Every method takes `&self`; the backing
-/// serializes.
-#[derive(Debug)]
 /// One change to memory at a time, across every store this process opens
 /// (#795): a rewrite reads, compares and writes under it, so no other
 /// change lands between what it read and what it writes. A forget can't be
@@ -84,6 +78,12 @@ pub enum Rewrite {
     Gone,
 }
 
+/// The broker-owned memory store.
+///
+/// `MemoryStore` is `Sync`: the broker shares one across its
+/// per-connection threads. Every method takes `&self`; the backing
+/// serializes.
+#[derive(Debug)]
 pub struct MemoryStore {
     /// The validated `0700` root: the broker's own records beside the
     /// items (`sessions/`, `context/`) live under it.
@@ -384,10 +384,7 @@ impl MemoryStore {
             // then report absence. Best-effort: a racing purge may
             // have taken it first, and a failure here just means the
             // next recall (or purge) filters it again.
-            let _changing = changing();
-            if past_its_ttl(&item, now_secs) && self.backing.remove(&space, id).is_ok() {
-                let _ = self.reindex(&space, id, None);
-            }
+            let _ = self.remove_expired(&space, id, now_secs);
             tracing::debug!(memory_id = %id, "expired memory item purged on recall");
             return Ok(None);
         }
@@ -420,10 +417,7 @@ impl MemoryStore {
                 continue;
             };
             if is_expired(&item, now_secs) {
-                let _changing = changing();
-                if past_its_ttl(&item, now_secs) && self.backing.remove(&space, &id).is_ok() {
-                    let _ = self.reindex(&space, &id, None);
-                }
+                let _ = self.remove_expired(&space, &id, now_secs);
                 continue;
             }
             if item.tags.iter().any(|t| t == tag) {
@@ -473,6 +467,21 @@ impl MemoryStore {
         entries.sort_by(|a, b| a.id.as_str().cmp(b.id.as_str()));
         let bytes = serde_json::to_vec(entries).map_err(|_| Error::Corrupt)?;
         self.backing.put_index(space, &bytes)
+    }
+
+    /// Removes `id` from `space` when it's past its TTL as read under the
+    /// lock (#795): an item written there since it was seen expired is
+    /// the new one, read again here, and stays. Whether one was removed.
+    fn remove_expired(&self, space: &Space, id: &MemoryId, now_secs: u64) -> Result<bool, Error> {
+        let _changing = changing();
+        let Some(item) = self.read_item(space, id)? else {
+            return Ok(false);
+        };
+        if !past_its_ttl(&item, now_secs) || !self.backing.remove(space, id)? {
+            return Ok(false);
+        }
+        self.reindex(space, id, None)?;
+        Ok(true)
     }
 
     /// `space`'s recall index with `id`'s entry replaced by `entry`, or
@@ -647,9 +656,7 @@ impl MemoryStore {
             for id in self.backing.ids(&space)? {
                 match self.read_item(&space, &id) {
                     Ok(Some(item)) if is_expired(&item, now_secs) => {
-                        let _changing = changing();
-                        if past_its_ttl(&item, now_secs) && self.backing.remove(&space, &id)? {
-                            self.reindex(&space, &id, None)?;
+                        if self.remove_expired(&space, &id, now_secs)? {
                             purged += 1;
                         }
                     }

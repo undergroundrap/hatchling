@@ -466,13 +466,18 @@ impl Writer<'_> {
         };
         let mut merged = record.merged.clone();
         merged.extend(rest.iter().map(|item| item.id.clone()));
-        let record = KeptRecord { merged, ..record };
+        let naming_all = KeptRecord {
+            merged,
+            ..record.clone()
+        };
         // Each rewritten only as the snapshot took it (#795): one the owner
         // changed meanwhile is theirs, and the merge stops there.
-        match self
-            .store
-            .rerecord(&self.principal, &MemoryScope::User, &kept, record)
-        {
+        match self.store.rerecord(
+            &self.principal,
+            &MemoryScope::User,
+            &kept,
+            naming_all.clone(),
+        ) {
             Ok(Rewrite::Done) => {}
             Ok(Rewrite::Changed | Rewrite::Gone) => return Did::Stale,
             Err(error) => {
@@ -480,18 +485,39 @@ impl Writer<'_> {
                 return Did::Failed;
             }
         }
-        let mut did = Did::Merged;
+        let mut retired = Vec::new();
+        let mut failed = false;
         for item in &rest {
             match self.retire(item) {
-                Ok(Rewrite::Done) => {}
-                Ok(Rewrite::Changed | Rewrite::Gone) => did = Did::Stale,
+                Ok(Rewrite::Done) => retired.push(item.id.clone()),
+                Ok(Rewrite::Changed | Rewrite::Gone) => {}
                 Err(error) => {
                     tracing::error!(%error, "a memory the loop merged is still recalled");
-                    return Did::Failed;
+                    failed = true;
                 }
             }
         }
-        did
+        if retired.len() == rest.len() {
+            return Did::Merged;
+        }
+        // One changed or gone meanwhile stays recalled: the kept memory's
+        // record names only those retired, as it was written above.
+        let mut merged = record.merged;
+        merged.extend(retired);
+        let as_written = MemoryItem {
+            record: Some(naming_all),
+            ..kept.clone()
+        };
+        if let Err(error) = self.store.rerecord(
+            &self.principal,
+            &MemoryScope::User,
+            &as_written,
+            KeptRecord { merged, ..record },
+        ) {
+            tracing::error!(%error, "a merge's record names a memory still recalled");
+            return Did::Failed;
+        }
+        if failed { Did::Failed } else { Did::Stale }
     }
 
     /// Stops `item` being recalled, while it's as read: it's tagged

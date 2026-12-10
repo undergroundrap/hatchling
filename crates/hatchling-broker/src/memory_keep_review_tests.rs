@@ -375,8 +375,8 @@ fn a_correction_already_kept_still_retires_what_it_corrects() {
 }
 
 /// Corrections to words kept already leave alone a record that names what
-/// it replaced already, and a memory is never retired as its own
-/// correction (#802).
+/// it replaced already, and a correction of a memory to its own words isn't
+/// asked at all (#802).
 #[test]
 fn a_correction_already_kept_names_once_and_never_retires_itself() {
     let (config, dir, _bus) = broker("correct-already-twice");
@@ -417,7 +417,7 @@ fn a_correction_already_kept_names_once_and_never_retires_itself() {
     };
     assert!(approve(&bath));
     assert!(approve(&york));
-    let _ = approve(&leeds);
+    assert!(!approve(&leeds), "a correction to its own words is asked");
     let given = recalled(&config, RECALL_TAG);
     let mut retired: Vec<String> = recalled(&config, SUPERSEDED_TAG)
         .into_iter()

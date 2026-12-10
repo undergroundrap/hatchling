@@ -383,13 +383,16 @@ fn propose_from(
     // What the owner already approved isn't asked again (#596). A store
     // that can't be read asks: keeping checks again. A correction to words
     // kept already is asked all the same: what it corrects is retired once
-    // it's approved (#802).
-    let corrects = asked.supersedes.is_some_and(|raw| !raw.trim().is_empty());
-    if !corrects
-        && open(config).is_ok_and(|(principal, store)| {
-            already_kept(&store, &principal, content, now).is_some()
-        })
-    {
+    // it's approved (#802), unless the words kept are the memory's own: a
+    // correction that changes nothing.
+    let corrects = asked
+        .supersedes
+        .map(str::trim)
+        .filter(|raw| !raw.is_empty());
+    if open(config).is_ok_and(|(principal, store)| {
+        already_kept(&store, &principal, content, now)
+            .is_some_and(|kept| corrects.is_none_or(|raw| raw == kept.id.as_str()))
+    }) {
         return unasked(ALREADY_KEPT);
     }
     // What it corrects is a memory the owner approved, recalled as it is.
@@ -910,6 +913,15 @@ pub(crate) fn keep_as(
         if !retire(&store, &principal, replaced, now_secs) {
             return Ok(Keeping::Already);
         }
+        // Who retired it, by whose approval: the record that says the words
+        // was written by whoever kept them, and may name another already.
+        tracing::info!(
+            retired = %replaced.id,
+            by = %kept.id,
+            approval = record.approval.as_deref().unwrap_or("none"),
+            run = record.run.as_deref().unwrap_or("none"),
+            "a correction already kept retired what it corrects"
+        );
         name_replaced(&store, &principal, &kept, &replaced.id.parse()?);
         return Ok(Keeping::Corrected { id: kept.id });
     }
@@ -1021,8 +1033,14 @@ fn name_replaced(
         supersedes: Some(replaced.clone()),
         ..record
     };
-    if let Err(error) = store.rerecord(principal, &MemoryScope::User, kept, named) {
-        tracing::warn!(%error, "a memory doesn't name what its words corrected");
+    match store.rerecord(principal, &MemoryScope::User, kept, named) {
+        Ok(Rewrite::Done) => {}
+        Ok(Rewrite::Changed | Rewrite::Gone) => tracing::warn!(
+            memory_id = %kept.id,
+            retired = %replaced,
+            "a memory changed meanwhile doesn't name what its words corrected"
+        ),
+        Err(error) => tracing::warn!(%error, "a memory doesn't name what its words corrected"),
     }
 }
 
