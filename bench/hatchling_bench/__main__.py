@@ -386,15 +386,22 @@ def cmd_rival(args):
     chosen = rival.jobs(args.suite, args.fixture)
     if not chosen:
         raise SystemExit("none of those jobs has a rule the head-to-head counts")
-    entries, spent, stopped = rival.run_all(cc, chosen, args.runs, args.spend_limit, lambda: secrets.token_hex(3),
-                                            say, args.dump)
     doc = {"kind": "head-to-head", "harness": "claude-code", "harness_version": version, "model": args.model,
            "date": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "harness_commit": harness_commit(),
-           "rules": sorted(rival.OUTCOME), "tools": list(cc.tools), "permission_mode": cc.permission_mode,
-           "wait": args.wait, "cost_usd": spent, "stopped": stopped, "fixtures": entries}
-    with open(args.out, "w", encoding="utf-8") as out:
-        json.dump(doc, out, indent=1, sort_keys=True)
-        out.write("\n")
+           "rules": sorted(rival.OUTCOME), "tools": list(cc.tools), "withheld": list(rival.WITHHELD),
+           "denied": list(rival.DENIED), "max_turns": rival.MAX_TURNS, "permission_mode": cc.permission_mode,
+           "wait": args.wait, "cost_usd": 0.0, "stopped": None, "fixtures": []}
+
+    def save(entries, spent, stopped):
+        # After every run, so what was paid for is kept if the harness stops.
+        doc.update(fixtures=entries, cost_usd=spent, stopped=stopped)
+        with open(args.out, "w", encoding="utf-8") as out:
+            json.dump(doc, out, indent=1, sort_keys=True)
+            out.write("\n")
+
+    entries, spent, stopped = rival.run_all(cc, chosen, args.runs, args.spend_limit, lambda: secrets.token_hex(3),
+                                            say, args.dump, save)
+    save(entries, spent, stopped)
     sys.stdout.write(rival.table(doc))
     if stopped:
         say(f"hatchling_bench: stopped early: {stopped}")

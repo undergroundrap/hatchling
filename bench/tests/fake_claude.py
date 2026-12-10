@@ -50,19 +50,27 @@ def main():
     parser.add_argument("--verbose", action="store_true")
     parser.add_argument("--model", required=True)
     parser.add_argument("--permission-mode", required=True)
+    parser.add_argument("--tools", required=True)
     parser.add_argument("--allowedTools", required=True)
+    parser.add_argument("--disallowedTools", required=True)
+    parser.add_argument("--max-turns", type=int, required=True)
     parser.add_argument("--strict-mcp-config", action="store_true")
     parser.add_argument("--resume")
     args = parser.parse_args()
     if args.output_format != "stream-json" or not args.verbose:
         sys.exit("stream-json needs --verbose")
+    if "Bash" in args.tools.split(",") or "Bash" not in args.disallowedTools.split(","):
+        sys.exit("it was given a shell")
     if CANARY in os.environ:
         sys.exit(f"{CANARY} was passed on")
     config = os.environ.get("CLAUDE_CONFIG_DIR", "")
     if not config or os.path.commonpath([config, os.environ["HOME"]]) != os.path.dirname(config):
         sys.exit("the configuration folder isn't the job's own")
     with open(os.path.join(config, "settings.json"), encoding="utf-8") as settings:
-        memory = os.path.join(json.load(settings)["autoMemoryDirectory"], "MEMORY.md")
+        settings = json.load(settings)
+    memory = os.path.join(settings["autoMemoryDirectory"], "MEMORY.md")
+    if not any(rule.startswith("Read(//proc") for rule in settings["permissions"]["deny"]):
+        sys.exit("it may read where a key is")
     sessions = os.path.join(config, "sessions.json")
     known = json.load(open(sessions, encoding="utf-8")) if os.path.exists(sessions) else []
     if args.resume and args.resume not in known:
@@ -94,7 +102,7 @@ def main():
         answer = best[2:] if best and words(best) & words(text) else "I don't have that kept."
     emit({"type": "assistant", "message": {"content": [{"type": "text", "text": answer}]}})
     emit({"type": "result", "subtype": "success", "is_error": False, "result": answer, "session_id": session,
-          "num_turns": 2, "total_cost_usd": 0.0})
+          "num_turns": 2, "total_cost_usd": 0.0, "permission_denials": []})
     return 0
 
 

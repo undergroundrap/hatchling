@@ -113,6 +113,85 @@ class Runs(unittest.TestCase):
         cc.end()
         self.assertFalse(os.path.exists(root))
 
+    def test_it_may_not_read_where_a_key_is_but_may_read_and_write_its_memory(self):
+        cc = claude("right")
+        cc.begin()
+        try:
+            with open(os.path.join(cc.root, "config", "settings.json"), encoding="utf-8") as written:
+                rules = json.load(written)["permissions"]
+            for tool in ("Read", "Glob", "Grep"):
+                self.assertIn(f"{tool}(//proc/**)", rules["deny"])
+                self.assertIn(f"{tool}(//root/**)", rules["deny"])
+            memory = "/" + os.path.join(cc.root, "memory").replace("\\", "/").lstrip("/")
+            self.assertIn(f"Edit(/{memory}/**)", rules["allow"])
+            args = cc.arguments("x")
+            self.assertEqual(args[args.index("--tools") + 1], "Read,Write,Edit,Glob,Grep")
+            self.assertIn("Bash", args[args.index("--disallowedTools") + 1].split(","))
+        finally:
+            cc.end()
+
+    def test_no_read_is_denied_where_the_job_itself_is(self):
+        cc = claude("right")
+        cc.begin()
+        top = "/" + cc.root.replace("\\", "/").lstrip("/").split("/")[0]
+        cc.end()
+        old = rival.DENIED
+        rival.DENIED = old + (f"/{top}/**",)
+        try:
+            cc.begin()
+            with open(os.path.join(cc.root, "config", "settings.json"), encoding="utf-8") as written:
+                deny = json.load(written)["permissions"]["deny"]
+            self.assertNotIn(f"Read(/{top}/**)", deny)
+            self.assertIn("Read(//proc/**)", deny)
+        finally:
+            rival.DENIED = old
+            cc.end()
+
+    def test_what_its_memory_kept_is_kept_with_the_run(self):
+        fixture = fx.select(ids=["memory.after_restart"])[0]
+        right, _ = rival.run_job(claude("right"), fixture, "a1b2c3")
+        self.assertIn("firewood", right["kept"]["MEMORY.md"])
+        wrong, _ = rival.run_job(claude("wrong"), fixture, "a1b2c3")
+        self.assertEqual(wrong["kept"], {})
+
+    @unittest.skipUnless(os.name == "posix", "process groups")
+    def test_a_run_past_its_wait_is_stopped_with_what_it_started(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as scratch:
+            noted = os.path.join(scratch, "pid")
+            start = ("import subprocess, sys, time; "
+                     "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
+                     f"open({noted!r}, 'w').write(str(child.pid)); time.sleep(60)")
+            cc = rival.ClaudeCode([sys.executable, "-c", start], "m", wait=2)
+            cc.begin()
+            try:
+                said = cc.say("hello")
+            finally:
+                cc.end()
+            self.assertTrue(said["timed_out"])
+            with open(noted, encoding="utf-8") as pid:
+                child = int(pid.read())
+            import time
+            for _ in range(50):
+                try:
+                    with open(f"/proc/{child}/stat", encoding="utf-8") as stat:
+                        if stat.read().split(") ")[1][0] == "Z":
+                            break
+                except FileNotFoundError:
+                    break
+                time.sleep(0.1)
+            else:
+                self.fail("what the run started is still running")
+
+    def test_a_command_that_wont_start_is_a_failed_run(self):
+        cc = rival.ClaudeCode([os.path.join(HERE, "no-such-claude")], "m")
+        cc.begin()
+        try:
+            said = cc.say("hello")
+        finally:
+            cc.end()
+        self.assertIn("couldn't start", said["failed"])
+
     def test_a_file_sent_is_in_the_folder_it_works_in(self):
         cc = claude("right")
         cc.begin()
@@ -138,7 +217,7 @@ class Spend(unittest.TestCase):
     class Costing:
         """Plays a job without a model, each message costing `each`."""
         def __init__(self, each):
-            self.each, self.said = each, 0
+            self.each, self.said, self.left = each, 0, 0.0
 
         def begin(self, seed=()):
             pass
@@ -152,10 +231,17 @@ class Spend(unittest.TestCase):
         def end(self):
             pass
 
+        def kept(self):
+            return {}
+
         def say(self, text):
+            if self.left <= 0:
+                raise rival.OverBudget()
             self.said += 1
+            self.left -= self.each or 0
             return {"answer": "Bay 1.", "calls": [], "failed": None, "timed_out": False, "out_of_steps": False,
-                    "seconds": 0.0, "cost_usd": self.each, "notes": [], "files": [], "folders": [], "cards": []}
+                    "seconds": 0.0, "cost_usd": self.each, "notes": [], "files": [], "folders": [], "cards": [],
+                    "denied": []}
 
     def played(self, each, limit, runs=5):
         chosen = fx.select(ids=["memory.found_among_many"])
@@ -168,6 +254,28 @@ class Spend(unittest.TestCase):
         self.assertIn("spend limit of $1.00", stopped)
         entries, spent, stopped = self.played(0.1, 1.0)
         self.assertEqual((len(entries[0]["outcomes"]), stopped), (5, None))
+
+    def test_the_key_is_in_nothing_written(self):
+        import tempfile
+        os.environ[rival.KEY] = "sk-ant-test-not-a-key"
+        try:
+            self.assertEqual(rival.scrubbed({"a": ["x sk-ant-test-not-a-key y", 3]}, "sk-ant-test-not-a-key"),
+                             {"a": ["x [the key] y", 3]})
+            costing = self.Costing(0.1)
+            costing.say = (lambda say: lambda text: dict(say(text), answer="sk-ant-test-not-a-key"))(costing.say)
+            with tempfile.TemporaryDirectory() as scratch:
+                dumped = os.path.join(scratch, "d.jsonl")
+                saved = []
+                entries, _, _ = rival.run_all(costing, fx.select(ids=["memory.found_among_many"]), 1, 1.0,
+                                              lambda: "a1b2c3", lambda *_: None, dumped,
+                                              lambda *done: saved.append(json.dumps(done)))
+                with open(dumped, encoding="utf-8") as d:
+                    written = d.read()
+            self.assertIn("[the key]", written)
+            self.assertNotIn("sk-ant-test-not-a-key", written + json.dumps(entries) + "".join(saved))
+            self.assertEqual(len(saved), 1)
+        finally:
+            os.environ.pop(rival.KEY, None)
 
     def test_a_cost_not_said_stops_them(self):
         entries, spent, stopped = self.played(None, 1.0)
