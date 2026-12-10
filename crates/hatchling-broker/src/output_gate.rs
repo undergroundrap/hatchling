@@ -426,7 +426,6 @@ fn holds_secret(text: &str, secrets: &[Zeroizing<Vec<u8>>]) -> bool {
     let found = |secret: &str| secret.chars().count() >= MIN_BLOCK_CHARS && form.contains(secret);
     secrets.iter().any(|secret| {
         std::str::from_utf8(secret).is_ok_and(|secret| found(&normalized_secret(secret)))
-            || (secret.len() >= MIN_BLOCK_CHARS && found(&hex_form(secret)))
     })
 }
 
