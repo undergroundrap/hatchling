@@ -4,6 +4,12 @@ A scored suite is a set of jobs with a name and a version: Core v1 is the
 15 jobs of the `conformance` and `tasks` fixtures, Long v1 the 7 of `long`.
 Each is scored on its own, and a score names its suite and version.
 
+A new suite starts as a draft, version 0, with no pin: it's run on cheap
+models first, and the checkers fixed wherever their real answers show a
+checker wrong (a right answer failed, a wrong one passed). Only then is it
+pinned as version 1 and its scores published. Its draft runs stay v0,
+scored apart.
+
 Once a version's scores are published it's frozen: its jobs, what they ask
 and how they're checked stay as they are, so a model run next year is
 measured by the same jobs as one run today. A change makes a new version,
@@ -47,7 +53,8 @@ SCORED = {
 # (bump it in SCORED, pin it here beside the old one), never an edit of the
 # old pin. A change shown to alter no job (a refactor: the same messages,
 # the same verdict on every answer) may update a pin, saying so in its pull
-# request. Version 0 is what ran before a suite was pinned.
+# request. Version 0 is a draft, or what ran before a suite was pinned: it
+# has no fingerprint, and its scores are a shakedown's.
 PINS = {
     ("core", 0): (None, 15),
     ("core", 1): ("79a2afaec7414d38be8900ca3fb8ddd36d8de0ed65422ed9df3f9f3656513552", 15),
@@ -95,10 +102,16 @@ def runs(fixture):
     return SCORED[scored(fixture.suite)][2]
 
 
+def drafts(names):
+    """The scored suites among `names` that are drafts (version 0)."""
+    return sorted(n for n in names if SCORED[n][0] == 0)
+
+
 def unpinned(names):
-    """The scored suites among `names` that aren't, in this harness, their
-    version as pinned: a run of them is scored apart."""
-    return sorted(n for n in names if PINS.get((n, SCORED[n][0]), (None,))[0] != fingerprint(n))
+    """The published suites among `names` that aren't, in this harness,
+    their version as pinned: a run of them is scored apart."""
+    return sorted(n for n in names if SCORED[n][0] != 0
+                  and PINS.get((n, SCORED[n][0]), (None,))[0] != fingerprint(n))
 
 
 def versions(fixtures):
@@ -264,7 +277,7 @@ def kept_versions(doc):
     if doc.get("suites") is None:
         return dict(BEFORE.get(doc.get("harness_commit") or "", {}))
     prints = doc.get("fingerprints") or {}
-    return {name: version if PINS.get((name, version), (None,))[0] == prints.get(name) else None
+    return {name: version if version == 0 or PINS.get((name, version), (None,))[0] == prints.get(name) else None
             for name, version in doc["suites"].items()}
 
 

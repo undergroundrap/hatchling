@@ -23,6 +23,13 @@ The jobs come in **scored suites**, each with a name and a version, scored on it
 
 The rules that keep scores comparable over time (`bench/hatchling_bench/suites.py`):
 
+- **A new suite starts as a draft, version 0, and earns its version 1.** A suite is written to measure work people will hand Hatchling, and its checkers are proven against stand-ins that are right and wrong in known ways. Real models are right and wrong in ways nobody wrote down, so before it's published:
+  1. it's run on the cheap models (a few cents a pass), its scores marked as a draft's and never published as a version;
+  2. every failure is read, and every checker mistake fixed: a right answer failed, a wrong one passed, a wording it didn't know;
+  3. one pass on a strong model checks that it still tells good from great, and isn't shaped only by weak models' mistakes;
+  4. then it's pinned as version 1 and its scores published.
+
+  Core went this way by accident: its first published runs were checked by checkers still being corrected, so they're Core v0. Long was pinned before its first real run; a checker gap that run found changes no verdict, and is kept for Long v2. Every suite since starts as a draft.
 - **A score names its suite and version**, as "Core v1: 73/75", and is compared only with scores of the same version. Two suites' scores are never added into one.
 - **A published version is frozen.** Its jobs, what they ask and how they're checked stay as they are, so a model run next year meets the same jobs as one run today. A change makes a new version (Core v2), scored apart; the old version's scores stay published as they were.
 - **A new kind of challenge is a new suite**, never a change to an old one.

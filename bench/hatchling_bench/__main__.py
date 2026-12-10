@@ -213,6 +213,8 @@ def cmd_selftest(args):
 def cmd_run(args):
     if not args.state and not args.hosted and not args.endpoint:
         raise SystemExit("--endpoint (or --hosted) names the model's server")
+    for name in suites.drafts(suites.versions(chosen(args))):
+        say(f"NOTE: {suites.label(name)} is a draft: its scores are a shakedown, scored apart, not published as a version")
     changed = suites.unpinned(suites.versions(chosen(args)))
     if changed:
         say(f"NOTE: {', '.join(changed)} here isn't its version as pinned, so this run's scores in it are scored apart")

@@ -27,6 +27,10 @@ FROZEN = ("{label} changed: its jobs or how they're checked aren't as its publis
 class Frozen(unittest.TestCase):
     def test_each_published_version_is_as_it_was_scored(self):
         for name, (version, _, _) in suites.SCORED.items():
+            if version == 0:
+                # A draft: no fingerprint to hold it to, until it's published as v1.
+                self.assertIsNone(PINNED.get((name, 0), (None,))[0], f"{name} v0 is a draft, never pinned")
+                continue
             with self.subTest(suite=name):
                 pinned = PINNED.get((name, version))
                 self.assertIsNotNone(pinned, f"{suites.label(name)} has no pinned fingerprint")
@@ -240,6 +244,21 @@ class Scores(unittest.TestCase):
         for commit, versions in suites.BEFORE.items():
             for name, version in versions.items():
                 self.assertIn((name, version), PINNED, commit)
+
+    def test_a_draft_is_v0_scored_apart_and_never_pinned(self):
+        old = dict(suites.SCORED)
+        suites.SCORED["core"] = (0,) + suites.SCORED["core"][1:]
+        try:
+            self.assertEqual(suites.drafts(suites.SCORED), ["core"])
+            self.assertNotIn("core", suites.unpinned(suites.SCORED))
+            draft = doc([entry("conformance.run", 1)], {"core": 0})
+            draft["fingerprints"]["core"] = suites.fingerprint("core")
+            results.check(draft)
+            self.assertEqual(suites.scores(draft), {"Core v0": (1, 1, 1, 15)})
+        finally:
+            suites.SCORED.clear()
+            suites.SCORED.update(old)
+        self.assertEqual(suites.drafts(suites.SCORED), [])
 
     def test_scores_over_time_share_a_table_only_within_a_version(self):
         first = doc([entry("conformance.run", 1)], {"core": 1}, model="a", date="2026-12-01T00:00:00Z")
