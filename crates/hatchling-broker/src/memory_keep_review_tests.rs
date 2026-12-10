@@ -1131,7 +1131,7 @@ fn the_corrections_waiting_are_given_within_their_room() {
     };
     let op = |id: Option<&str>| hatchling_core::MemoryOp::RecallBudgeted {
         tag: String::from(RECALL_TAG),
-        index_bytes: 600,
+        index_bytes: 700,
         full_bytes: 4096,
         query: None,
         id: id.map(str::to_owned),
@@ -1140,11 +1140,11 @@ fn the_corrections_waiting_are_given_within_their_room() {
         crate::memory_ops::recall_budgeted(&granted.memory, &principal, &op(None), None, &[])
             .unwrap();
     assert_eq!(listed(&unmarked), 4);
-    assert_eq!(listed(&given(&config, &key, None, 600)), 0);
+    assert_eq!(listed(&given(&config, &key, None, 700)), 0);
     // ...only for what the run is given.
-    assert_eq!(listed(&given(&config, &key, Some(&untouched), 600)), 1);
+    assert_eq!(listed(&given(&config, &key, Some(&untouched), 700)), 1);
     // Chosen again with less room, what's no longer given is no longer marked.
-    let squeezed = given_whole(&config, &key, None, 600, 1);
+    let squeezed = given_whole(&config, &key, None, 700, 1);
     assert!(
         matches!(&squeezed, MemoryResult::Recalled { items_json, index_json, .. } if items_json.is_empty() && index_json.is_empty()),
         "{squeezed:?}"
