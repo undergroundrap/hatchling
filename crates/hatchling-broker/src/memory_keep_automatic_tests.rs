@@ -758,3 +758,140 @@ fn a_denied_or_skipped_cards_words_are_refused_past_a_restart() {
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(found, [true, false, true]);
 }
+
+thread_local! {
+    /// What this test's thread was told of: tests run side by side.
+    static TOLD: super::ToldUnsaid = const { std::sync::Mutex::new(std::collections::VecDeque::new()) };
+}
+
+/// What `told_unsaid` says of `content`, asked in `cell` after `ask`.
+fn named(cell: &str, ask: Option<&str>, content: &str, heard: super::Heard) -> Option<String> {
+    TOLD.with(|seen| super::told_unsaid_in(seen, cell, ask, &Asked::about_owner(content), heard))
+        .map(|result| {
+            if let MemoryResult::Unasked { reason } = &result {
+                reason.clone()
+            } else {
+                format!("not told but {result:?}")
+            }
+        })
+}
+
+#[test]
+fn words_the_owner_didnt_say_are_named_once_then_it_waits_as_before() {
+    use super::Heard;
+    let ask = Some("Please remember: my parking spot is F11.");
+    let padded = "The owner's parking spot is F11. Source: the owner said so in chat.";
+    let first = named("cell-unsaid-once", ask, padded, Heard::Earlier).unwrap();
+    assert!(
+        first.starts_with("the owner's last message doesn't say “Source”. Ask again now with only what they said, in their words: Hatchling records when, where and how it was said"),
+        "{first}"
+    );
+    assert!(
+        first.contains(
+            "If they said the rest before, ask again with the same words, and it's put to them"
+        ),
+        "{first}"
+    );
+    // The same words again, spaced or cased otherwise: they may have said
+    // the rest earlier, so it waits for them, as before.
+    assert_eq!(
+        named(
+            "cell-unsaid-once",
+            ask,
+            "  the owner's parking SPOT is F11.  Source: the owner said so in chat.",
+            Heard::Earlier
+        ),
+        None
+    );
+    // Other words, or another run, are told.
+    assert!(
+        named(
+            "cell-unsaid-once",
+            ask,
+            "The owner's parking spot is F11, says Source.",
+            Heard::Earlier
+        )
+        .is_some()
+    );
+    assert!(named("cell-unsaid-other", ask, padded, Heard::Earlier).is_some());
+}
+
+#[test]
+fn only_a_clean_chats_words_are_named_and_only_when_some_are_missing() {
+    use super::Heard;
+    let ask = Some("Please remember: my parking spot is F11.");
+    let padded = "The owner's parking spot is F11. Source: the owner said so in chat.";
+    // Read from outside, pasted, or replacing what the owner approved: the
+    // words may not be the agent's or the owner's to name, and it waits.
+    for heard in [Heard::Outside, Heard::Pasted, Heard::Replaces, Heard::Clean] {
+        assert_eq!(
+            named("cell-unsaid-heard", ask, padded, heard),
+            None,
+            "{heard:?}"
+        );
+    }
+    // No ask, or one too short to support anything: it waits as before.
+    assert_eq!(
+        named("cell-unsaid-noask", None, padded, Heard::Earlier),
+        None
+    );
+    assert_eq!(
+        named(
+            "cell-unsaid-short",
+            Some("Yes please."),
+            padded,
+            Heard::Earlier
+        ),
+        None
+    );
+    // Most of its words aren't theirs.
+    let most = named(
+        "cell-unsaid-most",
+        Some("my dog is called Rook and he is lovely"),
+        "The owner keeps a dog that sleeps outdoors and barks loudly at night.",
+        Heard::Earlier,
+    )
+    .unwrap();
+    assert!(
+        most.starts_with("most of its words aren't in the owner's last message. Ask again now"),
+        "{most}"
+    );
+}
+
+#[test]
+fn what_was_told_is_let_go_oldest_first_past_its_bound() {
+    use super::Heard;
+    let ask = Some("Please remember: my parking spot is F11.");
+    let padded = "The owner's parking spot is F11. Source: the owner said so in chat.";
+    assert!(named("cell-unsaid-bound-first", ask, padded, Heard::Earlier).is_some());
+    for n in 0..super::MAX_TOLD_UNSAID {
+        let cell = format!("cell-unsaid-bound-{n}");
+        assert!(named(&cell, ask, padded, Heard::Earlier).is_some());
+    }
+    // Let go, the first is told again rather than held forever.
+    assert!(named("cell-unsaid-bound-first", ask, padded, Heard::Earlier).is_some());
+}
+
+#[test]
+fn the_broker_names_them_only_in_automatic_memory_and_remembers_it_did() {
+    use super::Heard;
+    let (config, dir) = broker("unsaid");
+    let ask = Some("Please remember: my parking spot is F11.");
+    let asked =
+        Asked::about_owner("The owner's parking spot is F11. Source: the run that remembers.");
+    // Each is a card when the owner approves every memory: nothing to name.
+    crate::memory_mode::set(&config.scheduler, Mode::Ask).unwrap();
+    assert_eq!(
+        super::told_unsaid(&config, "cell-unsaid-broker", ask, &asked, Heard::Earlier),
+        None
+    );
+    crate::memory_mode::set(&config.scheduler, Mode::Automatic).unwrap();
+    assert!(
+        super::told_unsaid(&config, "cell-unsaid-broker", ask, &asked, Heard::Earlier).is_some()
+    );
+    assert_eq!(
+        super::told_unsaid(&config, "cell-unsaid-broker", ask, &asked, Heard::Earlier),
+        None
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}

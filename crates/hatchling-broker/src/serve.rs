@@ -1118,24 +1118,16 @@ fn serve_session(
                     // Kept at once only from the chat's own run, in a
                     // conversation the broker saw read nothing from outside,
                     // and not words a paste it was given says (#794). When it
-                    // waits, the owner is told which (#858).
-                    let heard = crate::memory_keep::heard(
-                        cell_id.as_str(),
-                        chat_run && run_cell.is_some(),
-                        config
-                            .scheduler
-                            .followup
-                            .as_ref()
-                            .map(|scope| scope.ask.as_str()),
-                        &asked,
-                    );
-                    SessionResponse::Memory(crate::memory_keep::propose_heard(
+                    // waits, the owner is told which (#858); words they didn't
+                    // say are named to the agent first (#1110).
+                    SessionResponse::Memory(crate::memory_keep::propose_asked(
                         config,
                         Some(key),
                         web.task(),
+                        cell_id.as_str(),
+                        chat_run && run_cell.is_some(),
                         &asked,
                         from,
-                        heard,
                     ))
                 }
                 // A run's recall is ranked by what it's for, as the broker
@@ -5561,7 +5553,8 @@ mod recall_ask_tests {
 
     /// #865, end to end: in a clean conversation, what the owner didn't say
     /// this turn isn't kept at once: it may be what they changed or forgot
-    /// since. It waits, saying so; what they did say is kept.
+    /// since. The agent is told which words first (#1110); asked again, it
+    /// waits, saying so. What they did say is kept.
     #[test]
     fn a_memory_the_owner_didnt_say_this_turn_waits() {
         let dir = crate::api_auth::tests::scratch("serve-earlier");
@@ -5573,18 +5566,27 @@ mod recall_ask_tests {
             "Also, remember that I work from home on Fridays.",
             &[
                 proposing("They live in York."),
+                proposing("They live in York."),
                 proposing("They work from home on Fridays."),
             ],
         );
         let _ = std::fs::remove_dir_all(&dir.0);
+        assert!(
+            matches!(
+                answers.first(),
+                Some(SessionResponse::Memory(MemoryResult::Unasked { reason }))
+                    if reason.starts_with("the owner's last message doesn't say “York”. Ask again now")
+            ),
+            "{answers:?}"
+        );
         assert_eq!(
-            answers.first(),
+            answers.get(1),
             Some(&SessionResponse::Memory(MemoryResult::Proposed)),
             "{answers:?}"
         );
         assert!(
             matches!(
-                answers.get(1),
+                answers.get(2),
                 Some(SessionResponse::Memory(MemoryResult::Kept { .. }))
             ),
             "{answers:?}"

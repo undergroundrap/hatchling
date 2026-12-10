@@ -157,6 +157,126 @@ pub fn heard(
     }
 }
 
+/// A proposal from the run in `cell`, as its session hands it over.
+///
+/// `chat` when it's the chat's own run. Where its words come from
+/// ([`heard`]), words the owner didn't say named once ([`told_unsaid`]),
+/// then kept, waiting or on a card ([`propose_heard`]).
+#[must_use]
+pub fn propose_asked(
+    config: &Config,
+    key: Option<&dyn hatchling_vault::OpensStores>,
+    task: &str,
+    cell: &str,
+    chat: bool,
+    asked: &crate::memory_proposal::Asked<'_>,
+    from: ProposedIn,
+) -> MemoryResult {
+    let ask = config
+        .scheduler
+        .followup
+        .as_ref()
+        .map(|scope| scope.ask.as_str());
+    let heard = heard(cell, chat, ask, asked);
+    told_unsaid(config, cell, ask, asked, heard)
+        .unwrap_or_else(|| propose_heard(config, key, task, asked, from, heard))
+}
+
+/// The most memories [`told_unsaid`] remembers telling, the oldest let go.
+const MAX_TOLD_UNSAID: usize = 256;
+
+/// The memories told of, by run and words, the oldest first.
+pub(crate) type ToldUnsaid = std::sync::Mutex<std::collections::VecDeque<(String, String)>>;
+
+/// The memories [`told_unsaid`] told the agent of.
+static TOLD_UNSAID: ToldUnsaid = std::sync::Mutex::new(std::collections::VecDeque::new());
+
+/// What the agent is told the first time the run `cell` asks to keep words
+/// the owner's `ask` doesn't all say (#1110): which ones.
+///
+/// It's told to ask again with only theirs, and nothing is kept or put to
+/// the owner. Asked again with the same words, it's none, and the memory
+/// waits for the owner as before: they may have said the rest earlier.
+///
+/// Models add when, where and by whom it was said ("(told by the owner on
+/// 2026-12-09)", "Source: …"), which the broker records itself, or what a
+/// correction replaces. Each makes the memory wait for an approval the
+/// owner didn't need to give, and after a restart it isn't known.
+///
+/// None unless the owner chose automatic memory (in the other mode each is
+/// a card anyway), `heard` is [`Heard::Earlier`] (a clean chat's, so the
+/// words it names are the agent's own and the owner's), and its words name
+/// what's missing: an `ask` too short to support anything waits as before.
+/// It keeps nothing, so it changes nothing of what's kept without the owner.
+#[must_use]
+pub fn told_unsaid(
+    config: &Config,
+    cell: &str,
+    ask: Option<&str>,
+    asked: &crate::memory_proposal::Asked<'_>,
+    heard: Heard,
+) -> Option<MemoryResult> {
+    if crate::memory_mode::mode(&config.scheduler.owners()) != crate::memory_mode::Mode::Automatic {
+        return None;
+    }
+    told_unsaid_in(&TOLD_UNSAID, cell, ask, asked, heard)
+}
+
+/// [`told_unsaid`], remembering what it told in `told`.
+pub(crate) fn told_unsaid_in(
+    told: &ToldUnsaid,
+    cell: &str,
+    ask: Option<&str>,
+    asked: &crate::memory_proposal::Asked<'_>,
+    heard: Heard,
+) -> Option<MemoryResult> {
+    if heard != Heard::Earlier {
+        return None;
+    }
+    let unsaid = crate::memory_loop::unsaid(ask?, asked.content)?;
+    let missing = match unsaid {
+        crate::memory_loop::Unsaid::TooFew => return None,
+        crate::memory_loop::Unsaid::Names(names) => format!(
+            "the owner's last message doesn't say {}",
+            names
+                .iter()
+                .map(|name| format!("“{name}”"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        crate::memory_loop::Unsaid::MostTerms => {
+            String::from("most of its words aren't in the owner's last message")
+        }
+    };
+    let words = asked
+        .content
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    let key = (cell.to_owned(), words);
+    let mut told = told
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if told.contains(&key) {
+        return None;
+    }
+    if told.len() >= MAX_TOLD_UNSAID {
+        told.pop_front();
+    }
+    told.push_back(key);
+    drop(told);
+    tracing::info!(
+        reason = "words the owner's last message doesn't say",
+        "a memory proposal wasn't kept or put to the owner: the agent was told which"
+    );
+    Some(MemoryResult::Unasked {
+        reason: format!(
+            "{missing}. Ask again now with only what they said, in their words: Hatchling records when, where and how it was said, and a correction's supersedes says what it replaces. If they said the rest before, ask again with the same words, and it's put to them"
+        ),
+    })
+}
+
 /// Whether `old` is the owner's own: what they approved about them, or how
 /// they want the agent to work. Replacing it waits for them.
 pub(crate) fn owners_own(old: &hatchling_memory::MemoryItem) -> bool {
