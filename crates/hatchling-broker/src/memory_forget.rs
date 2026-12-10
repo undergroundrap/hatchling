@@ -48,6 +48,10 @@ pub enum Waits {
     Pasted,
     /// The owner's last message doesn't name the memory.
     Unnamed,
+    /// The owner's last message is more than one paragraph, or quotes
+    /// someone: words too short to count as a paste may still not be
+    /// theirs.
+    Quoted,
 }
 
 impl Waits {
@@ -59,6 +63,7 @@ impl Waits {
             Self::Outside => "the conversation read from outside",
             Self::Pasted => "the conversation was given a paste",
             Self::Unnamed => "the owner's last message doesn't name it",
+            Self::Quoted => "the owner's last message isn't one paragraph of their own",
         }
     }
 
@@ -78,6 +83,9 @@ impl Waits {
             Self::Unnamed => {
                 "Your last message doesn't name it, so it's forgotten only if you approve it."
             }
+            Self::Quoted => {
+                "Your last message has more than one paragraph or quotes someone, so it's forgotten only if you approve it."
+            }
         }
     }
 }
@@ -96,10 +104,38 @@ pub fn waits(cell: &str, chat: bool, ask: Option<&str>, words: &str) -> Option<W
     if crate::conversation_taint::given_a_paste(cell) {
         return Some(Waits::Pasted);
     }
-    if !ask.is_some_and(|ask| asks_to_forget(ask) && crate::memory_loop::names(ask, words)) {
+    let Some(ask) = ask.filter(|ask| asks_to_forget(ask) && crate::memory_loop::names(ask, words))
+    else {
         return Some(Waits::Unnamed);
+    };
+    if quoted(ask) {
+        return Some(Waits::Quoted);
     }
     None
+}
+
+/// What marks a line as someone else's words: a reply's quote, or a
+/// forwarded message's header.
+const QUOTE_MARKS: [&str; 6] = [
+    "wrote:",
+    "from:",
+    "sent:",
+    "subject:",
+    "forwarded message",
+    "original message",
+];
+
+/// Whether `ask`, the owner's message, may hold words not theirs, though
+/// it's too short to be a paste: more than one paragraph, or a line that
+/// quotes (`>`) or heads a forwarded or replied-to message. A forget is
+/// asked in a line; a note that says to forget something may be anyone's.
+fn quoted(ask: &str) -> bool {
+    let lines: Vec<&str> = ask.trim().lines().map(str::trim).collect();
+    lines.iter().any(|line| line.is_empty())
+        || lines.iter().any(|line| {
+            let line = line.to_lowercase();
+            line.starts_with('>') || QUOTE_MARKS.iter().any(|mark| line.contains(mark))
+        })
 }
 
 /// Words that ask to forget, in the owner's message.

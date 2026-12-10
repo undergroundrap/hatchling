@@ -49,7 +49,7 @@ For the full threat model, see [the trust boundary](../arch/trust-boundary.md). 
 
 **In Hatchling:** the agent can only propose a memory. The owner sees the words, marked as the agent's, and nothing is kept until they approve. A refused memory isn't asked again. An operator can grant an agent memory it writes directly; the default is to propose.
 
-The same holds for taking a memory away, and for a correction that waits (WO-068). A forget the agent asks for happens at once only when the owner's own last message names the memory, in a conversation that read nothing from outside and was given no paste; otherwise the owner approves it first, and anything forgotten can be restored for 30 days. A correction waiting for the owner marks what it corrects in every later recall, but its words reach a run only when they came from the owner's own chat.
+The same holds for taking a memory away, and for a correction that waits (WO-068). A forget the agent asks for happens at once only when the owner's own last message names the memory, in one paragraph that quotes no one, in a conversation that read nothing from outside and was given no paste: a note too short to count as a paste may still be someone else's words; otherwise the owner approves it first, and anything forgotten can be restored for 30 days. A correction waiting for the owner marks what it corrects in every later recall, but its words reach a run only when they came from the owner's own chat.
 
 | Test | Proves |
 | --- | --- |
