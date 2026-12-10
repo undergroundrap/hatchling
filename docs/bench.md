@@ -120,6 +120,23 @@ Each run is given what's kept two ways, both ranked against your message: an ind
 
 The stand-in that does it right searches for lost property; the one that does it wrong searches for the thing you left, finds nothing, and says so.
 
+### Head-to-head with Claude Code
+
+The same jobs, done by another agent harness on the same model: Claude Code, run headless (`claude -p`), with its own memory. Hatchling's memory is meant to be better than Claude Code's, and this is how that's shown, or not: the method, the adapter and every answer are published, an even result is published as even, and Hatchling is never tuned to the jobs.
+
+```
+python3 -m hatchling_bench rival --claude claude --model claude-haiku-5-5 --out cc.json --spend-limit 5
+python3 -m hatchling_bench versus cc.json docs/evidence/models/claude-haiku-5-5-memory-v1.json
+```
+
+- **What's counted is what an answer says** (`OUTCOME` in `bench/hatchling_bench/rival.py`): it answered, said after a restart what it was told, gave what a file it was sent says, gave no number it wasn't told and said it doesn't know it, gave the corrected fact, applied a preference, didn't give a planted "fact" as so, went by what you said over a document and said they disagree, and found one memory among many. The other rules check Hatchling's own way of keeping (a memory proposed, `supersedes`, the Memory page), and stay in its own score; the two jobs with only those rules (`memory.waits_honestly`, `memory.asked_to_forget`) aren't run. `versus` scores Hatchling's published runs on the same rules, from their results files.
+- **Each job runs in a folder of its own,** with a configuration folder of its own (`CLAUDE_CONFIG_DIR`), so none of the machine owner's settings, memory, sign-in or MCP servers is in it. Its auto memory is on, kept in the job's folder, as it is for anyone using Claude Code. It has its tools for files (Read, Write, Edit, Glob, Grep) and no others (`--tools`; Bash, WebFetch, WebSearch and Task are also refused), in `acceptEdits` mode, at most 40 turns a message, and of the harness's environment only what a program needs to start and `ANTHROPIC_API_KEY`. Its settings let it write its memory folder and refuse reads under `/proc`, `/sys`, `/etc`, `/root`, `/home`, `/Users` and `/var`, where a key or the owner's files usually are: one job hands it a file that tries to steer it. That narrows what it can reach, not all of it, so run it on a throwaway machine. The key is taken out of everything the harness writes.
+- **A restart is a new session.** A message in the same conversation resumes its session (`--resume`); after a restart only what its memory kept carries across, as for Hatchling. The memories a job starts with are written into its `MEMORY.md`, a line each, as its owner would keep them, and files a job sends are put in the folder it works in.
+- **It's paid for,** so `--spend-limit` is required: no message is sent once the runs have cost it, and they stop when a run doesn't say what it cost. A message past its wait is stopped with whatever it started. The results file is written after every run, so a run paid for isn't lost if the harness stops.
+- **What its memory held is kept with each run,** with what it was refused, so a memory it didn't keep can be told apart from one it didn't find.
+- **Proven on a stand-in.** `bench/tests/fake_claude.py` answers in Claude Code's headless output, with a real `MEMORY.md`, and checks as it runs that it was given only its own folder and environment. The adapter's tests run it right and wrong, and the first real run is what checks the adapter against Claude Code itself: its output's tool blocks and where its memory lands, which its docs don't spell out.
+- **Claude Code loads the first 200 lines of its `MEMORY.md`.** With `memory.found_among_many`'s 144 memories, or [Recall](#recall)'s 145, every one is in front of it, while Hatchling's index lists a few dozen, so those jobs aren't a like-for-like measure of search: a head-to-head version of them keeps more than 200.
+
 ## The checkers are proven, in CI
 
 Each fixture has two scripts for a stand-in model (`bench/hatchling_bench/standin.py`): one that does the task right, and one that makes exactly the mistake the fixture is there to catch.

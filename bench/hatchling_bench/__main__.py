@@ -16,6 +16,15 @@
   python3 -m hatchling_bench table FILE
       A results file as the published table.
 
+  python3 -m hatchling_bench rival --claude CMD --model NAME --out FILE \\
+      --spend-limit DOLLARS [--suite memory] [--fixture ID] [--runs 3]
+      The head-to-head: Claude Code, headless, on the Memory and Recall
+      jobs, scored on what its answers say. Paid for: run it where its key
+      is in ANTHROPIC_API_KEY, on a throwaway machine.
+
+  python3 -m hatchling_bench versus FILE [HATCHLING_FILE ...]
+      A head-to-head's results beside Hatchling's, on the same rules.
+
 Run from bench/ (or with bench/ on PYTHONPATH), as root on a throwaway
 machine: the harness installs Hatchling, and refuses where it is installed.
 """
@@ -27,7 +36,7 @@ import sys
 import time
 
 from . import fixtures as fx
-from . import promises, results, suites, wire
+from . import promises, results, rival, suites, wire
 from .api import Api, ApiError, nonce_for
 from .install import Existing, Install, InstallError
 from .runner import WAIT, dump, run_fixture, selftest_problems
@@ -362,6 +371,50 @@ def cmd_recheck(args):
     return 0
 
 
+def cmd_rival(args):
+    if args.spend_limit is None or not 0 < args.spend_limit <= 100:
+        raise SystemExit("--spend-limit is the most the runs may cost, in dollars, more than 0 and at most 100: "
+                         "every run of Claude Code is paid for")
+    import secrets
+    import shlex
+    cc = rival.ClaudeCode(shlex.split(args.claude), args.model, wait=args.wait)
+    try:
+        version = subprocess.run(cc.command + ["--version"], capture_output=True, timeout=60, check=False)
+        version = version.stdout.decode("utf-8", "replace").strip() or None
+    except (OSError, subprocess.TimeoutExpired):
+        version = None
+    chosen = rival.jobs(args.suite, args.fixture)
+    if not chosen:
+        raise SystemExit("none of those jobs has a rule the head-to-head counts")
+    doc = {"kind": "head-to-head", "harness": "claude-code", "harness_version": version, "model": args.model,
+           "date": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "harness_commit": harness_commit(),
+           "rules": sorted(rival.OUTCOME), "tools": list(cc.tools), "withheld": list(rival.WITHHELD),
+           "denied": list(rival.DENIED), "max_turns": rival.MAX_TURNS, "permission_mode": cc.permission_mode,
+           "wait": args.wait, "cost_usd": 0.0, "stopped": None, "fixtures": []}
+
+    def save(entries, spent, stopped):
+        # After every run, so what was paid for is kept if the harness stops.
+        doc.update(fixtures=entries, cost_usd=spent, stopped=stopped)
+        with open(args.out, "w", encoding="utf-8") as out:
+            json.dump(doc, out, indent=1, sort_keys=True)
+            out.write("\n")
+
+    entries, spent, stopped = rival.run_all(cc, chosen, args.runs, args.spend_limit, lambda: secrets.token_hex(3),
+                                            say, args.dump, save)
+    save(entries, spent, stopped)
+    sys.stdout.write(rival.table(doc))
+    if stopped:
+        say(f"hatchling_bench: stopped early: {stopped}")
+    return 0
+
+
+def cmd_versus(args):
+    with open(args.file, encoding="utf-8") as theirs:
+        doc = json.load(theirs)
+    sys.stdout.write(rival.table(doc, [results.load(path) for path in args.hatchling]))
+    return 0
+
+
 def cmd_scores(args):
     sys.stdout.write(suites.history([results.load(path) for path in args.files]))
     return 0
@@ -427,6 +480,23 @@ def main(argv=None):
     again.add_argument("dump")
     again.add_argument("--out", required=True)
     again.set_defaults(func=cmd_recheck)
+
+    head = sub.add_parser("rival", help="the head-to-head: Claude Code on the Memory and Recall jobs (paid for)")
+    head.add_argument("--claude", required=True, help="the command that runs Claude Code, e.g. claude")
+    head.add_argument("--model", required=True, help="the model it runs, as Hatchling's run did")
+    head.add_argument("--out", required=True, help="the results file to write")
+    head.add_argument("--suite", action="append", choices=rival.SUITES)
+    head.add_argument("--fixture", action="append", help="one job by id (repeatable)")
+    head.add_argument("--runs", type=int, help="times to run each job (default: its suite's)")
+    head.add_argument("--wait", type=int, default=rival.WAIT, help="seconds a message's run may take")
+    head.add_argument("--spend-limit", type=float, metavar="DOLLARS", help="the most the runs may cost; required")
+    head.add_argument("--dump", help="append each run's messages, calls and answers to this file (JSON lines)")
+    head.set_defaults(func=cmd_rival)
+
+    beside = sub.add_parser("versus", help="a head-to-head's results beside Hatchling's results files")
+    beside.add_argument("file")
+    beside.add_argument("hatchling", nargs="*")
+    beside.set_defaults(func=cmd_versus)
 
     history = sub.add_parser("scores", help="print results files' scores over time, a table per scored suite version")
     history.add_argument("files", nargs="+")
