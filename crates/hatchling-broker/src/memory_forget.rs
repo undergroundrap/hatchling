@@ -157,7 +157,10 @@ fn quoted(ask: &str) -> bool {
         .split(|c: char| !c.is_alphanumeric())
         .next()
         .unwrap_or_default();
-    HEADERS.contains(&first) && line[first.len()..].trim_start().starts_with(':')
+    HEADERS.contains(&first)
+        && line
+            .strip_prefix(first)
+            .is_some_and(|rest| rest.trim_start().starts_with(':'))
 }
 
 /// Words that ask to forget, in the owner's message.
