@@ -4,27 +4,24 @@
 //! Checked: no panic; nothing sent reads as no frame; a frame read is the
 //! length its prefix declares, at most `MAX_FRAME_BYTES`, and the bytes
 //! after the prefix; a declared length over the bound is refused.
+//!
+//! The input is sent whole before it's read, from the one thread
+//! ([`hatchling_fuzz::sent_whole`], #1124). One too long to hold isn't
+//! tried; one within the workflow's `-max_len` always fits, or it's a crash.
 #![no_main]
-
-use std::io::{Read as _, Write as _};
-use std::net::Shutdown;
-use std::os::unix::net::UnixStream;
 
 use hatchling_core::framing::{MAX_FRAME_BYTES, read_frame_or_eof};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
-    let (sender, reader) = UnixStream::pair().expect("a socket pair");
-    let read = std::thread::scope(|scope| {
-        scope.spawn(|| {
-            let _ = (&sender).write_all(data);
-            let _ = sender.shutdown(Shutdown::Write);
-        });
-        let read = read_frame_or_eof(&reader);
-        // What's left is read too, so the sender finishes.
-        let _ = (&reader).read_to_end(&mut Vec::new());
-        read
-    });
+    let Some(reader) = hatchling_fuzz::sent_whole(data) else {
+        assert!(
+            data.len() > hatchling_fuzz::MAX_SENT_BYTES,
+            "an input within the bound couldn't be sent whole"
+        );
+        return;
+    };
+    let read = read_frame_or_eof(&reader);
     let declared = data
         .get(..4)
         .map(|prefix| u32::from_be_bytes([prefix[0], prefix[1], prefix[2], prefix[3]]) as usize);
