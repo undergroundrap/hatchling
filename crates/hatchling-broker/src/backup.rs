@@ -2106,8 +2106,9 @@ mod tests {
             steps.borrow_mut().push(action.to_owned());
             Ok(())
         };
+        // What the guided setup holds once it stops the service (#1157).
         let serving = crate::sweep::take_lock(&config).unwrap();
-        let said = stopped_alone(service, || hold_serving(&config, STILL_SERVING))
+        let said = stopped_alone(service, || alone_once_stopped(&config))
             .unwrap_err()
             .to_string();
         assert!(
@@ -2121,7 +2122,7 @@ mod tests {
         );
         drop(serving);
         steps.borrow_mut().clear();
-        let alone = stopped_alone(service, || hold_serving(&config, STILL_SERVING)).unwrap();
+        let alone = stopped_alone(service, || alone_once_stopped(&config)).unwrap();
         assert!(alone.is_some(), "the serving lock wasn't held");
         assert_eq!(*steps.borrow(), ["stop"]);
         assert!(
@@ -2138,7 +2139,7 @@ mod tests {
         fs::remove_file(&lock).unwrap();
         fs::create_dir(&lock).unwrap();
         steps.borrow_mut().clear();
-        assert!(stopped_alone(service, || hold_serving(&config, STILL_SERVING)).is_err());
+        assert!(stopped_alone(service, || alone_once_stopped(&config)).is_err());
         assert_eq!(*steps.borrow(), ["stop", "start"]);
     }
 
