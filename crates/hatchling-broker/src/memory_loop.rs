@@ -435,8 +435,34 @@ fn names_in(words: &str) -> impl Iterator<Item = &str> {
 /// needs [`supports`]. They name it when they say at least one of its
 /// numbers (by value, as [`supports`] counts them) or names, or two of its
 /// terms, or half of them (rounded up) when it has fewer.
+///
+/// Words that point back at what was said aren't naming (#1156): "forget
+/// that one", "forget those two". So a number they say names it alone only
+/// in digits ("number 1"); one said as a word ("level three") counts only
+/// beside another of its terms, and their "one" is never a number. Nor is
+/// their asking to forget a term: "forget that one" doesn't name "They
+/// forget birthdays."
 pub(crate) fn names(quoted: &str, words: &str) -> bool {
-    let said: std::collections::BTreeSet<String> = words_in(quoted).map(compared).collect();
+    // Their words, and the numbers they say as words, apart.
+    let mut said = std::collections::BTreeSet::new();
+    let mut spoken = std::collections::BTreeSet::new();
+    for word in words_in(quoted) {
+        let lower = word.to_lowercase();
+        if ASKING.contains(&lower.as_str()) {
+            continue;
+        }
+        match number(word) {
+            Some(value) if word.chars().all(|c| c.is_ascii_digit()) => {
+                said.insert(value.to_string());
+            }
+            Some(value) if lower != "one" => {
+                spoken.insert(value.to_string());
+            }
+            _ => {
+                said.insert(lower);
+            }
+        }
+    }
     let a_number = words_in(words)
         .filter(|word| !word.eq_ignore_ascii_case("one"))
         .filter_map(number)
@@ -447,9 +473,32 @@ pub(crate) fn names(quoted: &str, words: &str) -> bool {
     }
     let kept: std::collections::BTreeSet<String> =
         terms(words).iter().map(|term| compared(term)).collect();
-    let found = kept.iter().filter(|term| said.contains(*term)).count();
+    let plain = kept.iter().filter(|term| said.contains(*term)).count();
+    let beside = if plain > 0 {
+        kept.iter()
+            .filter(|term| !said.contains(*term) && spoken.contains(*term))
+            .count()
+    } else {
+        0
+    };
+    let found = plain + beside;
     found >= 2 || (found > 0 && found * 2 >= kept.len())
 }
+
+/// The owner's words that ask to forget, never a memory's term when
+/// they're checked for naming it (#1156).
+const ASKING: [&str; 10] = [
+    "forget",
+    "forgot",
+    "forgotten",
+    "delete",
+    "remove",
+    "erase",
+    "wipe",
+    "rid",
+    "remember",
+    "remembering",
+];
 
 /// The words of `text`: its runs of letters and digits.
 fn words_in(text: &str) -> impl Iterator<Item = &str> {
