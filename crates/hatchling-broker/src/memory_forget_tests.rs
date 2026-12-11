@@ -1100,3 +1100,62 @@ fn listed_words_are_cut_at_a_character_to_fit() {
     assert_eq!(shortened(listed(&whole), usize::MAX).content, whole);
     assert_eq!(shortened(listed(&whole), 0).content, "\u{2026}");
 }
+
+/// Two forgets of one memory at once (#1145): the second, read before the
+/// first took it, finds it gone once it holds the forget lock, and leaves
+/// the first one's copy to be restored. One changed since it was read
+/// isn't noted, nor removed, and a copy of it a forget cut short left is
+/// kept as it was.
+#[test]
+fn a_second_forget_of_one_memory_leaves_the_first_ones_copy() {
+    let (config, dir, _bus) = broker("twice", "Please forget my parking spot.");
+    let key = MasterKey::generate().unwrap();
+    keep(&config, &key, PARKING);
+    let parking = kept(&config).into_iter().next().unwrap();
+    let (principal, store) = crate::memory_keep::open(&config).unwrap();
+    let now = now_secs();
+    assert!(matches!(
+        forget_now(&config, Some(&key), (&store, &principal), &parking, now),
+        Ok(Forgot::Done)
+    ));
+    assert!(matches!(
+        forget_now(&config, Some(&key), (&store, &principal), &parking, now + 1),
+        Ok(Forgot::Gone)
+    ));
+    let listed: Vec<String> = forgotten_listed(&config)
+        .into_iter()
+        .map(|forgotten| forgotten.content)
+        .collect();
+    assert_eq!(listed, [PARKING], "the first one's copy");
+    keep(&config, &key, CAT);
+    let cat = kept(&config).into_iter().next().unwrap();
+    store
+        .keep(
+            &principal,
+            &MemoryScope::User,
+            &cat.id,
+            "Their cat is Pepper.",
+            &cat.tags,
+            cat.record.clone().unwrap(),
+        )
+        .unwrap();
+    // A forget of it cut short: noted as it is now, never removed.
+    let pepper = kept(&config).into_iter().next().unwrap();
+    assert!(crate::memory_sealed::note_forgotten(&config.memory.root, &pepper, now + 2).unwrap());
+    assert!(matches!(
+        forget_now(&config, Some(&key), (&store, &principal), &cat, now + 3),
+        Ok(Forgot::Changed)
+    ));
+    assert_eq!(words(&config), ["Their cat is Pepper."]);
+    let mut listed: Vec<String> = forgotten_listed(&config)
+        .into_iter()
+        .map(|forgotten| forgotten.content)
+        .collect();
+    listed.sort();
+    assert_eq!(
+        listed,
+        ["Their cat is Pepper.", PARKING],
+        "the copy cut short is left as it was"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
