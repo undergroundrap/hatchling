@@ -549,6 +549,22 @@ const STILL_SERVING: &str = "a broker is still running here, one the service did
 /// What `lock` says then: that broker still holds the vault's key.
 const STILL_HOLDS_KEY: &str = "a broker is still running here, one the service didn't start, and it still holds the vault's key: stop it (Ctrl-C where it runs), then lock again. Nothing was locked";
 
+/// What a command that re-seals the stores says while a broker serves
+/// (#1157): it stops nothing itself, as it isn't the service's to stop.
+const RUNNING: &str = "Hatchling is running: stop it (sudo systemctl stop hatchling, or Ctrl-C where you started it), then run this again. Nothing was changed";
+
+/// Holds the serving lock for a command that re-seals the stores, until
+/// the result is dropped (#1157): no broker writes a store meanwhile under
+/// a key the command is replacing, and none can start. One serving is
+/// refused, before any key or store is read or written.
+///
+/// # Errors
+///
+/// A broker serving, or a lock that can't be taken.
+pub(crate) fn alone_to_reseal(config: &Config) -> Result<Option<hatchling_sys::HeldLock>, Error> {
+    hold_serving(config, RUNNING)
+}
+
 /// Holds the serving lock for `config`'s socket until the result is
 /// dropped (#508): no broker serves meanwhile, and none can start. One
 /// serving is refused, in the words `said`. With no directory for the
