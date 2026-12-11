@@ -238,7 +238,7 @@ enum Forgot {
 /// to be restored, then removed; put back, then let go), so two can't cross.
 static FORGETTING: Mutex<()> = Mutex::new(());
 
-fn forgetting() -> MutexGuard<'static, ()> {
+pub(crate) fn forgetting() -> MutexGuard<'static, ()> {
     FORGETTING.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -448,7 +448,9 @@ fn wait(
 /// marked as the owner's curation, so the memory loop doesn't keep it again
 /// in other words (#865), when the store `key` opens is held. One not there,
 /// not removed, or changed since it was read, isn't kept to be restored:
-/// it's removed only as read, under the store's lock (#795).
+/// it's removed only as read, under the store's lock (#795). One the store
+/// failed on after taking it out is removed all the same
+/// ([`MemoryStore::remove_as_read`]), and stays to be restored.
 fn forget_now(
     config: &Config,
     key: Option<&dyn hatchling_vault::OpensStores>,

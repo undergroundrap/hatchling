@@ -742,6 +742,162 @@ fn a_memory_changed_since_it_was_read_is_not_forgotten() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The sealed store, failing to remove an item: after it's taken out, or
+/// before.
+#[derive(Debug)]
+struct Torn {
+    sealed: crate::memory_sealed::SealedMemory,
+    after: bool,
+}
+
+impl hatchling_memory::Backing for Torn {
+    fn get(
+        &self,
+        space: &hatchling_memory::Space,
+        id: &hatchling_memory::MemoryId,
+    ) -> Result<Option<Vec<u8>>, hatchling_memory::Error> {
+        // A method call: the help audit reads a path ending in `get` as an
+        // environment read.
+        self.sealed.get(space, id)
+    }
+
+    fn put(
+        &self,
+        space: &hatchling_memory::Space,
+        id: &hatchling_memory::MemoryId,
+        bytes: &[u8],
+    ) -> Result<(), hatchling_memory::Error> {
+        hatchling_memory::Backing::put(&self.sealed, space, id, bytes)
+    }
+
+    fn remove(
+        &self,
+        space: &hatchling_memory::Space,
+        id: &hatchling_memory::MemoryId,
+    ) -> Result<bool, hatchling_memory::Error> {
+        if self.after {
+            hatchling_memory::Backing::remove(&self.sealed, space, id)?;
+        }
+        Err(hatchling_memory::Error::Io {
+            source: std::io::Error::other("torn"),
+        })
+    }
+
+    fn ids(
+        &self,
+        space: &hatchling_memory::Space,
+    ) -> Result<Vec<hatchling_memory::MemoryId>, hatchling_memory::Error> {
+        hatchling_memory::Backing::ids(&self.sealed, space)
+    }
+
+    fn spaces(&self) -> Result<Vec<hatchling_memory::Space>, hatchling_memory::Error> {
+        hatchling_memory::Backing::spaces(&self.sealed)
+    }
+
+    fn get_index(
+        &self,
+        space: &hatchling_memory::Space,
+    ) -> Result<Option<Vec<u8>>, hatchling_memory::Error> {
+        hatchling_memory::Backing::get_index(&self.sealed, space)
+    }
+
+    fn put_index(
+        &self,
+        space: &hatchling_memory::Space,
+        bytes: &[u8],
+    ) -> Result<(), hatchling_memory::Error> {
+        hatchling_memory::Backing::put_index(&self.sealed, space, bytes)
+    }
+}
+
+/// A memory the store failed on after taking it out is gone all the same:
+/// forgotten, and there to restore. One it failed on before is still kept,
+/// and not listed as forgotten.
+#[test]
+fn a_memory_the_store_failed_on_is_forgotten_only_if_its_gone() {
+    for after in [true, false] {
+        let (config, dir, _bus) =
+            broker(&format!("torn-{after}"), "Please forget my parking spot.");
+        let key = MasterKey::generate().unwrap();
+        keep(&config, &key, PARKING);
+        let read = kept(&config).into_iter().next().unwrap();
+        let (principal, _) = store_of(&config);
+        let sealed = crate::memory_sealed::SealedMemory::new(
+            &config.memory.root,
+            crate::held_keys::published().unwrap(),
+        )
+        .unwrap();
+        let torn = MemoryStore::with_backing(&config.memory.root, Box::new(Torn { sealed, after }))
+            .unwrap();
+        let forgot = forget_now(&config, Some(&key), (&torn, &principal), &read, now_secs());
+        if after {
+            assert!(matches!(forgot, Ok(Forgot::Done)), "{forgot:?}");
+            assert!(words(&config).is_empty());
+            assert!(given(&config).is_empty(), "its index line isn't given");
+            let listed = forgotten_listed(&config);
+            assert_eq!(listed.len(), 1);
+            assert!(crate::memory_refused::refused(
+                &config.scheduler.owners(),
+                PARKING
+            ));
+            assert_eq!(
+                crate::memory_keep::handle_kept_op(
+                    &config,
+                    &KeptOp::Restore {
+                        id: listed.first().unwrap().id.clone()
+                    }
+                ),
+                KeptResult::Restored
+            );
+            assert_eq!(words(&config), [PARKING]);
+        } else {
+            assert!(forgot.is_err(), "{forgot:?}");
+            assert_eq!(words(&config), [PARKING]);
+            assert_eq!(given(&config).len(), 1, "still given");
+            assert!(forgotten_listed(&config).is_empty());
+            assert!(!crate::memory_refused::refused(
+                &config.scheduler.owners(),
+                PARKING
+            ));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// The owner's Forget on their Memory page can't be undone: a copy kept to
+/// be restored, from an agent's forget cut short, goes with the memory.
+/// One kept of another memory stays.
+#[test]
+fn forgotten_on_the_memory_page_nothing_is_left_to_restore() {
+    let (config, dir, _bus) = broker("page-forget", "Please forget my parking spot.");
+    let key = MasterKey::generate().unwrap();
+    let parking = keep(&config, &key, PARKING);
+    keep(&config, &key, CAT);
+    let root = &config.memory.root;
+    let now = now_secs();
+    for item in kept(&config) {
+        // Cut short: noted, never removed.
+        assert!(crate::memory_sealed::note_forgotten(root, &item, now).unwrap());
+    }
+    assert_eq!(forgotten_listed(&config).len(), 2);
+    assert_eq!(
+        crate::memory_keep::handle_kept_op(
+            &config,
+            &KeptOp::Forget {
+                id: format!("user/{parking}")
+            }
+        ),
+        KeptResult::Forgotten
+    );
+    assert_eq!(words(&config), [CAT]);
+    let left: Vec<String> = forgotten_listed(&config)
+        .into_iter()
+        .map(|forgotten| forgotten.content)
+        .collect();
+    assert_eq!(left, [CAT]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Every memory kept to be restored is listed, however long its words:
 /// each cut to its share of one answer.
 #[test]

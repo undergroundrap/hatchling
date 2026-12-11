@@ -59,6 +59,18 @@ fn past_its_ttl(item: &MemoryItem, now_secs: u64) -> bool {
 /// owner made can't be overwritten by the memory loop's.
 static CHANGING: Mutex<()> = Mutex::new(());
 
+/// Whether the item `id` in `space` is gone though `backing` failed to
+/// remove it with `error`: a backing may fail after it's taken out, as one
+/// that keeps a list of its ids does when that list can't be written.
+/// Read again under [`CHANGING`]; one that can't be read isn't said gone.
+fn gone_after(backing: &dyn Backing, space: &Space, id: &MemoryId, error: &Error) -> bool {
+    let gone = matches!(backing.get(space, id), Ok(None));
+    if gone {
+        tracing::error!(%error, memory_id = %id, "a memory was removed, with an error after");
+    }
+    gone
+}
+
 /// The version of the recall index a space keeps. Version 2 gives the
 /// words of an entry without the characters the owner wouldn't see, and
 /// measures what a run is given of them so; an index of version 1, a bare
@@ -684,7 +696,9 @@ impl MemoryStore {
     }
 
     /// Removes the item under `id` in the principal-bound scope.
-    /// Idempotent: removing a missing item reports `Ok(false)`.
+    /// Idempotent: removing a missing item reports `Ok(false)`. One the
+    /// backing failed on after taking it out is removed all the same, and
+    /// out of the index.
     ///
     /// # Errors
     ///
@@ -697,7 +711,11 @@ impl MemoryStore {
     ) -> Result<bool, Error> {
         let space = Self::space(principal, scope);
         let _changing = changing();
-        let removed = self.backing.remove(&space, id)?;
+        let removed = match self.backing.remove(&space, id) {
+            Ok(removed) => removed,
+            Err(error) if gone_after(self.backing.as_ref(), &space, id, &error) => true,
+            Err(error) => return Err(error),
+        };
         if removed {
             self.reindex(&space, id, None)?;
         }
@@ -709,7 +727,8 @@ impl MemoryStore {
 
     /// Removes `as_read` from its `scope` bound to `principal` if it's
     /// still as read, compared and removed in one step (#795): one
-    /// rewritten since, as a correction does, is left as it is.
+    /// rewritten since, as a correction does, is left as it is. One the
+    /// backing failed on after taking it out is removed all the same.
     ///
     /// # Errors
     ///
@@ -740,6 +759,9 @@ impl MemoryStore {
                 Ok(Rewrite::Done)
             }
             Ok(false) => Ok(Rewrite::Gone),
+            Err(error) if gone_after(self.backing.as_ref(), &space, id, &error) => {
+                Ok(Rewrite::Done)
+            }
             Err(error) => {
                 if let Err(index) = self.reindex(&space, id, Some(RecallEntry::of(&item))) {
                     tracing::error!(error = %index, memory_id = %id, "a memory not removed is out of the recall index");
@@ -905,6 +927,10 @@ mod tests {
         items: Mutex<Kept>,
         index: Mutex<std::collections::BTreeMap<Vec<String>, Vec<u8>>>,
         counts: std::sync::Arc<Counts>,
+        /// Fails each remove after taking the item out.
+        torn: std::sync::atomic::AtomicBool,
+        /// Fails each remove before taking anything out.
+        refusing: std::sync::atomic::AtomicBool,
     }
 
     impl Backing for Counted {
@@ -929,12 +955,23 @@ mod tests {
         }
 
         fn remove(&self, space: &Space, id: &MemoryId) -> Result<bool, Error> {
-            Ok(self
+            if self.refusing.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(Error::Io {
+                    source: std::io::Error::other("refused"),
+                });
+            }
+            let removed = self
                 .items
                 .lock()
                 .unwrap()
                 .remove(&(space.segments().to_vec(), id.to_string()))
-                .is_some())
+                .is_some();
+            if self.torn.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(Error::Io {
+                    source: std::io::Error::other("torn"),
+                });
+            }
+            Ok(removed)
         }
 
         fn ids(&self, space: &Space) -> Result<Vec<MemoryId>, Error> {
@@ -987,6 +1024,124 @@ mod tests {
             counts.item_reads.swap(0, SeqCst),
             counts.index_reads.swap(0, SeqCst),
         )
+    }
+
+    /// A backing that fails after taking an item out: the item is removed
+    /// all the same, by either remove, and the index names it no more.
+    #[test]
+    fn an_item_the_backing_failed_on_after_taking_it_out_is_removed() {
+        let root = test_root("torn");
+        let backing = Counted::default();
+        backing
+            .torn
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let store = MemoryStore::with_backing(&root, Box::new(backing)).unwrap();
+        let p = principal(7, "sess-torn");
+        let recall = Tag::from_str("recall").unwrap();
+        for raw in ["kept-a", "kept-b"] {
+            store
+                .keep(
+                    &p,
+                    &MemoryScope::User,
+                    &MemoryId::from_str(raw).unwrap(),
+                    raw,
+                    std::slice::from_ref(&recall),
+                    KeptRecord::agent_words(None, None, None, 1),
+                )
+                .unwrap();
+        }
+        assert!(
+            store
+                .remove(
+                    &p,
+                    &MemoryScope::User,
+                    &MemoryId::from_str("kept-a").unwrap()
+                )
+                .unwrap()
+        );
+        let b = store
+            .recall(
+                &p,
+                &MemoryScope::User,
+                &MemoryId::from_str("kept-b").unwrap(),
+                5,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            store.remove_as_read(&p, &MemoryScope::User, &b).unwrap(),
+            Rewrite::Done
+        );
+        let recalled = store
+            .recall_budgeted(
+                &p,
+                &[MemoryScope::User],
+                &recall,
+                5,
+                &RecallAsk {
+                    query: &[],
+                    only: None,
+                    index_bytes: 3 * 1024,
+                    full_bytes: 5 * 1024,
+                },
+            )
+            .unwrap();
+        assert!(recalled.index.is_empty(), "{:?}", recalled.index);
+        assert!(recalled.items.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A backing that fails before taking an item out: neither remove says
+    /// it's removed, and it's kept, and named in the index, as it was.
+    #[test]
+    fn an_item_the_backing_failed_on_before_taking_it_out_is_kept() {
+        let root = test_root("refusing");
+        let backing = Counted::default();
+        backing
+            .refusing
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let store = MemoryStore::with_backing(&root, Box::new(backing)).unwrap();
+        let p = principal(7, "sess-refusing");
+        let recall = Tag::from_str("recall").unwrap();
+        let id = MemoryId::from_str("kept-a").unwrap();
+        store
+            .keep(
+                &p,
+                &MemoryScope::User,
+                &id,
+                "kept-a",
+                std::slice::from_ref(&recall),
+                KeptRecord::agent_words(None, None, None, 1),
+            )
+            .unwrap();
+        assert!(store.remove(&p, &MemoryScope::User, &id).is_err());
+        let item = store
+            .recall(&p, &MemoryScope::User, &id, 5)
+            .unwrap()
+            .unwrap();
+        assert!(store.remove_as_read(&p, &MemoryScope::User, &item).is_err());
+        let recalled = store
+            .recall_budgeted(
+                &p,
+                &[MemoryScope::User],
+                &recall,
+                5,
+                &RecallAsk {
+                    query: &[],
+                    only: None,
+                    index_bytes: 3 * 1024,
+                    full_bytes: 5 * 1024,
+                },
+            )
+            .unwrap();
+        assert_eq!(recalled.index.len(), 1, "still named in the index");
+        assert!(
+            store
+                .recall(&p, &MemoryScope::User, &id, 5)
+                .unwrap()
+                .is_some()
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// With 500 items kept, a budgeted recall reads the index once and then
