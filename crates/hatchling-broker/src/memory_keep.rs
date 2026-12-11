@@ -1362,6 +1362,9 @@ pub fn handle_kept_op(config: &Config, op: &KeptOp) -> KeptResult {
                     if let Some(said) = said {
                         crate::memory_refused::refuse_logged(&config.scheduler.owners(), &said);
                     }
+                    if scope == MemoryScope::User {
+                        crate::memory_forget::turned_logged(&config.memory.root, &id);
+                    }
                     KeptResult::Forgotten
                 }
                 Ok(false) => KeptResult::NotFound,

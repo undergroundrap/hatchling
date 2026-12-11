@@ -1415,3 +1415,257 @@ fn a_second_forget_of_one_memory_leaves_the_first_ones_copy() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A forget that waited while its memory was forgotten and restored some
+/// other way (#1147) forgets nothing when it's approved, and the owner is
+/// told why. Asked again, the one that waited is marked stale, no longer
+/// counted as waiting, and a new one waits, which forgets it.
+#[test]
+fn a_forget_that_waited_through_a_restore_forgets_nothing() {
+    let (config, dir, bus) = broker("turned", "Please forget my parking spot.");
+    let key = MasterKey::generate().unwrap();
+    let parking = keep(&config, &key, PARKING);
+    let cell = "run-forget-turned";
+    crate::conversation_taint::began(cell, false, false);
+    let given = given(&config);
+    let ask = || {
+        forget_asked(
+            &config,
+            Some(&key),
+            (cell, false),
+            &parking,
+            &in_background(),
+            &given,
+        )
+    };
+    let forget_and_restore = || {
+        let (principal, store) = store_of(&config);
+        let item = kept(&config).into_iter().next().unwrap();
+        assert!(matches!(
+            forget_now(&config, Some(&key), (&store, &principal), &item, now_secs()),
+            Ok(Forgot::Done)
+        ));
+        let listed = forgotten_listed(&config);
+        assert_eq!(
+            crate::memory_keep::handle_kept_op(
+                &config,
+                &KeptOp::Restore {
+                    id: listed.first().unwrap().id.clone()
+                }
+            ),
+            KeptResult::Restored
+        );
+        assert_eq!(words(&config), [PARKING]);
+        // A forget asked in the same millisecond counts as from before.
+        std::thread::sleep(std::time::Duration::from_millis(3));
+    };
+    // A correction of it waits too: it isn't a forget, so it stays.
+    let target = format!("memory:{parking}");
+    let queued = crate::review_queue::propose(
+        &config.scheduler.owners(),
+        &key,
+        &crate::review_queue::Proposal {
+            proposed_by: "memory",
+            kind: ReviewKind::Remember,
+            target: Some(&target),
+            change: "Their parking spot is C2.",
+            why: "a correction",
+            evidence: &[String::from("chat:main")],
+        },
+        hatchling_scheduler::Timestamp::now(),
+    );
+    assert!(
+        matches!(queued, Ok(crate::review_queue::Proposed::Queued(_))),
+        "{queued:?}"
+    );
+    assert_eq!(ask(), MemoryResult::Proposed);
+    let first: Vec<ReviewItem> = review(&config, &key)
+        .into_iter()
+        .filter(|item| item.kind == ReviewKind::Forget)
+        .collect();
+    assert_eq!(first.len(), 1);
+    forget_and_restore();
+    decide(&config, &key, first.first().unwrap(), true);
+    assert_eq!(words(&config), [PARKING], "not forgotten again");
+    let said = told(&bus);
+    assert!(
+        said.iter()
+            .any(|said| said.contains("forgotten or restored since you were asked")),
+        "{said:?}"
+    );
+    assert_eq!(ask(), MemoryResult::Proposed);
+    let second = review(&config, &key)
+        .into_iter()
+        .find(|item| item.kind == ReviewKind::Forget && item.state == ReviewState::Waiting)
+        .unwrap();
+    forget_and_restore();
+    assert_eq!(ask(), MemoryResult::Proposed);
+    let items = review(&config, &key);
+    let stale = items
+        .iter()
+        .find(|item| item.item_id == second.item_id)
+        .unwrap();
+    assert_eq!(stale.state, ReviewState::Stale);
+    let correction = items
+        .iter()
+        .find(|item| item.kind == ReviewKind::Remember)
+        .unwrap();
+    assert_eq!(correction.state, ReviewState::Waiting, "not a forget");
+    let waiting: Vec<&ReviewItem> = items
+        .iter()
+        .filter(|item| item.kind == ReviewKind::Forget && item.state == ReviewState::Waiting)
+        .collect();
+    assert_eq!(waiting.len(), 1, "asked anew");
+    decide(&config, &key, waiting.first().unwrap(), true);
+    assert!(words(&config).is_empty(), "approved since, it's forgotten");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A memory forgotten in the chat, or for good on the Memory page, stales
+/// a forget of it that waited (#1147): the next forget asked marks it so,
+/// and it no longer counts as waiting.
+#[test]
+fn a_forget_that_waited_on_a_memory_forgotten_since_is_stale() {
+    let (config, dir, _bus) = broker("turned-gone", "Please forget my parking spot.");
+    let key = MasterKey::generate().unwrap();
+    let parking = keep(&config, &key, PARKING);
+    let cat = keep(&config, &key, CAT);
+    let bike = keep(&config, &key, "Their bike is blue.");
+    let cell = "run-forget-turned-gone";
+    crate::conversation_taint::began(cell, false, false);
+    let given = given(&config);
+    let ask = |id: &str| {
+        forget_asked(
+            &config,
+            Some(&key),
+            (cell, false),
+            id,
+            &in_background(),
+            &given,
+        )
+    };
+    assert_eq!(ask(&parking), MemoryResult::Proposed);
+    assert_eq!(ask(&cat), MemoryResult::Proposed);
+    std::thread::sleep(std::time::Duration::from_millis(3));
+    let (principal, store) = store_of(&config);
+    let read = kept(&config)
+        .into_iter()
+        .find(|item| item.content == PARKING)
+        .unwrap();
+    assert!(matches!(
+        forget_now(&config, Some(&key), (&store, &principal), &read, now_secs()),
+        Ok(Forgot::Done)
+    ));
+    assert_eq!(
+        crate::memory_keep::handle_kept_op(
+            &config,
+            &KeptOp::Forget {
+                id: format!("user/{cat}")
+            }
+        ),
+        KeptResult::Forgotten
+    );
+    assert_eq!(ask(&bike), MemoryResult::Proposed);
+    let items = review(&config, &key);
+    let state_of = |id: &str| {
+        let target = format!("memory:{id}");
+        items
+            .iter()
+            .find(|item| {
+                item.kind == ReviewKind::Forget && item.target.as_deref() == Some(target.as_str())
+            })
+            .unwrap()
+            .state
+    };
+    assert_eq!(
+        state_of(&parking),
+        ReviewState::Stale,
+        "forgotten in the chat"
+    );
+    assert_eq!(state_of(&cat), ReviewState::Stale, "forgotten for good");
+    assert_eq!(state_of(&bike), ReviewState::Waiting);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A memory turned in the same millisecond as a forget of it was asked
+/// counts as turned since (#1147): approving it forgets nothing, and it's
+/// marked stale, while one turned a millisecond before isn't. One marked
+/// no longer counts toward the forgets that may wait at once.
+#[test]
+fn a_memory_turned_as_its_forget_was_asked_stales_it_and_frees_its_place() {
+    let (config, dir, _bus) = broker("turned-tie", "Please forget my parking spot.");
+    let key = MasterKey::generate().unwrap();
+    let max = MAX_WAITING_FORGETS;
+    let ids: Vec<String> = (0..=max)
+        .map(|n| {
+            keep(
+                &config,
+                &key,
+                &format!("Their shelf number {n} holds old books."),
+            )
+        })
+        .collect();
+    let cell = "run-forget-turned-tie";
+    crate::conversation_taint::began(cell, false, false);
+    let given = given(&config);
+    let ask = |id: &str| {
+        forget_asked(
+            &config,
+            Some(&key),
+            (cell, false),
+            id,
+            &in_background(),
+            &given,
+        )
+    };
+    for id in ids.iter().take(max) {
+        assert_eq!(ask(id), MemoryResult::Proposed);
+    }
+    let last = ids.last().unwrap();
+    assert_ne!(ask(last), MemoryResult::Proposed, "as many wait as may");
+    let item_of = |id: &str| {
+        let target = format!("memory:{id}");
+        review(&config, &key)
+            .into_iter()
+            .find(|item| item.target.as_deref() == Some(target.as_str()))
+            .unwrap()
+    };
+    let root = &config.memory.root;
+    let (tie, before) = (ids.first().unwrap(), ids.get(1).unwrap());
+    let tied = item_of(tie);
+    let at = proposed_ms(&tied);
+    crate::memory_sealed::note_turned(root, &tie.parse().unwrap(), at).unwrap();
+    let earlier = proposed_ms(&item_of(before)) - 1;
+    crate::memory_sealed::note_turned(root, &before.parse().unwrap(), earlier).unwrap();
+    // Approved at the very millisecond it was asked: forgets nothing.
+    let (principal, store) = store_of(&config);
+    let read = kept(&config)
+        .into_iter()
+        .find(|item| item.id.as_str() == tie.as_str())
+        .unwrap();
+    assert!(matches!(
+        forget_now_since(
+            &config,
+            Some(&key),
+            (&store, &principal),
+            &read,
+            (now_secs(), Some(at))
+        ),
+        Ok(Forgot::Turned)
+    ));
+    assert_eq!(ask(last), MemoryResult::Proposed, "its place is free");
+    assert_eq!(item_of(tie).state, ReviewState::Stale);
+    assert_eq!(item_of(before).state, ReviewState::Waiting);
+    assert_eq!(item_of(last).state, ReviewState::Waiting);
+    assert!(matches!(
+        forget_now_since(
+            &config,
+            Some(&key),
+            (&store, &principal),
+            &read,
+            (now_secs(), Some(at + 1))
+        ),
+        Ok(Forgot::Done)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -453,6 +453,30 @@ fn record_rejected(vault: &SealedVault<'_>, id: &str, content: &str) -> Result<(
     write_json(vault, FORGETS_REJECTED, &all)
 }
 
+/// Marks the item `id` stale when it waits (#1147): what it would change
+/// changed since it was proposed, so approving it does nothing. One
+/// decided already, or gone, is left as it is.
+///
+/// # Errors
+///
+/// When the store can't be opened, read or written.
+pub fn mark_stale(
+    scheduler: &SchedulerConfig,
+    key: &dyn OpensStores,
+    id: &str,
+) -> Result<(), Error> {
+    let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+    let vault = vault(scheduler, key)?;
+    let Some(mut item) = read_json::<ReviewItem>(&vault, &entry(id))? else {
+        return Ok(());
+    };
+    if item.state != ReviewState::Waiting {
+        return Ok(());
+    }
+    item.state = ReviewState::Stale;
+    write_json(&vault, &entry(id), &item)
+}
+
 /// Whether the owner rejected forgetting the memory `id` while its words
 /// were `content` (#1144).
 ///
