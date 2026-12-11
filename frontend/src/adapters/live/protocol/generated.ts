@@ -4,7 +4,7 @@
 /** The frontend protocol version this build speaks. */
 export const UI_SCHEMA_VERSION = 42;
 /** The broker session protocol version the schema was generated at. */
-export const SESSION_PROTOCOL_VERSION = 43;
+export const SESSION_PROTOCOL_VERSION = 44;
 /** The mismatch sentence when this frontend is the newer side. */
 export const INCOMPATIBLE_FRONTEND_NEWER = 'frontend v{frontend} needs broker ≥ v{frontend}; broker is v{backend} — restart the broker to update';
 /** The mismatch sentence when the backend is the newer side. */
@@ -2835,6 +2835,13 @@ export type MemoryResult = {
      */
     readonly left_out: number;
     readonly result: 'recalled';
+    /**
+     * What the memories the index had no room for are about (v44,
+     * #1108), each JSON-encoded `{"words", "count"}`: the words their
+     * lines begin with, and how many begin with them, the most first,
+     * as many as fit the index's room.
+     */
+    readonly subjects_json: readonly (string)[];
     /**
      * The corrections of what's given that wait for the owner's
      * approval (v41, WO-068), each JSON-encoded: the memory it would

@@ -593,6 +593,7 @@ impl MemoryStore {
             index,
             items,
             left_out: chosen.left_out,
+            subjects: chosen.subjects,
         })
     }
 

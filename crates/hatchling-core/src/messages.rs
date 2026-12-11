@@ -352,6 +352,11 @@ pub enum MemoryResult {
         /// replace, and its words only when they came from the owner's own
         /// chat.
         waiting_json: Vec<String>,
+        /// What the memories the index had no room for are about (v44,
+        /// #1108), each JSON-encoded `{"words", "count"}`: the words their
+        /// lines begin with, and how many begin with them, the most first,
+        /// as many as fit the index's room.
+        subjects_json: Vec<String>,
     },
     /// No item is stored under the id.
     #[serde(rename = "not-found")]
@@ -5775,7 +5780,7 @@ mod room_tests {
             serde_json::from_str::<SessionResponse>(&json).unwrap(),
             none
         );
-        assert_eq!(crate::PROTOCOL_VERSION, 43);
+        assert_eq!(crate::PROTOCOL_VERSION, 44);
     }
 
     /// A write, an edit and what they come to go as the protocol document
@@ -5880,7 +5885,7 @@ mod room_tests {
             },
             r#"{"kind":"room","result":"no-change","reason":"the Room has no such file"}"#,
         );
-        assert_eq!(crate::PROTOCOL_VERSION, 43);
+        assert_eq!(crate::PROTOCOL_VERSION, 44);
     }
 
     /// A hand-over and its results go on the wire as written, and a field
@@ -5959,7 +5964,7 @@ mod room_tests {
         assert!(
             serde_json::from_str::<LeftOut>(r#"{"links":0,"mounts":0,"others":0,"x":1}"#).is_err()
         );
-        assert_eq!(crate::PROTOCOL_VERSION, 43);
+        assert_eq!(crate::PROTOCOL_VERSION, 44);
     }
 
     /// A suggested idea says what it needs and the goal it comes from
@@ -6018,7 +6023,7 @@ mod room_tests {
         ] {
             assert!(asked(&format!("{start}{rest}")).is_err(), "{why}");
         }
-        assert_eq!(crate::PROTOCOL_VERSION, 43);
+        assert_eq!(crate::PROTOCOL_VERSION, 44);
     }
 
     /// v40 (WO-057): a proposal kept at once is answered `kept`, with the
@@ -6032,7 +6037,7 @@ mod room_tests {
         assert_eq!(json, r#"{"result":"kept","id":"kept-0a1b"}"#);
         assert_eq!(serde_json::from_str::<MemoryResult>(&json).unwrap(), kept);
         assert!(serde_json::from_str::<MemoryResult>(r#"{"result":"kept"}"#).is_err());
-        assert_eq!(crate::PROTOCOL_VERSION, 43);
+        assert_eq!(crate::PROTOCOL_VERSION, 44);
     }
 
     /// v41 (WO-068): a recall says which of what it gives has a correction
@@ -6044,11 +6049,12 @@ mod room_tests {
             items_json: Vec::new(),
             left_out: 0,
             waiting_json: vec![String::from(r#"{"id":"kept-0a1b"}"#)],
+            subjects_json: Vec::new(),
         };
         let json = serde_json::to_string(&recalled).unwrap();
         assert_eq!(
             json,
-            r#"{"result":"recalled","index_json":[],"items_json":[],"left_out":0,"waiting_json":["{\"id\":\"kept-0a1b\"}"]}"#
+            r#"{"result":"recalled","index_json":[],"items_json":[],"left_out":0,"waiting_json":["{\"id\":\"kept-0a1b\"}"],"subjects_json":[]}"#
         );
         assert_eq!(
             serde_json::from_str::<MemoryResult>(&json).unwrap(),
@@ -6060,7 +6066,7 @@ mod room_tests {
             )
             .is_err()
         );
-        assert_eq!(crate::PROTOCOL_VERSION, 43);
+        assert_eq!(crate::PROTOCOL_VERSION, 44);
     }
 
     /// v42 (WO-068): a run asks to forget a memory by its id, and hears
@@ -6081,6 +6087,6 @@ mod room_tests {
             serde_json::from_str::<MemoryResult>(&json).unwrap(),
             MemoryResult::Forgotten
         );
-        assert_eq!(crate::PROTOCOL_VERSION, 43);
+        assert_eq!(crate::PROTOCOL_VERSION, 44);
     }
 }

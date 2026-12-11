@@ -29,6 +29,23 @@ pub const MAX_DESCRIBED_TERMS: usize = MAX_TERMS / 4;
 /// The longest a memory's description is, in bytes (#1107).
 pub const MAX_DESCRIPTION_BYTES: usize = 160;
 
+/// The most words a [`Subject`] has (#1108).
+pub const SUBJECT_WORDS: usize = 2;
+
+/// The most characters of each of a [`Subject`]'s words: a word is cut
+/// there, so no one word takes the room of many subjects.
+pub const MAX_SUBJECT_WORD_CHARS: usize = 24;
+
+/// When an index can't list every memory, the share of its room that names
+/// what those it leaves out are about (#1108): one part in this many.
+pub const SUBJECTS_SHARE: usize = 6;
+
+/// Words a memory's line begins with that don't say what it's about: who
+/// it's for, and how a description is asked.
+const NOT_SUBJECTS: [&str; 10] = [
+    "owner", "owners", "user", "users", "what", "where", "when", "which", "who", "how",
+];
+
 /// Words too common to tell items apart.
 const STOP_WORDS: [&str; 30] = [
     "the", "and", "for", "are", "with", "that", "this", "they", "their", "them", "was", "were",
@@ -423,6 +440,8 @@ pub struct Recalled {
     pub items: Vec<MemoryItem>,
     /// How many recalled items the index had no room for.
     pub left_out: usize,
+    /// What those it had no room for are about, as many as fit (#1108).
+    pub subjects: Vec<Subject>,
     /// The corrections of what's given that wait for the owner's approval
     /// (WO-068), as the broker found them.
     pub waiting: Vec<WaitingCorrection>,
@@ -444,14 +463,100 @@ pub struct WaitingCorrection {
     pub words: Option<String>,
 }
 
+/// What some of the memories an index had no room for are about (#1108):
+/// the words their lines begin with, and how many begin with them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Subject {
+    /// The first words of their lines, lowercase.
+    pub words: String,
+    /// How many of them begin with those words.
+    pub count: usize,
+}
+
+/// What `entry` is about, lowercase: the first [`SUBJECT_WORDS`] words of
+/// its line that say something.
+///
+/// Its line is the agent's description of it, or else its first words,
+/// without hidden characters. Numbers, and words too common to say, aren't
+/// counted. None when it has none.
+#[must_use]
+pub fn subject_of(entry: &RecallEntry) -> Option<String> {
+    let line = unhidden(entry.description.as_deref().unwrap_or(&entry.title));
+    let words: Vec<String> = line
+        .split(|c: char| !c.is_alphanumeric())
+        .map(str::to_lowercase)
+        .filter(|word| {
+            word.chars().count() >= 3
+                && !word.chars().all(char::is_numeric)
+                && !STOP_WORDS.contains(&word.as_str())
+                && !NOT_SUBJECTS.contains(&word.as_str())
+        })
+        .take(SUBJECT_WORDS)
+        .map(|word| word.chars().take(MAX_SUBJECT_WORD_CHARS).collect())
+        .collect();
+    (!words.is_empty()).then(|| words.join(" "))
+}
+
+/// The subjects of `left`, those an index had no room for, in the order
+/// they're named ([`subject_of`]).
+///
+/// What the index's own lines don't already show comes first, then what
+/// does. Of each, those with a memory of the owner's (approved, or kept from
+/// what they said) come before a run's alone, then by their best-ranked
+/// memory. How many memories a subject has doesn't order it, so a run can't
+/// put one first by keeping many.
+fn subjects_of<'e>(
+    left: impl Iterator<Item = &'e RecallEntry>,
+    shown: &std::collections::HashSet<String>,
+) -> Vec<Subject> {
+    // Each subject, and whether it has a memory of the owner's.
+    let mut subjects: Vec<(Subject, bool)> = Vec::new();
+    let mut at: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for entry in left {
+        let Some(words) = subject_of(entry) else {
+            continue;
+        };
+        let owners = entry.approved || entry.automatic;
+        if let Some(&position) = at.get(&words) {
+            if let Some((subject, of_owner)) = subjects.get_mut(position) {
+                subject.count += 1;
+                *of_owner |= owners;
+            }
+        } else {
+            at.insert(words.clone(), subjects.len());
+            subjects.push((Subject { words, count: 1 }, owners));
+        }
+    }
+    subjects.sort_by_key(|(subject, of_owner)| (shown.contains(&subject.words), !of_owner));
+    subjects.into_iter().map(|(subject, _)| subject).collect()
+}
+
+/// Of `subjects`, in order, each that fits what's left of `room`: one that
+/// doesn't is skipped for those after it.
+fn fitting(subjects: Vec<Subject>, mut room: usize) -> Vec<Subject> {
+    subjects
+        .into_iter()
+        .filter(|subject| {
+            room.checked_sub(crate::prompt::subject_bytes(subject))
+                .map(|after| room = after)
+                .is_some()
+        })
+        .collect()
+}
+
 /// Chooses, from `entries`, what a run is given: the index within
 /// `index_bytes`, and the items to give whole within `full_bytes`.
 ///
 /// Guidance comes first, then the best match for `query` ([`scores`]),
 /// then the most recently changed, then by id. The index lists as many
-/// entries as fit; the whole items are those whose words fit what's left of
-/// `full_bytes`, in the same order, a large one skipped for smaller ones
-/// after it.
+/// entries as fit. When that isn't all of them, it lists as many as fit in
+/// all but a [`SUBJECTS_SHARE`] of its room, and what's left names what the
+/// rest are about ([`Subject`], #1108), in [`subjects_of`]'s order, each
+/// that fits. The share is kept even when no subject fits: chosen again
+/// with less room, a recall then never lists more than it did. The whole
+/// items are those whose words fit what's left of `full_bytes`, in the same
+/// order, a large one skipped for smaller ones after it.
 #[must_use]
 pub fn choose(
     entries: &[RecallEntry],
@@ -470,24 +575,44 @@ pub fn choose(
             .then_with(|| b.updated_at_secs.cmp(&a.updated_at_secs))
             .then_with(|| a.id.as_str().cmp(b.id.as_str()))
     });
-    let mut index = Vec::new();
-    let mut used = 0;
-    let mut told = false;
-    for &(position, entry) in &ordered {
-        let described = entry.description.is_some();
-        // The first described line brings what a run is told about them.
-        let told_now = if described && !told {
-            crate::prompt::DESCRIBED_TOLD.len()
-        } else {
-            0
-        };
-        let line = crate::prompt::index_line(entry).len() + 1 + told_now;
-        if used + line > index_bytes {
-            break;
+    let listed = |room: usize| {
+        let mut index = Vec::new();
+        let mut used = 0;
+        let mut told = false;
+        for &(position, entry) in &ordered {
+            let described = entry.description.is_some();
+            // The first described line brings what a run is told about them.
+            let told_now = if described && !told {
+                crate::prompt::DESCRIBED_TOLD.len()
+            } else {
+                0
+            };
+            let line = crate::prompt::index_line(entry).len() + 1 + told_now;
+            if used + line > room {
+                break;
+            }
+            used += line;
+            told |= described;
+            index.push(position);
         }
-        used += line;
-        told |= described;
-        index.push(position);
+        (index, used)
+    };
+    let (mut index, _) = listed(index_bytes);
+    let mut subjects = Vec::new();
+    if index.len() < ordered.len() {
+        let used;
+        (index, used) = listed(index_bytes - index_bytes / SUBJECTS_SHARE);
+        let (listed_now, left) = ordered.split_at(index.len().min(ordered.len()));
+        let shown: std::collections::HashSet<String> = listed_now
+            .iter()
+            .filter_map(|&(_, entry)| subject_of(entry))
+            .collect();
+        if let Some(room) = (index_bytes - used).checked_sub(crate::prompt::SUBJECTS_TOLD_BYTES) {
+            subjects = fitting(
+                subjects_of(left.iter().map(|&(_, entry)| entry), &shown),
+                room,
+            );
+        }
     }
     let left_out = ordered.len() - index.len();
     let mut whole = Vec::new();
@@ -502,6 +627,7 @@ pub fn choose(
         index,
         whole,
         left_out,
+        subjects,
     }
 }
 
@@ -514,6 +640,8 @@ pub struct Chosen {
     pub whole: Vec<usize>,
     /// How many the index had no room for.
     pub left_out: usize,
+    /// What those it had no room for are about, as many as fit.
+    pub subjects: Vec<Subject>,
 }
 
 /// Whether `item`, read for an entry, is still to be given at `now_secs`.

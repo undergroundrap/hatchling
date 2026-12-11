@@ -15,6 +15,9 @@ use crate::Error;
 /// path; a peer speaking anything else is a protocol violation, not a
 /// negotiation.
 ///
+/// v44 says what the memories a run's recall index can't list are about
+/// (`MemoryResult::Recalled`'s `subjects_json`, #1108): the words their
+/// lines begin with, and how many begin with them.
 /// v43 lets a run describe a memory it proposes in one line
 /// (`MemoryOp::Propose`'s `description`, #1107), which its index shows in
 /// place of the first words.
@@ -136,7 +139,7 @@ use crate::Error;
 /// (`EgressOp` / `EgressResult`). v2 adds the post-handshake vault
 /// session (`VaultOp` / `VaultResult`). v1 peers fail closed at the
 /// version check, in both directions.
-pub const PROTOCOL_VERSION: u16 = 43;
+pub const PROTOCOL_VERSION: u16 = 44;
 
 /// Largest single frame accepted, in bytes. Bounds allocation against a
 /// malicious or broken peer before any heap grows.

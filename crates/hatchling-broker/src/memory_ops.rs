@@ -273,10 +273,18 @@ pub fn recall_budgeted_noting(
         tracing::warn!(%error, "when memories were given to a run wasn't noted");
     }
     noted.extend(given);
+    log_marked(&marked);
+    reply_of(recalled, &marked)
+}
+
+/// A recall's reply: what it gives, each JSON-encoded, fitted to a frame.
+fn reply_of(
+    recalled: hatchling_memory::Recalled,
+    marked: &[hatchling_memory::WaitingCorrection],
+) -> Result<MemoryResult, Error> {
     let corrupt = || Error::Memory {
         source: hatchling_memory::Error::Corrupt,
     };
-    log_marked(&marked);
     let waiting_json = marked
         .iter()
         .map(serde_json::to_string)
@@ -294,8 +302,20 @@ pub fn recall_budgeted_noting(
         .map(|item| serde_json::to_string(&item.shareable()))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| corrupt())?;
+    let subjects_json = recalled
+        .subjects
+        .iter()
+        .map(serde_json::to_string)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| corrupt())?;
     let left_out = u32::try_from(recalled.left_out).unwrap_or(u32::MAX);
-    Ok(fitted(index_json, items_json, left_out, waiting_json))
+    Ok(fitted(
+        index_json,
+        items_json,
+        left_out,
+        waiting_json,
+        subjects_json,
+    ))
 }
 
 /// The most bytes of words the corrections waiting give a run (WO-068):
@@ -354,6 +374,7 @@ fn fitted(
     mut items_json: Vec<String>,
     left_out: u32,
     waiting_json: Vec<String>,
+    subjects_json: Vec<String>,
 ) -> MemoryResult {
     let given = items_json.len();
     for _ in 0..given {
@@ -362,6 +383,7 @@ fn fitted(
             items_json: items_json.clone(),
             left_out,
             waiting_json: waiting_json.clone(),
+            subjects_json: subjects_json.clone(),
         };
         if serde_json::to_vec(&hatchling_core::SessionResponse::Memory(reply.clone()))
             .is_ok_and(|frame| frame.len() <= hatchling_core::MAX_FRAME_BYTES)
@@ -375,6 +397,7 @@ fn fitted(
         items_json,
         left_out,
         waiting_json,
+        subjects_json,
     }
 }
 
@@ -897,6 +920,59 @@ mod paging_tests {
             assert_eq!(item.record, Some(record.shareable()));
             assert!(item.approved_by_owner());
         }
+        let _ = std::fs::remove_dir_all(&config.root);
+    }
+
+    /// A recall whose index can't list every memory says what the rest are
+    /// about (#1108), and one that lists them all says nothing of them.
+    #[test]
+    fn a_recall_says_what_the_memories_it_cant_list_are_about() {
+        let config = config("subjects");
+        let (p, s) = principal();
+        let record = hatchling_memory::KeptRecord::agent_words(None, None, None, 40);
+        let store = crate::memory_sealed::open_published(&config.root).unwrap();
+        for n in 0..60 {
+            store
+                .keep(
+                    &p,
+                    &hatchling_memory::MemoryScope::User,
+                    &format!("kept-{n:02}").parse().unwrap(),
+                    &format!("Their cat Biscuit eats at {n}."),
+                    &["t".parse().unwrap()],
+                    record.clone(),
+                )
+                .unwrap();
+        }
+        let ask = |index_bytes| MemoryOp::RecallBudgeted {
+            tag: String::from("t"),
+            index_bytes,
+            full_bytes: 0,
+            query: None,
+            id: None,
+        };
+        let MemoryResult::Recalled {
+            index_json,
+            left_out,
+            subjects_json,
+            ..
+        } = handle_memory_op(&config, &ask(3072), &p, &s).unwrap()
+        else {
+            unreachable!("a recall's answer");
+        };
+        assert!(left_out > 0 && !index_json.is_empty());
+        assert_eq!(
+            subjects_json,
+            [format!(r#"{{"words":"cat biscuit","count":{left_out}}}"#)]
+        );
+        let MemoryResult::Recalled {
+            left_out,
+            subjects_json,
+            ..
+        } = handle_memory_op(&config, &ask(65_536), &p, &s).unwrap()
+        else {
+            unreachable!("a recall's answer");
+        };
+        assert_eq!((left_out, subjects_json.len()), (0, 0));
         let _ = std::fs::remove_dir_all(&config.root);
     }
 

@@ -1,6 +1,6 @@
 # Hatchling session protocol
 
-**Status:** v43 (current). This doc is the human-readable reference
+**Status:** v44 (current). This doc is the human-readable reference
 for the broker session wire protocol. The Rust types live in
 `crates/hatchling-core/src/messages.rs` (op families). The
 authoritative version history is the doc comment on
@@ -57,7 +57,7 @@ holding a secret. An owner invoking a harness themselves is only refused.
 | Vault | `VaultOp` | `VaultResult` | v2; denied here wherever a vault keeper runs, as on every install: a cell's vault ops go on its own vault channel |
 | Egress | `EgressOp` | `EgressResult` | v3 |
 | Channel | `ChannelOp` | `ChannelResult` | v4 |
-| Memory | `MemoryOp` | `MemoryResult` | v1; `Propose` v18, its kind, reasons and day v35, `absence` v36, `supersedes` v37, `RecallBudgeted` v38, its `query` and `id` v39, `Kept` v40, `Recalled`'s `waiting_json` v41, `Forget` and `Forgotten` v42, `Propose`'s `description` v43; an item's `record` (WO-048), its `kept_by` (WO-057) |
+| Memory | `MemoryOp` | `MemoryResult` | v1; `Propose` v18, its kind, reasons and day v35, `absence` v36, `supersedes` v37, `RecallBudgeted` v38, its `query` and `id` v39, `Kept` v40, `Recalled`'s `waiting_json` v41, `Forget` and `Forgotten` v42, `Propose`'s `description` v43, `Recalled`'s `subjects_json` v44; an item's `record` (WO-048), its `kept_by` (WO-057) |
 | Skill | `SkillOp` | `SkillResult` | v5 |
 | Goals | `GoalsOp` | `GoalsResult` | v6 |
 | Query | `QueryOp` | `QueryResult` | v6 |
@@ -858,3 +858,10 @@ same commit.
 - **It's kept in the item's `record`** (`description`) with the memory, and its words are among those a recall's search finds the memory by.
 - **A run's index line** gives it in place of the memory's first words, marked `described:`, on one line with the block's markers made inert. A run whose index has one is told once that a description is a run's words about the memory, not the memory's, and to rely on the memory's own words. What it's told counts against the index's room.
 - **A memory without one** keeps its first words in the index, as before: the owner's own, the memory loop's, and any whose words a correction changed.
+
+## v44 — What the memories the index can't list are about
+
+- **`MemoryResult::Recalled` gains `subjects_json`** (#1108): what the memories the recall's index had no room for are about, each JSON `{"words", "count"}`. `words` are the first two words of a memory's index line, its description or else its first words, lowercase, of three letters or more, that aren't numbers, common words, or who it's for ("owner", "user") or how a description is asked ("where", "what"), each cut at 24 characters; `count` is how many of those left out have them. Subjects the index's own lines already show come last. Of the rest, those with a memory of the owner's (approved, or kept from what they said) come before a run's alone, then by their best-ranked memory: how many memories a subject has doesn't order it, so a run can't put one first by keeping many. Empty when the index lists every memory.
+- **The index stays within its room.** When it can't list every memory, its lines take all but a sixth of the room, and what's left names each subject that fits, in order, with what the run is told of them; one that doesn't fit is skipped for those after it. The sixth is kept even when no subject fits, so a recall chosen again with less room (for corrections that wait, v41) never lists more than it did. A memory with no such words is counted, not named.
+- **The run's recalled block** says them after the index's lines, on one line, as letters and digits alone, without hidden characters: "Memories not listed, by topic (the first words of each) and how many. A memory may be kept under other words than the ones you were asked with: when what's asked isn't listed, search your memory for a topic it may be under: "lost property" 1, "warehouse bay" 143, and 6 more." `memory_search` shows the same.
+- **Why:** with hundreds kept, the agent searched only for the words it was asked with, and found nothing when the owner asked for a memory by other words ("where's my scarf?" of one kept as lost property).

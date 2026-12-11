@@ -17,6 +17,14 @@ fn item(id: &str, content: &str, updated: u64) -> MemoryItem {
     }
 }
 
+/// The least index room whose lines have `lines` bytes when some memories
+/// are left out: all but a [`SUBJECTS_SHARE`] of it (#1108).
+fn room_for(lines: usize) -> usize {
+    (lines..=lines * 2)
+        .find(|room| room - room / SUBJECTS_SHARE >= lines)
+        .unwrap()
+}
+
 #[test]
 fn a_title_is_the_first_line_cut_at_a_word() {
     assert_eq!(title_of("First line\nsecond"), "First line");
@@ -164,11 +172,12 @@ fn choosing_puts_guidance_first_then_the_newest_within_each_budget() {
         .filter_map(|&at| entries.get(at))
         .map(|entry| crate::prompt::index_line(entry).len() + 1)
         .sum();
-    let cut = choose(&entries, &[], first_two, 0);
+    // Some left out, the lines have all but a sixth of the room (#1108).
+    let cut = choose(&entries, &[], room_for(first_two), 0);
     assert_eq!(ids(&cut.index), ["kept-r", "kept-c"]);
     assert_eq!(cut.left_out, 3);
     assert!(cut.whole.is_empty());
-    let short = choose(&entries, &[], first_two - 1, 0);
+    let short = choose(&entries, &[], room_for(first_two) - 1, 0);
     assert_eq!(ids(&short.index), ["kept-r"]);
     // Whole items: a large one is skipped for smaller ones after it.
     let room = "Use metric units.".len() + "Newer fact.".len();
@@ -657,6 +666,7 @@ fn an_index_line_kept_before_is_given_without_hidden_characters() {
             index: vec![entry.clone()],
             items: Vec::new(),
             left_out: 0,
+            subjects: Vec::new(),
             waiting: Vec::new(),
         })
     };
@@ -670,4 +680,351 @@ fn an_index_line_kept_before_is_given_without_hidden_characters() {
     let block = rendered(&entry);
     assert!(!block.chars().any(hidden), "{block:?}");
     assert!(block.contains("units"), "{block}");
+}
+
+/// What a memory is about is the first two words of its line that say
+/// something: not numbers, common words, or who it's about (#1108).
+#[test]
+fn a_subject_is_the_first_words_that_say_something() {
+    let of = |content: &str| subject_of(&RecallEntry::of(&item("kept-a", content, 1)));
+    assert_eq!(
+        of("Warehouse bay 12 holds the red crates.").as_deref(),
+        Some("warehouse bay")
+    );
+    assert_eq!(
+        of("Lost property is kept in bay 190.").as_deref(),
+        Some("lost property")
+    );
+    assert_eq!(
+        of("The owner's gym locker is 875.").as_deref(),
+        Some("gym locker")
+    );
+    assert_eq!(
+        of("12 of the 40 USERS: Dentist").as_deref(),
+        Some("dentist")
+    );
+    assert_eq!(of("It's 42, on 7/12."), None);
+    assert_eq!(of("4410 opens the gate.").as_deref(), Some("opens gate"));
+    assert_eq!(of(""), None);
+    // An entry from an index kept before, its words not cleaned when kept.
+    let mut loaded = RecallEntry::of(&item("kept-a", "Spare keys.", 1));
+    loaded.title = String::from("Lo\u{200b}st prop\u{3164}erty, bay 3");
+    assert_eq!(subject_of(&loaded).as_deref(), Some("lost property"));
+    // Hidden characters are no part of a word, nor split one.
+    assert_eq!(
+        of("Lo\u{200b}st prop\u{3164}erty, bay 3").as_deref(),
+        Some("lost property")
+    );
+    // The agent's description says it, when there is one.
+    let mut described = item("kept-a", "Bay 4: spare keys.", 1);
+    described.record = Some(KeptRecord {
+        description: Some(String::from("Where the spare keys are kept")),
+        ..KeptRecord::agent_words(None, None, None, 1)
+    });
+    assert_eq!(
+        subject_of(&RecallEntry::of(&described)).as_deref(),
+        Some("spare keys")
+    );
+}
+
+/// The Recall job's memories (#1108): 144 bays the owner's message shares a
+/// word with, and lost property's, which it doesn't.
+fn warehouse() -> Vec<RecallEntry> {
+    let mut entries: Vec<RecallEntry> = (1..=144_u64)
+        .map(|bay| {
+            item(
+                &format!("kept-{bay:03}"),
+                &format!(
+                    "Warehouse bay {bay} holds the blue crates, stacked three high on pallets, counted and \
+                     labelled at Monday's stock check."
+                ),
+                bay,
+            )
+        })
+        .map(|kept| RecallEntry::of(&kept))
+        .collect();
+    entries.insert(
+        70,
+        RecallEntry::of(&item(
+            "kept-lost",
+            "Lost property is kept in bay 190: anything found on floors or handed in by staff, on \
+             shelves by our office door, until someone comes back and claims it.",
+            200,
+        )),
+    );
+    entries
+}
+
+/// An index that can't list every memory says what the rest are about, so
+/// a run can search for one it doesn't know the name of (#1108); within
+/// its room, the lines and the subjects together.
+#[test]
+fn an_index_that_cant_list_them_all_says_what_the_rest_are_about() {
+    let entries = warehouse();
+    let asked = query_terms("I left my scarf at the warehouse yesterday. Where would it be?");
+    let chosen = choose(&entries, &asked, 3072, 0);
+    assert_eq!(chosen.left_out, entries.len() - chosen.index.len());
+    assert!(chosen.left_out > 0);
+    assert!(
+        !chosen
+            .index
+            .iter()
+            .filter_map(|&at| entries.get(at))
+            .any(|entry| entry.id.as_str() == "kept-lost")
+    );
+    // What the listed lines don't show comes first.
+    assert_eq!(
+        chosen.subjects,
+        [
+            Subject {
+                words: String::from("lost property"),
+                count: 1
+            },
+            Subject {
+                words: String::from("warehouse bay"),
+                count: chosen.left_out - 1
+            },
+        ]
+    );
+    // As a run is given it: the index's lines and the subjects' line
+    // within the index's room, measured on what's rendered.
+    let rendered = crate::prompt::render_recalled(&Recalled {
+        index: chosen
+            .index
+            .iter()
+            .filter_map(|&at| entries.get(at).cloned())
+            .collect(),
+        left_out: chosen.left_out,
+        subjects: chosen.subjects.clone(),
+        ..Recalled::default()
+    });
+    let given: usize = rendered
+        .lines()
+        .filter(|line| line.starts_with("- id ") || line.starts_with("Memories not listed"))
+        .map(|line| line.len() + 1)
+        .sum();
+    assert!(given <= 3072, "{given}\n{rendered}");
+    assert!(
+        rendered.contains("\"lost property\" 1, \"warehouse bay\""),
+        "{rendered}"
+    );
+    let lines: usize = chosen
+        .index
+        .iter()
+        .filter_map(|&at| entries.get(at))
+        .map(|entry| crate::prompt::index_line(entry).len() + 1)
+        .sum();
+    assert!(lines <= 3072 - 3072 / SUBJECTS_SHARE, "{lines}");
+    let named: usize = chosen
+        .subjects
+        .iter()
+        .map(crate::prompt::subject_bytes)
+        .sum();
+    assert!(lines + crate::prompt::SUBJECTS_TOLD_BYTES + named <= 3072);
+    // All listed, nothing's said of the rest, and the lines have it all.
+    let all = choose(&entries, &asked, 1_000_000, 0);
+    assert_eq!((all.left_out, all.subjects.len()), (0, 0));
+    assert_eq!(all.index.len(), entries.len());
+}
+
+/// The subjects the listed lines don't show come first, then by their
+/// best-ranked memory; a memory without words is counted, not named, and
+/// none is named when the room has none for them (#1108).
+#[test]
+fn the_subjects_named_are_the_most_first_and_as_many_as_fit() {
+    let kept =
+        |id: String, content: &str, updated: u64| RecallEntry::of(&item(&id, content, updated));
+    let mut entries: Vec<RecallEntry> = (0..60_u64)
+        .map(|n| {
+            kept(
+                format!("kept-p{n:02}"),
+                &format!("Parking note {n}: level {n}."),
+                100 + n,
+            )
+        })
+        .collect();
+    for (n, (content, updated)) in [
+        ("Dentist appointment on Friday.", 9),
+        ("Spare keys under the mat.", 8),
+        ("Dentist appointment moved to Monday.", 7),
+        ("Spare keys: also in the car.", 6),
+        ("Dentist appointment: Dr Okafor.", 5),
+        ("Bike lock code is in the drawer.", 4),
+        ("Bike lock: the blue one.", 3),
+        ("42", 1),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        entries.push(kept(format!("kept-o{n}"), content, updated));
+    }
+    let chosen = choose(&entries, &[], 3072, 0);
+    let listed_parking = chosen.index.len();
+    assert!(chosen.index.iter().all(|&at| at < 60), "{chosen:?}");
+    let subject = |words: &str, count: usize| Subject {
+        words: String::from(words),
+        count,
+    };
+    // The listed lines show parking notes: those come last. The rest by
+    // their best-ranked memory, not by how many they have.
+    assert_eq!(
+        chosen.subjects,
+        [
+            subject("dentist appointment", 3),
+            subject("spare keys", 2),
+            subject("bike lock", 2),
+            subject("parking note", 60 - listed_parking),
+        ]
+    );
+    // The memory without words is the one not named.
+    let named: usize = chosen.subjects.iter().map(|subject| subject.count).sum();
+    assert_eq!(named + 1, chosen.left_out);
+    // Room for some lines and not for what's told of the rest: no subject.
+    let first = crate::prompt::index_line(entries.get(59).unwrap()).len() + 1;
+    let small = choose(&entries, &[], room_for(first), 0);
+    assert_eq!(small.index, [59]);
+    assert!(small.subjects.is_empty(), "{small:?}");
+    assert_eq!(small.left_out, entries.len() - 1);
+}
+
+/// Of subjects not shown, the owner's come before a run's alone, however
+/// many memories a run kept under one (#1108).
+#[test]
+fn the_owners_subjects_come_before_a_runs() {
+    let kept = |id: String, content: &str, updated: u64, owners: bool| {
+        let mut entry = RecallEntry::of(&item(&id, content, updated));
+        entry.approved = owners;
+        entry
+    };
+    let mut entries: Vec<RecallEntry> = (0..60_u64)
+        .map(|n| {
+            kept(
+                format!("kept-p{n:02}"),
+                &format!("Parking note {n}."),
+                100 + n,
+                true,
+            )
+        })
+        .collect();
+    entries.extend((0..20_u64).map(|n| {
+        kept(
+            format!("kept-r{n:02}"),
+            "Read the notes file.",
+            50 - n,
+            false,
+        )
+    }));
+    entries.push(kept(
+        String::from("kept-own"),
+        "Lost property is in bay 9.",
+        1,
+        true,
+    ));
+    // A run's memory ranks first, but one of the owner's has the same words.
+    entries.push(kept(
+        String::from("kept-k1"),
+        "Spare keys under the mat.",
+        70,
+        false,
+    ));
+    entries.push(kept(
+        String::from("kept-k2"),
+        "Spare keys spare copy.",
+        2,
+        true,
+    ));
+    let mut automatic = kept(String::from("kept-auto"), "Gate code is 4410.", 0, false);
+    automatic.automatic = true;
+    entries.push(automatic);
+    let chosen = choose(&entries, &[], 3072, 0);
+    let words: Vec<&str> = chosen
+        .subjects
+        .iter()
+        .map(|subject| subject.words.as_str())
+        .collect();
+    assert_eq!(
+        words,
+        [
+            "spare keys",
+            "lost property",
+            "gate code",
+            "read notes",
+            "parking note"
+        ]
+    );
+}
+
+/// A subject that doesn't fit is skipped for the smaller ones after it,
+/// and each subject word is cut at [`MAX_SUBJECT_WORD_CHARS`] (#1108).
+#[test]
+fn a_subject_that_doesnt_fit_is_skipped_for_those_after_it() {
+    let subject = |words: &str| Subject {
+        words: words.to_owned(),
+        count: 1,
+    };
+    let long = subject(&"x".repeat(60));
+    let short = subject("gym locker");
+    let room = crate::prompt::subject_bytes(&short);
+    let only_short = vec![short.clone()];
+    assert_eq!(fitting(vec![long.clone(), short.clone()], room), only_short);
+    assert_eq!(fitting(vec![short.clone(), long.clone()], room), only_short);
+    assert!(fitting(vec![short.clone()], room - 1).is_empty());
+    let both = room + crate::prompt::subject_bytes(&long);
+    assert_eq!(
+        fitting(vec![long.clone(), short.clone()], both),
+        [long, short]
+    );
+    let of = |content: &str| subject_of(&RecallEntry::of(&item("kept-a", content, 1)));
+    assert_eq!(
+        of("Supercalifragilisticexpialidocious words.").as_deref(),
+        Some("supercalifragilisticexpi words")
+    );
+    assert_eq!(
+        of(&"\u{4e2d}".repeat(40)).map(|words| words.chars().count()),
+        Some(MAX_SUBJECT_WORD_CHARS)
+    );
+}
+
+/// With more subjects than fit, the index's lines and its subjects' line,
+/// as rendered, stay within the room, and the rest are counted (#1108).
+#[test]
+fn many_subjects_stay_within_the_index_room() {
+    let letters = |n: u64| -> String {
+        let a = u8::try_from(n / 26 % 26).unwrap_or(0);
+        let b = u8::try_from(n % 26).unwrap_or(0);
+        [char::from(b'a' + a), char::from(b'a' + b)]
+            .iter()
+            .collect()
+    };
+    let entries: Vec<RecallEntry> = (0..200_u64)
+        .map(|n| {
+            RecallEntry::of(&item(
+                &format!("kept-{n:03}"),
+                &format!("Topic{} item is noted here.", letters(n)),
+                1000 - n,
+            ))
+        })
+        .collect();
+    let chosen = choose(&entries, &[], 3072, 0);
+    assert!(!chosen.subjects.is_empty());
+    let named: usize = chosen.subjects.iter().map(|subject| subject.count).sum();
+    assert!(named < chosen.left_out, "{named} of {}", chosen.left_out);
+    let rendered = crate::prompt::render_recalled(&Recalled {
+        index: chosen
+            .index
+            .iter()
+            .filter_map(|&at| entries.get(at).cloned())
+            .collect(),
+        left_out: chosen.left_out,
+        subjects: chosen.subjects.clone(),
+        ..Recalled::default()
+    });
+    let given: usize = rendered
+        .lines()
+        .filter(|line| line.starts_with("- id ") || line.starts_with("Memories not listed"))
+        .map(|line| line.len() + 1)
+        .sum();
+    assert!(given <= 3072, "{given}\n{rendered}");
+    // Nearly all of it: the subjects fill what the lines leave.
+    assert!(given > 3072 - 3072 / SUBJECTS_SHARE, "{given}");
 }
