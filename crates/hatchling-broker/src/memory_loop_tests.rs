@@ -1708,7 +1708,9 @@ fn the_owners_that_one_names_no_memory_with_a_1_in_it() {
     assert!(!names("Please forget that one.", "They have one cat."));
     // Their asking isn't one of its terms.
     assert!(!names("Please forget that one.", "They forget birthdays."));
-    assert!(!names("Delete it.", "They delete old photos."));
+    // Two terms, so one would be half.
+    assert!(!names("Delete it.", "They delete spam."));
+    assert!(!names("Please remove that.", "They remove stains."));
     assert!(names(
         "Forget that they forget birthdays.",
         "They forget birthdays."
