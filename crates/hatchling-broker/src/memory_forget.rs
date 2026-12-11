@@ -354,30 +354,6 @@ pub fn forget_asked(
     }
 }
 
-/// The answer to a forget of `item` the owner rejected while its words
-/// were these (#1144), in the store `key` opens: none when they didn't.
-/// One that can't be told isn't asked either.
-fn rejected(
-    scheduler: &crate::SchedulerConfig,
-    key: &dyn hatchling_vault::OpensStores,
-    item: &MemoryItem,
-) -> Option<MemoryResult> {
-    match crate::review_queue::forget_rejected(scheduler, key, item.id.as_str(), &item.content) {
-        Ok(false) => None,
-        Ok(true) => {
-            tracing::info!(
-                memory_id = %item.id,
-                "a forget wasn't asked: the owner said no to it"
-            );
-            Some(unasked(REJECTED))
-        }
-        Err(error) => {
-            tracing::error!(%error, "a forget couldn't wait: the Review page doesn't read");
-            Some(unasked(COULDNT))
-        }
-    }
-}
-
 /// Puts the forget of `item` on the owner's Memory page, asked where `from`
 /// says, waiting because `waits`, in the store `key` opens.
 fn wait(
@@ -393,9 +369,6 @@ fn wait(
     };
     let scheduler = config.scheduler.owners();
     let target = format!("memory:{}", item.id);
-    if let Some(refused) = rejected(&scheduler, key, item) {
-        return refused;
-    }
     match crate::review_queue::list(&scheduler, key) {
         Ok(items) => {
             let mut waiting = items.iter().filter(|waiting| {
@@ -467,7 +440,7 @@ fn wait(
         Ok(crate::review_queue::Proposed::Refused(crate::review_queue::FORGET_REJECTED)) => {
             tracing::info!(
                 memory_id = %item.id,
-                "a forget wasn't asked: the owner said no to it as it was asked"
+                "a forget wasn't asked: the owner said no to it"
             );
             unasked(REJECTED)
         }

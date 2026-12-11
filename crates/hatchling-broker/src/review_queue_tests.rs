@@ -417,3 +417,44 @@ fn a_rejected_forget_is_refused_as_it_is_queued() {
         Proposed::Queued(_)
     ));
 }
+
+/// Only a rejected forget is recorded (#1144): an approved one, or a
+/// rejected item of another kind, isn't.
+#[test]
+fn only_a_rejected_forget_is_recorded() {
+    let (_root, scheduler) = store("forget-decided");
+    let key = MasterKey::generate().unwrap();
+    let evidence = evidence();
+    let queue = |kind: ReviewKind, id: &str| {
+        let detail = serde_json::json!({"id": id, "content": "Their cat is Biscuit."});
+        let Proposed::Queued(item) = propose_with(
+            &scheduler,
+            &key,
+            &Proposal {
+                proposed_by: "chat",
+                kind,
+                target: Some("memory:k0"),
+                change: "Their cat is Biscuit.",
+                why: "asked",
+                evidence: &evidence,
+            },
+            Some(&detail),
+            at(T0),
+        )
+        .unwrap() else {
+            unreachable!("queued");
+        };
+        item
+    };
+    let rejected =
+        |id: &str| forget_rejected(&scheduler, &key, id, "Their cat is Biscuit.").unwrap();
+    let approved = queue(ReviewKind::Forget, "k-approved");
+    decide(&scheduler, &key, &approved, true, at(T0)).unwrap();
+    assert!(!rejected("k-approved"), "approved");
+    let other = queue(ReviewKind::Replace, "k-other");
+    decide(&scheduler, &key, &other, false, at(T0)).unwrap();
+    assert!(!rejected("k-other"), "another kind");
+    let no = queue(ReviewKind::Forget, "k-no");
+    decide(&scheduler, &key, &no, false, at(T0)).unwrap();
+    assert!(rejected("k-no"));
+}
