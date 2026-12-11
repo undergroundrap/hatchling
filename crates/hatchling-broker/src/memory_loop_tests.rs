@@ -1667,3 +1667,38 @@ fn the_owner_names_a_memory_by_a_name_a_number_or_its_terms() {
     assert!(names("forget 4417", "Their locker code is 4417."));
     assert!(!names("forget 4418", "Their locker code is 4417."));
 }
+
+#[test]
+fn the_owners_that_one_names_no_memory_with_a_1_in_it() {
+    // #1156: "one" was read as the number 1, and named any memory with a
+    // standalone 1, by its number or as one of its terms.
+    for memory in [
+        "Their flat is 1 Park Road.",
+        "They take 1 sugar.",
+        "1 sugar.",
+    ] {
+        for quoted in [
+            "Please forget that one.",
+            "Forget that one please.",
+            "ONE more thing: forget it.",
+        ] {
+            assert!(!names(quoted, memory), "{quoted:?} named {memory:?}");
+        }
+    }
+    // The number said as a digit still names it, and its other words do.
+    assert!(names(
+        "Forget that they live at number 1",
+        "Their flat is 1 Park Road."
+    ));
+    assert!(names(
+        "Forget the one about Park Road.",
+        "Their flat is 1 Park Road."
+    ));
+    // Every other number word is still its value.
+    assert!(names("forget seventeen", "Their bay is 17."));
+    // A keep's support still reads "one" as 1 (#838).
+    assert!(supports(
+        "Remember that they take one sugar in their tea.",
+        "They take 1 sugar."
+    ));
+}

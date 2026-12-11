@@ -434,9 +434,19 @@ fn names_in(words: &str) -> impl Iterator<Item = &str> {
 /// naming, not stating, what a forget at their word needs where a keep
 /// needs [`supports`]. They name it when they say at least one of its
 /// numbers (by value, as [`supports`] counts them) or names, or two of its
-/// terms, or half of them (rounded up) when it has fewer.
+/// terms, or half of them (rounded up) when it has fewer. Their "one" is
+/// never the number 1 here (#1156): "forget that one" names no memory, not
+/// every memory with a 1 in it.
 pub(crate) fn names(quoted: &str, words: &str) -> bool {
-    let said: std::collections::BTreeSet<String> = words_in(quoted).map(compared).collect();
+    let said: std::collections::BTreeSet<String> = words_in(quoted)
+        .map(|word| {
+            if word.eq_ignore_ascii_case("one") {
+                word.to_lowercase()
+            } else {
+                compared(word)
+            }
+        })
+        .collect();
     let a_number = words_in(words)
         .filter(|word| !word.eq_ignore_ascii_case("one"))
         .filter_map(number)
