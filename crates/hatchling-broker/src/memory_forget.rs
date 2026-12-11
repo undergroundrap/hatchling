@@ -238,6 +238,9 @@ enum Forgot {
     Changed,
     /// As many as may be are kept to be restored: nothing is forgotten.
     Full,
+    /// It was forgotten or restored since the forget was asked (#1147):
+    /// nothing is.
+    Turned,
 }
 
 /// Held while a memory is forgotten or restored: each is two writes (kept
@@ -337,7 +340,7 @@ pub fn forget_asked(
                 MemoryResult::Forgotten
             }
             Ok(Forgot::Gone) => unasked(NONE_KEPT),
-            Ok(Forgot::Changed) => unasked(CHANGED),
+            Ok(Forgot::Changed | Forgot::Turned) => unasked(CHANGED),
             Ok(Forgot::Full) => {
                 tracing::warn!(
                     memory_id = %item.id,
@@ -352,6 +355,54 @@ pub fn forget_asked(
         },
         Some(waits) => wait(config, key, &item, from, waits),
     }
+}
+
+/// When `item` was proposed, in Unix milliseconds: the earliest there is
+/// when it doesn't read, so anything since stales it.
+fn proposed_ms(item: &ReviewItem) -> i64 {
+    item.proposed_at
+        .parse::<hatchling_scheduler::Timestamp>()
+        .map_or(i64::MIN, hatchling_scheduler::Timestamp::as_millisecond)
+}
+
+/// `items`, each forget that waits on a memory forgotten or restored since
+/// it was proposed marked stale on the Review page (#1147), so it neither
+/// counts as waiting nor forgets anything once approved: none when that
+/// can't be read or written.
+fn staled(
+    config: &Config,
+    key: &dyn hatchling_vault::OpensStores,
+    mut items: Vec<ReviewItem>,
+) -> Option<Vec<ReviewItem>> {
+    let turned = crate::memory_sealed::turned(&config.memory.root)
+        .inspect_err(|error| {
+            tracing::error!(%error, "a forget couldn't wait: when memories were forgotten doesn't read");
+        })
+        .ok()?;
+    let scheduler = config.scheduler.owners();
+    for item in &mut items {
+        let Some(id) = item
+            .target
+            .as_deref()
+            .and_then(|target| target.strip_prefix("memory:"))
+        else {
+            continue;
+        };
+        if item.kind != ReviewKind::Forget
+            || item.state != ReviewState::Waiting
+            || turned.at(id).is_none_or(|at| at < proposed_ms(item))
+        {
+            continue;
+        }
+        crate::review_queue::mark_stale(&scheduler, key, &item.item_id)
+            .inspect_err(|error| {
+                tracing::error!(%error, "a forget that waited couldn't be marked stale");
+            })
+            .ok()?;
+        tracing::info!(item = %item.item_id, "a forget that waited is stale: its memory was forgotten or restored since");
+        item.state = ReviewState::Stale;
+    }
+    Some(items)
 }
 
 /// Puts the forget of `item` on the owner's Memory page, asked where `from`
@@ -371,6 +422,9 @@ fn wait(
     let target = format!("memory:{}", item.id);
     match crate::review_queue::list(&scheduler, key) {
         Ok(items) => {
+            let Some(items) = staled(config, key, items) else {
+                return unasked(COULDNT);
+            };
             let mut waiting = items.iter().filter(|waiting| {
                 waiting.kind == ReviewKind::Forget && waiting.state == ReviewState::Waiting
             });
@@ -471,9 +525,22 @@ fn wait(
 fn forget_now(
     config: &Config,
     key: Option<&dyn hatchling_vault::OpensStores>,
-    (store, principal): (&MemoryStore, &MemoryPrincipal),
+    held: (&MemoryStore, &MemoryPrincipal),
     item: &MemoryItem,
     now: u64,
+) -> Result<Forgot, hatchling_memory::Error> {
+    forget_now_since(config, key, held, item, (now, None))
+}
+
+/// [`forget_now`], for a forget asked at `since`, Unix milliseconds, when
+/// that's given: one of a memory forgotten or restored since then forgets
+/// nothing (#1147), read under the forget lock.
+fn forget_now_since(
+    config: &Config,
+    key: Option<&dyn hatchling_vault::OpensStores>,
+    (store, principal): (&MemoryStore, &MemoryPrincipal),
+    item: &MemoryItem,
+    (now, since): (u64, Option<i64>),
 ) -> Result<Forgot, hatchling_memory::Error> {
     let root = &config.memory.root;
     let _forgetting = forgetting();
@@ -481,6 +548,12 @@ fn forget_now(
         None => return Ok(Forgot::Gone),
         Some(kept) if kept != *item => return Ok(Forgot::Changed),
         Some(_) => {}
+    }
+    if let Some(since) = since {
+        let turned = crate::memory_sealed::turned(root)?;
+        if turned.at(item.id.as_str()).is_some_and(|at| at >= since) {
+            return Ok(Forgot::Turned);
+        }
     }
     if !crate::memory_sealed::note_forgotten(root, item, now)? {
         return Ok(Forgot::Full);
@@ -494,6 +567,7 @@ fn forget_now(
     }
     match removed? {
         Rewrite::Done => {
+            turned_logged(root, &item.id);
             crate::memory_refused::refuse_logged(&config.scheduler.owners(), &item.content);
             if let Some(key) = key {
                 crate::memory_curated::mark_now(config, key);
@@ -541,8 +615,13 @@ pub fn reviewed(config: &Config, key: &dyn hatchling_vault::OpensStores, item: &
                 None => String::from(
                     "Approved, but nothing was forgotten: that memory changed or is already gone.",
                 ),
-                Some(kept) => match forget_now(config, Some(key), (&store, &principal), &kept, now)
-                {
+                Some(kept) => match forget_now_since(
+                    config,
+                    Some(key),
+                    (&store, &principal),
+                    &kept,
+                    (now, Some(proposed_ms(item))),
+                ) {
                     Ok(Forgot::Done) => {
                         tracing::info!(
                             memory_id = %kept.id,
@@ -556,6 +635,9 @@ pub fn reviewed(config: &Config, key: &dyn hatchling_vault::OpensStores, item: &
                     Ok(Forgot::Changed) => {
                         String::from("Approved, but nothing was forgotten: that memory changed.")
                     }
+                    Ok(Forgot::Turned) => String::from(
+                        "Approved, but nothing was forgotten: that memory was forgotten or restored since you were asked. Forget it from your Memory page if you still want it gone.",
+                    ),
                     Ok(Forgot::Full) => String::from(
                         "Approved, but it wasn't forgotten: as many memories the agent forgot as are kept for you to restore already are. Forget it from your Memory page instead.",
                     ),
@@ -690,8 +772,18 @@ pub fn restore(config: &Config, id: &str) -> KeptResult {
     {
         tracing::warn!(%error, "a restored memory's words are still refused");
     }
+    turned_logged(root, &id);
     tracing::info!(memory_id = %id, "a memory the agent forgot was restored");
     KeptResult::Restored
+}
+
+/// Notes that the memory `id` was forgotten or restored just now (#1147),
+/// logged when it can't be.
+pub(crate) fn turned_logged(root: &std::path::Path, id: &hatchling_memory::MemoryId) {
+    let now = hatchling_scheduler::Timestamp::now().as_millisecond();
+    if let Err(error) = crate::memory_sealed::note_turned(root, id, now) {
+        tracing::error!(%error, memory_id = %id, "a forget that waited on this memory may not show as stale");
+    }
 }
 
 #[cfg(test)]
