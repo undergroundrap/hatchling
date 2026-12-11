@@ -710,3 +710,56 @@ fn a_forgotten_list_that_cant_be_read_is_discarded_whole() {
     assert!(take_forgotten(&root, &item.id, 1400).is_err());
     assert_eq!(list_files(&root), before, "left as it is");
 }
+
+/// When memories were last forgotten or restored keeps the latest 256
+/// (#1147). One let go counts as turned at the latest time let go, and a
+/// record that doesn't read as turned when it was discarded: no forget
+/// that waited from before is let through.
+#[test]
+fn when_memories_turned_is_bounded_and_letting_one_go_never_lets_a_forget_through() {
+    let (_scratch, _key, root) = sealed("turned-bounded");
+    open_published(&root).unwrap();
+    assert_eq!(turned(&root).unwrap().at("kept-never"), None);
+    let max = i64::try_from(MAX_TURNED).unwrap();
+    for n in 0..=max {
+        note_turned(&root, &id(&format!("kept-{n}")), 1000 + n).unwrap();
+    }
+    let all = turned(&root).unwrap();
+    assert_eq!(all.at("kept-never"), Some(1000), "let go: the oldest");
+    assert_eq!(all.at("kept-0"), Some(1000));
+    assert_eq!(all.at("kept-2"), Some(1002), "kept");
+    assert_eq!(all.at(&format!("kept-{max}")), Some(1000 + max));
+    // An earlier time doesn't move a later one back.
+    note_turned(&root, &id("kept-2"), 5).unwrap();
+    assert_eq!(turned(&root).unwrap().at("kept-2"), Some(1002));
+    // One noted earlier than any is let go at once, and counts from the
+    // floor, which it doesn't lower.
+    note_turned(&root, &id("kept-late"), 7).unwrap();
+    let all = turned(&root).unwrap();
+    assert_eq!(all.at("kept-late"), Some(1000));
+    assert_eq!(all.at("kept-1"), Some(1001));
+    // A record that doesn't decode, or whose head doesn't: discarded, and
+    // every memory counts as turned when it was.
+    let sealed = published(&root).unwrap();
+    let vault = sealed.vault().unwrap();
+    for broken in [true, false] {
+        if broken {
+            sealed_blobs::write(&vault, &turned_key(), b"not a record").unwrap();
+        } else {
+            vault
+                .store_quietly(
+                    &format!("h{}", turned_key()).parse().unwrap(),
+                    &hatchling_vault::Secret::new(b"not a head".to_vec()).unwrap(),
+                )
+                .unwrap();
+        }
+        let before = hatchling_scheduler::Timestamp::now().as_millisecond();
+        let discarded = turned(&root).unwrap();
+        assert!(
+            discarded.at("kept-2").is_some_and(|at| at >= before),
+            "{discarded:?}"
+        );
+        assert!(discarded.at("kept-never").is_some_and(|at| at >= before));
+        assert_eq!(turned(&root).unwrap(), discarded, "its floor is kept");
+    }
+}

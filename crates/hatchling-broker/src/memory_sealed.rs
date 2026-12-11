@@ -515,6 +515,117 @@ pub fn take_forgotten(
     Ok(taken)
 }
 
+/// The key of when each memory was last forgotten or restored (#1147).
+fn turned_key() -> String {
+    sealed_blobs::key_of(&[b"forgets-turned"])
+}
+
+/// The most memories whose last forget or restore is kept (#1147), the
+/// longest ago let go first: all of them, each id at its largest (128
+/// bytes), fit one sealed value.
+pub const MAX_TURNED: usize = 256;
+
+const _: () = assert!(
+    MAX_TURNED * (128 + 32) + 64 < sealed_blobs::MAX_CHUNKS * hatchling_vault::MAX_SECRET_BYTES
+);
+
+/// When each memory was last forgotten or restored (#1147), in Unix
+/// milliseconds.
+///
+/// Its floor is the latest of them let go of the record, or when the
+/// record was discarded. A memory it doesn't hold counts as turned at the
+/// floor, so letting one go can only stale a forget that waited, never let
+/// one through.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Turned {
+    floor: Option<i64>,
+    at: BTreeMap<String, i64>,
+}
+
+impl Turned {
+    /// When the memory `id` was last forgotten or restored, at the
+    /// earliest: the floor when the record doesn't hold it, and none when
+    /// nothing it knows of could have.
+    #[must_use]
+    pub fn at(&self, id: &str) -> Option<i64> {
+        match (self.at.get(id).copied(), self.floor) {
+            (Some(at), Some(floor)) => Some(at.max(floor)),
+            (at, floor) => at.or(floor),
+        }
+    }
+}
+
+/// When each memory was last forgotten or restored. A record that doesn't
+/// decode is discarded whole, as the forgotten list is (#1143), so every
+/// forget doesn't stop on it, and a new one started whose floor is now:
+/// every memory counts as turned then.
+fn turned_now(vault: &SealedVault<'_>, dir: &Path) -> Result<Turned, Failure> {
+    let decoded = match sealed_blobs::read(vault, &turned_key()) {
+        Ok(None) => Some(Turned::default()),
+        Ok(Some(bytes)) => serde_json::from_slice(&bytes).ok(),
+        Err(Failure::Corrupt) => None,
+        Err(failure) => return Err(failure),
+    };
+    if let Some(all) = decoded {
+        return Ok(all);
+    }
+    sealed_blobs::discard(vault, dir, &turned_key())?;
+    tracing::error!(
+        "when memories were last forgotten or restored couldn't be read: it's discarded, and every forget that waited counts as stale"
+    );
+    let all = Turned {
+        floor: Some(hatchling_scheduler::Timestamp::now().as_millisecond()),
+        at: BTreeMap::new(),
+    };
+    let bytes = serde_json::to_vec(&all).map_err(|_| Failure::Corrupt)?;
+    sealed_blobs::write(vault, &turned_key(), &bytes)?;
+    Ok(all)
+}
+
+/// Notes that the memory `id` was forgotten, restored or forgotten for good
+/// at `at_ms`, Unix milliseconds (#1147): a forget of it that waited from
+/// before then forgets nothing when it's approved.
+///
+/// # Errors
+///
+/// When the store can't be opened, read or written.
+pub fn note_turned(root: &Path, id: &MemoryId, at_ms: i64) -> Result<(), hatchling_memory::Error> {
+    let sealed = published(root)?;
+    let _held = lock();
+    let vault = sealed.vault().map_err(told)?;
+    let mut all = turned_now(&vault, &sealed.root).map_err(told)?;
+    let at = all.at.entry(id.as_str().to_owned()).or_insert(at_ms);
+    *at = (*at).max(at_ms);
+    while all.at.len() > MAX_TURNED {
+        let Some((oldest, at)) = all
+            .at
+            .iter()
+            .min_by_key(|(_, at)| **at)
+            .map(|(id, at)| (id.clone(), *at))
+        else {
+            break;
+        };
+        all.at.remove(&oldest);
+        all.floor = Some(all.floor.map_or(at, |floor| floor.max(at)));
+    }
+    let bytes = serde_json::to_vec(&all).map_err(|_| told(Failure::Corrupt))?;
+    sealed_blobs::write(&vault, &turned_key(), &bytes).map_err(told)
+}
+
+/// When each memory was last forgotten or restored, in Unix milliseconds
+/// (#1147).
+///
+/// # Errors
+///
+/// When the store can't be opened, read, or written after a record that
+/// doesn't decode.
+pub fn turned(root: &Path) -> Result<Turned, hatchling_memory::Error> {
+    let sealed = published(root)?;
+    let _held = lock();
+    let vault = sealed.vault().map_err(told)?;
+    turned_now(&vault, &sealed.root).map_err(told)
+}
+
 /// What a migration did: items moved into the sealed store, and plaintext
 /// files left where they were because they weren't an item.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
