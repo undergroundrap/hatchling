@@ -56,10 +56,12 @@ export function markdown(text: string, allowHeadings = true, options: MarkdownOp
     const root = h('div', { class: 'markdown' });
     const lines = text.replaceAll('\r\n', '\n').split('\n');
     let index = 0;
+    // JavaScript's whitespace takes in U+FEFF, which draws as nothing: a line or cell of it isn't blank, so it can be shown.
+    const blank = (line: string): boolean => !line.replace(/[^\S\uFEFF]+/gu, '');
     const special = (line: string): boolean => /^(?:```|#{1,6} |[-*•] |\d+\. |> ?|\|)/u.test(line);
     while (index < lines.length) {
         const line = lines[index] ?? '';
-        if (!line.trim()) {
+        if (blank(line)) {
             index++;
             continue;
         }
@@ -86,7 +88,7 @@ export function markdown(text: string, allowHeadings = true, options: MarkdownOp
             continue;
         }
         if (/^\|.*\|$/u.test(line) && /^\|[\s:|-]+\|$/u.test(lines[index + 1] ?? '')) {
-            const cells = (value: string): string[] => value.replace(/^\||\|$/gu, '').split('|').map((cell) => cell.trim());
+            const cells = (value: string): string[] => value.replace(/^\||\|$/gu, '').split('|').map((cell) => cell.replace(/^[^\S\uFEFF]+|[^\S\uFEFF]+$/gu, ''));
             const table = h('table', {}, h('thead', {}, h('tr', {}, ...cells(line).map((cell) => h('th', { scope: 'col' }, inlineText(cell, options))))));
             const body = h('tbody');
             index += 2;
@@ -119,7 +121,7 @@ export function markdown(text: string, allowHeadings = true, options: MarkdownOp
         }
         const paragraph = [line];
         index++;
-        while (index < lines.length && (lines[index] ?? '').trim() && !special(lines[index] ?? '')) {
+        while (index < lines.length && !blank(lines[index] ?? '') && !special(lines[index] ?? '')) {
             paragraph.push(lines[index] ?? '');
             index++;
         }

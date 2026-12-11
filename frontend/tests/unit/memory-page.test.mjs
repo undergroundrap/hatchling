@@ -29,6 +29,7 @@ globalThis.requestAnimationFrame = () => 0;
 globalThis.document = { createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), createDocumentFragment: () => new FakeElement('fragment'), querySelectorAll: () => [], activeElement: null, body: null, getElementById: () => null };
 const { renderMemory } = await import('../../dist/app/features/memory/memory.js');
 const { searchRow } = await import('../../dist/app/features/search/search.js');
+const { searchWorkspace } = await import('../../dist/app/features/search/search-model.js');
 const text = (node) => node instanceof FakeText ? node.data : node.childNodes.map(text).join('');
 const findAll = (node, predicate, out = []) => {
     if (node instanceof FakeElement && predicate(node))
@@ -409,4 +410,9 @@ test('a memory found by search shows and says its hidden characters as code poin
     const chat = searchRow({ id: 'c', kind: 'chat', title: 'Trip ❤️', preview: 'plans', time: '', icon: 'chat' }, 1, false);
     assert.equal(chat.getAttribute('aria-label'), 'Trip ❤️');
     assert.match(text(chat), /Trip ❤️plans/);
+});
+test('a memory search keeps a U+FEFF in the words it shows, for the row to reveal', () => {
+    const BOM = String.fromCodePoint(0xfeff);
+    const found = searchWorkspace({ chats: [], messages: [], artifacts: [], goals: [], memory: [{ id: 'm', kind: 'user', title: 'Pepper', body: `cat${BOM}\n  kept` }] }, 'pepper', []);
+    assert.deepEqual(found.map(item => item.preview), [`cat${BOM} kept`]);
 });
