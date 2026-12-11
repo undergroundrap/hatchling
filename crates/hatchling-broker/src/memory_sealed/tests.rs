@@ -607,3 +607,85 @@ fn what_the_agent_forgot_is_kept_sealed_for_30_days() {
     assert_eq!(take_forgotten(&root, &over.id, last).unwrap(), None);
     assert_eq!(RESTORE_SECS, 30 * 86_400);
 }
+
+/// The files of the sealed store in `root` that hold the list of what the
+/// agent forgot: its head and its chunks.
+fn list_files(root: &Path) -> Vec<(String, Vec<u8>)> {
+    let key = forgotten_key();
+    let mut found: Vec<(String, Vec<u8>)> = std::fs::read_dir(sealed_root(root))
+        .unwrap()
+        .map(|entry| entry.unwrap())
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            name.get(1..)
+                .is_some_and(|rest| rest.starts_with(&key))
+                .then(|| (name, std::fs::read(entry.path()).unwrap()))
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+/// A list of what the agent forgot that doesn't decode (#1143) is
+/// discarded whole, chunks and all, and a new one started, so a forget,
+/// the agent's or the owner's, still goes through it, and nothing of the
+/// old one is kept. One whose seal doesn't open is still an error, and
+/// left as it is.
+#[test]
+fn a_forgotten_list_that_cant_be_read_is_discarded_whole() {
+    let (_scratch, _key, root) = sealed("forgotten-unreadable");
+    let store = open_published(&root).unwrap();
+    let item = store
+        .write(
+            &principal(),
+            &MemoryScope::User,
+            &id("kept-0"),
+            WORDS,
+            &[tag("recall")],
+            RetentionPolicy::Keep,
+            100,
+        )
+        .unwrap();
+    let sealed = published(&root).unwrap();
+    let vault = sealed.vault().unwrap();
+    let list = forgotten_key();
+    // A newer build's list: a whole entry, and a field this one doesn't
+    // know.
+    let mut newer = serde_json::to_value([Forgotten {
+        item: item.clone(),
+        at_secs: 900,
+    }])
+    .unwrap();
+    newer[0]["restored_by"] = serde_json::json!("a later build");
+    sealed_blobs::write(&vault, &list, &serde_json::to_vec(&newer).unwrap()).unwrap();
+    assert!(!list_files(&root).is_empty());
+    assert_eq!(forgotten(&root, 1000).unwrap(), []);
+    assert_eq!(list_files(&root), [], "nothing of it kept");
+    assert!(note_forgotten(&root, &item, 1100).unwrap());
+    assert_eq!(forgotten(&root, 1100).unwrap().len(), 1);
+    // A head that doesn't parse: its chunks, which no head names now,
+    // go with it.
+    let head = sealed.root.join(format!("h{list}"));
+    let chunks = list_files(&root).len();
+    vault
+        .store_quietly(
+            &format!("h{list}").parse().unwrap(),
+            &hatchling_vault::Secret::new(b"not a head".to_vec()).unwrap(),
+        )
+        .unwrap();
+    assert_eq!(list_files(&root).len(), chunks, "chunks behind it");
+    assert_eq!(take_forgotten(&root, &item.id, 1200).unwrap(), None);
+    assert_eq!(list_files(&root), [], "chunks gone too");
+    assert!(note_forgotten(&root, &item, 1300).unwrap());
+    assert_eq!(forgotten(&root, 1300).unwrap().len(), 1);
+    // Another value's head in its place doesn't open: an error, and the
+    // list left exactly as it is.
+    let other = sealed_blobs::key_of(&[b"other"]);
+    sealed_blobs::write(&vault, &other, b"other").unwrap();
+    std::fs::copy(sealed.root.join(format!("h{other}")), &head).unwrap();
+    let before = list_files(&root);
+    assert!(forgotten(&root, 1400).is_err());
+    assert!(note_forgotten(&root, &item, 1400).is_err());
+    assert!(take_forgotten(&root, &item.id, 1400).is_err());
+    assert_eq!(list_files(&root), before, "left as it is");
+}

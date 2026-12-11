@@ -898,6 +898,34 @@ fn forgotten_on_the_memory_page_nothing_is_left_to_restore() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A list of what the agent forgot that can't be read (#1143) doesn't stop
+/// the owner's Forget on the Memory page, nor the list showing: it's set
+/// aside, and a new one started.
+#[test]
+fn a_forgotten_list_that_cant_be_read_stops_no_forget() {
+    let (config, dir, _bus) = broker("unreadable", "Please forget my parking spot.");
+    let key = MasterKey::generate().unwrap();
+    keep(&config, &key, PARKING);
+    let cat = keep(&config, &key, CAT);
+    crate::memory_sealed::write_forgotten_bytes(&config.memory.root, b"[{\"not\": \"a list\"}]")
+        .unwrap();
+    assert_eq!(
+        crate::memory_keep::handle_kept_op(
+            &config,
+            &KeptOp::Forget {
+                id: format!("user/{cat}")
+            }
+        ),
+        KeptResult::Forgotten
+    );
+    assert_eq!(words(&config), [PARKING]);
+    assert!(matches!(
+        crate::memory_keep::handle_kept_op(&config, &KeptOp::RecentlyForgotten),
+        KeptResult::RecentlyForgotten { forgotten } if forgotten.is_empty()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Every memory kept to be restored is listed, however long its words:
 /// each cut to its share of one answer.
 #[test]

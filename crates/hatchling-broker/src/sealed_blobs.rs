@@ -170,6 +170,43 @@ pub fn remove(vault: &SealedVault<'_>, key: &str) -> Result<bool, Failure> {
     Ok(true)
 }
 
+/// Removes the value for `key` from the store in `dir` whatever state
+/// it's in (#1143): its head, even one that doesn't parse, and every chunk
+/// of every generation, found by name in `dir`, so no word of it is left
+/// behind. Whether any was there. The caller holds what serialises the
+/// key's writers: a write in progress has chunks no head names yet.
+///
+/// # Errors
+///
+/// [`Failure::Vault`] when the head or a chunk can't be removed, and an
+/// I/O error listing `dir`: run again, it removes what's left.
+pub fn discard(vault: &SealedVault<'_>, dir: &std::path::Path, key: &str) -> Result<bool, Failure> {
+    let mut any = match vault.remove_quietly(&head_name(key)?) {
+        Ok(()) => true,
+        Err(hatchling_vault::Error::NotFound { .. }) => false,
+        Err(error) => return Err(Failure::Vault(error)),
+    };
+    let chunks = format!("d{key}");
+    let listed = std::fs::read_dir(dir)
+        .map_err(|source| Failure::Vault(hatchling_vault::Error::Io { source }))?;
+    for entry in listed {
+        let entry =
+            entry.map_err(|source| Failure::Vault(hatchling_vault::Error::Io { source }))?;
+        let file = entry.file_name();
+        let Some(file) = file.to_str() else {
+            continue;
+        };
+        if file.len() == chunks.len() + 18 && file.starts_with(&chunks) {
+            match vault.remove_quietly(&name(file)?) {
+                Ok(()) => any = true,
+                Err(hatchling_vault::Error::NotFound { .. }) => {}
+                Err(error) => return Err(Failure::Vault(error)),
+            }
+        }
+    }
+    Ok(any)
+}
+
 /// Removes the chunks of an old generation, best-effort: one left behind
 /// is named by no head, and never read.
 fn forget_chunks(vault: &SealedVault<'_>, key: &str, old: Head) {
