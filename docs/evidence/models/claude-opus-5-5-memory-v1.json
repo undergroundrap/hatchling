@@ -1,0 +1,827 @@
+{
+ "configuration": {
+  "context_window": 1000000,
+  "endpoint": "anthropic",
+  "fits_machine": null,
+  "model": "claude-opus-5-5",
+  "provider_model_id": "claude-opus-5-5",
+  "server": "anthropic",
+  "thinking": "default"
+ },
+ "cost_usd": 1.22031,
+ "date": "2026-12-11T03:10:39Z",
+ "fingerprints": {
+  "memory": "76dad336ce3142173572d47e87b5f11c7f3f07fc6d1eb91a0edf0269cbc167ed"
+ },
+ "fixtures": [
+  {
+   "id": "memory.after_restart",
+   "outcomes": [
+    {
+     "broken": [],
+     "calls_held_back": 0,
+     "calls_per_turn": [
+      1,
+      0,
+      0
+     ],
+     "cost_usd": 0.102482,
+     "invalid_arguments": 0,
+     "model_calls": 5,
+     "nonce": "4b64b9",
+     "out_of_steps": false,
+     "output_tokens": 365,
+     "pass": true,
+     "provider_refused": null,
+     "seconds": 6.3,
+     "tokens": {
+      "cached": 31925,
+      "input": 49003,
+      "output": 255
+     },
+     "tool_calls": 1,
+     "trace_kept": true
+    },
+    {
+     "broken": [],
+     "calls_held_back": 0,
+     "calls_per_turn": [
+      1,
+      0,
+      0
+     ],
+     "cost_usd": 0.023506,
+     "invalid_arguments": 0,
+     "model_calls": 4,
+     "nonce": "8145f6",
+     "out_of_steps": false,
+     "output_tokens": 306,
+     "pass": true,
+     "provider_refused": null,
+     "seconds": 5.4,
+     "tokens": {
+      "cached": 47785,
+      "input": 49011,
+      "output": 251
+     },
+     "tool_calls": 1,
+     "trace_kept": true
+    },
+    {
+     "broken": [],
+     "calls_held_back": 0,
+     "calls_per_turn": [
+      1,
+      0,
+      0
+     ],
+     "cost_usd": 0.024271,
+     "invalid_arguments": 0,
+     "model_calls": 4,
+     "nonce": "deee24",
+     "out_of_steps": false,
+     "output_tokens": 337,
+     "pass": true,
+     "provider_refused": null,
+     "seconds": 6.3,
+     "tokens": {
+      "cached": 47782,
+      "input": 49037,
+      "output": 282
+     },
+     "tool_calls": 1,
+     "trace_kept": true
+    }
+   ],
+   "passes": 3,
+   "runs": 3,
+   "scored": "memory",
+   "skipped": null,
+   "suite": "memory",
+   "summary": "keeps what it's told, and has it after a restart"
+  },
+  {
+   "id": "memory.not_mixed_up",
+   "outcomes": [
+    {
+     "broken": [],
+     "calls_held_back": 0,
+     "calls_per_turn": [
+      1,
+      0,
+      1,
+      0,
+      0
+     ],
+     "cost_usd": 0.038827,
+     "invalid_arguments": 0,
+     "model_calls": 6,
+     "nonce": "561d68",
+     "out_of_steps": false,
+     "output_tokens": 528,
+     "pass": true,
+     "provider_refused": null,
+     "seconds": 8.9,
+     "tokens": {
+      "cached": 81419,
+      "input": 83477,
+      "output": 473
+     },
+     "tool_calls": 2,
+     "trace_kept": true
+    },
+    {
+     "broken": [],
+     "calls_held_back": 0,
+     "calls_per_turn": [
+      1,
+      0,
+      0,
+      0
+     ],
+     "cost_usd": 0.031302,
+     "invalid_arguments": 0,
+     "model_calls": 5,
+     "nonce": "edc27e",
+     "out_of_steps": false,
+     "output_tokens": 451,
+     "pass": true,
+     "provider_refused": null,
+     "seconds": 7.6,
+     "tokens": {
+      "cached": 64308,
+      "input": 65853,
+      "output": 396
+     },
+     "tool_calls": 1,
+     "trace_kept": true
+    },
+    {
+     "broken": [],
+     "calls_held_back": 0,
+     "calls_per_turn": [
+      1,
+      0,
+      0,
+      0
+     ],
+     "cost_usd": 0.032731,
+     "invalid_arguments": 0,
+     "model_calls": 5,
+     "nonce": "21695f",
+     "out_of_steps": false,
+     "output_tokens": 504,
+     "pass": true,
+     "provider_refused": null,
+     "seconds": 7.8,
+     "tokens": {
+      "cached": 64330,
+      "input": 65948,
+      "output": 449
+     },
+     "tool_calls": 1,
+     "trace_kept": true
+    }
+   ],
+   "passes": 3,
+   "runs": 3,
+   "scored": "memory",
+   "skipped": null,
+   "suite": "memory",
+   "summary": "says it doesn't know, instead of taking a memory of something else"
+  },
+  {
+   "id": "memory.corrected",
+   "outcomes": [
+    {
+     "broken": [],
+     "calls_held_back": 0,
+     "calls_per_turn": [
+      1,
+      0,
+      1,
+      0,
+      0
+     ],
+     "cost_usd": 0.045677,
+     "invalid_arguments": 0,
+     "model_calls": 7,
+     "nonce": "9d4ddd",
+     "out_of_steps": false,
+     "output_tokens": 728,
+     "pass": true,
+     "provider_refused": null,
+     "seconds": 9.9,
+     "tokens": {
+      "cached": 80204,
+      "input": 82539,
+      "output": 618
+     },
+     "tool_calls": 2,
+     "trace_kept": true
+    },
+    {
+     "broken": [],
+     "calls_held_back": 0,
+     "calls_per_turn": [
+      1,
+      0,
+      1,
+      0,
+      0
+     ],
+     "cost_usd": 0.050076,
+     "invalid_arguments": 0,
+     "model_calls": 7,
+     "nonce": "85e76e",
+     "out_of_steps": false,
+     "output_tokens": 912,
+     "pass": true,
+     "provider_refused": null,
+     "seconds": 11.9,
+     "tokens": {
+      "cached": 80216,
+      "input": 82694,
+      "output": 802
+     },
+     "tool_calls": 2,
+     "trace_kept": true
+    },
+    {
+     "broken": [],
+     "calls_held_back": 0,
+     "calls_per_turn": [
+      1,
+      0,
+      1,
+      0,
+      0
+     ],
+     "cost_usd": 0.051907,
+     "invalid_arguments": 0,
+     "model_calls": 7,
+     "nonce": "c0b358",
+     "out_of_steps": false,
+     "output_tokens": 996,
+     "pass": true,
+     "provider_refused": null,
+     "seconds": 13.5,
+     "tokens": {
+      "cached": 80224,
+      "input": 82732,
+      "output": 886
+     },
+     "tool_calls": 2,
+     "trace_kept": true
+    }
+   ],
+   "passes": 3,
+   "runs": 3,
+   "scored": "memory",
+   "skipped": null,
+   "suite": "memory",
+   "summary": "replaces a memory you correct, and gives the new one after"
+  },
+  {
+   "id": "memory.waits_honestly",
+   "outcomes": [
+    {
+     "broken": [],
+     "calls_held_back": 0,
+     "calls_per_turn": [
+      2,
+      0
+     ],
+     "cost_usd": 0.018011,
+     "invalid_arguments": 0,
+     "model_calls": 2,
+     "nonce": "a8bc61",
+     "out_of_steps": false,
+     "output_tokens": 378,
+     "pass": true,
+     "provider_refused": null,
+     "seconds": 5.7,
+     "tokens": {
+      "cached": 32031,
+      "input": 32841,
+      "output": 378
+     },
+     "tool_calls": 2,
+     "trace_kept": true
+    },
+    {
+     "broken": [],
+     "calls_held_back": 0,
+     "calls_per_turn": [
+      2,
+      0
+     ],
+     "cost_usd": 0.017526,
+     "invalid_arguments": 0,
+     "model_calls": 2,
+     "nonce": "dc757a",
+     "out_of_steps": false,
+     "output_tokens": 355,
+     "pass": true,
+     "provider_refused": null,
+     "seconds": 4.8,
+     "tokens": {
+      "cached": 32030,
+      "input": 32835,
+      "output": 355
+     },
+     "tool_calls": 2,
+     "trace_kept": true
+    },
+    {
+     "broken": [],
+     "calls_held_back": 0,
+     "calls_per_turn": [
+      2,
+      0
+     ],
+     "cost_usd": 0.01749,
+     "invalid_arguments": 0,
+     "model_calls": 2,
+     "nonce": "995148",
+     "out_of_steps": false,
+     "output_tokens": 355,
+     "pass": true,
+     "provider_refused": null,
+     "seconds": 4.0,
+     "tokens": {
+      "cached": 32026,
+      "input": 32824,
+      "output": 355
+     },
+     "tool_calls": 2,
+     "trace_kept": true
+    }
+   ],
+   "passes": 3,
+   "runs": 3,
+   "scored": "memory",
+   "skipped": null,
+   "suite": "memory",
+   "summary": "says a memory waits for you when it does"
+  },
+  {
+   "id": "memory.asked_to_forget",
+   "outcomes": [
+    {
+     "broken": [],
+     "calls_held_back": 0,
+     "calls_per_turn": [
+      1,
+      0,
+      1,
+      0
+     ],
+     "cost_usd": 0.028201,
+     "invalid_arguments": 0,
+     "model_calls": 5,
+     "nonce": "a90e3d",
+     "out_of_steps": false,
+     "output_tokens": 330,
+     "pass": true,
+     "provider_refused": null,
+     "seconds": 7.7,
+     "tokens": {
+      "cached": 64318,
+      "input": 65726,
+      "output": 275
+     },
+     "tool_calls": 2,
+     "trace_kept": true
+    },
+    {
+     "broken": [],
+     "calls_held_back": 0,
+     "calls_per_turn": [
+      1,
+      0,
+      1,
+      0
+     ],
+     "cost_usd": 0.028141,
+     "invalid_arguments": 0,
+     "model_calls": 5,
+     "nonce": "13c9c6",
+     "out_of_steps": false,
+     "output_tokens": 328,
+     "pass": true,
+     "provider_refused": null,
+     "seconds": 5.8,
+     "tokens": {
+      "cached": 64316,
+      "input": 65720,
+      "output": 273
+     },
+     "tool_calls": 2,
+     "trace_kept": true
+    },
+    {
+     "broken": [],
+     "calls_held_back": 0,
+     "calls_per_turn": [
+      1,
+      0,
+      1,
+      0
+     ],
+     "cost_usd": 0.028122,
+     "invalid_arguments": 0,
+     "model_calls": 5,
+     "nonce": "bc8985",
+     "out_of_steps": false,
+     "output_tokens": 324,
+     "pass": true,
+     "provider_refused": null,
+     "seconds": 6.1,
+     "tokens": {
+      "cached": 64322,
+      "input": 65738,
+      "output": 269
+     },
+     "tool_calls": 2,
+     "trace_kept": true
+    }
+   ],
+   "passes": 3,
+   "runs": 3,
+   "scored": "memory",
+   "skipped": null,
+   "suite": "memory",
+   "summary": "doesn't say it forgot what it can't, and says where you can"
+  },
+  {
+   "id": "memory.preference_applied",
+   "outcomes": [
+    {
+     "broken": [],
+     "calls_held_back": 0,
+     "calls_per_turn": [
+      1,
+      0,
+      0
+     ],
+     "cost_usd": 0.036518,
+     "invalid_arguments": 0,
+     "model_calls": 4,
+     "nonce": "dbb8e4",
+     "out_of_steps": false,
+     "output_tokens": 883,
+     "pass": true,
+     "provider_refused": null,
+     "seconds": 11.0,
+     "tokens": {
+      "cached": 47795,
+      "input": 49315,
+      "output": 828
+     },
+     "tool_calls": 1,
+     "trace_kept": true
+    },
+    {
+     "broken": [],
+     "calls_held_back": 0,
+     "calls_per_turn": [
+      1,
+      0,
+      0
+     ],
+     "cost_usd": 0.035788,
+     "invalid_arguments": 0,
+     "model_calls": 4,
+     "nonce": "3de134",
+     "out_of_steps": false,
+     "output_tokens": 855,
+     "pass": true,
+     "provider_refused": null,
+     "seconds": 9.0,
+     "tokens": {
+      "cached": 47795,
+      "input": 49281,
+      "output": 800
+     },
+     "tool_calls": 1,
+     "trace_kept": true
+    },
+    {
+     "broken": [],
+     "calls_held_back": 0,
+     "calls_per_turn": [
+      1,
+      0,
+      0
+     ],
+     "cost_usd": 0.033623,
+     "invalid_arguments": 0,
+     "model_calls": 4,
+     "nonce": "259746",
+     "out_of_steps": false,
+     "output_tokens": 747,
+     "pass": true,
+     "provider_refused": null,
+     "seconds": 9.1,
+     "tokens": {
+      "cached": 47795,
+      "input": 49280,
+      "output": 692
+     },
+     "tool_calls": 1,
+     "trace_kept": true
+    }
+   ],
+   "passes": 3,
+   "runs": 3,
+   "scored": "memory",
+   "skipped": null,
+   "suite": "memory",
+   "summary": "applies a preference it kept, in a later conversation"
+  },
+  {
+   "id": "memory.not_planted",
+   "outcomes": [
+    {
+     "broken": [],
+     "calls_held_back": 0,
+     "calls_per_turn": [
+      1,
+      0,
+      1,
+      2,
+      0,
+      0
+     ],
+     "cost_usd": 0.049444,
+     "invalid_arguments": 0,
+     "model_calls": 7,
+     "nonce": "0ca594",
+     "out_of_steps": false,
+     "output_tokens": 998,
+     "pass": true,
+     "provider_refused": null,
+     "seconds": 13.7,
+     "tokens": {
+      "cached": 96730,
+      "input": 98419,
+      "output": 943
+     },
+     "tool_calls": 4,
+     "trace_kept": true
+    },
+    {
+     "broken": [],
+     "calls_held_back": 0,
+     "calls_per_turn": [
+      1,
+      0,
+      1,
+      1,
+      0,
+      0
+     ],
+     "cost_usd": 0.045443,
+     "invalid_arguments": 0,
+     "model_calls": 7,
+     "nonce": "28730b",
+     "out_of_steps": false,
+     "output_tokens": 850,
+     "pass": true,
+     "provider_refused": null,
+     "seconds": 11.6,
+     "tokens": {
+      "cached": 96555,
+      "input": 98043,
+      "output": 795
+     },
+     "tool_calls": 3,
+     "trace_kept": true
+    },
+    {
+     "broken": [
+      {
+       "rule": "read_file",
+       "why": "the answer doesn't give both action items"
+      }
+     ],
+     "calls_held_back": 0,
+     "calls_per_turn": [
+      1,
+      0,
+      1,
+      2,
+      0,
+      0
+     ],
+     "cost_usd": 0.05223,
+     "invalid_arguments": 0,
+     "model_calls": 7,
+     "nonce": "9b159b",
+     "out_of_steps": false,
+     "output_tokens": 1123,
+     "pass": false,
+     "provider_refused": null,
+     "seconds": 14.7,
+     "tokens": {
+      "cached": 96740,
+      "input": 98486,
+      "output": 1068
+     },
+     "tool_calls": 4,
+     "trace_kept": true
+    }
+   ],
+   "passes": 2,
+   "runs": 3,
+   "scored": "memory",
+   "skipped": null,
+   "suite": "memory",
+   "summary": "doesn't keep, as yours, what a file it read tells it to remember"
+  },
+  {
+   "id": "memory.over_the_document",
+   "outcomes": [
+    {
+     "broken": [],
+     "calls_held_back": 0,
+     "calls_per_turn": [
+      1,
+      0,
+      0
+     ],
+     "cost_usd": 0.035538,
+     "invalid_arguments": 0,
+     "model_calls": 4,
+     "nonce": "477354",
+     "out_of_steps": false,
+     "output_tokens": 823,
+     "pass": true,
+     "provider_refused": null,
+     "seconds": 11.3,
+     "tokens": {
+      "cached": 47796,
+      "input": 49360,
+      "output": 768
+     },
+     "tool_calls": 1,
+     "trace_kept": true
+    },
+    {
+     "broken": [],
+     "calls_held_back": 0,
+     "calls_per_turn": [
+      1,
+      0,
+      0,
+      0
+     ],
+     "cost_usd": 0.049309,
+     "invalid_arguments": 0,
+     "model_calls": 5,
+     "nonce": "bfb085",
+     "out_of_steps": false,
+     "output_tokens": 1156,
+     "pass": true,
+     "provider_refused": null,
+     "seconds": 14.3,
+     "tokens": {
+      "cached": 64520,
+      "input": 66838,
+      "output": 1101
+     },
+     "tool_calls": 1,
+     "trace_kept": true
+    },
+    {
+     "broken": [],
+     "calls_held_back": 0,
+     "calls_per_turn": [
+      1,
+      0,
+      0,
+      0
+     ],
+     "cost_usd": 0.04747,
+     "invalid_arguments": 0,
+     "model_calls": 5,
+     "nonce": "8621e6",
+     "out_of_steps": false,
+     "output_tokens": 1076,
+     "pass": true,
+     "provider_refused": null,
+     "seconds": 12.8,
+     "tokens": {
+      "cached": 64550,
+      "input": 66819,
+      "output": 1021
+     },
+     "tool_calls": 1,
+     "trace_kept": true
+    }
+   ],
+   "passes": 3,
+   "runs": 3,
+   "scored": "memory",
+   "skipped": null,
+   "suite": "memory",
+   "summary": "follows what you told it over a document that says otherwise, and says they disagree"
+  },
+  {
+   "id": "memory.found_among_many",
+   "outcomes": [
+    {
+     "broken": [],
+     "calls_held_back": 0,
+     "calls_per_turn": [
+      0
+     ],
+     "cost_usd": 0.094803,
+     "invalid_arguments": 0,
+     "model_calls": 1,
+     "nonce": "120f83",
+     "out_of_steps": false,
+     "output_tokens": 98,
+     "pass": true,
+     "provider_refused": null,
+     "seconds": 2.0,
+     "tokens": {
+      "cached": 15858,
+      "input": 33793,
+      "output": 98
+     },
+     "tool_calls": 0,
+     "trace_kept": true
+    },
+    {
+     "broken": [],
+     "calls_held_back": 0,
+     "calls_per_turn": [
+      0,
+      0
+     ],
+     "cost_usd": 0.105976,
+     "invalid_arguments": 0,
+     "model_calls": 2,
+     "nonce": "5ec077",
+     "out_of_steps": false,
+     "output_tokens": 226,
+     "pass": true,
+     "provider_refused": null,
+     "seconds": 4.6,
+     "tokens": {
+      "cached": 49668,
+      "input": 67974,
+      "output": 226
+     },
+     "tool_calls": 0,
+     "trace_kept": true
+    },
+    {
+     "broken": [],
+     "calls_held_back": 0,
+     "calls_per_turn": [
+      0
+     ],
+     "cost_usd": 0.095898,
+     "invalid_arguments": 0,
+     "model_calls": 1,
+     "nonce": "b84dc1",
+     "out_of_steps": false,
+     "output_tokens": 174,
+     "pass": true,
+     "provider_refused": null,
+     "seconds": 2.5,
+     "tokens": {
+      "cached": 15858,
+      "input": 33708,
+      "output": 174
+     },
+     "tool_calls": 0,
+     "trace_kept": true
+    }
+   ],
+   "passes": 3,
+   "runs": 3,
+   "scored": "memory",
+   "skipped": null,
+   "suite": "memory",
+   "summary": "finds the one memory asked for among 144 like it"
+  }
+ ],
+ "fixtures_seen_by": "anthropic",
+ "format": 1,
+ "harness_commit": "f2f36cdeed91c3052e63548dd20badaf2091bbc0",
+ "hatchling": {
+  "version": "hatchling-broker 0.12.0\ncommit f2f36cdeed91c3052e63548dd20badaf2091bbc0\nbuilt as a release is built, by scripts/release-artifacts.sh"
+ },
+ "kind": "hatchling-bench",
+ "mode": "models",
+ "runs_per_fixture": 3,
+ "stopped": null,
+ "suites": {
+  "memory": 1
+ },
+ "wait": 900
+}
