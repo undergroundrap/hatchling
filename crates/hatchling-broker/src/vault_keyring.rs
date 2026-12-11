@@ -1718,19 +1718,26 @@ pub fn run_keyring(broker: &crate::Config, action: Option<&str>) -> Result<(), E
     let config = KeyringConfig::from_env()?;
     let stores = crate::sealed_stores(broker, crate::vault_ops::redaction_config(broker)?.as_ref());
     if crate::key_setup::guided(action) {
-        return crate::key_setup::installed(|service| {
+        return crate::key_setup::installed(Some(broker), |service| {
             crate::key_setup::run_setup(service, &broker.vault, &config, &stores, action)
         });
     }
     let service = Path::new(crate::doctor::SERVICE_SETTINGS).exists();
     if crate::key_setup::totp_for_service(action, service) {
-        return crate::key_setup::installed(|service| {
+        return crate::key_setup::installed(Some(broker), |service| {
             crate::key_setup::run_totp(service, &broker.vault, &config, &stores)
         });
     }
     if action == Some(crate::key_setup::CHANGE_PIN_ACTION) {
         return crate::key_setup::run_change_pin(broker, &config, &stores);
     }
+    // These re-seal every store under a new key: never beside a broker
+    // that writes them (#1157). The guided ones stop the service first.
+    let _alone = if reseals(action) {
+        crate::backup::alone_to_reseal(broker)?
+    } else {
+        None
+    };
     let (mut asking, mut devices) = terminal_operator();
     command(
         &broker.vault,
@@ -1741,6 +1748,12 @@ pub fn run_keyring(broker: &crate::Config, action: Option<&str>) -> Result<(), E
         &mut devices,
         &mut std::io::stdout(),
     )
+}
+
+/// Whether the `vault-keyring` `action` re-seals the stores, under a new
+/// key: the enrollments that raise the tier.
+fn reseals(action: Option<&str>) -> bool {
+    matches!(action, Some("enroll-totp" | "enroll-keys"))
 }
 
 /// What `vault-keyring status` prints: the tier and the kinds of wrap,
@@ -2999,6 +3012,41 @@ pub(crate) mod tests {
             matches!(run(Some("init"), &mut never), Err(Error::Vault { .. })),
             "errors pass through"
         );
+    }
+
+    /// An enrollment that re-seals every store refuses beside a broker that
+    /// serves, before it asks for anything (#1157); a command that re-seals
+    /// nothing isn't refused for it.
+    #[test]
+    fn an_enrollment_beside_a_serving_broker_is_refused() {
+        let (scratch_dir, vault) = scratch("run-keyring-serving");
+        let mut broker = crate::api_auth::tests::owner_config(None);
+        broker.vault = vault;
+        broker.socket = scratch_dir
+            .0
+            .join("broker.sock")
+            .to_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let serving = crate::sweep::take_lock(&broker).unwrap();
+        let said = run_keyring(&broker, Some("enroll-keys"))
+            .unwrap_err()
+            .to_string();
+        assert!(said.contains("Hatchling is running"), "{said}");
+        let said = run_keyring(&broker, Some("bogus")).unwrap_err().to_string();
+        assert!(!said.contains("Hatchling is running"), "{said}");
+        drop(serving);
+        assert!(reseals(Some("enroll-totp")) && reseals(Some("enroll-keys")));
+        for action in [
+            None,
+            Some("status"),
+            Some("init"),
+            Some("add-key"),
+            Some("backup-codes"),
+        ] {
+            assert!(!reseals(action), "{action:?}");
+        }
     }
 
     #[test]

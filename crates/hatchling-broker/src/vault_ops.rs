@@ -292,8 +292,9 @@ pub(crate) fn redaction_config(config: &Config) -> Result<Option<RedactionConfig
 /// # Errors
 ///
 /// Returns [`Error`] from key loading, the redaction settings, or
-/// migration.
+/// migration, and refuses while a broker serves (#1157).
 pub fn run_migrate_vault(config: &Config) -> Result<(), Error> {
+    let _alone = crate::backup::alone_to_reseal(config)?;
     let key = load_master_key(&config.vault)?;
     let reports = migrate_vault(
         &sealed_stores(config, redaction_config(config)?.as_ref()),
@@ -317,8 +318,10 @@ pub fn run_migrate_vault(config: &Config) -> Result<(), Error> {
 ///
 /// # Errors
 ///
-/// Returns [`Error`] from key loading/creation or rotation.
+/// Returns [`Error`] from key loading/creation or rotation, and refuses
+/// while a broker serves (#1157).
 pub fn run_rekey_vault(config: &Config, new_key_file: Option<&Path>) -> Result<(), Error> {
+    let _alone = crate::backup::alone_to_reseal(config)?;
     let keyring = KeyringConfig::from_env()?;
     let target = rekey_target(&keyring, new_key_file)?;
     let stores = sealed_stores(config, redaction_config(config)?.as_ref());
@@ -529,6 +532,7 @@ mod tests {
     fn the_operator_commands_migrate_and_rekey_the_configured_vault() {
         let dir = crate::api_auth::tests::scratch("vault-ops-commands");
         let mut config = crate::api_auth::tests::owner_config(None);
+        config.socket = dir.0.join("broker.sock").to_str().unwrap().parse().unwrap();
         config.vault.root = dir.0.join("vault");
         config.vault.key_file = VaultConfig::default_key_file(&config.vault.root);
         config.artifacts.root = dir.0.join("artifacts");
@@ -669,10 +673,88 @@ mod tests {
         );
     }
 
+    /// The files under `root`, by path, with their bytes.
+    fn files_under(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+        let mut found = std::collections::BTreeMap::new();
+        let mut dirs = vec![root.to_path_buf()];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else {
+                    found.insert(path.clone(), std::fs::read(&path).unwrap());
+                }
+            }
+        }
+        found
+    }
+
+    /// `rekey-vault` and `migrate-vault` beside a broker that serves refuse,
+    /// and change nothing: every file is as it was, and no key is made
+    /// (#1157). Once none serves, they run, and let the lock go after.
+    #[test]
+    fn rekey_and_migrate_beside_a_serving_broker_change_nothing() {
+        let dir = crate::api_auth::tests::scratch("vault-ops-serving");
+        let mut config = crate::api_auth::tests::owner_config(None);
+        config.socket = dir
+            .0
+            .join("sock/broker.sock")
+            .to_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        std::fs::create_dir_all(dir.0.join("sock")).unwrap();
+        config.vault.root = dir.0.join("vault");
+        config.vault.key_file = VaultConfig::default_key_file(&config.vault.root);
+        config.artifacts.root = dir.0.join("artifacts");
+        config.spaces.root = dir.0.join("spaces");
+        let key = load_master_key(&config.vault).unwrap();
+        let name: SecretName = "tok".parse().unwrap();
+        SealedVault::open(&config.vault.root, &key)
+            .unwrap()
+            .store(&name, &Secret::new(b"kept".to_vec()).unwrap())
+            .unwrap();
+        let serving = crate::sweep::take_lock(&config).unwrap();
+        let refused = |said: Result<(), Error>| {
+            let said = said.unwrap_err().to_string();
+            assert!(
+                said.contains("Hatchling is running") && said.contains("Nothing was changed"),
+                "{said}"
+            );
+        };
+        // A vault a rekey would rotate: refused, no key made, nothing changed.
+        let before = files_under(&dir.0);
+        let new_key = dir.0.join("new.key");
+        refused(run_rekey_vault(&config, Some(&new_key)));
+        assert!(!new_key.exists(), "a new key was made");
+        assert_eq!(
+            files_under(&dir.0),
+            before,
+            "a file changed beside a serving broker"
+        );
+        // And one more the migration would seal.
+        let planted = config.vault.root.join("loose");
+        std::fs::write(&planted, b"plaintext").unwrap();
+        std::fs::set_permissions(&planted, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let before = files_under(&dir.0);
+        refused(run_migrate_vault(&config));
+        assert_eq!(
+            files_under(&dir.0),
+            before,
+            "a file changed beside a serving broker"
+        );
+        drop(serving);
+        run_migrate_vault(&config).unwrap();
+        assert!(check_sealed_stores(&sealed_stores(&config, None)).is_ok());
+        drop(crate::sweep::take_lock(&config).unwrap());
+    }
+
     #[test]
     fn rekey_vault_stops_before_touching_anything_when_a_store_is_stale() {
         let dir = crate::api_auth::tests::scratch("vault-ops-rekey-stale");
         let mut config = crate::api_auth::tests::owner_config(None);
+        config.socket = dir.0.join("broker.sock").to_str().unwrap().parse().unwrap();
         config.vault.root = dir.0.join("vault");
         config.vault.key_file = VaultConfig::default_key_file(&config.vault.root);
         config.artifacts.root = dir.0.join("artifacts");

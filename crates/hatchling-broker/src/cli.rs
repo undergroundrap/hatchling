@@ -114,7 +114,7 @@ pub fn main(program: &str, args: &[String]) -> ExitCode {
     // its settings added to once the setup itself starts.
     let service = Path::new(crate::doctor::SERVICE_SETTINGS);
     if crate::key_setup::for_service(args, service.exists()) {
-        let ready = crate::key_setup::installed(|service| {
+        let ready = crate::key_setup::installed(None, |service| {
             crate::key_setup::ready(hatchling_sys::euid(), service)
         });
         if let Err(why) = ready {

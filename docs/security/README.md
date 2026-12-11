@@ -68,7 +68,7 @@ The release security checklist's [item 7](../release-security-checklist.md#7-egr
 1. **Stop the broker.** Every cell ends with it.
 2. **Rotate whatever it held:**
    - each provider key and site credential in the vault, replaced at its source;
-   - the master key, with `hatchling-broker rekey-vault`.
+   - the master key, with `hatchling-broker rekey-vault`, once the broker is stopped (it refuses beside one that serves).
 3. **Review what was read:**
    - `hatchling-broker vault-audit log` lists every secret read, every check of a text and every refusal;
    - the activity log and the operator socket's `egress` show what the agent did and where it reached.
