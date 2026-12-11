@@ -705,8 +705,8 @@ fn a_restore_never_writes_over_another_and_loses_nothing() {
 }
 
 /// A memory changed after it was read, as a correction changes it, isn't
-/// forgotten, nor kept to be restored: the remove compares it under the
-/// store's lock (#795). One gone since is neither.
+/// forgotten, nor kept to be restored: it's read again under the forget
+/// lock (#1145). One gone since is neither.
 #[test]
 fn a_memory_changed_since_it_was_read_is_not_forgotten() {
     let (config, dir, _bus) = broker("changed", "Please forget my parking spot.");
@@ -807,6 +807,149 @@ impl hatchling_memory::Backing for Torn {
         bytes: &[u8],
     ) -> Result<(), hatchling_memory::Error> {
         hatchling_memory::Backing::put_index(&self.sealed, space, bytes)
+    }
+}
+
+/// The sealed store, its second read of an item served as its first was:
+/// what's read again under the forget lock is as first read, though a
+/// correction changed it or removed it since.
+#[derive(Debug)]
+struct Stale {
+    sealed: crate::memory_sealed::SealedMemory,
+    reads: std::sync::atomic::AtomicUsize,
+    first: Mutex<Option<Vec<u8>>>,
+}
+
+impl hatchling_memory::Backing for Stale {
+    fn get(
+        &self,
+        space: &hatchling_memory::Space,
+        id: &hatchling_memory::MemoryId,
+    ) -> Result<Option<Vec<u8>>, hatchling_memory::Error> {
+        let read = self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if read == 1 {
+            return Ok(self.first.lock().unwrap().clone());
+        }
+        let bytes = self.sealed.get(space, id)?;
+        if read == 0 {
+            self.first.lock().unwrap().clone_from(&bytes);
+        }
+        Ok(bytes)
+    }
+
+    fn put(
+        &self,
+        space: &hatchling_memory::Space,
+        id: &hatchling_memory::MemoryId,
+        bytes: &[u8],
+    ) -> Result<(), hatchling_memory::Error> {
+        hatchling_memory::Backing::put(&self.sealed, space, id, bytes)
+    }
+
+    fn remove(
+        &self,
+        space: &hatchling_memory::Space,
+        id: &hatchling_memory::MemoryId,
+    ) -> Result<bool, hatchling_memory::Error> {
+        hatchling_memory::Backing::remove(&self.sealed, space, id)
+    }
+
+    fn ids(
+        &self,
+        space: &hatchling_memory::Space,
+    ) -> Result<Vec<hatchling_memory::MemoryId>, hatchling_memory::Error> {
+        hatchling_memory::Backing::ids(&self.sealed, space)
+    }
+
+    fn spaces(&self) -> Result<Vec<hatchling_memory::Space>, hatchling_memory::Error> {
+        hatchling_memory::Backing::spaces(&self.sealed)
+    }
+
+    fn get_index(
+        &self,
+        space: &hatchling_memory::Space,
+    ) -> Result<Option<Vec<u8>>, hatchling_memory::Error> {
+        hatchling_memory::Backing::get_index(&self.sealed, space)
+    }
+
+    fn put_index(
+        &self,
+        space: &hatchling_memory::Space,
+        bytes: &[u8],
+    ) -> Result<(), hatchling_memory::Error> {
+        hatchling_memory::Backing::put_index(&self.sealed, space, bytes)
+    }
+}
+
+/// A memory a correction changes, or a run removes, between its read under
+/// the forget lock and its remove isn't forgotten, and the copy noted of it
+/// is taken back: the remove compares it under the store's lock (#795).
+#[test]
+fn a_memory_changed_after_its_read_under_the_lock_is_not_forgotten() {
+    for removed in [false, true] {
+        let (config, dir, _bus) = broker(
+            &format!("stale-{removed}"),
+            "Please forget my parking spot.",
+        );
+        let key = MasterKey::generate().unwrap();
+        keep(&config, &key, PARKING);
+        let (principal, store) = store_of(&config);
+        let sealed = crate::memory_sealed::SealedMemory::new(
+            &config.memory.root,
+            crate::held_keys::published().unwrap(),
+        )
+        .unwrap();
+        let stale = MemoryStore::with_backing(
+            &config.memory.root,
+            Box::new(Stale {
+                sealed,
+                reads: std::sync::atomic::AtomicUsize::new(0),
+                first: Mutex::new(None),
+            }),
+        )
+        .unwrap();
+        let read = kept(&config).into_iter().next().unwrap();
+        let now = now_secs();
+        assert_eq!(
+            stale
+                .recall(&principal, &MemoryScope::User, &read.id, now)
+                .unwrap()
+                .as_ref(),
+            Some(&read)
+        );
+        if removed {
+            assert!(
+                store
+                    .remove(&principal, &MemoryScope::User, &read.id)
+                    .unwrap()
+            );
+        } else {
+            let record = read.record.clone().unwrap();
+            let confirmed = hatchling_memory::KeptRecord {
+                confirmed_at_secs: record.confirmed_at_secs + 1,
+                ..record
+            };
+            assert_eq!(
+                store
+                    .rerecord(&principal, &MemoryScope::User, &read, confirmed)
+                    .unwrap(),
+                Rewrite::Done
+            );
+        }
+        let forgot = forget_now(&config, Some(&key), (&stale, &principal), &read, now);
+        if removed {
+            assert!(matches!(forgot, Ok(Forgot::Gone)), "{forgot:?}");
+            assert!(words(&config).is_empty());
+        } else {
+            assert!(matches!(forgot, Ok(Forgot::Changed)), "{forgot:?}");
+            assert_eq!(words(&config), [PARKING]);
+        }
+        assert!(forgotten_listed(&config).is_empty(), "the copy taken back");
+        assert!(!crate::memory_refused::refused(
+            &config.scheduler.owners(),
+            PARKING
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
@@ -1211,5 +1354,64 @@ fn a_forget_the_owner_rejected_is_not_asked_again() {
         "new words"
     );
     let _ = crate::conversation_taint::ended(again);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Two forgets of one memory at once (#1145): the second, read before the
+/// first took it, finds it gone once it holds the forget lock, and leaves
+/// the first one's copy to be restored. One changed since it was read
+/// isn't noted, nor removed, and a copy of it a forget cut short left is
+/// kept as it was.
+#[test]
+fn a_second_forget_of_one_memory_leaves_the_first_ones_copy() {
+    let (config, dir, _bus) = broker("twice", "Please forget my parking spot.");
+    let key = MasterKey::generate().unwrap();
+    keep(&config, &key, PARKING);
+    let parking = kept(&config).into_iter().next().unwrap();
+    let (principal, store) = crate::memory_keep::open(&config).unwrap();
+    let now = now_secs();
+    assert!(matches!(
+        forget_now(&config, Some(&key), (&store, &principal), &parking, now),
+        Ok(Forgot::Done)
+    ));
+    assert!(matches!(
+        forget_now(&config, Some(&key), (&store, &principal), &parking, now + 1),
+        Ok(Forgot::Gone)
+    ));
+    let listed: Vec<String> = forgotten_listed(&config)
+        .into_iter()
+        .map(|forgotten| forgotten.content)
+        .collect();
+    assert_eq!(listed, [PARKING], "the first one's copy");
+    keep(&config, &key, CAT);
+    let cat = kept(&config).into_iter().next().unwrap();
+    store
+        .keep(
+            &principal,
+            &MemoryScope::User,
+            &cat.id,
+            "Their cat is Pepper.",
+            &cat.tags,
+            cat.record.clone().unwrap(),
+        )
+        .unwrap();
+    // A forget of it cut short: noted as it is now, never removed.
+    let pepper = kept(&config).into_iter().next().unwrap();
+    assert!(crate::memory_sealed::note_forgotten(&config.memory.root, &pepper, now + 2).unwrap());
+    assert!(matches!(
+        forget_now(&config, Some(&key), (&store, &principal), &cat, now + 3),
+        Ok(Forgot::Changed)
+    ));
+    assert_eq!(words(&config), ["Their cat is Pepper."]);
+    let mut listed: Vec<String> = forgotten_listed(&config)
+        .into_iter()
+        .map(|forgotten| forgotten.content)
+        .collect();
+    listed.sort();
+    assert_eq!(
+        listed,
+        ["Their cat is Pepper.", PARKING],
+        "the copy cut short is left as it was"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

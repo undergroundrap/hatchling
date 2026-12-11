@@ -464,6 +464,10 @@ fn wait(
 /// it's removed only as read, under the store's lock (#795). One the store
 /// failed on after taking it out is removed all the same
 /// ([`MemoryStore::remove_as_read`]), and stays to be restored.
+///
+/// It's read again once the forget lock is held (#1145): another forget of
+/// it may have run since it was read, and noting it again would replace
+/// that one's copy, then let go of it as this one found it gone.
 fn forget_now(
     config: &Config,
     key: Option<&dyn hatchling_vault::OpensStores>,
@@ -473,6 +477,11 @@ fn forget_now(
 ) -> Result<Forgot, hatchling_memory::Error> {
     let root = &config.memory.root;
     let _forgetting = forgetting();
+    match store.recall(principal, &MemoryScope::User, &item.id, now)? {
+        None => return Ok(Forgot::Gone),
+        Some(kept) if kept != *item => return Ok(Forgot::Changed),
+        Some(_) => {}
+    }
     if !crate::memory_sealed::note_forgotten(root, item, now)? {
         return Ok(Forgot::Full);
     }
@@ -553,7 +562,7 @@ pub fn reviewed(config: &Config, key: &dyn hatchling_vault::OpensStores, item: &
                     Err(error) => {
                         tracing::error!(%error, memory_id = %kept.id, "a memory wasn't forgotten");
                         String::from(
-                            "Approved, but it wasn't forgotten: the memory store couldn't be written. The broker's log says why.",
+                            "Approved, but it wasn't forgotten: the memory store couldn't be read or written. The broker's log says why.",
                         )
                     }
                 },
