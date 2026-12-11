@@ -587,7 +587,7 @@ fn only_a_message_asking_to_forget_forgets_at_once() {
 /// with a word like "present:" in it, or spaces around it.
 #[test]
 fn a_short_note_quoted_in_the_owners_message_forgets_nothing_at_once() {
-    let clean = "run-forget-quoted";
+    let clean = "run-forget-quoted-note";
     crate::conversation_taint::began(clean, false, false);
     for (ask, at_once) in [
         ("Forget my parking spot.", true),
@@ -895,6 +895,34 @@ fn forgotten_on_the_memory_page_nothing_is_left_to_restore() {
         .map(|forgotten| forgotten.content)
         .collect();
     assert_eq!(left, [CAT]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A list of what the agent forgot that can't be read (#1143) doesn't stop
+/// the owner's Forget on the Memory page, nor the list showing: it's set
+/// aside, and a new one started.
+#[test]
+fn a_forgotten_list_that_cant_be_read_stops_no_forget() {
+    let (config, dir, _bus) = broker("unreadable", "Please forget my parking spot.");
+    let key = MasterKey::generate().unwrap();
+    keep(&config, &key, PARKING);
+    let cat = keep(&config, &key, CAT);
+    crate::memory_sealed::write_forgotten_bytes(&config.memory.root, b"[{\"not\": \"a list\"}]")
+        .unwrap();
+    assert_eq!(
+        crate::memory_keep::handle_kept_op(
+            &config,
+            &KeptOp::Forget {
+                id: format!("user/{cat}")
+            }
+        ),
+        KeptResult::Forgotten
+    );
+    assert_eq!(words(&config), [PARKING]);
+    assert!(matches!(
+        crate::memory_keep::handle_kept_op(&config, &KeptOp::RecentlyForgotten),
+        KeptResult::RecentlyForgotten { forgotten } if forgotten.is_empty()
+    ));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
