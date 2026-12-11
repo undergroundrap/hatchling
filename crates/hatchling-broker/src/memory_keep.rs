@@ -3229,13 +3229,12 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
     /// Keeps `words` as the memory `id`, recalled or retired, its record
     /// naming what it superseded and merged.
     fn kept_naming(
-        config: &Config,
+        (principal, store): &(MemoryPrincipal, MemoryStore),
         (id, words): (&str, &str),
         recalled: bool,
         supersedes: Option<&str>,
         merged: &[&str],
     ) {
-        let (principal, store) = open(config).unwrap();
         let record = KeptRecord {
             supersedes: supersedes.map(|old| old.parse().unwrap()),
             merged: merged.iter().map(|old| old.parse().unwrap()).collect(),
@@ -3244,7 +3243,7 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
         let tag = if recalled { RECALL_TAG } else { SUPERSEDED_TAG };
         store
             .keep(
-                &principal,
+                principal,
                 &MemoryScope::User,
                 &id.parse().unwrap(),
                 words,
@@ -3261,51 +3260,61 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
     #[test]
     fn a_chain_of_corrections_is_listed_back_to_its_first() {
         let (config, dir) = config("chain", &[MemoryAction::Propose]);
+        let opened = open(&config).unwrap();
         // Tofu corrects Miso, which corrected Biscuit and merged a
         // duplicate; Biscuit had merged "a cat" and names Tofu back. The
         // duplicate merged "a cat" too, which names Miso back.
         kept_naming(
-            &config,
+            &opened,
             ("kept-y", "They have a cat."),
             false,
             Some("kept-n"),
             &[],
         );
         kept_naming(
-            &config,
+            &opened,
             ("kept-x", "Their cat is Biscuit."),
             false,
             Some("kept-m"),
             &["kept-y"],
         );
         kept_naming(
-            &config,
+            &opened,
             ("kept-z", "Their cat's name is Miso."),
             false,
             None,
             &["kept-y"],
         );
-        kept_naming(&config, ("kept-q", "They work nights."), false, None, &[]);
+        kept_naming(&opened, ("kept-q", "They work nights."), false, None, &[]);
         kept_naming(
-            &config,
+            &opened,
             ("kept-r", "They live in Leeds."),
             true,
             None,
             &["kept-q"],
         );
         kept_naming(
-            &config,
+            &opened,
             ("kept-n", "Their cat is Miso."),
             false,
             Some("kept-x"),
             &["kept-z", "kept-r", "kept-gone"],
         );
         kept_naming(
-            &config,
+            &opened,
             ("kept-m", "Their cat is Tofu."),
             true,
             Some("kept-n"),
             &[],
+        );
+        // One that merged Leeds while Leeds is still recalled: Leeds is
+        // listed itself, so what Leeds merged isn't this one's.
+        kept_naming(
+            &opened,
+            ("kept-p", "They live in Leeds now."),
+            true,
+            None,
+            &["kept-r"],
         );
         let listed = listing(handle_kept_op(&config, &KeptOp::List { after: None }));
         let by = |content: &str| listed.iter().find(|kept| kept.content == content).unwrap();
@@ -3325,7 +3334,12 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
             (leeds.merged.as_slice(), leeds.earlier.len()),
             (&[String::from("They work nights.")][..], 0)
         );
-        assert_eq!(listed.len(), 2, "a retired memory was listed itself");
+        let now = by("They live in Leeds now.");
+        assert_eq!(
+            (now.merged.as_slice(), now.earlier.len()),
+            (&[String::from("They live in Leeds.")][..], 0)
+        );
+        assert_eq!(listed.len(), 3, "a retired memory was listed itself");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3333,12 +3347,13 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
     #[test]
     fn a_long_chain_names_the_nearest_it_can() {
         let (config, dir) = config("chain-long", &[MemoryAction::Propose]);
+        let opened = open(&config).unwrap();
         let id = |n: usize| format!("kept-c{n}");
         let total = KEPT_EARLIER_MOST + 8;
         for n in 0..=total {
             let older = (n < total).then(|| id(n + 1));
             kept_naming(
-                &config,
+                &opened,
                 (&id(n), &format!("Fact {n}.")),
                 n == 0,
                 older.as_deref(),
