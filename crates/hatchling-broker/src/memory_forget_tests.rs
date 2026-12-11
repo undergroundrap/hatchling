@@ -1072,3 +1072,116 @@ fn listed_words_are_cut_at_a_character_to_fit() {
     assert_eq!(shortened(listed(&whole), usize::MAX).content, whole);
     assert_eq!(shortened(listed(&whole), 0).content, "\u{2026}");
 }
+
+/// A forget the owner rejected isn't asked again (#1144), from a chat or a
+/// background run, while the memory's words are those: no new item on
+/// their page, nothing told. Another memory's is, the same memory's with
+/// new words is, and at the owner's own word it's forgotten: they changed
+/// their mind.
+#[test]
+fn a_forget_the_owner_rejected_is_not_asked_again() {
+    let (mut config, dir, bus) = broker("rejected", "Please forget that one.");
+    let key = MasterKey::generate().unwrap();
+    let parking = keep(&config, &key, PARKING);
+    let cat = keep(&config, &key, CAT);
+    let cell = "run-forget-rejected";
+    crate::conversation_taint::began(cell, false, false);
+    let given = given(&config);
+    assert_eq!(
+        forget_asked(
+            &config,
+            Some(&key),
+            (cell, true),
+            &parking,
+            &in_chat(),
+            &given
+        ),
+        MemoryResult::Proposed
+    );
+    let waiting = review(&config, &key);
+    assert_eq!(waiting.len(), 1);
+    decide(&config, &key, &waiting[0], false);
+    let said = told(&bus).len();
+    for (chat, from) in [(true, in_chat()), (false, in_background())] {
+        assert_eq!(
+            forget_asked(&config, Some(&key), (cell, chat), &parking, &from, &given),
+            MemoryResult::Unasked {
+                reason: String::from(REJECTED)
+            },
+            "{chat}"
+        );
+    }
+    assert_eq!(review(&config, &key).len(), 1, "no new item");
+    assert_eq!(told(&bus).len(), said, "nothing told");
+    assert_eq!(words(&config), [CAT, PARKING]);
+    assert_eq!(
+        forget_asked(&config, Some(&key), (cell, true), &cat, &in_chat(), &given),
+        MemoryResult::Proposed,
+        "another memory"
+    );
+    // At the owner's own word, with the words they rejected, it's
+    // forgotten: they changed their mind.
+    let _ = crate::conversation_taint::ended(cell);
+    if let Some(followup) = config.scheduler.followup.as_mut() {
+        followup.ask = String::from("Please forget my parking spot.");
+    }
+    let word = "run-forget-rejected-word";
+    crate::conversation_taint::began(word, false, false);
+    assert_eq!(
+        forget_asked(
+            &config,
+            Some(&key),
+            (word, true),
+            &parking,
+            &in_chat(),
+            &given
+        ),
+        MemoryResult::Forgotten,
+        "at their word"
+    );
+    let _ = crate::conversation_taint::ended(word);
+    assert_eq!(words(&config), [CAT]);
+    // The cat's forget rejected too, then its words changed in place, as
+    // an edit of the MEMORY file does: asked again.
+    let cat_item = review(&config, &key)
+        .into_iter()
+        .find(|item| item.target.as_deref() == Some(format!("memory:{cat}").as_str()))
+        .unwrap();
+    decide(&config, &key, &cat_item, false);
+    if let Some(followup) = config.scheduler.followup.as_mut() {
+        followup.ask = String::from("Please forget that one.");
+    }
+    let again = "run-forget-rejected-again";
+    crate::conversation_taint::began(again, false, false);
+    assert_eq!(
+        forget_asked(&config, Some(&key), (again, true), &cat, &in_chat(), &given),
+        MemoryResult::Unasked {
+            reason: String::from(REJECTED)
+        },
+        "the cat's too"
+    );
+    let renamed = "Their cat is Pepper.";
+    let principal = MemoryPrincipal {
+        peer_uid: config.agent_uid.as_u32(),
+        session_id: SessionId::generate().unwrap(),
+    };
+    let store = crate::memory_sealed::open_published(&config.memory.root).unwrap();
+    let old = kept(&config).into_iter().next().unwrap();
+    store
+        .keep(
+            &principal,
+            &MemoryScope::User,
+            &old.id,
+            renamed,
+            &old.tags,
+            old.record.clone().unwrap(),
+        )
+        .unwrap();
+    assert_eq!(
+        forget_asked(&config, Some(&key), (again, true), &cat, &in_chat(), &given),
+        MemoryResult::Proposed,
+        "new words"
+    );
+    let _ = crate::conversation_taint::ended(again);
+    let _ = std::fs::remove_dir_all(&dir);
+}
