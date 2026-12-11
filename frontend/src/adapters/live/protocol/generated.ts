@@ -2,9 +2,9 @@
 // generated from hatchling-core by `cargo run -p hatchling-dev -- protocol-schema --write`.
 // Do not edit: regenerate with `npm run protocol:generate`. `npm run protocol:check` fails on drift.
 /** The frontend protocol version this build speaks. */
-export const UI_SCHEMA_VERSION = 42;
+export const UI_SCHEMA_VERSION = 43;
 /** The broker session protocol version the schema was generated at. */
-export const SESSION_PROTOCOL_VERSION = 45;
+export const SESSION_PROTOCOL_VERSION = 44;
 /** The mismatch sentence when this frontend is the newer side. */
 export const INCOMPATIBLE_FRONTEND_NEWER = 'frontend v{frontend} needs broker ≥ v{frontend}; broker is v{backend} — restart the broker to update';
 /** The mismatch sentence when the backend is the newer side. */
@@ -2277,7 +2277,7 @@ export type Kept = {
     readonly due?: boolean;
     /**
      * The words of what those it replaced or merged had replaced or merged
-     * in turn, and so on back to the first (v45, #1153), the nearest first,
+     * in turn, and so on back to the first (v43, #1153), the nearest first,
      * each once: they're retired, so they aren't listed. At most
      * [`KEPT_EARLIER_MOST`].
      */
