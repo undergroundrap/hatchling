@@ -1470,11 +1470,17 @@ fn kept_of(
                 (None, None) => hatchling_core::ui::KeptFrom::Approval,
             }
         });
-    let replaces = record
+    // What it names as replaced and merged, each read once: their words,
+    // and what came before them (#1153).
+    let read = |old: &MemoryId| store.recall(principal, scope, old, now).ok().flatten();
+    let corrected = record
         .as_ref()
         .and_then(|record| record.supersedes.as_ref())
-        .and_then(|old| store.recall(principal, scope, old, now).ok().flatten())
-        .map(|old| old.content);
+        .and_then(read);
+    let merged_items: Vec<hatchling_memory::MemoryItem> = record
+        .as_ref()
+        .map(|record| record.merged.iter().filter_map(read).collect())
+        .unwrap_or_default();
     let kind = record.as_ref().and_then(|record| record.kind).map(|kind| {
         String::from(match kind {
             hatchling_memory::MemoryKind::Owner => "owner",
@@ -1485,19 +1491,11 @@ fn kept_of(
     });
     let check_by = record.as_ref().and_then(|record| record.check_by.clone());
     let earlier = record.as_ref().map_or_else(Vec::new, |record| {
-        earlier(store, principal, scope, &item.id, record, now)
+        let shown = corrected.iter().chain(&merged_items);
+        earlier(store, principal, scope, (&item.id, record), shown, now)
     });
-    let merged = record
-        .as_ref()
-        .map(|record| {
-            record
-                .merged
-                .iter()
-                .filter_map(|old| store.recall(principal, scope, old, now).ok().flatten())
-                .map(|old| old.content)
-                .collect()
-        })
-        .unwrap_or_default();
+    let replaces = corrected.map(|old| old.content);
+    let merged = merged_items.into_iter().map(|old| old.content).collect();
     Kept {
         id,
         approved,
@@ -1531,50 +1529,54 @@ fn kept_of(
 /// each once, at most [`KEPT_EARLIER_MOST`]. A retired memory is named only
 /// by the one that retired it, so a chain of corrections shows its oldest
 /// here. One still recalled is listed itself, so the chain stops there.
-fn earlier(
+/// `shown` are those `record` names, as the list read them for its own.
+fn earlier<'a>(
     store: &MemoryStore,
     principal: &MemoryPrincipal,
     scope: &MemoryScope,
-    id: &MemoryId,
-    record: &KeptRecord,
+    (id, record): (&MemoryId, &KeptRecord),
+    shown: impl Iterator<Item = &'a hatchling_memory::MemoryItem>,
     now: u64,
 ) -> Vec<String> {
-    let named = |record: &KeptRecord| -> Vec<MemoryId> {
-        record
-            .supersedes
+    let mut seen: Vec<MemoryId> = std::iter::once(id.clone())
+        .chain(record.supersedes.iter().cloned())
+        .chain(record.merged.iter().cloned())
+        .collect();
+    let mut next = std::collections::VecDeque::new();
+    // What a retired memory names comes next, each once, so the walk ends
+    // however the records point.
+    let mut onward = |item: &hatchling_memory::MemoryItem,
+                      next: &mut std::collections::VecDeque<MemoryId>| {
+        if item.tags.iter().any(|tag| tag.as_str() == RECALL_TAG) {
+            return;
+        }
+        let named = item
+            .record
             .iter()
-            .chain(&record.merged)
-            .cloned()
-            .collect()
+            .flat_map(|record| record.supersedes.iter().chain(&record.merged));
+        for further in named {
+            if !seen.contains(further) {
+                seen.push(further.clone());
+                next.push_back(further.clone());
+            }
+        }
     };
-    let shown = named(record);
-    // Those this memory names, its `replaces` and `merged`, come off first.
-    let mut unsaid = shown.len();
-    let mut seen: Vec<MemoryId> = std::iter::once(id.clone()).chain(shown.clone()).collect();
-    let mut next: std::collections::VecDeque<MemoryId> = shown.into();
+    for item in shown {
+        onward(item, &mut next);
+    }
     let mut words = Vec::new();
-    // Each is read once, so the walk ends however the records point.
     while let Some(old) = next.pop_front() {
         if words.len() >= KEPT_EARLIER_MOST {
             break;
         }
-        let said = unsaid == 0;
-        unsaid = unsaid.saturating_sub(1);
         let Ok(Some(item)) = store.recall(principal, scope, &old, now) else {
             continue;
         };
         if item.tags.iter().any(|tag| tag.as_str() == RECALL_TAG) {
             continue;
         }
-        if said {
-            words.push(item.content);
-        }
-        for further in item.record.as_ref().map(named).unwrap_or_default() {
-            if !seen.contains(&further) {
-                seen.push(further.clone());
-                next.push_back(further);
-            }
-        }
+        onward(&item, &mut next);
+        words.push(item.content);
     }
     words
 }
