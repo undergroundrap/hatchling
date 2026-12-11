@@ -370,6 +370,18 @@ def table(theirs, ours=()):
     return "\n".join(lines) + "\n"
 
 
+def apart(theirs, ours):
+    """The scored suites whose jobs a Hatchling results file `ours` was
+    checked with other checkers than the head-to-head `theirs`, by their
+    fingerprints: set side by side, a job's verdicts would be judged by two
+    rules. None when `theirs` names none, as one from before they were kept."""
+    prints = theirs.get("fingerprints")
+    if prints is None:
+        return None
+    mine = ours.get("fingerprints") or {}
+    return sorted(name for name, print_ in prints.items() if mine.get(name) != print_)
+
+
 def versus(results):
     """A Hatchling results file's runs of the head-to-head's jobs, scored on
     the outcome rules alone: {fixture: (passes, runs)}."""

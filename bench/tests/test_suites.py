@@ -348,6 +348,10 @@ class Scores(unittest.TestCase):
         self.assertEqual(suites.kept_versions(v1), {"memory": None}, "v1 with v2's jobs isn't v1")
         self.assertFalse(suites.draft("memory", 1))
         self.assertTrue(suites.draft("recall", 0))
+        # Its score says it's a draft's; v1's doesn't.
+        self.assertEqual(list(suites.scores(draft)), ["Memory v2 (draft)"])
+        v1["fingerprints"]["memory"] = PINNED[("memory", 1)][0][0]
+        self.assertEqual(list(suites.scores(v1)), ["Memory v1"])
 
     def test_a_draft_is_v0_scored_apart_and_never_pinned(self):
         old = dict(suites.SCORED)

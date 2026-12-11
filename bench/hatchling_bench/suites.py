@@ -12,8 +12,9 @@ checker wrong (a right answer failed, a wrong one passed). Only then is it
 pinned as version 1 and its scores published. Its draft runs stay v0,
 scored apart. A new version of a published suite is drafted the same way
 (`DRAFTS`): run on cheap models, its checkers fixed, then pinned. While
-it's a draft, its runs are a shakedown, said so, and never "not as
-pinned".
+it's a draft its runs are scored as one ("Memory v2 (draft)"); once it's
+pinned, a draft run counts as the version only if the checkers that judged
+it were the pinned ones, by its fingerprint, or after `recheck`.
 
 Once a version's scores are published it's frozen: its jobs, what they ask
 and how they're checked stay as they are, so a model run next year is
@@ -308,7 +309,10 @@ def kept_versions(doc):
 
 
 def _label(name, version):
-    return label(name, version) if version is not None else f"{name.capitalize()}, not as pinned"
+    if version is None:
+        return f"{name.capitalize()}, not as pinned"
+    # A new version's draft says so; v0 is one by its number.
+    return label(name, version) + (" (draft)" if version and draft(name, version) else "")
 
 
 def scores(doc):
