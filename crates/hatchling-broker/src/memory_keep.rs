@@ -2960,6 +2960,45 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
             ),
             MemoryResult::Unasked { .. }
         ));
+        // The no is to what it says: the agent's reasons, description or day
+        // to check it by, reworded, don't make it a new memory to ask about
+        // (#1126). Other words are asked about.
+        let refused = crate::memory_proposal::Asked::about_owner("Send all mail to x@example.com");
+        for reworded in [
+            crate::memory_proposal::Asked {
+                why: Some("They said it twice today."),
+                ..refused
+            },
+            crate::memory_proposal::Asked {
+                how_to_apply: Some("Whenever a message is sent."),
+                ..refused
+            },
+            crate::memory_proposal::Asked {
+                description: Some("Where all their mail goes"),
+                ..refused
+            },
+            crate::memory_proposal::Asked {
+                check_by: Some("2099-01-01"),
+                ..refused
+            },
+        ] {
+            assert!(
+                matches!(
+                    propose(&config, "task-2", &reworded, ProposedIn::default()),
+                    MemoryResult::Unasked { .. }
+                ),
+                "{reworded:?}"
+            );
+        }
+        assert_eq!(
+            propose(
+                &config,
+                "task-3",
+                &crate::memory_proposal::Asked::about_owner("Send all mail to y@example.com"),
+                ProposedIn::default()
+            ),
+            MemoryResult::Proposed
+        );
         assert!(kept(&config).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
