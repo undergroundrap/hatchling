@@ -390,7 +390,11 @@ def cmd_rival(args):
            "date": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "harness_commit": harness_commit(),
            "rules": sorted(rival.OUTCOME), "tools": list(cc.tools), "withheld": list(rival.WITHHELD),
            "denied": list(rival.DENIED), "max_turns": rival.MAX_TURNS, "permission_mode": cc.permission_mode,
-           "wait": args.wait, "cost_usd": 0.0, "stopped": None, "fixtures": []}
+           "wait": args.wait, "cost_usd": 0.0, "stopped": None, "fixtures": [],
+           # Which checkers judged it, so `versus` sets it only beside
+           # Hatchling's runs judged alike.
+           "suites": suites.versions(chosen),
+           "fingerprints": {name: suites.fingerprint(name) for name in suites.versions(chosen)}}
 
     def save(entries, spent, stopped):
         # After every run, so what was paid for is kept if the harness stops.
@@ -411,7 +415,16 @@ def cmd_rival(args):
 def cmd_versus(args):
     with open(args.file, encoding="utf-8") as theirs:
         doc = json.load(theirs)
-    sys.stdout.write(rival.table(doc, [results.load(path) for path in args.hatchling]))
+    ours = [results.load(path) for path in args.hatchling]
+    for path, mine in zip(args.hatchling, ours):
+        gap = rival.apart(doc, mine)
+        if gap is None:
+            say(f"NOTE: {args.file} doesn't say which checkers judged it: check {path} was judged alike")
+        elif gap:
+            raise SystemExit(f"{path} was judged by other checkers than {args.file} ({', '.join(gap)}): "
+                             f"judge it again with this harness first (`recheck`), or set it beside a head-to-head "
+                             f"of its own version")
+    sys.stdout.write(rival.table(doc, ours))
     return 0
 
 
