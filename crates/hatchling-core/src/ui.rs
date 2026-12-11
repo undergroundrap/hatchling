@@ -170,7 +170,9 @@ pub use surfaces::{
 /// and `restore`, answered `restored`.
 /// 42: a kept memory's one-line description (#1107): `Kept`'s
 /// `description`.
-pub const UI_SCHEMA_VERSION: u16 = 42;
+/// 43: what a chain of corrections and merges retired before (#1153):
+/// `Kept`'s `earlier`.
+pub const UI_SCHEMA_VERSION: u16 = 43;
 
 /// The incompatibility sentence when the frontend is newer than the
 /// backend. `{frontend}` and `{backend}` are replaced by the versions.
@@ -1957,7 +1959,7 @@ pub struct Kept {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub merged: Vec<String>,
     /// The words of what those it replaced or merged had replaced or merged
-    /// in turn, and so on back to the first (v45, #1153), the nearest first,
+    /// in turn, and so on back to the first (v43, #1153), the nearest first,
     /// each once: they're retired, so they aren't listed. At most
     /// [`KEPT_EARLIER_MOST`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -3459,7 +3461,7 @@ mod tests {
                 &expected,
             );
         }
-        assert_eq!(UI_SCHEMA_VERSION, 42);
+        assert_eq!(UI_SCHEMA_VERSION, 43);
     }
 
     /// A batch card's items on the wire (WO-055, v15): each memory's fields
@@ -5651,7 +5653,7 @@ mod tests {
         );
     }
 
-    /// v45 (#1153): a listed memory says what a chain of corrections and
+    /// v43 (#1153): a listed memory says what a chain of corrections and
     /// merges retired before what it replaced.
     #[test]
     fn what_came_before_is_on_the_wire() {
@@ -5916,7 +5918,7 @@ mod tests {
             );
         }
         assert!(serde_json::from_str::<SuggestionState>("\"retired\"").is_err());
-        assert_eq!(PROTOCOL_VERSION, 45);
+        assert_eq!(PROTOCOL_VERSION, 44);
     }
 
     /// v30: a chat answer says when its run ran out of steps, and is
@@ -5982,6 +5984,6 @@ mod tests {
             )
         );
         assert_eq!(serde_json::from_str::<Suggestion>(&json).unwrap(), said);
-        assert_eq!(PROTOCOL_VERSION, 45);
+        assert_eq!(PROTOCOL_VERSION, 44);
     }
 }

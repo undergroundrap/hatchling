@@ -1680,13 +1680,17 @@ fn page(kept: Vec<Kept>, after: Option<&str>) -> KeptResult {
     }
 }
 
-/// `kept`, short enough for a page alone: one that isn't loses the memories
-/// it replaced, then the end of its words.
+/// `kept`, short enough for a page alone: one that isn't loses what came
+/// before the memories it replaced (#1153), then those, then the end of its
+/// words.
 fn fitted(mut kept: Kept) -> Kept {
     if sent_bytes(&kept) <= PAGE_BYTES {
         return kept;
     }
     kept.earlier.clear();
+    if sent_bytes(&kept) <= PAGE_BYTES {
+        return kept;
+    }
     kept.merged.clear();
     kept.replaces = None;
     let whole = kept.content.clone();
@@ -3447,6 +3451,27 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
         for mark in ["", "999", "x/user/m002", "-1/user/m002"] {
             assert_eq!(page(all.clone(), Some(mark)), KeptResult::Failed, "{mark}");
         }
+    }
+
+    /// #1153: what came before goes first when a memory is too long for a
+    /// page alone, so what it replaced still shows when that's enough.
+    #[test]
+    fn what_came_before_goes_first_from_a_memory_too_long() {
+        let mut chained = kept_at("user/chained", 20, String::from("Their cat is Tofu."));
+        chained.replaces = Some(String::from("Their cat is Miso."));
+        chained.merged = vec![String::from("Tofu is their cat.")];
+        chained.earlier = vec!["e".repeat(30 * 1024), "f".repeat(30 * 1024)];
+        let KeptResult::Listed { kept, next } = page(vec![chained], None) else {
+            unreachable!("not a list");
+        };
+        let [fitted] = kept.as_slice() else {
+            unreachable!("not one memory: {kept:?}");
+        };
+        assert_eq!(fitted.content, "Their cat is Tofu.");
+        assert_eq!(fitted.replaces.as_deref(), Some("Their cat is Miso."));
+        assert_eq!(fitted.merged, ["Tofu is their cat."]);
+        assert!(fitted.earlier.is_empty());
+        assert_eq!(next, None);
     }
 
     /// #863: a memory too long for an answer alone is listed all the same,

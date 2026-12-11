@@ -866,9 +866,3 @@ same commit.
 - **The index stays within its room.** When it can't list every memory, its lines take all but a sixth of the room, and what's left names each subject that fits, in order, with what the run is told of them; one that doesn't fit is skipped for those after it. The sixth is kept even when no subject fits, so a recall chosen again with less room (for corrections that wait, v41) never lists more than it did. A memory with no such words is counted, not named.
 - **The run's recalled block** says them after the index's lines, on one line, as letters and digits alone, without hidden characters: "Memories not listed, by topic (the first words of each) and how many. A memory may be kept under other words than the ones you were asked with: when what's asked isn't listed, search your memory for a topic it may be under: "lost property" 1, "warehouse bay" 143, and 6 more." `memory_search` shows the same.
 - **Why:** with hundreds kept, the agent searched only for the words it was asked with, and found nothing when the owner asked for a memory by other words ("where's my scarf?" of one kept as lost property).
-
-## v45 — A chain of corrections, back to its first
-
-- **The owner's list gains `earlier`** (#1153): for each memory, the words of what those it replaced or merged had replaced or merged in turn, and so on back, the nearest first, each once, at most 32. A memory corrected twice showed only the one its latest correction replaced. The first was named only by a memory retired itself, so it showed nowhere.
-- **The walk** follows each retired memory's record: what it superseded, then what it merged. One still recalled is listed itself, so the walk doesn't follow it. Each memory is read once, however the records point.
-- **A memory too long for a page alone** loses `earlier` with `replaces` and `merged`, as before.
