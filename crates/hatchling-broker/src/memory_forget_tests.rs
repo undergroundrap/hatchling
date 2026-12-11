@@ -1100,7 +1100,7 @@ fn a_forget_the_owner_rejected_is_not_asked_again() {
     );
     let waiting = review(&config, &key);
     assert_eq!(waiting.len(), 1);
-    decide(&config, &key, &waiting[0], false);
+    decide(&config, &key, waiting.first().unwrap(), false);
     let said = told(&bus).len();
     for (chat, from) in [(true, in_chat()), (false, in_background())] {
         assert_eq!(

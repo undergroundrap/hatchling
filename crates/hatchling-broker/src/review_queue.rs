@@ -358,12 +358,13 @@ pub fn decide(
     // before the item, so a decided rejection is always recorded.
     if item.kind == ReviewKind::Forget && !approve {
         let asked: Option<crate::memory_forget::Asked> = read_json(&vault, &detail_entry(id))?;
-        match asked {
-            Some(asked) => record_rejected(&vault, &asked.id, &asked.content)?,
-            None => tracing::error!(
+        if let Some(asked) = asked {
+            record_rejected(&vault, &asked.id, &asked.content)?;
+        } else {
+            tracing::error!(
                 item = id,
                 "a forget the owner rejected has no memory to record: it may be asked again"
-            ),
+            );
         }
     }
     write_json(&vault, &entry(id), &item)?;
