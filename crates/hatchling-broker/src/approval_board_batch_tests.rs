@@ -295,6 +295,16 @@ fn a_denied_card_refuses_each_memory_and_cards_are_per_task() {
         ask(&board, "Pepper is a cat.", "t2", 103),
         Err(CardRefusal::Ledger(Refusal::Denied))
     );
+    // Each memory on it by its words, however the agent words its reasons
+    // around them (#1126).
+    let reasoned = Checked {
+        why: Some(String::from("It's their cat.")),
+        ..Checked::owner("pepper is a CAT.")
+    };
+    assert_eq!(
+        board.propose_memory(&reasoned, "t3", ProposedIn::default(), 103),
+        Err(CardRefusal::Ledger(Refusal::Denied))
+    );
     let site = board.propose_site(
         &super::SiteAsk {
             site: "https://a.example",
