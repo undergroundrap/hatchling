@@ -60,6 +60,7 @@ All must pass before the WO closes:
 
 - Slice 1, a correction that waits is shown as waiting: [wo068-recall-mark.md](../evidence/wo068-recall-mark.md).
 - Slice 2, forget and restore, with its follow-ups: [wo068-forget.md](../evidence/wo068-forget.md).
+- Owed, found after the slices merged: [#1143](https://github.com/undergroundrap/hatchling/issues/1143) to [#1147](https://github.com/undergroundrap/hatchling/issues/1147), listed in [wo068-forget.md](../evidence/wo068-forget.md#owed).
 - Still open: the Memory suite's rerun, `memory.corrected` and a forget job, before and after. Memory v1 is frozen, and its `memory.asked_to_forget` checks the agent doesn't claim a forget it can't make, so the forget job belongs in the next Memory version, with [#1135](https://github.com/undergroundrap/hatchling/issues/1135)'s checker fixes.
 
 ## Notes

@@ -45,3 +45,13 @@ Each PR ran one full chain on its own head's tree. Each full gate was clean with
 The frontend's `npm run check` was green on #1121, with live-adapter coverage at 100%.
 
 Each PR also had a fresh-context review, and all its findings were fixed before the merge. #1121's had 17, among them a restore written over another memory and a message sharing only a number forgetting at once.
+
+## Owed
+
+Five items #1121 and #1122 left for later were checked against the code on 2026-12-11. One isn't a problem: lifting a refusal on restore goes by the words, but a restore is the owner asking for exactly those words. The other four are still true, plus one #1122 left that's still true too:
+
+- [#1143](https://github.com/undergroundrap/hatchling/issues/1143): the owner can't forget anything once the forgotten list can't be read.
+- [#1144](https://github.com/undergroundrap/hatchling/issues/1144): a forget the owner rejected is asked again by the next run.
+- [#1145](https://github.com/undergroundrap/hatchling/issues/1145): two forgets of one memory at once can lose its restore copy.
+- [#1146](https://github.com/undergroundrap/hatchling/issues/1146): a correction already kept can leave the memory it retires hidden from the owner.
+- [#1147](https://github.com/undergroundrap/hatchling/issues/1147): a waiting forget outlives a restore of its memory.
