@@ -460,6 +460,8 @@ fn every_key_is_a_name_of_its_own() {
         index_key(&user),
         index_key(&other),
         registry_key(),
+        forgotten_key(),
+        turned_key(),
     ];
     for key in &keys {
         assert_eq!(key.len(), 40, "{key}");

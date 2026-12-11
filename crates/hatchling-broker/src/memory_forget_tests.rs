@@ -1459,8 +1459,30 @@ fn a_forget_that_waited_through_a_restore_forgets_nothing() {
         // A forget asked in the same millisecond counts as from before.
         std::thread::sleep(std::time::Duration::from_millis(3));
     };
+    // A correction of it waits too: it isn't a forget, so it stays.
+    let target = format!("memory:{parking}");
+    let queued = crate::review_queue::propose(
+        &config.scheduler.owners(),
+        &key,
+        &crate::review_queue::Proposal {
+            proposed_by: "memory",
+            kind: ReviewKind::Remember,
+            target: Some(&target),
+            change: "Their parking spot is C2.",
+            why: "a correction",
+            evidence: &[String::from("chat:main")],
+        },
+        hatchling_scheduler::Timestamp::now(),
+    );
+    assert!(
+        matches!(queued, Ok(crate::review_queue::Proposed::Queued(_))),
+        "{queued:?}"
+    );
     assert_eq!(ask(), MemoryResult::Proposed);
-    let first = review(&config, &key);
+    let first: Vec<ReviewItem> = review(&config, &key)
+        .into_iter()
+        .filter(|item| item.kind == ReviewKind::Forget)
+        .collect();
     assert_eq!(first.len(), 1);
     forget_and_restore();
     decide(&config, &key, first.first().unwrap(), true);
@@ -1474,7 +1496,7 @@ fn a_forget_that_waited_through_a_restore_forgets_nothing() {
     assert_eq!(ask(), MemoryResult::Proposed);
     let second = review(&config, &key)
         .into_iter()
-        .find(|item| item.state == ReviewState::Waiting)
+        .find(|item| item.kind == ReviewKind::Forget && item.state == ReviewState::Waiting)
         .unwrap();
     forget_and_restore();
     assert_eq!(ask(), MemoryResult::Proposed);
@@ -1484,9 +1506,14 @@ fn a_forget_that_waited_through_a_restore_forgets_nothing() {
         .find(|item| item.item_id == second.item_id)
         .unwrap();
     assert_eq!(stale.state, ReviewState::Stale);
+    let correction = items
+        .iter()
+        .find(|item| item.kind == ReviewKind::Remember)
+        .unwrap();
+    assert_eq!(correction.state, ReviewState::Waiting, "not a forget");
     let waiting: Vec<&ReviewItem> = items
         .iter()
-        .filter(|item| item.state == ReviewState::Waiting)
+        .filter(|item| item.kind == ReviewKind::Forget && item.state == ReviewState::Waiting)
         .collect();
     assert_eq!(waiting.len(), 1, "asked anew");
     decide(&config, &key, waiting.first().unwrap(), true);
@@ -1544,7 +1571,9 @@ fn a_forget_that_waited_on_a_memory_forgotten_since_is_stale() {
         let target = format!("memory:{id}");
         items
             .iter()
-            .find(|item| item.target.as_deref() == Some(target.as_str()))
+            .find(|item| {
+                item.kind == ReviewKind::Forget && item.target.as_deref() == Some(target.as_str())
+            })
             .unwrap()
             .state
     };
