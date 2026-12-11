@@ -478,6 +478,30 @@ auto
     /// What the memories an index can't list are about is said after its
     /// lines, with how many aren't named, as words alone (#1108).
     #[test]
+    fn the_subjects_line_takes_no_more_than_its_room() {
+        // The most a subjects' line can say besides its subjects: a rest
+        // as long as a count can be.
+        let subject = crate::Subject {
+            words: String::from("gym locker"),
+            count: 1,
+        };
+        let recalled = crate::Recalled {
+            left_out: usize::MAX,
+            subjects: vec![subject.clone()],
+            ..crate::Recalled::default()
+        };
+        let line = subjects_line(&recalled);
+        assert!(
+            line.ends_with(", and 18446744073709551614 more.\n"),
+            "{line}"
+        );
+        assert_eq!(
+            line.len(),
+            SUBJECTS_TOLD_BYTES - 1 + subject_bytes(&subject)
+        );
+    }
+
+    #[test]
     fn the_index_says_what_the_memories_it_cant_list_are_about() {
         let kept = item("owner");
         let subject = |words: &str, count: usize| crate::Subject {

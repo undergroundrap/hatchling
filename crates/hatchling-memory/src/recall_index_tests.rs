@@ -704,7 +704,12 @@ fn a_subject_is_the_first_words_that_say_something() {
         Some("dentist")
     );
     assert_eq!(of("It's 42, on 7/12."), None);
+    assert_eq!(of("4410 opens the gate.").as_deref(), Some("opens gate"));
     assert_eq!(of(""), None);
+    // An entry from an index kept before, its words not cleaned when kept.
+    let mut loaded = RecallEntry::of(&item("kept-a", "Spare keys.", 1));
+    loaded.title = String::from("Lo\u{200b}st prop\u{3164}erty, bay 3");
+    assert_eq!(subject_of(&loaded).as_deref(), Some("lost property"));
     // Hidden characters are no part of a word, nor split one.
     assert_eq!(
         of("Lo\u{200b}st prop\u{3164}erty, bay 3").as_deref(),
@@ -915,6 +920,19 @@ fn the_owners_subjects_come_before_a_runs() {
         1,
         true,
     ));
+    // A run's memory ranks first, but one of the owner's has the same words.
+    entries.push(kept(
+        String::from("kept-k1"),
+        "Spare keys under the mat.",
+        70,
+        false,
+    ));
+    entries.push(kept(
+        String::from("kept-k2"),
+        "Spare keys spare copy.",
+        2,
+        true,
+    ));
     let mut automatic = kept(String::from("kept-auto"), "Gate code is 4410.", 0, false);
     automatic.automatic = true;
     entries.push(automatic);
@@ -926,7 +944,13 @@ fn the_owners_subjects_come_before_a_runs() {
         .collect();
     assert_eq!(
         words,
-        ["lost property", "gate code", "read notes", "parking note"]
+        [
+            "spare keys",
+            "lost property",
+            "gate code",
+            "read notes",
+            "parking note"
+        ]
     );
 }
 
@@ -959,4 +983,48 @@ fn a_subject_that_doesnt_fit_is_skipped_for_those_after_it() {
         of(&"\u{4e2d}".repeat(40)).map(|words| words.chars().count()),
         Some(MAX_SUBJECT_WORD_CHARS)
     );
+}
+
+/// With more subjects than fit, the index's lines and its subjects' line,
+/// as rendered, stay within the room, and the rest are counted (#1108).
+#[test]
+fn many_subjects_stay_within_the_index_room() {
+    let letters = |n: u64| -> String {
+        let a = u8::try_from(n / 26 % 26).unwrap_or(0);
+        let b = u8::try_from(n % 26).unwrap_or(0);
+        [char::from(b'a' + a), char::from(b'a' + b)]
+            .iter()
+            .collect()
+    };
+    let entries: Vec<RecallEntry> = (0..200_u64)
+        .map(|n| {
+            RecallEntry::of(&item(
+                &format!("kept-{n:03}"),
+                &format!("Topic{} item is noted here.", letters(n)),
+                1000 - n,
+            ))
+        })
+        .collect();
+    let chosen = choose(&entries, &[], 3072, 0);
+    assert!(!chosen.subjects.is_empty());
+    let named: usize = chosen.subjects.iter().map(|subject| subject.count).sum();
+    assert!(named < chosen.left_out, "{named} of {}", chosen.left_out);
+    let rendered = crate::prompt::render_recalled(&Recalled {
+        index: chosen
+            .index
+            .iter()
+            .filter_map(|&at| entries.get(at).cloned())
+            .collect(),
+        left_out: chosen.left_out,
+        subjects: chosen.subjects.clone(),
+        ..Recalled::default()
+    });
+    let given: usize = rendered
+        .lines()
+        .filter(|line| line.starts_with("- id ") || line.starts_with("Memories not listed"))
+        .map(|line| line.len() + 1)
+        .sum();
+    assert!(given <= 3072, "{given}\n{rendered}");
+    // Nearly all of it: the subjects fill what the lines leave.
+    assert!(given > 3072 - 3072 / SUBJECTS_SHARE, "{given}");
 }
