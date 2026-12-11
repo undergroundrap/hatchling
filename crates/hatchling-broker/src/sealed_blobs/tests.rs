@@ -153,3 +153,63 @@ fn a_key_names_its_parts_and_no_others() {
     assert_eq!(key_of(&[b"x"]), key_of(&[b"x"]));
     assert!(key_of(&[b"x"]).bytes().all(|byte| byte.is_ascii_hexdigit()));
 }
+
+/// A value is discarded whatever state it's in (#1143): a whole one with
+/// its chunks, one whose head doesn't parse with the chunks no head names
+/// now, chunks left without a head, and none, said so. No other value's
+/// files are touched.
+#[test]
+fn a_value_is_discarded_whole_or_broken() {
+    let (_scratch, key, root) = store("discard");
+    let vault = SealedVault::open_in(&root, &key, Store::MEMORY).unwrap();
+    let (a, b) = (key_of(&[b"a"]), key_of(&[b"b"]));
+    assert!(!discard(&vault, &root, &a).unwrap(), "none");
+    let of = |key: &str| -> Vec<String> {
+        files(&root)
+            .into_iter()
+            .filter(|file| file.get(1..).is_some_and(|rest| rest.starts_with(key)))
+            .collect()
+    };
+    write(&vault, &a, &vec![1; MAX_SECRET_BYTES + 5]).unwrap();
+    write(&vault, &b, b"other").unwrap();
+    let theirs = of(&b);
+    assert_eq!(theirs.len(), 2);
+    assert!(discard(&vault, &root, &a).unwrap());
+    assert_eq!(read(&vault, &a).unwrap(), None);
+    assert_eq!(of(&a), Vec::<String>::new());
+    assert_eq!(of(&b), theirs);
+    // A head that doesn't parse, over two chunks.
+    write(&vault, &a, &vec![1; MAX_SECRET_BYTES + 5]).unwrap();
+    vault
+        .store_quietly(
+            &head_name(&a).unwrap(),
+            &Secret::new(b"not a head".to_vec()).unwrap(),
+        )
+        .unwrap();
+    assert_eq!(of(&a).len(), 3);
+    assert!(matches!(read(&vault, &a), Err(Failure::Corrupt)));
+    assert!(
+        matches!(remove(&vault, &a), Err(Failure::Corrupt)),
+        "remove can't"
+    );
+    assert!(discard(&vault, &root, &a).unwrap());
+    assert_eq!(of(&a), Vec::<String>::new());
+    // Chunks with no head: a write cut short.
+    write(&vault, &a, b"cut short").unwrap();
+    vault.remove(&head_name(&a).unwrap()).unwrap();
+    assert_eq!(of(&a).len(), 1);
+    assert!(discard(&vault, &root, &a).unwrap());
+    assert_eq!(of(&a), Vec::<String>::new());
+    assert_eq!(read(&vault, &b).unwrap().as_deref(), Some(&b"other"[..]));
+    assert_eq!(of(&b), theirs);
+    // What the store wouldn't name a chunk of it, or isn't a file, is
+    // left, and stops nothing.
+    let longer = root.join(format!("d{a}{}", "0".repeat(19)));
+    let unnamed = root.join(format!("d{a}{}", "!".repeat(18)));
+    let folder = root.join(format!("d{a}{}", "0".repeat(18)));
+    std::fs::write(&longer, b"x").unwrap();
+    std::fs::write(&unnamed, b"x").unwrap();
+    std::fs::create_dir(&folder).unwrap();
+    assert!(!discard(&vault, &root, &a).unwrap());
+    assert!(longer.is_file() && unnamed.is_file() && folder.is_dir());
+}

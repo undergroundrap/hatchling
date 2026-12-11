@@ -398,12 +398,38 @@ pub struct Forgotten {
 }
 
 /// Those kept, oldest first, without any past [`RESTORE_SECS`] at `now`:
-/// whether any were.
-fn forgotten_now(vault: &SealedVault<'_>, now: u64) -> Result<(Vec<Forgotten>, bool), Failure> {
-    let mut all: Vec<Forgotten> = sealed_blobs::read(vault, &forgotten_key())?.map_or_else(
-        || Ok(Vec::new()),
-        |bytes| serde_json::from_slice(&bytes).map_err(|_| Failure::Corrupt),
-    )?;
+/// whether any were. `dir` is the sealed store's.
+///
+/// A list that doesn't decode (#1143), as one from a newer build can't
+/// after a downgrade, or one with a chunk missing or its head unreadable,
+/// is discarded whole and a new one started: the restores it held are
+/// lost, but not the owner's say over what they keep, as every forget,
+/// the agent's or their own on the Memory page, goes through this list.
+/// Nothing of it is kept: a memory the owner forgets is forgotten for
+/// good, and its words may be in it. Only what no key explains is
+/// discarded: a piece whose seal doesn't open, or a store that fails, is
+/// still an error, and the forget refused, as a piece sealed under
+/// another key, during a `rekey-vault`, would open once it finishes.
+fn forgotten_now(
+    vault: &SealedVault<'_>,
+    dir: &Path,
+    now: u64,
+) -> Result<(Vec<Forgotten>, bool), Failure> {
+    let decoded = match sealed_blobs::read(vault, &forgotten_key()) {
+        Ok(None) => Some(Vec::new()),
+        Ok(Some(bytes)) => serde_json::from_slice(&bytes).ok(),
+        Err(Failure::Corrupt) => None,
+        Err(failure) => return Err(failure),
+    };
+    let mut all: Vec<Forgotten> = if let Some(all) = decoded {
+        all
+    } else {
+        sealed_blobs::discard(vault, dir, &forgotten_key())?;
+        tracing::error!(
+            "the list of memories the agent forgot couldn't be read: it's discarded and a new one started, so those it held can't be restored"
+        );
+        Vec::new()
+    };
     let before = all.len();
     all.retain(|forgotten| now < forgotten.at_secs.saturating_add(RESTORE_SECS));
     let dropped = all.len() != before;
@@ -434,7 +460,7 @@ pub fn note_forgotten(
     let sealed = published(root)?;
     let _held = lock();
     let vault = sealed.vault().map_err(told)?;
-    let (mut all, _) = forgotten_now(&vault, now).map_err(told)?;
+    let (mut all, _) = forgotten_now(&vault, &sealed.root, now).map_err(told)?;
     all.retain(|forgotten| forgotten.item.id != item.id);
     if all.len() >= MAX_FORGOTTEN {
         return Ok(false);
@@ -457,7 +483,7 @@ pub fn forgotten(root: &Path, now: u64) -> Result<Vec<Forgotten>, hatchling_memo
     let sealed = published(root)?;
     let _held = lock();
     let vault = sealed.vault().map_err(told)?;
-    let (all, dropped) = forgotten_now(&vault, now).map_err(told)?;
+    let (all, dropped) = forgotten_now(&vault, &sealed.root, now).map_err(told)?;
     if dropped {
         write_forgotten(&vault, &all).map_err(told)?;
     }
@@ -478,7 +504,7 @@ pub fn take_forgotten(
     let sealed = published(root)?;
     let _held = lock();
     let vault = sealed.vault().map_err(told)?;
-    let (mut all, dropped) = forgotten_now(&vault, now).map_err(told)?;
+    let (mut all, dropped) = forgotten_now(&vault, &sealed.root, now).map_err(told)?;
     let taken = all
         .iter()
         .position(|forgotten| forgotten.item.id == *id)
@@ -560,6 +586,20 @@ pub(crate) fn remove_empty(dir: &Path) {
         }
     }
     let _ = std::fs::remove_dir(dir);
+}
+
+/// Writes `bytes` as the list of what the agent forgot: for a test of one
+/// that can't be read (#1143).
+///
+/// # Errors
+///
+/// When the store can't be opened or written.
+#[cfg(test)]
+pub fn write_forgotten_bytes(root: &Path, bytes: &[u8]) -> Result<(), hatchling_memory::Error> {
+    let sealed = published(root)?;
+    let _held = lock();
+    let vault = sealed.vault().map_err(told)?;
+    sealed_blobs::write(&vault, &forgotten_key(), bytes).map_err(told)
 }
 
 #[cfg(test)]
