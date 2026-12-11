@@ -170,11 +170,13 @@ pub fn remove(vault: &SealedVault<'_>, key: &str) -> Result<bool, Failure> {
     Ok(true)
 }
 
-/// Removes the value for `key` from the store in `dir` whatever state
-/// it's in (#1143): every chunk of every generation, found by name in
-/// `dir`, then its head, even one that doesn't parse, so no word of it is
-/// left behind. Whether any was there. The caller holds what serialises
-/// the key's writers: a write in progress has chunks no head names yet.
+/// Removes the value for `key` from the store in `dir`, whatever state
+/// it's in (#1143): whether any was there.
+///
+/// Every chunk of every generation goes, found by name in `dir`, then its
+/// head, even one that doesn't parse, so no word of it is left behind.
+/// The caller holds what serialises the key's writers: a write in
+/// progress has chunks no head names yet.
 ///
 /// The head goes last: cut short, what's left still reads as a value that
 /// isn't whole, and is discarded again.

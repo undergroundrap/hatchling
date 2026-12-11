@@ -656,7 +656,12 @@ fn a_forgotten_list_that_cant_be_read_is_discarded_whole() {
         at_secs: 900,
     }])
     .unwrap();
-    newer[0]["restored_by"] = serde_json::json!("a later build");
+    if let Some(entry) = newer.get_mut(0).and_then(serde_json::Value::as_object_mut) {
+        entry.insert(
+            String::from("restored_by"),
+            serde_json::json!("a later build"),
+        );
+    }
     sealed_blobs::write(&vault, &list, &serde_json::to_vec(&newer).unwrap()).unwrap();
     assert!(!list_files(&root).is_empty());
     assert_eq!(forgotten(&root, 1000).unwrap(), []);

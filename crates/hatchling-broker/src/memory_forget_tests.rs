@@ -587,7 +587,7 @@ fn only_a_message_asking_to_forget_forgets_at_once() {
 /// with a word like "present:" in it, or spaces around it.
 #[test]
 fn a_short_note_quoted_in_the_owners_message_forgets_nothing_at_once() {
-    let clean = "run-forget-quoted";
+    let clean = "run-forget-quoted-note";
     crate::conversation_taint::began(clean, false, false);
     for (ask, at_once) in [
         ("Forget my parking spot.", true),
