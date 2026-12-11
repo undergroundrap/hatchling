@@ -1903,6 +1903,9 @@ pub enum KeptFrom {
     Loop,
 }
 
+/// The most earlier memories one listed memory names, in [`Kept::earlier`].
+pub const KEPT_EARLIER_MOST: usize = 32;
+
 /// One thing the agent is given from the owner's memory.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -1953,6 +1956,12 @@ pub struct Kept {
     /// duplicates (v21): they're retired, so they aren't listed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub merged: Vec<String>,
+    /// The words of what those it replaced or merged had replaced or merged
+    /// in turn, and so on back to the first (v45, #1153), the nearest first,
+    /// each once: they're retired, so they aren't listed. At most
+    /// [`KEPT_EARLIER_MOST`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier: Vec<String>,
     /// Why the memory loop asked whether it's still so (v23, #857), as its
     /// model gave it: with `due`, the loop asked, not the owner. None when
     /// the owner agreed the day, or once they've answered.
@@ -5432,6 +5441,7 @@ mod tests {
             due: false,
             replaces: None,
             merged: Vec::new(),
+            earlier: Vec::new(),
             loop_asked: None,
         };
         let recorded = Kept {
@@ -5638,6 +5648,19 @@ mod tests {
             &json!({"id": "kept-1", "content": "x", "kept_at": 1, "approved": false,
                     "from": {"from": "run"}, "kept_by": "automatic",
                     "merged": ["Pepper is a cat.", "Their cat is Pepper."]}),
+        );
+        // v45 (#1153): what a chain of corrections retired before.
+        assert!(older.earlier.is_empty());
+        let chained = Kept {
+            replaces: Some(s("Their cat is Tofu.")),
+            earlier: vec![s("Their cat is Miso."), s("They have no cat.")],
+            ..older
+        };
+        pinned(
+            &chained,
+            &json!({"id": "kept-1", "content": "x", "kept_at": 1, "approved": false,
+                    "replaces": "Their cat is Tofu.",
+                    "earlier": ["Their cat is Miso.", "They have no cat."]}),
         );
     }
 
@@ -5884,7 +5907,7 @@ mod tests {
             );
         }
         assert!(serde_json::from_str::<SuggestionState>("\"retired\"").is_err());
-        assert_eq!(PROTOCOL_VERSION, 44);
+        assert_eq!(PROTOCOL_VERSION, 45);
     }
 
     /// v30: a chat answer says when its run ran out of steps, and is
@@ -5950,6 +5973,6 @@ mod tests {
             )
         );
         assert_eq!(serde_json::from_str::<Suggestion>(&json).unwrap(), said);
-        assert_eq!(PROTOCOL_VERSION, 44);
+        assert_eq!(PROTOCOL_VERSION, 45);
     }
 }

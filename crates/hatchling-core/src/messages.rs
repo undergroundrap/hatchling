@@ -5780,7 +5780,7 @@ mod room_tests {
             serde_json::from_str::<SessionResponse>(&json).unwrap(),
             none
         );
-        assert_eq!(crate::PROTOCOL_VERSION, 44);
+        assert_eq!(crate::PROTOCOL_VERSION, 45);
     }
 
     /// A write, an edit and what they come to go as the protocol document
@@ -5885,7 +5885,7 @@ mod room_tests {
             },
             r#"{"kind":"room","result":"no-change","reason":"the Room has no such file"}"#,
         );
-        assert_eq!(crate::PROTOCOL_VERSION, 44);
+        assert_eq!(crate::PROTOCOL_VERSION, 45);
     }
 
     /// A hand-over and its results go on the wire as written, and a field
@@ -5964,7 +5964,7 @@ mod room_tests {
         assert!(
             serde_json::from_str::<LeftOut>(r#"{"links":0,"mounts":0,"others":0,"x":1}"#).is_err()
         );
-        assert_eq!(crate::PROTOCOL_VERSION, 44);
+        assert_eq!(crate::PROTOCOL_VERSION, 45);
     }
 
     /// A suggested idea says what it needs and the goal it comes from
@@ -6023,7 +6023,7 @@ mod room_tests {
         ] {
             assert!(asked(&format!("{start}{rest}")).is_err(), "{why}");
         }
-        assert_eq!(crate::PROTOCOL_VERSION, 44);
+        assert_eq!(crate::PROTOCOL_VERSION, 45);
     }
 
     /// v40 (WO-057): a proposal kept at once is answered `kept`, with the
@@ -6037,7 +6037,7 @@ mod room_tests {
         assert_eq!(json, r#"{"result":"kept","id":"kept-0a1b"}"#);
         assert_eq!(serde_json::from_str::<MemoryResult>(&json).unwrap(), kept);
         assert!(serde_json::from_str::<MemoryResult>(r#"{"result":"kept"}"#).is_err());
-        assert_eq!(crate::PROTOCOL_VERSION, 44);
+        assert_eq!(crate::PROTOCOL_VERSION, 45);
     }
 
     /// v41 (WO-068): a recall says which of what it gives has a correction
@@ -6066,7 +6066,7 @@ mod room_tests {
             )
             .is_err()
         );
-        assert_eq!(crate::PROTOCOL_VERSION, 44);
+        assert_eq!(crate::PROTOCOL_VERSION, 45);
     }
 
     /// v42 (WO-068): a run asks to forget a memory by its id, and hears
@@ -6087,6 +6087,6 @@ mod room_tests {
             serde_json::from_str::<MemoryResult>(&json).unwrap(),
             MemoryResult::Forgotten
         );
-        assert_eq!(crate::PROTOCOL_VERSION, 44);
+        assert_eq!(crate::PROTOCOL_VERSION, 45);
     }
 }

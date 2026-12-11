@@ -37,7 +37,7 @@ use std::cmp::Reverse;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use hatchling_core::MemoryResult;
-use hatchling_core::ui::{Kept, KeptOp, KeptResult};
+use hatchling_core::ui::{KEPT_EARLIER_MOST, Kept, KeptOp, KeptResult};
 use hatchling_memory::{
     KeptRecord, MemoryId, MemoryPrincipal, MemoryScope, MemoryStore, Rewrite, SessionId, Tag,
 };
@@ -1484,6 +1484,9 @@ fn kept_of(
         })
     });
     let check_by = record.as_ref().and_then(|record| record.check_by.clone());
+    let earlier = record.as_ref().map_or_else(Vec::new, |record| {
+        earlier(store, principal, scope, &item.id, record, now)
+    });
     let merged = record
         .as_ref()
         .map(|record| {
@@ -1518,8 +1521,62 @@ fn kept_of(
         check_by,
         replaces,
         merged,
+        earlier,
         loop_asked: record.and_then(|record| record.loop_asked),
     }
+}
+
+/// The words of what the memories `record` names as replaced or merged had
+/// replaced or merged in turn, and so on back (#1153), the nearest first,
+/// each once, at most [`KEPT_EARLIER_MOST`]. A retired memory is named only
+/// by the one that retired it, so a chain of corrections shows its oldest
+/// here. One still recalled is listed itself, so the chain stops there.
+fn earlier(
+    store: &MemoryStore,
+    principal: &MemoryPrincipal,
+    scope: &MemoryScope,
+    id: &MemoryId,
+    record: &KeptRecord,
+    now: u64,
+) -> Vec<String> {
+    let named = |record: &KeptRecord| -> Vec<MemoryId> {
+        record
+            .supersedes
+            .iter()
+            .chain(&record.merged)
+            .cloned()
+            .collect()
+    };
+    let shown = named(record);
+    // Those this memory names, its `replaces` and `merged`, come off first.
+    let mut unsaid = shown.len();
+    let mut seen: Vec<MemoryId> = std::iter::once(id.clone()).chain(shown.clone()).collect();
+    let mut next: std::collections::VecDeque<MemoryId> = shown.into();
+    let mut words = Vec::new();
+    // Each is read once, so the walk ends however the records point.
+    while let Some(old) = next.pop_front() {
+        if words.len() >= KEPT_EARLIER_MOST {
+            break;
+        }
+        let said = unsaid == 0;
+        unsaid = unsaid.saturating_sub(1);
+        let Ok(Some(item)) = store.recall(principal, scope, &old, now) else {
+            continue;
+        };
+        if item.tags.iter().any(|tag| tag.as_str() == RECALL_TAG) {
+            continue;
+        }
+        if said {
+            words.push(item.content);
+        }
+        for further in item.record.as_ref().map(named).unwrap_or_default() {
+            if !seen.contains(&further) {
+                seen.push(further.clone());
+                next.push_back(further);
+            }
+        }
+    }
+    words
 }
 
 /// The owner's principal, as their agent presents it, and the store.
@@ -3181,6 +3238,7 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
             due: false,
             replaces: None,
             merged: Vec::new(),
+            earlier: Vec::new(),
             loop_asked: None,
         }
     }
