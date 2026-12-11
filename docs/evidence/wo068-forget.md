@@ -48,7 +48,7 @@ Each PR also had a fresh-context review, and all its findings were fixed before 
 
 ## Owed
 
-Five items #1121 and #1122 left for later were checked against the code on 2026-12-11. One isn't a problem: lifting a refusal on restore goes by the words, but a restore is the owner asking for exactly those words. The other four are still true, plus one #1122 left that's still true too:
+The six items #1121 and #1122 left for later were checked against the code on 2026-12-11. One isn't a problem: lifting a refusal on restore goes by the words, but a restore is the owner asking for exactly those words. The other five are still true:
 
 - [#1143](https://github.com/undergroundrap/hatchling/issues/1143): the owner can't forget anything once the forgotten list can't be read.
 - [#1144](https://github.com/undergroundrap/hatchling/issues/1144): a forget the owner rejected is asked again by the next run.
