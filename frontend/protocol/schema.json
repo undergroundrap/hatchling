@@ -6818,6 +6818,13 @@
               "const": "recalled",
               "type": "string"
             },
+            "subjects_json": {
+              "description": "What the memories the index had no room for are about (v44,\n#1108), each JSON-encoded `{\"words\", \"count\"}`: the words their\nlines begin with, and how many begin with them, the most first,\nas many as fit the index's room.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
             "waiting_json": {
               "description": "The corrections of what's given that wait for the owner's\napproval (v41, WO-068), each JSON-encoded: the memory it would\nreplace, and its words only when they came from the owner's own\nchat.",
               "items": {
@@ -6831,7 +6838,8 @@
             "index_json",
             "items_json",
             "left_out",
-            "waiting_json"
+            "waiting_json",
+            "subjects_json"
           ],
           "type": "object"
         },
@@ -19129,7 +19137,7 @@
       "backend_newer": "broker v{backend} needs frontend ≥ v{backend}; frontend is v{frontend} — reload the frontend to update",
       "frontend_newer": "frontend v{frontend} needs broker ≥ v{frontend}; broker is v{backend} — restart the broker to update"
     },
-    "session_protocol": 43,
+    "session_protocol": 44,
     "ui_schema_version": 42
   },
   "x-roots": {

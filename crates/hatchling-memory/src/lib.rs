@@ -73,7 +73,7 @@ pub use item::{
 };
 pub use paging::{PAGE_BUDGET_BYTES, Page, page};
 pub use prompt::{render_recalled, render_recalled_block};
-pub use recall_index::{RecallAsk, RecallEntry, Recalled, WaitingCorrection};
+pub use recall_index::{RecallAsk, RecallEntry, Recalled, Subject, WaitingCorrection};
 pub use record::{KeptBy, KeptRecord, MemoryKind, Words, utc_day};
 pub use session::{
     ConfirmationRecord, SessionRecord, SessionStatus, SessionStore, TaskRecord, ToolCallOutcome,

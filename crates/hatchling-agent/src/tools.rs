@@ -821,6 +821,7 @@ impl Tool for MemoryReadTool<'_> {
                 Ok(read) if !read.items.is_empty() => ToolOutput::Ok(json!({
                     "recalled": hatchling_memory::render_recalled(&hatchling_memory::Recalled {
                         index: Vec::new(),
+                        subjects: Vec::new(),
                         ..read
                     }),
                 })),
@@ -5031,6 +5032,7 @@ mod tests {
                 .collect(),
             left_out: 0,
             waiting_json: Vec::new(),
+            subjects_json: Vec::new(),
         }
     }
 
@@ -5056,6 +5058,7 @@ mod tests {
                 items_json,
                 left_out,
                 waiting_json: vec![json.to_owned()],
+                subjects_json: Vec::new(),
             }
         };
         let (agent, broker) = remembered(waiting(
@@ -5083,6 +5086,55 @@ mod tests {
         let (agent, broker) = remembered(waiting(r#"{"id":"kept-1","said":"x"}"#));
         let malformed = MemorySearchTool::new(&agent, Arc::clone(&looks))
             .execute(json!({"query": "meeting"}))
+            .unwrap();
+        drop(agent);
+        drop(broker.join());
+        assert!(matches!(malformed, ToolOutput::Err(_)), "{malformed:?}");
+    }
+
+    /// What the memories a search's index can't list are about (#1108)
+    /// comes with what it finds, as the broker gave it; what the broker
+    /// sent malformed is no search at all.
+    #[test]
+    fn a_search_says_what_the_memories_it_cant_list_are_about() {
+        let looks = Arc::new(MemoryLooks::default());
+        let about = |json: &str| {
+            let hatchling_core::MemoryResult::Recalled {
+                index_json,
+                items_json,
+                ..
+            } = recalled(&["kept-1"], &[])
+            else {
+                return recalled(&[], &[]);
+            };
+            hatchling_core::MemoryResult::Recalled {
+                index_json,
+                items_json,
+                left_out: 145,
+                waiting_json: Vec::new(),
+                subjects_json: vec![json.to_owned()],
+            }
+        };
+        let (agent, broker) = remembered(about(r#"{"words":"lost property","count":1}"#));
+        let found = listed(
+            MemorySearchTool::new(&agent, Arc::clone(&looks))
+                .execute(json!({"query": "scarf"}))
+                .unwrap(),
+        );
+        drop(agent);
+        drop(broker.join());
+        let block = found
+            .get("recalled")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        assert!(
+            block.contains("\"lost property\" 1, and 144 more.\n"),
+            "{block}"
+        );
+        let (agent, broker) = remembered(about(r#"{"words":"lost property","count":1,"x":2}"#));
+        let malformed = MemorySearchTool::new(&agent, Arc::clone(&looks))
+            .execute(json!({"query": "scarf"}))
             .unwrap();
         drop(agent);
         drop(broker.join());

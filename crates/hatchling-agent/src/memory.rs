@@ -290,6 +290,7 @@ pub fn recall_budgeted(
             items_json,
             left_out,
             waiting_json,
+            subjects_json,
         } => {
             let malformed = |_| Error::MemoryFailed;
             Ok(hatchling_memory::Recalled {
@@ -303,6 +304,10 @@ pub fn recall_budgeted(
                     .collect::<Result<_, _>>()?,
                 left_out: usize::try_from(left_out).unwrap_or(usize::MAX),
                 waiting: waiting_json
+                    .iter()
+                    .map(|json| serde_json::from_str(json).map_err(malformed))
+                    .collect::<Result<_, _>>()?,
+                subjects: subjects_json
                     .iter()
                     .map(|json| serde_json::from_str(json).map_err(malformed))
                     .collect::<Result<_, _>>()?,

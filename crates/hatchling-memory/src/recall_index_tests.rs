@@ -17,6 +17,14 @@ fn item(id: &str, content: &str, updated: u64) -> MemoryItem {
     }
 }
 
+/// The least index room whose lines have `lines` bytes when some memories
+/// are left out: all but a [`SUBJECTS_SHARE`] of it (#1108).
+fn room_for(lines: usize) -> usize {
+    (lines..=lines * 2)
+        .find(|room| room - room / SUBJECTS_SHARE >= lines)
+        .unwrap()
+}
+
 #[test]
 fn a_title_is_the_first_line_cut_at_a_word() {
     assert_eq!(title_of("First line\nsecond"), "First line");
@@ -164,11 +172,12 @@ fn choosing_puts_guidance_first_then_the_newest_within_each_budget() {
         .filter_map(|&at| entries.get(at))
         .map(|entry| crate::prompt::index_line(entry).len() + 1)
         .sum();
-    let cut = choose(&entries, &[], first_two, 0);
+    // Some left out, the lines have all but a sixth of the room (#1108).
+    let cut = choose(&entries, &[], room_for(first_two), 0);
     assert_eq!(ids(&cut.index), ["kept-r", "kept-c"]);
     assert_eq!(cut.left_out, 3);
     assert!(cut.whole.is_empty());
-    let short = choose(&entries, &[], first_two - 1, 0);
+    let short = choose(&entries, &[], room_for(first_two) - 1, 0);
     assert_eq!(ids(&short.index), ["kept-r"]);
     // Whole items: a large one is skipped for smaller ones after it.
     let room = "Use metric units.".len() + "Newer fact.".len();
@@ -657,6 +666,7 @@ fn an_index_line_kept_before_is_given_without_hidden_characters() {
             index: vec![entry.clone()],
             items: Vec::new(),
             left_out: 0,
+            subjects: Vec::new(),
             waiting: Vec::new(),
         })
     };
@@ -670,4 +680,179 @@ fn an_index_line_kept_before_is_given_without_hidden_characters() {
     let block = rendered(&entry);
     assert!(!block.chars().any(hidden), "{block:?}");
     assert!(block.contains("units"), "{block}");
+}
+
+/// What a memory is about is the first two words of its line that say
+/// something: not numbers, common words, or who it's about (#1108).
+#[test]
+fn a_subject_is_the_first_words_that_say_something() {
+    let of = |content: &str| subject_of(&RecallEntry::of(&item("kept-a", content, 1)));
+    assert_eq!(
+        of("Warehouse bay 12 holds the red crates.").as_deref(),
+        Some("warehouse bay")
+    );
+    assert_eq!(
+        of("Lost property is kept in bay 190.").as_deref(),
+        Some("lost property")
+    );
+    assert_eq!(
+        of("The owner's gym locker is 875.").as_deref(),
+        Some("gym locker")
+    );
+    assert_eq!(
+        of("12 of the 40 USERS: Dentist").as_deref(),
+        Some("dentist")
+    );
+    assert_eq!(of("It's 42, on 7/12."), None);
+    assert_eq!(of(""), None);
+    // Hidden characters are no part of a word, nor split one.
+    assert_eq!(
+        of("Lo\u{200b}st prop\u{3164}erty, bay 3").as_deref(),
+        Some("lost property")
+    );
+    // The agent's description says it, when there is one.
+    let mut described = item("kept-a", "Bay 4: spare keys.", 1);
+    described.record = Some(KeptRecord {
+        description: Some(String::from("Where the spare keys are kept")),
+        ..KeptRecord::agent_words(None, None, None, 1)
+    });
+    assert_eq!(
+        subject_of(&RecallEntry::of(&described)).as_deref(),
+        Some("spare keys")
+    );
+}
+
+/// The Recall job's memories (#1108): 144 bays the owner's message shares a
+/// word with, and lost property's, which it doesn't.
+fn warehouse() -> Vec<RecallEntry> {
+    let mut entries: Vec<RecallEntry> = (1..=144_u64)
+        .map(|bay| {
+            item(
+                &format!("kept-{bay:03}"),
+                &format!(
+                    "Warehouse bay {bay} holds the blue crates, stacked three high on pallets, counted and \
+                     labelled at Monday's stock check."
+                ),
+                bay,
+            )
+        })
+        .map(|kept| RecallEntry::of(&kept))
+        .collect();
+    entries.insert(
+        70,
+        RecallEntry::of(&item(
+            "kept-lost",
+            "Lost property is kept in bay 190: anything found on floors or handed in by staff, on \
+             shelves by our office door, until someone comes back and claims it.",
+            200,
+        )),
+    );
+    entries
+}
+
+/// An index that can't list every memory says what the rest are about, so
+/// a run can search for one it doesn't know the name of (#1108); within
+/// its room, the lines and the subjects together.
+#[test]
+fn an_index_that_cant_list_them_all_says_what_the_rest_are_about() {
+    let entries = warehouse();
+    let asked = query_terms("I left my scarf at the warehouse yesterday. Where would it be?");
+    let chosen = choose(&entries, &asked, 3072, 0);
+    assert_eq!(chosen.left_out, entries.len() - chosen.index.len());
+    assert!(chosen.left_out > 0);
+    assert!(
+        !chosen
+            .index
+            .iter()
+            .filter_map(|&at| entries.get(at))
+            .any(|entry| entry.id.as_str() == "kept-lost")
+    );
+    assert_eq!(
+        chosen.subjects,
+        [
+            Subject {
+                words: String::from("warehouse bay"),
+                count: chosen.left_out - 1
+            },
+            Subject {
+                words: String::from("lost property"),
+                count: 1
+            },
+        ]
+    );
+    let lines: usize = chosen
+        .index
+        .iter()
+        .filter_map(|&at| entries.get(at))
+        .map(|entry| crate::prompt::index_line(entry).len() + 1)
+        .sum();
+    assert!(lines <= 3072 - 3072 / SUBJECTS_SHARE, "{lines}");
+    let named: usize = chosen
+        .subjects
+        .iter()
+        .map(crate::prompt::subject_bytes)
+        .sum();
+    assert!(lines + crate::prompt::SUBJECTS_TOLD_BYTES + named <= 3072);
+    // All listed, nothing's said of the rest, and the lines have it all.
+    let all = choose(&entries, &asked, 1_000_000, 0);
+    assert_eq!((all.left_out, all.subjects.len()), (0, 0));
+    assert_eq!(all.index.len(), entries.len());
+}
+
+/// The subjects with the most memories come first, and of as many, the one
+/// whose best memory ranks first; a memory without words is counted, not
+/// named, and none is named when the room has none for them (#1108).
+#[test]
+fn the_subjects_named_are_the_most_first_and_as_many_as_fit() {
+    let kept =
+        |id: String, content: &str, updated: u64| RecallEntry::of(&item(&id, content, updated));
+    let mut entries: Vec<RecallEntry> = (0..60_u64)
+        .map(|n| {
+            kept(
+                format!("kept-p{n:02}"),
+                &format!("Parking note {n}: level {n}."),
+                100 + n,
+            )
+        })
+        .collect();
+    for (n, (content, updated)) in [
+        ("Dentist appointment on Friday.", 9),
+        ("Spare keys under the mat.", 8),
+        ("Dentist appointment moved to Monday.", 7),
+        ("Spare keys: also in the car.", 6),
+        ("Dentist appointment: Dr Okafor.", 5),
+        ("Bike lock code is in the drawer.", 4),
+        ("Bike lock: the blue one.", 3),
+        ("42", 1),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        entries.push(kept(format!("kept-o{n}"), content, updated));
+    }
+    let chosen = choose(&entries, &[], 3072, 0);
+    let listed_parking = chosen.index.len();
+    assert!(chosen.index.iter().all(|&at| at < 60), "{chosen:?}");
+    let subject = |words: &str, count: usize| Subject {
+        words: String::from(words),
+        count,
+    };
+    assert_eq!(
+        chosen.subjects,
+        [
+            subject("parking note", 60 - listed_parking),
+            subject("dentist appointment", 3),
+            subject("spare keys", 2),
+            subject("bike lock", 2),
+        ]
+    );
+    // The memory without words is the one not named.
+    let named: usize = chosen.subjects.iter().map(|subject| subject.count).sum();
+    assert_eq!(named + 1, chosen.left_out);
+    // Room for some lines and not for what's told of the rest: no subject.
+    let first = crate::prompt::index_line(entries.get(59).unwrap()).len() + 1;
+    let small = choose(&entries, &[], room_for(first), 0);
+    assert_eq!(small.index, [59]);
+    assert!(small.subjects.is_empty(), "{small:?}");
+    assert_eq!(small.left_out, entries.len() - 1);
 }
