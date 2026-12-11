@@ -420,7 +420,7 @@ fn a_loops_correction_retires_only_what_it_checked() {
     );
     assert_eq!(
         crate::memory_keep::said("They moved to York.", &already),
-        "Already remembered: “They moved to York.” What it corrects had changed or been forgotten meanwhile, so nothing else changed."
+        "Already remembered: “They moved to York.” What it corrects wasn't retired: it had changed or been forgotten meanwhile, or this memory already replaces another. If it's still on your Memory page and out of date, forget it there."
     );
     assert!(recalled_words(&config).contains(&String::from("They live in Bath.")));
     let as_read_now = held(&config, &bath);
@@ -993,4 +993,97 @@ fn a_keep_from_before_a_curation_says_so_on_its_card() {
             && *why == "Asked by a scheduled or background run, so it's kept only if you approve it."),
         "{whys:?}"
     );
+}
+
+/// #1146: a correction whose words another memory says already retires
+/// what it corrects only once that memory names it. One that names another
+/// already retires nothing, so nothing is left hidden; one that can't be
+/// retired takes back the naming it made, and only that one.
+#[test]
+fn a_correction_already_kept_retires_only_what_its_memory_names() {
+    let (config, dir, _key) = broker("named-first");
+    let bath = kept(&config, "They live in Bath.", "owner");
+    let york = kept(&config, "They moved to York.", "owner");
+    let leeds = kept(&config, "They work in Leeds.", "owner");
+    let (principal, store) = crate::memory_keep::open(&config).unwrap();
+    let correcting = |old: &str, words: &str| {
+        let asked = Asked {
+            content: "They moved to York.",
+            kind: Some("owner"),
+            why: None,
+            how_to_apply: None,
+            description: None,
+            check_by: None,
+            absence: false,
+            supersedes: None,
+        };
+        let mut proposal = crate::memory_proposal::check(&asked, now()).unwrap();
+        proposal.supersedes = Some(crate::memory_proposal::Replaced {
+            id: String::from(old),
+            content: String::from(words),
+        });
+        proposal
+    };
+    let at = i64::try_from(now()).unwrap();
+    let by_loop = || KeptRecord::automatic(Some(String::from("run-loop")), None, now());
+    let keep = |old: &str, words: &str, as_read: Option<&MemoryItem>| {
+        crate::memory_keep::keep_as(&config, &correcting(old, words), by_loop(), at, as_read)
+            .unwrap()
+    };
+    let names = |id: &str| held(&config, id).record.unwrap().supersedes;
+    // York names Leeds already: Bath isn't retired.
+    let as_read = held(&config, &york);
+    let naming_leeds = KeptRecord {
+        supersedes: Some(leeds.parse().unwrap()),
+        ..as_read.record.clone().unwrap()
+    };
+    assert_eq!(
+        store
+            .rerecord(&principal, &MemoryScope::User, &as_read, naming_leeds)
+            .unwrap(),
+        Rewrite::Done
+    );
+    let other = keep(&bath, "They live in Bath.", None);
+    assert!(
+        matches!(other, Keeping::Corrected { retired: false, .. }),
+        "{other:?}"
+    );
+    assert!(recalled_words(&config).contains(&String::from("They live in Bath.")));
+    assert_eq!(names(&york), Some(leeds.parse().unwrap()));
+    // York names nothing; Bath changed since it was read: the naming made
+    // is taken back.
+    let as_read = held(&config, &york);
+    let naming_none = KeptRecord {
+        supersedes: None,
+        ..as_read.record.clone().unwrap()
+    };
+    assert_eq!(
+        store
+            .rerecord(&principal, &MemoryScope::User, &as_read, naming_none)
+            .unwrap(),
+        Rewrite::Done
+    );
+    let stale = keep(&bath, "They lived in Bath.", None);
+    assert!(
+        matches!(stale, Keeping::Corrected { retired: false, .. }),
+        "{stale:?}"
+    );
+    assert_eq!(names(&york), None);
+    assert!(recalled_words(&config).contains(&String::from("They live in Bath.")));
+    // As it is: named, then retired.
+    let retired = keep(&bath, "They live in Bath.", None);
+    assert!(
+        matches!(retired, Keeping::Corrected { retired: true, .. }),
+        "{retired:?}"
+    );
+    assert_eq!(names(&york), Some(bath.parse().unwrap()));
+    assert!(!recalled_words(&config).contains(&String::from("They live in Bath.")));
+    // Asked again, Bath is retired already: the naming from before stands.
+    let again = keep(&bath, "They live in Bath.", None);
+    assert!(
+        matches!(again, Keeping::Corrected { retired: false, .. }),
+        "{again:?}"
+    );
+    assert_eq!(names(&york), Some(bath.parse().unwrap()));
+    let _ = std::fs::remove_dir_all(&dir);
 }

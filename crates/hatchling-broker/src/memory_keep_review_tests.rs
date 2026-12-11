@@ -383,7 +383,8 @@ fn a_correction_already_kept_still_retires_what_it_corrects() {
 
 /// Corrections to words kept already leave alone a record that names what
 /// it replaced already, and a correction of a memory to its own words isn't
-/// asked at all (#802).
+/// asked at all (#802). A second correction to those words retires nothing,
+/// as their memory can't name it, so it's never left hidden (#1146).
 #[test]
 fn a_correction_already_kept_names_once_and_never_retires_itself() {
     let (config, dir, _bus) = broker("correct-already-twice");
@@ -428,27 +429,33 @@ fn a_correction_already_kept_names_once_and_never_retires_itself() {
     assert!(approve(&york));
     assert!(!approve(&leeds), "a correction to its own words is asked");
     let given = recalled(&config, RECALL_TAG);
-    let mut retired: Vec<String> = recalled(&config, SUPERSEDED_TAG)
+    let retired: Vec<String> = recalled(&config, SUPERSEDED_TAG)
         .into_iter()
         .map(|kept| kept.id.as_str().to_owned())
         .collect();
     let _ = std::fs::remove_dir_all(&dir);
+    let mut words: Vec<(&str, &str)> = given
+        .iter()
+        .map(|kept| (kept.id.as_str(), kept.content.as_str()))
+        .collect();
+    words.sort_unstable();
+    let mut expected = vec![
+        (leeds.as_str(), "They moved to Leeds."),
+        (york.as_str(), "They live in York."),
+    ];
+    expected.sort_unstable();
+    assert_eq!(words, expected, "York, which Leeds can't name, still given");
+    let leeds_record = given
+        .iter()
+        .find(|kept| kept.id.as_str() == leeds)
+        .and_then(|kept| kept.record.as_ref())
+        .unwrap();
     assert_eq!(
-        given
-            .iter()
-            .map(|kept| (kept.id.as_str(), kept.content.as_str()))
-            .collect::<Vec<_>>(),
-        [(leeds.as_str(), "They moved to Leeds.")]
-    );
-    assert_eq!(
-        given.first().unwrap().record.as_ref().unwrap().supersedes,
+        leeds_record.supersedes,
         Some(bath.parse().unwrap()),
         "the first it replaced, named once"
     );
-    retired.sort();
-    let mut expected = vec![bath, york];
-    expected.sort();
-    assert_eq!(retired, expected);
+    assert_eq!(retired, [bath]);
 }
 
 #[test]
@@ -1358,6 +1365,163 @@ fn a_background_runs_correction_never_gives_its_words() {
             id: old.parse().unwrap(),
             words: None,
         }]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The sealed store, its second read of an item served as its first was:
+/// what's read again is as first read, though it changed since.
+#[derive(Debug)]
+struct Stale {
+    sealed: crate::memory_sealed::SealedMemory,
+    reads: std::sync::atomic::AtomicUsize,
+    first: std::sync::Mutex<Option<Vec<u8>>>,
+}
+
+impl hatchling_memory::Backing for Stale {
+    fn get(
+        &self,
+        space: &hatchling_memory::Space,
+        id: &hatchling_memory::MemoryId,
+    ) -> Result<Option<Vec<u8>>, hatchling_memory::Error> {
+        let read = self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if read == 1 {
+            return Ok(self.first.lock().unwrap().clone());
+        }
+        let bytes = self.sealed.get(space, id)?;
+        if read == 0 {
+            self.first.lock().unwrap().clone_from(&bytes);
+        }
+        Ok(bytes)
+    }
+
+    fn put(
+        &self,
+        space: &hatchling_memory::Space,
+        id: &hatchling_memory::MemoryId,
+        bytes: &[u8],
+    ) -> Result<(), hatchling_memory::Error> {
+        hatchling_memory::Backing::put(&self.sealed, space, id, bytes)
+    }
+
+    fn remove(
+        &self,
+        space: &hatchling_memory::Space,
+        id: &hatchling_memory::MemoryId,
+    ) -> Result<bool, hatchling_memory::Error> {
+        hatchling_memory::Backing::remove(&self.sealed, space, id)
+    }
+
+    fn ids(
+        &self,
+        space: &hatchling_memory::Space,
+    ) -> Result<Vec<hatchling_memory::MemoryId>, hatchling_memory::Error> {
+        hatchling_memory::Backing::ids(&self.sealed, space)
+    }
+
+    fn spaces(&self) -> Result<Vec<hatchling_memory::Space>, hatchling_memory::Error> {
+        hatchling_memory::Backing::spaces(&self.sealed)
+    }
+
+    fn get_index(
+        &self,
+        space: &hatchling_memory::Space,
+    ) -> Result<Option<Vec<u8>>, hatchling_memory::Error> {
+        hatchling_memory::Backing::get_index(&self.sealed, space)
+    }
+
+    fn put_index(
+        &self,
+        space: &hatchling_memory::Space,
+        bytes: &[u8],
+    ) -> Result<(), hatchling_memory::Error> {
+        hatchling_memory::Backing::put_index(&self.sealed, space, bytes)
+    }
+}
+
+/// #1146: naming what a correction retires reads its memory again when it
+/// changed meanwhile, as the owner's confirm changes it, and never names
+/// from a memory that isn't recalled any more: what a retired one names
+/// isn't shown.
+#[test]
+fn a_correction_names_from_its_memory_as_it_is_now() {
+    let (config, dir, _bus) = broker("rename");
+    let key = MasterKey::generate().unwrap();
+    let keep_now = |content: &str| {
+        let MemoryResult::Kept { id } = propose_in(
+            &config,
+            Some(&key),
+            "task-k",
+            &Asked::about_owner(content),
+            in_chat(),
+            true,
+        ) else {
+            unreachable!("not kept at once")
+        };
+        id.parse::<hatchling_memory::MemoryId>().unwrap()
+    };
+    let bath = keep_now("They live in Bath.");
+    let york = keep_now("They live in York.");
+    let (principal, store) = super::open(&config).unwrap();
+    let sealed = crate::memory_sealed::SealedMemory::new(
+        &config.memory.root,
+        crate::held_keys::published().unwrap(),
+    )
+    .unwrap();
+    let stale = hatchling_memory::MemoryStore::with_backing(
+        &config.memory.root,
+        Box::new(Stale {
+            sealed,
+            reads: std::sync::atomic::AtomicUsize::new(0),
+            first: std::sync::Mutex::new(None),
+        }),
+    )
+    .unwrap();
+    let now = u64::MAX / 2;
+    let read = stale
+        .recall(&principal, &MemoryScope::User, &york, now)
+        .unwrap()
+        .unwrap();
+    let record = read.record.clone().unwrap();
+    let confirmed = hatchling_memory::KeptRecord {
+        confirmed_at_secs: record.confirmed_at_secs + 1,
+        ..record
+    };
+    assert_eq!(
+        store
+            .rerecord(&principal, &MemoryScope::User, &read, confirmed)
+            .unwrap(),
+        hatchling_memory::Rewrite::Done
+    );
+    assert_eq!(
+        super::rename(&stale, &principal, &york, (None, Some(&bath)), now),
+        super::Naming::Named,
+        "read again once it changed"
+    );
+    let named = store
+        .recall(&principal, &MemoryScope::User, &york, now)
+        .unwrap()
+        .unwrap();
+    assert_eq!(named.record.unwrap().supersedes, Some(bath.clone()));
+    let bath_read = store
+        .recall(&principal, &MemoryScope::User, &bath, now)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        store
+            .retag(
+                &principal,
+                &MemoryScope::User,
+                &bath_read,
+                &[SUPERSEDED_TAG.parse().unwrap()]
+            )
+            .unwrap(),
+        hatchling_memory::Rewrite::Done
+    );
+    assert_eq!(
+        super::rename(&store, &principal, &bath, (None, Some(&york)), now),
+        super::Naming::Not,
+        "a retired memory names nothing"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
