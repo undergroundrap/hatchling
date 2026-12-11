@@ -53,6 +53,15 @@ export function reviewOrder(fields: readonly ReviewField[]): readonly ReviewFiel
 export function revealedText(text: string): string {
     return revealSegments(text).map(segment => 'hidden' in segment ? `⟨${segment.hidden}⟩` : segment.text).join('');
 }
+/** `text` as it runs in a line, each hidden character shown as its code point. */
+export function revealedRun(text: string): DocumentFragment {
+    const fragment = document.createDocumentFragment();
+    for (const segment of revealSegments(text))
+        fragment.append('hidden' in segment
+            ? h('span', { class: 'task-approval-hidden', title: `Hidden character ${segment.hidden}` }, `⟨${segment.hidden}⟩`)
+            : document.createTextNode(segment.text));
+    return fragment;
+}
 /** A value as inert text in an isolated direction, each hidden character shown as its code point. */
 export function revealedValue(value: string): HTMLElement {
     const parts = revealSegments(value).map(segment => 'hidden' in segment

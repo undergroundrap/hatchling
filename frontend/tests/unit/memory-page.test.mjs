@@ -26,8 +26,9 @@ class FakeElement extends FakeNode {
 }
 globalThis.Node = FakeNode;
 globalThis.requestAnimationFrame = () => 0;
-globalThis.document = { createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), querySelectorAll: () => [], activeElement: null, body: null, getElementById: () => null };
+globalThis.document = { createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), createDocumentFragment: () => new FakeElement('fragment'), querySelectorAll: () => [], activeElement: null, body: null, getElementById: () => null };
 const { renderMemory } = await import('../../dist/app/features/memory/memory.js');
+const { searchRow } = await import('../../dist/app/features/search/search.js');
 const text = (node) => node instanceof FakeText ? node.data : node.childNodes.map(text).join('');
 const findAll = (node, predicate, out = []) => {
     if (node instanceof FakeElement && predicate(node))
@@ -398,4 +399,14 @@ test('while a restore is on its way, its button waits: a second click sends noth
     answer({ ok: true, message: 'Restored.' });
     await new Promise(resolve => setImmediate(resolve));
     assert.ok(!buttonNamed(page({ forgotten, restore }).root, 'Restore').attributes.has('disabled'));
+});
+test('a memory found by search shows and says its hidden characters as code points; other results are as they are', () => {
+    const ZWSP = String.fromCodePoint(0x200b);
+    const memory = searchRow({ id: 'm', kind: 'memory', title: `Pepper${ZWSP}`, preview: `cat${ZWSP} kept`, time: 'Memory', icon: 'memory' }, 0, true);
+    assert.match(text(memory), /Pepper⟨U\+200B⟩cat⟨U\+200B⟩ kept/);
+    assert.equal(memory.getAttribute('aria-label'), 'Pepper⟨U+200B⟩');
+    assert.ok(![...text(memory)].some(character => character.codePointAt(0) === 0x200b));
+    const chat = searchRow({ id: 'c', kind: 'chat', title: 'Trip ❤️', preview: 'plans', time: '', icon: 'chat' }, 1, false);
+    assert.equal(chat.getAttribute('aria-label'), 'Trip ❤️');
+    assert.match(text(chat), /Trip ❤️plans/);
 });

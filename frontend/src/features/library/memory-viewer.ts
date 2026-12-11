@@ -5,6 +5,7 @@ import type { MemoryDetailsPort, MemorySave } from '../../session/memory.js';
 import { identityDocumentId } from '../../presentation/format.js';
 import type { AppContext } from '../../app/context.js';
 import { createMarkdownEditor } from './markdown-editor.js';
+import { revealedRun } from '../approvals/fields.js';
 /** What the MEMORY file says of itself: not part of the file. */
 const MEMORY_ABOUT = '**About this file.** Everything Hatchling gives the agent about you, by kind, as one file. Edit it to change, add, move or remove memories: Save says what will change first. While editing, each memory ends with a note in `<!-- -->` that says which it is: leave it as it is. To approve what waits, or say whether memory is automatic, open the Memory page. This note is not part of the file.';
 /** What a save that found the memories changed says. */
@@ -63,7 +64,7 @@ function said(ctx: AppContext, save: MemorySave, seen: (version: string, text: s
  * read, in a dialog, so the edit stays open in its dock beneath it.
  */
 function openNow(ctx: AppContext, text: string): void {
-    ctx.dialogs.open('MEMORY.md, as it is now', h('div', { class: 'memory-file-now' }, markdown(readable(text), true)), 'memory-file-now-dialog');
+    ctx.dialogs.open('MEMORY.md, as it is now', h('div', { class: 'memory-file-now' }, markdown(readable(text), true, { reveal: revealedRun })), 'memory-file-now-dialog');
 }
 /** Why the MEMORY file can't be opened, when it can't. */
 const UNREAD = { off: 'Hatchling keeps no memory on this install: its configuration doesn’t give it a place (HATCHLING_MEMORY_DIR).', failed: 'Hatchling couldn’t read your memory just now. Try again in a moment.', unread: 'Hatchling hasn’t read your memory yet.', too_long: 'Your memory is too long to open as one file. The Memory page lists all of it.' } as const;
@@ -85,7 +86,7 @@ export async function openMemoryFile(ctx: AppContext): Promise<void> {
     const seen = (version: string, text: string): void => { now = { version, text }; };
     const editor = createMarkdownEditor(ctx, {
         // One key for the file: an unsaved edit is there again when it's reopened.
-        key: 'memory-file', label: 'MEMORY', shown: readable, reread: true,
+        key: 'memory-file', label: 'MEMORY', shown: readable, reread: true, reveal: revealedRun,
         content: () => now.text,
         about: MEMORY_ABOUT,
         save: (text) => saveFile(ctx, port, text, now.version, seen),

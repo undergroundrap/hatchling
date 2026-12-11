@@ -183,6 +183,26 @@ test('a memory\'s words are never markup: what an attacker got kept once shows a
         assert.doesNotMatch(String(link.getAttribute('href')), /^javascript:/i);
     assert.match(text(docks[0].root), /<img src=x/);
 });
+test('the file shows each hidden character in a memory as its code point, in every kind of text', async () => {
+    const ZWSP = String.fromCodePoint(0x200b);
+    const RLO = String.fromCodePoint(0x202e);
+    const odd = `# Memory\n\n## About you\n\n- plain${ZWSP} **bold${RLO}** \`code${ZWSP}\` *lean${ZWSP}* [label${ZWSP}](https://example.com) <!-- m:user/m1 -->\n\n\`\`\`\nfenced${ZWSP}\n\`\`\`\n`;
+    const { root, docks } = panel({ read: { kind: 'read', text: odd, version: 'v1' } });
+    covers(root)[0].fire('click');
+    await flush();
+    const said = text(docks[0].root);
+    for (const words of ['plain', 'code', 'lean', 'label', 'fenced'])
+        assert.match(said, new RegExp(`${words}⟨U\\+200B⟩`), words);
+    assert.match(said, /bold⟨U\+202E⟩/);
+    assert.ok(![...said].some(character => [0x200b, 0x202e].includes(character.codePointAt(0))), said);
+});
+test('the file as it is now, over an edit, shows its hidden characters as code points too', async () => {
+    const NOW = `# Memory\n\n## About you\n\n- York${String.fromCodePoint(0x200b)}. <!-- m:user/m1 -->\n`;
+    const { opened } = await saving({ saves: [{ kind: 'changed_since', text: NOW, version: 'v9' }], answers: [false] }, EDITED);
+    const said = text(opened[0][1]);
+    assert.match(said, /York⟨U\+200B⟩\./);
+    assert.ok(![...said].some(character => [0x200b, 0x202e].includes(character.codePointAt(0))), said);
+});
 const named = (node, pattern) => findAll(node, element => element.tagName === 'button' && pattern.test(text(element)))[0];
 /** Opens the file, edits its source to `edited`, and clicks Save. */
 async function saving(options, edited) {

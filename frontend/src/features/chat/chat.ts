@@ -4,6 +4,7 @@ import { contextRows, countedNote, exactWords, headline, shareOf } from './conte
 import { loadingImage } from '../../components/loading-image.js';
 import { domainApprovalNotice } from '../approvals/domain.js';
 import { renderTaskApprovalQueue } from '../approvals/surfaces.js';
+import { streamEvent } from './stream-event.js';
 import { connectionBanner, historyNotice, historyPlaceholder, outboxNotice, outboxRow } from './reliability-ui.js';
 import { setupNotice } from '../setup/setup.js';
 import { connectorBanner } from './connector-chats.js';
@@ -13,8 +14,8 @@ import { browserMessageCard } from '../browser/session.js';
 import { messageActions, nativeAttachment } from './message-actions.js';
 import { floatingAgent } from '../context/presence.js';
 import { bindIconMotion } from '../../components/motion.js';
-import { fileSendRows, giveFile, givenFileDetail, offersFiles } from './file-in.js';
-import { givenElsewhere, givenInReply, offeredFileDetail, offeredFolderDetail } from './file-out.js';
+import { fileSendRows, giveFile, offersFiles } from './file-in.js';
+import { givenElsewhere, givenInReply } from './file-out.js';
 import type { AppContext } from '../../app/context.js';
 import type { ArtifactFormat, DeepReadonly, Message } from '../../protocol/models.js';
 import { h } from '../../components/dom.js';
@@ -122,11 +123,8 @@ function renderMessage(ctx: AppContext, message: DeepReadonly<Message>): HTMLEle
         // Scheduled messages expose evidence, not a job id. Keep the existing evidence action.
         root.append(h('article', { class: 'stream-event scheduled scheduled-message-card' }, h('header', {}, h('span', { class: 'schedule-symbol calendar', 'aria-hidden': 'true' }, icon('calendar', 32), h('span', { class: 'schedule-badge' }, icon('clock', 12))), h('div', {}, h('strong', {}, 'Scheduled update'), h('span', { class: 'eyebrow' }, 'Scheduled delivery'))), h('p', {}, message.text), evidenceId ? button('View evidence', () => ctx.openThread(evidenceId), { className: 'scheduled-evidence-button' }) : null));
     }
-    else {
-        const evidenceId = message.evidenceId;
-        const name = message.kind === 'device' ? 'device' : message.kind === 'error' ? 'warning' : 'run';
-        root.append(h('div', { class: `stream-event ${message.kind}` }, icon(name, 16), h('div', {}, h('p', {}, message.text), givenFileDetail(ctx, message), offeredFileDetail(ctx, message), offeredFolderDetail(ctx, message), evidenceId ? button('View evidence', () => ctx.openThread(evidenceId), { variant: 'link' }) : null)));
-    }
+    else
+        root.append(streamEvent(ctx, message));
     if (message.reaction) {
         const reaction = button(message.reaction, () => { void ctx.run({ type: 'message.react', id: message.id, reaction: '' }, true); }, { className: 'reaction-chip' });
         reaction.setAttribute('aria-label', `Remove ${message.reaction} reaction`);

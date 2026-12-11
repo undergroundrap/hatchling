@@ -50,6 +50,8 @@ export interface MarkdownDocument {
     shown?(content: string): string;
     /** Once saved, show the document as it now is, not the draft saved (WO-059: Hatchling writes the new bullets' references). */
     reread?: boolean;
+    /** How a run of the read view's text is shown, when not as itself (memory: its hidden characters). */
+    reveal?: (text: string) => Node;
 }
 /** Direct Markdown editing with a read view. Unsaved drafts survive closing/switching in this session. */
 export function createMarkdownEditor(ctx: AppContext, document: MarkdownDocument): {
@@ -155,7 +157,7 @@ export function createMarkdownEditor(ctx: AppContext, document: MarkdownDocument
         }
         else {
             input = null;
-            paper.append(markdown(document.shown ? document.shown(draft.value) : draft.value, true, { openArtifact: (id) => ctx.openArtifact(id) }));
+            paper.append(markdown(document.shown ? document.shown(draft.value) : draft.value, true, { openArtifact: (id) => ctx.openArtifact(id), ...(document.reveal ? { reveal: document.reveal } : {}) }));
         }
         root.replaceChildren(paper);
     };
