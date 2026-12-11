@@ -212,6 +212,12 @@ const FORGETS_WAIT: &str = "as many forgets as the owner is asked at once alread
 /// run can't fill it with them.
 pub const MAX_WAITING_FORGETS: usize = 8;
 
+/// The agent is told: the owner rejected forgetting it on their Memory
+/// page, while its words were these (#1144). It's forgotten only at their
+/// own word.
+pub const REJECTED: &str =
+    "the owner said no to forgetting this memory: it's forgotten only at their own word now";
+
 /// The agent is told: as many forgotten memories are kept to be restored
 /// as may be.
 pub const KEPT_FULL: &str = "as many forgotten memories as are kept for the owner to restore already are: the owner can forget it from their Memory page";
@@ -266,9 +272,9 @@ fn now_secs() -> u64 {
 /// the memory, and its words as the owner was shown them.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Asked {
-    id: String,
-    content: String,
+pub(crate) struct Asked {
+    pub(crate) id: String,
+    pub(crate) content: String,
 }
 
 /// A forget from the run in `cell`, the chat's own when `chat`, asked where
@@ -431,6 +437,13 @@ fn wait(
             MemoryResult::Proposed
         }
         Ok(crate::review_queue::Proposed::Full) => unasked(FULL),
+        Ok(crate::review_queue::Proposed::Refused(crate::review_queue::FORGET_REJECTED)) => {
+            tracing::info!(
+                memory_id = %item.id,
+                "a forget wasn't asked: the owner said no to it"
+            );
+            unasked(REJECTED)
+        }
         Ok(crate::review_queue::Proposed::Refused(why)) => {
             tracing::warn!(why, "a forget couldn't wait on the Review page");
             unasked(COULDNT)
