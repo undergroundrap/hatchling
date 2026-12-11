@@ -50,6 +50,21 @@ const TIDY_KEPT: &str = "review-tidy-kept";
 /// fit one sealed entry. Past it, the earliest kept may be proposed again.
 pub const MAX_TIDY_KEPT: usize = 256;
 
+/// The forgets the owner rejected (#1144), each kept as a digest of the
+/// memory's id and its words ([`rejected_as`]): never asked again while
+/// its words are those.
+const FORGETS_REJECTED: &str = "review-forgets-rejected";
+
+/// Why a forget isn't queued: the owner rejected it (#1144).
+pub const FORGET_REJECTED: &str = "the owner rejected forgetting it";
+
+/// The most rejected forgets [`FORGETS_REJECTED`] holds, the latest last.
+/// Past it, the earliest may be asked again.
+pub const MAX_FORGETS_REJECTED: usize = 256;
+
+// Their digests, 64 hex digits each, quoted, fit one sealed entry.
+const _: () = assert!(MAX_FORGETS_REJECTED * 67 + 2 <= hatchling_core::MAX_SECRET_BYTES);
+
 /// The most items kept: their index, one id each, fits one sealed entry.
 pub const MAX_ITEMS: usize = 256;
 
@@ -207,6 +222,20 @@ fn propose_item(
     }
     let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
     let vault = vault(scheduler, key)?;
+    // A forget the owner rejected isn't queued again (#1144): checked here
+    // too, under the lock a rejection is recorded under, so one rejected
+    // while it was being asked isn't.
+    if proposal.kind == ReviewKind::Forget {
+        let asked = detail.and_then(|detail| {
+            serde_json::from_value::<crate::memory_forget::Asked>(detail.clone()).ok()
+        });
+        if let Some(asked) = asked {
+            let all: Vec<String> = read_json(&vault, FORGETS_REJECTED)?.unwrap_or_default();
+            if all.contains(&rejected_as(&asked.id, &asked.content)) {
+                return Ok(Proposed::Refused(FORGET_REJECTED));
+            }
+        }
+    }
     let mut index: Vec<String> = read_json(&vault, INDEX)?.unwrap_or_default();
     if index.len() >= MAX_ITEMS {
         // The oldest decided item gives way; a waiting one never does.
@@ -325,6 +354,19 @@ pub fn decide(
         ReviewState::Rejected
     };
     item.decided_at = Some(now.to_string());
+    // A forget the owner rejects isn't asked again (#1144): recorded
+    // before the item, so a decided rejection is always recorded.
+    if item.kind == ReviewKind::Forget && !approve {
+        let asked: Option<crate::memory_forget::Asked> = read_json(&vault, &detail_entry(id))?;
+        if let Some(asked) = asked {
+            record_rejected(&vault, &asked.id, &asked.content)?;
+        } else {
+            tracing::error!(
+                item = id,
+                "a forget the owner rejected has no memory to record: it may be asked again"
+            );
+        }
+    }
     write_json(&vault, &entry(id), &item)?;
     Ok(ReviewResult::Decided {
         item: Box::new(item),
@@ -384,6 +426,48 @@ pub fn record_tidy(
     Ok(ReviewResult::Decided {
         item: Box::new(item),
     })
+}
+
+/// What a rejected forget of the memory `id`, whose words are `content`,
+/// is kept as (#1144): a digest of the id and of the words, spacing and
+/// case aside, as hex.
+fn rejected_as(id: &str, content: &str) -> String {
+    use sha2::{Digest as _, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(u64::try_from(id.len()).unwrap_or(u64::MAX).to_be_bytes());
+    hash.update(id.as_bytes());
+    hash.update(crate::memory_refused::digest(content).as_bytes());
+    crate::approval::hex_token("", &hash.finalize())
+}
+
+/// Records that the owner rejected forgetting the memory `id`, whose words
+/// are `content`, in `vault` (#1144): once, the latest last, at most
+/// [`MAX_FORGETS_REJECTED`].
+fn record_rejected(vault: &SealedVault<'_>, id: &str, content: &str) -> Result<(), Error> {
+    let rejected = rejected_as(id, content);
+    let mut all: Vec<String> = read_json(vault, FORGETS_REJECTED)?.unwrap_or_default();
+    all.retain(|kept| *kept != rejected);
+    all.push(rejected);
+    let over = all.len().saturating_sub(MAX_FORGETS_REJECTED);
+    all.drain(..over);
+    write_json(vault, FORGETS_REJECTED, &all)
+}
+
+/// Whether the owner rejected forgetting the memory `id` while its words
+/// were `content` (#1144).
+///
+/// # Errors
+///
+/// [`Error`] on a backend failure.
+pub fn forget_rejected(
+    scheduler: &SchedulerConfig,
+    key: &dyn OpensStores,
+    id: &str,
+    content: &str,
+) -> Result<bool, Error> {
+    let all: Vec<String> =
+        read_json(&vault(scheduler, key)?, FORGETS_REJECTED)?.unwrap_or_default();
+    Ok(all.contains(&rejected_as(id, content)))
 }
 
 /// The memories the owner kept from a tidy, by listed id: never proposed
