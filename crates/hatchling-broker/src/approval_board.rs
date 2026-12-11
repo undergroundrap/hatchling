@@ -601,8 +601,9 @@ impl Board {
         let (action, fingerprint) = if let [only] = items.as_slice() {
             (memory_action(only), memory_fingerprint(only))
         } else {
+            let kept: Vec<serde_json::Value> = items.iter().map(|item| memory_item(item)).collect();
             (
-                json!({ "format": 3, "scope": "user", "op": "memory.keep", "items": parts }),
+                json!({ "format": 3, "scope": "user", "op": "memory.keep", "items": kept }),
                 json!({ "op": "memory.keep", "items": parts }),
             )
         };
@@ -1272,44 +1273,61 @@ fn settled(
     }
 }
 
-/// What approving `proposal` would keep, as the approval freezes it: its
-/// [`memory_fingerprint`], and the format and scope, and the reasons and
-/// day it gives, none of them null (the frozen form has no nulls).
+/// What approving `proposal` alone would keep, as the approval freezes it:
+/// its [`memory_item`], with the format and scope.
 fn memory_action(proposal: &crate::memory_proposal::Checked) -> serde_json::Value {
-    let mut frozen = memory_fingerprint(proposal);
-    if let Some(frozen) = frozen.as_object_mut() {
-        frozen.insert(String::from("format"), json!(2));
-        frozen.insert(String::from("scope"), json!("user"));
-        for (name, value) in [
-            ("why", &proposal.why),
-            ("how_to_apply", &proposal.how_to_apply),
-            ("description", &proposal.description),
-            ("check_by", &proposal.check_by),
-        ] {
-            if let Some(value) = value {
-                frozen.insert(String::from(name), json!(value));
-            }
-        }
+    let mut frozen = memory_item(proposal);
+    if let Some(fields) = frozen.as_object_mut() {
+        fields.insert(String::from("format"), json!(2));
+        fields.insert(String::from("scope"), json!("user"));
     }
     frozen
 }
 
-/// What keeping `proposal` does, as an owner's no to it is matched (#1126):
-/// its words and kind, that it says something isn't so, and the memory it
-/// replaces. Not the agent's reasons, description or day to check it by:
-/// those are its wording around the memory, and a no to the memory holds
-/// however that's reworded.
+/// What approving `proposal` would keep, alone or as an item of a card,
+/// as the approval freezes it: its words, its kind, and the reasons and
+/// day it gives, none of them null (the frozen form has no nulls).
+fn memory_item(proposal: &crate::memory_proposal::Checked) -> serde_json::Value {
+    let mut frozen = serde_json::Map::new();
+    frozen.insert(String::from("op"), json!("memory.keep"));
+    frozen.insert(String::from("content"), json!(proposal.content));
+    frozen.insert(String::from("kind"), json!(kind_name(proposal.kind)));
+    for (name, value) in [
+        ("why", &proposal.why),
+        ("how_to_apply", &proposal.how_to_apply),
+        ("description", &proposal.description),
+        ("check_by", &proposal.check_by),
+    ] {
+        if let Some(value) = value {
+            frozen.insert(String::from(name), json!(value));
+        }
+    }
+    if proposal.absence {
+        frozen.insert(String::from("absence"), json!(true));
+    }
+    if let Some(replaced) = &proposal.supersedes {
+        frozen.insert(String::from("supersedes"), json!(replaced.id));
+        frozen.insert(String::from("replaces"), json!(replaced.content));
+    }
+    serde_json::Value::Object(frozen)
+}
+
+/// What an owner's no to keeping `proposal` is matched on (#1126): its
+/// words, spacing and case aside, as the refusals kept across restarts
+/// are ([`crate::memory_refused::digest`]), and the memory it would
+/// replace. Not its kind, nor that it says something isn't so, nor the
+/// agent's reasons, description or day to check it by: the agent chooses
+/// those, and a no to the words holds however they're changed. A
+/// correction is its own request: approving it also retires a kept memory.
 fn memory_fingerprint(proposal: &crate::memory_proposal::Checked) -> serde_json::Value {
     let mut effect = serde_json::Map::new();
     effect.insert(String::from("op"), json!("memory.keep"));
-    effect.insert(String::from("content"), json!(proposal.content));
-    effect.insert(String::from("kind"), json!(kind_name(proposal.kind)));
-    if proposal.absence {
-        effect.insert(String::from("absence"), json!(true));
-    }
+    effect.insert(
+        String::from("words"),
+        json!(crate::memory_refused::digest(&proposal.content)),
+    );
     if let Some(replaced) = &proposal.supersedes {
         effect.insert(String::from("supersedes"), json!(replaced.id));
-        effect.insert(String::from("replaces"), json!(replaced.content));
     }
     serde_json::Value::Object(effect)
 }
@@ -1644,17 +1662,13 @@ mod tests {
             memory_action(&full),
             json!({"format": 2, "scope": "user", "op": "memory.keep", "content": "x", "kind": "guidance", "why": "w", "how_to_apply": "h", "description": "d", "check_by": "2099-01-01"})
         );
-        assert_eq!(
-            memory_fingerprint(&crate::memory_proposal::Checked::owner("x")),
-            json!({"op": "memory.keep", "content": "x", "kind": "owner"})
-        );
         let absent = crate::memory_proposal::Checked {
             absence: true,
             ..crate::memory_proposal::Checked::owner("They have no car.")
         };
         assert_eq!(
-            memory_fingerprint(&absent),
-            json!({"op": "memory.keep", "content": "They have no car.", "kind": "owner", "absence": true})
+            memory_action(&absent),
+            json!({"format": 2, "scope": "user", "op": "memory.keep", "content": "They have no car.", "kind": "owner", "absence": true})
         );
         let shown: Vec<String> = memory_fields(&absent)
             .into_iter()
@@ -1669,8 +1683,8 @@ mod tests {
             ..crate::memory_proposal::Checked::owner("They sold their car.")
         };
         assert_eq!(
-            memory_fingerprint(&correcting),
-            json!({"op": "memory.keep", "content": "They sold their car.", "kind": "owner", "supersedes": "kept-1", "replaces": "They have a car."})
+            memory_action(&correcting),
+            json!({"format": 2, "scope": "user", "op": "memory.keep", "content": "They sold their car.", "kind": "owner", "supersedes": "kept-1", "replaces": "They have a car."})
         );
         let replaces: Vec<(String, String)> = memory_fields(&correcting)
             .into_iter()
@@ -1720,6 +1734,42 @@ mod tests {
         assert_eq!(
             said(hatchling_memory::MemoryKind::Pointer).as_deref(),
             Some("Where something lives.")
+        );
+    }
+
+    /// The owner's no is to a memory's words (#1126): what the agent
+    /// chooses around them, and their spacing and case, don't make them
+    /// new. A correction retires a kept memory too, so a no to the words
+    /// alone isn't a no to that, nor the other way round.
+    #[test]
+    fn a_no_to_a_memory_is_matched_on_its_words() {
+        let words = |text: &str| crate::memory_refused::digest(text);
+        let owner = crate::memory_proposal::Checked::owner;
+        assert_eq!(
+            memory_fingerprint(&owner("x")),
+            json!({"op": "memory.keep", "words": words("x")})
+        );
+        let full = crate::memory_proposal::Checked {
+            kind: hatchling_memory::MemoryKind::Guidance,
+            why: Some(String::from("w")),
+            how_to_apply: Some(String::from("h")),
+            description: Some(String::from("d")),
+            check_by: Some(String::from("2099-01-01")),
+            absence: true,
+            ..owner("x")
+        };
+        assert_eq!(memory_fingerprint(&full), memory_fingerprint(&owner(" X ")));
+        assert_ne!(memory_fingerprint(&full), memory_fingerprint(&owner("y")));
+        let correcting = crate::memory_proposal::Checked {
+            supersedes: Some(crate::memory_proposal::Replaced {
+                id: String::from("kept-1"),
+                content: String::from("They have a car."),
+            }),
+            ..owner("They sold their car.")
+        };
+        assert_eq!(
+            memory_fingerprint(&correcting),
+            json!({"op": "memory.keep", "words": words("They sold their car."), "supersedes": "kept-1"})
         );
     }
 
