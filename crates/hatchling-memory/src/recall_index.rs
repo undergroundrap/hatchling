@@ -32,6 +32,10 @@ pub const MAX_DESCRIPTION_BYTES: usize = 160;
 /// The most words a [`Subject`] has (#1108).
 pub const SUBJECT_WORDS: usize = 2;
 
+/// The most characters of each of a [`Subject`]'s words: a word is cut
+/// there, so no one word takes the room of many subjects.
+pub const MAX_SUBJECT_WORD_CHARS: usize = 24;
+
 /// When an index can't list every memory, the share of its room that names
 /// what those it leaves out are about (#1108): one part in this many.
 pub const SUBJECTS_SHARE: usize = 6;
@@ -489,28 +493,56 @@ pub fn subject_of(entry: &RecallEntry) -> Option<String> {
                 && !NOT_SUBJECTS.contains(&word.as_str())
         })
         .take(SUBJECT_WORDS)
+        .map(|word| word.chars().take(MAX_SUBJECT_WORD_CHARS).collect())
         .collect();
     (!words.is_empty()).then(|| words.join(" "))
 }
 
-/// The subjects of `left`, those an index had no room for, in their order
-/// ([`subject_of`]): the most memories first, and of as many, the one
-/// whose first memory came first.
-fn subjects_of<'e>(left: impl Iterator<Item = &'e RecallEntry>) -> Vec<Subject> {
-    let mut subjects: Vec<Subject> = Vec::new();
+/// The subjects of `left`, those an index had no room for, in the order
+/// they're named ([`subject_of`]).
+///
+/// What the index's own lines don't already show comes first, then what
+/// does. Of each, those with a memory of the owner's (approved, or kept from
+/// what they said) come before a run's alone, then by their best-ranked
+/// memory. How many memories a subject has doesn't order it, so a run can't
+/// put one first by keeping many.
+fn subjects_of<'e>(
+    left: impl Iterator<Item = &'e RecallEntry>,
+    shown: &std::collections::HashSet<String>,
+) -> Vec<Subject> {
+    // Each subject, and whether it has a memory of the owner's.
+    let mut subjects: Vec<(Subject, bool)> = Vec::new();
     let mut at: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-    for words in left.filter_map(subject_of) {
+    for entry in left {
+        let Some(words) = subject_of(entry) else {
+            continue;
+        };
+        let owners = entry.approved || entry.automatic;
         if let Some(&position) = at.get(&words) {
-            if let Some(subject) = subjects.get_mut(position) {
+            if let Some((subject, of_owner)) = subjects.get_mut(position) {
                 subject.count += 1;
+                *of_owner |= owners;
             }
         } else {
             at.insert(words.clone(), subjects.len());
-            subjects.push(Subject { words, count: 1 });
+            subjects.push((Subject { words, count: 1 }, owners));
         }
     }
-    subjects.sort_by_key(|subject| std::cmp::Reverse(subject.count));
+    subjects.sort_by_key(|(subject, of_owner)| (shown.contains(&subject.words), !of_owner));
+    subjects.into_iter().map(|(subject, _)| subject).collect()
+}
+
+/// Of `subjects`, in order, each that fits what's left of `room`: one that
+/// doesn't is skipped for those after it.
+fn fitting(subjects: Vec<Subject>, mut room: usize) -> Vec<Subject> {
     subjects
+        .into_iter()
+        .filter(|subject| {
+            room.checked_sub(crate::prompt::subject_bytes(subject))
+                .map(|after| room = after)
+                .is_some()
+        })
+        .collect()
 }
 
 /// Chooses, from `entries`, what a run is given: the index within
@@ -519,9 +551,11 @@ fn subjects_of<'e>(left: impl Iterator<Item = &'e RecallEntry>) -> Vec<Subject> 
 /// Guidance comes first, then the best match for `query` ([`scores`]),
 /// then the most recently changed, then by id. The index lists as many
 /// entries as fit. When that isn't all of them, it lists as many as fit in
-/// all but a [`SUBJECTS_SHARE`] of its room, and what's left names as many
-/// as fit of what the rest are about ([`Subject`], #1108). The whole items
-/// are those whose words fit what's left of `full_bytes`, in the same
+/// all but a [`SUBJECTS_SHARE`] of its room, and what's left names what the
+/// rest are about ([`Subject`], #1108), in [`subjects_of`]'s order, each
+/// that fits. The share is kept even when no subject fits: chosen again
+/// with less room, a recall then never lists more than it did. The whole
+/// items are those whose words fit what's left of `full_bytes`, in the same
 /// order, a large one skipped for smaller ones after it.
 #[must_use]
 pub fn choose(
@@ -568,16 +602,16 @@ pub fn choose(
     if index.len() < ordered.len() {
         let used;
         (index, used) = listed(index_bytes - index_bytes / SUBJECTS_SHARE);
-        let left = ordered.get(index.len()..).unwrap_or_default();
-        let mut room = (index_bytes - used).checked_sub(crate::prompt::SUBJECTS_TOLD_BYTES);
-        for subject in subjects_of(left.iter().map(|&(_, entry)| entry)) {
-            let Some(after) =
-                room.and_then(|room| room.checked_sub(crate::prompt::subject_bytes(&subject)))
-            else {
-                break;
-            };
-            room = Some(after);
-            subjects.push(subject);
+        let (listed_now, left) = ordered.split_at(index.len().min(ordered.len()));
+        let shown: std::collections::HashSet<String> = listed_now
+            .iter()
+            .filter_map(|&(_, entry)| subject_of(entry))
+            .collect();
+        if let Some(room) = (index_bytes - used).checked_sub(crate::prompt::SUBJECTS_TOLD_BYTES) {
+            subjects = fitting(
+                subjects_of(left.iter().map(|&(_, entry)| entry), &shown),
+                room,
+            );
         }
     }
     let left_out = ordered.len() - index.len();

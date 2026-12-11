@@ -143,7 +143,7 @@ pub(crate) fn index_line(entry: &crate::RecallEntry) -> String {
 
 /// What tells a run what the memories its index can't list are about
 /// (#1108), before them.
-const SUBJECTS_TOLD: &str = "Not listed for room, by the words their lines begin with, and how many: a memory may be kept under other words than the ones asked with, so search memory by these to read them:";
+const SUBJECTS_TOLD: &str = "Memories not listed, by topic (the first words of each) and how many. A memory may be kept under other words than the ones you were asked with: when what's asked isn't listed, search your memory for a topic it may be under:";
 
 /// The longest that's said after the subjects, of those not named.
 const SUBJECTS_REST_MOST: usize = ", and 18446744073709551615 more".len();
