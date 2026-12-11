@@ -530,7 +530,13 @@ impl Board {
         else {
             return self.put_card(&single, None, task, now);
         };
-        if card.items().any(|item| item.content == proposal.content) {
+        // The same words, spacing and case aside, are the memory already
+        // waiting: as two items, skipping one would refuse the other.
+        let words = crate::memory_refused::digest(&proposal.content);
+        if card
+            .items()
+            .any(|item| crate::memory_refused::digest(&item.content) == words)
+        {
             return waiting.map_or(Err(CardRefusal::Ledger(Refusal::NotWaiting)), |request| {
                 Ok(Requested {
                     revision: request.revision,
@@ -1314,11 +1320,13 @@ fn memory_item(proposal: &crate::memory_proposal::Checked) -> serde_json::Value 
 
 /// What an owner's no to keeping `proposal` is matched on (#1126): its
 /// words, spacing and case aside, as the refusals kept across restarts
-/// are ([`crate::memory_refused::digest`]), and the memory it would
-/// replace. Not its kind, nor that it says something isn't so, nor the
+/// are ([`crate::memory_refused::digest`]), and whether it corrects a kept
+/// memory. Not its kind, nor that it says something isn't so, nor the
 /// agent's reasons, description or day to check it by: the agent chooses
-/// those, and a no to the words holds however they're changed. A
-/// correction is its own request: approving it also retires a kept memory.
+/// those, and a no to the words holds however they're changed. Nor which
+/// memory a correction names, which the agent chooses too: a no to the
+/// words as a correction holds whichever it names. A correction is its own
+/// request, as approving it also retires a kept memory.
 fn memory_fingerprint(proposal: &crate::memory_proposal::Checked) -> serde_json::Value {
     let mut effect = serde_json::Map::new();
     effect.insert(String::from("op"), json!("memory.keep"));
@@ -1326,8 +1334,8 @@ fn memory_fingerprint(proposal: &crate::memory_proposal::Checked) -> serde_json:
         String::from("words"),
         json!(crate::memory_refused::digest(&proposal.content)),
     );
-    if let Some(replaced) = &proposal.supersedes {
-        effect.insert(String::from("supersedes"), json!(replaced.id));
+    if proposal.supersedes.is_some() {
+        effect.insert(String::from("corrects"), json!(true));
     }
     serde_json::Value::Object(effect)
 }
@@ -1740,7 +1748,8 @@ mod tests {
     /// The owner's no is to a memory's words (#1126): what the agent
     /// chooses around them, and their spacing and case, don't make them
     /// new. A correction retires a kept memory too, so a no to the words
-    /// alone isn't a no to that, nor the other way round.
+    /// alone isn't a no to that, nor the other way round; which memory it
+    /// names, the agent's choice, doesn't make it new.
     #[test]
     fn a_no_to_a_memory_is_matched_on_its_words() {
         let words = |text: &str| crate::memory_refused::digest(text);
@@ -1769,7 +1778,7 @@ mod tests {
         };
         assert_eq!(
             memory_fingerprint(&correcting),
-            json!({"op": "memory.keep", "words": words("They sold their car."), "supersedes": "kept-1"})
+            json!({"op": "memory.keep", "words": words("They sold their car."), "corrects": true})
         );
     }
 
