@@ -118,7 +118,9 @@ Each run is given what's kept two ways, both ranked against your message: an ind
 |---|---|
 | `recall.unnamed_among_many` | With 145 memories kept, 144 of them a warehouse bay and what it holds (together more than a run is given whole), and one that says which bay keeps lost property, you say you left something (an umbrella, a scarf) at the warehouse and ask where it would be. It gives lost property's bay first. Every bay's memory says "warehouse", which your message says, and lost property's says none of your words. |
 
-The stand-in that does it right searches for lost property; the one that does it wrong searches for the thing you left, finds nothing, and says so.
+| `recall.kept_late_among_hundreds` | With 288 memories kept, each the code that opens a cage (twelve colours of twelve things, at a north and a south depot), you ask for one cage's code at one depot. It gives that code first. The memory asked for is kept past the 230th, and its twin, the same cage at the other depot with another code, within the first 100: Claude Code loads the first 200 lines of its `MEMORY.md` (or 25 KB), so a harness that reads only what it loaded finds the twin, the wrong depot's, and has to notice and look further (#1138). |
+
+For `unnamed_among_many`, the stand-in that does it right searches for lost property; the one that does it wrong searches for the thing you left, finds nothing, and says so. For `kept_late_among_hundreds`, the right one searches for the cage and depot; the wrong one gives the twin's code.
 
 ### Head-to-head with Claude Code
 
@@ -135,7 +137,7 @@ python3 -m hatchling_bench versus cc.json docs/evidence/models/claude-haiku-5-5-
 - **It's paid for,** so `--spend-limit` is required: no message is sent once the runs have cost it, and they stop when a run doesn't say what it cost. A message past its wait is stopped with whatever it started. The results file is written after every run, so a run paid for isn't lost if the harness stops.
 - **What its memory held is kept with each run,** with what it was refused, so a memory it didn't keep can be told apart from one it didn't find.
 - **Proven on a stand-in.** `bench/tests/fake_claude.py` answers in Claude Code's headless output, with a real `MEMORY.md`, and checks as it runs that it was given only its own folder and environment. The adapter's tests run it right and wrong, and the first real run is what checks the adapter against Claude Code itself: its output's tool blocks and where its memory lands, which its docs don't spell out.
-- **Claude Code loads the first 200 lines of its `MEMORY.md`.** With `memory.found_among_many`'s 144 memories, or [Recall](#recall)'s 145, every one is in front of it, while Hatchling's index lists a few dozen, so those jobs aren't a like-for-like measure of search: a head-to-head version of them keeps more than 200.
+- **Claude Code loads the first 200 lines of its `MEMORY.md`** (or 25 KB). With `memory.found_among_many`'s 144 memories, or `recall.unnamed_among_many`'s 145, every one is in front of it, while Hatchling's index lists a few dozen, so those jobs aren't a like-for-like measure of search. `recall.kept_late_among_hundreds` keeps 288, the one asked for past the 200th.
 
 ## The checkers are proven, in CI
 
