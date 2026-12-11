@@ -214,14 +214,19 @@ fn rejected_on_the_review_page_its_words_are_refused_from_then_on() {
         &config.scheduler.owners(),
         "They hate mornings."
     ));
-    // Not kept at once in a clean conversation, nor asked again.
-    for clean in [true, false] {
+    // Not kept at once in a clean conversation, nor asked again, however
+    // the agent words its reasons (#1126).
+    let reasoned = Asked {
+        why: Some("They said so at breakfast."),
+        ..asked
+    };
+    for (again, clean) in [(&asked, true), (&asked, false), (&reasoned, false)] {
         assert!(
             matches!(
-                propose_in(&config, Some(&key), "task-d", &asked, in_chat(), clean),
+                propose_in(&config, Some(&key), "task-d", again, in_chat(), clean),
                 MemoryResult::Unasked { reason } if reason == "the owner said no to keeping this"
             ),
-            "{clean}"
+            "{clean} {again:?}"
         );
     }
     assert_eq!(listed(&config, &key).len(), 1, "not queued again");

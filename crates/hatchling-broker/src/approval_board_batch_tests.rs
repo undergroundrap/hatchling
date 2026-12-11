@@ -174,7 +174,48 @@ fn the_same_words_again_are_the_memory_already_waiting() {
     let again = ask(&board, "Pepper is a cat.", "t1", 101).unwrap();
     assert!(!again.new);
     assert_eq!((again.id.as_str(), again.revision), (first.id.as_str(), 2));
+    // Spacing and case aside too (#1126): as a second item, skipping it
+    // would refuse the one kept.
+    let respaced = ask(&board, "pepper  is a CAT.", "t1", 102).unwrap();
+    assert!(!respaced.new);
+    assert_eq!(respaced.revision, 2);
     assert_eq!(cards(&bus).len(), 2, "not shown again");
+}
+
+/// A no to words as a correction holds whichever kept memory the agent
+/// names next (#1126); the same words as a new memory are asked about, as
+/// approving them retires nothing.
+#[test]
+fn a_refused_correction_stays_refused_whichever_memory_it_names() {
+    let (board, _bus) = watched();
+    let first = board
+        .propose_memory(
+            &correcting("Pepper is a cat.", "kept-1"),
+            "t1",
+            ProposedIn::default(),
+            100,
+        )
+        .unwrap();
+    assert_eq!(
+        board.decide(
+            &first.id,
+            first.revision,
+            &first.digest,
+            Decision::Deny,
+            101
+        ),
+        Ok(State::Denied)
+    );
+    assert_eq!(
+        board.propose_memory(
+            &correcting("Pepper is a cat.", "kept-2"),
+            "t2",
+            ProposedIn::default(),
+            102
+        ),
+        Err(CardRefusal::Ledger(Refusal::Denied))
+    );
+    assert!(ask(&board, "Pepper is a cat.", "t2", 103).unwrap().new);
 }
 
 /// A card holds five: a sixth is refused, and the card stays as it was.
@@ -252,6 +293,16 @@ fn a_denied_card_refuses_each_memory_and_cards_are_per_task() {
     );
     assert_eq!(
         ask(&board, "Pepper is a cat.", "t2", 103),
+        Err(CardRefusal::Ledger(Refusal::Denied))
+    );
+    // Each memory on it by its words, however the agent words its reasons
+    // around them (#1126).
+    let reasoned = Checked {
+        why: Some(String::from("It's their cat.")),
+        ..Checked::owner("pepper is a CAT.")
+    };
+    assert_eq!(
+        board.propose_memory(&reasoned, "t3", ProposedIn::default(), 103),
         Err(CardRefusal::Ledger(Refusal::Denied))
     );
     let site = board.propose_site(
