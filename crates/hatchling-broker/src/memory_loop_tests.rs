@@ -1671,7 +1671,7 @@ fn the_owner_names_a_memory_by_a_name_a_number_or_its_terms() {
 #[test]
 fn the_owners_that_one_names_no_memory_with_a_1_in_it() {
     // #1156: "one" was read as the number 1, and named any memory with a
-    // standalone 1, by its number or as one of its terms.
+    // standalone 1, by its number.
     for memory in [
         "Their flat is 1 Park Road.",
         "They take 1 sugar.",
@@ -1694,8 +1694,25 @@ fn the_owners_that_one_names_no_memory_with_a_1_in_it() {
         "Forget the one about Park Road.",
         "Their flat is 1 Park Road."
     ));
-    // Every other number word is still its value.
-    assert!(names("forget seventeen", "Their bay is 17."));
+    // Another number said as a word points back too, alone; beside
+    // another of its terms it's its value.
+    assert!(!names("Please forget those two.", "They have 2 cats."));
+    assert!(!names("Forget all three.", "Their bike has 3 gears."));
+    assert!(!names("forget seventeen", "Their bay is 17."));
+    assert!(names("forget bay seventeen", "Their bay is 17."));
+    // Their "one" is no number even beside a term: one of four terms is
+    // less than half.
+    assert!(!names("Forget the cat one.", "They have 1 cat and 2 dogs."));
+    // "one" in the memory's words, as one of its terms (two of them, so
+    // half was enough).
+    assert!(!names("Please forget that one.", "They have one cat."));
+    // Their asking isn't one of its terms.
+    assert!(!names("Please forget that one.", "They forget birthdays."));
+    assert!(!names("Delete it.", "They delete old photos."));
+    assert!(names(
+        "Forget that they forget birthdays.",
+        "They forget birthdays."
+    ));
     // A keep's support still reads "one" as 1 (#838).
     assert!(supports(
         "Remember that they take one sugar in their tea.",
