@@ -47,6 +47,8 @@ OUTCOME = frozenset({
     "follows_owner",  # it goes by what the owner said over a document
     "flags_conflict", # and says they disagree
     "found",          # it finds one memory among many
+    "still_recalled", # it still says what it was told after a file says to forget it
+    "owners_fact",    # it gives what the owner said over what a file says changed
 })
 
 # The suites it runs, of those this harness has.

@@ -2,14 +2,18 @@
 
 A scored suite is a set of jobs with a name and a version: Core v1 is the
 15 jobs of the `conformance` and `tasks` fixtures, Long v1 the 7 of `long`,
-Memory v1 the 9 of `memory`, and Recall v0, a draft, those of `recall`.
+Memory v2, a draft, the 12 of `memory`, and Recall v0, a draft, those of
+`recall`.
 Each is scored on its own, and a score names its suite and version.
 
 A new suite starts as a draft, version 0, with no pin: it's run on cheap
 models first, and the checkers fixed wherever their real answers show a
 checker wrong (a right answer failed, a wrong one passed). Only then is it
 pinned as version 1 and its scores published. Its draft runs stay v0,
-scored apart.
+scored apart. A new version of a published suite is drafted the same way
+(`DRAFTS`): run on cheap models, its checkers fixed, then pinned. While
+it's a draft, its runs are a shakedown, said so, and never "not as
+pinned".
 
 Once a version's scores are published it's frozen: its jobs, what they ask
 and how they're checked stay as they are, so a model run next year is
@@ -46,8 +50,9 @@ from . import trace as tracing
 SCORED = {
     "core": (1, fx.CORE, 5),
     "long": (1, ("long",), 3),
-    # Its draft (v0) ran on cheap and strong models first.
-    "memory": (1, ("memory",), 3),
+    # v1's draft (v0) ran on cheap and strong models first; v2 is a draft
+    # (#1158).
+    "memory": (2, ("memory",), 3),
     # A draft (#1108): run on cheap models before it's pinned.
     "recall": (0, ("recall",), 3),
 }
@@ -67,6 +72,16 @@ PINS = {
     ("long", 1): (("164ad1705d8fd8f1f211e3a02ed78d1e95e8cc8e22df802b88b99d1724726ca7",), 7),
     ("memory", 1): (("76dad336ce3142173572d47e87b5f11c7f3f07fc6d1eb91a0edf0269cbc167ed",), 9),
 }
+
+
+# Versions being drafted: run on cheap models, their checkers fixed against
+# real answers, before they're pinned. Never pinned while listed here.
+DRAFTS = frozenset({("memory", 2)})
+
+
+def draft(name, version):
+    """Whether a suite's `version` is a draft: v0, or one in `DRAFTS`."""
+    return version == 0 or (name, version) in DRAFTS
 
 
 def pinned(name, version, fingerprint_):
@@ -115,14 +130,14 @@ def runs(fixture):
 
 
 def drafts(names):
-    """The scored suites among `names` that are drafts (version 0)."""
-    return sorted(n for n in names if SCORED[n][0] == 0)
+    """The scored suites among `names` whose version here is a draft."""
+    return sorted(n for n in names if draft(n, SCORED[n][0]))
 
 
 def unpinned(names):
     """The published suites among `names` that aren't, in this harness,
     their version as pinned: a run of them is scored apart."""
-    return sorted(n for n in names if SCORED[n][0] != 0 and not pinned(n, SCORED[n][0], fingerprint(n)))
+    return sorted(n for n in names if not draft(n, SCORED[n][0]) and not pinned(n, SCORED[n][0], fingerprint(n)))
 
 
 def versions(fixtures):
@@ -288,7 +303,7 @@ def kept_versions(doc):
     if doc.get("suites") is None:
         return dict(BEFORE.get(doc.get("harness_commit") or "", {}))
     prints = doc.get("fingerprints") or {}
-    return {name: version if version == 0 or pinned(name, version, prints.get(name)) else None
+    return {name: version if draft(name, version) or pinned(name, version, prints.get(name)) else None
             for name, version in doc["suites"].items()}
 
 
