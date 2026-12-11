@@ -937,7 +937,7 @@ pub fn said(content: &str, keeping: &Keeping) -> String {
             "Already remembered: “{content}” What it corrects isn't given to the agent any more."
         ),
         Keeping::Corrected { retired: false, .. } => format!(
-            "Already remembered: “{content}” What it corrects had changed or been forgotten meanwhile, so nothing else changed."
+            "Already remembered: “{content}” What it corrects isn't retired: it had changed or been forgotten meanwhile, or the memory that says this can't name it. Nothing else changed."
         ),
         Keeping::Replaced { retired: true, .. } => format!(
             "Remembered: “{content}” It replaces what it corrects, which the agent isn't given any more."
@@ -1004,7 +1004,37 @@ pub(crate) fn keep_as(
             return Ok(Keeping::Already);
         };
         let replaced_id: MemoryId = replaced.id.parse()?;
+        // Named first (#1146): a retired memory is shown only through the
+        // one that names it, so one that can't be named isn't retired.
+        let naming = rename(
+            &store,
+            &principal,
+            &kept.id,
+            (None, Some(&replaced_id)),
+            now_secs,
+        );
+        if naming == Naming::Not {
+            return Ok(Keeping::Corrected {
+                id: kept.id,
+                retired: false,
+            });
+        }
         if !retire(&store, &principal, replaced, now_secs, as_read) {
+            // Only a naming this made is taken back: one from before stands.
+            if naming == Naming::Named
+                && rename(
+                    &store,
+                    &principal,
+                    &kept.id,
+                    (Some(&replaced_id), None),
+                    now_secs,
+                ) == Naming::Not
+            {
+                tracing::warn!(
+                    memory_id = %kept.id,
+                    "a memory names what its words corrected, though that's still recalled"
+                );
+            }
             return Ok(Keeping::Corrected {
                 id: kept.id,
                 retired: false,
@@ -1019,7 +1049,6 @@ pub(crate) fn keep_as(
             run = record.run.as_deref().unwrap_or("none"),
             "a correction already kept retired what it corrects"
         );
-        name_replaced(&store, &principal, &kept, &replaced_id);
         return Ok(Keeping::Corrected {
             id: kept.id,
             retired: true,
@@ -1119,34 +1148,62 @@ fn retire(
     }
 }
 
-/// Names `replaced` in the record of `kept`, the memory whose words
-/// corrected it (#802), unless its record names another already.
-fn name_replaced(
+/// What [`rename`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Naming {
+    /// The record named it already.
+    Already,
+    /// The record names it now.
+    Named,
+    /// It doesn't: the memory is gone, has no record, names another, or
+    /// changed each time it was read.
+    Not,
+}
+
+/// Makes the record of the memory `id` name `to` as what its words
+/// corrected, in place of `from` (#802, #1146), read again when it changed
+/// meanwhile, as the owner's confirm is.
+fn rename(
     store: &MemoryStore,
     principal: &MemoryPrincipal,
-    kept: &hatchling_memory::MemoryItem,
-    replaced: &MemoryId,
-) {
-    let Some(record) = kept
-        .record
-        .clone()
-        .filter(|record| record.supersedes.is_none())
-    else {
-        return;
-    };
-    let named = KeptRecord {
-        supersedes: Some(replaced.clone()),
-        ..record
-    };
-    match store.rerecord(principal, &MemoryScope::User, kept, named) {
-        Ok(Rewrite::Done) => {}
-        Ok(Rewrite::Changed | Rewrite::Gone) => tracing::warn!(
-            memory_id = %kept.id,
-            retired = %replaced,
-            "a memory changed meanwhile doesn't name what its words corrected"
-        ),
-        Err(error) => tracing::warn!(%error, "a memory doesn't name what its words corrected"),
+    id: &MemoryId,
+    (from, to): (Option<&MemoryId>, Option<&MemoryId>),
+    now_secs: u64,
+) -> Naming {
+    for _ in 0..CONFIRM_TRIES {
+        let item = match store.recall(principal, &MemoryScope::User, id, now_secs) {
+            Ok(Some(item)) => item,
+            Ok(None) => return Naming::Not,
+            Err(error) => {
+                tracing::warn!(%error, "a memory couldn't be read to name what its words corrected");
+                return Naming::Not;
+            }
+        };
+        let Some(record) = item.record.clone() else {
+            return Naming::Not;
+        };
+        if record.supersedes.as_ref() == to {
+            return Naming::Already;
+        }
+        if record.supersedes.as_ref() != from {
+            return Naming::Not;
+        }
+        let named = KeptRecord {
+            supersedes: to.cloned(),
+            ..record
+        };
+        match store.rerecord(principal, &MemoryScope::User, &item, named) {
+            Ok(Rewrite::Done) => return Naming::Named,
+            Ok(Rewrite::Gone) => return Naming::Not,
+            Ok(Rewrite::Changed) => {}
+            Err(error) => {
+                tracing::warn!(%error, "a memory doesn't name what its words corrected");
+                return Naming::Not;
+            }
+        }
     }
+    tracing::warn!(memory_id = %id, "a memory changed each time it was to name what its words corrected");
+    Naming::Not
 }
 
 /// What [`keep`] did.

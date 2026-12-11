@@ -782,6 +782,7 @@ same commit.
   - the old one is retagged `superseded` in place of `recall`, so it isn't recalled or listed, while its words and record are kept for the chain;
   - one kept before records keeps the broker's old `approved` tag.
 - **Changed or forgotten meanwhile:** if the memory it replaces is gone, or no longer in the words the owner was shown, the new one is kept, nothing else changes, and the owner is told.
+- **Its words kept already, as another memory** (#802): what it corrects is retired only once that memory's record names it (#1146), since a retired memory is shown only through the one that names it. One that can't (gone, with no record, naming another already, or changing each time it's read) retires nothing, and the owner is told that what it corrects isn't retired. A naming made for a memory that then can't be retired is taken back.
 - **The agent's guidance:** when what a run finds contradicts a recalled memory, or the conversation's notes record a decision that does, it tells the owner and proposes the correction by that memory's id, quoting what contradicted it.
 
 ## v38 — Recall within a budget

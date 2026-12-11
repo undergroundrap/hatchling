@@ -383,7 +383,8 @@ fn a_correction_already_kept_still_retires_what_it_corrects() {
 
 /// Corrections to words kept already leave alone a record that names what
 /// it replaced already, and a correction of a memory to its own words isn't
-/// asked at all (#802).
+/// asked at all (#802). A second correction to those words retires nothing,
+/// as their memory can't name it, so it's never left hidden (#1146).
 #[test]
 fn a_correction_already_kept_names_once_and_never_retires_itself() {
     let (config, dir, _bus) = broker("correct-already-twice");
@@ -428,27 +429,33 @@ fn a_correction_already_kept_names_once_and_never_retires_itself() {
     assert!(approve(&york));
     assert!(!approve(&leeds), "a correction to its own words is asked");
     let given = recalled(&config, RECALL_TAG);
-    let mut retired: Vec<String> = recalled(&config, SUPERSEDED_TAG)
+    let retired: Vec<String> = recalled(&config, SUPERSEDED_TAG)
         .into_iter()
         .map(|kept| kept.id.as_str().to_owned())
         .collect();
     let _ = std::fs::remove_dir_all(&dir);
+    let mut words: Vec<(&str, &str)> = given
+        .iter()
+        .map(|kept| (kept.id.as_str(), kept.content.as_str()))
+        .collect();
+    words.sort_unstable();
+    let mut expected = vec![
+        (leeds.as_str(), "They moved to Leeds."),
+        (york.as_str(), "They live in York."),
+    ];
+    expected.sort_unstable();
+    assert_eq!(words, expected, "York, which Leeds can't name, still given");
+    let leeds_record = given
+        .iter()
+        .find(|kept| kept.id.as_str() == leeds)
+        .and_then(|kept| kept.record.as_ref())
+        .unwrap();
     assert_eq!(
-        given
-            .iter()
-            .map(|kept| (kept.id.as_str(), kept.content.as_str()))
-            .collect::<Vec<_>>(),
-        [(leeds.as_str(), "They moved to Leeds.")]
-    );
-    assert_eq!(
-        given.first().unwrap().record.as_ref().unwrap().supersedes,
+        leeds_record.supersedes,
         Some(bath.parse().unwrap()),
         "the first it replaced, named once"
     );
-    retired.sort();
-    let mut expected = vec![bath, york];
-    expected.sort();
-    assert_eq!(retired, expected);
+    assert_eq!(retired, [bath]);
 }
 
 #[test]
