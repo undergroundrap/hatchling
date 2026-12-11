@@ -5540,6 +5540,13 @@
           "description": "Whether that day has come: the owner is asked now.",
           "type": "boolean"
         },
+        "earlier": {
+          "description": "The words of what those it replaced or merged had replaced or merged\nin turn, and so on back to the first (v45, #1153), the nearest first,\neach once: they're retired, so they aren't listed. At most\n[`KEPT_EARLIER_MOST`].",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "from": {
           "$ref": "#/$defs/KeptFrom",
           "default": {
@@ -19137,7 +19144,7 @@
       "backend_newer": "broker v{backend} needs frontend ≥ v{backend}; frontend is v{frontend} — reload the frontend to update",
       "frontend_newer": "frontend v{frontend} needs broker ≥ v{frontend}; broker is v{backend} — restart the broker to update"
     },
-    "session_protocol": 44,
+    "session_protocol": 45,
     "ui_schema_version": 42
   },
   "x-roots": {

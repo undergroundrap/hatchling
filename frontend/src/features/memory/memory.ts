@@ -285,6 +285,9 @@ function memoryDetails(ctx: AppContext, id: string): HTMLElement[] {
         lines.push(h('p', { class: 'muted' }, 'It replaced “', revealedValue(detail.replaces), '”'));
     if (detail.merged.length)
         lines.push(h('p', { class: 'muted' }, 'It merged these, as saying the same: ', ...detail.merged.flatMap((words, at) => [at ? ', “' : '“', revealedValue(words), '”'])));
+    // Retired by a chain of corrections or merges (#1153), shown only here.
+    if (detail.earlier.length)
+        lines.push(h('p', { class: 'muted' }, 'Before that: ', ...detail.earlier.flatMap((words, at) => [at ? ', “' : '“', revealedValue(words), '”'])));
     lines.push(h('p', { class: 'tiny muted' }, detail.confirmed ? `${detail.origin}. ${detail.confirmed}.` : `${detail.origin}.`));
     if (detail.due && port) {
         // Who asked, and why (#857): the loop's reason is its model's words.

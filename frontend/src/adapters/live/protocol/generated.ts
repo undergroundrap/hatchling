@@ -4,7 +4,7 @@
 /** The frontend protocol version this build speaks. */
 export const UI_SCHEMA_VERSION = 42;
 /** The broker session protocol version the schema was generated at. */
-export const SESSION_PROTOCOL_VERSION = 44;
+export const SESSION_PROTOCOL_VERSION = 45;
 /** The mismatch sentence when this frontend is the newer side. */
 export const INCOMPATIBLE_FRONTEND_NEWER = 'frontend v{frontend} needs broker ≥ v{frontend}; broker is v{backend} — restart the broker to update';
 /** The mismatch sentence when the backend is the newer side. */
@@ -2275,6 +2275,13 @@ export type Kept = {
      * Whether that day has come: the owner is asked now.
      */
     readonly due?: boolean;
+    /**
+     * The words of what those it replaced or merged had replaced or merged
+     * in turn, and so on back to the first (v45, #1153), the nearest first,
+     * each once: they're retired, so they aren't listed. At most
+     * [`KEPT_EARLIER_MOST`].
+     */
+    readonly earlier?: readonly (string)[];
     /**
      * Where it came from (v14).
      */

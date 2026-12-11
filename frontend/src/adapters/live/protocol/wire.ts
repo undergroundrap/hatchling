@@ -2693,6 +2693,12 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             "due": {
                 "type": "boolean"
             },
+            "earlier": {
+                "items": {
+                    "type": "string"
+                },
+                "type": "array"
+            },
             "from": {
                 "$ref": "#/$defs/KeptFrom"
             },

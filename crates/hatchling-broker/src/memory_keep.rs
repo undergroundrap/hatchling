@@ -1686,6 +1686,7 @@ fn fitted(mut kept: Kept) -> Kept {
     if sent_bytes(&kept) <= PAGE_BYTES {
         return kept;
     }
+    kept.earlier.clear();
     kept.merged.clear();
     kept.replaces = None;
     let whole = kept.content.clone();
@@ -3219,6 +3220,137 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
         .unwrap()
     }
 
+    /// Keeps `words` as the memory `id`, recalled or retired, its record
+    /// naming what it superseded and merged.
+    fn kept_naming(
+        config: &Config,
+        (id, words): (&str, &str),
+        recalled: bool,
+        supersedes: Option<&str>,
+        merged: &[&str],
+    ) {
+        let (principal, store) = open(config).unwrap();
+        let record = KeptRecord {
+            supersedes: supersedes.map(|old| old.parse().unwrap()),
+            merged: merged.iter().map(|old| old.parse().unwrap()).collect(),
+            ..KeptRecord::agent_words(None, None, None, 5)
+        };
+        let tag = if recalled { RECALL_TAG } else { SUPERSEDED_TAG };
+        store
+            .keep(
+                &principal,
+                &MemoryScope::User,
+                &id.parse().unwrap(),
+                words,
+                &[tag.parse().unwrap()],
+                record,
+            )
+            .unwrap();
+    }
+
+    /// #1153: a chain of corrections and merges is listed back to its first,
+    /// under the memory recalled now: the nearest first, each once, however
+    /// the records point. One still recalled is listed itself, and nothing
+    /// it names is followed.
+    #[test]
+    fn a_chain_of_corrections_is_listed_back_to_its_first() {
+        let (config, dir) = config("chain", &[MemoryAction::Propose]);
+        // Tofu corrects Miso, which corrected Biscuit and merged a
+        // duplicate; Biscuit had merged "a cat" and names Tofu back. The
+        // duplicate merged "a cat" too, which names Miso back.
+        kept_naming(
+            &config,
+            ("kept-y", "They have a cat."),
+            false,
+            Some("kept-n"),
+            &[],
+        );
+        kept_naming(
+            &config,
+            ("kept-x", "Their cat is Biscuit."),
+            false,
+            Some("kept-m"),
+            &["kept-y"],
+        );
+        kept_naming(
+            &config,
+            ("kept-z", "Their cat's name is Miso."),
+            false,
+            None,
+            &["kept-y"],
+        );
+        kept_naming(&config, ("kept-q", "They work nights."), false, None, &[]);
+        kept_naming(
+            &config,
+            ("kept-r", "They live in Leeds."),
+            true,
+            None,
+            &["kept-q"],
+        );
+        kept_naming(
+            &config,
+            ("kept-n", "Their cat is Miso."),
+            false,
+            Some("kept-x"),
+            &["kept-z", "kept-r", "kept-gone"],
+        );
+        kept_naming(
+            &config,
+            ("kept-m", "Their cat is Tofu."),
+            true,
+            Some("kept-n"),
+            &[],
+        );
+        let listed = listing(handle_kept_op(&config, &KeptOp::List { after: None }));
+        let by = |content: &str| listed.iter().find(|kept| kept.content == content).unwrap();
+        let tofu = by("Their cat is Tofu.");
+        assert_eq!(tofu.replaces.as_deref(), Some("Their cat is Miso."));
+        assert_eq!(
+            tofu.earlier,
+            [
+                "Their cat is Biscuit.",
+                "Their cat's name is Miso.",
+                "They have a cat."
+            ]
+        );
+        // Leeds is listed itself, with what it merged, and nothing earlier.
+        let leeds = by("They live in Leeds.");
+        assert_eq!(
+            (leeds.merged.as_slice(), leeds.earlier.len()),
+            (&[String::from("They work nights.")][..], 0)
+        );
+        assert_eq!(listed.len(), 2, "a retired memory was listed itself");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #1153: a long chain names at most `KEPT_EARLIER_MOST`, the nearest.
+    #[test]
+    fn a_long_chain_names_the_nearest_it_can() {
+        let (config, dir) = config("chain-long", &[MemoryAction::Propose]);
+        let id = |n: usize| format!("kept-c{n}");
+        let total = KEPT_EARLIER_MOST + 8;
+        for n in 0..=total {
+            let older = (n < total).then(|| id(n + 1));
+            kept_naming(
+                &config,
+                (&id(n), &format!("Fact {n}.")),
+                n == 0,
+                older.as_deref(),
+                &[],
+            );
+        }
+        let listed = listing(handle_kept_op(&config, &KeptOp::List { after: None }));
+        let [newest] = listed.as_slice() else {
+            unreachable!("not one memory: {listed:?}");
+        };
+        assert_eq!(newest.replaces.as_deref(), Some("Fact 1."));
+        let want: Vec<String> = (2..2 + KEPT_EARLIER_MOST)
+            .map(|n| format!("Fact {n}."))
+            .collect();
+        assert_eq!(newest.earlier, want);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A memory kept at `kept_at`, for a list.
     fn kept_at(id: &str, kept_at: u64, content: String) -> Kept {
         Kept {
@@ -3325,6 +3457,7 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
         let mut long = kept_at("user/long", 20, "\u{1}".repeat(32 * 1024));
         long.replaces = Some(String::from("old"));
         long.merged = vec!["m".repeat(60 * 1024)];
+        long.earlier = vec![String::from("older")];
         let short = kept_at("user/short", 10, String::from("Short."));
         let listed = page(vec![long, short.clone()], None);
         assert!(framed(listed.clone()) <= hatchling_core::MAX_FRAME_BYTES);
@@ -3335,7 +3468,10 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
         assert_eq!(cut.id, "user/long");
         assert!(cut.content.len() > 4 * 1024, "{}", cut.content.len());
         assert!(cut.content.ends_with('\u{2026}'));
-        assert_eq!((cut.replaces.as_ref(), cut.merged.len()), (None, 0));
+        assert_eq!(
+            (cut.replaces.as_ref(), cut.merged.len(), cut.earlier.len()),
+            (None, 0, 0)
+        );
         assert_eq!(kept.get(1), Some(&short));
         assert_eq!(next, None);
         // Cut between characters, never in one.

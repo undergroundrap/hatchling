@@ -129,7 +129,7 @@ test('no memory on this install says so, and lists nothing', () => {
     assert.match(said, /Hatchling keeps no memory on this install\./);
     assert.doesNotMatch(said, /Nothing kept yet|couldn’t read/);
 });
-const DETAIL = { kind: 'About you', why: null, howToApply: null, description: null, absence: false, origin: 'Asked to remember by a scheduled run', confirmed: null, due: false, replaces: null, automatic: true, byLoop: false, merged: [], loopAsked: null };
+const DETAIL = { kind: 'About you', why: null, howToApply: null, description: null, absence: false, origin: 'Asked to remember by a scheduled run', confirmed: null, due: false, replaces: null, automatic: true, byLoop: false, merged: [], earlier: [], loopAsked: null };
 test('a memory due says who asked: the owner, or the memory loop and its reason (#857)', () => {
     const owners = text(page({ memory: [ENTRY], details: { [ENTRY.id]: { ...DETAIL, due: true } } }).root);
     assert.match(owners, /Is this still so\? You asked to be asked by now\./);
@@ -191,6 +191,14 @@ test('a memory the loop tidied is labelled, with what it merged', () => {
     assert.match(said, /It merged these, as saying the same: “Pepper is a cat\.”, “Their cat is Pepper\.”/);
     const plain = text(page({ memory: [ENTRY], details: { [ENTRY.id]: DETAIL } }).root);
     assert.doesNotMatch(plain, /Tidied by the memory loop|It merged/);
+});
+test('a memory corrected twice shows what came before, back to the first (#1153)', () => {
+    const chained = { ...DETAIL, replaces: 'Their cat is Miso.', earlier: ['Their cat is Biscuit.', `They have a${String.fromCodePoint(0x200b)} cat.`] };
+    const said = text(page({ memory: [ENTRY], details: { [ENTRY.id]: chained } }).root);
+    assert.match(said, /It replaced “Their cat is Miso\.”/);
+    assert.match(said, /Before that: “Their cat is Biscuit\.”, “They have a⟨U\+200B⟩ cat\.”/);
+    const plain = text(page({ memory: [ENTRY], details: { [ENTRY.id]: DETAIL } }).root);
+    assert.doesNotMatch(plain, /Before that/);
 });
 test('a memory the agent described shows its description, said to be the agent\'s (#1107)', () => {
     const described = text(page({ memory: [ENTRY], details: { [ENTRY.id]: { ...DETAIL, description: 'Weekly NAS backup check' } } }).root);

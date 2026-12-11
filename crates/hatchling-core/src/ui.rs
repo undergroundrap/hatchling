@@ -5649,17 +5649,26 @@ mod tests {
                     "from": {"from": "run"}, "kept_by": "automatic",
                     "merged": ["Pepper is a cat.", "Their cat is Pepper."]}),
         );
-        // v45 (#1153): what a chain of corrections retired before.
-        assert!(older.earlier.is_empty());
+    }
+
+    /// v45 (#1153): a listed memory says what a chain of corrections and
+    /// merges retired before what it replaced.
+    #[test]
+    fn what_came_before_is_on_the_wire() {
+        let chained: Kept = serde_json::from_value(
+            json!({"id": "kept-1", "content": "x", "kept_at": 1, "approved": false}),
+        )
+        .unwrap();
+        assert!(chained.earlier.is_empty());
         let chained = Kept {
             replaces: Some(s("Their cat is Tofu.")),
             earlier: vec![s("Their cat is Miso."), s("They have no cat.")],
-            ..older
+            ..chained
         };
         pinned(
             &chained,
             &json!({"id": "kept-1", "content": "x", "kept_at": 1, "approved": false,
-                    "replaces": "Their cat is Tofu.",
+                    "from": {"from": "not_recorded"}, "replaces": "Their cat is Tofu.",
                     "earlier": ["Their cat is Miso.", "They have no cat."]}),
         );
     }
