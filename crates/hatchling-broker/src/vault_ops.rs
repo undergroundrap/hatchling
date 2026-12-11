@@ -532,6 +532,7 @@ mod tests {
     fn the_operator_commands_migrate_and_rekey_the_configured_vault() {
         let dir = crate::api_auth::tests::scratch("vault-ops-commands");
         let mut config = crate::api_auth::tests::owner_config(None);
+        config.socket = dir.0.join("broker.sock").to_str().unwrap().parse().unwrap();
         config.vault.root = dir.0.join("vault");
         config.vault.key_file = VaultConfig::default_key_file(&config.vault.root);
         config.artifacts.root = dir.0.join("artifacts");
@@ -714,24 +715,30 @@ mod tests {
             .unwrap()
             .store(&name, &Secret::new(b"kept".to_vec()).unwrap())
             .unwrap();
-        // One more the migration would seal.
-        let planted = config.vault.root.join("loose");
-        std::fs::write(&planted, b"plaintext").unwrap();
-        std::fs::set_permissions(&planted, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let before = files_under(&dir.0);
-        let new_key = dir.0.join("new.key");
         let serving = crate::sweep::take_lock(&config).unwrap();
-        for refused in [
-            run_rekey_vault(&config, Some(&new_key)),
-            run_migrate_vault(&config),
-        ] {
-            let said = refused.unwrap_err().to_string();
+        let refused = |said: Result<(), Error>| {
+            let said = said.unwrap_err().to_string();
             assert!(
                 said.contains("Hatchling is running") && said.contains("Nothing was changed"),
                 "{said}"
             );
-        }
+        };
+        // A vault a rekey would rotate: refused, no key made, nothing changed.
+        let before = files_under(&dir.0);
+        let new_key = dir.0.join("new.key");
+        refused(run_rekey_vault(&config, Some(&new_key)));
         assert!(!new_key.exists(), "a new key was made");
+        assert_eq!(
+            files_under(&dir.0),
+            before,
+            "a file changed beside a serving broker"
+        );
+        // And one more the migration would seal.
+        let planted = config.vault.root.join("loose");
+        std::fs::write(&planted, b"plaintext").unwrap();
+        std::fs::set_permissions(&planted, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let before = files_under(&dir.0);
+        refused(run_migrate_vault(&config));
         assert_eq!(
             files_under(&dir.0),
             before,
@@ -747,6 +754,7 @@ mod tests {
     fn rekey_vault_stops_before_touching_anything_when_a_store_is_stale() {
         let dir = crate::api_auth::tests::scratch("vault-ops-rekey-stale");
         let mut config = crate::api_auth::tests::owner_config(None);
+        config.socket = dir.0.join("broker.sock").to_str().unwrap().parse().unwrap();
         config.vault.root = dir.0.join("vault");
         config.vault.key_file = VaultConfig::default_key_file(&config.vault.root);
         config.artifacts.root = dir.0.join("artifacts");

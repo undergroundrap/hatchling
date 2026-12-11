@@ -551,7 +551,7 @@ const STILL_HOLDS_KEY: &str = "a broker is still running here, one the service d
 
 /// What a command that re-seals the stores says while a broker serves
 /// (#1157): it stops nothing itself, as it isn't the service's to stop.
-const RUNNING: &str = "Hatchling is running: stop it (sudo systemctl stop hatchling, or Ctrl-C where you started it), then run this again. Nothing was changed";
+const RUNNING: &str = "Hatchling is running, or another command is changing its stores: stop it (sudo systemctl stop hatchling, or Ctrl-C where you started it), run this again, then start it. Nothing was changed";
 
 /// Holds the serving lock for a command that re-seals the stores, until
 /// the result is dropped (#1157): no broker writes a store meanwhile under
@@ -563,6 +563,18 @@ const RUNNING: &str = "Hatchling is running: stop it (sudo systemctl stop hatchl
 /// A broker serving, or a lock that can't be taken.
 pub(crate) fn alone_to_reseal(config: &Config) -> Result<Option<hatchling_sys::HeldLock>, Error> {
     hold_serving(config, RUNNING)
+}
+
+/// [`alone_to_reseal`] once the service is stopped for a guided setup:
+/// one still serving is a broker started by hand (#1157).
+///
+/// # Errors
+///
+/// A broker serving, or a lock that can't be taken.
+pub(crate) fn alone_once_stopped(
+    config: &Config,
+) -> Result<Option<hatchling_sys::HeldLock>, Error> {
+    hold_serving(config, STILL_SERVING)
 }
 
 /// Holds the serving lock for `config`'s socket until the result is

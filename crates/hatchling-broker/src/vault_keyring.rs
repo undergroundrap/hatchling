@@ -1718,13 +1718,13 @@ pub fn run_keyring(broker: &crate::Config, action: Option<&str>) -> Result<(), E
     let config = KeyringConfig::from_env()?;
     let stores = crate::sealed_stores(broker, crate::vault_ops::redaction_config(broker)?.as_ref());
     if crate::key_setup::guided(action) {
-        return crate::key_setup::installed(|service| {
+        return crate::key_setup::installed(Some(broker), |service| {
             crate::key_setup::run_setup(service, &broker.vault, &config, &stores, action)
         });
     }
     let service = Path::new(crate::doctor::SERVICE_SETTINGS).exists();
     if crate::key_setup::totp_for_service(action, service) {
-        return crate::key_setup::installed(|service| {
+        return crate::key_setup::installed(Some(broker), |service| {
             crate::key_setup::run_totp(service, &broker.vault, &config, &stores)
         });
     }

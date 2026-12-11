@@ -1057,6 +1057,12 @@ struct Stand {
     /// Whether it stops, and whether it starts.
     stoppable: Cell<bool>,
     startable: Cell<bool>,
+    /// Whether a broker started by hand serves beside it.
+    serving: Cell<bool>,
+    /// The serving lock a setup holds once it's stopped, and whether it
+    /// was let go when the service started.
+    lock: PathBuf,
+    free_at_start: Cell<Option<bool>>,
 }
 
 /// The settings of a fresh install, as the stand's file holds them.
@@ -1081,6 +1087,9 @@ impl Stand {
             starts: Cell::new(0),
             stoppable: Cell::new(true),
             startable: Cell::new(true),
+            serving: Cell::new(false),
+            lock: root.join("broker.sock.lock"),
+            free_at_start: Cell::new(None),
         }
     }
 
@@ -1118,7 +1127,15 @@ impl Stand {
             },
             start: &|| {
                 self.starts.set(self.starts.get() + 1);
+                self.free_at_start
+                    .set(Some(hatchling_sys::try_lock(&self.lock).unwrap().is_some()));
                 self.startable.get()
+            },
+            alone: &|| {
+                if self.serving.get() {
+                    return Err(String::from("a broker is still running here"));
+                }
+                Ok(Some(hatchling_sys::try_lock(&self.lock).unwrap().unwrap()))
             },
         })
     }
@@ -1291,6 +1308,44 @@ fn a_setup_with_no_keyring_to_look_for_takes_its_settings_back() {
         stand.with(|service| around(service, None, || Err(stopped_with("stopped"))));
     assert!(done.is_err());
     assert_eq!(stand.text(), before);
+}
+
+/// A broker started by hand, still serving once the service is stopped,
+/// stops the setup before it changes anything, and the service is started
+/// again (#1157). Otherwise the serving lock is held for the whole setup,
+/// and let go before the service starts.
+#[test]
+fn a_setup_beside_a_broker_started_by_hand_changes_nothing() {
+    let stand = Stand::new("by-hand");
+    let before = stand.text();
+    stand.serving.set(true);
+    let ran = Cell::new(false);
+    let done = stand.setup(|| {
+        ran.set(true);
+        Ok(0)
+    });
+    assert!(!ran.get(), "the setup ran beside a broker");
+    assert_eq!(reason_of(&done), "a broker is still running here");
+    assert_eq!(stand.text(), before);
+    assert_eq!((stand.stops.get(), stand.starts.get()), (1, 1));
+
+    let stand = Stand::new("held");
+    let held_meanwhile = Cell::new(false);
+    stand
+        .setup(|| {
+            held_meanwhile.set(hatchling_sys::try_lock(&stand.lock).unwrap().is_none());
+            Ok(1)
+        })
+        .unwrap();
+    assert!(
+        held_meanwhile.get(),
+        "a broker could start during the setup"
+    );
+    assert_eq!(
+        stand.free_at_start.get(),
+        Some(true),
+        "the service started with the lock held"
+    );
 }
 
 /// A service that won't stop is left alone: nothing is changed, the setup
