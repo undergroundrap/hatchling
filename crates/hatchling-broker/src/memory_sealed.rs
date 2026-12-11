@@ -401,14 +401,15 @@ pub struct Forgotten {
 /// whether any were. `dir` is the sealed store's.
 ///
 /// A list that doesn't decode (#1143), as one from a newer build can't
-/// after a downgrade, or one with a chunk missing, is discarded whole and
-/// a new one started: the restores it held are lost, but not the owner's
-/// say over what they keep, as every forget, the agent's or their own on
-/// the Memory page, goes through this list. Nothing of it is kept: a
-/// memory the owner forgets is forgotten for good, and its words may be in
-/// it. A list the store fails on, or whose seal doesn't open, is still an
-/// error, and the forget refused: a wrong key opens nothing either, and a
-/// list discarded for it is lost to a store that would have opened.
+/// after a downgrade, or one with a chunk missing or its head unreadable,
+/// is discarded whole and a new one started: the restores it held are
+/// lost, but not the owner's say over what they keep, as every forget,
+/// the agent's or their own on the Memory page, goes through this list.
+/// Nothing of it is kept: a memory the owner forgets is forgotten for
+/// good, and its words may be in it. Only what no key explains is
+/// discarded: a piece whose seal doesn't open, or a store that fails, is
+/// still an error, and the forget refused, as a piece sealed under
+/// another key, during a `rekey-vault`, would open once it finishes.
 fn forgotten_now(
     vault: &SealedVault<'_>,
     dir: &Path,

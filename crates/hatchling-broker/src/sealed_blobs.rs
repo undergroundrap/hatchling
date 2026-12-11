@@ -171,24 +171,23 @@ pub fn remove(vault: &SealedVault<'_>, key: &str) -> Result<bool, Failure> {
 }
 
 /// Removes the value for `key` from the store in `dir` whatever state
-/// it's in (#1143): its head, even one that doesn't parse, and every chunk
-/// of every generation, found by name in `dir`, so no word of it is left
-/// behind. Whether any was there. The caller holds what serialises the
-/// key's writers: a write in progress has chunks no head names yet.
+/// it's in (#1143): every chunk of every generation, found by name in
+/// `dir`, then its head, even one that doesn't parse, so no word of it is
+/// left behind. Whether any was there. The caller holds what serialises
+/// the key's writers: a write in progress has chunks no head names yet.
+///
+/// The head goes last: cut short, what's left still reads as a value that
+/// isn't whole, and is discarded again.
 ///
 /// # Errors
 ///
-/// [`Failure::Vault`] when the head or a chunk can't be removed, and an
-/// I/O error listing `dir`: run again, it removes what's left.
+/// [`Failure::Vault`] when a chunk or the head can't be removed, or `dir`
+/// can't be listed.
 pub fn discard(vault: &SealedVault<'_>, dir: &std::path::Path, key: &str) -> Result<bool, Failure> {
-    let mut any = match vault.remove_quietly(&head_name(key)?) {
-        Ok(()) => true,
-        Err(hatchling_vault::Error::NotFound { .. }) => false,
-        Err(error) => return Err(Failure::Vault(error)),
-    };
     let chunks = format!("d{key}");
     let listed = std::fs::read_dir(dir)
         .map_err(|source| Failure::Vault(hatchling_vault::Error::Io { source }))?;
+    let mut any = false;
     for entry in listed {
         let entry =
             entry.map_err(|source| Failure::Vault(hatchling_vault::Error::Io { source }))?;
@@ -196,13 +195,26 @@ pub fn discard(vault: &SealedVault<'_>, dir: &std::path::Path, key: &str) -> Res
         let Some(file) = file.to_str() else {
             continue;
         };
-        if file.len() == chunks.len() + 18 && file.starts_with(&chunks) {
-            match vault.remove_quietly(&name(file)?) {
-                Ok(()) => any = true,
-                Err(hatchling_vault::Error::NotFound { .. }) => {}
-                Err(error) => return Err(Failure::Vault(error)),
-            }
+        if file.len() != chunks.len() + 18 || !file.starts_with(&chunks) {
+            continue;
         }
+        // A name the store wouldn't give, or no file: none of its chunks.
+        let Ok(chunk) = name(file) else {
+            continue;
+        };
+        if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            continue;
+        }
+        match vault.remove_quietly(&chunk) {
+            Ok(()) => any = true,
+            Err(hatchling_vault::Error::NotFound { .. }) => {}
+            Err(error) => return Err(Failure::Vault(error)),
+        }
+    }
+    match vault.remove_quietly(&head_name(key)?) {
+        Ok(()) => any = true,
+        Err(hatchling_vault::Error::NotFound { .. }) => {}
+        Err(error) => return Err(Failure::Vault(error)),
     }
     Ok(any)
 }

@@ -678,6 +678,22 @@ fn a_forgotten_list_that_cant_be_read_is_discarded_whole() {
     assert_eq!(list_files(&root), [], "chunks gone too");
     assert!(note_forgotten(&root, &item, 1300).unwrap());
     assert_eq!(forgotten(&root, 1300).unwrap().len(), 1);
+    // A chunk sealed under another key, or damaged.
+    let (chunk, mut bytes) = list_files(&root)
+        .into_iter()
+        .find(|(name, _)| name.starts_with('d'))
+        .unwrap();
+    if let Some(last) = bytes.last_mut() {
+        *last ^= 1;
+    }
+    std::fs::write(sealed.root.join(&chunk), bytes).unwrap();
+    // A piece whose seal doesn't open may be under another key, as
+    // during a rekey: refused, and left as it is.
+    let before = list_files(&root);
+    assert!(forgotten(&root, 1300).is_err());
+    assert!(take_forgotten(&root, &item.id, 1300).is_err());
+    assert!(note_forgotten(&root, &item, 1300).is_err());
+    assert_eq!(list_files(&root), before, "left as it is");
     // Another value's head in its place doesn't open: an error, and the
     // list left exactly as it is.
     let other = sealed_blobs::key_of(&[b"other"]);

@@ -202,4 +202,14 @@ fn a_value_is_discarded_whole_or_broken() {
     assert_eq!(of(&a), Vec::<String>::new());
     assert_eq!(read(&vault, &b).unwrap().as_deref(), Some(&b"other"[..]));
     assert_eq!(of(&b), theirs);
+    // What the store wouldn't name a chunk of it, or isn't a file, is
+    // left, and stops nothing.
+    let longer = root.join(format!("d{a}{}", "0".repeat(19)));
+    let unnamed = root.join(format!("d{a}{}", "!".repeat(18)));
+    let folder = root.join(format!("d{a}{}", "0".repeat(18)));
+    std::fs::write(&longer, b"x").unwrap();
+    std::fs::write(&unnamed, b"x").unwrap();
+    std::fs::create_dir(&folder).unwrap();
+    assert!(!discard(&vault, &root, &a).unwrap());
+    assert!(longer.is_file() && unnamed.is_file() && folder.is_dir());
 }
