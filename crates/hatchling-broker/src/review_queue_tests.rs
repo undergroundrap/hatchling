@@ -333,3 +333,128 @@ fn a_long_list_is_what_an_answer_holds_the_waiting_first() {
     full.last_mut().unwrap().change.push('x');
     assert_eq!(page(full).len(), 5);
 }
+
+/// Rejected forgets are recorded once each, the latest last, at most
+/// [`MAX_FORGETS_REJECTED`]: past it, the earliest gives way (#1144). Each
+/// is of a memory and its words: the same words of another memory, or
+/// other words of the same one, aren't.
+#[test]
+fn rejected_forgets_are_recorded_once_and_bounded() {
+    let (_root, scheduler) = store("forgets-rejected");
+    let key = MasterKey::generate().unwrap();
+    let held = vault(&scheduler, &key).unwrap();
+    let rejected = |id: &str, words: &str| forget_rejected(&scheduler, &key, id, words).unwrap();
+    record_rejected(&held, "k0", "Their cat is Biscuit.").unwrap();
+    assert!(
+        rejected("k0", "their  cat is BISCUIT."),
+        "spacing and case aside"
+    );
+    assert!(!rejected("k1", "Their cat is Biscuit."), "another memory");
+    assert!(!rejected("k0", "Their cat is Pepper."), "other words");
+    record_rejected(&held, "k0", "Their cat is Biscuit.").unwrap();
+    let all = |vault: &SealedVault<'_>| -> Vec<String> {
+        read_json(vault, FORGETS_REJECTED)
+            .unwrap()
+            .unwrap_or_default()
+    };
+    assert_eq!(all(&held).len(), 1, "once");
+    for n in 1..=MAX_FORGETS_REJECTED {
+        record_rejected(&held, &format!("k{n}"), "words").unwrap();
+    }
+    assert_eq!(all(&held).len(), MAX_FORGETS_REJECTED);
+    assert!(
+        !rejected("k0", "Their cat is Biscuit."),
+        "the earliest gave way"
+    );
+    assert!(rejected("k1", "words"));
+    assert!(rejected(&format!("k{MAX_FORGETS_REJECTED}"), "words"));
+    // Recorded again, one moves to the latest, and isn't the next to go.
+    record_rejected(&held, "k1", "words").unwrap();
+    record_rejected(&held, "k-new", "words").unwrap();
+    assert!(rejected("k1", "words"));
+    assert!(!rejected("k2", "words"));
+}
+
+/// A forget the owner rejected isn't queued (#1144), checked under the
+/// lock a rejection is recorded under: one rejected while a run was
+/// asking it isn't queued after. Another memory's forget is.
+#[test]
+fn a_rejected_forget_is_refused_as_it_is_queued() {
+    let (_root, scheduler) = store("forget-queued");
+    let key = MasterKey::generate().unwrap();
+    record_rejected(
+        &vault(&scheduler, &key).unwrap(),
+        "k0",
+        "Their cat is Biscuit.",
+    )
+    .unwrap();
+    let evidence = evidence();
+    let forget = |id: &str, words: &str| {
+        let detail = serde_json::json!({"id": id, "content": words});
+        propose_with(
+            &scheduler,
+            &key,
+            &Proposal {
+                proposed_by: "chat",
+                kind: ReviewKind::Forget,
+                target: Some("memory:k0"),
+                change: words,
+                why: "asked",
+                evidence: &evidence,
+            },
+            Some(&detail),
+            at(T0),
+        )
+        .unwrap()
+    };
+    assert!(matches!(
+        forget("k0", "Their cat is Biscuit."),
+        Proposed::Refused(FORGET_REJECTED)
+    ));
+    assert!(list(&scheduler, &key).unwrap().is_empty(), "nothing queued");
+    assert!(matches!(
+        forget("k1", "Their cat is Biscuit."),
+        Proposed::Queued(_)
+    ));
+}
+
+/// Only a rejected forget is recorded (#1144): an approved one, or a
+/// rejected item of another kind, isn't.
+#[test]
+fn only_a_rejected_forget_is_recorded() {
+    let (_root, scheduler) = store("forget-decided");
+    let key = MasterKey::generate().unwrap();
+    let evidence = evidence();
+    let queue = |kind: ReviewKind, id: &str| {
+        let detail = serde_json::json!({"id": id, "content": "Their cat is Biscuit."});
+        let Proposed::Queued(item) = propose_with(
+            &scheduler,
+            &key,
+            &Proposal {
+                proposed_by: "chat",
+                kind,
+                target: Some("memory:k0"),
+                change: "Their cat is Biscuit.",
+                why: "asked",
+                evidence: &evidence,
+            },
+            Some(&detail),
+            at(T0),
+        )
+        .unwrap() else {
+            unreachable!("queued");
+        };
+        item
+    };
+    let rejected =
+        |id: &str| forget_rejected(&scheduler, &key, id, "Their cat is Biscuit.").unwrap();
+    let approved = queue(ReviewKind::Forget, "k-approved");
+    decide(&scheduler, &key, &approved, true, at(T0)).unwrap();
+    assert!(!rejected("k-approved"), "approved");
+    let other = queue(ReviewKind::Replace, "k-other");
+    decide(&scheduler, &key, &other, false, at(T0)).unwrap();
+    assert!(!rejected("k-other"), "another kind");
+    let no = queue(ReviewKind::Forget, "k-no");
+    decide(&scheduler, &key, &no, false, at(T0)).unwrap();
+    assert!(rejected("k-no"));
+}
