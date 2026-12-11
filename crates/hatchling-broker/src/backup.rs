@@ -549,6 +549,34 @@ const STILL_SERVING: &str = "a broker is still running here, one the service did
 /// What `lock` says then: that broker still holds the vault's key.
 const STILL_HOLDS_KEY: &str = "a broker is still running here, one the service didn't start, and it still holds the vault's key: stop it (Ctrl-C where it runs), then lock again. Nothing was locked";
 
+/// What a command that re-seals the stores says while a broker serves
+/// (#1157): it stops nothing itself, as it isn't the service's to stop.
+const RUNNING: &str = "Hatchling is running, or another command is changing its stores: stop it (sudo systemctl stop hatchling, or Ctrl-C where you started it), run this again, then start it. Nothing was changed";
+
+/// Holds the serving lock for a command that re-seals the stores, until
+/// the result is dropped (#1157): no broker writes a store meanwhile under
+/// a key the command is replacing, and none can start. One serving is
+/// refused, before any key or store is read or written.
+///
+/// # Errors
+///
+/// A broker serving, or a lock that can't be taken.
+pub(crate) fn alone_to_reseal(config: &Config) -> Result<Option<hatchling_sys::HeldLock>, Error> {
+    hold_serving(config, RUNNING)
+}
+
+/// [`alone_to_reseal`] once the service is stopped for a guided setup:
+/// one still serving is a broker started by hand (#1157).
+///
+/// # Errors
+///
+/// A broker serving, or a lock that can't be taken.
+pub(crate) fn alone_once_stopped(
+    config: &Config,
+) -> Result<Option<hatchling_sys::HeldLock>, Error> {
+    hold_serving(config, STILL_SERVING)
+}
+
 /// Holds the serving lock for `config`'s socket until the result is
 /// dropped (#508): no broker serves meanwhile, and none can start. One
 /// serving is refused, in the words `said`. With no directory for the
@@ -2078,8 +2106,9 @@ mod tests {
             steps.borrow_mut().push(action.to_owned());
             Ok(())
         };
+        // What the guided setup holds once it stops the service (#1157).
         let serving = crate::sweep::take_lock(&config).unwrap();
-        let said = stopped_alone(service, || hold_serving(&config, STILL_SERVING))
+        let said = stopped_alone(service, || alone_once_stopped(&config))
             .unwrap_err()
             .to_string();
         assert!(
@@ -2093,7 +2122,7 @@ mod tests {
         );
         drop(serving);
         steps.borrow_mut().clear();
-        let alone = stopped_alone(service, || hold_serving(&config, STILL_SERVING)).unwrap();
+        let alone = stopped_alone(service, || alone_once_stopped(&config)).unwrap();
         assert!(alone.is_some(), "the serving lock wasn't held");
         assert_eq!(*steps.borrow(), ["stop"]);
         assert!(
@@ -2110,7 +2139,7 @@ mod tests {
         fs::remove_file(&lock).unwrap();
         fs::create_dir(&lock).unwrap();
         steps.borrow_mut().clear();
-        assert!(stopped_alone(service, || hold_serving(&config, STILL_SERVING)).is_err());
+        assert!(stopped_alone(service, || alone_once_stopped(&config)).is_err());
         assert_eq!(*steps.borrow(), ["stop", "start"]);
     }
 

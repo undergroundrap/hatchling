@@ -920,6 +920,10 @@ pub(crate) struct Service<'a> {
     pub(crate) stop: &'a dyn Fn() -> Result<(), String>,
     /// Starts it; whether it started.
     pub(crate) start: &'a dyn Fn() -> bool,
+    /// Once it's stopped, holds the serving lock until dropped, so no
+    /// broker started by hand writes the stores the setup re-seals
+    /// (#1157); why not, if one serves.
+    pub(crate) alone: &'a dyn Fn() -> Result<Option<hatchling_sys::HeldLock>, String>,
 }
 
 /// The service's unit.
@@ -936,8 +940,13 @@ const GUARD_UNIT: &str = "hatchling-setup-guard";
 const UNGUARDED: &str = "If this is interrupted, Hatchling stays stopped until you start it: sudo systemctl start hatchling";
 
 /// Runs `act` on the installed service: root's settings file,
-/// `systemctl`, and a guard on the stop ([`stop_for_setup`]).
-pub(crate) fn installed<T>(act: impl FnOnce(&Service<'_>) -> T) -> T {
+/// `systemctl`, and a guard on the stop ([`stop_for_setup`]). With no
+/// broker settings (`config`), nothing is held once it's stopped: a setup
+/// is refused.
+pub(crate) fn installed<T>(
+    config: Option<&crate::Config>,
+    act: impl FnOnce(&Service<'_>) -> T,
+) -> T {
     let held = RefCell::new(None);
     act(&Service {
         settings: Path::new(crate::doctor::SERVICE_SETTINGS),
@@ -952,6 +961,14 @@ pub(crate) fn installed<T>(act: impl FnOnce(&Service<'_>) -> T) -> T {
             .map(|guard| *held.borrow_mut() = Some(guard))
         },
         start: &|| start_after_setup(Path::new("systemctl")),
+        alone: &|| {
+            config.map_or_else(
+                || Err(String::from("the broker's settings weren't read")),
+                |config| {
+                    crate::backup::alone_once_stopped(config).map_err(|error| error.to_string())
+                },
+            )
+        },
     })
 }
 
@@ -1112,6 +1129,16 @@ fn around<T>(
 ) -> Result<T, Error> {
     let usage = |reason: String| Error::Usage { reason };
     (service.stop)().map_err(usage)?;
+    // A broker started by hand isn't the service's: it would write the
+    // stores while they're re-sealed (#1157). Refused, the service goes
+    // back as it was.
+    let alone = match (service.alone)() {
+        Ok(alone) => alone,
+        Err(why) => {
+            let _ = (service.start)();
+            return Err(usage(why));
+        }
+    };
     let done = match adopt(service) {
         Ok(before) => guide().map_err(|stopped| {
             let Err(kept) = take_back(service, before.as_deref(), keyring) else {
@@ -1129,7 +1156,9 @@ fn around<T>(
         Err(refused) => Err(usage(refused)),
     };
     // Whatever happened, the service goes back: an interrupted setup left
-    // the vault as it was, or it says so.
+    // the vault as it was, or it says so. The serving lock goes first, or
+    // the service couldn't serve.
+    drop(alone);
     let started = (service.start)();
     let done = done?;
     if started {
