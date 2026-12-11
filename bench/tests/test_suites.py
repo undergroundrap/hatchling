@@ -29,9 +29,10 @@ FROZEN = ("{label} changed: its jobs or how they're checked aren't as its publis
 class Frozen(unittest.TestCase):
     def test_each_published_version_is_as_it_was_scored(self):
         for name, (version, _, _) in suites.SCORED.items():
-            if version == 0:
-                # A draft: no fingerprint to hold it to, until it's published as v1.
-                self.assertEqual(PINNED.get((name, 0), ((),))[0], (), f"{name} v0 is a draft, never pinned")
+            if suites.draft(name, version):
+                # A draft: no fingerprint to hold it to, until it's published.
+                self.assertEqual(PINNED.get((name, version), ((),))[0], (),
+                                 f"{suites.label(name)} is a draft, never pinned")
                 continue
             with self.subTest(suite=name):
                 pinned = PINNED.get((name, version))
@@ -49,8 +50,10 @@ class Frozen(unittest.TestCase):
         self.assertEqual(len(suites.jobs("core")), 15)
         self.assertEqual(len(suites.jobs("long")), 7)
         self.assertEqual(suites.versions(fx.select()), {"core": 1})
-        self.assertEqual(suites.versions(fx.select(every=True)), {"core": 1, "long": 1, "memory": 1, "recall": 0})
-        self.assertEqual(len(suites.jobs("memory")), 9)
+        self.assertEqual(suites.versions(fx.select(every=True)), {"core": 1, "long": 1, "memory": 2, "recall": 0})
+        self.assertEqual(len(suites.jobs("memory")), 12)
+        # v1 stays pinned as its scores were made (#1158).
+        self.assertEqual(len(PINNED[("memory", 1)][0]), 1)
         self.assertEqual({suites.runs(f) for f in suites.jobs("memory")}, {3})
         self.assertEqual({suites.runs(f) for f in suites.jobs("core")}, {5})
         self.assertEqual({suites.runs(f) for f in suites.jobs("long")}, {3})
@@ -330,11 +333,31 @@ class Scores(unittest.TestCase):
             suites.PINS = old
         self.assertEqual(list(suites.scores(made_after)), ["Core, not as pinned"])
 
+    def test_a_new_versions_draft_is_scored_as_it_and_said_so(self):
+        # Memory v2 is drafted (#1158): its runs are its own, never "not as
+        # pinned", and v1's file is still v1.
+        self.assertEqual(suites.drafts(["memory"]), ["memory"])
+        self.assertEqual(suites.unpinned(["memory"]), [])
+        draft = doc([entry("memory.after_restart", 1)], {"memory": 2})
+        draft["fingerprints"]["memory"] = suites.fingerprint("memory")
+        self.assertEqual(suites.kept_versions(draft), {"memory": 2})
+        v1 = doc([entry("memory.after_restart", 1)], {"memory": 1})
+        v1["fingerprints"]["memory"] = PINNED[("memory", 1)][0][0]
+        self.assertEqual(suites.kept_versions(v1), {"memory": 1})
+        v1["fingerprints"]["memory"] = suites.fingerprint("memory")
+        self.assertEqual(suites.kept_versions(v1), {"memory": None}, "v1 with v2's jobs isn't v1")
+        self.assertFalse(suites.draft("memory", 1))
+        self.assertTrue(suites.draft("recall", 0))
+        # Its score says it's a draft's; v1's doesn't.
+        self.assertEqual(list(suites.scores(draft)), ["Memory v2 (draft)"])
+        v1["fingerprints"]["memory"] = PINNED[("memory", 1)][0][0]
+        self.assertEqual(list(suites.scores(v1)), ["Memory v1"])
+
     def test_a_draft_is_v0_scored_apart_and_never_pinned(self):
         old = dict(suites.SCORED)
         suites.SCORED["core"] = (0,) + suites.SCORED["core"][1:]
         try:
-            self.assertEqual(suites.drafts(suites.SCORED), ["core", "recall"])
+            self.assertEqual(suites.drafts(suites.SCORED), ["core", "memory", "recall"])
             self.assertNotIn("core", suites.unpinned(suites.SCORED))
             draft = doc([entry("conformance.run", 1)], {"core": 0})
             draft["fingerprints"]["core"] = suites.fingerprint("core")
@@ -343,7 +366,7 @@ class Scores(unittest.TestCase):
         finally:
             suites.SCORED.clear()
             suites.SCORED.update(old)
-        self.assertEqual(suites.drafts(suites.SCORED), ["recall"])
+        self.assertEqual(suites.drafts(suites.SCORED), ["memory", "recall"])
 
     def test_scores_over_time_share_a_table_only_within_a_version(self):
         first = doc([entry("conformance.run", 1)], {"core": 1}, model="a", date="2026-12-01T00:00:00Z")

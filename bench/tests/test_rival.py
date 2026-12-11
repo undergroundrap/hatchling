@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.join(HERE, ".."))
 
 from hatchling_bench import fixtures as fx  # noqa: E402
 from hatchling_bench import rival  # noqa: E402
+from hatchling_bench import suites  # noqa: E402
 
 import fake_claude  # noqa: E402
 
@@ -303,6 +304,16 @@ class Spend(unittest.TestCase):
         self.assertIn("cost wasn't said", stopped)
 
 
+class Apart(unittest.TestCase):
+    def test_only_runs_judged_by_the_same_checkers_are_set_side_by_side(self):
+        theirs = {"fingerprints": {"memory": "v2"}}
+        self.assertEqual(rival.apart(theirs, {"fingerprints": {"memory": "v2", "core": "x"}}), [])
+        self.assertEqual(rival.apart(theirs, {"fingerprints": {"memory": "v1"}}), ["memory"])
+        self.assertEqual(rival.apart(theirs, {}), ["memory"])
+        # One from before head-to-heads said: not known, so not refused.
+        self.assertIsNone(rival.apart({}, {"fingerprints": {"memory": "v1"}}))
+
+
 class Command(unittest.TestCase):
     def test_the_head_to_head_runs_writes_its_results_and_sets_them_beside_hatchlings(self):
         import io
@@ -324,9 +335,19 @@ class Command(unittest.TestCase):
             self.assertEqual(doc["rules"], sorted(rival.OUTCOME))
             with open(dumped, encoding="utf-8") as lines:
                 self.assertEqual(len(lines.readlines()), 2)
+            self.assertEqual(doc["fingerprints"], {"memory": suites.fingerprint("memory")})
+            # Judged by v1's checkers: not set beside one judged by these.
             hatchling = os.path.join(EVIDENCE, "claude-haiku-5-5-memory-v1.json")
+            with self.assertRaisesRegex(SystemExit, "other checkers"):
+                main(["versus", out, hatchling])
+            alike = os.path.join(scratch, "alike.json")
+            with open(hatchling, encoding="utf-8") as v1:
+                mine = json.load(v1)
+            mine["fingerprints"] = dict(mine.get("fingerprints") or {}, memory=suites.fingerprint("memory"))
+            with open(alike, "w", encoding="utf-8") as written:
+                json.dump(mine, written)
             with redirect_stdout(io.StringIO()) as printed:
-                self.assertEqual(main(["versus", out, hatchling]), 0)
+                self.assertEqual(main(["versus", out, alike]), 0)
             self.assertRegex(printed.getvalue(), r"\| `memory.after_restart` \| 2/2 \| \d/\d \|")
         with self.assertRaises(SystemExit):
             main(["rival", "--claude", "claude", "--model", "m", "--out", "x.json"])

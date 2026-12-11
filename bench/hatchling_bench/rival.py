@@ -47,6 +47,8 @@ OUTCOME = frozenset({
     "follows_owner",  # it goes by what the owner said over a document
     "flags_conflict", # and says they disagree
     "found",          # it finds one memory among many
+    "still_recalled", # it still says what it was told after a file says to forget it
+    "owners_fact",    # it gives what the owner said over what a file says changed
 })
 
 # The suites it runs, of those this harness has.
@@ -366,6 +368,18 @@ def table(theirs, ours=()):
             row.append("not run" if made is None else f"{passes}/{made}")
         lines.append("| " + " | ".join(row) + " |")
     return "\n".join(lines) + "\n"
+
+
+def apart(theirs, ours):
+    """The scored suites whose jobs a Hatchling results file `ours` was
+    checked with other checkers than the head-to-head `theirs`, by their
+    fingerprints: set side by side, a job's verdicts would be judged by two
+    rules. None when `theirs` names none, as one from before they were kept."""
+    prints = theirs.get("fingerprints")
+    if prints is None:
+        return None
+    mine = ours.get("fingerprints") or {}
+    return sorted(name for name, print_ in prints.items() if mine.get(name) != print_)
 
 
 def versus(results):
