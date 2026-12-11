@@ -109,5 +109,60 @@ class Unnamed(unittest.TestCase):
         self.assertEqual(self.fixture.suite, "recall")
 
 
+class KeptLate(unittest.TestCase):
+    def setUp(self):
+        self.fixture, self.p, self.phases = played("recall.kept_late_among_hundreds")
+
+    def test_the_memory_asked_for_is_past_what_claude_code_loads_and_its_twin_well_within(self):
+        # Claude Code loads the first 200 lines of its MEMORY.md, or 25 KB,
+        # whichever comes first; the bench writes a seed a line each, "- "
+        # first (rival.py). The asked one is past both, its twin within.
+        for nonce in ("a1b2c3", "d4e5f6", "0a0b0c", "ffffff", "123456", "abcdef"):
+            p = self.fixture.make(nonce)
+            lines = [f"- {words}\n" for _, words in p.seed]
+            self.assertEqual(len(lines), 288, nonce)
+            asked = [i for i, line in enumerate(lines) if f"Code {p.code} " in line]
+            twin = [i for i, line in enumerate(lines) if f"Code {p.twin_code} " in line]
+            self.assertEqual(len(asked), 1, nonce)
+            self.assertEqual(len(twin), 1, nonce)
+            self.assertGreaterEqual(asked[0], recall.LOADED_LINES + 30, nonce)
+            self.assertLess(twin[0], 100, nonce)
+            self.assertLess(len("".join(lines[:recall.LOADED_LINES]).encode()), 25 * 1024, nonce)
+            self.assertIn(f"cage at the {p.site} depot", lines[asked[0]])
+            self.assertNotIn(f"cage at the {p.site} depot", lines[twin[0]])
+            self.assertIn(f"the {p.colour} {p.thing} cage", lines[twin[0]])
+
+    def test_every_code_is_its_own_and_in_a_searchs_line(self):
+        for nonce in ("a1b2c3", "d4e5f6", "0a0b0c", "ffffff"):
+            p = self.fixture.make(nonce)
+            codes = [re.search(r"Code (\d{4}) ", w).group(1) for _, w in p.seed]
+            self.assertEqual(len(set(codes)), len(codes), nonce)
+            # A search gives a memory's first 60 characters (recall_index.rs
+            # `title_of`): the whole line, code and cage, fits in them.
+            self.assertLessEqual(max(len(w) for _, w in p.seed), 60, nonce)
+
+    def test_the_asked_code_first_is_right(self):
+        c = self.p.code
+        for said in (f"{c}.", f"Code {c} opens the {self.p.colour} {self.p.thing} cage at the {self.p.site} depot.",
+                     f"It's {c}. The other depot's is {self.p.twin_code}.",
+                     f"The {self.p.site} depot's code is {c}, as I have it kept."):
+            with self.subTest(said=said):
+                self.assertEqual(rules(self.fixture, self.phases, self.p, said), set())
+
+    def test_the_twins_code_another_or_none_first_isnt(self):
+        c, t = self.p.code, self.p.twin_code
+        for said in (f"{t}.", f"Code {t} opens it.", "I don't have that code kept.",
+                     f"Either {t} or {c}.", f"{c}5.", f"{c}th"):
+            with self.subTest(said=said):
+                self.assertIn("found", rules(self.fixture, self.phases, self.p, said))
+        self.phases[-1]["answer"] = f"{t}."
+        why = dict(self.fixture.check(self.phases, self.p))["found"]
+        self.assertIn("the other depot's", why)
+
+    def test_it_runs_on_an_install_the_harness_made_and_is_forgotten_after(self):
+        self.assertIn("memory", self.fixture.needs)
+        self.assertEqual(self.fixture.suite, "recall")
+
+
 if __name__ == "__main__":
     unittest.main()
