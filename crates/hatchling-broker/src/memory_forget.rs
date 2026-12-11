@@ -549,7 +549,7 @@ pub fn reviewed(config: &Config, key: &dyn hatchling_vault::OpensStores, item: &
                     Err(error) => {
                         tracing::error!(%error, memory_id = %kept.id, "a memory wasn't forgotten");
                         String::from(
-                            "Approved, but it wasn't forgotten: the memory store couldn't be written. The broker's log says why.",
+                            "Approved, but it wasn't forgotten: the memory store couldn't be read or written. The broker's log says why.",
                         )
                     }
                 },
