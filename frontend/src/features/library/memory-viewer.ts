@@ -5,6 +5,7 @@ import type { MemoryDetailsPort, MemorySave } from '../../session/memory.js';
 import { identityDocumentId } from '../../presentation/format.js';
 import type { AppContext } from '../../app/context.js';
 import { createMarkdownEditor } from './markdown-editor.js';
+import { revealedRun, revealedText } from '../approvals/fields.js';
 /** What the MEMORY file says of itself: not part of the file. */
 const MEMORY_ABOUT = '**About this file.** Everything Hatchling gives the agent about you, by kind, as one file. Edit it to change, add, move or remove memories: Save says what will change first. While editing, each memory ends with a note in `<!-- -->` that says which it is: leave it as it is. To approve what waits, or say whether memory is automatic, open the Memory page. This note is not part of the file.';
 /** What a save that found the memories changed says. */
@@ -51,7 +52,8 @@ function said(ctx: AppContext, save: MemorySave, seen: (version: string, text: s
             ctx.toast(CHANGED_SINCE, true);
             return false;
         case 'not_saved':
-            ctx.toast(save.bullet > 0 ? `Not saved. Bullet ${save.bullet}: ${save.reason}.` : `Not saved: ${save.reason}.`, true);
+            // The reason can quote the owner's line: its hidden characters show.
+            ctx.toast(save.bullet > 0 ? `Not saved. Bullet ${save.bullet}: ${revealedText(save.reason)}.` : `Not saved: ${revealedText(save.reason)}.`, true);
             return false;
         case 'failed':
             ctx.toast(save.message, true);
@@ -63,7 +65,7 @@ function said(ctx: AppContext, save: MemorySave, seen: (version: string, text: s
  * read, in a dialog, so the edit stays open in its dock beneath it.
  */
 function openNow(ctx: AppContext, text: string): void {
-    ctx.dialogs.open('MEMORY.md, as it is now', h('div', { class: 'memory-file-now' }, markdown(readable(text), true)), 'memory-file-now-dialog');
+    ctx.dialogs.open('MEMORY.md, as it is now', h('div', { class: 'memory-file-now' }, markdown(readable(text), true, { reveal: revealedRun })), 'memory-file-now-dialog');
 }
 /** Why the MEMORY file can't be opened, when it can't. */
 const UNREAD = { off: 'Hatchling keeps no memory on this install: its configuration doesn’t give it a place (HATCHLING_MEMORY_DIR).', failed: 'Hatchling couldn’t read your memory just now. Try again in a moment.', unread: 'Hatchling hasn’t read your memory yet.', too_long: 'Your memory is too long to open as one file. The Memory page lists all of it.' } as const;
@@ -85,7 +87,7 @@ export async function openMemoryFile(ctx: AppContext): Promise<void> {
     const seen = (version: string, text: string): void => { now = { version, text }; };
     const editor = createMarkdownEditor(ctx, {
         // One key for the file: an unsaved edit is there again when it's reopened.
-        key: 'memory-file', label: 'MEMORY', shown: readable, reread: true,
+        key: 'memory-file', label: 'MEMORY', shown: readable, reread: true, reveal: revealedRun,
         content: () => now.text,
         about: MEMORY_ABOUT,
         save: (text) => saveFile(ctx, port, text, now.version, seen),
@@ -106,7 +108,8 @@ export function openMemoryViewer(ctx: AppContext, id: string): void {
     }
     const title = entry.title.endsWith('.md') ? entry.title : `${entry.title}.md`;
     const editor = createMarkdownEditor(ctx, {
-        key: `memory:${id}`, label: entry.title, compactToolbar: id === identityDocumentId,
+        // The agent writes these too: their hidden characters show.
+        key: `memory:${id}`, label: entry.title, compactToolbar: id === identityDocumentId, reveal: revealedRun,
         content: () => ctx.state.memory.find((note) => note.id === id)?.body ?? entry.body,
         about: id === identityDocumentId ? '**About this file.** This is how hatchling describes itself. It records the name you gave hatchling, its character, and how it comes across. hatchling reads it at the start of each conversation so it stays consistent, and updates it when the two of you change these things together. You can edit it at any time. This note is not part of the file.' : id === 'identity-soul' ? '**About this file.** This is hatchling’s persona. It sets out the values and habits hatchling tries to hold to in every conversation. It starts from a template that ships with hatchling. hatchling may refine it over time and tells you when it does. You can edit it at any time. This notice is not part of the file.' : '**About this file.** Your editable local memory notes. Keep passwords, verification codes, tokens, and payment details out of this document. This notice is not part of the file.',
         save: async (body, original) => (await ctx.run({ type: 'memory.save', id, title: entry.title, body, expectedBody: original }, true)).ok,

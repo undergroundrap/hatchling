@@ -30,6 +30,6 @@ export function searchWorkspace(state: DeepReadonly<AppState>, input: string, re
             results.push({ id: item.id, kind: 'goal', title: item.title, preview: item.pulse, time: 'Goal', icon: 'goal' });
     for (const item of state.memory)
         if (`${item.title} ${item.body}`.toLocaleLowerCase().includes(query))
-            results.push({ id: item.id, kind: 'memory', title: item.title, preview: item.body.replace(/\s+/g, ' '), time: 'Memory', icon: 'memory' });
+            results.push({ id: item.id, kind: 'memory', title: item.title, preview: item.body.replace(/[^\S\uFEFF]+/gu, ' '), time: 'Memory', icon: 'memory' });
     return results.slice(0, 40);
 }

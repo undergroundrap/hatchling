@@ -26,8 +26,10 @@ class FakeElement extends FakeNode {
 }
 globalThis.Node = FakeNode;
 globalThis.requestAnimationFrame = () => 0;
-globalThis.document = { createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), querySelectorAll: () => [], activeElement: null, body: null, getElementById: () => null };
+globalThis.document = { createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), createDocumentFragment: () => new FakeElement('fragment'), querySelectorAll: () => [], activeElement: null, body: null, getElementById: () => null };
 const { renderMemory } = await import('../../dist/app/features/memory/memory.js');
+const { searchRow } = await import('../../dist/app/features/search/search.js');
+const { searchWorkspace } = await import('../../dist/app/features/search/search-model.js');
 const text = (node) => node instanceof FakeText ? node.data : node.childNodes.map(text).join('');
 const findAll = (node, predicate, out = []) => {
     if (node instanceof FakeElement && predicate(node))
@@ -195,6 +197,37 @@ test('a memory the agent described shows its description, said to be the agent\'
     assert.match(described, /The agent’s description, shown in its index: Weekly NAS backup check/);
     const plain = text(page({ memory: [ENTRY], details: { [ENTRY.id]: DETAIL } }).root);
     assert.doesNotMatch(plain, /description/);
+});
+test('a kept memory\'s words and the agent\'s show every hidden character as its code point', () => {
+    const ZWSP = String.fromCodePoint(0x200b);
+    const kept = { ...ENTRY, body: `Sam is${ZWSP} vegetarian.` };
+    const odd = { ...DETAIL, why: `asked${ZWSP}`, howToApply: `at${ZWSP} dinner`, description: `diet${String.fromCodePoint(0x202e)}`, replaces: `Sam eats${String.fromCodePoint(0x034f)} meat.`, merged: [`a${String.fromCodePoint(0x180b)}`, 'b'] };
+    const said = text(page({ memory: [kept], details: { [kept.id]: odd } }).root);
+    assert.match(said, /Sam is⟨U\+200B⟩ vegetarian\./);
+    assert.match(said, /Why: asked⟨U\+200B⟩/);
+    assert.match(said, /When it applies: at⟨U\+200B⟩ dinner/);
+    assert.match(said, /shown in its index: diet⟨U\+202E⟩/);
+    assert.match(said, /It replaced “Sam eats⟨U\+034F⟩ meat\.”/);
+    assert.match(said, /It merged these, as saying the same: “a⟨U\+180B⟩”, “b”/);
+    const forgotten = text(page({ forgotten: { kind: 'read', entries: [{ id: 'user/k', body: `B14${ZWSP}`, date: 'Forgotten' }] } }).root);
+    assert.match(forgotten, /B14⟨U\+200B⟩/);
+    // The loop's reason for asking, and a decided tidy's words, too.
+    const asked = text(page({ memory: [kept], details: { [kept.id]: { ...odd, due: true, loopAsked: `stale${ZWSP}` } } }).root);
+    assert.match(asked, /Its reason: stale⟨U\+200B⟩/);
+    const decided = { id: 't', kind: 'Memories you might not need', change: 'Forget 1', why: '', date: '', state: 'approved', outcome: '', atOnce: false, fields: [], candidates: [{ words: `bus${ZWSP}`, why: '', outcome: 'Forgotten.' }] };
+    const review = { current: () => ({ kind: 'read', entries: [decided] }), decide: () => Promise.resolve({ ok: true, message: '' }), tidy: () => Promise.resolve({ ok: true, message: '' }), opened: () => { } };
+    const tidied = text(page({ review }).root);
+    assert.match(tidied, /bus⟨U\+200B⟩Forgotten/);
+    // Nowhere on any of these pages is a hidden character shown as itself.
+    for (const shown of [said, forgotten, asked, tidied])
+        assert.ok(![...shown].some(character => [0x200b, 0x202e, 0x034f, 0x180b].includes(character.codePointAt(0))), shown);
+});
+test('a waiting tidy\'s box is read aloud with its words\' hidden characters as code points', () => {
+    const ZWSP = String.fromCodePoint(0x200b);
+    const waiting = { id: 't', kind: 'Memories you might not need', change: 'Forget 1', why: '', date: '', state: 'waiting', outcome: '', atOnce: false, fields: [], candidates: [{ words: `bus${ZWSP}`, why: 'old', outcome: '' }] };
+    const review = { current: () => ({ kind: 'read', entries: [waiting] }), decide: () => Promise.resolve({ ok: true, message: '' }), tidy: () => Promise.resolve({ ok: true, message: '' }), opened: () => { } };
+    const labels = findAll(page({ review }).root, element => element.tagName === 'input').map(element => element.getAttribute('aria-label')).filter(label => label?.startsWith('Forget:'));
+    assert.deepEqual(labels, ['Forget: bus⟨U+200B⟩']);
 });
 test('the owner can tidy now while the loop is on, and is told what happens (#846)', async () => {
     const { root, asked, toasts } = page({ loop: { kind: 'read', on: true, said: 'Tidied 2 hours ago: merged 1.', elsewhere: null, reads: null } });
@@ -367,4 +400,19 @@ test('while a restore is on its way, its button waits: a second click sends noth
     answer({ ok: true, message: 'Restored.' });
     await new Promise(resolve => setImmediate(resolve));
     assert.ok(!buttonNamed(page({ forgotten, restore }).root, 'Restore').attributes.has('disabled'));
+});
+test('a memory found by search shows and says its hidden characters as code points; other results are as they are', () => {
+    const ZWSP = String.fromCodePoint(0x200b);
+    const memory = searchRow({ id: 'm', kind: 'memory', title: `Pepper${ZWSP}`, preview: `cat${ZWSP} kept`, time: 'Memory', icon: 'memory' }, 0, true);
+    assert.match(text(memory), /Pepper⟨U\+200B⟩cat⟨U\+200B⟩ kept/);
+    assert.equal(memory.getAttribute('aria-label'), 'Pepper⟨U+200B⟩');
+    assert.ok(![...text(memory)].some(character => character.codePointAt(0) === 0x200b));
+    const chat = searchRow({ id: 'c', kind: 'chat', title: 'Trip ❤️', preview: 'plans', time: '', icon: 'chat' }, 1, false);
+    assert.equal(chat.getAttribute('aria-label'), 'Trip ❤️');
+    assert.match(text(chat), /Trip ❤️plans/);
+});
+test('a memory search keeps a U+FEFF in the words it shows, for the row to reveal', () => {
+    const BOM = String.fromCodePoint(0xfeff);
+    const found = searchWorkspace({ chats: [], messages: [], artifacts: [], goals: [], memory: [{ id: 'm', kind: 'user', title: 'Pepper', body: `cat${BOM}\n  kept` }] }, 'pepper', []);
+    assert.deepEqual(found.map(item => item.preview), [`cat${BOM} kept`]);
 });

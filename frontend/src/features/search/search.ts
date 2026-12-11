@@ -3,6 +3,7 @@ import { h } from '../../components/dom.js';
 import { icon } from '../../components/icons.js';
 import { openGoal } from '../goals/goals.js';
 import { searchWorkspace } from './search-model.js';
+import { revealedRun, revealedText } from '../approvals/fields.js';
 import type { SearchResult } from './search-model.js';
 /** Search is a modal over the current workspace, not a navigation destination. */
 export function openSearch(ctx: AppContext): void {
@@ -59,7 +60,7 @@ export function openSearch(ctx: AppContext): void {
         heading.textContent = input.value.trim() ? 'Results' : 'Recents';
         list.replaceChildren();
         for (const [index, item] of results.entries()) {
-            const row = h('button', { type: 'button', role: 'option', id: `search-option-${index}`, 'aria-label': item.title, tabindex: -1, 'aria-selected': String(index === selected), class: `search-result ${index === selected ? 'selected' : ''}` }, h('span', { class: 'search-result-icon' }, icon(item.icon, 18)), h('span', { class: 'search-result-copy' }, h('strong', {}, item.title), h('span', { class: 'search-result-summary' }, h('span', {}, item.preview), h('time', {}, item.time ? `· ${item.time}` : ''))));
+            const row = searchRow(item, index, index === selected);
             row.addEventListener('click', () => activate(item));
             row.addEventListener('pointermove', () => select(index));
             list.append(row);
@@ -87,4 +88,12 @@ export function openSearch(ctx: AppContext): void {
     });
     render();
     input.focus({ preventScroll: true });
+}
+/**
+ * A result's row. A memory's words are the agent's too: each hidden
+ * character in them shows as its code point, and is read aloud as one.
+ */
+export function searchRow(item: SearchResult, index: number, selected: boolean): HTMLElement {
+    const memory = item.kind === 'memory';
+    return h('button', { type: 'button', role: 'option', id: `search-option-${index}`, 'aria-label': memory ? revealedText(item.title) : item.title, tabindex: -1, 'aria-selected': String(selected), class: `search-result ${selected ? 'selected' : ''}` }, h('span', { class: 'search-result-icon' }, icon(item.icon, 18)), h('span', { class: 'search-result-copy' }, h('strong', {}, memory ? revealedRun(item.title) : item.title), h('span', { class: 'search-result-summary' }, h('span', {}, memory ? revealedRun(item.preview) : item.preview), h('time', {}, item.time ? `· ${item.time}` : ''))));
 }

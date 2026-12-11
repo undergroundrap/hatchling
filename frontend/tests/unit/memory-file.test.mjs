@@ -47,6 +47,8 @@ globalThis.requestAnimationFrame = () => 0;
 globalThis.document = { createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), createDocumentFragment: () => new FakeElement('fragment'), querySelectorAll: () => [], activeElement: null, body: null, getElementById: () => null };
 const { renderIdentity } = await import('../../dist/app/features/context/identity.js');
 const { DialogManager } = await import('../../dist/app/components/dialog.js');
+const { markdown } = await import('../../dist/app/components/markdown.js');
+const { openMemoryViewer } = await import('../../dist/app/features/library/memory-viewer.js');
 const text = (node) => node instanceof FakeText ? node.data : node.childNodes.map(text).join('');
 const findAll = (node, predicate, out = []) => {
     if (node instanceof FakeElement && predicate(node))
@@ -184,6 +186,46 @@ test('a memory\'s words are never markup: what an attacker got kept once shows a
     assert.match(text(docks[0].root), /<img src=x/);
 });
 const named = (node, pattern) => findAll(node, element => element.tagName === 'button' && pattern.test(text(element)))[0];
+test('the file shows each hidden character in a memory as its code point, in every kind of text', async () => {
+    const ZWSP = String.fromCodePoint(0x200b);
+    const RLO = String.fromCodePoint(0x202e);
+    const BOM = String.fromCodePoint(0xfeff);
+    const odd = `# Memory\n\n## About you${ZWSP}\n\n- plain${ZWSP} **bold${RLO}** \`code${ZWSP}\` *lean${ZWSP}* [label${ZWSP}](https://example.com) <!-- m:user/m1 -->\n\n1. first${ZWSP}\n\n> quoted${ZWSP}\n\n| a | b |\n| --- | --- |\n| cell${ZWSP} | ${BOM}x |\n\n${BOM}\n\n\`\`\`\nfenced${ZWSP}\n\`\`\`\n`;
+    const { root, docks, actions, runs } = panel({ read: { kind: 'read', text: odd, version: 'v1' } });
+    covers(root)[0].fire('click');
+    await flush();
+    const said = text(docks[0].root);
+    for (const words of ['About you', 'plain', 'code', 'lean', 'label', 'first', 'quoted', 'cell', 'fenced'])
+        assert.match(said, new RegExp(`${words}⟨U\\+200B⟩`), words);
+    assert.match(said, /bold⟨U\+202E⟩/);
+    // U+FEFF is whitespace to JavaScript: a cell's, and a line of only it, are kept to be shown.
+    assert.match(said, /⟨U\+FEFF⟩x/);
+    assert.equal(said.split('⟨U+FEFF⟩').length, 3, said);
+    assert.ok(![...said].some(character => [0x200b, 0x202e, 0xfeff].includes(character.codePointAt(0))), said);
+    // What's saved and downloaded is the file as it is, not as it's shown.
+    findAll(actions, element => element.tagName === 'button' && /Download Markdown/.test(text(element)))[0].fire('click');
+    assert.ok(runs[0].body.includes(`plain${ZWSP}`) && !runs[0].body.includes('⟨U+'), runs[0].body);
+    named(actions.placedBefore[0], /Edit document/).fire('click');
+    const area = findAll(docks[0].root, element => element.tagName === 'textarea')[0];
+    assert.ok(area.value.includes(`plain${ZWSP}`) && !area.value.includes('⟨U+'), area.value);
+});
+test('without reveal, a document is shown as it is: only memory reveals', () => {
+    const ZWSP = String.fromCodePoint(0x200b);
+    assert.equal(text(markdown(`plain${ZWSP} **bold${ZWSP}**`)), `plain${ZWSP} bold${ZWSP}`);
+});
+test('a note the agent keeps, such as IDENTITY, shows its hidden characters as code points', () => {
+    const { ctx, docks } = panel();
+    ctx.state.memory.push({ id: 'note-1', kind: 'memory', title: 'IDENTITY', body: `Name: Wren${String.fromCodePoint(0x200b)}`, date: 'Sep 1', closeness: 0 });
+    openMemoryViewer(ctx, 'note-1');
+    assert.match(text(docks[0].root), /Wren⟨U\+200B⟩/);
+});
+test('the file as it is now, over an edit, shows its hidden characters as code points too', async () => {
+    const NOW = `# Memory\n\n## About you\n\n- York${String.fromCodePoint(0x200b)}. <!-- m:user/m1 -->\n`;
+    const { opened } = await saving({ saves: [{ kind: 'changed_since', text: NOW, version: 'v9' }], answers: [false] }, EDITED);
+    const said = text(opened[0][1]);
+    assert.match(said, /York⟨U\+200B⟩\./);
+    assert.ok(![...said].some(character => [0x200b, 0x202e].includes(character.codePointAt(0))), said);
+});
 /** Opens the file, edits its source to `edited`, and clicks Save. */
 async function saving(options, edited) {
     const opened = panel(options);
@@ -250,6 +292,7 @@ test('a save that isn\'t applied says why, and keeps the edit', async () => {
     for (const [answer, said] of [
         [{ kind: 'not_saved', bullet: 2, reason: 'it says the same as bullet 1' }, 'Not saved. Bullet 2: it says the same as bullet 1.'],
         [{ kind: 'not_saved', bullet: 0, reason: '“Holidays” isn’t one of the headings' }, 'Not saved: “Holidays” isn’t one of the headings.'],
+        [{ kind: 'not_saved', bullet: 1, reason: `“York${String.fromCodePoint(0x200b)}” says it twice` }, 'Not saved. Bullet 1: “York⟨U+200B⟩” says it twice.'],
         [{ kind: 'failed', message: 'Not connected.' }, 'Not connected.'],
         [{ kind: 'saved', kept: 0, changed: 0, forgotten: 0, text: AFTER, version: 'v2' }, 'Hatchling answered with something else, so nothing is confirmed. Open MEMORY again to check.'],
     ]) {

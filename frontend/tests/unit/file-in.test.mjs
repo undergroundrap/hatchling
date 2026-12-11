@@ -25,9 +25,10 @@ class FakeElement extends FakeNode {
     fire(name) { this.listeners.get(name)?.(); }
 }
 globalThis.Node = FakeNode;
-globalThis.document = { createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data) };
+globalThis.document = { createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), createDocumentFragment: () => new FakeElement('fragment') };
 const { fileSendRows, giveFile, givenFileDetail, offersFiles, takesFiles } = await import('../../dist/app/features/chat/file-in.js');
 const { liveInbox } = await import('../../dist/app/features/settings/live-inbox.js');
+const { streamEvent } = await import('../../dist/app/features/chat/stream-event.js');
 const text = (node) => node instanceof FakeText ? node.data : node.childNodes.map(text).join('');
 const find = (node, predicate) => {
     if (node instanceof FakeElement && predicate(node))
@@ -208,4 +209,10 @@ test('Settings lists the inbox\'s files newest first, by the inbox\'s names, eac
     await flush();
     assert.deepEqual(listed.inbox.asked.at(-1), ['refresh']);
     assert.equal(listed.refreshed(), 2);
+});
+test('a chat notice shows each hidden character in it as its code point: a memory kept says its words', () => {
+    const ctx = context(stand({ given: () => undefined }));
+    const shown = text(streamEvent(ctx, { id: 'n', kind: 'notice', role: 'agent', text: `Remembered: “bus${String.fromCodePoint(0x200b)}”.`, evidenceId: null }));
+    assert.match(shown, /Remembered: “bus⟨U\+200B⟩”\./u);
+    assert.ok(![...shown].some(character => character.codePointAt(0) === 0x200b));
 });

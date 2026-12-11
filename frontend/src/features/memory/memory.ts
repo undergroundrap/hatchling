@@ -5,7 +5,7 @@ import { button, emptyState, field, markdown, menu, pill, tabs, textareaField, t
 import type { CommandResult } from '../../protocol/models.js';
 import type { MemoryModeView } from '../../session/memory.js';
 import type { ReviewEntry, ReviewPort } from '../../session/review.js';
-import { reviewFields, revealedValue } from '../approvals/fields.js';
+import { reviewFields, revealedText, revealedValue } from '../approvals/fields.js';
 const filters: readonly {
     id: UiState['memoryFilter'];
     label: string;
@@ -91,7 +91,7 @@ function liveMemory(ctx: AppContext): HTMLElement {
     if (ctx.state.memory.length && !shown.length)
         page.append(emptyState('memory', 'Nothing kept automatically.', 'What the agent kept at once, from what you said, is listed here.'));
     for (const entry of shown)
-        page.append(h('article', { class: 'memory-entry' }, h('header', {}, h('div', {}, h('p', {}, entry.body), h('time', { class: 'tiny muted' }, entry.date)), button('Forget', () => ctx.dialogs.confirm('Forget this?', 'The agent isn’t given it from the next chat on. This can’t be undone.', () => { void ctx.run({ type: 'memory.delete', id: entry.id }); }, { label: 'Forget', danger: true }), { variant: 'ghost' })), ...memoryDetails(ctx, entry.id)));
+        page.append(h('article', { class: 'memory-entry' }, h('header', {}, h('div', {}, h('p', {}, revealedValue(entry.body)), h('time', { class: 'tiny muted' }, entry.date)), button('Forget', () => ctx.dialogs.confirm('Forget this?', 'The agent isn’t given it from the next chat on. This can’t be undone.', () => { void ctx.run({ type: 'memory.delete', id: entry.id }); }, { label: 'Forget', danger: true }), { variant: 'ghost' })), ...memoryDetails(ctx, entry.id)));
     appendForgotten(ctx, page);
     page.append(h('div', { class: 'notice muted' }, icon('lock', 20), 'Passwords, codes, tokens, card and account numbers don’t belong in memory: say no if the agent ever asks to keep one.'));
     return page;
@@ -123,7 +123,7 @@ function appendForgotten(ctx: AppContext, page: HTMLElement): void {
             ctx.render();
             void port.restore(entry.id).then(said).finally(() => { restoring.delete(entry.id); ctx.render(); });
         };
-        page.append(h('article', { class: 'memory-entry memory-forgotten' }, h('header', {}, h('div', {}, h('p', {}, entry.body), h('time', { class: 'tiny muted' }, entry.date)), button('Restore', restore, { variant: 'ghost', disabled: restoring.has(entry.id) }))));
+        page.append(h('article', { class: 'memory-entry memory-forgotten' }, h('header', {}, h('div', {}, h('p', {}, revealedValue(entry.body)), h('time', { class: 'tiny muted' }, entry.date)), button('Restore', restore, { variant: 'ghost', disabled: restoring.has(entry.id) }))));
     }
 }
 /** The forgotten memories with a restore on its way: their button waits for the answer, so a second click can't send a second restore. */
@@ -208,7 +208,7 @@ function appendReview(ctx: AppContext, page: HTMLElement): void {
     if (decided.length)
         page.append(h('h2', { class: 'idea-section-title' }, 'Decided'));
     for (const entry of decided)
-        page.append(reviewEntry(entry, entry.candidates.length ? h('ul', { class: 'memory-tidy' }, ...entry.candidates.map(candidate => h('li', {}, h('p', {}, candidate.words), h('p', { class: 'tiny muted' }, candidate.outcome)))) : h('p', { class: 'outcome-copy' }, entry.outcome)));
+        page.append(reviewEntry(entry, entry.candidates.length ? h('ul', { class: 'memory-tidy' }, ...entry.candidates.map(candidate => h('li', {}, h('p', {}, revealedValue(candidate.words)), h('p', { class: 'tiny muted' }, candidate.outcome)))) : h('p', { class: 'outcome-copy' }, entry.outcome)));
     if (list.entries.length)
         page.append(h('h2', { class: 'idea-section-title' }, 'Kept'));
 }
@@ -233,7 +233,7 @@ function tidyEntry(ctx: AppContext, port: ReviewPort, entry: ReviewEntry, said: 
         void port.tidy(entry.id, places).then((result) => { ticked.delete(entry.id); said(result); }).finally(() => { deciding.delete(entry.id); ctx.render(); });
     };
     const rows = entry.candidates.map((candidate, place) => {
-        const box = h('input', { type: 'checkbox', checked: chosen.has(place), disabled: busy, 'aria-label': `Forget: ${candidate.words}` });
+        const box = h('input', { type: 'checkbox', checked: chosen.has(place), disabled: busy, 'aria-label': `Forget: ${revealedText(candidate.words)}` });
         box.addEventListener('change', () => {
             if (box.checked)
                 chosen.add(place);
@@ -272,22 +272,25 @@ function memoryDetails(ctx: AppContext, id: string): HTMLElement[] {
     const lines: HTMLElement[] = [];
     if (pills.length)
         lines.push(h('div', { class: 'metadata' }, ...pills.map((label) => pill(label))));
+    // The agent's words, each hidden character shown as its code point, as
+    // on an approval card: a memory kept before they were refused may hold
+    // them.
     if (detail.why)
-        lines.push(h('p', { class: 'muted' }, `Why: ${detail.why}`));
+        lines.push(h('p', { class: 'muted' }, 'Why: ', revealedValue(detail.why)));
     if (detail.howToApply)
-        lines.push(h('p', { class: 'muted' }, `When it applies: ${detail.howToApply}`));
+        lines.push(h('p', { class: 'muted' }, 'When it applies: ', revealedValue(detail.howToApply)));
     if (detail.description)
-        lines.push(h('p', { class: 'muted' }, `The agent’s description, shown in its index: ${detail.description}`));
+        lines.push(h('p', { class: 'muted' }, 'The agent’s description, shown in its index: ', revealedValue(detail.description)));
     if (detail.replaces)
-        lines.push(h('p', { class: 'muted' }, `It replaced “${detail.replaces}”`));
+        lines.push(h('p', { class: 'muted' }, 'It replaced “', revealedValue(detail.replaces), '”'));
     if (detail.merged.length)
-        lines.push(h('p', { class: 'muted' }, `It merged these, as saying the same: ${detail.merged.map((words) => `“${words}”`).join(', ')}`));
+        lines.push(h('p', { class: 'muted' }, 'It merged these, as saying the same: ', ...detail.merged.flatMap((words, at) => [at ? ', “' : '“', revealedValue(words), '”'])));
     lines.push(h('p', { class: 'tiny muted' }, detail.confirmed ? `${detail.origin}. ${detail.confirmed}.` : `${detail.origin}.`));
     if (detail.due && port) {
         // Who asked, and why (#857): the loop's reason is its model's words.
         const asked = detail.loopAsked === null
             ? [h('p', {}, 'Is this still so? You asked to be asked by now.')]
-            : [h('p', {}, 'Is this still so? The memory loop asks.'), ...(detail.loopAsked ? [h('p', { class: 'muted' }, `Its reason: ${detail.loopAsked}`)] : [])];
+            : [h('p', {}, 'Is this still so? The memory loop asks.'), ...(detail.loopAsked ? [h('p', { class: 'muted' }, 'Its reason: ', revealedValue(detail.loopAsked))] : [])];
         lines.push(h('div', { class: 'notice' }, ...asked, h('div', { class: 'action-row' }, button('Still so', () => { void port.confirm(id).then(said); }, { variant: 'primary' }))));
     }
     return lines;

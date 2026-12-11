@@ -2,6 +2,8 @@ import { h } from './dom.js';
 export interface MarkdownOptions {
     allowHeadings?: boolean;
     openArtifact?: (id: string) => void;
+    /** How a run of text is shown, when not as itself: memory's text shows its hidden characters. */
+    reveal?: (text: string) => Node;
 }
 /** Only explicit http(s)/mailto links are navigable. HTML and embedded images are always plain text. */
 export function safeLink(value: string): string | null {
@@ -17,35 +19,36 @@ export function safeLink(value: string): string | null {
 }
 export function inlineText(text: string, options: MarkdownOptions = {}): DocumentFragment {
     const fragment = document.createDocumentFragment();
+    const shown = (run: string): Node => options.reveal ? options.reveal(run) : document.createTextNode(run);
     const pattern = /(`[^`\n]+`|\*\*[^*\n]+\*\*|\*[^*\n]+\*|\[[^\]\n]+\]\([^\s)]+\))/gu;
     let offset = 0;
     for (const match of text.matchAll(pattern)) {
         const part = match[0];
         const index = match.index;
-        fragment.append(document.createTextNode(text.slice(offset, index)));
+        fragment.append(shown(text.slice(offset, index)));
         if (part.startsWith('`'))
-            fragment.append(h('code', {}, part.slice(1, -1)));
+            fragment.append(h('code', {}, shown(part.slice(1, -1))));
         else if (part.startsWith('**'))
-            fragment.append(h('strong', {}, part.slice(2, -2)));
+            fragment.append(h('strong', {}, shown(part.slice(2, -2))));
         else if (part.startsWith('*'))
-            fragment.append(h('em', {}, part.slice(1, -1)));
+            fragment.append(h('em', {}, shown(part.slice(1, -1))));
         else {
             const split = part.indexOf('](');
             const label = part.slice(1, split);
             const target = part.slice(split + 2, -1);
             if (target.startsWith('artifact:') && options.openArtifact) {
-                const control = h('button', { class: 'markdown-artifact-link', type: 'button' }, label);
+                const control = h('button', { class: 'markdown-artifact-link', type: 'button' }, shown(label));
                 control.addEventListener('click', () => options.openArtifact?.(target.slice(9)));
                 fragment.append(control);
             }
             else {
                 const href = safeLink(target);
-                fragment.append(href ? h('a', { href, target: '_blank', rel: 'noopener noreferrer' }, label) : document.createTextNode(label));
+                fragment.append(href ? h('a', { href, target: '_blank', rel: 'noopener noreferrer' }, shown(label)) : shown(label));
             }
         }
         offset = index + part.length;
     }
-    fragment.append(document.createTextNode(text.slice(offset)));
+    fragment.append(shown(text.slice(offset)));
     return fragment;
 }
 /** Line-state parser keeps fenced commands intact across empty lines. No raw HTML, eval or DOM injection. */
@@ -53,10 +56,12 @@ export function markdown(text: string, allowHeadings = true, options: MarkdownOp
     const root = h('div', { class: 'markdown' });
     const lines = text.replaceAll('\r\n', '\n').split('\n');
     let index = 0;
+    // JavaScript's whitespace takes in U+FEFF, which draws as nothing: a line or cell of it isn't blank, so it can be shown.
+    const blank = (line: string): boolean => !line.replace(/[^\S\uFEFF]+/gu, '');
     const special = (line: string): boolean => /^(?:```|#{1,6} |[-*•] |\d+\. |> ?|\|)/u.test(line);
     while (index < lines.length) {
         const line = lines[index] ?? '';
-        if (!line.trim()) {
+        if (blank(line)) {
             index++;
             continue;
         }
@@ -70,7 +75,7 @@ export function markdown(text: string, allowHeadings = true, options: MarkdownOp
             }
             if (index < lines.length)
                 index++;
-            root.append(h('pre', { 'data-language': language || 'text' }, h('code', {}, content.join('\n'))));
+            root.append(h('pre', { 'data-language': language || 'text' }, h('code', {}, options.reveal ? options.reveal(content.join('\n')) : content.join('\n'))));
             continue;
         }
         const heading = /^(#{1,6}) (.*)$/u.exec(line);
@@ -83,7 +88,7 @@ export function markdown(text: string, allowHeadings = true, options: MarkdownOp
             continue;
         }
         if (/^\|.*\|$/u.test(line) && /^\|[\s:|-]+\|$/u.test(lines[index + 1] ?? '')) {
-            const cells = (value: string): string[] => value.replace(/^\||\|$/gu, '').split('|').map((cell) => cell.trim());
+            const cells = (value: string): string[] => value.replace(/^\||\|$/gu, '').split('|').map((cell) => cell.replace(/^[^\S\uFEFF]+|[^\S\uFEFF]+$/gu, ''));
             const table = h('table', {}, h('thead', {}, h('tr', {}, ...cells(line).map((cell) => h('th', { scope: 'col' }, inlineText(cell, options))))));
             const body = h('tbody');
             index += 2;
@@ -116,7 +121,7 @@ export function markdown(text: string, allowHeadings = true, options: MarkdownOp
         }
         const paragraph = [line];
         index++;
-        while (index < lines.length && (lines[index] ?? '').trim() && !special(lines[index] ?? '')) {
+        while (index < lines.length && !blank(lines[index] ?? '') && !special(lines[index] ?? '')) {
             paragraph.push(lines[index] ?? '');
             index++;
         }
