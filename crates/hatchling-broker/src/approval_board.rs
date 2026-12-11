@@ -530,7 +530,13 @@ impl Board {
         else {
             return self.put_card(&single, None, task, now);
         };
-        if card.items().any(|item| item.content == proposal.content) {
+        // The same words, spacing and case aside, are the memory already
+        // waiting: as two items, skipping one would refuse the other.
+        let words = crate::memory_refused::digest(&proposal.content);
+        if card
+            .items()
+            .any(|item| crate::memory_refused::digest(&item.content) == words)
+        {
             return waiting.map_or(Err(CardRefusal::Ledger(Refusal::NotWaiting)), |request| {
                 Ok(Requested {
                     revision: request.revision,
@@ -577,13 +583,13 @@ impl Board {
     /// without a card either.
     #[must_use]
     pub fn refuses_memory(&self, proposal: &crate::memory_proposal::Checked) -> bool {
-        self.approvals.refuses(&memory_action(proposal, false))
+        self.approvals.refuses(&memory_fingerprint(proposal))
     }
 
     /// Refuses `proposal`'s words from now on (WO-057): the owner rejected
     /// them on their Review page, as a denied card's are.
     pub fn deny_memory(&self, proposal: &crate::memory_proposal::Checked) {
-        self.approvals.deny(&memory_action(proposal, false));
+        self.approvals.deny(&memory_fingerprint(proposal));
     }
 
     /// Puts `card` to the owner as a revision of request `revising`, or as
@@ -596,15 +602,14 @@ impl Board {
         now: i64,
     ) -> Result<Requested, CardRefusal> {
         let items: Vec<&crate::memory_proposal::Checked> = card.items().collect();
-        let parts: Vec<serde_json::Value> = items
-            .iter()
-            .map(|item| memory_action(item, false))
-            .collect();
+        let parts: Vec<serde_json::Value> =
+            items.iter().map(|item| memory_fingerprint(item)).collect();
         let (action, fingerprint) = if let [only] = items.as_slice() {
-            (memory_action(only, true), memory_action(only, false))
+            (memory_action(only), memory_fingerprint(only))
         } else {
+            let kept: Vec<serde_json::Value> = items.iter().map(|item| memory_item(item)).collect();
             (
-                json!({ "format": 3, "scope": "user", "op": "memory.keep", "items": parts }),
+                json!({ "format": 3, "scope": "user", "op": "memory.keep", "items": kept }),
                 json!({ "op": "memory.keep", "items": parts }),
             )
         };
@@ -1274,15 +1279,22 @@ fn settled(
     }
 }
 
-/// What approving `proposal` would keep, as the approval freezes it: its
-/// words, its kind, and the reasons and day it gives, none of them null
-/// (the frozen form has no nulls). `action` adds the format and scope.
-fn memory_action(proposal: &crate::memory_proposal::Checked, action: bool) -> serde_json::Value {
-    let mut frozen = serde_json::Map::new();
-    if action {
-        frozen.insert(String::from("format"), json!(2));
-        frozen.insert(String::from("scope"), json!("user"));
+/// What approving `proposal` alone would keep, as the approval freezes it:
+/// its [`memory_item`], with the format and scope.
+fn memory_action(proposal: &crate::memory_proposal::Checked) -> serde_json::Value {
+    let mut frozen = memory_item(proposal);
+    if let Some(fields) = frozen.as_object_mut() {
+        fields.insert(String::from("format"), json!(2));
+        fields.insert(String::from("scope"), json!("user"));
     }
+    frozen
+}
+
+/// What approving `proposal` would keep, alone or as an item of a card,
+/// as the approval freezes it: its words, its kind, and the reasons and
+/// day it gives, none of them null (the frozen form has no nulls).
+fn memory_item(proposal: &crate::memory_proposal::Checked) -> serde_json::Value {
+    let mut frozen = serde_json::Map::new();
     frozen.insert(String::from("op"), json!("memory.keep"));
     frozen.insert(String::from("content"), json!(proposal.content));
     frozen.insert(String::from("kind"), json!(kind_name(proposal.kind)));
@@ -1304,6 +1316,28 @@ fn memory_action(proposal: &crate::memory_proposal::Checked, action: bool) -> se
         frozen.insert(String::from("replaces"), json!(replaced.content));
     }
     serde_json::Value::Object(frozen)
+}
+
+/// What an owner's no to keeping `proposal` is matched on (#1126): its
+/// words, spacing and case aside, as the refusals kept across restarts
+/// are ([`crate::memory_refused::digest`]), and whether it corrects a kept
+/// memory. Not its kind, nor that it says something isn't so, nor the
+/// agent's reasons, description or day to check it by: the agent chooses
+/// those, and a no to the words holds however they're changed. Nor which
+/// memory a correction names, which the agent chooses too: a no to the
+/// words as a correction holds whichever it names. A correction is its own
+/// request, as approving it also retires a kept memory.
+fn memory_fingerprint(proposal: &crate::memory_proposal::Checked) -> serde_json::Value {
+    let mut effect = serde_json::Map::new();
+    effect.insert(String::from("op"), json!("memory.keep"));
+    effect.insert(
+        String::from("words"),
+        json!(crate::memory_refused::digest(&proposal.content)),
+    );
+    if proposal.supersedes.is_some() {
+        effect.insert(String::from("corrects"), json!(true));
+    }
+    serde_json::Value::Object(effect)
 }
 
 /// The card the owner is shown for `card`, as `requested`: one memory as
@@ -1633,20 +1667,16 @@ mod tests {
             ..crate::memory_proposal::Checked::owner("x")
         };
         assert_eq!(
-            memory_action(&full, true),
+            memory_action(&full),
             json!({"format": 2, "scope": "user", "op": "memory.keep", "content": "x", "kind": "guidance", "why": "w", "how_to_apply": "h", "description": "d", "check_by": "2099-01-01"})
-        );
-        assert_eq!(
-            memory_action(&crate::memory_proposal::Checked::owner("x"), false),
-            json!({"op": "memory.keep", "content": "x", "kind": "owner"})
         );
         let absent = crate::memory_proposal::Checked {
             absence: true,
             ..crate::memory_proposal::Checked::owner("They have no car.")
         };
         assert_eq!(
-            memory_action(&absent, false),
-            json!({"op": "memory.keep", "content": "They have no car.", "kind": "owner", "absence": true})
+            memory_action(&absent),
+            json!({"format": 2, "scope": "user", "op": "memory.keep", "content": "They have no car.", "kind": "owner", "absence": true})
         );
         let shown: Vec<String> = memory_fields(&absent)
             .into_iter()
@@ -1661,8 +1691,8 @@ mod tests {
             ..crate::memory_proposal::Checked::owner("They sold their car.")
         };
         assert_eq!(
-            memory_action(&correcting, false),
-            json!({"op": "memory.keep", "content": "They sold their car.", "kind": "owner", "supersedes": "kept-1", "replaces": "They have a car."})
+            memory_action(&correcting),
+            json!({"format": 2, "scope": "user", "op": "memory.keep", "content": "They sold their car.", "kind": "owner", "supersedes": "kept-1", "replaces": "They have a car."})
         );
         let replaces: Vec<(String, String)> = memory_fields(&correcting)
             .into_iter()
@@ -1712,6 +1742,43 @@ mod tests {
         assert_eq!(
             said(hatchling_memory::MemoryKind::Pointer).as_deref(),
             Some("Where something lives.")
+        );
+    }
+
+    /// The owner's no is to a memory's words (#1126): what the agent
+    /// chooses around them, and their spacing and case, don't make them
+    /// new. A correction retires a kept memory too, so a no to the words
+    /// alone isn't a no to that, nor the other way round; which memory it
+    /// names, the agent's choice, doesn't make it new.
+    #[test]
+    fn a_no_to_a_memory_is_matched_on_its_words() {
+        let words = |text: &str| crate::memory_refused::digest(text);
+        let owner = crate::memory_proposal::Checked::owner;
+        assert_eq!(
+            memory_fingerprint(&owner("x")),
+            json!({"op": "memory.keep", "words": words("x")})
+        );
+        let full = crate::memory_proposal::Checked {
+            kind: hatchling_memory::MemoryKind::Guidance,
+            why: Some(String::from("w")),
+            how_to_apply: Some(String::from("h")),
+            description: Some(String::from("d")),
+            check_by: Some(String::from("2099-01-01")),
+            absence: true,
+            ..owner("x")
+        };
+        assert_eq!(memory_fingerprint(&full), memory_fingerprint(&owner(" X ")));
+        assert_ne!(memory_fingerprint(&full), memory_fingerprint(&owner("y")));
+        let correcting = crate::memory_proposal::Checked {
+            supersedes: Some(crate::memory_proposal::Replaced {
+                id: String::from("kept-1"),
+                content: String::from("They have a car."),
+            }),
+            ..owner("They sold their car.")
+        };
+        assert_eq!(
+            memory_fingerprint(&correcting),
+            json!({"op": "memory.keep", "words": words("They sold their car."), "corrects": true})
         );
     }
 
