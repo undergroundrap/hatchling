@@ -602,7 +602,8 @@ impl Writer<'_> {
                 | Keeping::Replaced { retired: true, .. }
                 | Keeping::Corrected { retired: true, .. },
             ) => did,
-            // Kept, but what it corrects had changed or gone meanwhile.
+            // Kept, but what it corrects had changed or gone meanwhile, or
+            // the memory that says it names another (#1146).
             Ok(
                 Keeping::Replaced { retired: false, .. }
                 | Keeping::Corrected { retired: false, .. },

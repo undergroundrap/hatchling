@@ -937,7 +937,7 @@ pub fn said(content: &str, keeping: &Keeping) -> String {
             "Already remembered: “{content}” What it corrects isn't given to the agent any more."
         ),
         Keeping::Corrected { retired: false, .. } => format!(
-            "Already remembered: “{content}” What it corrects isn't retired: it had changed or been forgotten meanwhile, or the memory that says this can't name it. Nothing else changed."
+            "Already remembered: “{content}” What it corrects wasn't retired: it had changed or been forgotten meanwhile, or this memory already replaces another. If it's still on your Memory page and out of date, forget it there."
         ),
         Keeping::Replaced { retired: true, .. } => format!(
             "Remembered: “{content}” It replaces what it corrects, which the agent isn't given any more."
@@ -992,9 +992,14 @@ pub(crate) fn keep_as(
     let content = proposal.content.as_str();
     let (principal, store) = open(config)?;
     let now_secs = u64::try_from(now).unwrap_or(0);
+    // One correction at a time (#1146): a naming one takes back can't be
+    // one another relies on.
+    let _correcting = CORRECTING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     // Approved while the same words were kept some other way: one copy.
-    // What they correct is retired all the same, and the memory that says
-    // them names it (#802): the outdated one isn't recalled beside it.
+    // What they correct is retired too, once the memory that says them
+    // names it (#802, #1146): the outdated one isn't recalled beside it.
     if let Some(kept) = already_kept(&store, &principal, content, now_secs) {
         let Some(replaced) = proposal
             .supersedes
@@ -1021,18 +1026,14 @@ pub(crate) fn keep_as(
         }
         if !retire(&store, &principal, replaced, now_secs, as_read) {
             // Only a naming this made is taken back: one from before stands.
-            if naming == Naming::Named
-                && rename(
+            // One that can't be is logged as `rename` fails to.
+            if naming == Naming::Named {
+                rename(
                     &store,
                     &principal,
                     &kept.id,
                     (Some(&replaced_id), None),
                     now_secs,
-                ) == Naming::Not
-            {
-                tracing::warn!(
-                    memory_id = %kept.id,
-                    "a memory names what its words corrected, though that's still recalled"
                 );
             }
             return Ok(Keeping::Corrected {
@@ -1148,6 +1149,10 @@ fn retire(
     }
 }
 
+/// Held while a correction is kept (#1146): its naming, retiring and
+/// taking back can't cross another's.
+static CORRECTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// What [`rename`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Naming {
@@ -1155,8 +1160,8 @@ enum Naming {
     Already,
     /// The record names it now.
     Named,
-    /// It doesn't: the memory is gone, has no record, names another, or
-    /// changed each time it was read.
+    /// It doesn't: the memory is gone, isn't recalled any more, has no
+    /// record, names another, or changed each time it was read.
     Not,
 }
 
@@ -1182,6 +1187,10 @@ fn rename(
         let Some(record) = item.record.clone() else {
             return Naming::Not;
         };
+        // A retired memory isn't shown, so what it names isn't either.
+        if to.is_some() && !item.tags.iter().any(|tag| tag.as_str() == RECALL_TAG) {
+            return Naming::Not;
+        }
         if record.supersedes.as_ref() == to {
             return Naming::Already;
         }
@@ -1225,9 +1234,9 @@ pub enum Keeping {
         /// Whether the one it replaces stopped being recalled.
         retired: bool,
     },
-    /// The same words were kept already, as `id`, and the memory they
-    /// correct isn't recalled any more (#802): `retired` when it isn't,
-    /// and not when it had changed or gone meanwhile.
+    /// The same words were kept already, as `id` (#802): `retired` when
+    /// the memory they correct isn't recalled any more, and not when it had
+    /// changed or gone meanwhile, or `id` can't name it (#1146).
     Corrected {
         /// The memory that says them.
         id: MemoryId,
