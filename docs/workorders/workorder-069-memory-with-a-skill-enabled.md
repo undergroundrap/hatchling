@@ -2,7 +2,7 @@
 
 **Status:** QUEUED
 **Area:** `crates/hatchling-broker` (conversation_taint, chat_run, memory_keep, memory_loop, run_trail)
-**Issue:** [#1079](https://github.com/undergroundrap/hatchling/issues/1079)
+**Issue:** [#1152](https://github.com/undergroundrap/hatchling/issues/1152), from [#1079](https://github.com/undergroundrap/hatchling/issues/1079)
 **Trust boundary:** yes. It changes which conversations the broker trusts to keep a memory without the owner's card.
 
 ## Problem
@@ -58,6 +58,7 @@ Filled in at close.
 
 ## Notes
 
+- **Agreed by the maintainer on 2026-12-11**, as drafted. A description is held like a paste, rather than enabling a skill turning automatic memory off. The conversation holds the descriptions, kept after the skill is disabled. A release's drill with a skill enabled is a gate.
 - **Why a description is like a paste, not a page.** The owner approved it when they enabled the skill, and the broker holds its exact text. A page's words aren't known to the broker, so a page has to taint the whole conversation. A description's can be checked word by word, as a paste's are.
 - **Why the conversation keeps them, not the run.** An answer that repeats a description is given to every later run in the conversation. Pastes are kept per run, because the owner's later messages are their own; a description reaches every run as it starts, so the conversation has to hold it.
 - **Why a disabled skill's description still counts.** It was given to runs whose answers the conversation still holds.
