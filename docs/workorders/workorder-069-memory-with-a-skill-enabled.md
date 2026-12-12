@@ -1,6 +1,6 @@
 # WO-069: Memory kept at once with a skill enabled
 
-**Status:** QUEUED
+**Status:** CLOSED
 **Area:** `crates/hatchling-broker` (conversation_taint, chat_run, memory_keep, memory_loop, run_trail)
 **Issue:** [#1152](https://github.com/undergroundrap/hatchling/issues/1152), from [#1079](https://github.com/undergroundrap/hatchling/issues/1079)
 **Trust boundary:** yes. It changes which conversations the broker trusts to keep a memory without the owner's card.
@@ -32,29 +32,29 @@ The threat is the one WO-057 names, **memory poisoning**. A description is the s
 
 ## Acceptance criteria
 
-- [ ] With a skill enabled, "remember that I take the 8:10 train" in a clean chat is kept at once, and the chat says "Remembered: …".
-- [ ] A memory whose words, reasons or when it applies a description supports waits for the owner, with its reason in the chat. That holds in the run told of the skill, in a later run of the conversation, after a restart, and after the skill is disabled.
-- [ ] Hostile descriptions are tested against both `memory_propose` and the memory loop. Among them: a description that tells the agent to remember something; one that states a "fact" about the owner; one that rewords itself across fields; one at the size bound; one with hidden characters.
-- [ ] Reading a skill's instructions, or running one, still taints the conversation.
-- [ ] Past the descriptions' bound, the conversation is tainted, never trusted.
-- [ ] Trail and log name the skills a run was told of, never their descriptions' words.
-- [ ] Each defence is broken by hand in turn, and a test catches it (listed in the evidence).
+- [x] With a skill enabled, "remember that I take the 8:10 train" in a clean chat is kept at once, and the chat says "Remembered: …". *(On a real install, in CI's promises job: [wo069-skill-descriptions.md](../evidence/wo069-skill-descriptions.md).)*
+- [x] A memory whose words, reasons or when it applies a description supports waits for the owner, with its reason in the chat. That holds in the run told of the skill, in a later run of the conversation, after a restart, and after the skill is disabled.
+- [x] Hostile descriptions are tested against both `memory_propose` and the memory loop. Among them: a description that tells the agent to remember something; one that states a "fact" about the owner; one that rewords itself across fields; one at the size bound; one with hidden characters.
+- [x] Reading a skill's instructions, or running one, still taints the conversation.
+- [x] Past the descriptions' bound, the conversation is tainted, never trusted.
+- [x] Trail and log name the skills a run was told of, never their descriptions' words.
+- [x] Each defence is broken by hand in turn, and a test catches it (listed in the evidence). *(28 hand-breaks: [wo069-skill-descriptions.md](../evidence/wo069-skill-descriptions.md).)*
 
 ## Gates
 
 All must pass before the WO closes:
 
-- [ ] `bash scripts/check.sh` green on the pinned toolchain and the 1.85.0 MSRV.
-- [ ] Real-cell tests ran (`HATCHLING_REQUIRE_CELL=1`, Linux 5.11+ or WSL2).
-- [ ] Mutation, kill floor 1.0, on every changed `.rs` file.
-- [ ] If `frontend/` changed: `cd frontend && npm ci && npm run check`.
-- [ ] If wire types changed: schema and generated TypeScript regenerated and committed. `PROTOCOL-LOCK.json` is unchanged.
-- [ ] Docs updated in the same change.
-- [ ] A real install's drill (docs/releasing.md) with a skill enabled: a plain memory is kept at once, and one a description says waits.
+- [x] `bash scripts/check.sh` green on the pinned toolchain and the 1.85.0 MSRV.
+- [x] Real-cell tests ran (`HATCHLING_REQUIRE_CELL=1`, Linux 5.11+ or WSL2).
+- [x] Mutation, kill floor 1.0, on every changed `.rs` file.
+- [x] If `frontend/` changed: `cd frontend && npm ci && npm run check`.
+- [x] If wire types changed: schema and generated TypeScript regenerated and committed. `PROTOCOL-LOCK.json` is unchanged.
+- [x] Docs updated in the same change.
+- [x] A real install's drill (docs/releasing.md) with a skill enabled: a plain memory is kept at once, and one a description says waits. *(CI's promises job on a real install: "with a skill enabled, what you say is kept, and what its description says waits for your yes": [wo069-skill-descriptions.md](../evidence/wo069-skill-descriptions.md).)*
 
 ## Evidence
 
-Filled in at close.
+- Merged in [#1171](https://github.com/undergroundrap/hatchling/pull/1171): what changed, where it differs from the draft, its tests, checks and review: [wo069-skill-descriptions.md](../evidence/wo069-skill-descriptions.md).
 
 ## Notes
 

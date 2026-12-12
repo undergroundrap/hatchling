@@ -110,7 +110,7 @@ WO-002 to WO-011 come from the pre-launch review of the trust boundary: see [Kno
 | [066](workorder-066-openai-and-anthropic-keys.md) | OpenAI and Anthropic keys, as easily as OpenRouter | yes | IN-PROGRESS |
 | [067](workorder-067-code-to-a-standard-by-default.md) | Code to a standard by default: lint, types, measured tests, a second review and a check before done | yes | QUEUED |
 | [068](workorder-068-corrections-and-forgetting.md) | Corrections and forgetting, at the owner's word | yes | CLOSED |
-| [069](workorder-069-memory-with-a-skill-enabled.md) | Memory kept at once with a skill enabled | yes | QUEUED |
+| [069](workorder-069-memory-with-a-skill-enabled.md) | Memory kept at once with a skill enabled | yes | CLOSED |
 
 ## Candidates
 
