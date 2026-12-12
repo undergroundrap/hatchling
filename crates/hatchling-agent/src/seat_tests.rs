@@ -233,14 +233,43 @@ fn a_seat_that_never_finishes_hands_back_nothing() {
     assert_eq!(histories.len(), 3);
 }
 
-/// Every tool the agent has, by the name each says in its source: a tool
-/// added later is in it without anyone listing it.
+/// Every tool the agent has, by the name each says in its source: this
+/// crate's and the research loop's its cell runs. A tool added later is in
+/// it without anyone listing it; one whose name isn't written out fails
+/// here, never left out.
 fn every_agent_tool() -> Vec<String> {
-    let mut names: Vec<String> = [include_str!("tools.rs"), include_str!("seat.rs")]
+    let sources = [
+        include_str!("tools.rs"),
+        include_str!("seat.rs"),
+        include_str!("../../hatchling-research/src/gather.rs"),
+    ];
+    let mut names = Vec::new();
+    for after in sources
         .iter()
         .flat_map(|source| source.split("fn name(&self) -> &'static str {").skip(1))
-        .filter_map(|after| after.split('"').nth(1).map(str::to_owned))
-        .collect();
+    {
+        // The function's body: a name, or a match whose every arm is one.
+        let body = after
+            .split("\n    }")
+            .next()
+            .unwrap_or_default()
+            .trim_start();
+        let found: Vec<&str> = if body.starts_with('"') {
+            body.split('"').nth(1).into_iter().collect()
+        } else if body.starts_with("match ") {
+            body.split("=> \"")
+                .skip(1)
+                .filter_map(|arm| arm.split('"').next())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        assert!(
+            !found.is_empty(),
+            "a tool's name isn't written out: {body:.80}"
+        );
+        names.extend(found.into_iter().map(str::to_owned));
+    }
     names.sort();
     names.dedup();
     names
@@ -258,6 +287,9 @@ fn a_seat_is_offered_none_of_the_agents_tools() {
         "web_fetch",
         "run",
         "write",
+        "fetch_source",
+        "idea_refine",
+        "build_propose",
     ] {
         assert!(every.iter().any(|tool| tool == name), "{name}: {every:?}");
     }
