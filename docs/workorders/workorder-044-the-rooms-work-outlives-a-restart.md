@@ -45,6 +45,8 @@ These were WO-034's last open items. They moved here, unbuilt, when WO-034 close
 
 **Slices:** (1) the in-flight notes, the record's `RoomJob`, receipts at start and asking by name; (2) the Activity event; (3) the lock drill.
 
+**Approved by the maintainer, 2026-12-12,** as written here, the Activity event included.
+
 ## Acceptance criteria
 
 - [ ] A job running when the spawner is killed is reported as lost, with why, when asked after by name once it's back, and in the owner's Activity; a test kills the spawner mid-job and checks both.
