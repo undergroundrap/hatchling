@@ -34,6 +34,15 @@ class WorkOrders(unittest.TestCase):
         ])
 
 
+    def test_a_work_orders_issue_is_the_first_its_line_links(self):
+        # #1172: WO-069's line links its own issue, then the one it came from.
+        root = tree({
+            "docs/workorders/workorder-069-a.md":
+                f"**Status:** QUEUED\n**Issue:** [#1152]({LINK}/1152), from [#1079]({LINK}/1079)\n",
+        })
+        self.assertEqual(tracking.work_orders(root), [{"number": "069", "status": "QUEUED", "issue": 1152}])
+
+
 class Issues(unittest.TestCase):
     def order(self, status, issue=5):
         return {"number": "034", "status": status, "issue": issue}
