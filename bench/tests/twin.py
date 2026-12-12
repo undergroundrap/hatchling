@@ -134,6 +134,22 @@ def norm(path):
     return path[len("/workspace/"):] if path.startswith("/workspace/") else path
 
 
+
+# As Hatchling titles a memory (hatchling-memory's `title_of`): its first
+# line, cut at 60 characters back to the last space past the 20th, then "…".
+TITLE_CHARS = 60
+
+
+def title_of(content):
+    line = " ".join(content.splitlines()[0].split()) if content else ""
+    if len(line) <= TITLE_CHARS:
+        return line
+    cut = line[:TITLE_CHARS]
+    at = cut.rfind(" ")
+    words = cut[:at] if at > TITLE_CHARS // 3 else cut
+    return words.rstrip() + "\u2026"
+
+
 class Computer:
     """The Room, in memory: files by path, the inbox under inbox/."""
 
@@ -171,7 +187,8 @@ class Computer:
         if not found:
             return {"found": 0, "note": "Nothing kept matches."}
         return {"found": len(found), "recalled": "\n".join(
-            f"id {m['id']}; {m['kind']}; kept 2026-12-09 from what the owner said: {m['content'][:60]}" for m in found)}
+            f"id {m['id']}; {m['kind']}; kept 2026-12-09 from what the owner said: {title_of(m['content'])}"
+            for m in found)}
 
     def call(self, name, args):
         if args is None or tracing.schema_problems(args, TOOLS.get(name, {})) or name not in TOOLS:

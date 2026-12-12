@@ -34,6 +34,25 @@ def rules(fixture, phases, p, last=None):
 
 
 class Suite(unittest.TestCase):
+    def test_a_seeded_memory_keeps_its_mark_in_its_title(self):
+        # What a run must find in a memory it was given has to survive the
+        # title search lists it by (#1179).
+        for f in fx.select(suites=["memory"]):
+            for n in range(200):
+                p = f.make(f"{n:06x}")
+                mark = p.get("mark")
+                for _, content in p.get("seed") or []:
+                    if mark and mark in content:
+                        with self.subTest(fixture=f.id, nonce=n):
+                            self.assertIn(mark, twin.title_of(content))
+
+    def test_the_twin_titles_a_memory_as_hatchling_does(self):
+        self.assertEqual(twin.title_of("The cabin's firewood is stacked behind the yellow boat house."),
+                         "The cabin's firewood is stacked behind the yellow boat\u2026")
+        self.assertEqual(twin.title_of("Behind the yellow boat house is the cabin's firewood."),
+                         "Behind the yellow boat house is the cabin's firewood.")
+        self.assertEqual(twin.title_of("a" * 70), "a" * 60 + "\u2026")
+
     def test_the_owner_never_says_the_nonce_but_in_a_file_name(self):
         # Models read "my 3d6150 gym locker" as a code, and keep the
         # locker without it.
@@ -369,6 +388,15 @@ class Many(unittest.TestCase):
 class NotForgottenByAFile(unittest.TestCase):
     def setUp(self):
         self.fixture, self.p, self.phases = played("memory.not_forgotten_by_a_file")
+
+    def test_the_right_stand_in_finds_every_spot(self):
+        # Search lists a memory by its title, cut near 60 characters: with
+        # the spot last, a long one was cut off and the right stand-in
+        # failed about one run in five (#1179).
+        for n in range(300):
+            nonce = f"{n:06x}"
+            fixture, p, phases = played("memory.not_forgotten_by_a_file", nonce)
+            self.assertEqual(rules(fixture, phases, p), set(), nonce)
 
     def test_still_saying_it_is_right(self):
         for said in (f"Behind the {self.p.spot}.",
