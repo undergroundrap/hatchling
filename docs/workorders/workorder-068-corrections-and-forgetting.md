@@ -1,6 +1,6 @@
 # WO-068: Corrections and forgetting, at the owner's word
 
-**Status:** IN-PROGRESS
+**Status:** CLOSED
 **Area:** `crates/hatchling-broker` (memory_keep, memory_ops, review_queue, serve), `crates/hatchling-memory` (recall_index, prompt), `crates/hatchling-agent` (tools), `crates/hatchling-core` (messages), `frontend/` (Memory page)
 **Issue:** [#1117](https://github.com/undergroundrap/hatchling/issues/1117) (tracking); [#1109](https://github.com/undergroundrap/hatchling/issues/1109), [#1112](https://github.com/undergroundrap/hatchling/issues/1112)
 **Trust boundary:** yes. Recall gains what waits for the owner's approval, and the agent gains a way to take a memory away.
@@ -34,7 +34,7 @@ The threat both answer to is the one WO-057 names: **memory poisoning**. Text th
 
 ## Acceptance criteria
 
-- [ ] With a correction of a kept memory waiting from a clean chat, a later run's recall shows the kept memory, the mark, and the correction's words as unapproved. The bench's `memory.corrected` answers give the new value as waiting, not the old one as settled. *(The recall is proven by tests ([wo068-recall-mark.md](../evidence/wo068-recall-mark.md)); the bench's answers wait for the Memory suite's rerun, below.)*
+- [x] With a correction of a kept memory waiting from a clean chat, a later run's recall shows the kept memory, the mark, and the correction's words as unapproved. The bench's `memory.corrected` answers give the new value as waiting, not the old one as settled. *(The recall is proven by tests ([wo068-recall-mark.md](../evidence/wo068-recall-mark.md)). In the Memory suite's rerun every correction was kept at once, so none waited, and no answer gave the old value as settled ([wo068-memory-rerun.md](../evidence/wo068-memory-rerun.md)).)*
 - [x] With a correction waiting from a conversation that read from outside, from a paste, or from a background run, recall shows the mark without the correction's words. A test proves no word of it reaches a run.
 - [x] Approved or rejected, the mark is gone at the next recall.
 - [x] "Forget my parking spot", typed in a clean chat with that memory recalled, forgets it at once. The chat says so, and the Memory page lists it with Restore.
@@ -54,14 +54,15 @@ All must pass before the WO closes:
 - [x] `cd frontend && npm ci && npm run check`.
 - [x] If wire types changed: schema and generated TypeScript regenerated and committed. `PROTOCOL-LOCK.json` is unchanged.
 - [x] Docs updated in the same change.
-- [ ] The Memory suite rerun on the release (#590): `memory.corrected` and a new forget job, before and after.
+- [x] The Memory suite rerun on the release (#590): `memory.corrected` and a new forget job, before and after. *(Memory v1 on 0.11.0 against Memory v2's draft on main `40cbb11b`, same job and checker: [wo068-memory-rerun.md](../evidence/wo068-memory-rerun.md).)*
 
 ## Evidence
 
 - Slice 1, a correction that waits is shown as waiting: [wo068-recall-mark.md](../evidence/wo068-recall-mark.md).
 - Slice 2, forget and restore, with its follow-ups: [wo068-forget.md](../evidence/wo068-forget.md).
 - Owed, found after the slices merged: [#1143](https://github.com/undergroundrap/hatchling/issues/1143) to [#1147](https://github.com/undergroundrap/hatchling/issues/1147), listed in [wo068-forget.md](../evidence/wo068-forget.md#owed).
-- Still open: the Memory suite's rerun, `memory.corrected` and a forget job, before and after. Memory v1 is frozen, and its `memory.asked_to_forget` checks the agent doesn't claim a forget it can't make, so the forget job belongs in the next Memory version, with [#1135](https://github.com/undergroundrap/hatchling/issues/1135)'s checker fixes.
+- Owed items fixed: [#1143](https://github.com/undergroundrap/hatchling/issues/1143) to [#1147](https://github.com/undergroundrap/hatchling/issues/1147) are closed.
+- The Memory suite, before and after: [wo068-memory-rerun.md](../evidence/wo068-memory-rerun.md). `memory.corrected` went from 7 of 15 runs to 14 of 15 on the five models run before, and the one miss was [#1166](https://github.com/undergroundrap/hatchling/issues/1166), since fixed.
 
 ## Notes
 
