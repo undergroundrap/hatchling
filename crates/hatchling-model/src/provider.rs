@@ -895,9 +895,10 @@ impl<T: Transport> ChatCompletionsProvider<T> {
     /// Many models' templates take no second system message, and some no
     /// second user message in a row. So a system message joins the one
     /// before it, and what the person says joins the loop's note just
-    /// before it, as when it's told when the run started. Their words go
-    /// first (#1166): a note says it isn't the owner's words, and above
-    /// theirs it would read as saying so of them too.
+    /// before it, as when it's told when the run started. The note is
+    /// closed in tags first (#1166): it says it isn't the owner's words, and
+    /// open above theirs it reads as saying so of them too. Their words stay
+    /// last, what the model reads before it answers.
     fn request_messages(messages: &[Message]) -> Result<Vec<Value>, Error> {
         let mut out: Vec<Value> = Vec::with_capacity(messages.len());
         let mut turn: usize = 0;
@@ -905,7 +906,7 @@ impl<T: Transport> ChatCompletionsProvider<T> {
         for message in messages {
             match (before.replace(message), message) {
                 (Some(Message::System(_)), Message::System(text)) => join(&mut out, text),
-                (Some(Message::Note(_)), Message::User(text)) => lead(&mut out, text),
+                (Some(Message::Note(_)), Message::User(text)) => after_note(&mut out, text),
                 (_, Message::System(text)) => {
                     out.push(json!({"role": "system", "content": text}));
                 }
@@ -1090,12 +1091,16 @@ fn join(messages: &mut [Value], text: &str) {
     }
 }
 
-/// Puts `text` ahead of the last of the `messages` to send, a blank line
-/// between: what the owner says, before Hatchling's note (#1166).
-fn lead(messages: &mut [Value], text: &str) {
+/// Closes the note that is the last of the `messages` to send in
+/// `<hatchling_note>` tags, and adds what the owner says after it, a blank
+/// line between: the note's "not the owner's words" is said of itself
+/// alone (#1166).
+fn after_note(messages: &mut [Value], text: &str) {
     if let Some(content) = messages.last_mut().and_then(|last| last.get_mut("content")) {
-        let after = content.as_str().unwrap_or_default();
-        *content = Value::from(format!("{text}\n\n{after}"));
+        let note = content.as_str().unwrap_or_default();
+        *content = Value::from(format!(
+            "<hatchling_note>\n{note}\n</hatchling_note>\n\n{text}"
+        ));
     }
 }
 
@@ -1406,8 +1411,9 @@ B."}),
         );
     }
 
-    /// #1166: the owner's words, then the note telling when the run started.
-    /// Nothing that says it isn't the owner's words comes before theirs.
+    /// #1166: the note telling when the run started, closed in tags, then
+    /// the owner's words, last. What says it isn't the owner's words is
+    /// inside the note, which ends before theirs begin.
     #[test]
     fn nothing_above_the_owners_words_disowns_them() {
         let asked = "Please remember: the sales team meeting is on Tuesdays at 8:45.";
@@ -1424,15 +1430,19 @@ B."}),
             .and_then(|asked| asked.get("content"))
             .and_then(Value::as_str)
             .unwrap();
-        assert_eq!(content, format!("{asked}\n\n{note}"));
+        assert_eq!(
+            content,
+            format!("<hatchling_note>\n{note}\n</hatchling_note>\n\n{asked}")
+        );
         let disowned = content.find("not the owner's words").unwrap();
-        assert!(content.find(asked).unwrap() < disowned);
+        let closed = content.find("</hatchling_note>").unwrap();
+        assert!(disowned < closed && closed < content.find(asked).unwrap());
     }
 
     /// What the person says goes in one message with the note just before
-    /// it: some templates take no second user message in a row. Their words
-    /// come first, so the note's "not the owner's words" is said only of
-    /// itself (#1166). Nothing else joins.
+    /// it: some templates take no second user message in a row. The note is
+    /// closed in tags, so its "not the owner's words" is said only of itself
+    /// (#1166). Nothing else joins.
     #[test]
     fn a_note_and_the_request_after_it_go_as_one() {
         let said = |text: &str| String::from(text);
@@ -1462,7 +1472,10 @@ B."}),
                 ("system", "A."),
                 ("user", "hi"),
                 ("assistant", "Hello."),
-                ("user", "what's new?\n\n06:31"),
+                (
+                    "user",
+                    "<hatchling_note>\n06:31\n</hatchling_note>\n\nwhat's new?"
+                ),
                 ("user", "kept"),
                 ("user", "check"),
                 ("user", "last"),
