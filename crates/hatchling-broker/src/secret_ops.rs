@@ -539,6 +539,18 @@ mod tests {
         // Where no vault can be made, there's nothing to hold.
         let nowhere = root.with_file_name("missing").join("vault");
         assert!(writing(&nowhere).unwrap().is_none() && !nowhere.exists());
+        // A vault that can't be opened is said to be so, not re-sealing
+        // (root opens through the mode, so only as another user).
+        if !rustix::process::geteuid().is_root() {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let said = writing(&root).unwrap_err();
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+            assert!(
+                matches!(&said, Error::Secret { reason } if reason.contains("can't be held")),
+                "{said:?}"
+            );
+        }
         let _ = std::fs::remove_dir_all(root.parent().unwrap());
     }
 
