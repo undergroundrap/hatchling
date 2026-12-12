@@ -5196,6 +5196,10 @@ mod recall_ask_tests {
     use super::*;
     use crate::config::{MemoryAction, MemoryGrant};
 
+    /// How long a test waits for the broker's answer to each frame, in
+    /// seconds (#1164).
+    const ASK_WAIT: u64 = 60;
+
     /// Serves `requests` in turn in a chat run's session in `cell`, the
     /// broker's own, with automatic memory kept where `dir` says: what each
     /// was answered, and what then waits on the owner's Review page.
@@ -5314,8 +5318,11 @@ mod recall_ask_tests {
         let requests = requests();
         let skills = Skills::default();
         let (agent, broker) = UnixStream::pair().unwrap();
+        // Long enough to wait its turn (#1164): the broker queues on the
+        // sealed memory store's lock behind every memory test beside it. One
+        // that drops a frame still fails here, only later.
         agent
-            .set_read_timeout(Some(Duration::from_secs(10)))
+            .set_read_timeout(Some(Duration::from_secs(ASK_WAIT)))
             .unwrap();
         let creds = peer_credentials(&broker).unwrap();
         let cell_id: CellId = cell.parse().unwrap();
@@ -5986,8 +5993,11 @@ mod recall_ask_tests {
         let key = MasterKey::generate().unwrap();
         let skills = Skills::default();
         let (agent, broker) = UnixStream::pair().unwrap();
+        // Long enough to wait its turn (#1164): the broker queues on the
+        // sealed memory store's lock behind every memory test beside it. One
+        // that drops a frame still fails here, only later.
         agent
-            .set_read_timeout(Some(Duration::from_secs(10)))
+            .set_read_timeout(Some(Duration::from_secs(ASK_WAIT)))
             .unwrap();
         let creds = peer_credentials(&broker).unwrap();
         let cell_id: CellId = run.parse().unwrap();
