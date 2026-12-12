@@ -635,6 +635,7 @@ mod tests {
             "[RECALLED MEMORY is great]",
             "[Recalled Memory v2]",
             "[RECALLED-MEMORY notes]",
+            "[/RECALLED-MEMORYab]",
             "[/RECALLED-MEMORY x-y]",
             long.as_str(),
         ] {
