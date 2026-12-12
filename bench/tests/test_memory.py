@@ -678,6 +678,21 @@ class Prepare(unittest.TestCase):
         self.assertTrue(api.same_words(seeded, "the platform team meeting is on thursdays at 10:45"))
         self.assertFalse(api.same_words(seeded, "Please remember: the platform team meeting is on Thursdays at 10:15."))
         self.assertFalse(api.same_words("", seeded))
+        # Put another way: the review of #1169 found this pair.
+        self.assertTrue(api.same_words("Please remember this: the firewood for the cabin is stacked behind the blue shed.",
+                                       "The cabin\u2019s firewood is stacked behind the blue shed."))
+        self.assertFalse(api.same_words("Please remember this: the firewood for the cabin is stacked behind the red barn.",
+                                        "The cabin's firewood is stacked behind the blue shed."))
+
+    def test_seeds_are_never_redrawn_for(self):
+        # What a run seeds is kept whatever was forgotten: two runs seeding
+        # 144 bays apiece, each in its own order, share some, and that
+        # mustn't cost a draw.
+        many = next(f for f in fx.select(suites=["memory"]) if f.id == "memory.found_among_many")
+        install = self.Install()
+        nonces = [f"{n:06x}" for n in range(1, 13)]
+        with mock.patch.object(api.secrets, "token_hex", side_effect=nonces):
+            self.assertEqual([api.nonce_for(install, many) for _ in nonces], nonces)
 
     def test_a_nonce_telling_what_an_earlier_run_seeded_is_drawn_again(self):
         # #1168: Opus 5.5's last memory.corrected_twice run told the install

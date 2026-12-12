@@ -10,6 +10,7 @@ import base64
 import collections
 import json
 import os
+import re
 import secrets
 import socket
 import struct
@@ -87,12 +88,23 @@ def left(made):
     return told(made) | {words for _, words in made.get("seed", [])}
 
 
+# Words that say how something is put, not what: "Please remember: the
+# firewood for the cabin is…" and "The cabin's firewood is…" say one thing.
+FILLER = frozenset("please remember this that the a an is are was on at for of to my our your in and s".split())
+
+
+def gist(words):
+    """What `words` say, as a set of their own words, filler aside."""
+    return frozenset(re.findall(r"[a-z0-9:]+", words.lower().replace("\u2019", "'").replace("'s", " "))) - FILLER
+
+
 def same_words(one, other):
-    """Whether one says the other: "Please remember: the sales team meeting
-    is on Mondays at 9:15." says what a seeded "The sales team meeting is
-    on Mondays at 9:15." does. Case and a closing full stop aside."""
-    plain = [words.strip().rstrip(".").lower() for words in (one, other)]
-    return all(plain) and (plain[0] in plain[1] or plain[1] in plain[0])
+    """Whether one says what the other does: all of one's words, filler
+    aside, are the other's. A seeded "The cabin's firewood is stacked
+    behind the blue shed." says what "Please remember this: the firewood
+    for the cabin is stacked behind the blue shed." tells (#1168)."""
+    one, other = gist(one), gist(other)
+    return bool(one and other) and (one <= other or other <= one)
 
 
 def nonce_for(install, fixture, draws=100):
@@ -102,17 +114,19 @@ def nonce_for(install, fixture, draws=100):
     or seeded (`left`) is drawn again: the harness forgets each Memory run's
     memories, and the broker never keeps forgotten words again without the
     owner, so the later run's memory would wait, unsaid, and fail `kept`.
-    Details are drawn from a hundred or more, so it's rare: CI's self-test
-    once drew parking spot E12 for both stand-ins, and Opus 5.5's run drew
-    a meeting another job had seeded (#1168). After `draws` tries it takes
-    the last."""
+    What a run seeds is never asked for, so it's kept whatever was forgotten
+    and isn't compared. Details are drawn from a hundred or more, so it's
+    rare: CI's self-test once drew parking spot E12 for both stand-ins, and
+    Opus 5.5's run drew a meeting another job had seeded (#1168). After
+    `draws` tries it takes the last."""
     said = install.__dict__.setdefault("said", set())
     for _ in range(draws):
         nonce = secrets.token_hex(3)
-        telling = left(fixture.make(nonce))
+        made = fixture.make(nonce)
+        telling = told(made)
         if not any(same_words(new, old) for new in telling for old in said):
             break
-    said |= telling
+    said |= left(made)
     return nonce
 
 
