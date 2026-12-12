@@ -230,6 +230,19 @@ enum Told {
 }
 
 impl Run {
+    /// The run in `cell`, nothing used yet.
+    fn unused(cell: &str) -> Self {
+        Self {
+            cell: cell.to_owned(),
+            earlier: false,
+            files: false,
+            kinds: BTreeSet::new(),
+            served: BTreeSet::new(),
+            pasted: Vec::new(),
+            told: Told::Nothing,
+        }
+    }
+
     fn tainted(&self) -> bool {
         self.earlier || self.files || !self.kinds.is_empty() || self.told == Told::Unheld
     }
@@ -364,11 +377,18 @@ pub const fn named(kind: ToolUse) -> &'static str {
     }
 }
 
-/// The chat's runs, oldest first, at most [`MAX_RUNS`], and the skill
-/// descriptions the broker holds (WO-069).
+/// The most runs not registered yet whose uses are held for them, the
+/// oldest let go: a run's session is served from before the chat learns
+/// its cell, so what it uses first may come before it's registered.
+pub const MAX_EARLY: usize = 64;
+
+/// The chat's runs, oldest first, at most [`MAX_RUNS`], what reached runs
+/// not registered yet, at most [`MAX_EARLY`], and the skill descriptions
+/// the broker holds (WO-069).
 #[derive(Debug)]
 pub struct Runs {
     runs: Vec<Run>,
+    early: Vec<Run>,
     described: Described,
 }
 
@@ -384,6 +404,7 @@ impl Runs {
     pub const fn new() -> Self {
         Self {
             runs: Vec::new(),
+            early: Vec::new(),
             described: Described {
                 texts: Vec::new(),
                 known: true,
@@ -393,21 +414,44 @@ impl Runs {
 
     /// Registers the run in `cell`, `tainted` as its conversation was when
     /// it started, and whether `files` were sent in with its message: in
-    /// place of one it had, the oldest let go past [`MAX_RUNS`].
+    /// place of one it had, the oldest let go past [`MAX_RUNS`]. What
+    /// reached it before is its own.
     pub fn began(&mut self, cell: &str, tainted: bool, files: bool) {
+        let early = self
+            .early
+            .iter()
+            .position(|run| run.cell == cell)
+            .map(|at| self.early.remove(at));
         self.runs.retain(|run| run.cell != cell);
         if self.runs.len() >= MAX_RUNS {
             self.runs.remove(0);
         }
+        let run = early.unwrap_or_else(|| Run::unused(cell));
         self.runs.push(Run {
-            cell: cell.to_owned(),
             earlier: tainted,
             files,
-            kinds: BTreeSet::new(),
-            served: BTreeSet::new(),
-            pasted: Vec::new(),
-            told: Told::Nothing,
+            ..run
         });
+    }
+
+    /// The run in `cell`, to note a use by: registered, or held until it
+    /// is, the oldest held let go past [`MAX_EARLY`].
+    fn noted(&mut self, cell: &str) -> Option<&mut Run> {
+        if !self
+            .runs
+            .iter()
+            .chain(&self.early)
+            .any(|run| run.cell == cell)
+        {
+            if self.early.len() >= MAX_EARLY {
+                self.early.remove(0);
+            }
+            self.early.push(Run::unused(cell));
+        }
+        self.runs
+            .iter_mut()
+            .chain(self.early.iter_mut())
+            .find(|run| run.cell == cell)
     }
 
     /// The run in `cell` was given `text`: held, when it's shaped like a
@@ -416,7 +460,7 @@ impl Runs {
         if !pasted(text) {
             return;
         }
-        let Some(run) = self.runs.iter_mut().find(|run| run.cell == cell) else {
+        let Some(run) = self.noted(cell) else {
             return;
         };
         run.pasted.push(text.to_owned());
@@ -448,7 +492,7 @@ impl Runs {
 
     /// Marks the run in `cell`: it used `tool`, which reads from outside.
     pub fn read(&mut self, cell: &str, tool: ToolUse) {
-        if let Some(run) = self.runs.iter_mut().find(|run| run.cell == cell) {
+        if let Some(run) = self.noted(cell) {
             run.kinds.insert(tool);
         }
     }
@@ -457,7 +501,7 @@ impl Runs {
     /// from outside to it ([`reached`]): what its site cards say it read
     /// (WO-065).
     pub fn served(&mut self, cell: &str, tool: ToolUse) {
-        if let Some(run) = self.runs.iter_mut().find(|run| run.cell == cell) {
+        if let Some(run) = self.noted(cell) {
             run.served.insert(tool);
         }
     }
@@ -481,7 +525,7 @@ impl Runs {
                 told = Told::Unheld;
             }
         }
-        if let Some(run) = self.runs.iter_mut().find(|run| run.cell == cell) {
+        if let Some(run) = self.noted(cell) {
             run.told = run.told.max(told);
         }
     }
@@ -1022,6 +1066,52 @@ mod tests {
             assert!(!runs.told_of_a_skill("cell-other"));
             assert!(!runs.ended("cell-1078"), "{response:?}");
         }
+    }
+
+    /// What reaches a run before the chat registers it, as its session is
+    /// served from before the chat learns its cell, is its own once it's
+    /// registered: a page it read taints it, and what its site cards say
+    /// stays. Until then it's unknown, as a run never registered is.
+    #[test]
+    fn what_reaches_a_run_before_it_is_registered_is_its_own() {
+        let mut runs = Runs::new();
+        runs.read("cell-early", ToolUse::WebPage);
+        runs.served("cell-early", ToolUse::WebPage);
+        assert!(!runs.clean("cell-early"));
+        assert_eq!(runs.before("cell-early"), Before::Unknown);
+        runs.began("cell-early", false, false);
+        assert!(!runs.clean("cell-early"), "the page it read taints it");
+        assert_eq!(
+            runs.before("cell-early"),
+            Before::Read {
+                earlier: false,
+                files: false,
+                kinds: vec![ToolUse::WebPage],
+            }
+        );
+        assert!(runs.ended("cell-early"));
+        // A skill line it couldn't hold, told before, taints it too.
+        runs.described.known = false;
+        runs.listed(
+            "cell-unheld",
+            &listing(vec![skill("notes", "Use for notes.")], 0),
+        );
+        runs.began("cell-unheld", false, false);
+        assert!(!runs.clean("cell-unheld"));
+        // Registered again, a run starts over, as before.
+        runs.began("cell-unheld", false, false);
+        assert!(runs.clean("cell-unheld"));
+        // Past MAX_EARLY runs not registered, the oldest is let go.
+        let mut runs = Runs::new();
+        runs.read("cell-first", ToolUse::WebPage);
+        for at in 0..MAX_EARLY {
+            runs.read(&format!("cell-{at}"), ToolUse::WebPage);
+        }
+        assert_eq!(runs.early.len(), MAX_EARLY);
+        runs.began("cell-first", false, false);
+        runs.began("cell-1", false, false);
+        assert!(runs.clean("cell-first"), "let go");
+        assert!(!runs.clean("cell-1"), "still held");
     }
 
     /// WO-069: a run in a conversation an earlier run was told of a skill
