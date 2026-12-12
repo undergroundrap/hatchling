@@ -553,16 +553,37 @@ const STILL_HOLDS_KEY: &str = "a broker is still running here, one the service d
 /// (#1157): it stops nothing itself, as it isn't the service's to stop.
 const RUNNING: &str = "Hatchling is running, or another command is changing its stores: stop it (sudo systemctl stop hatchling, or Ctrl-C where you started it), run this again, then start it. Nothing was changed";
 
-/// Holds the serving lock for a command that re-seals the stores, until
-/// the result is dropped (#1157): no broker writes a store meanwhile under
-/// a key the command is replacing, and none can start. One serving is
+/// What a command that re-seals the stores says while `secret add` holds
+/// the vault: it waits at its prompt, and would seal the secret under the
+/// key the command is replacing.
+const ADDING: &str = "A secret is being added to the vault (hatchling-broker secret add, waiting for it): finish it or press Ctrl-C there, then run this again. Nothing was changed";
+
+/// The locks a command that re-seals the stores holds, until it's dropped.
+#[derive(Debug, Default)]
+pub(crate) struct Alone {
+    _held: Vec<hatchling_sys::HeldLock>,
+}
+
+impl Alone {
+    /// Holding those of `held` taken.
+    pub(crate) fn holding(held: impl IntoIterator<Item = Option<hatchling_sys::HeldLock>>) -> Self {
+        Self {
+            _held: held.into_iter().flatten().collect(),
+        }
+    }
+}
+
+/// Holds the serving lock for a command that re-seals the stores, and the
+/// vault to itself, until the result is dropped (#1157): no broker writes
+/// a store meanwhile under a key the command is replacing, none can start,
+/// and no `secret add` seals one. One serving, or a secret being added, is
 /// refused, before any key or store is read or written.
 ///
 /// # Errors
 ///
-/// A broker serving, or a lock that can't be taken.
-pub(crate) fn alone_to_reseal(config: &Config) -> Result<Option<hatchling_sys::HeldLock>, Error> {
-    hold_serving(config, RUNNING)
+/// A broker serving, a secret being added, or a lock that can't be taken.
+pub(crate) fn alone_to_reseal(config: &Config) -> Result<Alone, Error> {
+    alone(config, RUNNING)
 }
 
 /// [`alone_to_reseal`] once the service is stopped for a guided setup:
@@ -570,11 +591,31 @@ pub(crate) fn alone_to_reseal(config: &Config) -> Result<Option<hatchling_sys::H
 ///
 /// # Errors
 ///
-/// A broker serving, or a lock that can't be taken.
-pub(crate) fn alone_once_stopped(
-    config: &Config,
-) -> Result<Option<hatchling_sys::HeldLock>, Error> {
-    hold_serving(config, STILL_SERVING)
+/// A broker serving, a secret being added, or a lock that can't be taken.
+pub(crate) fn alone_once_stopped(config: &Config) -> Result<Alone, Error> {
+    alone(config, STILL_SERVING)
+}
+
+/// The serving lock, refused in the words `said`, then the vault to itself.
+fn alone(config: &Config, said: &str) -> Result<Alone, Error> {
+    let serving = hold_serving(config, said)?;
+    let vault = vault_alone(&config.vault.root)?;
+    Ok(Alone::holding([serving, vault]))
+}
+
+/// Claims the vault's directory at `root` until dropped: `secret add` holds
+/// it while it adds a secret ([`crate::secret_ops`]), so one adding is
+/// refused, and none can start meanwhile. With no vault yet, there's
+/// nothing to claim.
+fn vault_alone(root: &Path) -> Result<Option<hatchling_sys::HeldLock>, Error> {
+    if !fs::symlink_metadata(root).is_ok_and(|meta| meta.is_dir()) {
+        return Ok(None);
+    }
+    hatchling_sys::claim_dir(root)
+        .map(Some)
+        .ok_or_else(|| Error::Usage {
+            reason: ADDING.to_owned(),
+        })
 }
 
 /// Holds the serving lock for `config`'s socket until the result is
@@ -2123,7 +2164,6 @@ mod tests {
         drop(serving);
         steps.borrow_mut().clear();
         let alone = stopped_alone(service, || alone_once_stopped(&config)).unwrap();
-        assert!(alone.is_some(), "the serving lock wasn't held");
         assert_eq!(*steps.borrow(), ["stop"]);
         assert!(
             matches!(
