@@ -658,7 +658,23 @@ pub fn reviewed(config: &Config, key: &dyn hatchling_vault::OpensStores, item: &
 /// many as one answer holds (#863).
 #[must_use]
 pub fn recently_forgotten(config: &Config) -> KeptResult {
+    // What one let go past its 30 days had replaced goes with it, by the
+    // clock read once the forget lock is held.
+    let opened = crate::memory_keep::open(config).map(|opened| (opened, forgetting()));
     let now = now_secs();
+    match opened {
+        Ok(((principal, store), _forgetting)) => {
+            crate::memory_keep::let_go_of_retired_logged(
+                &config.memory.root,
+                &store,
+                &principal,
+                now,
+            );
+        }
+        Err(error) => {
+            tracing::error!(%error, "the owner's memory couldn't be opened to let go of what's retired");
+        }
+    }
     match crate::memory_sealed::forgotten(&config.memory.root, now) {
         Ok(all) => {
             let mut left = crate::memory_keep::PAGE_BYTES;
@@ -732,8 +748,8 @@ pub fn restore(config: &Config, id: &str) -> KeptResult {
         return KeptResult::NotFound;
     };
     let root = &config.memory.root;
-    let now = now_secs();
     let _forgetting = forgetting();
+    let now = now_secs();
     let forgotten = match crate::memory_sealed::forgotten(root, now) {
         Ok(all) => match all.into_iter().find(|forgotten| forgotten.item.id == id) {
             Some(forgotten) => forgotten,

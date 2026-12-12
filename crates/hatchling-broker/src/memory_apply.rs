@@ -452,6 +452,8 @@ impl Writer<'_> {
     /// A merge of `memories` into `keep`: each must be unchanged and the
     /// owner's own, `keep`'s record names the rest, and they're retired.
     fn merge(&self, memories: &[String], keep: &str, snapshot: &Snapshot, given: &Given) -> Did {
+        // Named and retired as one, as a correction is.
+        let _correcting = crate::memory_keep::correcting();
         let mut kept = None;
         let mut rest = Vec::new();
         for said in memories {

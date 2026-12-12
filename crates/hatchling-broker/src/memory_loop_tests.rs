@@ -1774,6 +1774,42 @@ fn the_owner_names_a_memory_by_a_name_a_number_or_its_terms() {
 }
 
 #[test]
+fn a_number_or_a_name_names_a_memory_alone_only_beside_its_own_words() {
+    // A digit or a name the owner says is in many memories: alone it names
+    // only one that says the rest of what they asked about too.
+    let emails = "Never send more than 3 emails a day.";
+    assert!(!names("Forget the 3 o'clock meeting.", emails));
+    assert!(!names("Please forget the 3 o'clock meeting now.", emails));
+    let meeting = "The meeting is at 3 o'clock.";
+    assert!(names("Forget the 3 o'clock meeting.", meeting));
+    assert!(names(
+        "Please just forget the 3 o'clock meeting now.",
+        meeting
+    ));
+    // A name, the same.
+    let ada = "Their friend Ada prefers tea.";
+    assert!(!names("Forget Ada's birthday.", ada));
+    assert!(names("Forget Ada.", ada));
+    assert!(names("Can you forget about Ada please?", ada));
+    // Two of its terms name it all the same, whatever else is said.
+    assert!(names(
+        "Forget the 3 emails a day thing, I changed my mind.",
+        emails
+    ));
+    // A number said as a word is one of their words too.
+    assert!(!names("Forget 4417 three.", "Their locker code is 4417."));
+    // How they ask, however they put it, isn't what it's about.
+    for asked in [
+        "Forget everything about Ada, thanks.",
+        "Ok, forget what I told you about Ada.",
+        "Forget all that stuff about Ada now please.",
+        "Hey, actually forget the Ada one.",
+    ] {
+        assert!(names(asked, ada), "{asked:?}");
+    }
+}
+
+#[test]
 fn the_owners_that_one_names_no_memory_with_a_1_in_it() {
     // #1156: "one" was read as the number 1, and named any memory with a
     // standalone 1, by its number.
@@ -1790,8 +1826,13 @@ fn the_owners_that_one_names_no_memory_with_a_1_in_it() {
             assert!(!names(quoted, memory), "{quoted:?} named {memory:?}");
         }
     }
-    // The number said as a digit still names it, and its other words do.
+    // The number said as a digit still names it, beside nothing it
+    // doesn't say, and its other words do.
     assert!(names(
+        "Forget their flat at number 1",
+        "Their flat is 1 Park Road."
+    ));
+    assert!(!names(
         "Forget that they live at number 1",
         "Their flat is 1 Park Road."
     ));
