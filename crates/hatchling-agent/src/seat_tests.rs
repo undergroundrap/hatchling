@@ -233,16 +233,51 @@ fn a_seat_that_never_finishes_hands_back_nothing() {
     assert_eq!(histories.len(), 3);
 }
 
-/// A seat that names a tool it wasn't given runs nothing: it's told
-/// there's no such tool.
+/// Every tool the agent has, by the name each says in its source: a tool
+/// added later is in it without anyone listing it.
+fn every_agent_tool() -> Vec<String> {
+    let mut names: Vec<String> = [include_str!("tools.rs"), include_str!("seat.rs")]
+        .iter()
+        .flat_map(|source| source.split("fn name(&self) -> &'static str {").skip(1))
+        .filter_map(|after| after.split('"').nth(1).map(str::to_owned))
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// The design's test, over every tool the agent has: a seat is offered
+/// none but its own three.
 #[test]
-fn a_tool_a_seat_wasnt_given_runs_nothing() {
+fn a_seat_is_offered_none_of_the_agents_tools() {
+    let every = every_agent_tool();
+    assert!(every.len() > 20, "{every:?}");
     for name in [
         "memory_propose",
-        "egress_request",
         "spawn_subagent",
+        "web_fetch",
+        "run",
         "write",
     ] {
+        assert!(every.iter().any(|tool| tool == name), "{name}: {every:?}");
+    }
+    let offered = offered();
+    for name in &every {
+        let seats_own = ["finish", "seat_read", "seat_records"].contains(&name.as_str());
+        assert_eq!(offered.contains(name), seats_own, "{name}");
+    }
+}
+
+/// A seat that names a tool it wasn't given, any of the agent's or one
+/// that's gone, runs nothing: it's told there's no such tool.
+#[test]
+fn a_tool_a_seat_wasnt_given_runs_nothing() {
+    let every = every_agent_tool();
+    let others = every
+        .iter()
+        .map(String::as_str)
+        .filter(|name| !["finish", "seat_read", "seat_records"].contains(name));
+    for name in others.chain(["egress_request"]) {
         let (ending, histories) = seated(vec![call(name, json!({})), good(), done()], 10);
         assert!(
             matches!(ending, Ending::Finished { .. }),
