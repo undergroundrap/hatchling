@@ -20,6 +20,8 @@ thiserror = "2"
 tracing = "0.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# The code in a block's markers (prompt.rs `fenced`).
+sha2 = "0.10"
 # Safe wrappers over Linux syscalls (getuid for store-root ownership checks).
 # Keeps the workspace-wide `unsafe_code = "deny"` intact: no hand-rolled FFI.
 rustix = { version = "0.38", features = ["process"] }
