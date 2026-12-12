@@ -33,7 +33,6 @@ class WorkOrders(unittest.TestCase):
             {"number": "002", "status": "QUEUED", "issue": None},
         ])
 
-
     def test_a_work_orders_issue_is_the_first_its_line_links(self):
         # #1172: WO-069's line links its own issue, then the one it came from.
         root = tree({

@@ -19,10 +19,10 @@ The draft said the descriptions are kept per conversation and "bounded like past
 | Rule | Test |
 | --- | --- |
 | A run told of a skill holds its line and stays clean; one told of none is told nothing | `conversation_taint::tests::a_run_told_of_a_skill_holds_it_clean_and_one_told_of_none_is_told_nothing` |
-| A later run in a conversation told of a skill counts as told; one after a run told of none doesn't | `conversation_taint::tests::a_run_after_one_told_counts_as_told`, `chat_run::tests::a_run_after_one_told_of_a_skill_counts_as_told` |
+| A later run in a conversation told of a skill counts as told, though its own list is empty (the skill disabled since); one after a run told of none doesn't | `conversation_taint::tests::a_run_after_one_told_counts_as_told`, `chat_run::tests::a_run_after_one_told_of_a_skill_counts_as_told` |
 | After a restart, a conversation counts as told when a line is held or the held set can't be read | `chat_run::tests::a_conversation_resumes_told_when_a_description_is_held` |
-| What a description says is known for every run; the version is held; a line over 1 KiB isn't | `conversation_taint::tests::what_a_description_says_is_known_for_every_run`, `a_line_too_long_is_not_held_and_a_version_is` |
-| Past the 64 KiB bound, or with the held set unread, a run told of one more is tainted | `conversation_taint::tests::past_the_bound_a_run_told_of_one_more_is_tainted`, `what_was_kept_is_held_and_unread_taints` |
+| What a description says is known for every run, including a later run never told of the skill; the version is held; a line over 1 KiB isn't | `conversation_taint::tests::what_a_description_says_is_known_for_every_run`, `a_line_too_long_is_not_held_and_a_version_is` |
+| Past the 64 KiB bound, or with the held set unread, a run told of one more is tainted, so `memory_propose` and the memory loop treat its conversation as having read from outside | `conversation_taint::tests::past_the_bound_a_run_told_of_one_more_is_tainted`, `what_was_kept_is_held_and_unread_taints` |
 | Both bounds hold to the byte, each line counted with the one between | `conversation_taint::tests::the_bounds_hold_to_the_byte` |
 | What the broker kept is held for its own runs | `conversation_taint::tests::what_the_broker_kept_is_held_for_its_runs` |
 | Beside a skill, the owner's words are kept at once and a description's wait | `memory_keep_review_tests::beside_a_skill_the_owners_words_are_kept_and_its_description_waits` |
@@ -35,15 +35,17 @@ The draft said the descriptions are kept per conversation and "bounded like past
 | A real session's run told of a skill is clean | `tests/skill_session.rs` |
 | The Memory page's help says when memory waits | frontend `live-memory` tests |
 | On a real install with a skill enabled, a plain memory is kept at once and one the description says waits | bench promise `memory_beside_a_skill` |
+| What reaches a run before the chat registers it, a skill told of among it, is the run's own (#1173) | `conversation_taint::tests::what_reaches_a_run_before_it_is_registered_is_its_own` |
 
 ## Checks
 
-The full chain on the merged tree (`b1810c68`), run in the sandbox with the real kernel:
+The full chain on the merged tree (`b1810c68`), run in the sandbox with the real kernel and `HATCHLING_REQUIRE_CELL=1`, so a real-cell test can't skip:
 
 - The gate: GL-GREEN on Rust 1.98.1 and 1.85.0 (fmt, clippy with `-D warnings`, cargo-nextest).
 - Hand-breaks: 28 of 28 caught. Each one breaks a rule the change adds and checks that a test fails.
-- Mutation on the changed lines of `hatchling-broker` (`conversation_taint`, `memory_keep`, `memory_loop`, `run_trail`, `conversation_store`, `chat_run`, `memory_seat`, `serve::run_record_tests`): 148 mutants tested, 132 caught, 16 unviable, 0 missed, 0 timeouts.
-- CI on the merged head `8555ace8`: every check green (54 passed, 2 skipped by design). The [promises job](https://github.com/undergroundrap/hatchling/actions/runs/48967590093/job/150610809585) installs Hatchling for real and reports `kept    with a skill enabled, what you say is kept, and what its description says waits for your yes`, then `every promise kept`.
+- Mutation on every changed line of `hatchling-broker`, `skill_ops.rs` and `serve.rs` among them, with the tests of `conversation_taint`, `memory_keep`, `memory_loop`, `run_trail`, `conversation_store`, `chat_run`, `memory_seat` and `serve::run_record_tests`: 148 mutants tested, 132 caught, 16 unviable, 0 missed, 0 timeouts. `hatchling-core`'s change is a new `skills` field on `RunSummary` and the schema version, with no logic to mutate.
+- The frontend: `npm ci && npm run check` green in CI's [Frontend checks](https://github.com/undergroundrap/hatchling/actions/runs/48967590168).
+- CI on the PR's head `8555ace8`, the same tree as the merge: every check green (54 passed, 2 skipped by design). The [promises job](https://github.com/undergroundrap/hatchling/actions/runs/48967590093/job/150610809585) installs Hatchling for real and reports `kept    with a skill enabled, what you say is kept, and what its description says waits for your yes`, then `every promise kept`.
 
 ## Review
 
@@ -59,3 +61,7 @@ A fresh-context review of the change, before merge, found six things, all fixed 
 Its other notes went to the release's own review.
 
 The first full chain then caught 25 of 28 hand-breaks and missed 11 mutants. Two breaks hung a test that looped until a run was tainted, which the chain counts as not caught; the loop now has a bound. The rest were untested lines: the exact byte bounds, a reason beside a held line, the restart rule, the sealed store's answer, and `serve_session`'s own tests missing from the mutation filter. Each got a test before the second chain.
+
+## After the merge
+
+[#1173](https://github.com/undergroundrap/hatchling/pull/1173) followed it, part of the same issue: what reaches a run before the chat registers it, a skill it was told of among it, is held for the run. Its own chain, on `b14c6d71`: GL-GREEN, 6 of 6 hand-breaks, mutation on `conversation_taint` 31 tested, 28 caught, 3 unviable, 0 missed.
