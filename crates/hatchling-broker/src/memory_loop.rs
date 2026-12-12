@@ -277,6 +277,18 @@ pub struct Facts<'a> {
     /// the loop has read, and may be out of date (#806). None if there's
     /// none such.
     pub read_before: Option<u64>,
+    /// The skill descriptions the broker holds (WO-069): their signers'
+    /// words, which runs are told as they start, and their answers may
+    /// repeat.
+    pub described: &'a [String],
+}
+
+/// Whether any of `words` is what a skill's description the broker holds
+/// says (WO-069): outside content, as a paste's words are.
+fn described<'w>(facts: &Facts<'_>, words: impl IntoIterator<Item = &'w str>) -> bool {
+    words
+        .into_iter()
+        .any(|words| facts.described.iter().any(|text| supports(text, words)))
 }
 
 /// Why a claim waits for the owner.
@@ -754,7 +766,7 @@ fn judge_correct(
     });
     let verdict = if crate::memory_keep::owners_own(old) {
         Verdict::Wait(Waits::OwnersOwn)
-    } else if facts.tainted {
+    } else if facts.tainted || described(facts, [words]) {
         Verdict::Wait(Waits::ReadFromOutside)
     } else if *keeps_left == 0 {
         Verdict::Wait(Waits::DayFull)
@@ -787,11 +799,13 @@ fn judge_keep(
         Err(dropped) => return (Verdict::Drop(dropped), None),
     };
     // Why, and when it applies, are the loop's words, and a later run is
-    // given them too. Where a paste was read with the owner's, they may be
-    // the paste's, unless the owner said them.
-    let reasons_pasted = snapshot
-        .records()
-        .any(|record| record.origin == Origin::Outside)
+    // given them too. Where a paste was read with the owner's, or a skill's
+    // description may have been (WO-069), they may be others' words
+    // reworded, unless the owner said them.
+    let reasons_pasted = (!facts.described.is_empty()
+        || snapshot
+            .records()
+            .any(|record| record.origin == Origin::Outside))
         && [&proposal.why, &proposal.how_to_apply]
             .into_iter()
             .flatten()
@@ -802,7 +816,20 @@ fn judge_keep(
     }) {
         return (Verdict::Drop(Dropped::AlreadyKept), None);
     }
-    let verdict = if facts.tainted || reasons_pasted {
+    // What a skill's description says, in its words or its reasons, is
+    // its signer's (WO-069).
+    let from_description = described(
+        facts,
+        [
+            Some(proposal.content.as_str()),
+            proposal.why.as_deref(),
+            proposal.how_to_apply.as_deref(),
+            proposal.description.as_deref(),
+        ]
+        .into_iter()
+        .flatten(),
+    );
+    let verdict = if facts.tainted || reasons_pasted || from_description {
         Verdict::Wait(Waits::ReadFromOutside)
     } else if *keeps_left == 0 {
         Verdict::Wait(Waits::DayFull)

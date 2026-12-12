@@ -377,9 +377,19 @@ impl MemoryRun<'_, '_> {
     fn judge_said(&self, said: &str, now: u64) -> Result<(Vec<Judged>, bool), NothingCame> {
         // Strictest when a store can't be read: a keep waits, and each
         // keep's words are taken to hold a secret.
+        let store = crate::conversation_store::ConversationStore::of(self.config, self.key);
+        // The skill descriptions held (WO-069): unreadable, every keep
+        // waits, as from a conversation that read from outside.
+        let described = store.as_ref().map_or_else(
+            || Ok(Vec::new()),
+            crate::conversation_store::ConversationStore::described,
+        );
         let tainted = self.tainted_at_start
-            || crate::conversation_store::ConversationStore::of(self.config, self.key)
+            || described.is_err()
+            || store
+                .as_ref()
                 .is_some_and(|store| store.tainted().unwrap_or(true));
+        let described = described.unwrap_or_default();
         let secrets = crate::artifact_ops::held_secrets(self.config, self.key);
         let holds_secret = |text: &str| {
             secrets
@@ -401,6 +411,7 @@ impl MemoryRun<'_, '_> {
             refused: &refused,
             curated_before: curated,
             read_before: late,
+            described: &described,
         };
         judged(said, &self.snapshot, &facts)
     }

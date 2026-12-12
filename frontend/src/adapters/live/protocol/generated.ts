@@ -2,7 +2,7 @@
 // generated from hatchling-core by `cargo run -p hatchling-dev -- protocol-schema --write`.
 // Do not edit: regenerate with `npm run protocol:generate`. `npm run protocol:check` fails on drift.
 /** The frontend protocol version this build speaks. */
-export const UI_SCHEMA_VERSION = 43;
+export const UI_SCHEMA_VERSION = 44;
 /** The broker session protocol version the schema was generated at. */
 export const SESSION_PROTOCOL_VERSION = 44;
 /** The mismatch sentence when this frontend is the newer side. */
@@ -296,6 +296,12 @@ export type ActivityEvent = {
      * broker had none to give.
      */
     readonly refusals?: readonly (ToolRefusal)[];
+    /**
+     * The skills it was told of as the owner enabled them, by name
+     * (v44, WO-069), in the order told, at most 64: never what their
+     * descriptions say. Empty when it was told of none.
+     */
+    readonly skills?: readonly (string)[];
     /**
      * Model calls the agent sent with its model's thinking turned off
      * after an earlier call in the session went with it on (v26,

@@ -393,7 +393,7 @@ test('setting the mode says what it is now, or why it is not set', async () => {
     client.set('ready');
     await flush();
     assert.equal(live.mode(), 'ask');
-    assert.deepEqual(await live.setMode(true), { ok: true, message: 'Memory is automatic: what you tell the agent about yourself is kept at once, unless the conversation read something from outside.' });
+    assert.deepEqual(await live.setMode(true), { ok: true, message: 'Memory is automatic: what you tell the agent about yourself is kept at once, unless the conversation read something from outside or it repeats what a skill says.' });
     assert.deepEqual(client.sent.at(-1), { action: 'manage_memory', op: { op: 'set_mode', mode: 'automatic' } });
     assert.deepEqual(await live.setMode(false), { ok: false, message: 'Hatchling couldn’t change your memory. Its log says why.' });
     assert.equal(live.mode(), 'automatic');

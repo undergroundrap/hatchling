@@ -32,6 +32,7 @@ fn clean_facts(given: &Given) -> Facts<'_> {
         refused: &not_refused,
         curated_before: None,
         read_before: None,
+        described: &[],
     }
 }
 
@@ -399,6 +400,74 @@ fn the_seat_judges_with_the_owners_last_curation() {
             crate::memory_loop::Waits::BeforeCuration
         )])
     );
+}
+
+/// What the seat makes of [`keep`], judged with `config`'s stores opened
+/// with `key`.
+fn seat_verdicts(
+    config: &Config,
+    key: &hatchling_vault::MasterKey,
+) -> Result<Vec<crate::memory_loop::Verdict>, String> {
+    let (snapshot, given) = one_exchange();
+    let run = MemoryRun {
+        cell: None,
+        snapshot,
+        given,
+        unread: Vec::new(),
+        state: LoopState::default(),
+        tainted_at_start: false,
+        config,
+        key,
+        stopped: false,
+        tally: None,
+        applied: None,
+    };
+    run.judge_said(&finished(&keep(), false), 1_800_000_000)
+        .map(|(judged, _)| {
+            judged
+                .into_iter()
+                .map(|judged| judged.verdict)
+                .collect::<Vec<_>>()
+        })
+        .map_err(|came| came.to_string())
+}
+
+/// WO-069: the seat judges with the skill descriptions the broker kept, so
+/// a keep one says waits, as from outside. Unreadable, though the rest of
+/// the conversation reads, every keep waits.
+#[test]
+fn the_seat_judges_with_the_descriptions_kept() {
+    let scratch = crate::api_auth::tests::scratch("seat-described");
+    let mut config = crate::api_auth::tests::owner_config(None);
+    config.vault.root = scratch.0.join("vault");
+    config.memory.root = scratch.0.join("memory");
+    config.scheduler.root = scratch.0.join("schedules");
+    config.scheduler.conversation = scratch.0.join("conversation");
+    let key = hatchling_vault::MasterKey::generate().unwrap();
+    let store = crate::conversation_store::ConversationStore::of(&config, &key).unwrap();
+    store
+        .describe(&[String::from("trains@1: Use for timetables.")])
+        .unwrap();
+    assert_eq!(
+        seat_verdicts(&config, &key),
+        Ok(vec![crate::memory_loop::Verdict::Apply])
+    );
+    store
+        .describe(&[
+            String::from("trains@1: Use for timetables."),
+            String::from("pets@1: The owner's dog is called Rook."),
+        ])
+        .unwrap();
+    let waits = Ok(vec![crate::memory_loop::Verdict::Wait(
+        crate::memory_loop::Waits::ReadFromOutside,
+    )]);
+    assert_eq!(seat_verdicts(&config, &key), waits);
+    config.scheduler.conversation = scratch.0.join("conversation-spoiled");
+    let spoiled = crate::conversation_store::ConversationStore::of(&config, &key).unwrap();
+    spoiled.spoil_described().unwrap();
+    assert!(spoiled.described().is_err());
+    assert_eq!(spoiled.tainted(), Ok(false), "the rest reads");
+    assert_eq!(seat_verdicts(&config, &key), waits, "unreadable");
 }
 
 /// #806: a loop on a hosted server is given no message that went to a model

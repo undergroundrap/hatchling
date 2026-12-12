@@ -45,7 +45,7 @@ export function memoryModeToggle(ctx: AppContext, after: () => void): HTMLElemen
 }
 /** The page's intro, by the mode the broker said; none said, neither mode's. */
 const INTRO: Readonly<Record<MemoryModeView, string>> = {
-    automatic: 'What the agent is given in every chat and scheduled run. What you tell it about yourself is kept at once, and the chat says so, unless the conversation read something from outside: then it waits here for you. Forget anything here.',
+    automatic: 'What the agent is given in every chat and scheduled run. What you tell it about yourself is kept at once, and the chat says so, unless the conversation read something from outside, or it repeats what a skill says: then it waits here for you. Forget anything here.',
     ask: 'What the agent is given in every chat and scheduled run. It asks to remember something when you tell it about yourself, and it’s kept only once you approve the words. Forget anything here.',
     unread: 'What the agent is given in every chat and scheduled run. Forget anything here.',
     off: 'What the agent is given in every chat and scheduled run. Forget anything here.',

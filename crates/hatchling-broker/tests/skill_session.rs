@@ -416,6 +416,17 @@ fn lay_out(skills_dir: &Path) -> io::Result<PathBuf> {
     Ok(package)
 }
 
+/// Each of `skills` is held as the broker told it (WO-069).
+fn held_each(skills: &[hatchling_core::SkillEntry]) {
+    let told = hatchling_broker::conversation_taint::held_described().unwrap_or_default();
+    for skill in skills {
+        assert!(
+            told.contains(&hatchling_broker::conversation_taint::described(skill)),
+            "{told:?}"
+        );
+    }
+}
+
 /// The session lists only the skills the owner enabled, and reads an
 /// enabled playbook, or a file it lists, fenced and labelled with its
 /// signer; checked against its signed hash at the read, not only at load.
@@ -432,12 +443,14 @@ fn a_session_lists_and_reads_only_what_the_owner_enabled() {
     .unwrap();
 
     // Listed: the three enabled, by name; the one waiting isn't. The run
-    // told of them has read from outside: their signer's words (#1078).
+    // told of them is still clean: their signer's words are held, and a
+    // memory they say waits (WO-069, #1078).
     hatchling_broker::conversation_taint::began("cell-01", false, false);
     let SkillResult::Listed { skills, more } = ask(&client, SkillOp::List).unwrap() else {
         unreachable!("not a list")
     };
-    assert!(!hatchling_broker::conversation_taint::clean("cell-01"));
+    assert!(hatchling_broker::conversation_taint::clean("cell-01"));
+    held_each(&skills);
     assert_eq!(more, 0);
     let names: Vec<(&str, bool, bool, usize)> = skills
         .iter()

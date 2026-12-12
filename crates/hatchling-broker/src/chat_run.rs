@@ -303,6 +303,13 @@ pub trait Keeps {
     /// Keeps that the conversation `sent_in` read from outside (WO-057),
     /// while it's still the chat's.
     fn taint(&self, sent_in: u64);
+
+    /// Keeps `texts`, the skill descriptions the broker holds (WO-069):
+    /// whether they're kept. Nowhere to keep them, they're kept as long as
+    /// the conversation is.
+    fn describe(&self, _texts: &[String]) -> bool {
+        true
+    }
 }
 
 /// Nowhere: the conversation lives in the broker's memory alone.
@@ -339,6 +346,10 @@ impl<K: Keeps> Keeps for Option<K> {
             keeps.taint(sent_in);
         }
     }
+
+    fn describe(&self, texts: &[String]) -> bool {
+        self.as_ref().is_none_or(|keeps| keeps.describe(texts))
+    }
 }
 
 /// What the owner says when they ask a run to keep going (WO-053): the
@@ -358,6 +369,10 @@ pub struct Chat<R, K = ()> {
     /// Whether that conversation read from outside (WO-057): a run in it
     /// did, or a file was sent into it. Until a new conversation starts.
     tainted: bool,
+    /// Whether a run in it was told of a skill (WO-069): the later ones
+    /// are given its answers, which may reword a description. Until a new
+    /// conversation starts.
+    skills_told: bool,
     /// The conversation kept: no more than a run is given.
     kept: Conversation,
     /// Where each exchange is kept beyond memory.
@@ -446,6 +461,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
             grants,
             conversation,
             tainted: false,
+            skills_told: false,
             told: Told::of(&kept),
             kept,
             keeps,
@@ -501,6 +517,14 @@ impl<R: Run, K: Keeps> Chat<R, K> {
         self
     }
 
+    /// The chat, going on with a conversation a run was told of a skill
+    /// in before, when `told` (WO-069).
+    #[must_use]
+    pub const fn skills_told(mut self, told: bool) -> Self {
+        self.skills_told = told;
+        self
+    }
+
     /// Whether the conversation open now read from outside (WO-057).
     #[must_use]
     pub const fn is_tainted(&self) -> bool {
@@ -513,6 +537,25 @@ impl<R: Run, K: Keeps> Chat<R, K> {
         if sent_in == self.conversation {
             self.tainted = true;
             self.keeps.taint(sent_in);
+        }
+    }
+
+    /// What the run in `cell`, of the conversation `sent_in`, being told
+    /// of skills leaves, as it ends (WO-069). The descriptions held are
+    /// kept before its answer is, which may repeat one: not kept, a later
+    /// run given that answer couldn't tell, so its conversation is
+    /// tainted. And told of one, its answers may reword a description,
+    /// which the later runs in its conversation are given.
+    fn told_of_skills(&mut self, cell: Option<&str>, sent_in: u64) {
+        if let Some(texts) = crate::conversation_taint::held_described() {
+            if !self.keeps.describe(&texts) {
+                self.taint(sent_in);
+            }
+        }
+        if sent_in == self.conversation
+            && cell.is_some_and(crate::conversation_taint::told_of_a_skill)
+        {
+            self.skills_told = true;
         }
     }
 
@@ -711,6 +754,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
             self.kept = Conversation::default();
             self.told = Told::default();
             self.tainted = false;
+            self.skills_told = false;
             self.withheld = false;
             self.settled();
         }
@@ -729,6 +773,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
             // when it stopped before it was done.
             let record = cell.as_deref().and_then(crate::run_record::take);
             let current = sent_in == self.conversation;
+            self.told_of_skills(cell.as_deref(), sent_in);
             // What it read from outside taints its conversation, however
             // it ended (WO-057). A run with no cell to tell by did.
             if cell.as_deref().is_none_or(crate::conversation_taint::ended) {
@@ -886,6 +931,9 @@ impl<R: Run, K: Keeps> Chat<R, K> {
                 }
                 if let Some(cell) = run.cell_id() {
                     crate::conversation_taint::began(&cell, earlier, files);
+                    if sent_in == self.conversation && self.skills_told {
+                        crate::conversation_taint::told_earlier(&cell);
+                    }
                     for text in &said {
                         crate::conversation_taint::given(&cell, text);
                     }
@@ -972,6 +1020,12 @@ fn answer_with<D: Delivery>(delivery: &D, answer: &str) -> Step {
     }
 }
 
+/// Whether a conversation going on after a restart counts as told of a
+/// skill (WO-069): a description is held, or what's held couldn't be read.
+fn resumes_told(held: Option<&[String]>) -> bool {
+    held.is_none_or(|held| !held.is_empty())
+}
+
 /// The chat loop: forever, with the real launcher and the hub's own
 /// delivery, resting [`CHAT_POLL`] whenever there is nothing to do.
 pub fn chat_forever<'scope, 'env>(
@@ -990,9 +1044,26 @@ pub fn chat_forever<'scope, 'env>(
         Some(Resumed::Unreadable) | None => Conversation::default(),
     };
     let tainted = conversation_store::resumes_tainted(store.as_ref());
+    // The skill descriptions the broker held before it stopped (WO-069):
+    // unreadable, none is, and every run told of a skill is tainted.
+    crate::conversation_taint::hold_described(store.as_ref().map_or_else(
+        || Some(Vec::new()),
+        |store| {
+            store
+                .described()
+                .inspect_err(|reason| {
+                    tracing::warn!(%reason, "the skill descriptions held can't be read: a run told of a skill reads from outside");
+                })
+                .ok()
+        },
+    ));
+    // A conversation going on may hold answers that reword a description
+    // held, or one that couldn't be read (WO-069).
+    let skills_told = resumes_told(crate::conversation_taint::held_described().as_deref());
     let keeps = store.map(|store| SealedConversation::new(store, hub));
     let mut chat = Chat::resuming(grants, hub.conversation(), kept, keeps)
         .tainted(tainted)
+        .skills_told(skills_told)
         .with_model(config.scheduler.model_name.clone())
         .with_others(config.scheduler.other_models.clone())
         .with_window(config.scheduler.model_context_window)
@@ -1388,6 +1459,11 @@ mod tests {
         RefCell<Vec<Option<String>>>,
         RefCell<Vec<u64>>,
         RefCell<Vec<Option<String>>>,
+        /// The skill descriptions kept, as each keep was asked (WO-069),
+        /// and how many exchanges were kept by then.
+        RefCell<Vec<(Vec<String>, usize)>>,
+        /// Whether keeping them fails.
+        std::cell::Cell<bool>,
     );
 
     impl Keeps for &Recorded {
@@ -1406,6 +1482,12 @@ mod tests {
 
         fn taint(&self, sent_in: u64) {
             self.2.borrow_mut().push(sent_in);
+        }
+
+        fn describe(&self, texts: &[String]) -> bool {
+            let kept = self.0.borrow().len();
+            self.4.borrow_mut().push((texts.to_vec(), kept));
+            !self.5.get()
         }
     }
 
@@ -2632,6 +2714,143 @@ mod tests {
         assert_eq!(chat.step(|| None, 5, &third, &answers, now), Step::Answered);
         assert!(!chat.is_tainted(), "a clean run leaves it clean");
         assert_eq!(*recorded.2.borrow(), [4, 4], "nothing kept for the new one");
+    }
+
+    /// WO-069: the skill descriptions a run was told are kept before its
+    /// answer is, which may repeat one, and its conversation stays clean.
+    /// Not kept, a later run given that answer couldn't tell, so the
+    /// conversation is tainted.
+    #[test]
+    fn what_a_run_was_told_of_skills_is_kept_before_its_answer() {
+        let listing = hatchling_core::SessionResponse::Skill(hatchling_core::SkillResult::Listed {
+            skills: vec![hatchling_core::SkillEntry {
+                name: String::from("ledger-wo069"),
+                version: String::from("1"),
+                description: String::from("Use when the owner's Quillmere ledger comes up."),
+                playbook: false,
+                capabilities: Vec::new(),
+                files: false,
+            }],
+            more: 0,
+        });
+        let text = String::from("ledger-wo069@1: Use when the owner's Quillmere ledger comes up.");
+        let answers = Answers::default();
+        let now = Timestamp::now();
+        let said = |text: &'static str, sent_in: u64| move || Some((message(text), sent_in));
+        for refused in [false, true] {
+            let recorded = Recorded::default();
+            recorded.5.set(refused);
+            let mut chat = Chat::resuming(
+                vec![send_local()],
+                11,
+                Conversation::default(),
+                Some(&recorded),
+            );
+            let cell = if refused {
+                "run-wo069-unkept"
+            } else {
+                "run-wo069-kept"
+            };
+            let run = OneAnswersIn(RefCell::new(Some(AnswersIn(cell))));
+            assert_eq!(
+                chat.step(said("tidy my ledger", 11), 11, &run, &answers, now),
+                Step::Started
+            );
+            crate::conversation_taint::listed(cell, &listing);
+            assert!(crate::conversation_taint::clean(cell));
+            assert_eq!(chat.step(|| None, 11, &run, &answers, now), Step::Answered);
+            let described = recorded.4.borrow();
+            let Some((texts, kept)) = described.first() else {
+                unreachable!("not kept");
+            };
+            assert!(texts.contains(&text), "{texts:?}");
+            assert_eq!(*kept, 0, "before its answer");
+            assert_eq!(recorded.0.borrow().len(), 1);
+            assert_eq!(chat.is_tainted(), refused);
+            assert_eq!(
+                *recorded.2.borrow(),
+                if refused { vec![11] } else { vec![] }
+            );
+        }
+    }
+
+    /// WO-069: once a run in a conversation was told of a skill, a later
+    /// one in it counts as told, though it's told of none (the skill
+    /// disabled since), and its reasons must be the owner's; one in a new
+    /// conversation doesn't.
+    #[test]
+    fn a_run_after_one_told_of_a_skill_counts_as_told() {
+        let listing = hatchling_core::SessionResponse::Skill(hatchling_core::SkillResult::Listed {
+            skills: vec![hatchling_core::SkillEntry {
+                name: String::from("ledger-later"),
+                version: String::from("1"),
+                description: String::from("Use when the owner's Brindlecote ledger comes up."),
+                playbook: false,
+                capabilities: Vec::new(),
+                files: false,
+            }],
+            more: 0,
+        });
+        let answers = Answers::default();
+        let now = Timestamp::now();
+        let said = |text: &'static str, sent_in: u64| move || Some((message(text), sent_in));
+        let run = |cell: &'static str| OneAnswersIn(RefCell::new(Some(AnswersIn(cell))));
+        let mut chat = Chat::resuming(vec![send_local()], 12, Conversation::default(), ());
+        let first = run("run-wo069-first");
+        chat.step(said("tidy my ledger", 12), 12, &first, &answers, now);
+        crate::conversation_taint::listed("run-wo069-first", &listing);
+        assert_eq!(
+            chat.step(|| None, 12, &first, &answers, now),
+            Step::Answered
+        );
+        let second = run("run-wo069-second");
+        chat.step(said("remember my train", 12), 12, &second, &answers, now);
+        assert!(crate::conversation_taint::told_of_a_skill(
+            "run-wo069-second"
+        ));
+        assert!(crate::conversation_taint::clean("run-wo069-second"));
+        assert_eq!(
+            chat.step(|| None, 12, &second, &answers, now),
+            Step::Answered
+        );
+        let third = run("run-wo069-third");
+        chat.step(said("hello", 13), 13, &third, &answers, now);
+        assert!(!crate::conversation_taint::told_of_a_skill(
+            "run-wo069-third"
+        ));
+        assert_eq!(
+            chat.step(|| None, 13, &third, &answers, now),
+            Step::Answered
+        );
+        // A run told of none leaves its conversation untold.
+        let after = run("run-wo069-after-third");
+        chat.step(said("and now?", 13), 13, &after, &answers, now);
+        assert!(!crate::conversation_taint::told_of_a_skill(
+            "run-wo069-after-third"
+        ));
+        assert_eq!(
+            chat.step(|| None, 13, &after, &answers, now),
+            Step::Answered
+        );
+        // Going on after a restart, it counts as told.
+        let mut resumed =
+            Chat::resuming(vec![send_local()], 14, Conversation::default(), ()).skills_told(true);
+        let fourth = run("run-wo069-fourth");
+        resumed.step(said("hi", 14), 14, &fourth, &answers, now);
+        assert!(crate::conversation_taint::told_of_a_skill(
+            "run-wo069-fourth"
+        ));
+    }
+
+    /// WO-069: going on after a restart, a conversation counts as told of
+    /// a skill when a description is held, or what's held is unreadable.
+    #[test]
+    fn a_conversation_resumes_told_when_a_description_is_held() {
+        assert!(resumes_told(None));
+        assert!(!resumes_told(Some(&[])));
+        assert!(resumes_told(Some(&[String::from(
+            "notes@1: Use for notes."
+        )])));
     }
 
     /// WO-057: a run that failed after reading taints its conversation too,

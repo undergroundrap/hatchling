@@ -10,7 +10,7 @@ const FORGOTTEN = 'Forgotten. The agent isn’t given it any more.';
 const CONFIRMED = 'Confirmed: it’s still so, as of today.';
 /** What setting the mode is answered, by what it is now. */
 const MODE_SET: Readonly<Record<'automatic' | 'ask', string>> = {
-    automatic: 'Memory is automatic: what you tell the agent about yourself is kept at once, unless the conversation read something from outside.',
+    automatic: 'Memory is automatic: what you tell the agent about yourself is kept at once, unless the conversation read something from outside or it repeats what a skill says.',
     ask: 'The agent asks you first now: nothing is kept until you approve its words.',
 };
 /** What switching the memory loop is answered, by what it is now. */

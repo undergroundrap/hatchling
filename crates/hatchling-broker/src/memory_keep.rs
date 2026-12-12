@@ -106,6 +106,9 @@ pub enum Heard {
     /// What a paste the run was given says (#794): the owner sent the
     /// words, but they may not be theirs.
     Pasted,
+    /// What a skill's description says (WO-069): its signer's words, which
+    /// runs are told as they start.
+    Described,
     /// A clean chat run's, but not what the owner said this turn (#865):
     /// it rests on something said earlier, which they may have changed or
     /// forgotten since, or on words the model added to what they said
@@ -124,12 +127,15 @@ pub enum Heard {
 /// - no paste the run was given says any of it (#794): not its words, nor
 ///   why, nor when it applies, nor how it's described (#1107), which a
 ///   later run is given with them;
+/// - no skill's description the broker holds says any of it (WO-069):
+///   runs are told them as they start, in their signers' words;
 /// - it's the chat's own run, in a conversation the broker saw read
 ///   nothing from outside (WO-057);
 /// - the owner said its words this turn (#865): an earlier message may be
 ///   what they've changed or forgotten since. With a paste in the
-///   conversation, they said why, when it applies and its description too:
-///   those are the agent's words, and may be the paste's in others;
+///   conversation, or the run told of a skill, they said why, when it
+///   applies and its description too: those are the agent's words, and
+///   may be the paste's or the description's in others;
 /// - it doesn't record that something isn't so, which its words alone
 ///   don't show.
 #[must_use]
@@ -150,11 +156,17 @@ pub fn heard(
     {
         return Heard::Pasted;
     }
+    if std::iter::once(&asked.content)
+        .chain(&reasons)
+        .any(|words| crate::conversation_taint::from_description(words))
+    {
+        return Heard::Described;
+    }
     if !(chat && crate::conversation_taint::clean(cell)) {
         return Heard::Outside;
     }
     let said_now = |words: &str| ask.is_some_and(|ask| crate::memory_loop::supports(ask, words));
-    let reasons_said = !crate::conversation_taint::given_a_paste(cell)
+    let reasons_said = !crate::conversation_taint::given_others_words(cell)
         || reasons.iter().all(|reason| said_now(reason));
     if said_now(asked.content) && reasons_said && !asked.absence {
         Heard::Clean
@@ -233,7 +245,7 @@ pub(crate) fn told_unsaid_in(
         .flatten()
         .filter(|reason| !reason.trim().is_empty())
         .any(|reason| !crate::memory_loop::supports(ask, reason));
-    if reasons_unsaid && crate::conversation_taint::given_a_paste(cell) {
+    if reasons_unsaid && crate::conversation_taint::given_others_words(cell) {
         return None;
     }
     let unsaid = crate::memory_loop::unsaid(ask, asked.content)?;
@@ -459,7 +471,7 @@ fn propose_from(
         // the conversation was given no paste (WO-068): a reworded paste
         // isn't caught by its words.
         let unpasted =
-            said.is_some_and(|(cell, _)| !crate::conversation_taint::given_a_paste(cell));
+            said.is_some_and(|(cell, _)| !crate::conversation_taint::given_others_words(cell));
         if let Some(waits) =
             key.and_then(|key| wait_for_review(config, key, &proposal, &from, heard, unpasted))
         {
@@ -658,6 +670,9 @@ const fn waits_because(in_chat: bool, heard: Heard) -> &'static str {
         (true, Heard::Pasted) => {
             "Asked from words you pasted, which may not be yours, so it's kept only if you approve it."
         }
+        (true, Heard::Described) => {
+            "It repeats what a skill's description says, which are its signer's words, not yours, so it's kept only if you approve it."
+        }
         (true, Heard::Earlier) => {
             "Your last message doesn't say all of this, so it's kept only if you approve it: check its words."
         }
@@ -672,9 +687,10 @@ const fn waits_because(in_chat: bool, heard: Heard) -> &'static str {
         (false, Heard::Earlier) => {
             "The memory loop found it in something you said before you last changed your memory, so it's kept only if you approve it: it may be what you changed."
         }
-        (false, Heard::Clean | Heard::Outside | Heard::Pasted | Heard::Replaces) => {
-            "Asked by a scheduled or background run, so it's kept only if you approve it."
-        }
+        (
+            false,
+            Heard::Clean | Heard::Outside | Heard::Pasted | Heard::Described | Heard::Replaces,
+        ) => "Asked by a scheduled or background run, so it's kept only if you approve it.",
     }
 }
 
@@ -804,6 +820,9 @@ pub(crate) fn wait_for_review(
                 let why = match heard {
                     Heard::Pasted => {
                         "These are words you pasted, which may not be yours, so it's kept only if you approve it there."
+                    }
+                    Heard::Described => {
+                        "It repeats what a skill's description says, which are its signer's words, not yours, so it's kept only if you approve it there."
                     }
                     Heard::Earlier => {
                         "Your last message doesn't say all of this, so it's kept only if you approve it there: check its words."

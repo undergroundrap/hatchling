@@ -80,6 +80,8 @@ pub struct Trail {
     tools: Vec<ToolTally>,
     /// Why uses were refused or failed, as the broker says it (#834).
     refusals: Vec<ToolRefusal>,
+    /// The skills it was told of, by name (WO-069).
+    skills: Vec<String>,
     model_calls: u32,
     model_calls_refused: u32,
     /// Whether a model call has gone with its thinking as set: not
@@ -142,6 +144,7 @@ impl Trail {
             loaded: crate::model_window::is_loaded,
             tools: Vec::new(),
             refusals: Vec::new(),
+            skills: Vec::new(),
             model_calls: 0,
             model_calls_refused: 0,
             thought: false,
@@ -591,6 +594,21 @@ impl Trail {
         }
     }
 
+    /// Notes the skills `response` tells the session of (WO-069), by name,
+    /// each once, at most [`crate::conversation_taint::MAX_TOLD`].
+    pub fn told(&mut self, response: &SessionResponse) {
+        let SessionResponse::Skill(SkillResult::Listed { skills, .. }) = response else {
+            return;
+        };
+        for skill in skills {
+            if self.skills.len() < crate::conversation_taint::MAX_TOLD
+                && !self.skills.contains(&skill.name)
+            {
+                self.skills.push(skill.name.clone());
+            }
+        }
+    }
+
     /// Notes a use of `tool`, the tool a request used ([`tool_of`]), if
     /// it used one, answered with `response`: by how it ended. A model
     /// call is noted apart ([`Self::model_call`]).
@@ -656,6 +674,7 @@ impl Trail {
                 cell_id: self.cell_id.clone(),
                 chat: self.chat,
                 tools: self.tools.clone(),
+                skills: self.skills.clone(),
                 refusals: self.refusals.clone(),
                 model_calls: self.model_calls,
                 model_calls_refused: self.model_calls_refused,
@@ -735,7 +754,8 @@ pub fn tool_of(request: &SessionRequest) -> Option<ToolUse> {
         // Asking after the owner's further messages is no tool's use. Nor
         // is listing the skills the owner enabled, as every run does when
         // it starts (#1078): reading one, or running one, is. A list that
-        // names one still taints (`conversation_taint::listed`).
+        // names one marks the run's site cards, and its descriptions are
+        // held (WO-069, `conversation_taint::listed`).
         SessionRequest::Egress(_)
         | SessionRequest::Chat(_)
         | SessionRequest::Skill(SkillOp::List) => return None,
@@ -1192,6 +1212,49 @@ mod tests {
 
     /// #1078: listing the skills, as every run does when it starts, is no
     /// skill's use; reading one, or running one, is.
+    /// WO-069: the skills a session was told of are named in its summary,
+    /// each once, at most `MAX_TOLD`, never their descriptions' words.
+    #[test]
+    fn the_skills_told_of_are_named_and_not_described() {
+        let entry = |name: &str| hatchling_core::SkillEntry {
+            name: name.to_owned(),
+            version: s("1"),
+            description: s("Use when the owner's Quillmere ledger comes up."),
+            playbook: false,
+            capabilities: Vec::new(),
+            files: false,
+        };
+        let listed = |names: &[&str]| {
+            SessionResponse::Skill(SkillResult::Listed {
+                skills: names.iter().map(|name| entry(name)).collect(),
+                more: 0,
+            })
+        };
+        let mut trail = Trail::new(None, "run", "cell");
+        trail.told(&listed(&["ledger", "trains"]));
+        trail.told(&listed(&["trains", "notes"]));
+        trail.told(&SessionResponse::Skill(SkillResult::SkillError));
+        trail.model_call(Some(10), Some(1));
+        let summary = trail.summary();
+        let Some(SubagentEvent::RunSummary { skills, .. }) = &summary else {
+            unreachable!("no summary");
+        };
+        assert_eq!(*skills, ["ledger", "trains", "notes"]);
+        let json = serde_json::to_string(&summary).unwrap();
+        assert!(!json.contains("Quillmere"), "{json}");
+        let many: Vec<String> = (0..=crate::conversation_taint::MAX_TOLD)
+            .map(|at| format!("skill-{at}"))
+            .collect();
+        let names: Vec<&str> = many.iter().map(String::as_str).collect();
+        let mut full = Trail::new(None, "run", "cell");
+        full.told(&listed(&names));
+        full.model_call(Some(10), Some(1));
+        let Some(SubagentEvent::RunSummary { skills, .. }) = full.summary() else {
+            unreachable!("no summary");
+        };
+        assert_eq!(skills.len(), crate::conversation_taint::MAX_TOLD);
+    }
+
     #[test]
     fn listing_the_skills_is_no_skills_use() {
         for (request, tool) in [
@@ -1789,6 +1852,7 @@ mod tests {
             Some(SubagentEvent::RunSummary {
                 cell_id: s("run-1"),
                 chat: false,
+                skills: Vec::new(),
                 tools: vec![
                     tally(ToolUse::GoalsRead, 1, 0, 1, 1),
                     tally(ToolUse::MemoryPropose, 0, 1, 1, 0),
@@ -2010,6 +2074,7 @@ mod tests {
             Some(SubagentEvent::RunSummary {
                 cell_id: s("run-1"),
                 chat: false,
+                skills: Vec::new(),
                 tools: Vec::new(),
                 model_calls: 1,
                 model_calls_refused: 1,

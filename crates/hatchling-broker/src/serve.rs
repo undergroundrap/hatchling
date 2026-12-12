@@ -1276,6 +1276,7 @@ fn serve_session(
                 }
             }
             crate::conversation_taint::listed(cell_id.as_str(), &response);
+            trail.told(&response);
             trail.note(used, &response);
             journal.note(
                 asked,
@@ -3535,6 +3536,7 @@ mod gate_scope_tests {
                 Some(hatchling_core::SubagentEvent::RunSummary {
                     cell_id: String::from("cell-usage"),
                     chat: false,
+                    skills: Vec::new(),
                     tools: Vec::new(),
                     model_calls: 1,
                     model_calls_refused: 0,
