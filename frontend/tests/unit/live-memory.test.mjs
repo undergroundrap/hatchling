@@ -240,10 +240,13 @@ test('a kept memory\'s details read in the page\'s words', () => {
     })), {
         kind: 'How you want it to work', why: 'They live in Europe.', howToApply: 'Any measurement.', description: 'Units for measurements', absence: false,
         origin: 'Asked to remember in your chat', confirmed: 'Last confirmed Nov 4, 2026', due: true, replaces: 'They use miles.', automatic: false,
-        byLoop: false, merged: [], loopAsked: null,
+        byLoop: false, merged: [], earlier: [], loopAsked: null,
     });
     const plain = detailOf(kept('user/b', 'x'));
-    assert.deepEqual(plain, { kind: null, why: null, howToApply: null, description: null, absence: false, origin: 'Where it came from isn’t recorded', confirmed: null, due: false, replaces: null, automatic: false, byLoop: false, merged: [], loopAsked: null });
+    assert.deepEqual(plain, { kind: null, why: null, howToApply: null, description: null, absence: false, origin: 'Where it came from isn’t recorded', confirmed: null, due: false, replaces: null, automatic: false, byLoop: false, merged: [], earlier: [], loopAsked: null });
+    // #1153: what a chain of corrections retired before, the nearest first.
+    const chained = detailOf(kept('user/d', 'Their cat is Tofu.', false, { replaces: 'Their cat is Miso.', earlier: ['Their cat is Biscuit.', 'They have a cat.'] }));
+    assert.deepEqual([chained.replaces, chained.earlier], ['Their cat is Miso.', ['Their cat is Biscuit.', 'They have a cat.']]);
     // #857: the loop asked, and why.
     const asked = detailOf(kept('user/c', 'The user lives in York.', false, { check_by: '2026-11-28', due: true, loop_asked: 'They may relocate next spring.' }));
     assert.deepEqual([asked.due, asked.loopAsked], [true, 'They may relocate next spring.']);

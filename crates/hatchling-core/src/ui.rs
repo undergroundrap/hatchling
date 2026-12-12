@@ -170,7 +170,9 @@ pub use surfaces::{
 /// and `restore`, answered `restored`.
 /// 42: a kept memory's one-line description (#1107): `Kept`'s
 /// `description`.
-pub const UI_SCHEMA_VERSION: u16 = 42;
+/// 43: what a chain of corrections and merges retired before (#1153):
+/// `Kept`'s `earlier`.
+pub const UI_SCHEMA_VERSION: u16 = 43;
 
 /// The incompatibility sentence when the frontend is newer than the
 /// backend. `{frontend}` and `{backend}` are replaced by the versions.
@@ -1903,6 +1905,9 @@ pub enum KeptFrom {
     Loop,
 }
 
+/// The most earlier memories one listed memory names, in [`Kept::earlier`].
+pub const KEPT_EARLIER_MOST: usize = 32;
+
 /// One thing the agent is given from the owner's memory.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -1953,6 +1958,12 @@ pub struct Kept {
     /// duplicates (v21): they're retired, so they aren't listed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub merged: Vec<String>,
+    /// The words of what those it replaced or merged had replaced or merged
+    /// in turn, and so on back to the first (v43, #1153), the nearest first,
+    /// each once: they're retired, so they aren't listed. At most
+    /// [`KEPT_EARLIER_MOST`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier: Vec<String>,
     /// Why the memory loop asked whether it's still so (v23, #857), as its
     /// model gave it: with `due`, the loop asked, not the owner. None when
     /// the owner agreed the day, or once they've answered.
@@ -3450,7 +3461,7 @@ mod tests {
                 &expected,
             );
         }
-        assert_eq!(UI_SCHEMA_VERSION, 42);
+        assert_eq!(UI_SCHEMA_VERSION, 43);
     }
 
     /// A batch card's items on the wire (WO-055, v15): each memory's fields
@@ -5432,6 +5443,7 @@ mod tests {
             due: false,
             replaces: None,
             merged: Vec::new(),
+            earlier: Vec::new(),
             loop_asked: None,
         };
         let recorded = Kept {
@@ -5638,6 +5650,28 @@ mod tests {
             &json!({"id": "kept-1", "content": "x", "kept_at": 1, "approved": false,
                     "from": {"from": "run"}, "kept_by": "automatic",
                     "merged": ["Pepper is a cat.", "Their cat is Pepper."]}),
+        );
+    }
+
+    /// v43 (#1153): a listed memory says what a chain of corrections and
+    /// merges retired before what it replaced.
+    #[test]
+    fn what_came_before_is_on_the_wire() {
+        let chained: Kept = serde_json::from_value(
+            json!({"id": "kept-1", "content": "x", "kept_at": 1, "approved": false}),
+        )
+        .unwrap();
+        assert!(chained.earlier.is_empty());
+        let chained = Kept {
+            replaces: Some(s("Their cat is Tofu.")),
+            earlier: vec![s("Their cat is Miso."), s("They have no cat.")],
+            ..chained
+        };
+        pinned(
+            &chained,
+            &json!({"id": "kept-1", "content": "x", "kept_at": 1, "approved": false,
+                    "from": {"from": "not_recorded"}, "replaces": "Their cat is Tofu.",
+                    "earlier": ["Their cat is Miso.", "They have no cat."]}),
         );
     }
 

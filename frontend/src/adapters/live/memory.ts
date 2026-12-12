@@ -218,6 +218,7 @@ export function detailOf(kept: Kept): MemoryDetail {
         // and no other run keeps one at once.
         byLoop: kept.from?.from === 'loop' || (kept.kept_by === 'automatic' && kept.from?.from === 'run'),
         merged: kept.merged ?? [],
+        earlier: kept.earlier ?? [],
         loopAsked: kept.loop_asked ?? null,
     };
 }

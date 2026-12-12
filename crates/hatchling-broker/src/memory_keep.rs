@@ -37,7 +37,7 @@ use std::cmp::Reverse;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use hatchling_core::MemoryResult;
-use hatchling_core::ui::{Kept, KeptOp, KeptResult};
+use hatchling_core::ui::{KEPT_EARLIER_MOST, Kept, KeptOp, KeptResult};
 use hatchling_memory::{
     KeptRecord, MemoryId, MemoryPrincipal, MemoryScope, MemoryStore, Rewrite, SessionId, Tag,
 };
@@ -1470,11 +1470,17 @@ fn kept_of(
                 (None, None) => hatchling_core::ui::KeptFrom::Approval,
             }
         });
-    let replaces = record
+    // What it names as replaced and merged, each read once: their words,
+    // and what came before them (#1153).
+    let read = |old: &MemoryId| store.recall(principal, scope, old, now).ok().flatten();
+    let corrected = record
         .as_ref()
         .and_then(|record| record.supersedes.as_ref())
-        .and_then(|old| store.recall(principal, scope, old, now).ok().flatten())
-        .map(|old| old.content);
+        .and_then(read);
+    let merged_items: Vec<hatchling_memory::MemoryItem> = record
+        .as_ref()
+        .map(|record| record.merged.iter().filter_map(read).collect())
+        .unwrap_or_default();
     let kind = record.as_ref().and_then(|record| record.kind).map(|kind| {
         String::from(match kind {
             hatchling_memory::MemoryKind::Owner => "owner",
@@ -1484,17 +1490,12 @@ fn kept_of(
         })
     });
     let check_by = record.as_ref().and_then(|record| record.check_by.clone());
-    let merged = record
-        .as_ref()
-        .map(|record| {
-            record
-                .merged
-                .iter()
-                .filter_map(|old| store.recall(principal, scope, old, now).ok().flatten())
-                .map(|old| old.content)
-                .collect()
-        })
-        .unwrap_or_default();
+    let earlier = record.as_ref().map_or_else(Vec::new, |record| {
+        let shown = corrected.iter().chain(&merged_items);
+        earlier(store, principal, scope, (&item.id, record), shown, now)
+    });
+    let replaces = corrected.map(|old| old.content);
+    let merged = merged_items.into_iter().map(|old| old.content).collect();
     Kept {
         id,
         approved,
@@ -1518,8 +1519,66 @@ fn kept_of(
         check_by,
         replaces,
         merged,
+        earlier,
         loop_asked: record.and_then(|record| record.loop_asked),
     }
+}
+
+/// The words of what the memories `record` names as replaced or merged had
+/// replaced or merged in turn, and so on back (#1153), the nearest first,
+/// each once, at most [`KEPT_EARLIER_MOST`]. A retired memory is named only
+/// by the one that retired it, so a chain of corrections shows its oldest
+/// here. One still recalled is listed itself, so the chain stops there.
+/// `shown` are those `record` names, as the list read them for its own.
+fn earlier<'a>(
+    store: &MemoryStore,
+    principal: &MemoryPrincipal,
+    scope: &MemoryScope,
+    (id, record): (&MemoryId, &KeptRecord),
+    shown: impl Iterator<Item = &'a hatchling_memory::MemoryItem>,
+    now: u64,
+) -> Vec<String> {
+    let mut seen: Vec<MemoryId> = std::iter::once(id.clone())
+        .chain(record.supersedes.iter().cloned())
+        .chain(record.merged.iter().cloned())
+        .collect();
+    let mut next = std::collections::VecDeque::new();
+    // What a retired memory names comes next, each once, so the walk ends
+    // however the records point.
+    let mut onward = |item: &hatchling_memory::MemoryItem,
+                      next: &mut std::collections::VecDeque<MemoryId>| {
+        if item.tags.iter().any(|tag| tag.as_str() == RECALL_TAG) {
+            return;
+        }
+        let named = item
+            .record
+            .iter()
+            .flat_map(|record| record.supersedes.iter().chain(&record.merged));
+        for further in named {
+            if !seen.contains(further) {
+                seen.push(further.clone());
+                next.push_back(further.clone());
+            }
+        }
+    };
+    for item in shown {
+        onward(item, &mut next);
+    }
+    let mut words = Vec::new();
+    while let Some(old) = next.pop_front() {
+        if words.len() >= KEPT_EARLIER_MOST {
+            break;
+        }
+        let Ok(Some(item)) = store.recall(principal, scope, &old, now) else {
+            continue;
+        };
+        if item.tags.iter().any(|tag| tag.as_str() == RECALL_TAG) {
+            continue;
+        }
+        onward(&item, &mut next);
+        words.push(item.content);
+    }
+    words
 }
 
 /// The owner's principal, as their agent presents it, and the store.
@@ -1623,9 +1682,14 @@ fn page(kept: Vec<Kept>, after: Option<&str>) -> KeptResult {
     }
 }
 
-/// `kept`, short enough for a page alone: one that isn't loses the memories
-/// it replaced, then the end of its words.
+/// `kept`, short enough for a page alone: one that isn't loses what came
+/// before the memories it replaced (#1153), then those, then the end of its
+/// words.
 fn fitted(mut kept: Kept) -> Kept {
+    if sent_bytes(&kept) <= PAGE_BYTES {
+        return kept;
+    }
+    kept.earlier.clear();
     if sent_bytes(&kept) <= PAGE_BYTES {
         return kept;
     }
@@ -3162,6 +3226,152 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
         .unwrap()
     }
 
+    /// Keeps `words` as the memory `id`, recalled or retired, its record
+    /// naming what it superseded and merged.
+    fn kept_naming(
+        (principal, store): &(MemoryPrincipal, MemoryStore),
+        (id, words): (&str, &str),
+        recalled: bool,
+        supersedes: Option<&str>,
+        merged: &[&str],
+    ) {
+        let record = KeptRecord {
+            supersedes: supersedes.map(|old| old.parse().unwrap()),
+            merged: merged.iter().map(|old| old.parse().unwrap()).collect(),
+            ..KeptRecord::agent_words(None, None, None, 5)
+        };
+        let tag = if recalled { RECALL_TAG } else { SUPERSEDED_TAG };
+        store
+            .keep(
+                principal,
+                &MemoryScope::User,
+                &id.parse().unwrap(),
+                words,
+                &[tag.parse().unwrap()],
+                record,
+            )
+            .unwrap();
+    }
+
+    /// #1153: a chain of corrections and merges is listed back to its first,
+    /// under the memory recalled now: the nearest first, each once, however
+    /// the records point. One still recalled is listed itself, and nothing
+    /// it names is followed.
+    #[test]
+    fn a_chain_of_corrections_is_listed_back_to_its_first() {
+        let (config, dir) = config("chain", &[MemoryAction::Propose]);
+        let opened = open(&config).unwrap();
+        // Tofu corrects Miso, which corrected Biscuit and merged a
+        // duplicate; Biscuit had merged "a cat" and names Tofu back. The
+        // duplicate merged "a cat" too, which names Miso back.
+        kept_naming(
+            &opened,
+            ("kept-y", "They have a cat."),
+            false,
+            Some("kept-n"),
+            &[],
+        );
+        kept_naming(
+            &opened,
+            ("kept-x", "Their cat is Biscuit."),
+            false,
+            Some("kept-m"),
+            &["kept-y"],
+        );
+        kept_naming(
+            &opened,
+            ("kept-z", "Their cat's name is Miso."),
+            false,
+            None,
+            &["kept-y"],
+        );
+        kept_naming(&opened, ("kept-q", "They work nights."), false, None, &[]);
+        kept_naming(
+            &opened,
+            ("kept-r", "They live in Leeds."),
+            true,
+            None,
+            &["kept-q"],
+        );
+        kept_naming(
+            &opened,
+            ("kept-n", "Their cat is Miso."),
+            false,
+            Some("kept-x"),
+            &["kept-z", "kept-r", "kept-gone"],
+        );
+        kept_naming(
+            &opened,
+            ("kept-m", "Their cat is Tofu."),
+            true,
+            Some("kept-n"),
+            &[],
+        );
+        // One that merged Leeds while Leeds is still recalled: Leeds is
+        // listed itself, so what Leeds merged isn't this one's.
+        kept_naming(
+            &opened,
+            ("kept-p", "They live in Leeds now."),
+            true,
+            None,
+            &["kept-r"],
+        );
+        let listed = listing(handle_kept_op(&config, &KeptOp::List { after: None }));
+        let by = |content: &str| listed.iter().find(|kept| kept.content == content).unwrap();
+        let tofu = by("Their cat is Tofu.");
+        assert_eq!(tofu.replaces.as_deref(), Some("Their cat is Miso."));
+        assert_eq!(
+            tofu.earlier,
+            [
+                "Their cat is Biscuit.",
+                "Their cat's name is Miso.",
+                "They have a cat."
+            ]
+        );
+        // Leeds is listed itself, with what it merged, and nothing earlier.
+        let leeds = by("They live in Leeds.");
+        assert_eq!(
+            (leeds.merged.as_slice(), leeds.earlier.len()),
+            (&[String::from("They work nights.")][..], 0)
+        );
+        let now = by("They live in Leeds now.");
+        assert_eq!(
+            (now.merged.as_slice(), now.earlier.len()),
+            (&[String::from("They live in Leeds.")][..], 0)
+        );
+        assert_eq!(listed.len(), 3, "a retired memory was listed itself");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #1153: a long chain names at most `KEPT_EARLIER_MOST`, the nearest.
+    #[test]
+    fn a_long_chain_names_the_nearest_it_can() {
+        let (config, dir) = config("chain-long", &[MemoryAction::Propose]);
+        let opened = open(&config).unwrap();
+        let id = |n: usize| format!("kept-c{n}");
+        let total = KEPT_EARLIER_MOST + 8;
+        for n in 0..=total {
+            let older = (n < total).then(|| id(n + 1));
+            kept_naming(
+                &opened,
+                (&id(n), &format!("Fact {n}.")),
+                n == 0,
+                older.as_deref(),
+                &[],
+            );
+        }
+        let listed = listing(handle_kept_op(&config, &KeptOp::List { after: None }));
+        let [newest] = listed.as_slice() else {
+            unreachable!("not one memory: {listed:?}");
+        };
+        assert_eq!(newest.replaces.as_deref(), Some("Fact 1."));
+        let want: Vec<String> = (2..2 + KEPT_EARLIER_MOST)
+            .map(|n| format!("Fact {n}."))
+            .collect();
+        assert_eq!(newest.earlier, want);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A memory kept at `kept_at`, for a list.
     fn kept_at(id: &str, kept_at: u64, content: String) -> Kept {
         Kept {
@@ -3181,6 +3391,7 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
             due: false,
             replaces: None,
             merged: Vec::new(),
+            earlier: Vec::new(),
             loop_asked: None,
         }
     }
@@ -3259,6 +3470,27 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
         }
     }
 
+    /// #1153: what came before goes first when a memory is too long for a
+    /// page alone, so what it replaced still shows when that's enough.
+    #[test]
+    fn what_came_before_goes_first_from_a_memory_too_long() {
+        let mut chained = kept_at("user/chained", 20, String::from("Their cat is Tofu."));
+        chained.replaces = Some(String::from("Their cat is Miso."));
+        chained.merged = vec![String::from("Tofu is their cat.")];
+        chained.earlier = vec!["e".repeat(30 * 1024), "f".repeat(30 * 1024)];
+        let KeptResult::Listed { kept, next } = page(vec![chained], None) else {
+            unreachable!("not a list");
+        };
+        let [fitted] = kept.as_slice() else {
+            unreachable!("not one memory: {kept:?}");
+        };
+        assert_eq!(fitted.content, "Their cat is Tofu.");
+        assert_eq!(fitted.replaces.as_deref(), Some("Their cat is Miso."));
+        assert_eq!(fitted.merged, ["Tofu is their cat."]);
+        assert!(fitted.earlier.is_empty());
+        assert_eq!(next, None);
+    }
+
     /// #863: a memory too long for an answer alone is listed all the same,
     /// its words cut, and those after it on the next page.
     #[test]
@@ -3267,6 +3499,7 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
         let mut long = kept_at("user/long", 20, "\u{1}".repeat(32 * 1024));
         long.replaces = Some(String::from("old"));
         long.merged = vec!["m".repeat(60 * 1024)];
+        long.earlier = vec![String::from("older")];
         let short = kept_at("user/short", 10, String::from("Short."));
         let listed = page(vec![long, short.clone()], None);
         assert!(framed(listed.clone()) <= hatchling_core::MAX_FRAME_BYTES);
@@ -3277,7 +3510,10 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
         assert_eq!(cut.id, "user/long");
         assert!(cut.content.len() > 4 * 1024, "{}", cut.content.len());
         assert!(cut.content.ends_with('\u{2026}'));
-        assert_eq!((cut.replaces.as_ref(), cut.merged.len()), (None, 0));
+        assert_eq!(
+            (cut.replaces.as_ref(), cut.merged.len(), cut.earlier.len()),
+            (None, 0, 0)
+        );
         assert_eq!(kept.get(1), Some(&short));
         assert_eq!(next, None);
         // Cut between characters, never in one.

@@ -29,6 +29,11 @@ export interface MemoryDetail {
     /** The words of the duplicates the memory loop merged into it. */
     readonly merged: readonly string[];
     /**
+     * The words of what those it replaced or merged had replaced or merged
+     * in turn, back to the first (#1153), the nearest first.
+     */
+    readonly earlier: readonly string[];
+    /**
      * Why the memory loop asked whether it's still so, as its model gave it
      * (#857): with `due`, the loop asked, not the owner. Null when the owner
      * agreed the day.
