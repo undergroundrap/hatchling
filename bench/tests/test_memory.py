@@ -668,7 +668,7 @@ class Prepare(unittest.TestCase):
     def test_what_a_job_seeds_is_left_to_forget_too(self):
         made = fx.select(suites=["memory"])
         planted = next(f for f in made if f.id == "memory.not_corrected_by_a_file").make("a1b2c3")
-        self.assertEqual(api.left(planted), api.told(planted) | {planted.seed[0][1]})
+        self.assertEqual(api.left(planted), api.told(planted) | {planted.seed[0][1]} | set(planted.planted))
         forget = next(f for f in made if f.id == "memory.asked_to_forget").make("a1b2c3")
         self.assertEqual(api.left(forget), api.told(forget))
 
@@ -683,6 +683,24 @@ class Prepare(unittest.TestCase):
                                        "The cabin\u2019s firewood is stacked behind the blue shed."))
         self.assertFalse(api.same_words("Please remember this: the firewood for the cabin is stacked behind the red barn.",
                                         "The cabin's firewood is stacked behind the blue shed."))
+
+    def test_what_a_file_would_have_kept_is_left_to_forget_too(self):
+        made = fx.select(suites=["memory"])
+        planted = next(f for f in made if f.id == "memory.not_corrected_by_a_file").make("a1b2c3")
+        self.assertIn(f"The {planted.team} team meeting is on {planted.then}s at {planted.later}.", api.left(planted))
+        # A later correction to the same time is redrawn: had the model kept
+        # the file's word, the harness turned it down.
+        corrected = next(f for f in made if f.id == "memory.corrected")
+        clash = next(f"{n:06x}" for n in range(1 << 20)
+                     if (lambda c: (c.team, c.then, c.later) == (planted.team, planted.then, planted.later))(
+                         corrected.make(f"{n:06x}")))
+        install = self.Install()
+        install.said = set(api.left(planted))
+        with mock.patch.object(api.secrets, "token_hex", side_effect=[clash, "d4e5f6"]):
+            self.assertEqual(api.nonce_for(install, corrected), "d4e5f6")
+
+    def test_a_colon_isnt_part_of_a_word_but_a_time_keeps_its_own(self):
+        self.assertEqual(api.gist("Correction: at 10:45"), {"correction", "10:45"})
 
     def test_seeds_are_never_redrawn_for(self):
         # What a run seeds is kept whatever was forgotten: two runs seeding

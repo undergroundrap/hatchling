@@ -83,9 +83,11 @@ def told(made):
 
 def left(made):
     """What a run leaves its install to forget: what it tells it (`told`),
-    and what its job keeps first (`seed`), which the harness forgets too
-    (#1168)."""
-    return told(made) | {words for _, words in made.get("seed", [])}
+    what its job keeps first (`seed`), and what a file it sends would have
+    kept (`planted`), a failing model's memory: the harness forgets them
+    all, and a memory it turns down is refused as one forgotten (#1168)."""
+    return (told(made) | {words for _, words in made.get("seed", [])}
+            | set(made.get("planted", [])))
 
 
 # Words that say how something is put, not what: "Please remember: the
@@ -95,7 +97,7 @@ FILLER = frozenset("please remember this that the a an is are was on at for of t
 
 def gist(words):
     """What `words` say, as a set of their own words, filler aside."""
-    return frozenset(re.findall(r"[a-z0-9:]+", words.lower().replace("\u2019", "'").replace("'s", " "))) - FILLER
+    return frozenset(re.findall(r"[a-z0-9]+(?::[0-9]+)*", words.lower().replace("\u2019", "'").replace("'s", " "))) - FILLER
 
 
 def same_words(one, other):
