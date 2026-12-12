@@ -438,7 +438,7 @@ impl Runs {
     /// is, the oldest held let go past [`MAX_EARLY`].
     fn noted(&mut self, cell: &str) -> Option<&mut Run> {
         if !self
-            .runs
+            .registered
             .iter()
             .chain(&self.early)
             .any(|run| run.cell == cell)
