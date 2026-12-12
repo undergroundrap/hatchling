@@ -648,6 +648,13 @@ fn what_a_skills_description_says_waits_in_the_loop() {
         Verdict::Apply,
         "none held"
     );
+    // A reason the owner didn't say, beside one held, may be its words
+    // reworded, though it says nothing the description does.
+    assert_eq!(
+        verdict(&with_reason("It helps with walks."), &beside),
+        Verdict::Wait(Waits::ReadFromOutside),
+        "beside one held"
+    );
     let on_ci = [String::from("ci: The build runs on CI, always.")];
     assert_eq!(
         verdict(

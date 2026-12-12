@@ -1020,6 +1020,12 @@ fn answer_with<D: Delivery>(delivery: &D, answer: &str) -> Step {
     }
 }
 
+/// Whether a conversation going on after a restart counts as told of a
+/// skill (WO-069): a description is held, or what's held couldn't be read.
+fn resumes_told(held: Option<&[String]>) -> bool {
+    held.is_none_or(|held| !held.is_empty())
+}
+
 /// The chat loop: forever, with the real launcher and the hub's own
 /// delivery, resting [`CHAT_POLL`] whenever there is nothing to do.
 pub fn chat_forever<'scope, 'env>(
@@ -1053,8 +1059,7 @@ pub fn chat_forever<'scope, 'env>(
     ));
     // A conversation going on may hold answers that reword a description
     // held, or one that couldn't be read (WO-069).
-    let skills_told =
-        crate::conversation_taint::held_described().is_none_or(|held| !held.is_empty());
+    let skills_told = resumes_told(crate::conversation_taint::held_described().as_deref());
     let keeps = store.map(|store| SealedConversation::new(store, hub));
     let mut chat = Chat::resuming(grants, hub.conversation(), kept, keeps)
         .tainted(tainted)
@@ -2817,6 +2822,16 @@ mod tests {
             chat.step(|| None, 13, &third, &answers, now),
             Step::Answered
         );
+        // A run told of none leaves its conversation untold.
+        let after = run("run-wo069-after-third");
+        chat.step(said("and now?", 13), 13, &after, &answers, now);
+        assert!(!crate::conversation_taint::told_of_a_skill(
+            "run-wo069-after-third"
+        ));
+        assert_eq!(
+            chat.step(|| None, 13, &after, &answers, now),
+            Step::Answered
+        );
         // Going on after a restart, it counts as told.
         let mut resumed =
             Chat::resuming(vec![send_local()], 14, Conversation::default(), ()).skills_told(true);
@@ -2825,6 +2840,17 @@ mod tests {
         assert!(crate::conversation_taint::told_of_a_skill(
             "run-wo069-fourth"
         ));
+    }
+
+    /// WO-069: going on after a restart, a conversation counts as told of
+    /// a skill when a description is held, or what's held is unreadable.
+    #[test]
+    fn a_conversation_resumes_told_when_a_description_is_held() {
+        assert!(resumes_told(None));
+        assert!(!resumes_told(Some(&[])));
+        assert!(resumes_told(Some(&[String::from(
+            "notes@1: Use for notes."
+        )])));
     }
 
     /// WO-057: a run that failed after reading taints its conversation too,

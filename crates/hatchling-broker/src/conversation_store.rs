@@ -1077,6 +1077,13 @@ mod tests {
         assert_eq!(store.described().unwrap(), fewer, "no part left over");
         assert!(store.describe(&[String::from("one\u{1e}two")]).is_err());
         assert_eq!(store.described().unwrap(), fewer);
+        // The chat's store says whether they're kept.
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let sealed = SealedConversation::new(ConversationStore::of(&config, &key).unwrap(), &hub);
+        assert!(Keeps::describe(&sealed, &held));
+        assert_eq!(store.described().unwrap(), held);
+        assert!(!Keeps::describe(&sealed, &[String::from("one\u{1e}two")]));
+        assert_eq!(store.described().unwrap(), held);
     }
 
     #[test]

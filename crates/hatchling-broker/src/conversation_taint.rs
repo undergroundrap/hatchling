@@ -1124,6 +1124,11 @@ mod tests {
         let long = "a".repeat(400);
         let mut at = 0;
         loop {
+            // Each line is longer than `long`, so the bound comes first.
+            assert!(
+                at <= MAX_DESCRIBED_BYTES / long.len(),
+                "past the bound, one more is held"
+            );
             let cell = format!("cell-{at}");
             runs.began(&cell, false, false);
             runs.listed(&cell, &listing(vec![skill(&format!("s{at}"), &long)], 0));
@@ -1149,6 +1154,49 @@ mod tests {
         assert!(!runs.clean("cell-again"), "one more isn't held");
         runs.listed("cell-again", &listing(vec![skill("s0", &long)], 0));
         assert!(!runs.clean("cell-again"), "told again what's held");
+    }
+
+    /// WO-069: the bounds hold to the byte. A line of `MAX_DESCRIBED_ONE`
+    /// is held, and one longer isn't; lines held to `MAX_DESCRIBED_BYTES`,
+    /// each with the one between, are, and one byte past it isn't.
+    #[test]
+    fn the_bounds_hold_to_the_byte() {
+        let mut one = Described {
+            texts: Vec::new(),
+            known: true,
+        };
+        assert!(!one.hold("b".repeat(MAX_DESCRIBED_ONE + 1)));
+        assert!(one.hold("a".repeat(MAX_DESCRIBED_ONE)));
+        assert!(one.hold("a".repeat(MAX_DESCRIBED_ONE)), "held already");
+        let mut all = Described {
+            texts: Vec::new(),
+            known: true,
+        };
+        let line = |at: usize, len: usize| format!("{at:04}{}", "c".repeat(len - 4));
+        let lines = MAX_DESCRIBED_BYTES / MAX_DESCRIBED_ONE;
+        for at in 0..lines - 1 {
+            assert!(all.hold(line(at, MAX_DESCRIBED_ONE - 1)), "{at}");
+        }
+        // One byte past, with the one between: not held.
+        assert!(!all.hold(line(lines, MAX_DESCRIBED_ONE)));
+        // To the byte: held.
+        assert!(all.hold(line(lines - 1, MAX_DESCRIBED_ONE - 1)));
+        assert_eq!(
+            all.texts.iter().map(|text| text.len() + 1).sum::<usize>(),
+            MAX_DESCRIBED_BYTES
+        );
+        assert!(!all.hold(String::from("d")));
+        assert!(all.hold(line(0, MAX_DESCRIBED_ONE - 1)), "held already");
+    }
+
+    /// WO-069: what the broker kept is held for its own runs, beside what
+    /// they were told.
+    #[test]
+    fn what_the_broker_kept_is_held_for_its_runs() {
+        let kept = String::from("wo069-kept@1: Quillfeather marmalade jars.");
+        hold_described(Some(vec![kept.clone()]));
+        assert!(held_described().unwrap_or_default().contains(&kept));
+        assert!(from_description("Quillfeather marmalade jars."));
     }
 
     /// WO-069: with what the broker kept unread, nothing is held, and a
