@@ -1013,9 +1013,7 @@ pub(crate) fn keep_as(
     let now_secs = u64::try_from(now).unwrap_or(0);
     // One correction at a time (#1146): a naming one takes back can't be
     // one another relies on.
-    let _correcting = CORRECTING
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _correcting = correcting();
     // Approved while the same words were kept some other way: one copy.
     // What they correct is retired too, once the memory that says them
     // names it (#802, #1146): the outdated one isn't recalled beside it.
@@ -1170,20 +1168,27 @@ fn retire(
 
 /// The memories `item` names as what it replaced or merged, and what those
 /// named in turn, and so on back, as far as each is retired: the ids of a
-/// memory's history, each once. One still recalled is the owner's own, so
-/// the walk stops there.
+/// memory's history, each once, and the retired memories among them. One
+/// still recalled is the owner's own, so the walk stops there.
 ///
 /// # Errors
 ///
 /// When the store can't be read.
-pub(crate) fn history_of(
+fn history_of(
     store: &MemoryStore,
     principal: &MemoryPrincipal,
     item: &hatchling_memory::MemoryItem,
     now: u64,
-) -> Result<std::collections::BTreeSet<String>, hatchling_memory::Error> {
+) -> Result<
+    (
+        std::collections::BTreeSet<String>,
+        Vec<hatchling_memory::MemoryItem>,
+    ),
+    hatchling_memory::Error,
+> {
     let mut named = std::collections::BTreeSet::new();
     let mut next = std::collections::VecDeque::new();
+    let mut retired = Vec::new();
     name_onward(item, &mut named, &mut next);
     while let Some(old) = next.pop_front() {
         let older = store.recall(principal, &MemoryScope::User, &old, now)?;
@@ -1191,9 +1196,10 @@ pub(crate) fn history_of(
             older.filter(|older| !older.tags.iter().any(|tag| tag.as_str() == RECALL_TAG))
         {
             name_onward(&older, &mut named, &mut next);
+            retired.push(older);
         }
     }
-    Ok(named)
+    Ok((named, retired))
 }
 
 /// Adds what `item`'s record names as replaced or merged to `named`, by
@@ -1226,8 +1232,8 @@ fn name_onward(
 ///
 /// The caller holds the forget lock
 /// ([`crate::memory_forget::forgetting`]), so no forget or restore lands
-/// while this reads. The retired are read first: one retired since was
-/// named by a kept memory before it was, so the kept are read after.
+/// while this reads; this holds [`CORRECTING`] after it, so no correction
+/// or merge names or retires one meanwhile.
 ///
 /// # Errors
 ///
@@ -1239,6 +1245,7 @@ pub(crate) fn let_go_of_retired(
     principal: &MemoryPrincipal,
     now: u64,
 ) -> Result<Vec<hatchling_memory::MemoryItem>, hatchling_memory::Error> {
+    let _correcting = correcting();
     let superseded = SUPERSEDED_TAG.parse::<Tag>()?;
     let retired = store.recall_by_tag(principal, &MemoryScope::User, &superseded, now)?;
     if retired.is_empty() {
@@ -1249,11 +1256,11 @@ pub(crate) fn let_go_of_retired(
     let project = MemoryScope::Project(format!("uid-{}", principal.peer_uid).parse()?);
     for scope in [MemoryScope::User, project] {
         for kept in store.recall_by_tag(principal, &scope, &recall, now)? {
-            named.extend(history_of(store, principal, &kept, now)?);
+            named.extend(history_of(store, principal, &kept, now)?.0);
         }
     }
     for forgotten in crate::memory_sealed::forgotten(root, now)? {
-        named.extend(history_of(store, principal, &forgotten.item, now)?);
+        named.extend(history_of(store, principal, &forgotten.item, now)?.0);
     }
     let mut let_go = Vec::new();
     for item in retired {
@@ -1282,8 +1289,17 @@ pub(crate) fn let_go_of_retired_logged(
 }
 
 /// Held while a correction is kept (#1146): its naming, retiring and
-/// taking back can't cross another's.
+/// taking back can't cross another's. A merge holds it too, and so does
+/// letting go of what's retired, so nothing is named or retired while
+/// that reads.
 static CORRECTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Holds [`CORRECTING`] until dropped.
+pub(crate) fn correcting() -> std::sync::MutexGuard<'static, ()> {
+    CORRECTING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 /// What [`rename`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1493,6 +1509,21 @@ fn forget_for_good(
     let _forgetting = crate::memory_forget::forgetting();
     // What it said, so its words are refused once it's gone (#803).
     let read = store.recall(principal, &scope, &id, now);
+    // What it replaced, back to the first, read before anything goes: its
+    // words are refused with its own, so none is let go unrefused.
+    let replaced = match read
+        .as_ref()
+        .ok()
+        .and_then(Option::as_ref)
+        .map(|item| history_of(store, principal, item, now))
+        .transpose()
+    {
+        Ok(replaced) => replaced.map(|(_, retired)| retired).unwrap_or_default(),
+        Err(error) => {
+            tracing::error!(%error, "what a memory forgotten for good replaced couldn't be read");
+            return KeptResult::Failed;
+        }
+    };
     // For good, as the page says: a copy kept to be restored, from an
     // agent's forget cut short, goes with it, unless it's known to be
     // gone already: one that can't be read may be removed still.
@@ -1507,17 +1538,6 @@ fn forget_for_good(
         return KeptResult::Failed;
     }
     let said = read.ok().flatten();
-    // What it replaced, gone with it and refused as it is.
-    let history = said
-        .as_ref()
-        .and_then(|item| {
-            history_of(store, principal, item, now)
-                .inspect_err(|error| {
-                    tracing::error!(%error, "what a memory forgotten for good replaced couldn't be read");
-                })
-                .ok()
-        })
-        .unwrap_or_default();
     match store.remove(principal, &scope, &id) {
         Ok(true) => {
             let owners = config.scheduler.owners();
@@ -1527,13 +1547,10 @@ fn forget_for_good(
             if scope == MemoryScope::User {
                 crate::memory_forget::turned_logged(&config.memory.root, &id);
             }
-            let let_go = let_go_of_retired_logged(&config.memory.root, store, principal, now);
-            for gone in let_go
-                .iter()
-                .filter(|gone| history.contains(gone.id.as_str()))
-            {
-                crate::memory_refused::refuse_logged(&owners, &gone.content);
+            for old in &replaced {
+                crate::memory_refused::refuse_logged(&owners, &old.content);
             }
+            let_go_of_retired_logged(&config.memory.root, store, principal, now);
             KeptResult::Forgotten
         }
         Ok(false) => KeptResult::NotFound,

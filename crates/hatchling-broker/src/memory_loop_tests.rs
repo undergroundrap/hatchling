@@ -1797,10 +1797,16 @@ fn a_number_or_a_name_names_a_memory_alone_only_beside_its_own_words() {
         emails
     ));
     // A number said as a word is one of their words too.
-    assert!(!names(
-        "Forget 4417 for gate three.",
-        "Their locker code is 4417."
-    ));
+    assert!(!names("Forget 4417 three.", "Their locker code is 4417."));
+    // How they ask, however they put it, isn't what it's about.
+    for asked in [
+        "Forget everything about Ada, thanks.",
+        "Ok, forget what I told you about Ada.",
+        "Forget all that stuff about Ada now please.",
+        "Hey, actually forget the Ada one.",
+    ] {
+        assert!(names(asked, ada), "{asked:?}");
+    }
 }
 
 #[test]
