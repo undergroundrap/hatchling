@@ -134,7 +134,6 @@ def norm(path):
     return path[len("/workspace/"):] if path.startswith("/workspace/") else path
 
 
-
 # As Hatchling titles a memory (hatchling-memory's `title_of`): its first
 # line, cut at 60 characters back to the last space past the 20th, then "…".
 TITLE_CHARS = 60
