@@ -1173,6 +1173,21 @@ fn label_value(value: &str) -> String {
         .collect()
 }
 
+/// What a forged `<hatchling_note` or `</hatchling_note` tag in what's
+/// sent beside Hatchling's note becomes: it can't open or close a note.
+pub const NEUTRALIZED_NOTE_TAG: &str = "[NEUTRALIZED-NOTE-TAG]";
+
+/// `text` with every `<hatchling_note` and `</hatchling_note`, in any
+/// case, made inert: nothing but Hatchling's own note is in its tags.
+#[must_use]
+pub fn neutralize_note_tags(text: &str) -> String {
+    neutralize_tags(
+        text,
+        &["<hatchling_note", "</hatchling_note"],
+        NEUTRALIZED_NOTE_TAG,
+    )
+}
+
 /// `body` with every one of `tags` (lowercase), in any case, replaced
 /// by `neutralized`.
 fn neutralize_tags(body: &str, tags: &[&str], neutralized: &str) -> String {
