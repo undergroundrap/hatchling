@@ -56,15 +56,27 @@ pub fn run_secret(config: &Config, args: impl IntoIterator<Item = String>) -> Re
         .map_err(|err| refused(format!("cannot write the report: {err}")))
 }
 
-/// What `secret add` says while a command re-seals the vault.
-const RESEALING: &str = "the vault is being re-sealed under a new key (rekey-vault, migrate-vault or a guided setup): run this again once it's done; nothing was added";
+/// What `secret add` says while a command re-seals, restores or resets
+/// the vault.
+const RESEALING: &str = "the vault is being re-sealed, restored or reset (rekey-vault, migrate-vault, a guided setup, restore or reset): run this again once it's done; nothing was added";
+
+/// Whether the vault's directory is at `root`, made as the vault makes it
+/// when it isn't and the directory above it is: so `secret add` and a
+/// command that re-seals lock the same directory even on a host with no
+/// vault yet. A vault that can't be made is left to its opener to say so.
+pub(crate) fn vault_dir(root: &Path) -> bool {
+    if root.parent().is_some_and(Path::is_dir) {
+        let _ = hatchling_vault::Vault::open(root);
+    }
+    std::fs::symlink_metadata(root).is_ok_and(|meta| meta.is_dir())
+}
 
 /// Holds the vault at `root` as one that writes it, until dropped: a
 /// command that re-seals it ([`crate::backup::alone_to_reseal`]) is refused
-/// meanwhile, and one re-sealing it refuses this. With no vault yet,
-/// there's nothing to hold.
+/// meanwhile, and one re-sealing it refuses this. With no vault there, and
+/// none made, there's nothing to hold.
 fn writing(root: &Path) -> Result<Option<hatchling_sys::HeldLock>, Error> {
-    if !std::fs::symlink_metadata(root).is_ok_and(|meta| meta.is_dir()) {
+    if !vault_dir(root) {
         return Ok(None);
     }
     match hatchling_sys::hold_dir(root) {
@@ -495,6 +507,7 @@ mod tests {
             .parse()
             .unwrap();
         let add = || run_secret(&config, [String::from("add"), String::from("search-brave")]);
+        let next_key = root.with_file_name("next.key");
         let resealing = hatchling_sys::claim_dir(&root).unwrap();
         let said = add().unwrap_err();
         assert!(
@@ -502,19 +515,30 @@ mod tests {
             "{said:?}"
         );
         drop(resealing);
+        // With no vault yet, adding makes it, as opening it would, and holds
+        // it all the same.
+        std::fs::remove_dir(&root).unwrap();
         let adding = writing(&root).unwrap();
-        assert!(adding.is_some());
+        assert!(adding.is_some() && root.is_dir());
         for reseal in [
             crate::backup::alone_to_reseal(&config).map(drop),
             crate::backup::alone_once_stopped(&config).map(drop),
             crate::vault_ops::run_migrate_vault(&config),
+            crate::vault_ops::run_rekey_vault(&config, Some(next_key.as_path())),
         ] {
             let said = reseal.unwrap_err().to_string();
             assert!(said.contains("secret add"), "{said}");
         }
         drop(adding);
-        drop(crate::backup::alone_to_reseal(&config).unwrap());
-        assert!(writing(&root.with_file_name("none")).unwrap().is_none());
+        // A re-seal makes it too, with none there.
+        std::fs::remove_dir(&root).unwrap();
+        let alone = crate::backup::alone_to_reseal(&config).unwrap();
+        assert!(root.is_dir());
+        assert!(matches!(add().unwrap_err(), Error::Secret { reason } if reason == RESEALING));
+        drop(alone);
+        // Where no vault can be made, there's nothing to hold.
+        let nowhere = root.with_file_name("missing").join("vault");
+        assert!(writing(&nowhere).unwrap().is_none() && !nowhere.exists());
         let _ = std::fs::remove_dir_all(root.parent().unwrap());
     }
 

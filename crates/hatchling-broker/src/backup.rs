@@ -553,13 +553,13 @@ const STILL_HOLDS_KEY: &str = "a broker is still running here, one the service d
 /// (#1157): it stops nothing itself, as it isn't the service's to stop.
 const RUNNING: &str = "Hatchling is running, or another command is changing its stores: stop it (sudo systemctl stop hatchling, or Ctrl-C where you started it), run this again, then start it. Nothing was changed";
 
-/// What a command that re-seals the stores says while `secret add` holds
-/// the vault: it waits at its prompt, and would seal the secret under the
-/// key the command is replacing.
+/// What a command that re-seals, restores or resets the stores says while
+/// `secret add` holds the vault: it waits at its prompt, and would seal the
+/// secret under the key the command is replacing.
 const ADDING: &str = "A secret is being added to the vault (hatchling-broker secret add, waiting for it): finish it or press Ctrl-C there, then run this again. Nothing was changed";
 
 /// The locks a command that re-seals the stores holds, until it's dropped.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct Alone {
     _held: Vec<hatchling_sys::HeldLock>,
 }
@@ -583,7 +583,7 @@ impl Alone {
 ///
 /// A broker serving, a secret being added, or a lock that can't be taken.
 pub(crate) fn alone_to_reseal(config: &Config) -> Result<Alone, Error> {
-    alone(config, RUNNING)
+    alone(config, RUNNING, Making::Vault)
 }
 
 /// [`alone_to_reseal`] once the service is stopped for a guided setup:
@@ -593,29 +593,52 @@ pub(crate) fn alone_to_reseal(config: &Config) -> Result<Alone, Error> {
 ///
 /// A broker serving, a secret being added, or a lock that can't be taken.
 pub(crate) fn alone_once_stopped(config: &Config) -> Result<Alone, Error> {
-    alone(config, STILL_SERVING)
+    alone(config, STILL_SERVING, Making::Vault)
+}
+
+/// Whether claiming the vault makes its directory when it isn't there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Making {
+    /// Made, as `secret add` makes it: a re-seal and a `secret add`
+    /// begun on a host with no vault yet still lock the same directory.
+    Vault,
+    /// Not: a restore or a reset puts the stores in place itself.
+    Nothing,
 }
 
 /// The serving lock, refused in the words `said`, then the vault to itself.
-fn alone(config: &Config, said: &str) -> Result<Alone, Error> {
+fn alone(config: &Config, said: &str, making: Making) -> Result<Alone, Error> {
     let serving = hold_serving(config, said)?;
-    let vault = vault_alone(&config.vault.root)?;
+    let vault = vault_alone(&config.vault.root, making)?;
     Ok(Alone::holding([serving, vault]))
 }
 
 /// Claims the vault's directory at `root` until dropped: `secret add` holds
 /// it while it adds a secret ([`crate::secret_ops`]), so one adding is
-/// refused, and none can start meanwhile. With no vault yet, there's
-/// nothing to claim.
-fn vault_alone(root: &Path) -> Result<Option<hatchling_sys::HeldLock>, Error> {
-    if !fs::symlink_metadata(root).is_ok_and(|meta| meta.is_dir()) {
+/// refused, and none can start meanwhile. With no vault there, and none
+/// made, there's nothing to claim.
+fn vault_alone(root: &Path, making: Making) -> Result<Option<hatchling_sys::HeldLock>, Error> {
+    let there = match making {
+        Making::Vault => crate::secret_ops::vault_dir(root),
+        Making::Nothing => fs::symlink_metadata(root).is_ok_and(|meta| meta.is_dir()),
+    };
+    if !there {
         return Ok(None);
     }
-    hatchling_sys::claim_dir(root)
-        .map(Some)
-        .ok_or_else(|| Error::Usage {
-            reason: ADDING.to_owned(),
-        })
+    hatchling_sys::claim_dir(root).map(Some).ok_or_else(|| {
+        if hatchling_sys::flock_holders(root).is_empty() {
+            Error::Usage {
+                reason: format!(
+                    "the vault's directory {} can't be claimed: check it's a directory this user can open. Nothing was changed",
+                    root.display()
+                ),
+            }
+        } else {
+            Error::Usage {
+                reason: ADDING.to_owned(),
+            }
+        }
+    })
 }
 
 /// Holds the serving lock for `config`'s socket until the result is
@@ -821,7 +844,7 @@ pub fn run_restore(config: &Config, from: &Path) -> Result<(), Error> {
     let (key, staged_ring) =
         open_for_restore(config, &keyring_config, &ring_bytes, &mut ask, &mut devices)?;
     let room = crate::room_disk::here()?;
-    let alone = stopped_alone(service, || hold_serving(config, STILL_SERVING))?;
+    let alone = stopped_alone(service, || alone(config, STILL_SERVING, Making::Nothing))?;
     let restored = (|| {
         let staging = config.vault.root.with_extension("restoring");
         fresh_staging(&staging)?;
@@ -994,7 +1017,7 @@ pub fn run_reset(config: &Config, args: &[String]) -> Result<(), Error> {
         Some(opened(config, &keyring, &mut ask, &mut devices)?)
     };
     let room = crate::room_disk::here()?;
-    let alone = stopped_alone(service, || hold_serving(config, STILL_SERVING))?;
+    let alone = stopped_alone(service, || alone(config, STILL_SERVING, Making::Nothing))?;
     let done = (|| {
         if let Some(key) = &key {
             let made = make_backup(config, key, None)?;
