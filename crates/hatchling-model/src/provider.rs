@@ -1468,7 +1468,8 @@ B."}),
         let lower = content.to_ascii_lowercase();
         assert_eq!(lower.matches("<hatchling_note").count(), 1);
         assert_eq!(lower.matches("</hatchling_note").count(), 1);
-        assert!(content.starts_with(&format!("<hatchling_note>\n{note}\n</hatchling_note>\n\n")));
+        let opened = format!("<hatchling_note>\n{note}\n</hatchling_note>\n\n");
+        assert!(content.starts_with(&opened));
         assert_eq!(
             content
                 .matches(hatchling_prompt::NEUTRALIZED_NOTE_TAG)
