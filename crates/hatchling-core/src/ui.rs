@@ -172,7 +172,7 @@ pub use surfaces::{
 /// `description`.
 /// 43: what a chain of corrections and merges retired before (#1153):
 /// `Kept`'s `earlier`.
-pub const UI_SCHEMA_VERSION: u16 = 43;
+pub const UI_SCHEMA_VERSION: u16 = 44;
 
 /// The incompatibility sentence when the frontend is newer than the
 /// backend. `{frontend}` and `{backend}` are replaced by the versions.
@@ -3461,7 +3461,7 @@ mod tests {
                 &expected,
             );
         }
-        assert_eq!(UI_SCHEMA_VERSION, 43);
+        assert_eq!(UI_SCHEMA_VERSION, 44);
     }
 
     /// A batch card's items on the wire (WO-055, v15): each memory's fields
@@ -3816,6 +3816,7 @@ mod tests {
                 SubagentEvent::RunSummary {
                     cell_id: String::from("run-1"),
                     chat: true,
+                    skills: Vec::new(),
                     tools: Vec::new(),
                     model_calls: 1,
                     model_calls_refused: 1,

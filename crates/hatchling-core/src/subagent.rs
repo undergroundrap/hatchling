@@ -396,6 +396,11 @@ pub enum SubagentEvent {
         chat: bool,
         /// Each tool it used, in the order first used.
         tools: Vec<ToolTally>,
+        /// The skills it was told of as the owner enabled them, by name
+        /// (v44, WO-069), in the order told, at most 64: never what their
+        /// descriptions say. Empty when it was told of none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        skills: Vec<String>,
         /// Why uses were refused or failed, in the broker's own words
         /// (v20, #834): each reason once per tool, at most
         /// [`MAX_REFUSALS`], never what a call carried. Empty when the
@@ -721,6 +726,7 @@ mod tests {
         let summary = SubagentEvent::RunSummary {
             cell_id: String::from("run-1"),
             chat: true,
+            skills: Vec::new(),
             tools: Vec::new(),
             model_calls: 1,
             model_calls_refused: 0,
@@ -780,6 +786,7 @@ mod tests {
         let summary = |thinking_off| SubagentEvent::RunSummary {
             cell_id: String::from("run-1"),
             chat: true,
+            skills: Vec::new(),
             tools: Vec::new(),
             model_calls: 3,
             model_calls_refused: 0,
@@ -815,6 +822,7 @@ mod tests {
         let summary = SubagentEvent::RunSummary {
             cell_id: String::from("run-1"),
             chat: true,
+            skills: Vec::new(),
             tools: vec![ToolTally {
                 tool: ToolUse::MemoryPropose,
                 done: 0,
@@ -1016,6 +1024,7 @@ mod tests {
         let summary = event(SubagentEvent::RunSummary {
             cell_id: String::from("run-2"),
             chat: true,
+            skills: Vec::new(),
             tools: Vec::new(),
             model_calls: 1,
             model_calls_refused: 0,
@@ -1105,6 +1114,7 @@ mod tests {
                 event(SubagentEvent::RunSummary {
                     cell_id: String::from("run-1"),
                     chat: true,
+                    skills: Vec::new(),
                     tools: vec![ToolTally {
                         tool: ToolUse::GoalsRead,
                         done: 1,

@@ -31,9 +31,22 @@ shows the skill and asks you to type yes) and `skills disable <name>` do
 the same. A skill changed since you
 enabled it, by an update or anything else, stops and waits for you again.
 
-**While a skill is enabled, memories wait for you.** Its description
-reaches every chat, and it's its signer's words, so Hatchling doesn't keep
-what the agent asks to remember until you approve it on the Memory page.
+**A skill's description can't write your memory.** Every chat is told of
+the skills you enabled, each with its name, version and description: its
+signer's words, not yours. Hatchling holds exactly what each said, and a
+memory that repeats one, in its words, its reasons or when it applies,
+waits for you on the Memory page, with the chat saying why. It holds
+them after a restart and after you disable the skill. What you tell the
+agent yourself is still kept at once; in a conversation told of a skill,
+the agent's reasons for keeping it must be your words too, or it waits.
+Reading a skill's playbook, or running it, is reading from outside, and
+memories from that conversation wait for you.
+
+What's held is never let go, so a description can't be dropped and then
+repeated. Hatchling holds up to 64 KiB of them, each skill's at most
+1 KiB: a skill past either, a new one or a new version, is treated as
+reading from outside, so memories from a conversation told of it wait
+for you, as they did before Hatchling held descriptions.
 
 They're installed in `/usr/local/share/hatchling/skills`, and the
 maintainer's public key in `/etc/hatchling/skill-trust-roots`. An update

@@ -161,7 +161,13 @@ fn list(set: &SkillSet, cell_id: &CellId) -> SkillResult {
     loop {
         let reply = SkillResult::Listed { skills, more };
         if skills_fit(&reply) {
-            tracing::info!(cell_id = %cell_id, more, "skills listed");
+            // By name, never their descriptions' words (WO-069).
+            let names: Vec<&str> = if let SkillResult::Listed { skills, .. } = &reply {
+                skills.iter().map(|skill| skill.name.as_str()).collect()
+            } else {
+                Vec::new()
+            };
+            tracing::info!(cell_id = %cell_id, more, ?names, "skills listed");
             return reply;
         }
         let SkillResult::Listed {

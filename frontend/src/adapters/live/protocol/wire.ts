@@ -333,6 +333,12 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                         },
                         "type": "array"
                     },
+                    "skills": {
+                        "items": {
+                            "type": "string"
+                        },
+                        "type": "array"
+                    },
                     "thinking_off": {
                         "minimum": 0,
                         "type": "integer"

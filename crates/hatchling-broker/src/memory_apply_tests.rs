@@ -144,6 +144,7 @@ fn judging_curated(
             refused: &|_: &crate::memory_proposal::Checked| false,
             curated_before,
             read_before: None,
+            described: &[],
         };
         judge(checked, &snapshot, &facts)
     };

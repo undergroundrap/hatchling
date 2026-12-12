@@ -466,6 +466,13 @@
               },
               "type": "array"
             },
+            "skills": {
+              "description": "The skills it was told of as the owner enabled them, by name\n(v44, WO-069), in the order told, at most 64: never what their\ndescriptions say. Empty when it was told of none.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
             "thinking_off": {
               "description": "Model calls the agent sent with its model's thinking turned off\nafter an earlier call in the session went with it on (v26,\n#876): Hatchling's fallback for a model that put its whole\nanswer in its thinking. Never the owner's setting, which turns\nthinking off from the first call. What those calls wrote was\nwritten without thinking, and the owner is told.",
               "format": "uint32",
@@ -19145,7 +19152,7 @@
       "frontend_newer": "frontend v{frontend} needs broker ≥ v{frontend}; broker is v{backend} — restart the broker to update"
     },
     "session_protocol": 44,
-    "ui_schema_version": 43
+    "ui_schema_version": 44
   },
   "x-roots": {
     "ActivityEvent": {

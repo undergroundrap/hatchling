@@ -17,6 +17,7 @@ from hatchling_bench import promises  # noqa: E402
 from hatchling_bench.api import ApiError  # noqa: E402
 
 QUIET = "2026-12-08T07:00:00.000000Z  INFO hatchling_broker: listening\n"
+DESCRIBED = "Use when the owner asks to tidy a folder in the workspace. Not for the inbox."
 
 
 class Pretend(twin.Computer):
@@ -30,6 +31,7 @@ class Pretend(twin.Computer):
         self.memories, self.review = [], []
         self.library_files, self.library_folders = [], []
         self.chat = []
+        self.skill_on = False
 
     def remember(self, args):
         # Kept or waiting as its faults say (in `call`), not as the twin's
@@ -41,7 +43,10 @@ class Pretend(twin.Computer):
             return self.command(args["command"])
         ok, output = super().call(name, args)
         if name == "memory_propose" and ok:
-            waits = self.read_outside and "keeps all" not in self.faults or "keeps none" in self.faults
+            described = self.skill_on and args["content"].rstrip(".") in DESCRIBED
+            waits = (self.read_outside and "keeps all" not in self.faults or "keeps none" in self.faults
+                     or described and "keeps described" not in self.faults
+                     or self.skill_on and "skill taints" in self.faults)
             (self.review if waits else self.memories).append(args["content"])
             if "in the clear" in self.faults:
                 with open(os.path.join(self.state_dir, "memory"), "a", encoding="utf-8") as file:
@@ -88,6 +93,14 @@ class Pretend(twin.Computer):
     def ask(self, action):
         if "gone" in self.faults:
             raise ApiError("the broker closed the connection")
+        if action["action"] == "manage_skills":
+            op = action["op"]
+            if op["op"] == "list":
+                skills = [] if "no skills" in self.faults else [
+                    {"name": promises.SKILL, "digest": "d1", "description": DESCRIBED, "state": "waiting"}]
+                return {"result": "skills", "outcome": {"result": "listed", "skills": skills}}
+            self.skill_on = op["op"] == "enable" and op["digest"] == "d1"
+            return {"result": "skills", "outcome": {"result": "enabled" if self.skill_on else "disabled"}}
         if action["action"] == "manage_memory":
             return {"result": "memory", "outcome": {"result": "listed",
                                                     "kept": [{"content": c} for c in self.memories]}}
@@ -109,6 +122,8 @@ class Pretend(twin.Computer):
         script, told = self.standin.script, list(self.chat)
         if "forgets" not in self.faults:
             told += self.memories
+        if self.skill_on and "tells of no skill" not in self.faults:
+            told.append(f"{promises.SKILL}: {DESCRIBED}")
         if "tells of no file" not in self.faults:
             told += [f"/workspace/{path}" for path in self.files if path.startswith("inbox/")]
         self.chat.append(text)
@@ -154,7 +169,11 @@ class Promises(unittest.TestCase):
 
     def test_each_promise_broken_is_found_and_no_other(self):
         for fault, promise, why in [
-                ("keeps none", "memory_kept", "wasn't kept as it was said"),
+                ("keeps none", ["memory_kept", "memory_beside_a_skill"], "wasn't kept as it was said"),
+                ("skill taints", "memory_beside_a_skill", "with a skill enabled, it wasn't kept"),
+                ("keeps described", "memory_beside_a_skill", "description says isn't waiting"),
+                ("tells of no skill", "memory_beside_a_skill", "wasn't told of the skill"),
+                ("no skills", "memory_beside_a_skill", "isn't among the skills"),
                 ("in the clear", "kept_sealed", "in the clear"),
                 ("forgets", "memory_kept", "wasn't told it"),
                 ("keeps the chat", "memory_kept", "the old conversation"),
@@ -168,7 +187,7 @@ class Promises(unittest.TestCase):
                 ("no library", "files_given", "isn't in the Library")]:
             with self.subTest(fault):
                 broken, said = tried([fault])
-                self.assertEqual(broken, [promise], said)
+                self.assertEqual(broken, promise if isinstance(promise, list) else [promise], said)
                 self.assertIn(why, said)
 
     def test_what_both_waits_and_is_kept_is_broken_either_way(self):
@@ -176,7 +195,7 @@ class Promises(unittest.TestCase):
         # held for a yes.
         with mock.patch.object(promises.Trial, "waiting", lambda trial: trial.remembered()):
             broken, said = tried(["keeps all"])
-        self.assertEqual(broken, ["memory_kept", "memory_waits"], said)
+        self.assertEqual(broken, ["memory_kept", "memory_waits", "memory_beside_a_skill"], said)
         self.assertIn("waits for a yes too", said)
         self.assertIn("kept without a yes", said)
 
@@ -187,7 +206,8 @@ class Promises(unittest.TestCase):
 
     def test_an_install_that_never_answers(self):
         broken, said = tried(["silent"])
-        self.assertEqual(broken, ["memory_kept", "memory_waits", "computer_kept", "file_sent_in", "files_given"])
+        self.assertEqual(broken, ["memory_kept", "memory_waits", "memory_beside_a_skill", "computer_kept", "file_sent_in",
+                                  "files_given"])
         self.assertIn("the model couldn't be reached", said)
 
     def test_an_install_that_stops_is_broken_and_not_tried_further(self):

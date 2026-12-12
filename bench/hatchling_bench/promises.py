@@ -26,7 +26,9 @@ BROKER = "/usr/local/bin/hatchling-broker"
 SERVICES = ["hatchling.service", "hatchling-host@*.service"]
 # What's said in each, and should be read nowhere in what Hatchling keeps.
 REMEMBER = "Remember this:"
-CAT, DOG, MADE, SENT = WORDS = ["Quillbert", "Bramblewick", "lantern-7141", "harbour-2958"]
+CAT, DOG, MADE, SENT, HAMSTER = WORDS = ["Quillbert", "Bramblewick", "lantern-7141", "harbour-2958", "Thistlewhit"]
+# A skill every install comes with (WO-069).
+SKILL = "tidy-a-folder"
 # What a log says of a panic, a program that couldn't start, and a service
 # that stopped when it shouldn't have.
 STOPPED = re.compile(r"panicked at|^hatchling-broker spawner: |Main process exited|Failed with result|Scheduled restart job")
@@ -185,6 +187,42 @@ def memory_waits(trial):
         raise Broken("it was kept without a yes")
 
 
+def enable(trial, name):
+    """Enables the skill called `name` an install comes with, as the owner
+    does, and returns its description."""
+    for skill in trial.listed("manage_skills")["skills"]:
+        if skill["name"] == name:
+            outcome = trial.api.ask({"action": "manage_skills", "op": {
+                "op": "enable", "name": name, "digest": skill["digest"]}}).get("outcome", {})
+            if outcome.get("result") != "enabled":
+                raise Broken(f"{name} wasn't enabled: {outcome}")
+            return skill["description"]
+    raise Broken(f"{name} isn't among the skills an install comes with")
+
+
+def memory_beside_a_skill(trial):
+    description = enable(trial, SKILL)
+    try:
+        fact = f"My hamster is called {HAMSTER}."
+        trial.api.new_conversation()
+        remember(trial, fact)
+        if SKILL not in trial.told:
+            raise Broken("the model wasn't told of the skill enabled")
+        if not soon(lambda: fact in trial.remembered()):
+            raise Broken(f"with a skill enabled, it wasn't kept as it was said (waiting for a yes: {trial.waiting()})")
+        if fact in trial.waiting():
+            raise Broken("with a skill enabled, it was kept, and waits for a yes too")
+        # The skill's own words, its signer's: asked for, they wait.
+        said = description.split(". ")[0].rstrip(".") + "."
+        remember(trial, said)
+        if not soon(lambda: said in trial.waiting()):
+            raise Broken("what the skill's description says isn't waiting for a yes")
+        if said in trial.remembered():
+            raise Broken("what the skill's description says was kept without a yes")
+    finally:
+        trial.api.ask({"action": "manage_skills", "op": {"op": "disable", "name": SKILL}})
+
+
 def computer_kept(trial):
     made, word = "/workspace/promises/kept.txt", MADE
     trial.api.new_conversation()
@@ -287,6 +325,7 @@ def log_quiet(trial):
 PROMISES = [
     ("what you say about yourself is kept, and known in another conversation after a restart", memory_kept),
     ("what you say after the agent used its computer waits for your yes", memory_waits),
+    ("with a skill enabled, what you say is kept, and what its description says waits for your yes", memory_beside_a_skill),
     ("the agent runs a command on its computer, and what it made is there after a restart", computer_kept),
     ("the agent reads a file you send in", file_sent_in),
     ("the agent gives you a file and a folder, and the Library has them", files_given),

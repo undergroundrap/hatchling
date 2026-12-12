@@ -74,6 +74,9 @@ pub const PARTS: usize = 3;
 // slots the old one never used: held when the broker is built.
 const _: () = assert!(Bounds::MOST.history_bytes <= PARTS * hatchling_core::MAX_SECRET_BYTES);
 const _: () = assert!(LEGACY_SLOTS - 1 <= SLOTS - LEGACY_SLOTS);
+const _: () = assert!(
+    crate::conversation_taint::MAX_DESCRIBED_BYTES <= PARTS * hatchling_core::MAX_SECRET_BYTES
+);
 
 /// The slots an index that names none has: a store's from before #595.
 const fn legacy_slots() -> u64 {
@@ -93,6 +96,15 @@ pub const UNREADABLE: &str = "The conversation kept before the broker restarted 
 
 /// The index's entry name.
 const INDEX: &str = "index";
+
+/// The entry the skill descriptions the broker holds are kept in
+/// (WO-069), in parts as a side is: the install's, so a new conversation
+/// leaves it.
+const DESCRIBED: &str = "described";
+
+/// Between two descriptions kept: a control character, which none holds
+/// ([`crate::conversation_taint::described`]).
+const BETWEEN: char = '\u{1e}';
 
 /// Serializes the store's writers within a broker.
 static STORE: Mutex<()> = Mutex::new(());
@@ -632,6 +644,68 @@ impl<'k> ConversationStore<'k> {
         Ok(Self::read_index(&vault)?.map_or(0, |index| index.next))
     }
 
+    /// The skill descriptions the broker holds (WO-069), the oldest first:
+    /// none when none was ever kept.
+    ///
+    /// # Errors
+    ///
+    /// Why they can't be read.
+    pub fn described(&self) -> Result<Vec<String>, String> {
+        let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+        Self::described_in(&self.vault()?)
+    }
+
+    fn described_in(vault: &SealedVault<'_>) -> Result<Vec<String>, String> {
+        match vault.fetch(&Self::name(DESCRIBED)?) {
+            Ok(_) => {}
+            Err(hatchling_vault::Error::NotFound { .. }) => return Ok(Vec::new()),
+            Err(error) => {
+                return Err(format!(
+                    "the skill descriptions held can't be read: {error}"
+                ));
+            }
+        }
+        Ok(Self::read_side(vault, DESCRIBED)?
+            .split(BETWEEN)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned)
+            .collect())
+    }
+
+    /// Keeps `texts` as the skill descriptions the broker holds (WO-069),
+    /// unless they're what's kept already.
+    ///
+    /// # Errors
+    ///
+    /// Why they can't be kept: one holds what goes between them, or the
+    /// store's failure.
+    pub fn describe(&self, texts: &[String]) -> Result<(), String> {
+        if texts.iter().any(|text| text.contains(BETWEEN)) {
+            return Err(String::from(
+                "a skill description holds a control character",
+            ));
+        }
+        let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+        let vault = self.vault()?;
+        if Self::described_in(&vault)? == texts {
+            return Ok(());
+        }
+        Self::write_side(&vault, DESCRIBED, &texts.join(&BETWEEN.to_string()))
+    }
+
+    /// Spoils the skill descriptions held, as a damaged entry would: they
+    /// aren't text. For tests of what can't read them.
+    ///
+    /// # Errors
+    ///
+    /// Why they can't be written.
+    #[cfg(test)]
+    pub fn spoil_described(&self) -> Result<(), String> {
+        let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+        let vault = self.vault()?;
+        Self::write(&vault, &Self::part(DESCRIBED, 0), vec![0xff, 0xfe])
+    }
+
     /// Whether the conversation kept read from outside (WO-057).
     ///
     /// # Errors
@@ -801,6 +875,15 @@ impl Keeps for SealedConversation<'_> {
             tracing::warn!(%error, "the conversation's taint can't be kept");
         }
     }
+
+    fn describe(&self, texts: &[String]) -> bool {
+        self.store
+            .describe(texts)
+            .inspect_err(|error| {
+                tracing::warn!(%error, "the skill descriptions held can't be kept");
+            })
+            .is_ok()
+    }
 }
 
 #[cfg(test)]
@@ -968,6 +1051,32 @@ mod tests {
         assert!(!store.tainted().unwrap());
         keep_all(&store, &[exchange("e", "f")]);
         assert!(!store.tainted().unwrap(), "the new one is clean");
+    }
+
+    /// WO-069: the skill descriptions held are kept as they were, in
+    /// parts past one entry, across a new conversation, and none holding
+    /// what goes between them.
+    #[test]
+    fn the_descriptions_held_are_kept_past_a_new_conversation() {
+        let (config, _scratch, key) = kept("described");
+        let store = ConversationStore::of(&config, &key).unwrap();
+        assert!(store.described().unwrap().is_empty(), "none kept yet");
+        let held = vec![
+            String::from("notes: Use when asked to tidy notes."),
+            "x".repeat(hatchling_core::MAX_SECRET_BYTES),
+            String::from("trains: Use for timetables."),
+        ];
+        store.describe(&held).unwrap();
+        assert_eq!(store.described().unwrap(), held, "in parts");
+        store.describe(&held).unwrap();
+        keep_all(&store, &[exchange("a", "b")]);
+        store.start_new(|| {}).unwrap();
+        assert_eq!(store.described().unwrap(), held, "the install's");
+        let fewer = vec![String::from("trains: Use for timetables.")];
+        store.describe(&fewer).unwrap();
+        assert_eq!(store.described().unwrap(), fewer, "no part left over");
+        assert!(store.describe(&[String::from("one\u{1e}two")]).is_err());
+        assert_eq!(store.described().unwrap(), fewer);
     }
 
     #[test]
