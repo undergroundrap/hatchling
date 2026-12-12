@@ -1,0 +1,1 @@
+- **What a chat run does in its first moments counts toward it.** A run's first uses could reach the broker before the chat had registered the run, and weren't counted toward what it had read or been given. Now they're held until it's registered. ([#1173](https://github.com/undergroundrap/hatchling/pull/1173))
