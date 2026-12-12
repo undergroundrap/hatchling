@@ -1132,8 +1132,12 @@ mod tests {
         runs.began("cell-later", false, false);
         runs.listed("cell-later", &listing(Vec::new(), 0));
         assert!(!runs.told_of_a_skill("cell-later"));
-        runs.told_earlier("cell-later");
         runs.told_earlier("cell-unregistered");
+        assert!(
+            !runs.told_of_a_skill("cell-later"),
+            "another run told earlier isn't this one"
+        );
+        runs.told_earlier("cell-later");
         assert!(runs.told_of_a_skill("cell-later"));
         assert!(runs.given_others_words("cell-later"));
         assert!(runs.clean("cell-later"));
