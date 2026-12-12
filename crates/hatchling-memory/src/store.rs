@@ -76,7 +76,8 @@ fn gone_after(backing: &dyn Backing, space: &Space, id: &MemoryId, error: &Error
 /// measures what a run is given of them so; an index of version 1, a bare
 /// list, is built again from the items. Version 3 measures them with a
 /// marker that carries a code made inert too, so an index kept before is
-/// built again.
+/// built again. It also cuts titles in characters, not bytes (#1182):
+/// no index of version 3 was released before that, so it needed no other.
 const INDEX_VERSION: u32 = 3;
 
 /// A space's recall index as it's kept.
