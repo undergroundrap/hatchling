@@ -5320,7 +5320,7 @@ mod recall_ask_tests {
         let (agent, broker) = UnixStream::pair().unwrap();
         // Long enough to wait its turn (#1164): the broker queues on the
         // sealed memory store's lock behind every memory test beside it. One
-        // that never answers still fails.
+        // that drops a frame still fails here, only later.
         agent
             .set_read_timeout(Some(Duration::from_secs(ASK_WAIT)))
             .unwrap();
@@ -5995,7 +5995,7 @@ mod recall_ask_tests {
         let (agent, broker) = UnixStream::pair().unwrap();
         // Long enough to wait its turn (#1164): the broker queues on the
         // sealed memory store's lock behind every memory test beside it. One
-        // that never answers still fails.
+        // that drops a frame still fails here, only later.
         agent
             .set_read_timeout(Some(Duration::from_secs(ASK_WAIT)))
             .unwrap();
