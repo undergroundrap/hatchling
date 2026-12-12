@@ -1108,10 +1108,19 @@ mod tests {
             runs.read(&format!("cell-{at}"), ToolUse::WebPage);
         }
         assert_eq!(runs.early.len(), MAX_EARLY);
-        runs.began("cell-first", false, false);
+        assert!(
+            runs.early.iter().all(|run| run.cell != "cell-first"),
+            "the oldest is let go"
+        );
         runs.began("cell-1", false, false);
-        assert!(runs.clean("cell-first"), "let go");
         assert!(!runs.clean("cell-1"), "still held");
+        // A paste given early is its own; one never registered is tainted.
+        let mut runs = Runs::new();
+        runs.given("cell-pasted", "One.\n\nTwo.\n\nThree.\n\nFour.");
+        assert!(!runs.ended("cell-pasted"), "never registered");
+        runs.given("cell-pasted", "One.\n\nTwo.\n\nThree.\n\nFour.");
+        runs.began("cell-pasted", false, false);
+        assert!(runs.given_a_paste("cell-pasted"));
     }
 
     /// WO-069: a run in a conversation an earlier run was told of a skill
