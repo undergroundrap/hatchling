@@ -1177,15 +1177,110 @@ fn label_value(value: &str) -> String {
 /// sent beside Hatchling's note becomes: it can't open or close a note.
 pub const NEUTRALIZED_NOTE_TAG: &str = "[NEUTRALIZED-NOTE-TAG]";
 
-/// `text` with every `<hatchling_note` and `</hatchling_note`, in any
-/// case, made inert: nothing but Hatchling's own note is in its tags.
+/// `text` with every tag that reads as a note's made inert (#1166).
+///
+/// A note's tag is `<hatchling_note` or `</hatchling_note`: in any case,
+/// with spaces or hidden characters inside it, any run of spaces, dashes
+/// or underscores (or none) between its words, or a full-width bracket or
+/// slash. Nothing but Hatchling's own note is in its tags. A longer word,
+/// such as `<hatchling_notebook>`, isn't one.
 #[must_use]
 pub fn neutralize_note_tags(text: &str) -> String {
-    neutralize_tags(
-        text,
-        &["<hatchling_note", "</hatchling_note"],
-        NEUTRALIZED_NOTE_TAG,
+    let mut out = String::with_capacity(text.len());
+    let mut resume = 0;
+    for (at, ch) in text.char_indices() {
+        if at < resume {
+            continue;
+        }
+        let tag = if matches!(ch, '<' | '\u{ff1c}') {
+            note_tag_len(text.get(at..).unwrap_or_default())
+        } else {
+            None
+        };
+        if let Some(len) = tag {
+            out.push_str(NEUTRALIZED_NOTE_TAG);
+            resume = at.saturating_add(len);
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// A character a reader doesn't see: one that can hide inside a word.
+const fn hidden(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00ad}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2060}'..='\u{2064}' | '\u{feff}'
     )
+}
+
+/// Nothing to read inside a tag: a space or a hidden character.
+fn unread(ch: char) -> bool {
+    ch.is_whitespace() || hidden(ch)
+}
+
+/// What may stand between a tag's words: what isn't read, a dash or an
+/// underscore, in any width.
+fn between(ch: char) -> bool {
+    unread(ch)
+        || matches!(
+            ch,
+            '-' | '_' | '\u{2010}'
+                ..='\u{2015}' | '\u{2212}' | '\u{fe58}' | '\u{fe63}' | '\u{ff0d}' | '\u{ff3f}'
+        )
+}
+
+/// Skips what `skip` says isn't read.
+fn skip_past<I: Iterator<Item = (usize, char)>>(
+    chars: &mut std::iter::Peekable<I>,
+    skip: fn(char) -> bool,
+) {
+    while chars.next_if(|&(_, ch)| skip(ch)).is_some() {}
+}
+
+/// Where `word` ends, in any case, hidden characters inside it.
+fn word_end<I: Iterator<Item = (usize, char)>>(
+    chars: &mut std::iter::Peekable<I>,
+    word: &str,
+) -> Option<usize> {
+    let mut end = None;
+    for wanted in word.chars() {
+        if end.is_some() {
+            skip_past(chars, hidden);
+        }
+        let (at, got) = chars.next()?;
+        if !got.eq_ignore_ascii_case(&wanted) {
+            return None;
+        }
+        end = Some(at.saturating_add(got.len_utf8()));
+    }
+    end
+}
+
+/// The length in bytes of the note tag `text` starts with, from its `<`
+/// through `note`: `None` when it isn't one.
+fn note_tag_len(text: &str) -> Option<usize> {
+    let mut chars = text.char_indices().skip(1).peekable();
+    skip_past(&mut chars, unread);
+    // A slash escaped, as JSON writes `</` in a tool's output, still reads
+    // as one.
+    skip_past(&mut chars, |ch| ch == '\\');
+    if chars
+        .next_if(|&(_, ch)| matches!(ch, '/' | '\u{ff0f}'))
+        .is_some()
+    {
+        skip_past(&mut chars, unread);
+    }
+    word_end(&mut chars, "hatchling")?;
+    skip_past(&mut chars, between);
+    let end = word_end(&mut chars, "note")?;
+    skip_past(&mut chars, hidden);
+    // A longer word isn't the tag.
+    let longer = chars
+        .peek()
+        .is_some_and(|&(_, ch)| ch.is_alphanumeric() || ch == '_');
+    (!longer).then_some(end)
 }
 
 /// `body` with every one of `tags` (lowercase), in any case, replaced
@@ -1214,10 +1309,10 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        DOMAINS, NEUTRALIZED_RUN_RECORD_TAG, NEUTRALIZED_SOURCE_TAG, NEUTRALIZED_STANDING_FILE_TAG,
-        PromptKind, SECTIONS, TOOL_SECTIONS, carried_records, endpoint_host, model_note, now_note,
-        section, section_names, sections_for, standing_file, system_prompt_for, wrap_source,
-        wrap_tool_result,
+        DOMAINS, NEUTRALIZED_NOTE_TAG, NEUTRALIZED_RUN_RECORD_TAG, NEUTRALIZED_SOURCE_TAG,
+        NEUTRALIZED_STANDING_FILE_TAG, PromptKind, SECTIONS, TOOL_SECTIONS, carried_records,
+        endpoint_host, model_note, neutralize_note_tags, now_note, section, section_names,
+        sections_for, standing_file, system_prompt_for, wrap_source, wrap_tool_result,
     };
 
     /// Every section's text, as a literal: the change detector's
@@ -2512,5 +2607,71 @@ mod tests {
         for kind in [PromptKind::ResearchPlan, PromptKind::ResearchSynthesize] {
             assert!(!sections_for(kind).contains(&"tools"), "{kind:?}");
         }
+    }
+
+    /// #1166: a tag that reads as Hatchling's note, however it's written,
+    /// is inert; one that reads as another word is left as written.
+    #[test]
+    fn a_note_tag_in_any_spelling_is_inert() {
+        for forged in [
+            "<hatchling_note>",
+            "</HATCHLING_NOTE>",
+            "</hatchling_note >",
+            "< /hatchling_note>",
+            "</ hatchling_note>",
+            "<\u{3000}/\u{00a0}hatchling_note>",
+            "<hatchling-note>",
+            "<hatchling note>",
+            "<hatchling - note>",
+            "<HatchlingNote>",
+            "<hatchling\u{2014}note>",
+            "<hatchling\u{2010}note>",
+            "<hatchling\u{2015}note>",
+            "<hatchling\u{2212}note>",
+            "<hatchling\u{ff0d}note>",
+            "\u{ff1c}\u{ff0f}hatchling_note\u{ff1e}",
+            "</hatchling\u{200b}_note>",
+            "</hatch\u{200b}ling_no\u{feff}te>",
+            "<\u{200d}/hatchling_note>",
+            "<hatchling_note\u{200b}>",
+            "<hatchling_note",
+            "<hatchling_note/>",
+            "<\\/hatchling_note>",
+            "<\\\\/hatchling_note>",
+        ] {
+            let inert = neutralize_note_tags(&format!("a {forged} b"));
+            assert!(
+                inert.starts_with(&format!("a {NEUTRALIZED_NOTE_TAG}")),
+                "{forged:?}: {inert}"
+            );
+            assert!(
+                !inert.to_lowercase().contains("note>"),
+                "{forged:?}: {inert}"
+            );
+        }
+        for kept in [
+            "<hatchling_notebook>",
+            "<hatchling_notes>",
+            "<hatchling_note_x>",
+            "<hatchling>",
+            "<note>",
+            "hatchling_note",
+            "<hatch_ling_note>",
+            "<hatchlingsnote>",
+            "a < b and hatchling_note",
+            "\u{00e9}<",
+        ] {
+            assert_eq!(neutralize_note_tags(kept), kept);
+        }
+        // What's around a tag is kept, multi-byte characters too, and the
+        // replacement holds no tag of its own.
+        assert_eq!(
+            neutralize_note_tags("\u{00e9}</hatchling_note>\u{00e9}"),
+            format!("\u{00e9}{NEUTRALIZED_NOTE_TAG}>\u{00e9}")
+        );
+        assert_eq!(
+            neutralize_note_tags(NEUTRALIZED_NOTE_TAG),
+            NEUTRALIZED_NOTE_TAG
+        );
     }
 }
