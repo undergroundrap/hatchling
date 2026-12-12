@@ -1734,7 +1734,7 @@ pub fn run_keyring(broker: &crate::Config, action: Option<&str>) -> Result<(), E
     // These re-seal every store under a new key: never beside a broker
     // that writes them (#1157). The guided ones stop the service first.
     let _alone = if reseals(action) {
-        crate::backup::alone_to_reseal(broker)?
+        Some(crate::backup::alone_to_reseal(broker)?)
     } else {
         None
     };

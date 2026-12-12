@@ -1135,7 +1135,8 @@ impl Stand {
                 if self.serving.get() {
                     return Err(String::from("a broker is still running here"));
                 }
-                Ok(Some(hatchling_sys::try_lock(&self.lock).unwrap().unwrap()))
+                let held = hatchling_sys::try_lock(&self.lock).unwrap().unwrap();
+                Ok(crate::backup::Alone::holding([Some(held)]))
             },
         })
     }

@@ -9,6 +9,12 @@
 //! environment, which the process table and the shell's history keep. It's
 //! sealed at once, in memory wiped after. The keeper reads the vault at
 //! each request, so a running broker uses it from its next request.
+//!
+//! While it adds one, it holds the vault, before its key is read until the
+//! secret is sealed: a command that re-seals the vault under a new key
+//! (`rekey-vault`, `migrate-vault`, a guided setup) is refused meanwhile,
+//! and one running refuses it, so no secret is sealed under a key that's
+//! being replaced.
 
 use std::io::{BufRead, IsTerminal as _, Read, Write};
 use std::path::Path;
@@ -43,10 +49,47 @@ pub fn run_secret(config: &Config, args: impl IntoIterator<Item = String>) -> Re
     let args: Vec<String> = args.into_iter().collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let (name, taken) = target(&args)?;
+    let _writing = writing(&config.vault.root)?;
     let key = crate::vault_ops::load_master_key(&config.vault)?;
     let said = add(&config.vault.root, &key, &name, taken, read_secret)?;
     writeln!(std::io::stdout().lock(), "{said}")
         .map_err(|err| refused(format!("cannot write the report: {err}")))
+}
+
+/// What `secret add` says while a command re-seals, restores or resets
+/// the vault.
+const RESEALING: &str = "the vault is being re-sealed, restored or reset (rekey-vault, migrate-vault, a guided setup, restore or reset): run this again once it's done; nothing was added";
+
+/// Whether the vault's directory is at `root`, made as the vault makes it
+/// when it isn't and the directory above it is: so `secret add` and a
+/// command that re-seals lock the same directory even on a host with no
+/// vault yet. A vault that can't be made is left to its opener to say so.
+pub(crate) fn vault_dir(root: &Path) -> bool {
+    if root.parent().is_some_and(Path::is_dir) {
+        let _ = hatchling_vault::Vault::open(root);
+    }
+    std::fs::symlink_metadata(root).is_ok_and(|meta| meta.is_dir())
+}
+
+/// Holds the vault at `root` as one that writes it, until dropped: a
+/// command that re-seals it ([`crate::backup::alone_to_reseal`]) is refused
+/// meanwhile, and one re-sealing it refuses this. With no vault there, and
+/// none made, there's nothing to hold.
+fn writing(root: &Path) -> Result<Option<hatchling_sys::HeldLock>, Error> {
+    if !vault_dir(root) {
+        return Ok(None);
+    }
+    match hatchling_sys::hold_dir(root) {
+        Ok(held) => Ok(Some(held)),
+        Err(hatchling_sys::Error::Lock { source, .. })
+            if source.kind() == std::io::ErrorKind::WouldBlock =>
+        {
+            Err(refused(RESEALING))
+        }
+        Err(error) => Err(refused(format!(
+            "the vault can't be held while a secret is added: {error}"
+        ))),
+    }
 }
 
 fn refused(reason: impl Into<String>) -> Error {
@@ -445,6 +488,70 @@ mod tests {
 
     fn secret(bytes: &[u8]) -> Secret {
         Secret::new(bytes.to_vec()).unwrap()
+    }
+
+    /// No secret is sealed beside a re-seal: while one re-seals the vault,
+    /// `secret add` refuses before it reads the key; while one adds a
+    /// secret, every command that re-seals refuses, and runs once it's done.
+    #[test]
+    fn a_secret_is_never_added_beside_a_reseal() {
+        let (root, _key) = vault("reseal");
+        std::fs::create_dir_all(&root).unwrap();
+        let mut config = crate::api_auth::tests::owner_config(None);
+        config.vault.root = root.clone();
+        config.socket = root
+            .with_file_name("no-broker")
+            .join("broker.sock")
+            .to_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let add = || run_secret(&config, [String::from("add"), String::from("search-brave")]);
+        let next_key = root.with_file_name("next.key");
+        let resealing = hatchling_sys::claim_dir(&root).unwrap();
+        let said = add().unwrap_err();
+        assert!(
+            matches!(&said, Error::Secret { reason } if reason == RESEALING),
+            "{said:?}"
+        );
+        drop(resealing);
+        // With no vault yet, adding makes it, as opening it would, and holds
+        // it all the same.
+        std::fs::remove_dir(&root).unwrap();
+        let adding = writing(&root).unwrap();
+        assert!(adding.is_some() && root.is_dir());
+        for reseal in [
+            crate::backup::alone_to_reseal(&config).map(drop),
+            crate::backup::alone_once_stopped(&config).map(drop),
+            crate::vault_ops::run_migrate_vault(&config),
+            crate::vault_ops::run_rekey_vault(&config, Some(next_key.as_path())),
+        ] {
+            let said = reseal.unwrap_err().to_string();
+            assert!(said.contains("secret add"), "{said}");
+        }
+        drop(adding);
+        // A re-seal makes it too, with none there.
+        std::fs::remove_dir(&root).unwrap();
+        let alone = crate::backup::alone_to_reseal(&config).unwrap();
+        assert!(root.is_dir());
+        assert!(matches!(add().unwrap_err(), Error::Secret { reason } if reason == RESEALING));
+        drop(alone);
+        // Where no vault can be made, there's nothing to hold.
+        let nowhere = root.with_file_name("missing").join("vault");
+        assert!(writing(&nowhere).unwrap().is_none() && !nowhere.exists());
+        // A vault that can't be opened is said to be so, not re-sealing
+        // (root opens through the mode, so only as another user).
+        if !rustix::process::geteuid().is_root() {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let said = writing(&root).unwrap_err();
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+            assert!(
+                matches!(&said, Error::Secret { reason } if reason.contains("can't be held")),
+                "{said:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(root.parent().unwrap());
     }
 
     #[test]

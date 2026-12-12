@@ -923,7 +923,7 @@ pub(crate) struct Service<'a> {
     /// Once it's stopped, holds the serving lock until dropped, so no
     /// broker started by hand writes the stores the setup re-seals
     /// (#1157); why not, if one serves.
-    pub(crate) alone: &'a dyn Fn() -> Result<Option<hatchling_sys::HeldLock>, String>,
+    pub(crate) alone: &'a dyn Fn() -> Result<crate::backup::Alone, String>,
 }
 
 /// The service's unit.
