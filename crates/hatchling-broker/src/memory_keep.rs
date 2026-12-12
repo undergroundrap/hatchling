@@ -1181,7 +1181,7 @@ pub(crate) fn history_of(
     principal: &MemoryPrincipal,
     item: &hatchling_memory::MemoryItem,
     now: u64,
-) -> Result<std::collections::BTreeSet<MemoryId>, hatchling_memory::Error> {
+) -> Result<std::collections::BTreeSet<String>, hatchling_memory::Error> {
     let mut named = std::collections::BTreeSet::new();
     let mut next = std::collections::VecDeque::new();
     name_onward(item, &mut named, &mut next);
@@ -1196,19 +1196,19 @@ pub(crate) fn history_of(
     Ok(named)
 }
 
-/// Adds what `item`'s record names as replaced or merged to `named`, and
-/// those not named before to `next`.
+/// Adds what `item`'s record names as replaced or merged to `named`, by
+/// id, and those not named before to `next`.
 fn name_onward(
     item: &hatchling_memory::MemoryItem,
-    named: &mut std::collections::BTreeSet<MemoryId>,
+    named: &mut std::collections::BTreeSet<String>,
     next: &mut std::collections::VecDeque<MemoryId>,
 ) {
-    let names = item
+    let earlier = item
         .record
         .iter()
         .flat_map(|record| record.supersedes.iter().chain(&record.merged));
-    for further in names {
-        if named.insert(further.clone()) {
+    for further in earlier {
+        if named.insert(further.as_str().to_owned()) {
             next.push_back(further.clone());
         }
     }
@@ -1257,7 +1257,7 @@ pub(crate) fn let_go_of_retired(
     }
     let mut let_go = Vec::new();
     for item in retired {
-        if named.contains(&item.id) {
+        if named.contains(item.id.as_str()) {
             continue;
         }
         if store.remove_as_read(principal, &MemoryScope::User, &item)? == Rewrite::Done {
@@ -1467,67 +1467,79 @@ pub fn handle_kept_op(config: &Config, op: &KeptOp) -> KeptResult {
             Err(failed) => failed,
         },
         KeptOp::Document => crate::memory_document::document(&store, &principal, now),
-        KeptOp::Forget { id } => {
-            let Some((scope, id)) = parse_kept_id(id, &principal) else {
-                return KeptResult::NotFound;
-            };
-            // Not while the agent forgets it (WO-068).
-            let _forgetting = crate::memory_forget::forgetting();
-            // What it said, so its words are refused once it's gone (#803).
-            let read = store.recall(&principal, &scope, &id, now);
-            // For good, as the page says: a copy kept to be restored, from an
-            // agent's forget cut short, goes with it, unless it's known to be
-            // gone already: one that can't be read may be removed still.
-            if !matches!(read, Ok(None))
-                && scope == MemoryScope::User
-                && crate::memory_sealed::take_forgotten(&config.memory.root, &id, now)
-                    .inspect_err(|error| {
-                        tracing::error!(%error, "a memory forgotten for good is still kept to be restored");
-                    })
-                    .is_err()
-            {
-                return KeptResult::Failed;
-            }
-            let said = read.ok().flatten();
-            // What it replaced, gone with it and refused as it is.
-            let history = said
-                .as_ref()
-                .and_then(|item| {
-                    history_of(&store, &principal, item, now)
-                        .inspect_err(|error| {
-                            tracing::error!(%error, "what a memory forgotten for good replaced couldn't be read");
-                        })
-                        .ok()
-                })
-                .unwrap_or_default();
-            match store.remove(&principal, &scope, &id) {
-                Ok(true) => {
-                    let owners = config.scheduler.owners();
-                    if let Some(said) = said {
-                        crate::memory_refused::refuse_logged(&owners, &said.content);
-                    }
-                    if scope == MemoryScope::User {
-                        crate::memory_forget::turned_logged(&config.memory.root, &id);
-                    }
-                    let let_go =
-                        let_go_of_retired_logged(&config.memory.root, &store, &principal, now);
-                    for gone in let_go.iter().filter(|gone| history.contains(&gone.id)) {
-                        crate::memory_refused::refuse_logged(&owners, &gone.content);
-                    }
-                    KeptResult::Forgotten
-                }
-                Ok(false) => KeptResult::NotFound,
-                Err(error) => {
-                    tracing::error!(%error, "a kept memory couldn't be forgotten");
-                    KeptResult::Failed
-                }
-            }
-        }
+        KeptOp::Forget { id } => forget_for_good(config, (&store, &principal), id, now),
         KeptOp::Confirm { id } => {
             let Some((scope, id)) = parse_kept_id(id, &principal) else {
                 return KeptResult::NotFound;
             };
             confirm(&store, &principal, &scope, &id, now)
+        }
+    }
+}
+
+/// Forgets the owner's kept memory `id` for good, from their Memory page:
+/// a copy kept to be restored goes with it, and so does what it replaced,
+/// back to the first, their words refused from then on.
+fn forget_for_good(
+    config: &Config,
+    (store, principal): (&MemoryStore, &MemoryPrincipal),
+    id: &str,
+    now: u64,
+) -> KeptResult {
+    let Some((scope, id)) = parse_kept_id(id, principal) else {
+        return KeptResult::NotFound;
+    };
+    // Not while the agent forgets it (WO-068).
+    let _forgetting = crate::memory_forget::forgetting();
+    // What it said, so its words are refused once it's gone (#803).
+    let read = store.recall(principal, &scope, &id, now);
+    // For good, as the page says: a copy kept to be restored, from an
+    // agent's forget cut short, goes with it, unless it's known to be
+    // gone already: one that can't be read may be removed still.
+    if !matches!(read, Ok(None))
+        && scope == MemoryScope::User
+        && crate::memory_sealed::take_forgotten(&config.memory.root, &id, now)
+            .inspect_err(|error| {
+                tracing::error!(%error, "a memory forgotten for good is still kept to be restored");
+            })
+            .is_err()
+    {
+        return KeptResult::Failed;
+    }
+    let said = read.ok().flatten();
+    // What it replaced, gone with it and refused as it is.
+    let history = said
+        .as_ref()
+        .and_then(|item| {
+            history_of(store, principal, item, now)
+                .inspect_err(|error| {
+                    tracing::error!(%error, "what a memory forgotten for good replaced couldn't be read");
+                })
+                .ok()
+        })
+        .unwrap_or_default();
+    match store.remove(principal, &scope, &id) {
+        Ok(true) => {
+            let owners = config.scheduler.owners();
+            if let Some(said) = said {
+                crate::memory_refused::refuse_logged(&owners, &said.content);
+            }
+            if scope == MemoryScope::User {
+                crate::memory_forget::turned_logged(&config.memory.root, &id);
+            }
+            let let_go = let_go_of_retired_logged(&config.memory.root, store, principal, now);
+            for gone in let_go
+                .iter()
+                .filter(|gone| history.contains(gone.id.as_str()))
+            {
+                crate::memory_refused::refuse_logged(&owners, &gone.content);
+            }
+            KeptResult::Forgotten
+        }
+        Ok(false) => KeptResult::NotFound,
+        Err(error) => {
+            tracing::error!(%error, "a kept memory couldn't be forgotten");
+            KeptResult::Failed
         }
     }
 }
@@ -3047,15 +3059,35 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
     /// kept memory replaced stays, its words free.
     #[test]
     fn a_correction_forgotten_for_good_takes_what_it_replaced() {
-        let (config, dir) = config("forget-history", &[MemoryAction::Propose]);
+        let (mut config, dir) = config("forget-history", &[MemoryAction::Propose]);
         kept_legacy(&config, "kept-leeds", "They live in Leeds.");
         kept_legacy(&config, "kept-tom", "Their cat is Tom.");
-        corrected(&config, "task-y", "They live in Leeds.", "They live in York.", 20);
+        corrected(
+            &config,
+            "task-y",
+            "They live in Leeds.",
+            "They live in York.",
+            20,
+        );
         let york = recalled_id(&config, "They live in York.");
-        corrected(&config, "task-b", "They live in York.", "They live in Bath.", 30);
-        corrected(&config, "task-c", "Their cat is Tom.", "Their cat is Biscuit.", 30);
+        corrected(
+            &config,
+            "task-b",
+            "They live in York.",
+            "They live in Bath.",
+            30,
+        );
+        corrected(
+            &config,
+            "task-c",
+            "Their cat is Tom.",
+            "Their cat is Biscuit.",
+            30,
+        );
         assert!(stored(&config, "kept-leeds") && stored(&config, &york));
         let bath = recalled_id(&config, "They live in Bath.");
+        // Where refusals are kept.
+        config.scheduler.root = dir.join("schedules");
         assert_eq!(
             handle_kept_op(
                 &config,
@@ -3077,7 +3109,10 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
         ] {
             assert!(crate::memory_refused::refused(&owners, gone), "{gone}");
         }
-        assert!(!crate::memory_refused::refused(&owners, "Their cat is Tom."));
+        assert!(!crate::memory_refused::refused(
+            &owners,
+            "Their cat is Tom."
+        ));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3086,9 +3121,15 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
     /// owner forgot nothing.
     #[test]
     fn what_a_forgotten_correction_replaced_goes_once_it_cant_be_restored() {
-        let (config, dir) = config("forget-history-expired", &[MemoryAction::Propose]);
+        let (mut config, dir) = config("forget-history-expired", &[MemoryAction::Propose]);
         kept_legacy(&config, "kept-leeds", "They live in Leeds.");
-        corrected(&config, "task-y", "They live in Leeds.", "They live in York.", 20);
+        corrected(
+            &config,
+            "task-y",
+            "They live in Leeds.",
+            "They live in York.",
+            20,
+        );
         let (principal, store) = open(&config).unwrap();
         let york = recalled(&store, &principal)
             .into_iter()
@@ -3102,6 +3143,7 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
                 .unwrap(),
             Rewrite::Done
         );
+        config.scheduler.root = dir.join("schedules");
         let last = 100 + crate::memory_sealed::RESTORE_SECS - 1;
         let root = &config.memory.root;
         assert!(
@@ -3120,7 +3162,10 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
         );
         assert!(!stored(&config, "kept-leeds"));
         let owners = config.scheduler.owners();
-        assert!(!crate::memory_refused::refused(&owners, "They live in Leeds."));
+        assert!(!crate::memory_refused::refused(
+            &owners,
+            "They live in Leeds."
+        ));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3130,7 +3175,13 @@ Remembered: “The owner uses metric.” The agent is given it from now on."
     fn the_forgotten_list_lets_go_of_what_an_expired_one_replaced() {
         let (config, dir) = config("forget-history-listed", &[MemoryAction::Propose]);
         kept_legacy(&config, "kept-leeds", "They live in Leeds.");
-        corrected(&config, "task-y", "They live in Leeds.", "They live in York.", 20);
+        corrected(
+            &config,
+            "task-y",
+            "They live in Leeds.",
+            "They live in York.",
+            20,
+        );
         let (principal, store) = open(&config).unwrap();
         let york = recalled(&store, &principal)
             .into_iter()

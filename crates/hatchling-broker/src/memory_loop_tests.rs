@@ -1782,7 +1782,10 @@ fn a_number_or_a_name_names_a_memory_alone_only_beside_its_own_words() {
     assert!(!names("Please forget the 3 o'clock meeting now.", emails));
     let meeting = "The meeting is at 3 o'clock.";
     assert!(names("Forget the 3 o'clock meeting.", meeting));
-    assert!(names("Please just forget the 3 o'clock meeting now.", meeting));
+    assert!(names(
+        "Please just forget the 3 o'clock meeting now.",
+        meeting
+    ));
     // A name, the same.
     let ada = "Their friend Ada prefers tea.";
     assert!(!names("Forget Ada's birthday.", ada));
@@ -1794,7 +1797,10 @@ fn a_number_or_a_name_names_a_memory_alone_only_beside_its_own_words() {
         emails
     ));
     // A number said as a word is one of their words too.
-    assert!(!names("Forget 4417 for gate three.", "Their locker code is 4417."));
+    assert!(!names(
+        "Forget 4417 for gate three.",
+        "Their locker code is 4417."
+    ));
 }
 
 #[test]
