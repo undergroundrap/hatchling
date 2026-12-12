@@ -445,8 +445,9 @@ fn names_in(words: &str) -> impl Iterator<Item = &str> {
 /// Whether the owner's `quoted` words name `words`, a memory (WO-068):
 /// naming, not stating, what a forget at their word needs where a keep
 /// needs [`supports`]. They name it when they say at least one of its
-/// numbers (by value, as [`supports`] counts them) or names, or two of its
-/// terms, or half of them (rounded up) when it has fewer.
+/// numbers (by value, as [`supports`] counts them) or names and nothing it
+/// doesn't say besides, but how they ask; or two of its terms, or half of
+/// them (rounded up) when it has fewer.
 ///
 /// Words that point back at what was said aren't naming (#1156): "forget
 /// that one", "forget those two". So a number they say names it alone only
@@ -475,16 +476,25 @@ pub(crate) fn names(quoted: &str, words: &str) -> bool {
             }
         }
     }
+    let kept: std::collections::BTreeSet<String> =
+        terms(words).iter().map(|term| compared(term)).collect();
     let a_number = words_in(words)
         .filter(|word| !word.eq_ignore_ascii_case("one"))
         .filter_map(number)
         .any(|value| said.contains(&value.to_string()));
     let a_name = names_in(words).any(|name| said.contains(&name.to_lowercase()));
-    if a_number || a_name {
+    // Alone, only when the rest of what they asked is in it too: "forget
+    // the 3 o'clock meeting" doesn't name "Never send more than 3 emails a
+    // day." by its 3, though "forget the 3 o'clock" names "The meeting is
+    // at 3 o'clock.".
+    let all_in_it = said
+        .iter()
+        .chain(&spoken)
+        .filter(|word| !NOT_NAMING.contains(&word.as_str()) && !terms(word).is_empty())
+        .all(|word| kept.contains(word));
+    if (a_number || a_name) && all_in_it {
         return true;
     }
-    let kept: std::collections::BTreeSet<String> =
-        terms(words).iter().map(|term| compared(term)).collect();
     let plain = kept.iter().filter(|term| said.contains(*term)).count();
     let beside = if plain > 0 {
         kept.iter()
@@ -510,6 +520,14 @@ const ASKING: [&str; 10] = [
     "rid",
     "remember",
     "remembering",
+];
+
+/// The owner's words that ask, point or are polite, never what a memory is
+/// about when a number or a name of it names it alone.
+const NOT_NAMING: [&str; 24] = [
+    "please", "pls", "about", "memory", "memories", "thing", "things", "now", "just", "can",
+    "could", "would", "get", "stop", "don", "t", "do", "no", "longer", "not", "anymore", "again",
+    "number", "said",
 ];
 
 /// The words of `text`: its runs of letters and digits.
