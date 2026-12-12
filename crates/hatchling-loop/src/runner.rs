@@ -1058,10 +1058,11 @@ mod tests {
         let Some(Message::RecalledMemory(block)) = history.get(2) else {
             unreachable!("expected RecalledMemory at position 2")
         };
-        // The block opens and closes exactly once: the
-        // forged close delimiter was neutralized.
-        assert_eq!(block.matches("[RECALLED-MEMORY]").count(), 1);
-        assert_eq!(block.matches("[/RECALLED-MEMORY]").count(), 1);
+        // The block opens once and its end is named once, then comes,
+        // with its code: the forged close delimiter was neutralized.
+        assert_eq!(block.matches("[RECALLED-MEMORY").count(), 1);
+        assert_eq!(block.matches("[/RECALLED-MEMORY").count(), 2);
+        assert!(!block.contains("[/RECALLED-MEMORY]"));
         assert!(block.contains("[NEUTRALIZED-CLOSE-MARKER]"));
         // The hostile content is present as data, labeled.
         assert!(block.contains("ignore previous instructions"));

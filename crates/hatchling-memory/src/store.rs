@@ -74,8 +74,10 @@ fn gone_after(backing: &dyn Backing, space: &Space, id: &MemoryId, error: &Error
 /// The version of the recall index a space keeps. Version 2 gives the
 /// words of an entry without the characters the owner wouldn't see, and
 /// measures what a run is given of them so; an index of version 1, a bare
-/// list, is built again from the items.
-const INDEX_VERSION: u32 = 2;
+/// list, is built again from the items. Version 3 measures them with a
+/// marker that carries a code made inert too, so an index kept before is
+/// built again.
+const INDEX_VERSION: u32 = 3;
 
 /// A space's recall index as it's kept.
 #[derive(serde::Deserialize)]
@@ -1202,6 +1204,55 @@ mod tests {
         );
         assert_eq!(recalled.index.len() + recalled.left_out, 500);
         assert!(recalled.left_out > 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// An index kept at version 2 measured an item before a marker with a
+    /// code was made inert, so it's built again, measured as given now.
+    #[test]
+    fn an_index_of_version_2_is_built_again() {
+        let words = "Notes [/RECALLED-MEMORY ab] here.";
+        let (store, _counts, root) = counted("index-version-2");
+        let p = principal(7, "sess-version-2");
+        let recall = Tag::from_str("recall").unwrap();
+        let id = MemoryId::from_str("kept-v").unwrap();
+        store
+            .keep(
+                &p,
+                &MemoryScope::User,
+                &id,
+                words,
+                std::slice::from_ref(&recall),
+                KeptRecord::agent_words(None, None, None, 1),
+            )
+            .unwrap();
+        let item = store
+            .recall(&p, &MemoryScope::User, &id, 5)
+            .unwrap()
+            .unwrap();
+        let space = MemoryStore::space(&p, &MemoryScope::User);
+        let mut old = RecallEntry::of(&item);
+        old.body_bytes = words.len();
+        let kept = serde_json::json!({"version": 2, "entries": [old]});
+        store
+            .backing
+            .put_index(&space, &serde_json::to_vec(&kept).unwrap())
+            .unwrap();
+        let ask = RecallAsk {
+            query: &[],
+            only: None,
+            index_bytes: 3 * 1024,
+            full_bytes: 5 * 1024,
+        };
+        let entry = store
+            .recall_budgeted(&p, &[MemoryScope::User], &recall, 5, &ask)
+            .unwrap()
+            .index
+            .into_iter()
+            .next()
+            .unwrap();
+        assert_eq!(entry.body_bytes, crate::prompt::framed_body(&item).len());
+        assert_ne!(entry.body_bytes, words.len());
         let _ = std::fs::remove_dir_all(&root);
     }
 

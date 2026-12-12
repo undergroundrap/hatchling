@@ -796,6 +796,7 @@ same commit.
   Guidance comes first, then the most recently changed. The broker bounds `index_bytes` to 6 KiB and `full_bytes` to 12 KiB, and fits the reply to one frame.
 - **The broker reads only what it gives.** Each space's recall index is sealed beside its items and kept current on every write, keep, retag and remove. A space without one has it built from its items once.
 - **The agent** asks once at a run's start for a 3 KiB index and 5 KiB of items given whole. Its recalled block gives the index, one line per item, before the items given whole.
+- **The recalled block's markers carry a code:** the first 128 bits of the SHA-256 of what the block holds, in hex, as `[RECALLED-MEMORY <code>]` and `[/RECALLED-MEMORY <code>]`, and the block says it ends only at that exact end. The same contents get the same code, so the prompt is byte-stable between turns.
 
 ## v39 — Recall by relevance, search and read
 

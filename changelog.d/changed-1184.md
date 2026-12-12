@@ -1,0 +1,1 @@
+- **Recalled memory opens and ends with a code made from what it holds.** The block tells the model it ends only at that exact code, so nothing written inside it can pass for its end. The same memories get the same code, so the prompt stays the same between turns and caches still hit. ([#1184](https://github.com/undergroundrap/hatchling/pull/1184))

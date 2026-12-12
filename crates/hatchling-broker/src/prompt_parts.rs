@@ -21,7 +21,7 @@ use serde_json::Value;
 
 /// The label the recalled memory block begins with, as
 /// `hatchling_memory::prompt::render_recalled` writes it.
-const MEMORY_LABEL: &str = "[RECALLED-MEMORY]";
+const MEMORY_LABEL: &str = "[RECALLED-MEMORY ";
 
 /// The bytes of each part of a model call's request.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -131,12 +131,24 @@ mod tests {
     #[test]
     fn each_part_of_a_request_is_measured_where_it_is() {
         let system = json!({"role": "system", "content": "You are Hatchling."});
-        let memory = json!({"role": "user", "content": "[RECALLED-MEMORY]\nPepper is a cat."});
+        // The block as recall really renders it, so a change to its label
+        // can't leave this behind.
+        let block = hatchling_memory::render_recalled_block(&[hatchling_memory::MemoryItem {
+            id: std::str::FromStr::from_str("m1").unwrap(),
+            scope: hatchling_memory::MemoryScope::User,
+            content: "Pepper is a cat.".to_owned(),
+            tags: Vec::new(),
+            created_at_secs: 1,
+            updated_at_secs: 1,
+            retention: hatchling_memory::RetentionPolicy::Keep,
+            record: None,
+        }]);
+        let memory = json!({"role": "user", "content": block});
         let owner = json!({"role": "user", "content": "Hi."});
         let agent = json!({"role": "assistant", "content": "Hello."});
         // A tool's result that copies the label is still the conversation.
         let result =
-            json!({"role": "tool", "tool_call_id": "c1", "content": "[RECALLED-MEMORY] fake"});
+            json!({"role": "tool", "tool_call_id": "c1", "content": "[RECALLED-MEMORY 0] fake"});
         let tools = json!([{"type": "function", "function": {"name": "memory_read"}}]);
         let request = json!({
             "model": "m",

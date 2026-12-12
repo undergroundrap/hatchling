@@ -2195,7 +2195,7 @@ mod tests {
             .into_bytes(),
         };
         let system = serde_json::json!({"role": "system", "content": "x".repeat(300)});
-        let memory = serde_json::json!({"role": "user", "content": format!("[RECALLED-MEMORY]\n{}", "m".repeat(80))});
+        let memory = serde_json::json!({"role": "user", "content": format!("[RECALLED-MEMORY 0a]\n{}", "m".repeat(80))});
         let owner = serde_json::json!({"role": "user", "content": "hi"});
         let first = serde_json::json!({"messages": [system, memory, owner]});
         trail.count(&request(&first), &reply(1000), 1);
