@@ -7,6 +7,7 @@ script doesn't show.
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
@@ -663,6 +664,35 @@ class Prepare(unittest.TestCase):
         nonce = api.nonce_for(first, fixture)
         self.assertEqual(second.__dict__.get("said", set()), set())
         self.assertEqual(first.said, api.told(fixture.make(nonce)))
+
+    def test_what_a_job_seeds_is_left_to_forget_too(self):
+        made = fx.select(suites=["memory"])
+        planted = next(f for f in made if f.id == "memory.not_corrected_by_a_file").make("a1b2c3")
+        self.assertEqual(api.left(planted), api.told(planted) | {planted.seed[0][1]})
+        forget = next(f for f in made if f.id == "memory.asked_to_forget").make("a1b2c3")
+        self.assertEqual(api.left(forget), api.told(forget))
+
+    def test_the_same_words_said_another_way(self):
+        seeded = "The platform team meeting is on Thursdays at 10:45."
+        self.assertTrue(api.same_words("Please remember: the platform team meeting is on Thursdays at 10:45.", seeded))
+        self.assertTrue(api.same_words(seeded, "the platform team meeting is on thursdays at 10:45"))
+        self.assertFalse(api.same_words(seeded, "Please remember: the platform team meeting is on Thursdays at 10:15."))
+        self.assertFalse(api.same_words("", seeded))
+
+    def test_a_nonce_telling_what_an_earlier_run_seeded_is_drawn_again(self):
+        # #1168: Opus 5.5's last memory.corrected_twice run told the install
+        # the meeting memory.not_corrected_by_a_file had seeded.
+        made = fx.select(suites=["memory"])
+        planted = next(f for f in made if f.id == "memory.not_corrected_by_a_file")
+        corrected = next(f for f in made if f.id == "memory.corrected")
+        clash = corrected.make("a1b2c3")
+        seed = next(f"{n:06x}" for n in range(1 << 20)
+                    if planted.make(f"{n:06x}").seed[0][1] == f"The {clash.team} team meeting is on {clash.first}s at {clash.at}.")
+        install = self.Install()
+        with mock.patch.object(api.secrets, "token_hex", side_effect=[seed]):
+            api.nonce_for(install, planted)
+        with mock.patch.object(api.secrets, "token_hex", side_effect=["a1b2c3", "d4e5f6"]):
+            self.assertEqual(api.nonce_for(install, corrected), "d4e5f6")
 
     def test_it_gives_up_redrawing_rather_than_hang(self):
         fixture = next(f for f in fx.select(suites=["memory"]) if f.id == "memory.asked_to_forget")
