@@ -27,7 +27,7 @@ import subprocess
 import sys
 
 WORKORDERS = pathlib.Path("docs/workorders")
-ISSUE = re.compile(r"^\*\*Issue:\*\*.*\(https://github\.com/[^/]+/[^/]+/issues/(\d+)\)", re.M)
+ISSUE = re.compile(r"^\*\*Issue:\*\*.*?\(https://github\.com/[^/]+/[^/]+/issues/(\d+)\)", re.M)
 STATUS = re.compile(r"^\*\*Status:\*\*\s*([A-Z-]+)", re.M)
 REFERENCE = re.compile(r"\b(?:closes|fixes|resolves|part of)\s+#\d+", re.I)
 CLOSED = {"CLOSED", "DONE", "DROPPED"}
