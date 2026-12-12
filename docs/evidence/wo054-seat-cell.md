@@ -40,7 +40,7 @@ The broker checks the output again before it applies anything (slice 3c). The ce
   - `a_second_refusal_ends_the_step_with_nothing`: and a good output after that is refused;
   - `a_step_finishes_once`;
   - `a_seat_that_never_finishes_hands_back_nothing`: an answer with no finish, and running out of steps;
-  - `a_tool_a_seat_wasnt_given_runs_nothing`: `memory_propose`, `egress_request`, `spawn_subagent` and `write` are each told there's no such tool.
+  - `a_tool_a_seat_wasnt_given_runs_nothing`: `memory_propose`, `egress_request`, `spawn_subagent` and `write` are each told there's no such tool. (Since 2026-12-12: every tool the agent's cell runs, read from their source, with `a_seat_is_offered_none_of_the_agents_tools`.)
   - `each_tool_says_what_its_for`: the words the model reads.
 - **`hatchling-core`**, `the_bounds_are_what_they_say`: every bound as a number.
 

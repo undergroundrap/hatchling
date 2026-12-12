@@ -14,7 +14,7 @@ Part of [#718](https://github.com/undergroundrap/hatchling/issues/718), [WO-054]
 - **The stop note** on the setup page, for a week after a stop ended: from when to when, as the browser says the moments, so anything scheduled for then didn't run on time.
 
 **What isn't here:**
-- **When each loop last ran.** No loop is registered yet, so that waits for the first (the clock already keeps it).
+- **When each loop last ran.** No loop is registered yet, so that waits for the first (the clock already keeps it). (Since then: WO-058's Memory page says it.)
 - **A switch in the app.** The broker can't make the Windows shortcut, so the step says how in Setup.
 
 ## Tests

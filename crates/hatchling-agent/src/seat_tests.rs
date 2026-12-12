@@ -233,16 +233,83 @@ fn a_seat_that_never_finishes_hands_back_nothing() {
     assert_eq!(histories.len(), 3);
 }
 
-/// A seat that names a tool it wasn't given runs nothing: it's told
-/// there's no such tool.
+/// Every tool the agent has, by the name each says in its source: this
+/// crate's and the research loop's its cell runs. A tool added later is in
+/// it without anyone listing it; one whose name isn't written out fails
+/// here, never left out.
+fn every_agent_tool() -> Vec<String> {
+    let sources = [
+        include_str!("tools.rs"),
+        include_str!("seat.rs"),
+        include_str!("../../hatchling-research/src/gather.rs"),
+    ];
+    let mut names = Vec::new();
+    for after in sources
+        .iter()
+        .flat_map(|source| source.split("fn name(&self) -> &'static str {").skip(1))
+    {
+        // The function's body: a name, or a match whose every arm is one.
+        let body = after
+            .split("\n    }")
+            .next()
+            .unwrap_or_default()
+            .trim_start();
+        let found: Vec<&str> = if body.starts_with('"') {
+            body.split('"').nth(1).into_iter().collect()
+        } else if body.starts_with("match ") {
+            body.split("=> \"")
+                .skip(1)
+                .filter_map(|arm| arm.split('"').next())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        assert!(
+            !found.is_empty(),
+            "a tool's name isn't written out: {body:.80}"
+        );
+        names.extend(found.into_iter().map(str::to_owned));
+    }
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// The design's test, over every tool the agent has: a seat is offered
+/// none but its own three.
 #[test]
-fn a_tool_a_seat_wasnt_given_runs_nothing() {
+fn a_seat_is_offered_none_of_the_agents_tools() {
+    let every = every_agent_tool();
+    assert!(every.len() > 20, "{every:?}");
     for name in [
         "memory_propose",
-        "egress_request",
         "spawn_subagent",
+        "web_fetch",
+        "run",
         "write",
+        "fetch_source",
+        "idea_refine",
+        "build_propose",
     ] {
+        assert!(every.iter().any(|tool| tool == name), "{name}: {every:?}");
+    }
+    let offered = offered();
+    for name in &every {
+        let seats_own = ["finish", "seat_read", "seat_records"].contains(&name.as_str());
+        assert_eq!(offered.contains(name), seats_own, "{name}");
+    }
+}
+
+/// A seat that names a tool it wasn't given, any of the agent's or one
+/// that's gone, runs nothing: it's told there's no such tool.
+#[test]
+fn a_tool_a_seat_wasnt_given_runs_nothing() {
+    let every = every_agent_tool();
+    let others = every
+        .iter()
+        .map(String::as_str)
+        .filter(|name| !["finish", "seat_read", "seat_records"].contains(name));
+    for name in others.chain(["egress_request"]) {
         let (ending, histories) = seated(vec![call(name, json!({})), good(), done()], 10);
         assert!(
             matches!(ending, Ending::Finished { .. }),

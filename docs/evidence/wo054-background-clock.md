@@ -18,7 +18,7 @@ Cadences: every so many seconds, a cron time in the machine's zone (nightly, dai
 
 The broker (`background_ops`) keeps the clock's state as one sealed entry in the schedule store, under that store's key. A schedule op can't name it, and it holds no text: only due times, outcomes and gaps. The dispatcher's thread ticks the clock after the owner's schedules each minute. Background work waits while a run is in flight for the broker's own chat (`follow_ups::in_flight_for`, on the chat's hub, so another hub's runs don't count). The owner's switches, `set_on` and `set_loop_on`, are kept in the same entry; slice 2 gives them the app's switch.
 
-**No loop is registered yet.** The first, memory reconciliation, comes with the seat runner. Until then each tick records only the broker's uptime. The pause (#673) isn't built: the clock takes it as an input, and the broker passes "not paused" until it exists.
+**No loop is registered yet.** The first, memory reconciliation, comes with the seat runner. Until then each tick records only the broker's uptime. (Since then, 2026-12-12: WO-058's memory loop is registered, `background_ops::loops`, and each tick may run it.) The pause (#673) isn't built: the clock takes it as an input, and the broker passes "not paused" until it exists.
 
 ## Tests
 
