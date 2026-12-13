@@ -350,6 +350,12 @@ export type ActivityEvent = {
      * to hold no secret.
      */
     readonly name?: string | null;
+} | {
+    readonly event: 'run_interrupted';
+    /**
+     * Its commands still running, or starting, when Hatchling stopped.
+     */
+    readonly lost: number;
 });
 /**
  * The state the activity feed shows for an event. `Interrupted` is a
