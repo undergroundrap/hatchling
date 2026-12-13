@@ -896,13 +896,18 @@ impl<'k> ConversationStore<'k> {
     /// kept in place of any before it. Unless the owner had left its
     /// conversation, that conversation is taken to have read from outside
     /// (WO-057): nobody can tell what the run read. What's kept now, if
-    /// anything.
+    /// anything. `made` is given one as it's made, before the note is
+    /// removed: not one held from an earlier start.
     ///
     /// # Errors
     ///
     /// Why it can't be read or kept, the note left as it was. One that
     /// doesn't decode is removed, and the error says so.
-    pub fn hold_interrupted(&self, back_at: i64) -> Result<Option<Interrupted>, String> {
+    pub fn hold_interrupted(
+        &self,
+        back_at: i64,
+        made: impl FnOnce(&Interrupted),
+    ) -> Result<Option<Interrupted>, String> {
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
         let vault = self.vault()?;
         match Self::read_json::<Note>(&vault, IN_FLIGHT)? {
@@ -917,6 +922,7 @@ impl<'k> ConversationStore<'k> {
                     Self::taint_kept(&vault)?;
                 }
                 Self::write_json(&vault, INTERRUPTED, &interrupted)?;
+                made(&interrupted);
                 Self::remove_side(&vault, IN_FLIGHT)?;
                 return Ok(Some(interrupted));
             }
@@ -1052,9 +1058,12 @@ impl<'k> ConversationStore<'k> {
     }
 }
 
-/// What `store` held when the broker started: read the first time it's
-/// asked, so the chat and the app are given the same.
-pub fn at_start(store: &ConversationStore<'_>) -> &'static Resumed {
+/// What `store` held when the broker started.
+///
+/// It's read the first time it's asked, so the chat and the app are given
+/// the same. A run that never finished is kept in `config`'s activity log
+/// too, when it has one.
+pub fn at_start(store: &ConversationStore<'_>, config: &Config) -> &'static Resumed {
     AT_START.get_or_init(|| {
         let resumed = store.resume_or_start_new();
         let runs = match &resumed {
@@ -1064,7 +1073,15 @@ pub fn at_start(store: &ConversationStore<'_>) -> &'static Resumed {
         let _ = RUNS_AT_START.set(runs);
         let back_at = Timestamp::now().as_second();
         let interrupted = store
-            .hold_interrupted(back_at)
+            .hold_interrupted(back_at, |interrupted| {
+                // Activity is told as it's made, before its note goes: a
+                // stop between the two tells it again, as the same event.
+                crate::subagent_ops::record(
+                    crate::run_trail::activity_log(config).as_deref(),
+                    &interrupted.activity(),
+                    "a run Hatchling stopped",
+                );
+            })
             .inspect_err(|error| {
                 HOLD_FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
                 tracing::warn!(%error, "what a run that never finished left can't be read");
@@ -1660,7 +1677,8 @@ mod tests {
                 .unwrap()
         );
         store.begin_in_flight(&noted(10, "q1")).unwrap();
-        let first = at_start(&store);
+        let activity = config.scheduler.activity_log();
+        let first = at_start(&store, &config);
         assert_eq!(first, &Resumed::Kept(kept));
         assert_eq!(
             interrupted_at_start().map(|interrupted| interrupted.said.as_str()),
@@ -1682,7 +1700,43 @@ mod tests {
             .collect();
         assert_eq!(runs, [None, None, Some(run(9)), None, None]);
         store.start_new(|| {}).unwrap();
-        assert!(std::ptr::eq(at_start(&store), first));
+        assert!(std::ptr::eq(at_start(&store, &config), first));
+        // Activity is told of the run once (WO-044).
+        let told: Vec<hatchling_core::ActivityEvent> = std::fs::read_to_string(&activity)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(told, [interrupted_at_start().unwrap().activity()]);
+    }
+
+    /// A run that never finished is given to `made` as it's made, before
+    /// its note goes: not when it's held again at a later start, nor for a
+    /// note whose exchange was kept (WO-044).
+    #[test]
+    fn a_run_that_never_finished_is_told_as_its_made() {
+        let (config, _scratch, key) = kept("told-as-made");
+        let store = ConversationStore::of(&config, &key).unwrap();
+        store.begin_in_flight(&noted(10, "q1")).unwrap();
+        let mut told = Vec::new();
+        let held = store
+            .hold_interrupted(50, |interrupted| told.push(interrupted.clone()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(told, std::slice::from_ref(&held));
+        let mut again_told = 0_u32;
+        let again = store.hold_interrupted(50, |_| again_told += 1).unwrap();
+        assert_eq!(again, Some(held));
+        // A note whose exchange was kept was answered: nothing is made.
+        let kept_run = holding(&[exchange("q0", "a0")]);
+        assert!(
+            store
+                .keep_if(|| true, &kept_run, Some(&run(11)), None, None)
+                .unwrap()
+        );
+        store.begin_in_flight(&noted(11, "q2")).unwrap();
+        store.hold_interrupted(60, |_| again_told += 1).unwrap();
+        assert_eq!(again_told, 0, "a held or answered run was told");
     }
 
     /// No store, nothing kept: a restart starts a new conversation.
@@ -2067,15 +2121,18 @@ mod tests {
     fn a_note_left_is_held_until_an_exchange_is_kept() {
         let (config, _scratch, key) = kept("interrupted");
         let store = ConversationStore::of(&config, &key).unwrap();
-        assert_eq!(store.hold_interrupted(50).unwrap(), None);
+        assert_eq!(store.hold_interrupted(50, |_| {}).unwrap(), None);
         store.begin_in_flight(&noted(1, "build it")).unwrap();
-        let held = store.hold_interrupted(50).unwrap().unwrap();
+        let held = store.hold_interrupted(50, |_| {}).unwrap().unwrap();
         assert_eq!(
             (held.said.as_str(), held.lost, held.back_at),
             ("build it", 1, 50)
         );
         assert_eq!(store.in_flight().unwrap(), None);
-        assert_eq!(store.hold_interrupted(80).unwrap().as_ref(), Some(&held));
+        assert_eq!(
+            store.hold_interrupted(80, |_| {}).unwrap().as_ref(),
+            Some(&held)
+        );
         assert_eq!(store.interrupted().unwrap().as_ref(), Some(&held));
         let first = holding(&[exchange("q0", "a0")]);
         assert!(
@@ -2084,7 +2141,7 @@ mod tests {
                 .unwrap()
         );
         assert_eq!(store.interrupted().unwrap(), None);
-        assert_eq!(store.hold_interrupted(90).unwrap(), None);
+        assert_eq!(store.hold_interrupted(90, |_| {}).unwrap(), None);
     }
 
     /// A note that can't be read is removed, and said, its conversation
@@ -2095,7 +2152,7 @@ mod tests {
         let store = ConversationStore::of(&config, &key).unwrap();
         let vault = store.vault().unwrap();
         ConversationStore::write(&vault, IN_FLIGHT, b"{not json".to_vec()).unwrap();
-        let error = store.hold_interrupted(50).unwrap_err();
+        let error = store.hold_interrupted(50, |_| {}).unwrap_err();
         assert!(error.contains("line 1"), "{error}");
         assert!(
             store.tainted().unwrap(),
@@ -2111,11 +2168,11 @@ mod tests {
             br#"{"run": "r", "said": "s", "sent_at": "plainword-said"}"#.to_vec(),
         )
         .unwrap();
-        let error = store.hold_interrupted(50).unwrap_err();
+        let error = store.hold_interrupted(50, |_| {}).unwrap_err();
         assert!(!error.contains("plainword"), "{error}");
-        let error = store.hold_interrupted(50).unwrap_err();
+        let error = store.hold_interrupted(50, |_| {}).unwrap_err();
         assert!(error.contains("interrupted"), "{error}");
-        assert_eq!(store.hold_interrupted(50).unwrap(), None);
+        assert_eq!(store.hold_interrupted(50, |_| {}).unwrap(), None);
     }
 
     /// The note of the run whose exchange is kept goes once it's kept;
@@ -2160,7 +2217,7 @@ mod tests {
                 .unwrap()
         );
         store.begin_in_flight(&noted(1, "q0")).unwrap();
-        assert_eq!(store.hold_interrupted(50).unwrap(), None);
+        assert_eq!(store.hold_interrupted(50, |_| {}).unwrap(), None);
         assert_eq!(store.in_flight().unwrap(), None);
         assert!(!store.tainted().unwrap());
     }
@@ -2232,7 +2289,7 @@ mod tests {
         let store = ConversationStore::of(&config, &key).unwrap();
         store.begin_in_flight(&noted(1, "build it")).unwrap();
         assert!(!store.tainted().unwrap());
-        let held = store.hold_interrupted(50).unwrap().unwrap();
+        let held = store.hold_interrupted(50, |_| {}).unwrap().unwrap();
         assert!(!held.moved);
         assert!(store.tainted().unwrap(), "nobody can tell what it read");
         store.begin_in_flight(&noted(2, "build more")).unwrap();
@@ -2246,7 +2303,7 @@ mod tests {
             .update_in_flight(&run(2), |note| note.starting = Some(String::from("make")))
             .unwrap();
         assert!(store.in_flight().unwrap().unwrap().moved);
-        let held = store.hold_interrupted(60).unwrap().unwrap();
+        let held = store.hold_interrupted(60, |_| {}).unwrap().unwrap();
         assert!(held.moved);
         assert_eq!(held.said, "build more");
         assert!(

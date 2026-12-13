@@ -422,6 +422,23 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                     "ended"
                 ],
                 "type": "object"
+            },
+            {
+                "properties": {
+                    "event": {
+                        "const": "run_interrupted",
+                        "type": "string"
+                    },
+                    "lost": {
+                        "minimum": 0,
+                        "type": "integer"
+                    }
+                },
+                "required": [
+                    "event",
+                    "lost"
+                ],
+                "type": "object"
             }
         ],
         "properties": {

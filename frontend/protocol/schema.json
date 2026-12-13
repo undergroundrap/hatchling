@@ -571,6 +571,26 @@
             "ended"
           ],
           "type": "object"
+        },
+        {
+          "description": "A chat run Hatchling stopped while it answered, found as Hatchling\ncame back (v45, WO-044): the event's run is that run, and its time\nwhen Hatchling came back. How many of its commands were lost, never\nwhat they were.",
+          "properties": {
+            "event": {
+              "const": "run_interrupted",
+              "type": "string"
+            },
+            "lost": {
+              "description": "Its commands still running, or starting, when Hatchling stopped.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "event",
+            "lost"
+          ],
+          "type": "object"
         }
       ],
       "properties": {
@@ -19152,7 +19172,7 @@
       "frontend_newer": "frontend v{frontend} needs broker ≥ v{frontend}; broker is v{backend} — restart the broker to update"
     },
     "session_protocol": 44,
-    "ui_schema_version": 44
+    "ui_schema_version": 45
   },
   "x-roots": {
     "ActivityEvent": {

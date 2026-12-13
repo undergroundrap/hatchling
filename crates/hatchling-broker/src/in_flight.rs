@@ -24,6 +24,8 @@
 //! session op reaches it.
 
 use hatchling_core::run_record::{Effect, JobState, MAX_TEXT_BYTES, RunRecord, WITHHELD};
+use hatchling_core::{ActivityEvent, SubagentEvent};
+use hatchling_scheduler::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::conversation_store::ConversationStore;
@@ -156,6 +158,23 @@ impl Note {
             record,
             lost,
             moved: self.moved,
+        }
+    }
+}
+
+impl Interrupted {
+    /// How the owner's Activity keeps it (WO-044): its run, when Hatchling
+    /// came back, and how many commands were lost. Never what they were,
+    /// nor the owner's words.
+    #[must_use]
+    pub fn activity(&self) -> ActivityEvent {
+        ActivityEvent {
+            event_id: format!("{}:interrupted", self.record.run),
+            ts: Timestamp::from_second(self.back_at)
+                .unwrap_or_else(|_| Timestamp::now())
+                .to_string(),
+            run_id: self.record.run.clone(),
+            kind: SubagentEvent::RunInterrupted { lost: self.lost },
         }
     }
 }
@@ -338,6 +357,31 @@ mod tests {
         assert_eq!((note.run.as_str(), note.sent_at), ("run-1", 5));
         assert_eq!(note.record, RunRecord::new("run-1"));
         assert_eq!(note.starting, None);
+    }
+
+    /// The owner's Activity is told of a run Hatchling stopped by its run,
+    /// when Hatchling came back and how many commands were lost: never
+    /// what they were, nor the owner's words (WO-044).
+    #[test]
+    fn activity_is_told_a_count_of_lost_commands() {
+        let mut note = Note::new(RUN, "deploy with key sk-owner-words", 5);
+        note.record.note(6, job("j1-1", JobState::Running));
+        note.starting = Some(String::from("make release-secret-step"));
+        let interrupted = note.interrupted(1_700_000_000);
+        let event = interrupted.activity();
+        assert_eq!(
+            event,
+            ActivityEvent {
+                event_id: format!("{RUN}:interrupted"),
+                ts: String::from("2023-11-14T22:13:20Z"),
+                run_id: String::from(RUN),
+                kind: SubagentEvent::RunInterrupted { lost: 2 },
+            }
+        );
+        let line = serde_json::to_string(&event).unwrap();
+        for words in ["sk-owner-words", "release-secret-step", "cmd j1-1"] {
+            assert!(!line.contains(words), "{line}");
+        }
     }
 
     /// Once Hatchling is back, a command still running or not answered for
