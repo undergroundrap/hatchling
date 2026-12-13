@@ -392,6 +392,7 @@ impl World {
             events,
             authenticated: &self.authenticated,
             paused: self.paused,
+            pauses: 0,
         };
         self.dispatcher.tick(ts(now), &services).unwrap()
     }

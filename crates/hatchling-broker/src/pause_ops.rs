@@ -179,8 +179,11 @@ pub fn resume(
         return Ok(Vec::new());
     }
     let missed = SealedScheduleStore::new(&scheduler.root, key).move_on_from(now)?;
-    write_json(&vault, PAUSE, &Kept::default())?;
+    // The board first: a tick that reads the pause lifted never launches
+    // a run the board would stop. Were the write to fail, the store is
+    // still paused, and no tick launches anything.
     crate::run_launcher::resume_runs(&scheduler.root);
+    write_json(&vault, PAUSE, &Kept::default())?;
     Ok(missed)
 }
 

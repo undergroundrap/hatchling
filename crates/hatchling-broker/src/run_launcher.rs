@@ -689,6 +689,7 @@ pub(crate) fn stop_chat_run(cell: &str) -> bool {
 /// by the schedule store each belongs to: what a pause stops (WO-070).
 static PAUSABLE: Mutex<PauseBoard> = Mutex::new(PauseBoard {
     paused: Vec::new(),
+    pauses: Vec::new(),
     runs: Vec::new(),
 });
 
@@ -697,6 +698,8 @@ static PAUSABLE: Mutex<PauseBoard> = Mutex::new(PauseBoard {
 struct PauseBoard {
     /// The stores whose owner has paused, since this broker started.
     paused: Vec<PathBuf>,
+    /// How many times each store's owner has paused since then.
+    pauses: Vec<(PathBuf, u64)>,
     /// Each run's store, cell token and hit.
     runs: Vec<(PathBuf, String, HeldHit)>,
 }
@@ -747,6 +750,10 @@ pub(crate) fn pause_runs(root: &Path) -> usize {
         if !board.paused.iter().any(|held| held == root) {
             board.paused.push(root.to_path_buf());
         }
+        match board.pauses.iter_mut().find(|(held, _)| held == root) {
+            Some((_, count)) => *count = count.saturating_add(1),
+            None => board.pauses.push((root.to_path_buf(), 1)),
+        }
         board
             .runs
             .iter()
@@ -756,6 +763,16 @@ pub(crate) fn pause_runs(root: &Path) -> usize {
     };
     hits.iter().for_each(HeldHit::pause);
     hits.len()
+}
+
+/// How many times the owner of the store at `root` has paused since this
+/// broker started (WO-070).
+pub(crate) fn pauses_of(root: &Path) -> u64 {
+    pausable()
+        .pauses
+        .iter()
+        .find(|(held, _)| held == root)
+        .map_or(0, |(_, count)| *count)
 }
 
 /// The owner of the store at `root` lifted their pause (WO-070): runs
@@ -3109,7 +3126,9 @@ exec sleep 30
         drop(Pausable::new(&first, "dropped", &dropped));
         let _twin = Pausable::new(&second, "kept", &twin);
         drop(Pausable::new(&second, "gone", &HeldHit::default()));
+        assert_eq!(pauses_of(&second), 0);
         assert_eq!(pause_runs(&second), 1, "the other store's own run");
+        assert_eq!((pauses_of(&first), pauses_of(&second)), (0, 1));
         assert!(twin.paused() && !kept.over());
         assert_eq!(pause_runs(&first), 1, "a run dropped leaves the other");
         assert!(kept.paused() && !dropped.over());
@@ -3122,6 +3141,13 @@ exec sleep 30
         let _on_second = Pausable::new(&second, "after", &on_second);
         assert!(!on_first.over(), "lifted");
         assert!(on_second.paused(), "the other store's pause stays");
+        resume_runs(&second);
+        pause_runs(&second);
+        assert_eq!(
+            (pauses_of(&first), pauses_of(&second)),
+            (1, 2),
+            "counted, lifted or not"
+        );
         resume_runs(&second);
     }
 

@@ -496,9 +496,10 @@ struct Start<'a> {
 /// and the claims whose write failed but may have landed.
 pub struct Dispatcher<R> {
     active: HashMap<String, Active<R>>,
-    /// A schedule's fire whose claim failed, by when it was due and
-    /// whether it was missed: settled the next tick (WO-025).
-    uncertain: HashMap<String, (Timestamp, bool)>,
+    /// A schedule's fire whose claim failed, by when it was due, whether
+    /// it was missed, and the owner's pauses as it was claimed: settled the
+    /// next tick (WO-025), as the pause's if one began since (WO-070).
+    uncertain: HashMap<String, (Timestamp, bool, u64)>,
 }
 
 impl<R> Default for Dispatcher<R> {
@@ -537,6 +538,10 @@ pub struct Services<'a, S, L, D> {
     /// Whether the owner's pause is on (WO-070): then nothing starts, and
     /// what's in flight is still taken as it ends, and delivered.
     pub paused: bool,
+    /// How many times the owner has paused since the broker started
+    /// (WO-070): a claim left unsettled across a pause is the pause's,
+    /// even once it's lifted.
+    pub pauses: u64,
 }
 
 impl<R: Run> Dispatcher<R> {
@@ -828,7 +833,7 @@ impl<R: Run> Dispatcher<R> {
             }
             Err(error) => {
                 tracing::error!(schedule = %id, %error, "the fire's claim failed, and may have landed: nothing launched until the next tick settles it");
-                self.uncertain.insert(id, (due, missed));
+                self.uncertain.insert(id, (due, missed, services.pauses));
             }
         }
     }
@@ -843,7 +848,12 @@ impl<R: Run> Dispatcher<R> {
         services: &Services<'_, S, L, D>,
         report: &mut TickReport,
     ) {
-        for (id, (due, missed)) in std::mem::take(&mut self.uncertain) {
+        for (id, (due, missed, pauses)) in std::mem::take(&mut self.uncertain) {
+            if pauses != services.pauses {
+                // Paused since, and maybe resumed: it's the pause's.
+                self.settle_as_paused(id, (due, missed, pauses), services, report);
+                continue;
+            }
             let Some(schedule) = schedules.iter().find(|schedule| schedule.id == id) else {
                 continue;
             };
@@ -873,41 +883,54 @@ impl<R: Run> Dispatcher<R> {
                 }
                 Err(error) => {
                     tracing::error!(schedule = %id, %error, "a failed claim could not be settled: still nothing launched");
-                    self.uncertain.insert(id, (due, missed));
+                    self.uncertain.insert(id, (due, missed, pauses));
                 }
             }
         }
     }
 
     /// Paused, settles each claim that may have landed as the pause's
-    /// (WO-070): its fire, if it landed, is kept as a run the pause
-    /// stopped, so it never launches once the pause is lifted. One whose
-    /// write fails again stays unsettled, and nothing is launched.
+    /// (WO-070): see [`settle_as_paused`](Self::settle_as_paused).
     fn settle_paused<S: Store, L, D: Delivery>(
         &mut self,
         services: &Services<'_, S, L, D>,
         report: &mut TickReport,
     ) {
-        for (id, (due, missed)) in std::mem::take(&mut self.uncertain) {
-            let outcome = Outcome::Failed {
-                reason: String::from(PAUSED_BEFORE_START),
-                ending: Some(Ending::Paused),
-            };
-            match services
-                .store
-                .record(&id, due.as_second(), OccurrenceState::Finished { outcome })
-            {
-                Ok(true) => {
-                    tracing::warn!(schedule = %id, "a claim that landed as Hatchling was paused: kept as stopped by the pause, never launched");
-                    report.paused.push(id);
-                }
-                Ok(false) => {
-                    tracing::warn!(schedule = %id, "a failed claim did not land: nothing to settle");
-                }
-                Err(error) => {
-                    tracing::error!(schedule = %id, %error, "a failed claim could not be settled while paused: still nothing launched");
-                    self.uncertain.insert(id, (due, missed));
-                }
+        for (id, unsettled) in std::mem::take(&mut self.uncertain) {
+            self.settle_as_paused(id, unsettled, services, report);
+        }
+    }
+
+    /// Settles `id`'s claim that may have landed, `unsettled`, as the
+    /// pause's (WO-070): its fire, if it landed, is kept as one the pause
+    /// kept from starting, so it never launches once the pause is lifted.
+    /// One whose write fails again stays unsettled, and nothing launches.
+    fn settle_as_paused<S: Store, L, D: Delivery>(
+        &mut self,
+        id: String,
+        unsettled: (Timestamp, bool, u64),
+        services: &Services<'_, S, L, D>,
+        report: &mut TickReport,
+    ) {
+        let due = unsettled.0;
+        let outcome = Outcome::Failed {
+            reason: String::from(PAUSED_BEFORE_START),
+            ending: Some(Ending::Paused),
+        };
+        match services
+            .store
+            .record(&id, due.as_second(), OccurrenceState::Finished { outcome })
+        {
+            Ok(true) => {
+                tracing::warn!(schedule = %id, "a claim that landed as Hatchling was paused: kept as stopped by the pause, never launched");
+                report.paused.push(id);
+            }
+            Ok(false) => {
+                tracing::warn!(schedule = %id, "a failed claim did not land: nothing to settle");
+            }
+            Err(error) => {
+                tracing::error!(schedule = %id, %error, "a failed claim could not be settled as the pause's: still nothing launched");
+                self.uncertain.insert(id, unsettled);
             }
         }
     }
@@ -1124,8 +1147,15 @@ fn undelivered<S, L, D: Delivery>(
     };
     match outcome {
         Outcome::Failed { reason, ending } => {
-            tell(true, *ending);
-            Some(parked(reason, String::from("the run failed")))
+            // A claim the pause settled never started (WO-070).
+            let started = reason != PAUSED_BEFORE_START;
+            tell(started, *ending);
+            let why = if started {
+                "the run failed"
+            } else {
+                "the run did not start"
+            };
+            Some(parked(reason, String::from(why)))
         }
         Outcome::NotStarted { reason } => {
             tell(false, None);
@@ -1390,6 +1420,7 @@ mod tests {
             events: &[],
             authenticated: &authenticated,
             paused: false,
+            pauses: 0,
         };
         let mut dispatcher = Dispatcher::<Running>::default();
         let mut report = TickReport::default();
@@ -1632,6 +1663,7 @@ mod tests {
             events: &[],
             authenticated: &authenticated,
             paused: false,
+            pauses: 0,
         };
         let mut dispatcher = Dispatcher::<Done>::default();
         let mut report = TickReport::default();
@@ -1692,6 +1724,7 @@ mod tests {
             events: &[],
             authenticated: &authenticated,
             paused: false,
+            pauses: 0,
         };
         let park = |text: &str, reason: String| Parked {
             schedule_id: String::from("sch-1"),
@@ -1754,6 +1787,7 @@ mod tests {
             events: &[],
             authenticated: &authenticated,
             paused: false,
+            pauses: 0,
         };
         let park = |text: &str, reason: String| Parked {
             schedule_id: String::from("sch-1"),
@@ -1792,6 +1826,7 @@ mod tests {
             events: &[],
             authenticated: &authenticated,
             paused: false,
+            pauses: 0,
         };
         let mut dispatcher = Dispatcher::<Done>::default();
         let mut report = TickReport::default();
@@ -1900,6 +1935,7 @@ mod tests {
             events: &[],
             authenticated: &authenticated,
             paused: false,
+            pauses: 0,
         };
         let mut dispatcher = Dispatcher::<PausedRun>::default();
         let mut report = TickReport::default();
@@ -1945,7 +1981,7 @@ mod tests {
         let mut dispatcher = Dispatcher::<Running>::default();
         dispatcher
             .uncertain
-            .insert(String::from("sch-1"), (due_at(), false));
+            .insert(String::from("sch-1"), (due_at(), false, 0));
         let services = Services {
             store: &broken,
             launcher: &launcher,
@@ -1954,6 +1990,7 @@ mod tests {
             events: &[],
             authenticated: &authenticated,
             paused: true,
+            pauses: 0,
         };
         let report = dispatcher.tick(due_at(), &services).unwrap();
         assert!(report.paused.is_empty());
@@ -1986,10 +2023,57 @@ mod tests {
         );
         let services = Services {
             paused: false,
+            pauses: 0,
             ..services
         };
         let report = dispatcher.tick(due_at(), &services).unwrap();
         assert_eq!(report.parked, [String::from("sch-1")]);
+        assert_eq!(
+            healthy
+                .parked
+                .borrow()
+                .first()
+                .map(|parked| parked.reason.as_str()),
+            Some("the run did not start")
+        );
+        assert!(launcher.0.borrow().is_empty(), "never launched");
+    }
+
+    /// A claim left unsettled across a pause is the pause's, even when the
+    /// pause was lifted before the next tick: kept as one it kept from
+    /// starting, never launched (WO-070).
+    #[test]
+    fn a_claim_unsettled_across_a_pause_and_resume_is_the_pauses() {
+        let (held, authenticated) = (BTreeSet::new(), BTreeSet::new());
+        let mut claimed = hourly();
+        claimed.next_due = due_at().as_second() + 3600;
+        claimed.ledger.occurrence = Some(Occurrence {
+            due: due_at().as_second(),
+            missed: false,
+            state: OccurrenceState::Claimed,
+        });
+        let store = One {
+            schedule: RefCell::new(Some(claimed)),
+            ..One::default()
+        };
+        let launcher = Asked::default();
+        let mut dispatcher = Dispatcher::<Running>::default();
+        dispatcher
+            .uncertain
+            .insert(String::from("sch-1"), (due_at(), false, 0));
+        let services = Services {
+            store: &store,
+            launcher: &launcher,
+            delivery: &Plain,
+            held: &held,
+            events: &[],
+            authenticated: &authenticated,
+            paused: false,
+            pauses: 1,
+        };
+        let report = dispatcher.tick(due_at(), &services).unwrap();
+        assert_eq!(report.paused, [String::from("sch-1")]);
+        assert!(dispatcher.uncertain.is_empty());
         assert!(launcher.0.borrow().is_empty(), "never launched");
     }
 
@@ -2016,7 +2100,7 @@ mod tests {
         let mut report = TickReport::default();
         dispatcher
             .uncertain
-            .insert(String::from("sch-1"), (due_at(), true));
+            .insert(String::from("sch-1"), (due_at(), true, 0));
         let services = Services {
             store: &broken,
             launcher: &launcher,
@@ -2025,6 +2109,7 @@ mod tests {
             events: &[],
             authenticated: &authenticated,
             paused: false,
+            pauses: 0,
         };
         dispatcher.settle(std::slice::from_ref(&claimed), &services, &mut report);
         assert!(launcher.0.borrow().is_empty());
@@ -2046,7 +2131,7 @@ mod tests {
         assert!(dispatcher.uncertain.is_empty());
         dispatcher
             .uncertain
-            .insert(String::from("sch-gone"), (due_at(), false));
+            .insert(String::from("sch-gone"), (due_at(), false, 0));
         dispatcher.settle(&[claimed], &services, &mut report);
         assert!(dispatcher.uncertain.is_empty(), "a schedule that's gone");
         assert_eq!(launcher.0.borrow().len(), 1);
