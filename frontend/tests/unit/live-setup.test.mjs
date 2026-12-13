@@ -124,8 +124,9 @@ function live() {
     const client = new Client();
     let changes = 0;
     let serial = 0;
-    const port = new LiveSetup(client, () => { changes += 1; }, () => `id-${++serial}`);
-    return { client, port, changes: () => changes };
+    let answered = 0;
+    const port = new LiveSetup(client, () => { changes += 1; }, () => `id-${++serial}`, () => { answered += 1; });
+    return { client, port, changes: () => changes, answered: () => answered };
 }
 const settle = () => new Promise(resolve => setTimeout(resolve, 0));
 test('the broker\'s word, in the app\'s', () => {
@@ -243,32 +244,44 @@ test('the owner\'s pause, in the app\'s words: since when and why, and none when
 test('what was due while paused is said once the owner resumes, none of it run (WO-070)', () => {
     const when = seconds => `T${seconds}`;
     const name = id => (id === 'sch-1' ? '“tidy the inbox”' : 'Scheduled work');
-    assert.equal(missedNote([], name, when), 'Nothing was due while Hatchling was paused.');
+    assert.equal(missedNote([], name, when), 'Nothing missed is left to list: none was due while Hatchling was paused, or it had already been resumed elsewhere, which listed them.');
     const said = missedNote([
         { scheduleId: 'sch-1', first: 60, count: 3, once: false },
         { scheduleId: 'sch-2', first: 90, count: 1, once: true },
         { scheduleId: 'sch-3', first: 120, count: 1, once: false },
         { scheduleId: 'sch-4', first: 150, count: MISSED_COUNTED, once: false },
     ], name, when);
-    assert.equal(said, 'None of what was due while Hatchling was paused ran. “tidy the inbox” missed 3 runs, from T60. Scheduled work missed its one run, from T90. Scheduled work missed a run, from T120. Scheduled work missed 1000 or more runs, from T150. Each schedule runs next from now.');
+    assert.equal(said, 'None of what was due while Hatchling was paused ran. “tidy the inbox” missed 3 runs, from T60. Scheduled work missed its one run, due T90. Scheduled work missed a run, from T120. Scheduled work missed 1000 or more runs, from T150. Repeating schedules run next from now.');
+    assert.equal(missedNote([{ scheduleId: 'sch-2', first: 90, count: 1, once: true }], name, when), 'None of what was due while Hatchling was paused ran. Scheduled work missed its one run, due T90.', 'a one-shot alone runs on from nothing');
 });
 test('pausing and resuming ask the broker, say what came of it, and read what\'s set up again (WO-070)', async () => {
-    const { client, port, changes } = live();
-    const setup = paused => answered({ result: 'setup', setup: { ...wire, paused } });
-    client.replies.push(answered({ result: 'paused', pause: { since: 70, by: 'owner' } }), setup({ since: 70, by: 'owner' }));
+    const { client, port, changes, answered } = live();
+    const setup = paused => answered_(paused);
+    function answered_(paused) { return answered__({ result: 'setup', setup: { ...wire, paused } }); }
+    function answered__(result) { return { kind: 'answered', result }; }
+    client.replies.push(answered__({ result: 'paused', pause: { since: 70, by: 'owner' } }), setup({ since: 70, by: 'owner' }));
     assert.deepEqual(await port.pause(), { kind: 'paused' });
     assert.deepEqual(client.asked.map(asked => asked.action), [{ action: 'pause' }, { action: 'read_setup' }]);
     assert.deepEqual(port.current().setup.paused, { since: 70, by: 'owner' });
-    client.replies.push(answered({ result: 'resumed', missed: [{ schedule_id: 'sch-1', first: 60, count: 2 }, { schedule_id: 'sch-2', first: 90, count: 1, once: true }] }), setup(null));
+    assert.equal(answered(), 1, 'what a pause changes is read again');
+    client.replies.push(answered__({ result: 'resumed', missed: [{ schedule_id: 'sch-1', first: 60, count: 2 }, { schedule_id: 'sch-2', first: 90, count: 1, once: true }] }), setup(null));
     assert.deepEqual(await port.resume(), { kind: 'resumed', missed: [{ scheduleId: 'sch-1', first: 60, count: 2, once: false }, { scheduleId: 'sch-2', first: 90, count: 1, once: true }] });
     assert.equal(port.current().setup.paused, null);
     assert.equal(changes(), 2);
-    client.replies.push(answered({ result: 'refused', reason: 'not_granted' }), setup(null));
+    assert.equal(answered(), 2, 'and what a resume moved on');
+    client.replies.push(answered__({ result: 'refused', reason: 'not_granted' }), setup(null));
     assert.match((await port.pause()).detail, /^Only you can pause Hatchling/u);
-    client.replies.push(answered({ result: 'refused', reason: 'unavailable' }), setup({ since: 70, by: 'owner' }));
+    client.replies.push(answered__({ result: 'refused', reason: 'unavailable' }), setup({ since: 70, by: 'owner' }));
     assert.match((await port.resume()).detail, /still paused, though some schedules may have moved on/u);
-    client.replies.push(answered({ result: 'resumed', missed: [] }), setup(null));
+    client.replies.push(answered__({ result: 'refused', reason: 'not_connected' }), setup(null), answered__({ result: 'refused', reason: 'bad_request' }), setup(null));
+    assert.match((await port.pause()).detail, /^Not connected to Hatchling, so it wasn’t asked\./u);
+    assert.match((await port.resume()).detail, /^Hatchling didn’t understand the request/u);
+    client.replies.push(answered__({ result: 'resumed', missed: [] }), setup(null));
     assert.deepEqual(await port.pause(), { kind: 'failed', detail: 'Hatchling answered with something else.' }, 'a resume answered to a pause');
     client.replies.push({ kind: 'unsent', detail: 'Not connected.' }, { kind: 'unsent', detail: 'Not connected.' });
     assert.deepEqual(await port.resume(), { kind: 'failed', detail: 'Not connected.' });
+    assert.equal(answered(), 2, 'nothing done, nothing read again');
+    client.replies.push({ kind: 'unknown', detail: 'It may still have been received.' }, setup(null));
+    assert.deepEqual(await port.resume(), { kind: 'uncertain', detail: 'It may still have been received.' }, 'asked, with no answer, is not said as not done');
+    assert.equal(answered(), 3, 'it may have been done, so it\'s read again');
 });

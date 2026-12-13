@@ -7,6 +7,7 @@
 // holds: the ones a chat message's run gets, which the welcome named.
 import type { CommandResult, ScheduledJob } from '../../protocol/models.js';
 import type { AttentionAction, AttentionItem, AttentionPort } from '../../session/attention.js';
+import { HIDDEN_TASK } from '../../session/attention.js';
 import type { LiveClient } from './client.js';
 import type { HeldFire, ParkedSummary, ScheduleGrant, ScheduleOp, ScheduleRefusal, ScheduleResult, ScheduleSpec, ScheduleSummary } from './protocol/generated.js';
 const CREATED = 'Scheduled. Its results arrive in this chat.';
@@ -15,7 +16,6 @@ const GONE = 'This schedule was already gone.';
 const OFF = 'Hatchling has no scheduler: the operator has not turned scheduled work on.';
 const FAILED = "Hatchling couldn't change its schedules, so nothing changed. `hatchling-broker doctor`, run as root, checks the install.";
 const UNCONFIRMED = 'Hatchling answered with something else, so the change is not confirmed. Check the list again.';
-const HIDDEN_TASK = 'Scheduled work (its task isn’t shown: you didn’t write it here)';
 const DAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'] as const;
 const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'] as const;
 /** Why the broker refused a schedule, in words. */

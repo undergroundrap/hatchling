@@ -5,6 +5,8 @@
 // runs again is the owner's to decide.
 import type { CommandResult } from '../protocol/models.js';
 /** What the owner can do about an item. */
+/** What a schedule is called when its task isn't the owner's own words to be shown. */
+export const HIDDEN_TASK = 'Scheduled work (its task isn’t shown: you didn’t write it here)';
 export type AttentionAction = 'retry' | 'resolve' | 'dismiss';
 export interface AttentionItem {
     readonly id: string;

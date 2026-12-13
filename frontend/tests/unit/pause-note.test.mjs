@@ -24,6 +24,8 @@ class FakeElement extends FakeNode {
 globalThis.Node = FakeNode;
 globalThis.document = { createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), querySelectorAll: () => [], activeElement: null, body: null, getElementById: () => null };
 const { pauseNote, pauseOf, pauseSwitch, pauseHatchling, resumeHatchling } = await import('../../dist/app/app/pause-note.js');
+const { HIDDEN_TASK } = await import('../../dist/app/session/attention.js');
+const { jobOf } = await import('../../dist/app/adapters/live/schedules.js');
 /** All the text under `node`. */
 function text(node) {
     return node instanceof FakeText ? node.data : node.childNodes.map(text).join('');
@@ -75,19 +77,21 @@ test('paused, every page\'s note says so, why, and resumes from its button', asy
     resume.fire('click');
     await settle();
     assert.deepEqual(setup.asked, ['resume']);
-    assert.deepEqual(ctx.opened, [{ title: 'Hatchling is running again', said: 'Nothing was due while Hatchling was paused.' }]);
+    assert.deepEqual(ctx.opened, [{ title: 'Hatchling is running again', said: 'Nothing missed is left to list: none was due while Hatchling was paused, or it had already been resumed elsewhere, which listed them.' }]);
     assert.equal(ctx.renders(), 1);
 });
 test('what was due while paused is named as the owner knew it, before the resume removes a one-shot', async () => {
     const missed = [{ scheduleId: 'sch-1', first: 60, count: 2, once: false }, { scheduleId: 'sch-2', first: 60, count: 1, once: true }, { scheduleId: 'sch-3', first: 60, count: 1, once: false }];
     const setup = port({ since: 60, by: 'owner' }, { resume: { kind: 'resumed', missed } });
-    const jobs = [{ id: 'sch-1', title: 'tidy the inbox' }, { id: 'sch-2', title: 'Scheduled work (its task isn’t shown: you didn’t write it here)' }];
+    const hidden = jobOf({ id: 'sch-2', task: null, when: { every: 'once', at: '2026-12-13T08:00', tz: 'UTC' }, grants: [], next_due: 60 });
+    assert.equal(hidden.title, HIDDEN_TASK);
+    const jobs = [{ id: 'sch-1', title: 'Scheduled work report' }, hidden];
     const ctx = context(setup, jobs);
     const resuming = resumeHatchling(ctx);
     jobs.length = 0;
     await resuming;
     const [said] = ctx.opened;
-    assert.match(said.said, /“tidy the inbox” missed 2 runs, from .*\. Scheduled work missed its one run, from .*\. Scheduled work missed a run, from /u);
+    assert.match(said.said, /“Scheduled work report” missed 2 runs, from .*\. Scheduled work missed its one run, due .*\. Scheduled work missed a run, from /u);
 });
 test('a pause or resume that didn\'t take is said; one that did says nothing more', async () => {
     const failing = port(null, { pause: { kind: 'failed', detail: 'Only you can pause Hatchling.' }, resume: { kind: 'failed', detail: 'Still paused.' } });
@@ -147,4 +151,36 @@ test('when what\'s set up can\'t be read, Settings says so and still pauses and 
     await settle();
     assert.deepEqual(setup.asked, ['pause', 'resume']);
     assert.equal(refreshed, 2);
+});
+test('a second click while asking asks nothing more, and says nothing twice', async () => {
+    let release;
+    const asked = [];
+    const setup = { current: () => ({ kind: 'read', setup: { paused: { since: 60, by: 'owner' } } }), pause: async () => { asked.push('pause'); return { kind: 'paused' }; }, resume: () => { asked.push('resume'); return asked.length === 1 ? new Promise(resolve => { release = resolve; }) : Promise.resolve({ kind: 'resumed', missed: [] }); } };
+    const ctx = context(setup);
+    const first = resumeHatchling(ctx);
+    await resumeHatchling(ctx);
+    await pauseHatchling(ctx);
+    assert.deepEqual(asked, ['resume'], 'one at a time');
+    release({ kind: 'resumed', missed: [] });
+    await first;
+    assert.equal(ctx.opened.length, 1);
+    assert.equal(ctx.renders(), 1);
+    await resumeHatchling(ctx);
+    assert.deepEqual(asked, ['resume', 'resume'], 'asked again once answered');
+    const failing = { ...setup, resume: async () => { throw new Error('gone'); } };
+    await assert.rejects(resumeHatchling(context(failing)));
+    await resumeHatchling(context(failing)).catch(() => undefined);
+    assert.equal(asked.length, 2);
+    const after = { ...setup, resume: async () => { asked.push('again'); return { kind: 'resumed', missed: [] }; } };
+    await resumeHatchling(context(after));
+    assert.deepEqual(asked.slice(-1), ['again'], 'a port whose ask threw isn\'t left asking');
+});
+test('asked with no answer, it\'s said as not confirmed, never as not done', async () => {
+    const unsure = { kind: 'uncertain', detail: 'The connection closed before Hatchling answered.' };
+    const ctx = context(port(null, { pause: unsure, resume: unsure }));
+    await pauseHatchling(ctx);
+    await resumeHatchling(ctx);
+    assert.deepEqual(ctx.opened.map(opened => opened.title), ['Not confirmed', 'Not confirmed']);
+    assert.match(ctx.opened[0].said, /^The connection closed before Hatchling answered\. Whether Hatchling is paused shows here once it’s read again\.$/u);
+    assert.match(ctx.opened[1].said, /Whether Hatchling is still paused shows here.*If it resumed, what it missed came only in its answer, and none of it ran\./u);
 });

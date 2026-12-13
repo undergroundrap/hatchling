@@ -69,6 +69,10 @@ export type PauseOutcome = {
 } | {
     readonly kind: 'failed';
     readonly detail: string;
+} | {
+    /** Asked, but no answer came: it may have been done. */
+    readonly kind: 'uncertain';
+    readonly detail: string;
 };
 /** A stretch Hatchling wasn't running, stopped or with the machine asleep, in Unix seconds. */
 export interface StoppedView {
@@ -178,6 +182,8 @@ export function stoppedNote(stopped: StoppedView | null, now: number, when: (sec
         return null;
     return `Hatchling wasn’t running from ${when(stopped.from)} to ${when(stopped.to)}, so anything scheduled for then didn’t run on time.`;
 }
+/** What a pause holds back, and what it doesn't. */
+export const PAUSE_HOLDS = 'Schedules, follow-ups and background work wait until you resume. Your chat still answers.';
 /** What every page says while Hatchling is paused (WO-070): none while it isn't. */
 export function pausedNote(paused: PauseView | null, when: (seconds: number) => string = whenSaid): {
     readonly title: string;
@@ -187,20 +193,21 @@ export function pausedNote(paused: PauseView | null, when: (seconds: number) => 
         return null;
     const since = paused.since === null ? '' : ` on ${when(paused.since)}`;
     const why = paused.by === 'owner' ? `You paused it${since}.` : paused.by === 'away' ? `It paused itself${since}, as you’d been away.` : 'Its pause couldn’t be read, so it holds back as though paused.';
-    return { title: 'Hatchling is paused', note: `${why} Schedules, follow-ups and background work wait until you resume. Your chat still answers.` };
+    return { title: 'Hatchling is paused', note: `${why} ${PAUSE_HOLDS}` };
 }
 /** What the owner is told once they resume: each schedule's fires missed while paused, by `name`, none of them run. */
 export function missedNote(missed: readonly MissedFireView[], name: (scheduleId: string) => string, when: (seconds: number) => string = whenSaid): string {
     if (missed.length === 0)
-        return 'Nothing was due while Hatchling was paused.';
+        return 'Nothing missed is left to list: none was due while Hatchling was paused, or it had already been resumed elsewhere, which listed them.';
     const runs = (fire: MissedFireView): string => {
         if (fire.once)
             return 'its one run';
         const many = fire.count >= MISSED_COUNTED ? `${fire.count} or more runs` : `${fire.count} runs`;
         return fire.count === 1 ? 'a run' : many;
     };
-    const each = missed.map(fire => `${name(fire.scheduleId)} missed ${runs(fire)}, from ${when(fire.first)}`);
-    return `None of what was due while Hatchling was paused ran. ${each.join('. ')}. Each schedule runs next from now.`;
+    const each = missed.map(fire => `${name(fire.scheduleId)} missed ${runs(fire)}, ${fire.once ? 'due' : 'from'} ${when(fire.first)}`);
+    const next = missed.some(fire => !fire.once) ? ' Repeating schedules run next from now.' : '';
+    return `None of what was due while Hatchling was paused ran. ${each.join('. ')}.${next}`;
 }
 /** The most missed fires the broker counts for one schedule. */
 export const MISSED_COUNTED = 1000;

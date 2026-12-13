@@ -147,6 +147,9 @@ test('paused, the agent is said to be paused, why, and its owner\'s own chat wor
     startCi(state);
     assert.equal(agentStatus(state, undefined, [], { since: 7, by: 'owner' }).label, 'Fixing CI', 'the chat\'s own run is said first');
     assert.equal(agentStatus(createFixtures(), undefined, [], null).label, 'Connected');
+    const interrupted = createFixtures();
+    interrupted.turn = 'interrupted';
+    assert.equal(agentStatus(interrupted, undefined, [], { since: 7, by: 'owner' }).label, 'Work is paused', 'the owner\'s own interrupted work, with a thread to resume, is said first');
 });
 test('agent status is Connected only at rest and uses concrete live status titles', () => {
     const state = createFixtures();

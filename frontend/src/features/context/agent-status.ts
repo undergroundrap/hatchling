@@ -19,9 +19,6 @@ export function agentStatus(state: DeepReadonly<AppState>, connection?: Connecti
     if (approval)
         return { label: 'Waiting for approval', detail: approval.description, kind: 'waiting', icon: 'shield', threadId: approval.threadId };
     const active = state.threads.find((thread) => thread.state === 'running');
-    // The owner's pause (WO-070): their own chat still runs, and says so first.
-    if (paused !== null && !active)
-        return { label: 'Paused', detail: paused.by === 'away' ? 'Paused while you were away. Nothing runs without you until you resume.' : 'Nothing runs without you until you resume.', kind: 'paused', icon: 'pause', threadId: null };
     if (state.turn === 'interrupted')
         return { label: 'Work is paused', detail: 'Resume the saved activity when ready.', kind: 'paused', icon: 'pause', threadId: state.threads.find((thread) => thread.state === 'interrupted')?.id ?? null };
     if (state.turn === 'stalled')
@@ -35,5 +32,8 @@ export function agentStatus(state: DeepReadonly<AppState>, connection?: Connecti
         return { label: browser.controller === 'user' ? 'Waiting for you' : browser.state === 'parked' ? 'Waiting for confirmation' : browser.statusTitle, detail: browser.step, kind: browser.controller === 'user' || browser.state === 'parked' ? 'waiting' : 'working', icon: 'browser', threadId: null };
     if (state.turn === 'working')
         return { label: 'Working on it', detail: 'Waiting for the first concrete activity update.', kind: 'working', icon: 'run', threadId: null };
+    // The owner's pause (WO-070) holds back only what runs without them: what's theirs is said first.
+    if (paused !== null)
+        return { label: 'Paused', detail: paused.by === 'away' ? 'Paused while you were away. Nothing runs without you until you resume.' : 'Nothing runs without you until you resume.', kind: 'paused', icon: 'pause', threadId: null };
     return { label: 'Connected', detail: state.mode === 'scripted' ? 'Connected to the local scripted adapter. No live agent.' : 'Ready. Nothing is running.', kind: 'connected', icon: 'connected', threadId: null };
 }
