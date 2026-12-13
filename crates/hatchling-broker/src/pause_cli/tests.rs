@@ -217,3 +217,18 @@ fn a_refusal_or_another_answer_is_an_error() {
         format!("{} (Unix seconds)", u64::MAX)
     );
 }
+
+/// A broker out of reach is said, with where it was looked for: nothing
+/// is said to be paused or resumed.
+#[test]
+fn a_broker_out_of_reach_is_said_with_where_it_was_looked_for() {
+    let missing = std::env::temp_dir().join(format!(
+        "hatchling-pause-missing-{}.sock",
+        std::process::id()
+    ));
+    for command in [Command::Pause, Command::Resume, Command::Paused] {
+        let why = run_at(&missing, command, ANSWER_TIMEOUT).unwrap_err();
+        assert!(why.contains("can't reach Hatchling's API at"), "{why}");
+        assert!(why.contains("HATCHLING_API_SOCKET"), "{why}");
+    }
+}
