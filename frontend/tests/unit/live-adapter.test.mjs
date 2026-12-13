@@ -1087,6 +1087,21 @@ test('the list of covered requests isn\'t asked for again for its own call, kept
     await flush();
     assert.equal(listings().length, 2);
 });
+test('a pause or resume reads the schedules again: a resume moves them on with no event of its own (WO-070)', async () => {
+    const { transport, adapter } = connected();
+    const scheduleLists = () => transport.sent.filter(frame => frame.type === 'action' && frame.action.action === 'manage_schedule' && frame.action.op.op === 'list').length;
+    const before = scheduleLists();
+    const resuming = adapter.setup.resume();
+    await flush();
+    const asked = transport.last();
+    assert.deepEqual(asked.action, { action: 'resume' });
+    answer(transport, asked.request_id, { result: 'resumed', missed: [] });
+    await flush();
+    assert.equal(scheduleLists(), before + 1, 'the schedules are listed again');
+    const reading = transport.sent.filter(frame => frame.type === 'action' && frame.action.action === 'read_setup').at(-1);
+    answer(transport, reading.request_id, { result: 'setup', setup: { vault: { tier: 'file', keys: 0, codes: 0 } } });
+    assert.deepEqual(await resuming, { kind: 'resumed', missed: [] });
+});
 test('allowed sites: the broker\'s list, loaded on connecting; revoked by the owner, and listed again', async () => {
     const { transport, adapter } = connected();
     const listing = transport.sent.find(frame => frame.type === 'action' && frame.action.action === 'manage_grants');

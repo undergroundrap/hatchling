@@ -7,18 +7,20 @@ import type { MissedFireView, PauseOutcome, RoomDiskView, SetupChoice, SetupPort
 const REFUSED = 'Hatchling couldn’t say what’s set up. `hatchling-broker doctor`, run as root, checks everything.';
 const UNEXPECTED = 'Hatchling answered with something else.';
 /** Why a pause or resume was refused, in words. */
-const PAUSE_REFUSED: Readonly<Record<'pause' | 'resume', Readonly<Partial<Record<ActionRefusal, string>>>>> = {
+const PAUSE_REFUSED: Readonly<Record<'pause' | 'resume', Readonly<Record<ActionRefusal, string>>>> = {
     pause: {
         not_connected: 'Not connected to Hatchling, so it wasn’t asked.',
         bad_request: 'Hatchling didn’t understand the request: this app and Hatchling may be different versions.',
         not_granted: 'Only you can pause Hatchling, from your own app or its command line.',
         unavailable: 'Hatchling couldn’t pause: scheduling may be off, or its pause couldn’t be written. Its log says why: `journalctl -u hatchling`.',
+        too_big: 'Hatchling’s answer was too long to send.',
     },
     resume: {
         not_connected: 'Not connected to Hatchling, so it wasn’t asked.',
         bad_request: 'Hatchling didn’t understand the request: this app and Hatchling may be different versions.',
         not_granted: 'Only you can resume Hatchling, from your own app or its command line.',
         unavailable: 'Hatchling couldn’t resume, and it’s still paused, though some schedules may have moved on. Its log says why: `journalctl -u hatchling`.',
+        too_big: 'Hatchling’s answer was too long to send.',
     },
 };
 /** A schedule's missed fires, in the app's words. */
@@ -107,7 +109,7 @@ export class LiveSetup implements SetupPort {
         else if (reply.result.result === 'resumed' && asked === 'resume')
             outcome = { kind: 'resumed', missed: reply.result.missed.map(missedOf) };
         else if (reply.result.result === 'refused')
-            outcome = { kind: 'failed', detail: PAUSE_REFUSED[asked][reply.result.reason] ?? UNEXPECTED };
+            outcome = { kind: 'failed', detail: PAUSE_REFUSED[asked][reply.result.reason] };
         else
             outcome = { kind: 'failed', detail: UNEXPECTED };
         // Resuming moves schedules on and removes a one-shot that missed its
