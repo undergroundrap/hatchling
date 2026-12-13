@@ -101,6 +101,7 @@ mod folder_walk;
 )]
 mod hand_over;
 pub use feed_run::{FEED_TASK, FeedLauncher, FeedRun};
+pub mod away;
 pub mod background_ops;
 pub mod background_reads;
 pub mod follow_ups;

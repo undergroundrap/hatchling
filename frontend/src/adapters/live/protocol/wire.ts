@@ -662,6 +662,10 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                 "type": "string"
             },
             {
+                "const": "set_away",
+                "type": "string"
+            },
+            {
                 "const": "set_model",
                 "type": "string"
             },
@@ -958,6 +962,28 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                     "refusal"
                 ],
                 "type": "object"
+            }
+        ]
+    },
+    "AwayAfter": {
+        "oneOf": [
+            {
+                "additionalProperties": false,
+                "properties": {
+                    "days": {
+                        "maximum": 65535,
+                        "minimum": 0,
+                        "type": "integer"
+                    }
+                },
+                "required": [
+                    "days"
+                ],
+                "type": "object"
+            },
+            {
+                "const": "never",
+                "type": "string"
             }
         ]
     },
@@ -5609,6 +5635,16 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
     },
     "SetupState": {
         "properties": {
+            "away": {
+                "anyOf": [
+                    {
+                        "$ref": "#/$defs/AwayAfter"
+                    },
+                    {
+                        "type": "null"
+                    }
+                ]
+            },
             "keep_running": {
                 "type": [
                     "boolean",
@@ -7656,6 +7692,22 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             {
                 "properties": {
                     "action": {
+                        "const": "set_away",
+                        "type": "string"
+                    },
+                    "after": {
+                        "$ref": "#/$defs/AwayAfter"
+                    }
+                },
+                "required": [
+                    "action",
+                    "after"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "action": {
                         "const": "set_model",
                         "type": "string"
                     },
@@ -8520,6 +8572,22 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                 "required": [
                     "result",
                     "pause"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "after": {
+                        "$ref": "#/$defs/AwayAfter"
+                    },
+                    "result": {
+                        "const": "away",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result",
+                    "after"
                 ],
                 "type": "object"
             },

@@ -2,7 +2,7 @@
 // generated from hatchling-core by `cargo run -p hatchling-dev -- protocol-schema --write`.
 // Do not edit: regenerate with `npm run protocol:generate`. `npm run protocol:check` fails on drift.
 /** The frontend protocol version this build speaks. */
-export const UI_SCHEMA_VERSION = 47;
+export const UI_SCHEMA_VERSION = 48;
 /** The broker session protocol version the schema was generated at. */
 export const SESSION_PROTOCOL_VERSION = 45;
 /** The mismatch sentence when this frontend is the newer side. */
@@ -398,7 +398,7 @@ export type ApiOutcome = 'served' | 'refused';
  * What one API call asked for: the request's kind, never its content
  * (a message's text, a file, a schedule's task).
  */
-export type ApiRequest = 'hello' | 'subscribe' | 'send_message' | 'new_conversation' | 'stop_run' | 'keep_going' | 'decide' | 'manage_schedule' | 'manage_grants' | 'invoke_skill' | 'open_artifact' | 'share_artifact' | 'attach_artifact' | 'save_file' | 'take_control' | 'return_control' | 'stop_browser' | 'browser_input' | 'keep_signed_in' | 'manage_profiles' | 'manage_sign_ins' | 'manage_goals' | 'manage_memory' | 'manage_skills' | 'list_decisions' | 'list_covered' | 'read_usage' | 'set_usage_limits' | 'read_model' | 'read_setup' | 'pause' | 'resume' | 'set_model' | 'set_model_reasoning' | 'switch_model_server' | 'read_feed' | 'manage_suggestions' | 'manage_review' | 'manage_runs' | 'give_code' | 'decline_code' | 'begin_file_in' | 'file_in_part' | 'end_file_in' | 'list_inbox' | 'remove_inbox_file' | 'list_library' | 'begin_file_out' | 'file_out_part' | 'remove_library_file' | 'list_folder';
+export type ApiRequest = 'hello' | 'subscribe' | 'send_message' | 'new_conversation' | 'stop_run' | 'keep_going' | 'decide' | 'manage_schedule' | 'manage_grants' | 'invoke_skill' | 'open_artifact' | 'share_artifact' | 'attach_artifact' | 'save_file' | 'take_control' | 'return_control' | 'stop_browser' | 'browser_input' | 'keep_signed_in' | 'manage_profiles' | 'manage_sign_ins' | 'manage_goals' | 'manage_memory' | 'manage_skills' | 'list_decisions' | 'list_covered' | 'read_usage' | 'set_usage_limits' | 'read_model' | 'read_setup' | 'pause' | 'resume' | 'set_away' | 'set_model' | 'set_model_reasoning' | 'switch_model_server' | 'read_feed' | 'manage_suggestions' | 'manage_review' | 'manage_runs' | 'give_code' | 'decline_code' | 'begin_file_in' | 'file_in_part' | 'end_file_in' | 'list_inbox' | 'remove_inbox_file' | 'list_library' | 'begin_file_out' | 'file_out_part' | 'remove_library_file' | 'list_folder';
 /**
  * A bearer token, presented in `Hello` for a token provider.
  *
@@ -698,6 +698,13 @@ export type ArtifactView = {
      */
     readonly state: BuildState;
 };
+/**
+ * After how long without the owner Hatchling pauses itself, sparing the
+ * schedules they marked to keep running (WO-070): the owner's setting.
+ */
+export type AwayAfter = {
+    readonly days: number;
+} | 'never';
 /**
  * A message the broker may send in reply.
  *
@@ -5498,6 +5505,11 @@ export type SessionSocket = 'api' | 'ui';
  */
 export type SetupState = {
     /**
+     * After how long without the owner Hatchling pauses itself (v48,
+     * WO-070). None when scheduling is off, so nothing runs without them.
+     */
+    readonly away?: AwayAfter | null;
+    /**
      * Whether Windows keeps Hatchling running while the owner is logged
      * in (WO-054), as it last said: none off Windows, or before it said.
      */
@@ -6683,6 +6695,12 @@ export type UiAction = {
 } | {
     readonly action: 'resume';
 } | {
+    readonly action: 'set_away';
+    /**
+     * The setting.
+     */
+    readonly after: AwayAfter;
+} | {
     readonly action: 'set_model';
     /**
      * The model, by its id on the server; none goes back to the one
@@ -7060,6 +7078,12 @@ export type UiActionResult = {
      */
     readonly pause: PauseView;
     readonly result: 'paused';
+} | {
+    /**
+     * The setting.
+     */
+    readonly after: AwayAfter;
+    readonly result: 'away';
 } | {
     /**
      * The fires missed, a schedule each.

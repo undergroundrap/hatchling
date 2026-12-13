@@ -180,7 +180,9 @@ pub use surfaces::{
 /// 47: schedules that keep running while the owner is away (WO-070):
 /// `manage_schedule`'s `keep-running`, answered `keeps-running`, and a
 /// schedule summary's `keeps_running`.
-pub const UI_SCHEMA_VERSION: u16 = 47;
+/// 48: after how long without the owner Hatchling pauses itself (WO-070):
+/// the action `set_away`, answered `away`, and the setup's `away`.
+pub const UI_SCHEMA_VERSION: u16 = 48;
 
 /// The incompatibility sentence when the frontend is newer than the
 /// backend. `{frontend}` and `{backend}` are replaced by the versions.
@@ -1472,7 +1474,32 @@ pub struct SetupState {
     /// None when it isn't.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paused: Option<PauseView>,
+    /// After how long without the owner Hatchling pauses itself (v48,
+    /// WO-070). None when scheduling is off, so nothing runs without them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub away: Option<AwayAfter>,
 }
+
+/// After how long without the owner Hatchling pauses itself, sparing the
+/// schedules they marked to keep running (WO-070): the owner's setting.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum AwayAfter {
+    /// After this many days, from 1 to [`MAX_AWAY_DAYS`].
+    Days(u16),
+    /// Never.
+    Never,
+}
+
+impl AwayAfter {
+    /// The setting until the owner chooses: two weeks.
+    pub const DEFAULT: Self = Self::Days(14);
+}
+
+/// The most days the owner can set before Hatchling pauses itself: a
+/// year. Longer is never.
+pub const MAX_AWAY_DAYS: u16 = 365;
 
 /// Hatchling's pause (WO-070), as the owner is shown it: nothing that
 /// runs without them starts while it's on.
@@ -2702,6 +2729,13 @@ pub enum UiAction {
     /// from now, and the fires it missed are answered, none of them run.
     /// The owner's alone.
     Resume {},
+    /// Set after how long without the owner Hatchling pauses itself
+    /// (WO-070), answered `away` with the setting as it then stands: the
+    /// owner's alone. Days out of range are refused `bad_request`.
+    SetAway {
+        /// The setting.
+        after: AwayAfter,
+    },
     /// Choose the model Hatchling uses from the next run on, answered with
     /// the model as it then stands: the owner's alone.
     SetModel {
@@ -3013,6 +3047,12 @@ pub enum UiActionResult {
         /// Since when, and why.
         pause: PauseView,
     },
+    /// After how long without the owner Hatchling pauses itself, as now set
+    /// (v48, WO-070).
+    Away {
+        /// The setting.
+        after: AwayAfter,
+    },
     /// The pause is lifted (v46, WO-070): what the schedules missed while
     /// it was on, none of it run. Empty when nothing was missed, or when
     /// Hatchling wasn't paused.
@@ -3315,6 +3355,7 @@ mod tests {
             keep_running: None,
             stopped: None,
             paused: None,
+            away: None,
         };
         pinned(
             &setup(false),
@@ -3347,6 +3388,7 @@ mod tests {
             keep_running: None,
             stopped: None,
             paused: None,
+            away: None,
         };
         pinned(
             &bare,
@@ -3365,6 +3407,32 @@ mod tests {
                 "stopped": {"from": 10, "to": 70},
             }),
         );
+    }
+
+    /// The away setting, its action and answer, and the setup's `away`, on
+    /// the wire (v48, WO-070).
+    #[test]
+    fn the_away_setting_is_on_the_wire() {
+        pinned(
+            &UiAction::SetAway {
+                after: AwayAfter::Days(30),
+            },
+            &json!({"action": "set_away", "after": {"days": 30}}),
+        );
+        pinned(
+            &UiAction::SetAway {
+                after: AwayAfter::Never,
+            },
+            &json!({"action": "set_away", "after": "never"}),
+        );
+        pinned(
+            &UiActionResult::Away {
+                after: AwayAfter::DEFAULT,
+            },
+            &json!({"result": "away", "after": {"days": 14}}),
+        );
+        assert_eq!(MAX_AWAY_DAYS, 365);
+        assert_eq!(UI_SCHEMA_VERSION, 48);
     }
 
     /// The owner's pause, its actions and answers, and the setup's
@@ -3432,6 +3500,7 @@ mod tests {
                 keep_running: None,
                 stopped: None,
                 paused: Some(pause),
+                away: None,
             },
             &json!({
                 "vault": {"tier": "file", "keys": 0, "codes": 0},
@@ -3630,7 +3699,7 @@ mod tests {
                 &expected,
             );
         }
-        assert_eq!(UI_SCHEMA_VERSION, 47);
+        assert_eq!(UI_SCHEMA_VERSION, 48);
     }
 
     /// A batch card's items on the wire (WO-055, v15): each memory's fields

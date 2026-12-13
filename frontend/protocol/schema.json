@@ -899,6 +899,11 @@
           "type": "string"
         },
         {
+          "const": "set_away",
+          "description": "[`UiAction::SetAway`].",
+          "type": "string"
+        },
+        {
           "const": "set_model",
           "description": "[`UiAction::SetModel`].",
           "type": "string"
@@ -1663,6 +1668,32 @@
         "delivered"
       ],
       "type": "object"
+    },
+    "AwayAfter": {
+      "description": "After how long without the owner Hatchling pauses itself, sparing the\nschedules they marked to keep running (WO-070): the owner's setting.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "After this many days, from 1 to [`MAX_AWAY_DAYS`].",
+          "properties": {
+            "days": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "days"
+          ],
+          "type": "object"
+        },
+        {
+          "const": "never",
+          "description": "Never.",
+          "type": "string"
+        }
+      ]
     },
     "BrokerMessage": {
       "description": "A message the broker may send in reply.\n\nPublic for the same reason as [`AgentMessage`].",
@@ -13236,6 +13267,17 @@
     "SetupState": {
       "description": "What's set up on this machine, for the app's checklist.",
       "properties": {
+        "away": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AwayAfter"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "After how long without the owner Hatchling pauses itself (v48,\nWO-070). None when scheduling is off, so nothing runs without them."
+        },
         "keep_running": {
           "description": "Whether Windows keeps Hatchling running while the owner is logged\nin (WO-054), as it last said: none off Windows, or before it said.",
           "type": [
@@ -16332,6 +16374,24 @@
           "type": "object"
         },
         {
+          "description": "Set after how long without the owner Hatchling pauses itself\n(WO-070), answered `away` with the setting as it then stands: the\nowner's alone. Days out of range are refused `bad_request`.",
+          "properties": {
+            "action": {
+              "const": "set_away",
+              "type": "string"
+            },
+            "after": {
+              "$ref": "#/$defs/AwayAfter",
+              "description": "The setting."
+            }
+          },
+          "required": [
+            "action",
+            "after"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Choose the model Hatchling uses from the next run on, answered with\nthe model as it then stands: the owner's alone.",
           "properties": {
             "action": {
@@ -17322,6 +17382,24 @@
           "required": [
             "result",
             "pause"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "After how long without the owner Hatchling pauses itself, as now set\n(v48, WO-070).",
+          "properties": {
+            "after": {
+              "$ref": "#/$defs/AwayAfter",
+              "description": "The setting."
+            },
+            "result": {
+              "const": "away",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "after"
           ],
           "type": "object"
         },
@@ -19400,7 +19478,7 @@
       "frontend_newer": "frontend v{frontend} needs broker ≥ v{frontend}; broker is v{backend} — restart the broker to update"
     },
     "session_protocol": 45,
-    "ui_schema_version": 47
+    "ui_schema_version": 48
   },
   "x-roots": {
     "ActivityEvent": {

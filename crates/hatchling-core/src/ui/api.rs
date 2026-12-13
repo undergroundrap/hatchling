@@ -117,6 +117,8 @@ pub enum ApiRequest {
     Pause,
     /// [`UiAction::Resume`].
     Resume,
+    /// [`UiAction::SetAway`].
+    SetAway,
     /// [`UiAction::SetModel`].
     SetModel,
     /// [`UiAction::SetModelReasoning`].
@@ -202,6 +204,7 @@ impl ApiRequest {
             UiAction::ReadSetup {} => Self::ReadSetup,
             UiAction::Pause {} => Self::Pause,
             UiAction::Resume {} => Self::Resume,
+            UiAction::SetAway { .. } => Self::SetAway,
             UiAction::SetModel { .. } => Self::SetModel,
             UiAction::SetModelReasoning { .. } => Self::SetModelReasoning,
             UiAction::SwitchModelServer { .. } => Self::SwitchModelServer,
@@ -431,6 +434,12 @@ mod tests {
             (action(UiAction::ReadSetup {}), ApiRequest::ReadSetup),
             (action(UiAction::Pause {}), ApiRequest::Pause),
             (action(UiAction::Resume {}), ApiRequest::Resume),
+            (
+                action(UiAction::SetAway {
+                    after: crate::ui::AwayAfter::Never,
+                }),
+                ApiRequest::SetAway,
+            ),
             (
                 action(UiAction::SetModel { name: None }),
                 ApiRequest::SetModel,
