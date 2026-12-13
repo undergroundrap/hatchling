@@ -44,6 +44,7 @@ use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
 use hatchling_channel::{ChannelId, LocalHub, Message, SenderId};
+use hatchling_core::ui::{MAX_MISSED_COUNTED, MissedFire};
 use hatchling_core::{
     FeedSpec, HeldFire, HookOp, HookResult, HookSource, MAX_SECRET_BYTES, ParkedSummary,
     ScheduleGrant, ScheduleKind, ScheduleOp, ScheduleRefusal, ScheduleResult, ScheduleSpec,
@@ -52,7 +53,7 @@ use hatchling_core::{
 use hatchling_scheduler::{
     Claim, Creator, Delivery, Dispatcher, Ending, FailureNotice, FollowupParent, Hook, Launcher,
     Occurrence, OccurrenceState, Parked, Schedule, Services, Sources, Store, TickReport, Timestamp,
-    validate, validate_followup, validate_hook,
+    Timing, validate, validate_followup, validate_hook,
 };
 use hatchling_vault::{OpensStores, SealedVault, Secret};
 
@@ -484,6 +485,49 @@ impl<'k> SealedScheduleStore<'k> {
 
 impl SealedScheduleStore<'_> {
     /// The latest record of `id`, when the index still names it.
+    /// As the owner's pause is lifted at `now` (WO-070): each schedule due
+    /// by then is moved on to its first fire after `now`, and one that
+    /// fires once is removed, its one fire missed. What each missed is
+    /// answered; none of it runs. A fire claimed before the pause keeps its
+    /// own record: only the schedule's next fire moves.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error`] on a backend failure: then not every one may be
+    /// moved on yet.
+    pub fn move_on_from(&self, now: Timestamp) -> Result<Vec<MissedFire>, Error> {
+        let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+        let vault = self.vault()?;
+        let index: Vec<String> = read_json(&vault, INDEX)?.unwrap_or_default();
+        let mut missed = Vec::new();
+        for id in &index {
+            let mut stored: Schedule =
+                read_json(&vault, &entry_name(id))?.ok_or_else(|| missing(id))?;
+            let Some(due) = stored.due().filter(|due| *due <= now) else {
+                continue;
+            };
+            let Ok(timing) = Timing::parse(&stored.when) else {
+                tracing::warn!(schedule = %id, "a schedule's timing can't be read: left as it is");
+                continue;
+            };
+            let (count, next) = missed_from(&timing, due, now);
+            missed.push(MissedFire {
+                schedule_id: id.clone(),
+                first: u64::try_from(due.as_second()).unwrap_or(0),
+                count,
+                once: next.is_none(),
+            });
+            if let Some(next) = next {
+                stored.next_due = next.as_second();
+                stored.ledger.revision = stored.ledger.revision.saturating_add(1);
+                write_json(&vault, &entry_name(id), &stored)?;
+            } else {
+                Self::drop_schedule(&vault, id)?;
+            }
+        }
+        Ok(missed)
+    }
+
     fn latest(vault: &SealedVault<'_>, id: &str) -> Result<Option<Schedule>, Error> {
         let index: Vec<String> = read_json(vault, INDEX)?.unwrap_or_default();
         if !index.iter().any(|stored| stored == id) {
@@ -548,6 +592,28 @@ impl SealedScheduleStore<'_> {
         let _ = vault.remove(&secret_name(&entry_name(id))?);
         Ok(true)
     }
+}
+
+/// How many fires `timing` missed from `due` to `now`, counted to
+/// [`MAX_MISSED_COUNTED`], and its first fire after `now`: none for one
+/// that fires once.
+pub(crate) fn missed_from(
+    timing: &Timing,
+    due: Timestamp,
+    now: Timestamp,
+) -> (u32, Option<Timestamp>) {
+    let mut count = 1_u32;
+    let mut at = due;
+    while count < MAX_MISSED_COUNTED {
+        match timing.next_after(at) {
+            Some(next) if next <= now => {
+                count = count.saturating_add(1);
+                at = next;
+            }
+            _ => break,
+        }
+    }
+    (count, timing.next_after(now))
 }
 
 /// A schedule the index names whose record is missing: an error, never a
@@ -1566,6 +1632,9 @@ pub fn dispatch_once<L: Launcher>(
             held: &held,
             events: &events,
             authenticated: &authenticated,
+            // The owner's pause (WO-070): a message that arrived while it's
+            // on was taken above, so it starts no hook when it's lifted.
+            paused: crate::pause_ops::held(&config.scheduler, key),
         },
     )
 }
@@ -2493,6 +2562,102 @@ mod tests {
             );
         }
         (config, dir, master)
+    }
+
+    /// Paused (WO-070), the broker's own tick, against its sealed store,
+    /// starts nothing: a due schedule isn't launched, and stays due.
+    /// Lifted after it was due, it's moved on, not run; due again, it runs.
+    #[test]
+    fn paused_the_brokers_tick_starts_nothing() {
+        /// Counts what it's asked to launch, and starts none.
+        struct Counts(std::cell::Cell<u32>);
+        struct Never;
+        impl hatchling_scheduler::Run for Never {
+            fn poll(&mut self) -> Option<Result<String, String>> {
+                None
+            }
+        }
+        impl Launcher for Counts {
+            type Run = Never;
+            fn launch(&self, _request: hatchling_scheduler::RunRequest) -> Result<Never, String> {
+                self.0.set(self.0.get().saturating_add(1));
+                Err(String::from("not in this test"))
+            }
+        }
+        let mut config = crate::api_auth::tests::owner_config(None);
+        let dir = crate::api_auth::tests::scratch("paused-tick");
+        config.scheduler = crate::SchedulerConfig {
+            root: dir.0.join("schedules"),
+            ..crate::SchedulerConfig::disabled()
+        };
+        let master = MasterKey::generate().unwrap();
+        let store = SealedScheduleStore::new(&config.scheduler.root, &master);
+        let send = ScheduleGrant::ChannelSend {
+            channel: String::from("local"),
+        };
+        let made = Timestamp::from_second(1_790_000_000).unwrap();
+        let hourly = validate(
+            String::from("sch-hourly"),
+            ScheduleSpec::Cron {
+                expr: String::from("0 * * * *"),
+                tz: String::from("UTC"),
+            },
+            String::from("tidy the inbox"),
+            vec![send.clone()],
+            String::from("local"),
+            &BTreeSet::from([send]),
+            made,
+        )
+        .unwrap();
+        let due = hourly.next_due;
+        assert!(store.insert(&hourly).unwrap());
+        let _ = crate::pause_ops::pause(
+            &config.scheduler,
+            &master,
+            made,
+            hatchling_core::ui::PausedBy::Owner,
+        )
+        .unwrap();
+        let launcher = Counts(std::cell::Cell::new(0));
+        let mut dispatcher = Dispatcher::default();
+        let at = |second: i64| Timestamp::from_second(second).unwrap();
+        let report = dispatch_once(
+            &mut dispatcher,
+            &config,
+            &master,
+            None,
+            &launcher,
+            at(due + 5),
+        )
+        .unwrap();
+        assert!(report.launched.is_empty(), "{report:?}");
+        assert_eq!(launcher.0.get(), 0);
+        assert_eq!(
+            store.load().unwrap().first().map(|kept| kept.next_due),
+            Some(due)
+        );
+        let missed = crate::pause_ops::resume(&config.scheduler, &master, at(due + 60)).unwrap();
+        assert_eq!(missed.len(), 1);
+        let _ = dispatch_once(
+            &mut dispatcher,
+            &config,
+            &master,
+            None,
+            &launcher,
+            at(due + 120),
+        )
+        .unwrap();
+        assert_eq!(launcher.0.get(), 0, "the missed fire wasn't run");
+        let _ = dispatch_once(
+            &mut dispatcher,
+            &config,
+            &master,
+            None,
+            &launcher,
+            at(due + 3600 + 5),
+        )
+        .unwrap();
+        assert_eq!(launcher.0.get(), 1, "due again, unpaused, it's launched");
     }
 
     /// A fire left in flight is held as of unknown outcome (WO-025, part

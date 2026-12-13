@@ -113,6 +113,10 @@ pub enum ApiRequest {
     ReadModel,
     /// [`UiAction::ReadSetup`].
     ReadSetup,
+    /// [`UiAction::Pause`].
+    Pause,
+    /// [`UiAction::Resume`].
+    Resume,
     /// [`UiAction::SetModel`].
     SetModel,
     /// [`UiAction::SetModelReasoning`].
@@ -196,6 +200,8 @@ impl ApiRequest {
             UiAction::SetUsageLimits { .. } => Self::SetUsageLimits,
             UiAction::ReadModel {} => Self::ReadModel,
             UiAction::ReadSetup {} => Self::ReadSetup,
+            UiAction::Pause {} => Self::Pause,
+            UiAction::Resume {} => Self::Resume,
             UiAction::SetModel { .. } => Self::SetModel,
             UiAction::SetModelReasoning { .. } => Self::SetModelReasoning,
             UiAction::SwitchModelServer { .. } => Self::SwitchModelServer,
@@ -423,6 +429,8 @@ mod tests {
             ),
             (action(UiAction::ReadModel {}), ApiRequest::ReadModel),
             (action(UiAction::ReadSetup {}), ApiRequest::ReadSetup),
+            (action(UiAction::Pause {}), ApiRequest::Pause),
+            (action(UiAction::Resume {}), ApiRequest::Resume),
             (
                 action(UiAction::SetModel { name: None }),
                 ApiRequest::SetModel,

@@ -637,6 +637,14 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                 "type": "string"
             },
             {
+                "const": "pause",
+                "type": "string"
+            },
+            {
+                "const": "resume",
+                "type": "string"
+            },
+            {
                 "const": "set_model",
                 "type": "string"
             },
@@ -3758,6 +3766,30 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
         ],
         "type": "object"
     },
+    "MissedFire": {
+        "properties": {
+            "count": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "first": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "once": {
+                "type": "boolean"
+            },
+            "schedule_id": {
+                "type": "string"
+            }
+        },
+        "required": [
+            "schedule_id",
+            "first",
+            "count"
+        ],
+        "type": "object"
+    },
     "ModelReasoning": {
         "oneOf": [
             {
@@ -4012,6 +4044,40 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             "text"
         ],
         "type": "object"
+    },
+    "PauseView": {
+        "properties": {
+            "by": {
+                "$ref": "#/$defs/PausedBy"
+            },
+            "since": {
+                "minimum": 0,
+                "type": [
+                    "integer",
+                    "null"
+                ]
+            }
+        },
+        "required": [
+            "by"
+        ],
+        "type": "object"
+    },
+    "PausedBy": {
+        "oneOf": [
+            {
+                "const": "owner",
+                "type": "string"
+            },
+            {
+                "const": "away",
+                "type": "string"
+            },
+            {
+                "const": "unreadable",
+                "type": "string"
+            }
+        ]
     },
     "ProfileOp": {
         "oneOf": [
@@ -5497,6 +5563,16 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                 "type": [
                     "integer",
                     "null"
+                ]
+            },
+            "paused": {
+                "anyOf": [
+                    {
+                        "$ref": "#/$defs/PauseView"
+                    },
+                    {
+                        "type": "null"
+                    }
                 ]
             },
             "process_limits_only": {
@@ -7499,6 +7575,30 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             {
                 "properties": {
                     "action": {
+                        "const": "pause",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "action"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "action": {
+                        "const": "resume",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "action"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "action": {
                         "const": "set_model",
                         "type": "string"
                     },
@@ -8347,6 +8447,41 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                 "required": [
                     "result",
                     "setup"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "pause": {
+                        "$ref": "#/$defs/PauseView"
+                    },
+                    "result": {
+                        "const": "paused",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result",
+                    "pause"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "missed": {
+                        "items": {
+                            "$ref": "#/$defs/MissedFire"
+                        },
+                        "type": "array"
+                    },
+                    "result": {
+                        "const": "resumed",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result",
+                    "missed"
                 ],
                 "type": "object"
             },

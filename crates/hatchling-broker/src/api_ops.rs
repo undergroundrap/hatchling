@@ -42,8 +42,9 @@ use hatchling_core::ui::{
     ActionRefusal, AgentState, ApiOutcome, ApiRequest, ChatAuthor, ChatMessage, ControlRefusal,
     Decision, FILE_IN_PART_BYTES, FOLDER_PAGE, FileIn, FileInRefusal, FileOutRefusal, FolderEntry,
     GoalOp, GrantOp, Handoff, InboxFile, KeptOp, LibraryFile, LibraryFolder, LibraryStanding,
-    ProfileOp, ProfileResult, ReviewOp, RoomDiskView, RunsOp, SetupState, SignInOp, SkillsOp,
-    StoppedView, SuggestionOp, UiAction, UiActionResult, UiEventBody, VaultProtection,
+    PauseView, PausedBy, ProfileOp, ProfileResult, ReviewOp, RoomDiskView, RunsOp, SetupState,
+    SignInOp, SkillsOp, StoppedView, SuggestionOp, UiAction, UiActionResult, UiEventBody,
+    VaultProtection,
 };
 use hatchling_scheduler::{Creator, Timestamp};
 use hatchling_vault::OpensStores;
@@ -109,15 +110,18 @@ fn status_detail(text: &str) -> String {
 /// The activity thread every API call is recorded on.
 pub const API_RUN_ID: &str = "api";
 
-/// Whether Hatchling is kept running (WO-054): what Windows said, and the
-/// latest stretch it wasn't running.
+/// Whether Hatchling is kept running, and whether it's paused.
+///
+/// What Windows said, and the latest stretch it wasn't running (WO-054),
+/// and the owner's pause (WO-070).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct Running {
+struct Upkeep {
     keep_running: Option<bool>,
     stopped: Option<StoppedView>,
+    paused: Option<PauseView>,
 }
 
-impl Running {
+impl Upkeep {
     /// As this broker knows it now.
     fn here(config: &Config, key: &dyn OpensStores) -> Self {
         Self {
@@ -125,12 +129,13 @@ impl Running {
                 crate::windows_setup::KEEP_RUNNING,
             )),
             stopped: crate::background_ops::last_stop(&config.scheduler, key),
+            paused: crate::pause_ops::pause_here(&config.scheduler, key),
         }
     }
 }
 
 /// What's set up on this machine, for the owner alone.
-fn read_setup(owns: bool, running: impl FnOnce() -> Running) -> (UiActionResult, ApiOutcome) {
+fn read_setup(owns: bool, running: impl FnOnce() -> Upkeep) -> (UiActionResult, ApiOutcome) {
     if !owns {
         return (
             UiActionResult::Refused {
@@ -161,7 +166,7 @@ fn setup_answer(
     last_backup: Option<u64>,
     room: RoomDiskView,
     process_limits_only: bool,
-    running: Running,
+    running: Upkeep,
 ) -> (UiActionResult, ApiOutcome) {
     let unavailable = || {
         (
@@ -182,6 +187,7 @@ fn setup_answer(
                     process_limits_only,
                     keep_running: running.keep_running,
                     stopped: running.stopped,
+                    paused: running.paused,
                 },
             },
             ApiOutcome::Served,
@@ -322,7 +328,9 @@ impl<'a> Ops<'a> {
                 }
                 self.set_limits(limits)
             }
-            UiAction::ReadSetup {} => read_setup(owns, || Running::here(self.config, self.key)),
+            UiAction::ReadSetup {} => read_setup(owns, || Upkeep::here(self.config, self.key)),
+            UiAction::Pause {} => self.pause(owns),
+            UiAction::Resume {} => self.resume(owns),
             UiAction::ReadModel {}
             | UiAction::SetModel { .. }
             | UiAction::SetModelReasoning { .. }
@@ -992,6 +1000,49 @@ impl Ops<'_> {
     /// started it for `idea`, one on their Ideas page that they started,
     /// the conversation is kept as that idea's; for any other id it is a
     /// new conversation like any.
+    /// The owner's pause (WO-070): nothing that runs without them starts
+    /// until they resume. Answered with the pause as it then stands.
+    fn pause(&self, owns: bool) -> (UiActionResult, ApiOutcome) {
+        let refused = |reason| (UiActionResult::Refused { reason }, ApiOutcome::Refused);
+        if !owns {
+            return refused(ActionRefusal::NotGranted);
+        }
+        match crate::pause_ops::pause(
+            &self.config.scheduler,
+            self.key,
+            Timestamp::now(),
+            PausedBy::Owner,
+        ) {
+            Ok(pause) => {
+                tracing::info!("the owner paused Hatchling");
+                (UiActionResult::Paused { pause }, ApiOutcome::Served)
+            }
+            Err(error) => {
+                tracing::warn!(%error, "Hatchling couldn't be paused");
+                refused(ActionRefusal::Unavailable)
+            }
+        }
+    }
+
+    /// The owner's resume (WO-070): each schedule's next fire is worked
+    /// out from now, and the fires missed are answered, none of them run.
+    fn resume(&self, owns: bool) -> (UiActionResult, ApiOutcome) {
+        let refused = |reason| (UiActionResult::Refused { reason }, ApiOutcome::Refused);
+        if !owns {
+            return refused(ActionRefusal::NotGranted);
+        }
+        match crate::pause_ops::resume(&self.config.scheduler, self.key, Timestamp::now()) {
+            Ok(missed) => {
+                tracing::info!(missed = missed.len(), "the owner resumed Hatchling");
+                (UiActionResult::Resumed { missed }, ApiOutcome::Served)
+            }
+            Err(error) => {
+                tracing::warn!(%error, "Hatchling couldn't be resumed: it's still paused");
+                refused(ActionRefusal::Unavailable)
+            }
+        }
+    }
+
     /// The owner's Stop (WO-051): the chat's run in flight, its whole
     /// tree, ends at once. The chat says so as the run's end is taken.
     fn stop_run(&self, owns: bool, chat_id: &str) -> (UiActionResult, ApiOutcome) {
@@ -3249,9 +3300,10 @@ mod tests {
             codes: 0,
             codes_unconfirmed: false,
         };
-        let running = Running {
+        let running = Upkeep {
             keep_running: Some(false),
             stopped: Some(StoppedView { from: 10, to: 70 }),
+            paused: None,
         };
         let room = crate::room_disk::view_here();
         let (said, outcome) = setup_answer(Some(Ok(vault)), None, room, false, running);
@@ -3275,7 +3327,7 @@ mod tests {
         let dir = scratch("running");
         let config = owner_config(Some(&dir.0.join("schedules").to_string_lossy()));
         let key = MasterKey::generate().unwrap();
-        assert_eq!(Running::here(&config, &key).stopped, None);
+        assert_eq!(Upkeep::here(&config, &key).stopped, None);
         let tick = |second: i64| {
             let mut clock = Clock::new(Vec::new());
             crate::background_ops::tick_once(
@@ -3291,7 +3343,7 @@ mod tests {
         let _ = tick(1_000_000);
         let _ = tick(1_000_000 + GAP_SECS + 1);
         assert_eq!(
-            Running::here(&config, &key).stopped,
+            Upkeep::here(&config, &key).stopped,
             Some(StoppedView {
                 from: 1_000_000,
                 to: 1_000_000 + u64::try_from(GAP_SECS).unwrap() + 1,
@@ -3325,7 +3377,7 @@ mod tests {
                     Some(7),
                     room,
                     limits_only,
-                    Running::default()
+                    Upkeep::default()
                 ),
                 (
                     UiActionResult::Setup {
@@ -3337,6 +3389,7 @@ mod tests {
                             process_limits_only: limits_only,
                             keep_running: None,
                             stopped: None,
+                            paused: None,
                         }
                     },
                     ApiOutcome::Served
@@ -3352,15 +3405,15 @@ mod tests {
             reason: String::from("no"),
         };
         assert_eq!(
-            setup_answer(Some(Err(failed)), Some(7), room, false, Running::default()),
+            setup_answer(Some(Err(failed)), Some(7), room, false, Upkeep::default()),
             unavailable
         );
         assert_eq!(
-            setup_answer(None, Some(7), room, false, Running::default()),
+            setup_answer(None, Some(7), room, false, Upkeep::default()),
             unavailable
         );
         assert_eq!(
-            read_setup(false, Running::default),
+            read_setup(false, Upkeep::default),
             (
                 UiActionResult::Refused {
                     reason: ActionRefusal::NotGranted
@@ -3370,7 +3423,7 @@ mod tests {
             "someone other than the owner read what's set up"
         );
         assert_eq!(
-            read_setup(true, Running::default),
+            read_setup(true, Upkeep::default),
             unavailable,
             "the owner, with no keeper here"
         );
@@ -4522,6 +4575,61 @@ mod tests {
             ops.handle(&owner, &keep_going(LOCAL_CHAT), &mut replies),
             nothing
         );
+    }
+
+    /// Only the owner pauses and resumes Hatchling (WO-070): paused, the
+    /// setup says since when and why; resumed, it doesn't, and nothing was
+    /// missed. With no schedule store, there's nothing to pause.
+    #[test]
+    fn only_the_owner_pauses_and_resumes() {
+        let root = std::env::temp_dir().join(format!("hatchling-api-pause-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut config = owner_config(root.to_str());
+        config.goals.grants = Vec::new();
+        let mut off = owner_config(None);
+        off.goals.grants = Vec::new();
+        let key = MasterKey::generate().unwrap();
+        let skills = Skills::load(&SkillConfig::disabled()).unwrap();
+        let bus = Arc::new(Bus::starting_at(1));
+        let ops = Ops::new(&config, &key, &skills, None, Arc::clone(&bus));
+        let mut replies = Replies::default();
+        let refused = |reason| (UiActionResult::Refused { reason }, ApiOutcome::Refused);
+        let owner = caller(&[local_send()]);
+        let other = caller(&[ScheduleGrant::ChannelSend {
+            channel: String::from("elsewhere"),
+        }]);
+        for action in [UiAction::Pause {}, UiAction::Resume {}] {
+            assert_eq!(
+                ops.handle(&other, &action, &mut replies),
+                refused(ActionRefusal::NotGranted)
+            );
+        }
+        assert_eq!(Upkeep::here(&config, &key).paused, None, "nobody paused it");
+        let before = Timestamp::now().as_second();
+        let paused = ops.handle(&owner, &UiAction::Pause {}, &mut replies);
+        let pause = Upkeep::here(&config, &key).paused.unwrap();
+        assert_eq!(
+            paused,
+            (UiActionResult::Paused { pause }, ApiOutcome::Served)
+        );
+        assert_eq!(pause.by, PausedBy::Owner);
+        assert!(pause.since >= u64::try_from(before).ok());
+        assert_eq!(
+            ops.handle(&owner, &UiAction::Resume {}, &mut replies),
+            (
+                UiActionResult::Resumed { missed: Vec::new() },
+                ApiOutcome::Served
+            )
+        );
+        assert_eq!(Upkeep::here(&config, &key).paused, None);
+        let alone = Ops::new(&off, &key, &skills, None, Arc::clone(&bus));
+        for action in [UiAction::Pause {}, UiAction::Resume {}] {
+            assert_eq!(
+                alone.handle(&owner, &action, &mut replies),
+                refused(ActionRefusal::Unavailable)
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Only the owner stops the chat's run in flight, in the local chat:

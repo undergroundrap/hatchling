@@ -183,7 +183,7 @@ pub fn help(program: &str) -> String {
     render_help(
         program,
         "[subcommand] | --help | -h | --version | -V",
-        "Serve agents with no subcommand. Operator subcommands:\n  doctor [--env <file>]   (what stops it working here, and the fix)\n  migrate-vault\n  rekey-vault [<new-key-file>]   (no file with a keyring)\n  vault-keyring <action>\n    setup   (security keys, guided; run again, it carries on)\n    lost-key   (a key that's lost or stolen, guided)\n    change-pin   (a new PIN on the key plugged in)\n    reminders-off, reminders-on   (the reminder to try a key that's gone quiet)\n    init, enroll-totp, enroll-keys, use-file-tier, backup-codes,\n    status, add-key, remove-key, label-key\n  unlock   (a vault with a security key or codes waits, locked, after a\n    start as a service: open it here, with the key or a code)\n  redactions list | stats | categories\n  redactions show <id> | raw <id> | override <id> [--any-scope]\n  vault-audit [log [count]]\n  tools list | add <path> | remove <path>   (what a CLI cell may run)\n  secret add <name> | --for <host:port> [--replace | --if-missing]   (a key, shown as *)\n  use-hosted openrouter | openai | anthropic | --endpoint <url> [--model <id>] [--window <tokens>]\n    [--thinking off|on] [--add [--name <name>]]\n  use-local --model <name> [--endpoint <url>] [--window <tokens>] [--thinking off|on]\n    [--add [--name <name>]]\n    (switch the model, its server and its egress together, and restart; with\n    --add, set one up beside the one in use instead, for the owner to switch to)\n  clean [--dry-run]   (a dead broker's leftovers; never your data)\n  lock   (the vault's key out of memory and the room disk closed, now, until it's unlocked)\n  room-disk close   (the agent's room disk closed, now: what stopping the service does)\n  room-disk grow <size>   (a closed room disk grown, keeping what's on it: 20G, or bytes)\n  backup [<file>]   (one sealed file)\n  restore <file>\n  reset conversation | agent | everything [--yes] [--no-backup]\n  schedule list | add <task> <when> | remove <id>   (as yourself, not sudo)\n  skills list | enable <name> | disable <name>   (as yourself, not sudo)\n  limits | set <limit> <amount> | clear <limit>   (spend and token limits, as yourself)\n  models | use <name>   (the model servers set up, and the one in use, as yourself)\n  browser-digest <browser>   (the digest HATCHLING_BROWSER_SHA256 pins)\n\nThe broker builds and supervises the agent's cell. Internal spawner\ncommands skill-cell <spec-file>, agent-run <spec-file>, browser-cell <spec-file>,\nharness-tree, vault-keeper, egress-authority and spawner are broker-owned.",
+        "Serve agents with no subcommand. Operator subcommands:\n  doctor [--env <file>]   (what stops it working here, and the fix)\n  migrate-vault\n  rekey-vault [<new-key-file>]   (no file with a keyring)\n  vault-keyring <action>\n    setup   (security keys, guided; run again, it carries on)\n    lost-key   (a key that's lost or stolen, guided)\n    change-pin   (a new PIN on the key plugged in)\n    reminders-off, reminders-on   (the reminder to try a key that's gone quiet)\n    init, enroll-totp, enroll-keys, use-file-tier, backup-codes,\n    status, add-key, remove-key, label-key\n  unlock   (a vault with a security key or codes waits, locked, after a\n    start as a service: open it here, with the key or a code)\n  redactions list | stats | categories\n  redactions show <id> | raw <id> | override <id> [--any-scope]\n  vault-audit [log [count]]\n  tools list | add <path> | remove <path>   (what a CLI cell may run)\n  secret add <name> | --for <host:port> [--replace | --if-missing]   (a key, shown as *)\n  use-hosted openrouter | openai | anthropic | --endpoint <url> [--model <id>] [--window <tokens>]\n    [--thinking off|on] [--add [--name <name>]]\n  use-local --model <name> [--endpoint <url>] [--window <tokens>] [--thinking off|on]\n    [--add [--name <name>]]\n    (switch the model, its server and its egress together, and restart; with\n    --add, set one up beside the one in use instead, for the owner to switch to)\n  clean [--dry-run]   (a dead broker's leftovers; never your data)\n  lock   (the vault's key out of memory and the room disk closed, now, until it's unlocked)\n  room-disk close   (the agent's room disk closed, now: what stopping the service does)\n  room-disk grow <size>   (a closed room disk grown, keeping what's on it: 20G, or bytes)\n  backup [<file>]   (one sealed file)\n  restore <file>\n  reset conversation | agent | everything [--yes] [--no-backup]\n  schedule list | add <task> <when> | remove <id>   (as yourself, not sudo)\n  skills list | enable <name> | disable <name>   (as yourself, not sudo)\n  limits | set <limit> <amount> | clear <limit>   (spend and token limits, as yourself)\n  models | use <name>   (the model servers set up, and the one in use, as yourself)\n  pause | resume | paused   (hold back all that runs without you, and lift it, as yourself)\n  browser-digest <browser>   (the digest HATCHLING_BROWSER_SHA256 pins)\n\nThe broker builds and supervises the agent's cell. Internal spawner\ncommands skill-cell <spec-file>, agent-run <spec-file>, browser-cell <spec-file>,\nharness-tree, vault-keeper, egress-authority and spawner are broker-owned.",
         crate::environment::ENVIRONMENT,
     )
 }
@@ -212,6 +212,9 @@ fn owners_client(program: &str, args: &[String]) -> Option<ExitCode> {
         Some("skills") => Some(crate::skills_cli::skills_main(program, rest)),
         Some("limits") => Some(crate::limits_cli::limits_main(program, rest)),
         Some("models") => Some(crate::models_cli::models_main(program, rest)),
+        Some(verb @ ("pause" | "resume" | "paused")) => {
+            Some(crate::pause_cli::pause_main(program, verb, rest))
+        }
         Some(_) | None => None,
     }
 }
@@ -255,6 +258,9 @@ fn valid_args(args: &[String]) -> bool {
             "reset"
             | "limits"
             | "models"
+            | "pause"
+            | "resume"
+            | "paused"
             | "schedule"
             | "sign-in"
             | "skills"
@@ -365,6 +371,21 @@ mod tests {
             main("hatchling broker", &args(&["models", "switch"])),
             ExitCode::from(EX_USAGE)
         );
+    }
+
+    /// The pause commands are the owner's own (WO-070): the help lists
+    /// them, and each says its usage for arguments it doesn't take.
+    #[test]
+    fn the_pause_commands_are_the_owners_own() {
+        let text = help("hatchling-broker");
+        assert!(text.contains("pause | resume | paused"));
+        for verb in ["pause", "resume", "paused"] {
+            assert!(valid_args(&args(&[verb])));
+            assert_eq!(
+                main("hatchling broker", &args(&[verb, "now"])),
+                ExitCode::from(EX_USAGE)
+            );
+        }
     }
 
     #[test]

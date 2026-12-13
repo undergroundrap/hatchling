@@ -172,7 +172,12 @@ pub use surfaces::{
 /// `description`.
 /// 43: what a chain of corrections and merges retired before (#1153):
 /// `Kept`'s `earlier`.
-pub const UI_SCHEMA_VERSION: u16 = 44;
+/// 44: the skills a run was told of (WO-069): a run summary's `skills`.
+/// 45: a chat run Hatchling stopped while it answered (WO-044): the
+/// activity event `run_interrupted`.
+/// 46: the owner's pause (WO-070): the actions `pause` and `resume`,
+/// answered `paused` and `resumed`, and the setup's `paused`.
+pub const UI_SCHEMA_VERSION: u16 = 46;
 
 /// The incompatibility sentence when the frontend is newer than the
 /// backend. `{frontend}` and `{backend}` are replaced by the versions.
@@ -1459,7 +1464,60 @@ pub struct SetupState {
     /// saw it (WO-054): none when there's been none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped: Option<StoppedView>,
+    /// Whether Hatchling is paused (v46, WO-070): since when, and why.
+    /// None when it isn't.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused: Option<PauseView>,
 }
+
+/// Hatchling's pause (WO-070), as the owner is shown it: nothing that
+/// runs without them starts while it's on.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct PauseView {
+    /// When it was paused, in Unix seconds: none when its pause couldn't
+    /// be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<u64>,
+    /// Why.
+    pub by: PausedBy,
+}
+
+/// Why Hatchling is paused (WO-070).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum PausedBy {
+    /// The owner paused it.
+    Owner,
+    /// The owner had been away past their setting's days: everything but
+    /// the schedules they marked to keep running is paused.
+    Away,
+    /// Its pause couldn't be read: Hatchling holds back as though paused,
+    /// as it can't tell that it isn't, until the owner resumes.
+    Unreadable,
+}
+
+/// The fires one schedule missed while Hatchling was paused (WO-070),
+/// listed for the owner as the pause is lifted: none of them ran.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct MissedFire {
+    /// The schedule.
+    pub schedule_id: String,
+    /// When its first missed fire was due, in Unix seconds.
+    pub first: u64,
+    /// How many fires it missed, counted to [`MAX_MISSED_COUNTED`]: one
+    /// that missed more is said to have missed that many.
+    pub count: u32,
+    /// Whether it fires only once: then it's gone, as its one fire was
+    /// missed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub once: bool,
+}
+
+/// The most missed fires counted for one schedule (WO-070).
+pub const MAX_MISSED_COUNTED: u32 = 1000;
 
 /// A stretch Hatchling wasn't running, stopped or with the machine asleep,
 /// in Unix seconds: its last tick before, and its first after.
@@ -2631,6 +2689,15 @@ pub enum UiAction {
     ReadModel {},
     /// Read what's set up on this machine: the owner's alone.
     ReadSetup {},
+    /// Pause everything that runs without the owner (WO-070): schedules'
+    /// fires and the follow-ups they'd start, and Hatchling's background
+    /// loops. The owner's alone; their own chat isn't paused. Answered
+    /// with the pause, the one already on when there is one.
+    Pause {},
+    /// Lift the pause (WO-070): each schedule's next fire is worked out
+    /// from now, and the fires it missed are answered, none of them run.
+    /// The owner's alone.
+    Resume {},
     /// Choose the model Hatchling uses from the next run on, answered with
     /// the model as it then stands: the owner's alone.
     SetModel {
@@ -2937,6 +3004,18 @@ pub enum UiActionResult {
         /// It.
         setup: SetupState,
     },
+    /// Hatchling is paused (v46, WO-070).
+    Paused {
+        /// Since when, and why.
+        pause: PauseView,
+    },
+    /// The pause is lifted (v46, WO-070): what the schedules missed while
+    /// it was on, none of it run. Empty when nothing was missed, or when
+    /// Hatchling wasn't paused.
+    Resumed {
+        /// The fires missed, a schedule each.
+        missed: Vec<MissedFire>,
+    },
     /// The posts on the owner's Feed page, the newest first.
     Feed {
         /// They.
@@ -3231,6 +3310,7 @@ mod tests {
             process_limits_only,
             keep_running: None,
             stopped: None,
+            paused: None,
         };
         pinned(
             &setup(false),
@@ -3262,6 +3342,7 @@ mod tests {
             process_limits_only: false,
             keep_running: None,
             stopped: None,
+            paused: None,
         };
         pinned(
             &bare,
@@ -3278,6 +3359,79 @@ mod tests {
                 "windows_setup": true,
                 "keep_running": false,
                 "stopped": {"from": 10, "to": 70},
+            }),
+        );
+    }
+
+    /// The owner's pause, its actions and answers, and the setup's
+    /// `paused`, on the wire (WO-070).
+    #[test]
+    fn the_pause_is_on_the_wire() {
+        pinned(&UiAction::Pause {}, &json!({"action": "pause"}));
+        pinned(&UiAction::Resume {}, &json!({"action": "resume"}));
+        let pause = PauseView {
+            since: Some(1_700),
+            by: PausedBy::Owner,
+        };
+        pinned(
+            &UiActionResult::Paused { pause },
+            &json!({"result": "paused", "pause": {"since": 1_700, "by": "owner"}}),
+        );
+        pinned(
+            &PauseView {
+                by: PausedBy::Away,
+                ..pause
+            },
+            &json!({"since": 1_700, "by": "away"}),
+        );
+        pinned(
+            &PauseView {
+                since: None,
+                by: PausedBy::Unreadable,
+            },
+            &json!({"by": "unreadable"}),
+        );
+        pinned(
+            &UiActionResult::Resumed {
+                missed: vec![
+                    MissedFire {
+                        schedule_id: String::from("s1"),
+                        first: 60,
+                        count: 3,
+                        once: false,
+                    },
+                    MissedFire {
+                        schedule_id: String::from("s2"),
+                        first: 120,
+                        count: 1,
+                        once: true,
+                    },
+                ],
+            },
+            &json!({"result": "resumed", "missed": [
+                {"schedule_id": "s1", "first": 60, "count": 3},
+                {"schedule_id": "s2", "first": 120, "count": 1, "once": true},
+            ]}),
+        );
+        pinned(
+            &SetupState {
+                vault: VaultProtection {
+                    tier: VaultTier::File,
+                    keys: 0,
+                    codes: 0,
+                    codes_unconfirmed: false,
+                },
+                last_backup: None,
+                windows_setup: false,
+                room_disk: None,
+                process_limits_only: false,
+                keep_running: None,
+                stopped: None,
+                paused: Some(pause),
+            },
+            &json!({
+                "vault": {"tier": "file", "keys": 0, "codes": 0},
+                "paused": {"since": 1_700, "by": "owner"},
             }),
         );
     }
@@ -3461,7 +3615,7 @@ mod tests {
                 &expected,
             );
         }
-        assert_eq!(UI_SCHEMA_VERSION, 44);
+        assert_eq!(UI_SCHEMA_VERSION, 46);
     }
 
     /// A batch card's items on the wire (WO-055, v15): each memory's fields

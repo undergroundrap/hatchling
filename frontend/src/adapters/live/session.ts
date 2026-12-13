@@ -83,6 +83,8 @@ export class LiveChatSession implements ChatSessionPort {
             case 'conversation_started':
             case 'schedule':
             case 'setup':
+            case 'paused':
+            case 'resumed':
             case 'grants':
             case 'skill':
             case 'artifact_opened':

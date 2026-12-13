@@ -869,6 +869,16 @@
           "type": "string"
         },
         {
+          "const": "pause",
+          "description": "[`UiAction::Pause`].",
+          "type": "string"
+        },
+        {
+          "const": "resume",
+          "description": "[`UiAction::Resume`].",
+          "type": "string"
+        },
+        {
           "const": "set_model",
           "description": "[`UiAction::SetModel`].",
           "type": "string"
@@ -7113,6 +7123,37 @@
       ],
       "type": "object"
     },
+    "MissedFire": {
+      "description": "The fires one schedule missed while Hatchling was paused (WO-070),\nlisted for the owner as the pause is lifted: none of them ran.",
+      "properties": {
+        "count": {
+          "description": "How many fires it missed, counted to [`MAX_MISSED_COUNTED`]: one\nthat missed more is said to have missed that many.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "first": {
+          "description": "When its first missed fire was due, in Unix seconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "once": {
+          "description": "Whether it fires only once: then it's gone, as its one fire was\nmissed.",
+          "type": "boolean"
+        },
+        "schedule_id": {
+          "description": "The schedule.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schedule_id",
+        "first",
+        "count"
+      ],
+      "type": "object"
+    },
     "ModelReasoning": {
       "description": "Thinking behavior requested from an OpenAI-compatible endpoint.",
       "oneOf": [
@@ -7918,6 +7959,48 @@
         "text"
       ],
       "type": "object"
+    },
+    "PauseView": {
+      "description": "Hatchling's pause (WO-070), as the owner is shown it: nothing that\nruns without them starts while it's on.",
+      "properties": {
+        "by": {
+          "$ref": "#/$defs/PausedBy",
+          "description": "Why."
+        },
+        "since": {
+          "description": "When it was paused, in Unix seconds: none when its pause couldn't\nbe read.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "by"
+      ],
+      "type": "object"
+    },
+    "PausedBy": {
+      "description": "Why Hatchling is paused (WO-070).",
+      "oneOf": [
+        {
+          "const": "owner",
+          "description": "The owner paused it.",
+          "type": "string"
+        },
+        {
+          "const": "away",
+          "description": "The owner had been away past their setting's days: everything but\nthe schedules they marked to keep running is paused.",
+          "type": "string"
+        },
+        {
+          "const": "unreadable",
+          "description": "Its pause couldn't be read: Hatchling holds back as though paused,\nas it can't tell that it isn't, until the owner resumes.",
+          "type": "string"
+        }
+      ]
     },
     "ProfileOp": {
       "description": "An operation on the owner's signed-in profiles (WO-030).",
@@ -13080,6 +13163,17 @@
             "null"
           ]
         },
+        "paused": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PauseView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Whether Hatchling is paused (v46, WO-070): since when, and why.\nNone when it isn't."
+        },
         "process_limits_only": {
           "description": "Whether cells are held by process limits alone, with no cgroup to\nbound each one's memory and CPU as a whole: weaker, so the app's\nsecurity page says it of an install that has it.",
           "type": "boolean"
@@ -16123,6 +16217,32 @@
           "type": "object"
         },
         {
+          "description": "Pause everything that runs without the owner (WO-070): schedules'\nfires and the follow-ups they'd start, and Hatchling's background\nloops. The owner's alone; their own chat isn't paused. Answered\nwith the pause, the one already on when there is one.",
+          "properties": {
+            "action": {
+              "const": "pause",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Lift the pause (WO-070): each schedule's next fire is worked out\nfrom now, and the fires it missed are answered, none of them run.\nThe owner's alone.",
+          "properties": {
+            "action": {
+              "const": "resume",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Choose the model Hatchling uses from the next run on, answered with\nthe model as it then stands: the owner's alone.",
           "properties": {
             "action": {
@@ -17095,6 +17215,45 @@
           "required": [
             "result",
             "setup"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Hatchling is paused (v46, WO-070).",
+          "properties": {
+            "pause": {
+              "$ref": "#/$defs/PauseView",
+              "description": "Since when, and why."
+            },
+            "result": {
+              "const": "paused",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "pause"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The pause is lifted (v46, WO-070): what the schedules missed while\nit was on, none of it run. Empty when nothing was missed, or when\nHatchling wasn't paused.",
+          "properties": {
+            "missed": {
+              "description": "The fires missed, a schedule each.",
+              "items": {
+                "$ref": "#/$defs/MissedFire"
+              },
+              "type": "array"
+            },
+            "result": {
+              "const": "resumed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "missed"
           ],
           "type": "object"
         },
@@ -19152,7 +19311,7 @@
       "frontend_newer": "frontend v{frontend} needs broker ≥ v{frontend}; broker is v{backend} — restart the broker to update"
     },
     "session_protocol": 44,
-    "ui_schema_version": 44
+    "ui_schema_version": 46
   },
   "x-roots": {
     "ActivityEvent": {

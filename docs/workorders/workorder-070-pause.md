@@ -69,5 +69,12 @@ Filled in at close.
 
 ## Notes
 
+- **Slice 1a (the pause, what it holds back, resume, the command line):**
+  - Paused, the dispatcher's tick still takes the runs in flight as they end, and delivers them; it starts no fire, settled claim or hook. A channel's message that arrives while paused is taken, so it starts no hook when the pause is lifted.
+  - A pause that can't be read is said as `by: unreadable`, with no `since`: the design's "one that can't be read is taken as paused, and said".
+  - Pausing again keeps the pause as it began, except that the owner's pause takes the place of an away one, never the other way.
+  - The fires missed are answered to `resume` (`resumed`), counted to 1000 a schedule. Showing them in the app, on the setup reply, comes with the app's switch (slice 2).
+  - Stopping a scheduled, follow-up or background run already in flight when the pause begins is slice 1b.
+
 - **Placement (the maintainer, 2026-12-12):** v0.13, "Always on", from `Later`. WO-054's last criterion, the pause, is this work order's: WO-054 closes when it lands.
 - WO-054's clock already honors the pause in its tests (`the_pause_holds_every_loop_and_each_catches_up_once`); this builds what sets it.

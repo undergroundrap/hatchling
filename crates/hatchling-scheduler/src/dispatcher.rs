@@ -525,6 +525,9 @@ pub struct Services<'a, S, L, D> {
     pub events: &'a [HookSource],
     /// The channels whose messages the broker authenticates.
     pub authenticated: &'a BTreeSet<String>,
+    /// Whether the owner's pause is on (WO-070): then nothing starts, and
+    /// what's in flight is still taken as it ends, and delivered.
+    pub paused: bool,
 }
 
 impl<R: Run> Dispatcher<R> {
@@ -556,6 +559,11 @@ impl<R: Run> Dispatcher<R> {
         // What finished is delivered before anything fires, so a schedule
         // whose last fire just ended can claim its next one.
         deliver_stored(services, &mut report)?;
+        // Paused, no fire, settled claim or hook starts a run (WO-070): the
+        // owner's resume moves each schedule on from then.
+        if services.paused {
+            return Ok(report);
+        }
         let schedules = services.store.load()?;
         self.settle(&schedules, services, &mut report);
         for schedule in &schedules {
@@ -1322,6 +1330,7 @@ mod tests {
             held: &held,
             events: &[],
             authenticated: &authenticated,
+            paused: false,
         };
         let mut dispatcher = Dispatcher::<Running>::default();
         let mut report = TickReport::default();
@@ -1563,6 +1572,7 @@ mod tests {
             held: &held,
             events: &[],
             authenticated: &authenticated,
+            paused: false,
         };
         let mut dispatcher = Dispatcher::<Done>::default();
         let mut report = TickReport::default();
@@ -1622,6 +1632,7 @@ mod tests {
             held: &held,
             events: &[],
             authenticated: &authenticated,
+            paused: false,
         };
         let park = |text: &str, reason: String| Parked {
             schedule_id: String::from("sch-1"),
@@ -1683,6 +1694,7 @@ mod tests {
             held: &held,
             events: &[],
             authenticated: &authenticated,
+            paused: false,
         };
         let park = |text: &str, reason: String| Parked {
             schedule_id: String::from("sch-1"),
@@ -1720,6 +1732,7 @@ mod tests {
             held: &held,
             events: &[],
             authenticated: &authenticated,
+            paused: false,
         };
         let mut dispatcher = Dispatcher::<Done>::default();
         let mut report = TickReport::default();
@@ -1823,6 +1836,7 @@ mod tests {
             held: &held,
             events: &[],
             authenticated: &authenticated,
+            paused: false,
         };
         dispatcher.settle(std::slice::from_ref(&claimed), &services, &mut report);
         assert!(launcher.0.borrow().is_empty());
