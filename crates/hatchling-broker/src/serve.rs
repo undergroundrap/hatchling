@@ -1285,6 +1285,9 @@ fn serve_session(
                     for message in &messages {
                         crate::conversation_taint::given(cell_id.as_str(), message);
                     }
+                    if let Some(noting) = &mut noting {
+                        noting.given(&messages);
+                    }
                     trail.joined(messages.len());
                     SessionResponse::Chat(hatchling_core::ChatResult::More { messages })
                 }

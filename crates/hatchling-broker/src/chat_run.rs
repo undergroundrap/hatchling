@@ -707,6 +707,14 @@ impl<R: Run, K: Keeps> Chat<R, K> {
         self.say_continuing();
     }
 
+    /// Clears the note of the run in `cell`, which ended with the broker up
+    /// (WO-044): what it did is kept, or was never going to be.
+    fn ended_note(&self, cell: Option<&str>) {
+        if let Some(cell) = cell {
+            self.keeps.ended(cell);
+        }
+    }
+
     /// Gives the next run in the conversation open at start `record`, of a
     /// run that never finished, Hatchling stopped as it answered (WO-044):
     /// the owner isn't offered to keep it going, as the next run wasn't
@@ -801,10 +809,9 @@ impl<R: Run, K: Keeps> Chat<R, K> {
             let Some((_, user, sent_in, given)) = self.running.take() else {
                 return Step::Idle;
             };
-            // It ended with the broker up: what it did is in its record.
-            if let Some(cell) = cell.as_deref() {
-                self.keeps.ended(cell);
-            }
+            // It ended with the broker up: once what it did is kept, its
+            // note goes, however it ended.
+            let ended_cell = cell.clone();
             // The broker's record of the run, as its session left it
             // (WO-053): kept with its answer, and carried to the next run
             // when it stopped before it was done.
@@ -848,12 +855,14 @@ impl<R: Run, K: Keeps> Chat<R, K> {
                         .as_deref()
                         .is_some_and(crate::machine::took_quiet_model);
                     let told = failed_with(ending, model.as_deref(), reached.as_ref(), quiet);
-                    return answer_with(delivery, &told);
+                    let step = answer_with(delivery, &told);
+                    self.ended_note(ended_cell.as_deref());
+                    return step;
                 }
             };
             let spent = !had_steps_to_spare(ending);
             let local = ChannelId::local().0;
-            return match delivery.deliver_answer(&local, &answer, cell.as_deref(), spent) {
+            let step = match delivery.deliver_answer(&local, &answer, cell.as_deref(), spent) {
                 Ok(shown) => {
                     if shown && current {
                         let run = cell.clone();
@@ -883,6 +892,8 @@ impl<R: Run, K: Keeps> Chat<R, K> {
                     Step::Undelivered
                 }
             };
+            self.ended_note(ended_cell.as_deref());
+            return step;
         }
         let Some((message, sent_in)) = next() else {
             return Step::Idle;
@@ -1118,7 +1129,11 @@ pub fn chat_forever<'scope, 'env>(
         .with_follow_ups(hub.clone());
     // A run that never finished, Hatchling stopped as it answered (WO-044):
     // the next run is given what it did, as a continuation is.
-    if let Some(interrupted) = conversation_store::interrupted_at_start() {
+    // One whose conversation the owner had left is shown, and given to no
+    // run.
+    if let Some(interrupted) =
+        conversation_store::interrupted_at_start().filter(|interrupted| !interrupted.moved)
+    {
         chat.after_interrupted(&interrupted.record);
     }
     loop {
@@ -1550,7 +1565,7 @@ mod tests {
     }
 
     /// A run's note is begun as it starts, with the owner's message and
-    /// when, and cleared as it ends, before its exchange is kept (WO-044).
+    /// when, and cleared as it ends, once its exchange is kept (WO-044).
     #[test]
     fn a_runs_note_is_begun_as_it_starts_and_cleared_as_it_ends() {
         let launches = Launches::default();
@@ -1571,9 +1586,24 @@ mod tests {
         );
         assert_eq!(
             *recorded.6.borrow(),
-            [began, String::from("ended run-scripted after 0 kept")]
+            [began, String::from("ended run-scripted after 1 kept")]
         );
         assert_eq!(recorded.0.borrow().len(), 1);
+        // A run that fails has its note cleared too: nothing is kept.
+        launches.outcomes.borrow_mut().push(Ok(Scripted {
+            polls: 0,
+            outcome: Err(String::from("it failed")),
+        }));
+        assert_eq!(
+            chat.step(|| Some((message("q2"), 2)), 2, &launches, &answers, now),
+            Step::Started
+        );
+        let _ = chat.step(|| None, 2, &launches, &answers, now);
+        assert_eq!(
+            recorded.6.borrow().last().map(String::as_str),
+            Some("ended run-scripted after 1 kept")
+        );
+        assert_eq!(recorded.6.borrow().len(), 4);
     }
 
     fn exchanged(user: &str, assistant: &str) -> ChatExchange {
