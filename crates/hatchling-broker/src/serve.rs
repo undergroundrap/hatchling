@@ -1035,6 +1035,26 @@ fn serve_session(
     // What the run did outside itself, as the broker serves it (WO-053):
     // held for the chat once the session ends, however it ends.
     let mut journal = crate::run_record::Journal::new(cell_id.as_str());
+    // Whether a string the run's record keeps holds a secret, checked
+    // against the vault: none known is treated as holding one.
+    let holds = |text: &str| {
+        crate::held_check::check(
+            crate::keeper::keeper(),
+            config,
+            key,
+            crate::held_check::CheckFor::Record,
+            run_cell,
+            text.as_bytes(),
+        )
+        .ok()
+    };
+    // The chat's run keeps a note as it goes (WO-044): a note left when
+    // the broker starts again is of a run that never finished. A chat
+    // run's session is known as one before it starts.
+    let mut noting = (run_cell.is_some() && crate::room_ops::attended(config))
+        .then(|| crate::conversation_store::ConversationStore::of(config, key))
+        .flatten()
+        .map(|store| crate::in_flight::Noting::new(store, cell_id.as_str()));
 
     // The session's children live in the session's own scope:
     // when the session ends, however it ends, they are killed and the
@@ -1074,6 +1094,10 @@ fn serve_session(
                 used.filter(|tool| crate::conversation_taint::outside(*tool, config))
             {
                 crate::conversation_taint::read(cell_id.as_str(), tool);
+            }
+            // A command is noted before it's started.
+            if let Some(noting) = &mut noting {
+                noting.starting(&asked, holds);
             }
             let response = match request {
                 SessionRequest::Vault(op) => SessionResponse::Vault(handle_vault_op(
@@ -1284,6 +1308,9 @@ fn serve_session(
                 &response,
                 hatchling_scheduler::Timestamp::now().as_second(),
             );
+            if let Some(noting) = &mut noting {
+                noting.noted(&journal, holds);
+            }
             let payload = encode_reply(&response, MAX_FRAME_BYTES)?;
             write_frame(stream, &payload).map_err(session_error)?;
             // This op's hit, or a Stop as it ran: it's answered, and it's
@@ -1303,17 +1330,7 @@ fn serve_session(
     // checked against the vault first, and a string that can't be checked
     // is withheld.
     if run_cell.is_some() && crate::library::is_reply(cell_id.as_str()) {
-        crate::run_record::publish(journal.finish(trail.spend()), |text| {
-            crate::held_check::check(
-                crate::keeper::keeper(),
-                config,
-                key,
-                crate::held_check::CheckFor::Record,
-                run_cell,
-                text.as_bytes(),
-            )
-            .ok()
-        });
+        crate::run_record::publish(journal.finish(trail.spend()), holds);
     }
     if let Some(to) = hit.seen() {
         stopped(stream, cell_id, hub, to);
@@ -5004,6 +5021,107 @@ mod run_record_tests {
             .unwrap();
             assert_eq!(crate::run_record::take(cell), None, "{cell}");
         }
+    }
+
+    /// A chat run's session keeps the run's note as it goes (WO-044): a
+    /// command asked of the Room is answered for, and what the run did is
+    /// noted, checked against the vault. Another run's session keeps none.
+    #[test]
+    fn a_chat_runs_session_keeps_its_note() {
+        let dir = crate::api_auth::tests::scratch("in-flight-session");
+        let key = MasterKey::generate().unwrap();
+        let skills = Skills::default();
+        for chat in [true, false] {
+            let root = dir.0.join(if chat { "chat" } else { "scheduled" });
+            std::fs::create_dir_all(&root).unwrap();
+            let mut config = crate::api_auth::tests::owner_config(None);
+            config.vault.root = root.join("vault");
+            config.web.credentials = root.join("sign-ins");
+            config.scheduler.conversation = root.join("conversation");
+            config.web.attended = chat;
+            config.scheduler.followup = Some(crate::FollowupScope {
+                root: root.join("schedules"),
+                run: String::from("run-more"),
+                grants: Vec::new(),
+                channel: String::from("local"),
+                depth: 0,
+                ask: String::new(),
+            });
+            let run = "run-0000000000000000000000c1";
+            let cell_id: CellId = run.parse().unwrap();
+            let (agent, broker) = UnixStream::pair().unwrap();
+            agent
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            let creds = peer_credentials(&broker).unwrap();
+            std::thread::scope(|scope| {
+                let served = scope.spawn(|| {
+                    serve_session(
+                        &broker,
+                        &config,
+                        &key,
+                        &skills,
+                        &cell_id,
+                        true,
+                        creds,
+                        None,
+                        None,
+                        &HeldHit::default(),
+                        None,
+                        SkillReach::WithHarnesses,
+                    )
+                });
+                let command = SessionRequest::Room(hatchling_core::RoomOp::Run {
+                    argv: vec![String::from("make")],
+                    dir: None,
+                    stdin: None,
+                    wait_secs: None,
+                    limit_secs: None,
+                });
+                write_frame(&agent, &serde_json::to_vec(&command).unwrap()).unwrap();
+                let _: SessionResponse =
+                    serde_json::from_slice(&read_frame(&agent).unwrap()).unwrap();
+                // Noted before it was started, and answered for once the
+                // Room answered, before the run was.
+                let noted = crate::conversation_store::ConversationStore::of(&config, &key)
+                    .unwrap()
+                    .in_flight()
+                    .unwrap();
+                assert_eq!(
+                    noted.map(|note| (note.starting, note.record.entries.len())),
+                    chat.then_some((None, 0)),
+                    "a command asked of the Room is noted"
+                );
+                assert_eq!(ask(&agent, send("unasked")), ChannelResult::Denied);
+                drop(agent);
+                served.join().unwrap().unwrap();
+            });
+            let _ = crate::run_record::take(run);
+            let note = crate::conversation_store::ConversationStore::of(&config, &key)
+                .unwrap()
+                .in_flight()
+                .unwrap();
+            if !chat {
+                assert_eq!(note, None, "another run's session keeps none");
+                continue;
+            }
+            let note = note.expect("the chat run's session kept its note");
+            assert_eq!(note.run, run);
+            assert_eq!(note.starting, None, "the command was answered for");
+            let effects: Vec<Effect> = note
+                .record
+                .entries
+                .into_iter()
+                .map(|entry| entry.effect)
+                .collect();
+            assert!(
+                effects.contains(&Effect::Refused {
+                    tool: ToolUse::MessageSend
+                }),
+                "{effects:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir.0);
     }
 }
 

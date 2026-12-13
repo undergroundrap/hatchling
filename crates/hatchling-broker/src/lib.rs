@@ -113,6 +113,7 @@ pub mod harness_tree;
 pub mod held_check;
 pub mod held_keys;
 pub use harness::{Harness, HarnessKind, Harnesses};
+pub mod in_flight;
 pub mod ingress;
 pub use ingress::{Ingress, open_ingress};
 pub mod listener;
