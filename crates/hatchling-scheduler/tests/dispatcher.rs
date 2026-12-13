@@ -15,8 +15,9 @@ use std::rc::Rc;
 use hatchling_core::{HookSource, ScheduleGrant, ScheduleSpec};
 use hatchling_scheduler::{
     Claim, Delivery, Dispatcher, Ending, FollowupParent, Hook, Launcher, MAX_FOLLOWUP_DEPTH,
-    MISSED_GRACE_SECS, Occurrence, OccurrenceState, Parked, Run, RunRequest, Schedule, SentTo,
-    Services, Store, TickReport, Timestamp, validate, validate_followup, validate_space_task,
+    MISSED_GRACE_SECS, Occurrence, OccurrenceState, Parked, Pause, Run, RunRequest, Schedule,
+    SentTo, Services, Store, TickReport, Timestamp, validate, validate_followup,
+    validate_space_task,
 };
 
 /// An in-memory store.
@@ -362,7 +363,7 @@ struct World {
     held: BTreeSet<ScheduleGrant>,
     authenticated: BTreeSet<String>,
     dispatcher: Dispatcher<FakeRun>,
-    paused: bool,
+    paused: Pause,
 }
 
 impl World {
@@ -374,7 +375,7 @@ impl World {
             held: held(),
             authenticated: BTreeSet::from([String::from("local")]),
             dispatcher: Dispatcher::default(),
-            paused: false,
+            paused: Pause::Off,
         }
     }
 
@@ -842,7 +843,7 @@ fn paused_nothing_starts_and_what_ran_is_still_delivered() {
         world.tick("2026-09-22T07:30:05Z").launched,
         [(String::from("s"), false)]
     );
-    world.paused = true;
+    world.paused = Pause::On;
     world.launcher.run(0).finish(Ok("done"));
     // A day on, the schedule is due again, a message came, and its run
     // ended: its output is delivered, and nothing starts.
@@ -853,11 +854,64 @@ fn paused_nothing_starts_and_what_ran_is_still_delivered() {
     assert_eq!(world.dispatcher.active(), 0);
     assert_eq!(world.next_due("s").as_deref(), Some("2026-09-23T07:30:00Z"));
     // Lifted, what's due fires again.
-    world.paused = false;
+    world.paused = Pause::Off;
     assert_eq!(
         world.tick("2026-09-23T07:31:00Z").launched,
         [(String::from("s"), true)]
     );
+}
+
+/// Paused for the owner's being away (WO-070), only a schedule they
+/// marked to keep running fires, and its run is told so: no other
+/// schedule fires, and no hook starts, on an event or on that run's end.
+#[test]
+fn away_only_what_keeps_running_fires() {
+    let mut world = World::new();
+    let mut backup = schedule(
+        &world.store,
+        "backup",
+        cron("30 9 * * *", "Europe/Berlin"),
+        "2026-09-21T12:00:00Z",
+    );
+    backup.keeps_running = true;
+    world
+        .store
+        .schedules
+        .borrow_mut()
+        .insert(String::from("backup"), backup);
+    schedule(
+        &world.store,
+        "s",
+        cron("30 9 * * *", "Europe/Berlin"),
+        "2026-09-21T12:00:00Z",
+    );
+    world.hook("on-message", message("local"), vec![send("local")]);
+    world.hook("after-backup", finished("backup"), vec![send("local")]);
+    world.paused = Pause::Away;
+    let report = world.tick_with("2026-09-22T07:30:05Z", &[message("local")]);
+    assert_eq!(report.launched, [(String::from("backup"), false)]);
+    let requests = world.requests();
+    assert!(requests.first().unwrap().keeps_running);
+    assert_eq!(world.next_due("s").as_deref(), Some("2026-09-22T07:30:00Z"));
+    // Its run's end starts no hook while away.
+    world.launcher.run(0).finish(Ok("done"));
+    let report = world.tick("2026-09-22T07:31:00Z");
+    assert_eq!(report.delivered, ["backup"]);
+    assert!(report.launched.is_empty(), "{report:?}");
+    // The owner's own pause holds it too.
+    world.paused = Pause::On;
+    assert!(world.tick("2026-09-23T07:30:05Z").launched.is_empty());
+    // Lifted, every schedule fires, and only the marked one's run says so.
+    world.paused = Pause::Off;
+    let report = world.tick("2026-09-23T07:31:00Z");
+    assert_eq!(report.launched.len(), 2, "{report:?}");
+    let marked: Vec<bool> = world
+        .requests()
+        .iter()
+        .skip(1)
+        .map(|request| request.keeps_running)
+        .collect();
+    assert_eq!(marked.iter().filter(|on| **on).count(), 1, "{marked:?}");
 }
 
 #[test]
@@ -888,6 +942,7 @@ fn a_hook_fires_on_its_event_and_delivers_to_its_channel() {
             space: None,
             feed: None,
             chat: false,
+            keeps_running: false,
             history: Vec::new(),
             earlier: Vec::new(),
             records: Vec::new(),

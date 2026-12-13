@@ -515,6 +515,7 @@ pub fn seat_request(
         space: None,
         feed: None,
         chat: false,
+        keeps_running: false,
         history: Vec::new(),
         earlier: Vec::new(),
         records: Vec::new(),
@@ -696,12 +697,24 @@ static PAUSABLE: Mutex<PauseBoard> = Mutex::new(PauseBoard {
 /// [`PAUSABLE`]'s state.
 #[derive(Debug)]
 struct PauseBoard {
-    /// The stores whose owner has paused, since this broker started.
-    paused: Vec<PathBuf>,
+    /// The stores whose owner has paused, since this broker started, and
+    /// whether each is the pause for their being away.
+    paused: Vec<(PathBuf, bool)>,
     /// How many times each store's owner has paused since then.
     pauses: Vec<(PathBuf, u64)>,
-    /// Each run's store, cell token and hit.
-    runs: Vec<(PathBuf, String, HeldHit)>,
+    /// Each run's store, cell token and hit, and whether the away pause
+    /// spares it: a fire of a schedule its owner marked to keep running.
+    runs: Vec<(PathBuf, String, HeldHit, bool)>,
+}
+
+impl PauseBoard {
+    /// Whether a run of the store at `root`, `spared` by the away pause or
+    /// not, is stopped by the pause that's on there now.
+    fn stops(&self, root: &Path, spared: bool) -> bool {
+        self.paused
+            .iter()
+            .any(|(held, away)| held == root && !(*away && spared))
+    }
 }
 
 fn pausable() -> MutexGuard<'static, PauseBoard> {
@@ -715,16 +728,17 @@ pub(crate) struct Pausable(PathBuf, String);
 impl Pausable {
     /// `hit`'s run, in `cell`, of the store at `root`, is stopped by a pause
     /// until this is dropped: at once, if one has begun. A run launched as
-    /// a pause lands is stopped either way, never left running.
-    pub(crate) fn new(root: &Path, cell: &str, hit: &HeldHit) -> Self {
+    /// a pause lands is stopped either way, never left running. One
+    /// `spared` is stopped only by the owner's own pause, not the away one.
+    pub(crate) fn new(root: &Path, cell: &str, hit: &HeldHit, spared: bool) -> Self {
         let mut board = pausable();
-        let paused = board.paused.iter().any(|held| held == root);
+        let paused = board.stops(root, spared);
         board
             .runs
-            .retain(|(held, token, _)| !(held == root && token == cell));
+            .retain(|(held, token, _, _)| !(held == root && token == cell));
         board
             .runs
-            .push((root.to_path_buf(), cell.to_owned(), hit.clone()));
+            .push((root.to_path_buf(), cell.to_owned(), hit.clone(), spared));
         drop(board);
         if paused {
             hit.pause();
@@ -737,18 +751,20 @@ impl Drop for Pausable {
     fn drop(&mut self) {
         pausable()
             .runs
-            .retain(|(root, cell, _)| !(*root == self.0 && *cell == self.1));
+            .retain(|(root, cell, _, _)| !(*root == self.0 && *cell == self.1));
     }
 }
 
-/// The owner of the store at `root` paused (WO-070): each of its runs in
-/// flight is stopped, its whole tree, there and then, as is each launched
-/// until [`resume_runs`]. How many were stopped.
-pub(crate) fn pause_runs(root: &Path) -> usize {
+/// The owner of the store at `root` paused (WO-070), or Hatchling did
+/// for their being `away`: each of its runs in flight is stopped, its
+/// whole tree, there and then, as is each launched until [`resume_runs`],
+/// but for those the away pause spares. How many were stopped.
+pub(crate) fn pause_runs(root: &Path, away: bool) -> usize {
     let hits: Vec<HeldHit> = {
         let mut board = pausable();
-        if !board.paused.iter().any(|held| held == root) {
-            board.paused.push(root.to_path_buf());
+        match board.paused.iter_mut().find(|(held, _)| held == root) {
+            Some((_, was)) => *was = away,
+            None => board.paused.push((root.to_path_buf(), away)),
         }
         match board.pauses.iter_mut().find(|(held, _)| held == root) {
             Some((_, count)) => *count = count.saturating_add(1),
@@ -757,8 +773,8 @@ pub(crate) fn pause_runs(root: &Path) -> usize {
         board
             .runs
             .iter()
-            .filter(|(held, _, _)| held == root)
-            .map(|(_, _, hit)| hit.clone())
+            .filter(|(held, _, _, spared)| held == root && !(away && *spared))
+            .map(|(_, _, hit, _)| hit.clone())
             .collect()
     };
     hits.iter().for_each(HeldHit::pause);
@@ -778,7 +794,7 @@ pub(crate) fn pauses_of(root: &Path) -> u64 {
 /// The owner of the store at `root` lifted their pause (WO-070): runs
 /// launched from now run.
 pub(crate) fn resume_runs(root: &Path) {
-    pausable().paused.retain(|held| held != root);
+    pausable().paused.retain(|(held, _)| held != root);
 }
 
 impl std::fmt::Debug for CellRun<'_> {
@@ -821,6 +837,7 @@ impl<'scope> Launcher for CellLauncher<'scope, '_> {
                 &self.config.scheduler.root,
                 &started.token,
                 &hit,
+                request.keeps_running,
             ));
         }
         // Its session may ask for a follow-up, kept in the broker's store.
@@ -1881,6 +1898,7 @@ mod tests {
             space: None,
             feed: None,
             chat: false,
+            keeps_running: false,
             history: Vec::new(),
             earlier: Vec::new(),
             records: Vec::new(),
@@ -2385,6 +2403,7 @@ mod tests {
         );
         let chat = RunRequest {
             chat: true,
+            keeps_running: false,
             ..request(Vec::new())
         };
         broker.web.attended = false;
@@ -2409,6 +2428,7 @@ mod tests {
         assert_eq!(scheduled.web.credentials, PathBuf::new());
         let chat = RunRequest {
             chat: true,
+            keeps_running: false,
             ..request(Vec::new())
         };
         let chat = scoped_config(&broker, &chat, "run-1", run_socket());
@@ -2426,6 +2446,7 @@ mod tests {
         assert_eq!(scheduled.scheduler.conversation, PathBuf::new());
         let chat = RunRequest {
             chat: true,
+            keeps_running: false,
             ..request(Vec::new())
         };
         let chat = scoped_config(&broker, &chat, "run-1", run_socket());
@@ -2442,6 +2463,7 @@ mod tests {
         assert_eq!(scheduled.scheduler.library, PathBuf::new());
         let chat = RunRequest {
             chat: true,
+            keeps_running: false,
             ..request(Vec::new())
         };
         let chat = scoped_config(&broker, &chat, "run-1", run_socket());
@@ -2470,6 +2492,7 @@ mod tests {
         };
         let chat = RunRequest {
             chat: true,
+            keeps_running: false,
             ..request(Vec::new())
         };
         let run = scoped_config(&broker, &chat, "run-1", run_socket());
@@ -3122,27 +3145,31 @@ exec sleep 30
         };
         let (first, second) = (root("first"), root("second"));
         let (kept, dropped, twin) = (HeldHit::default(), HeldHit::default(), HeldHit::default());
-        let _kept = Pausable::new(&first, "kept", &kept);
-        drop(Pausable::new(&first, "dropped", &dropped));
-        let _twin = Pausable::new(&second, "kept", &twin);
-        drop(Pausable::new(&second, "gone", &HeldHit::default()));
+        let _kept = Pausable::new(&first, "kept", &kept, false);
+        drop(Pausable::new(&first, "dropped", &dropped, false));
+        let _twin = Pausable::new(&second, "kept", &twin, false);
+        drop(Pausable::new(&second, "gone", &HeldHit::default(), false));
         assert_eq!(pauses_of(&second), 0);
-        assert_eq!(pause_runs(&second), 1, "the other store's own run");
+        assert_eq!(pause_runs(&second, false), 1, "the other store's own run");
         assert_eq!((pauses_of(&first), pauses_of(&second)), (0, 1));
         assert!(twin.paused() && !kept.over());
-        assert_eq!(pause_runs(&first), 1, "a run dropped leaves the other");
+        assert_eq!(
+            pause_runs(&first, false),
+            1,
+            "a run dropped leaves the other"
+        );
         assert!(kept.paused() && !dropped.over());
         let late = HeldHit::default();
-        let _late = Pausable::new(&first, "late", &late);
+        let _late = Pausable::new(&first, "late", &late, false);
         assert!(late.paused(), "both paused: a run launched is stopped");
         resume_runs(&first);
         let (on_first, on_second) = (HeldHit::default(), HeldHit::default());
-        let _on_first = Pausable::new(&first, "after", &on_first);
-        let _on_second = Pausable::new(&second, "after", &on_second);
+        let _on_first = Pausable::new(&first, "after", &on_first, false);
+        let _on_second = Pausable::new(&second, "after", &on_second, false);
         assert!(!on_first.over(), "lifted");
         assert!(on_second.paused(), "the other store's pause stays");
         resume_runs(&second);
-        pause_runs(&second);
+        pause_runs(&second, false);
         assert_eq!(
             (pauses_of(&first), pauses_of(&second)),
             (1, 2),
@@ -3171,10 +3198,10 @@ exec sleep 30
         let mut run = helper_run(&script, &dir, Duration::from_secs(30));
         let root =
             std::env::temp_dir().join(format!("hatchling-paused-root-{}", std::process::id()));
-        run.pausable = Some(Pausable::new(&root, "paused-run", &run.hit));
+        run.pausable = Some(Pausable::new(&root, "paused-run", &run.hit, false));
         assert_eq!(run.poll(), None, "not paused: it runs on");
         let started = Instant::now();
-        assert_eq!(pause_runs(&root), 1);
+        assert_eq!(pause_runs(&root, false), 1);
         assert_eq!(
             run.poll(),
             Some(Err(String::from(crate::chat_run::YOU_PAUSED)))
@@ -3186,7 +3213,7 @@ exec sleep 30
         assert_eq!(run.ending(), Some(hatchling_scheduler::Ending::Paused));
         assert!(!dir.exists());
         drop(run);
-        assert_eq!(pause_runs(&root), 0, "its place went with it");
+        assert_eq!(pause_runs(&root, false), 0, "its place went with it");
         resume_runs(&root);
     }
 
@@ -3886,6 +3913,7 @@ echo the answer
         for (chat, clock) in [(true, 1800), (false, 600)] {
             let asked = RunRequest {
                 chat,
+                keeps_running: false,
                 ..request(Vec::new())
             };
             let before = now();
@@ -3922,6 +3950,7 @@ echo the answer
         for chat in [true, false] {
             let asked = RunRequest {
                 chat,
+                keeps_running: false,
                 ..request(Vec::new())
             };
             let scoped = scoped_config(&config, &asked, "run-1", socket.clone());

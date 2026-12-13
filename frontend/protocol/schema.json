@@ -9820,6 +9820,30 @@
         },
         {
           "additionalProperties": false,
+          "description": "Mark a schedule the owner created to keep running, or not, while\nHatchling is paused for their being away (v45, WO-070): a backup,\nsay. Their own pause still pauses it. The owner's alone.",
+          "properties": {
+            "id": {
+              "description": "The schedule id.",
+              "type": "string"
+            },
+            "on": {
+              "description": "Whether it keeps running.",
+              "type": "boolean"
+            },
+            "op": {
+              "const": "keep-running",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "on"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "List the results that couldn't be delivered, kept for the owner, a\npage at a time, oldest first. The owner's alone.",
           "properties": {
             "after": {
@@ -10146,6 +10170,24 @@
           "type": "object"
         },
         {
+          "description": "The schedule keeps running while Hatchling is paused for the\nowner's being away, or no longer does, as `on` says (v45).",
+          "properties": {
+            "on": {
+              "description": "Whether it keeps running.",
+              "type": "boolean"
+            },
+            "result": {
+              "const": "keeps-running",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "on"
+          ],
+          "type": "object"
+        },
+        {
           "description": "A proposal was put to the owner (v19): nothing is scheduled unless\nthey approve it.",
           "properties": {
             "result": {
@@ -10264,6 +10306,10 @@
         "id": {
           "description": "The id, for `Cancel`.",
           "type": "string"
+        },
+        "keeps_running": {
+          "description": "Whether the owner marked it to keep running while Hatchling is\npaused for their being away (v45, WO-070).",
+          "type": "boolean"
         },
         "kind": {
           "$ref": "#/$defs/ScheduleKind",
@@ -11392,6 +11438,29 @@
               "required": [
                 "op",
                 "id"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Mark a schedule the owner created to keep running, or not, while\nHatchling is paused for their being away (v45, WO-070): a backup,\nsay. Their own pause still pauses it. The owner's alone.",
+              "properties": {
+                "id": {
+                  "description": "The schedule id.",
+                  "type": "string"
+                },
+                "on": {
+                  "description": "Whether it keeps running.",
+                  "type": "boolean"
+                },
+                "op": {
+                  "const": "keep-running",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "op",
+                "id",
+                "on"
               ],
               "type": "object"
             },
@@ -19330,8 +19399,8 @@
       "backend_newer": "broker v{backend} needs frontend ≥ v{backend}; frontend is v{frontend} — reload the frontend to update",
       "frontend_newer": "frontend v{frontend} needs broker ≥ v{frontend}; broker is v{backend} — restart the broker to update"
     },
-    "session_protocol": 44,
-    "ui_schema_version": 46
+    "session_protocol": 45,
+    "ui_schema_version": 47
   },
   "x-roots": {
     "ActivityEvent": {

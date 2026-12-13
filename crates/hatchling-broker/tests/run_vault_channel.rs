@@ -100,6 +100,7 @@ fn request(id: &str, grants: Vec<ScheduleGrant>) -> RunRequest {
         space: None,
         feed: None,
         chat: false,
+        keeps_running: false,
         history: Vec::new(),
         earlier: Vec::new(),
         records: Vec::new(),

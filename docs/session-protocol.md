@@ -1,6 +1,6 @@
 # Hatchling session protocol
 
-**Status:** v44 (current). This doc is the human-readable reference
+**Status:** v45 (current). This doc is the human-readable reference
 for the broker session wire protocol. The Rust types live in
 `crates/hatchling-core/src/messages.rs` (op families). The
 authoritative version history is the doc comment on
@@ -61,7 +61,7 @@ holding a secret. An owner invoking a harness themselves is only refused.
 | Skill | `SkillOp` | `SkillResult` | v5 |
 | Goals | `GoalsOp` | `GoalsResult` | v6 |
 | Query | `QueryOp` | `QueryResult` | v6 |
-| Schedule | `ScheduleOp` | `ScheduleResult` | v7; `Propose` v19 |
+| Schedule | `ScheduleOp` | `ScheduleResult` | v7; `Propose` v19, `KeepRunning` v45 |
 | Hook | `HookOp` | `HookResult` | v8 |
 | Artifact | `ArtifactOp` | `ArtifactResult` | v9 |
 | Space | `SpaceOp` | `SpaceResult` | v10 |
@@ -861,6 +861,13 @@ same commit.
 - **It's kept in the item's `record`** (`description`) with the memory, and its words are among those a recall's search finds the memory by.
 - **A run's index line** gives it in place of the memory's first words, marked `described:`, on one line with the block's markers made inert. A run whose index has one is told once that a description is a run's words about the memory, not the memory's, and to rely on the memory's own words. What it's told counts against the index's room.
 - **A memory without one** keeps its first words in the index, as before: the owner's own, the memory loop's, and any whose words a correction changed.
+
+## v45 — Schedules that keep running while the owner is away
+
+- **`ScheduleOp::KeepRunning`** (`{"op":"keep-running","id":…,"on":true}`, WO-070): the owner marks a schedule whose task they wrote (one they proposed and approved included) to keep running while Hatchling is paused for their being away, or no longer, answered `{"result":"keeps-running","on":…}`. A backup, say. Their own pause still pauses it.
+- **The owner's alone,** as `resolve` is: a cell's session is refused it (`denied`). Any other is `not-found`: one an agent created (a follow-up or a space's task included), a feed, or one stored before the broker recorded who wrote its task. So a run can't make work that outlasts the owner's absence.
+- **A listing says which do:** `ScheduleSummary` gains `keeps_running`, left out when it's false.
+- **While the away pause is on,** only the fires of marked schedules start, a claim the broker settles included: no other schedule fires and no hook starts, and a marked schedule's run isn't stopped by it. A pause that can't be read is never turned into the away pause: it's written afresh as the owner's. Lifting it leaves a marked schedule as it is, so one due then runs at the next tick and isn't listed as missed.
 
 ## v44 — What the memories the index can't list are about
 

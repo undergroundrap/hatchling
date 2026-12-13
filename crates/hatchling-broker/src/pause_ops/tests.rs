@@ -332,20 +332,20 @@ fn pausing_stops_the_runs_without_the_owner_and_those_launched_until_resumed() {
     let config = config(&root);
     let (scheduled, chat, other) = (HeldHit::default(), HeldHit::default(), HeldHit::default());
     let cell = |name: &str| format!("pause-{name}-{}", std::process::id());
-    let _scheduled = Pausable::new(&root, &cell("scheduled"), &scheduled);
+    let _scheduled = Pausable::new(&root, &cell("scheduled"), &scheduled, false);
     let _chat = Stoppable::new(&cell("chat"), &chat);
-    let _other = Pausable::new(&elsewhere, &cell("other"), &other);
+    let _other = Pausable::new(&elsewhere, &cell("other"), &other, false);
     pause(&config, &key, at(T0), PausedBy::Owner).unwrap();
     assert!(scheduled.paused(), "a run without the owner is stopped");
     assert!(!chat.over(), "the owner's chat run runs on");
     assert!(!other.over(), "another store's run runs on");
     let late = HeldHit::default();
-    let launched = Pausable::new(&root, &cell("late"), &late);
+    let launched = Pausable::new(&root, &cell("late"), &late, false);
     assert!(late.paused(), "launched as the pause landed: stopped too");
     drop(launched);
     resume(&config, &key, at(T0 + 60)).unwrap();
     let after = HeldHit::default();
-    let _after = Pausable::new(&root, &cell("after"), &after);
+    let _after = Pausable::new(&root, &cell("after"), &after, false);
     assert!(!after.over(), "resumed, a run launched runs");
     // A resume with no pause on lifts the board's too.
     pause(&config, &key, at(T0 + 120), PausedBy::Owner).unwrap();
@@ -353,7 +353,135 @@ fn pausing_stops_the_runs_without_the_owner_and_those_launched_until_resumed() {
     write_json(&vault(&config.root, &key).unwrap(), PAUSE, &Kept::default()).unwrap();
     resume(&config, &key, at(T0 + 180)).unwrap();
     let last = HeldHit::default();
-    let _last = Pausable::new(&root, &cell("last"), &last);
+    let _last = Pausable::new(&root, &cell("last"), &last, false);
     assert!(!last.over());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The away pause spares the runs of schedules the owner marked to keep
+/// running (WO-070): one in flight runs on, and one launched runs, while
+/// any other is stopped. The schedules are told it's the away pause. The
+/// owner's own pause, taking its place, stops those too.
+#[test]
+fn the_away_pause_spares_the_runs_that_keep_running() {
+    use crate::held_check::HeldHit;
+    use crate::run_launcher::Pausable;
+    let root = root("away-runs");
+    let key = MasterKey::generate().unwrap();
+    let config = config(&root);
+    let cell = |name: &str| format!("away-{name}-{}", std::process::id());
+    let (kept, other) = (HeldHit::default(), HeldHit::default());
+    let _kept = Pausable::new(&root, &cell("kept"), &kept, true);
+    let _other = Pausable::new(&root, &cell("other"), &other, false);
+    assert_eq!(holds(&config, &key), Holds::Off);
+    pause(&config, &key, at(T0), PausedBy::Away).unwrap();
+    assert_eq!(holds(&config, &key), Holds::Away);
+    assert!(other.paused(), "a run that doesn't keep running is stopped");
+    assert!(!kept.over(), "one that keeps running runs on");
+    let (late_kept, late_other) = (HeldHit::default(), HeldHit::default());
+    let _late_kept = Pausable::new(&root, &cell("late-kept"), &late_kept, true);
+    let _late_other = Pausable::new(&root, &cell("late-other"), &late_other, false);
+    assert!(!late_kept.over(), "launched while away, it runs");
+    assert!(late_other.paused());
+    pause(&config, &key, at(T0 + 60), PausedBy::Owner).unwrap();
+    assert_eq!(holds(&config, &key), Holds::On);
+    assert!(
+        kept.paused() && late_kept.paused(),
+        "the owner's pause stops all"
+    );
+    let after = HeldHit::default();
+    let _after = Pausable::new(&root, &cell("after"), &after, true);
+    assert!(after.paused(), "launched under the owner's pause, stopped");
+    resume(&config, &key, at(T0 + 120)).unwrap();
+    assert_eq!(holds(&config, &key), Holds::Off);
+    spoil(&config, &key);
+    assert_eq!(holds(&config, &key), Holds::On, "unreadable holds all");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Lifting the away pause leaves a schedule the owner marked to keep
+/// running as it is, due or not: it ran on, so it missed nothing, and one
+/// due now runs at the next tick. Every other moves on, its fires listed.
+/// Lifting the owner's own pause moves the marked one on too (WO-070).
+#[test]
+fn lifting_the_away_pause_leaves_what_kept_running() {
+    let root = root("away-resume");
+    let key = MasterKey::generate().unwrap();
+    let config = config(&root);
+    let store = SealedScheduleStore::new(&root, &key);
+    let mut backup = schedule("sch-backup", hourly(), T0);
+    backup.keeps_running = true;
+    assert!(store.insert(&backup).unwrap());
+    assert!(store.insert(&schedule("sch-other", hourly(), T0)).unwrap());
+    let due = |id: &str| {
+        store
+            .load()
+            .unwrap()
+            .into_iter()
+            .find(|schedule| schedule.id == id)
+            .unwrap()
+            .next_due
+    };
+    let first = due("sch-backup");
+    pause(&config, &key, at(T0), PausedBy::Away).unwrap();
+    let missed = resume(&config, &key, at(first + 60)).unwrap();
+    let ids: Vec<&str> = missed
+        .iter()
+        .map(|fire| fire.schedule_id.as_str())
+        .collect();
+    assert_eq!(ids, ["sch-other"]);
+    assert_eq!(due("sch-backup"), first, "still due: it runs next tick");
+    assert!(due("sch-other") > first + 60);
+    pause(&config, &key, at(first + 120), PausedBy::Owner).unwrap();
+    let missed = resume(&config, &key, at(first + 180)).unwrap();
+    let ids: Vec<&str> = missed
+        .iter()
+        .map(|fire| fire.schedule_id.as_str())
+        .collect();
+    assert_eq!(ids, ["sch-backup"]);
+    assert!(due("sch-backup") > first + 180);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// What a pause held back is never spared by being away (WO-070): one
+/// that can't be read, paused for the owner's being away, is written as
+/// the owner's, and lifting it moves a marked schedule on as any. Paused
+/// away after the owner's own pause, the owner's stays, on the board too:
+/// a marked schedule's run launched then is stopped.
+#[test]
+fn being_away_never_spares_what_a_pause_held_back() {
+    use crate::held_check::HeldHit;
+    use crate::run_launcher::Pausable;
+    let root = root("away-held");
+    let key = MasterKey::generate().unwrap();
+    let config = config(&root);
+    let store = SealedScheduleStore::new(&root, &key);
+    let mut backup = schedule("sch-backup", hourly(), T0);
+    backup.keeps_running = true;
+    assert!(store.insert(&backup).unwrap());
+    let first = backup.next_due;
+    pause(&config, &key, at(T0), PausedBy::Owner).unwrap();
+    spoil(&config, &key);
+    let held = pause(&config, &key, at(T0 + 60), PausedBy::Away).unwrap();
+    assert_eq!(
+        held,
+        PauseView {
+            since: Some(u64::try_from(T0 + 60).unwrap()),
+            by: PausedBy::Owner
+        }
+    );
+    assert_eq!(holds(&config, &key), Holds::On);
+    let cell = format!("away-held-{}", std::process::id());
+    let late = HeldHit::default();
+    let _late = Pausable::new(&root, &cell, &late, true);
+    assert!(late.paused(), "the owner's pause stays on the board");
+    // Unreadable again, lifting it moves the marked schedule on.
+    spoil(&config, &key);
+    let missed = resume(&config, &key, at(first + 60)).unwrap();
+    let ids: Vec<&str> = missed
+        .iter()
+        .map(|fire| fire.schedule_id.as_str())
+        .collect();
+    assert_eq!(ids, ["sch-backup"]);
     let _ = std::fs::remove_dir_all(&root);
 }

@@ -207,6 +207,7 @@ fn killed(config: &Config) {
                 space: None,
                 feed: None,
                 chat: false,
+                keeps_running: false,
                 history: Vec::new(),
                 earlier: Vec::new(),
                 records: Vec::new(),

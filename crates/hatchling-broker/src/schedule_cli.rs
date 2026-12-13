@@ -597,6 +597,7 @@ mod tests {
                 stopped,
             }),
             task: task.map(str::to_owned),
+            keeps_running: false,
         }
     }
 

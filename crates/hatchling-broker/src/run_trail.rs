@@ -956,7 +956,8 @@ const fn schedule_ending(result: &ScheduleResult) -> Ending {
         | ScheduleResult::Resolved
         | ScheduleResult::Retried
         | ScheduleResult::Parked { .. }
-        | ScheduleResult::Dismissed => Done,
+        | ScheduleResult::Dismissed
+        | ScheduleResult::KeepsRunning { .. } => Done,
     }
 }
 
@@ -2428,6 +2429,10 @@ mod tests {
             (SessionResponse::Goals(GoalsResult::LimitReached), Refused),
             (SessionResponse::Goals(GoalsResult::GoalsError), Failed),
             (SessionResponse::Schedule(ScheduleResult::Dismissed), Done),
+            (
+                SessionResponse::Schedule(ScheduleResult::KeepsRunning { on: true }),
+                Done,
+            ),
             (SessionResponse::Schedule(ScheduleResult::Denied), Refused),
             (
                 SessionResponse::Schedule(ScheduleResult::ScheduleError),

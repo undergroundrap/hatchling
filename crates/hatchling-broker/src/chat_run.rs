@@ -960,6 +960,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
             space: None,
             feed: None,
             chat: true,
+            keeps_running: false,
             history,
             earlier,
             records,
