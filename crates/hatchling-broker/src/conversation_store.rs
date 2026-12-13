@@ -43,7 +43,7 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 use hatchling_channel::LocalHub;
 use hatchling_core::SecretName;
 use hatchling_core::conversation::{self, Bounds, ChatExchange, Conversation};
-use hatchling_core::run_record::RunRecord;
+use hatchling_core::run_record::{Effect, JobState, RunRecord};
 use hatchling_core::ui::{ChatAuthor, ChatMessage, UiEventBody};
 use hatchling_scheduler::Timestamp;
 use hatchling_vault::{OpensStores, SealedVault, Secret, Store};
@@ -656,8 +656,45 @@ impl<'k> ConversationStore<'k> {
     /// one.
     pub fn records(&self) -> Result<Vec<Option<RunRecord>>, String> {
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+        Self::records_in(&self.vault()?)
+    }
+
+    /// How the command `job` came out, as the conversation last said
+    /// (WO-044): in the receipt of a run that never finished, unless the
+    /// owner had left its conversation, then in each exchange's record
+    /// from the latest. None for a name none of them keeps.
+    ///
+    /// # Errors
+    ///
+    /// Why they can't be read: the store's failure, or a record or
+    /// receipt that isn't one.
+    pub fn job_state(&self, job: &str) -> Result<Option<JobState>, String> {
+        let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
         let vault = self.vault()?;
-        let Some(index) = Self::read_index(&vault)? else {
+        let receipt = Self::read_whole::<Interrupted>(&vault, INTERRUPTED)?
+            .filter(|receipt| !receipt.moved)
+            .map(|receipt| receipt.record);
+        let records = Self::records_in(&vault)?;
+        Ok(receipt
+            .iter()
+            .chain(records.iter().rev().flatten())
+            .find_map(|record| {
+                record.entries.iter().find_map(|entry| {
+                    if let Effect::RoomJob {
+                        job: name, state, ..
+                    } = &entry.effect
+                    {
+                        (name == job).then(|| state.clone())
+                    } else {
+                        None
+                    }
+                })
+            }))
+    }
+
+    /// What [`ConversationStore::records`] reads, from `vault`.
+    fn records_in(vault: &SealedVault<'_>) -> Result<Vec<Option<RunRecord>>, String> {
+        let Some(index) = Self::read_index(vault)? else {
             return Ok(Vec::new());
         };
         (index.next - index.kept..index.next)
@@ -2003,10 +2040,10 @@ mod tests {
         let mut note = Note::new(&run(n), said, 5);
         note.record.note(
             6,
-            hatchling_core::run_record::Effect::RoomJob {
+            Effect::RoomJob {
                 job: String::from("j1-1"),
                 command: String::from("make"),
-                state: hatchling_core::run_record::JobState::Running,
+                state: JobState::Running,
             },
         );
         note
@@ -2202,6 +2239,73 @@ mod tests {
             !resumes_tainted_after(None, true),
             "no store: a new conversation"
         );
+    }
+
+    fn jobs_of(n: u64, jobs: &[(&str, JobState)]) -> RunRecord {
+        let mut record = RunRecord::new(&run(n));
+        for (job, state) in jobs {
+            record.note(
+                0,
+                Effect::RoomJob {
+                    job: (*job).to_owned(),
+                    command: String::from("make"),
+                    state: state.clone(),
+                },
+            );
+        }
+        record
+    }
+
+    /// A command is found by its name in the receipt of a run that never
+    /// finished, then in each exchange's record from the latest; not in a
+    /// receipt whose conversation the owner left, nor once a new
+    /// conversation starts (WO-044).
+    #[test]
+    fn a_command_is_found_in_its_conversations_records() {
+        let exited = |code| JobState::Ended {
+            exit: Some(code),
+            signal: None,
+            stopped: None,
+        };
+        let lost = JobState::Lost {
+            why: String::from("the Room closed"),
+        };
+        let (config, _scratch, key) = kept("job-state");
+        let store = ConversationStore::of(&config, &key).unwrap();
+        assert_eq!(store.job_state("j1-1").unwrap(), None);
+        let first = holding(&[exchange("q0", "a0")]);
+        let earlier = jobs_of(1, &[("j1-1", exited(0)), ("j1-2", lost.clone())]);
+        assert!(
+            store
+                .keep_if(|| true, &first, Some(&run(1)), Some(&earlier), None)
+                .unwrap()
+        );
+        let both = holding(&[exchange("q0", "a0"), exchange("q1", "a1")]);
+        let later = jobs_of(2, &[("j1-1", exited(3))]);
+        assert!(
+            store
+                .keep_if(|| true, &both, Some(&run(2)), Some(&later), None)
+                .unwrap()
+        );
+        assert_eq!(store.job_state("j1-1").unwrap(), Some(exited(3)));
+        assert_eq!(store.job_state("j1-2").unwrap(), Some(lost));
+        assert_eq!(store.job_state("j1-3").unwrap(), None);
+        // A run that never finished: its receipt is read first.
+        store.begin_in_flight(&noted(10, "q2")).unwrap();
+        assert!(store.hold_interrupted(50).unwrap().is_some());
+        assert!(matches!(
+            store.job_state("j1-1").unwrap(),
+            Some(JobState::Lost { .. })
+        ));
+        store.start_new(|| {}).unwrap();
+        assert_eq!(store.job_state("j1-1").unwrap(), None);
+        // One whose conversation the owner left is given to no run.
+        store.begin_in_flight(&noted(11, "q3")).unwrap();
+        store
+            .update_in_flight(&run(11), |note| note.moved = true)
+            .unwrap();
+        assert!(store.hold_interrupted(60).unwrap().is_some());
+        assert_eq!(store.job_state("j1-1").unwrap(), None);
     }
 
     /// The chat's store keeps a run's note as it starts and clears it as
@@ -2414,7 +2518,7 @@ mod tests {
         let mut record = RunRecord::new(&run(n));
         record.note(
             0,
-            hatchling_core::run_record::Effect::LibraryItem {
+            Effect::LibraryItem {
                 name: name.to_owned(),
                 bytes: 1,
             },

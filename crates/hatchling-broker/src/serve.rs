@@ -1000,9 +1000,25 @@ fn serve_session(
     // the session ends.
     // It hands the owner a file only as the broker's own run, named by
     // the cell the broker started it as (WO-041).
-    let mut room = crate::room_ops::RoomSession::new(config).handing(
-        crate::hand_over::Handing::new(config, key, known, cell_id, session_id.as_str()),
-    );
+    // A chat run asking after a command it didn't run is told how an
+    // earlier reply's came out, from its conversation (WO-044).
+    let earlier = (run_cell.is_some() && crate::room_ops::attended(config))
+        .then(|| crate::conversation_store::ConversationStore::of(config, key))
+        .flatten();
+    let mut room = crate::room_ops::RoomSession::new(config)
+        .handing(crate::hand_over::Handing::new(
+            config,
+            key,
+            known,
+            cell_id,
+            session_id.as_str(),
+        ))
+        .asking_earlier(Box::new(move |job| {
+            earlier.as_ref()?.job_state(job).unwrap_or_else(|error| {
+                tracing::warn!(%error, "a chat's earlier commands can't be read");
+                None
+            })
+        }));
     let _admissions = crate::space_ops::EndAdmissions(space_session.pin.session.clone());
     // What the session does, as the broker serves it: summarized in the
     // owner's Activity when the session ends, however it ends.
@@ -5123,6 +5139,93 @@ mod run_record_tests {
                 }),
                 "{effects:?}"
             );
+        }
+        let _ = std::fs::remove_dir_all(&dir.0);
+    }
+
+    /// A chat run asking after a command an earlier reply ran is told how
+    /// it came out, from its conversation's records (WO-044). A session
+    /// the broker didn't start reads none of them.
+    #[test]
+    fn a_chat_run_is_told_of_its_conversations_earlier_commands() {
+        let dir = crate::api_auth::tests::scratch("earlier-commands");
+        let key = MasterKey::generate().unwrap();
+        let skills = Skills::default();
+        let mut config = crate::api_auth::tests::owner_config(None);
+        config.vault.root = dir.0.join("vault");
+        config.web.credentials = dir.0.join("sign-ins");
+        config.scheduler.conversation = dir.0.join("conversation");
+        config.web.attended = true;
+        config.scheduler.followup = Some(crate::FollowupScope {
+            root: dir.0.join("schedules"),
+            run: String::from("run-more"),
+            grants: Vec::new(),
+            channel: String::from("local"),
+            depth: 0,
+            ask: String::new(),
+        });
+        // A run that never finished left a command running.
+        let store = crate::conversation_store::ConversationStore::of(&config, &key).unwrap();
+        let mut note = crate::in_flight::Note::new("run-0000000000000000000000b1", "q", 5);
+        note.record.note(
+            6,
+            Effect::RoomJob {
+                job: String::from("jold-1"),
+                command: String::from("make"),
+                state: hatchling_core::run_record::JobState::Running,
+            },
+        );
+        store.begin_in_flight(&note).unwrap();
+        assert!(store.hold_interrupted(50).unwrap().is_some());
+        let lost = format!(
+            "jold-1 ran in an earlier reply, and was lost: {}. What it wrote to /workspace then is there, and may be half done",
+            crate::in_flight::STOPPED
+        );
+        for (known, told) in [
+            (true, hatchling_core::RoomResult::Refused { reason: lost }),
+            (
+                false,
+                hatchling_core::RoomResult::Failed {
+                    reason: String::from(crate::room_ops::NO_ROOM),
+                    job: None,
+                },
+            ),
+        ] {
+            let cell_id: CellId = "run-0000000000000000000000b2".parse().unwrap();
+            let (agent, broker) = UnixStream::pair().unwrap();
+            agent
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            let creds = peer_credentials(&broker).unwrap();
+            std::thread::scope(|scope| {
+                let served = scope.spawn(|| {
+                    serve_session(
+                        &broker,
+                        &config,
+                        &key,
+                        &skills,
+                        &cell_id,
+                        known,
+                        creds,
+                        None,
+                        None,
+                        &HeldHit::default(),
+                        None,
+                        SkillReach::WithHarnesses,
+                    )
+                });
+                let asked = SessionRequest::Room(hatchling_core::RoomOp::Job {
+                    job: String::from("jold-1"),
+                    wait_secs: None,
+                });
+                write_frame(&agent, &serde_json::to_vec(&asked).unwrap()).unwrap();
+                let answer: SessionResponse =
+                    serde_json::from_slice(&read_frame(&agent).unwrap()).unwrap();
+                assert_eq!(answer, SessionResponse::Room(told), "known: {known}");
+                drop(agent);
+                served.join().unwrap().unwrap();
+            });
+            let _ = crate::run_record::take(cell_id.as_str());
         }
         let _ = std::fs::remove_dir_all(&dir.0);
     }
