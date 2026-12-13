@@ -409,6 +409,167 @@ fn a_session_reaches_only_its_own_commands() {
     assert_eq!(fake.asked(), []);
 }
 
+/// A command an earlier reply in the conversation ran is answered from
+/// its record, in the broker's words, as asked after or stopped: the Room
+/// is never asked. A name no record keeps is unknown, as one this session
+/// ran is the Room's to answer.
+#[test]
+fn a_command_an_earlier_reply_ran_is_told_from_its_record() {
+    let fake = Fake::default();
+    fake.answers_run(Ok(RoomJobState::Running { ran_ms: 1 }));
+    let reads = std::cell::Cell::new(0_u32);
+    let mut room = session(&fake).asking_earlier(Box::new(|| {
+        reads.set(reads.get() + 1);
+        BTreeMap::from([
+            (
+                String::from("jold-1"),
+                JobState::Lost {
+                    why: String::from("Hatchling stopped while it ran"),
+                },
+            ),
+            (String::from("jabc-1"), JobState::Unknown),
+            (String::from("not a name"), JobState::Unknown),
+        ])
+    }));
+    // A name that can't be one the broker gave reads nothing.
+    assert_eq!(
+        room.handle(&RoomOp::Job {
+            job: String::from("not a name"),
+            wait_secs: None,
+        }),
+        RoomResult::Unknown {
+            job: String::from("not a name")
+        }
+    );
+    assert_eq!(reads.get(), 0);
+    let lost = "jold-1 ran in an earlier reply, and was lost: Hatchling stopped while it ran. What it wrote to /workspace then is there, and may be half done";
+    for op in [
+        RoomOp::Job {
+            job: String::from("jold-1"),
+            wait_secs: None,
+        },
+        RoomOp::Stop {
+            job: String::from("jold-1"),
+        },
+    ] {
+        assert_eq!(
+            room.handle(&op),
+            RoomResult::Refused {
+                reason: String::from(lost)
+            }
+        );
+    }
+    assert_eq!(
+        room.handle(&RoomOp::Job {
+            job: String::from("jold-2"),
+            wait_secs: None,
+        }),
+        RoomResult::Unknown {
+            job: String::from("jold-2")
+        }
+    );
+    assert_eq!(fake.asked(), []);
+    assert_eq!(
+        room.handle(&run(&["make"])),
+        RoomResult::Running {
+            job: String::from("jabc-1"),
+            ran_ms: 1
+        }
+    );
+    fake.knows("jabc-1", Ok(RoomJobState::Running { ran_ms: 2 }));
+    assert_eq!(
+        room.handle(&RoomOp::Job {
+            job: String::from("jabc-1"),
+            wait_secs: Some(0),
+        }),
+        RoomResult::Running {
+            job: String::from("jabc-1"),
+            ran_ms: 2
+        }
+    );
+    assert_eq!(reads.get(), 1, "the records are read once a session");
+}
+
+/// With no Room now, an earlier reply's record still answers its command;
+/// nothing else does.
+#[test]
+fn with_no_room_an_earlier_command_is_still_told() {
+    let lost = "jold-1 ran in an earlier reply, and was lost: Hatchling stopped while it ran. What it wrote to /workspace then is there, and may be half done";
+    let mut nowhere = RoomSession::over_rooms(true, None, Some(String::from("j"))).asking_earlier(
+        Box::new(|| {
+            BTreeMap::from([(
+                String::from("jold-1"),
+                JobState::Lost {
+                    why: String::from("Hatchling stopped while it ran"),
+                },
+            )])
+        }),
+    );
+    assert_eq!(
+        nowhere.handle(&RoomOp::Stop {
+            job: String::from("jold-1"),
+        }),
+        RoomResult::Refused {
+            reason: String::from(lost)
+        }
+    );
+    for op in [
+        RoomOp::Job {
+            job: String::from("jold-2"),
+            wait_secs: None,
+        },
+        RoomOp::Stop {
+            job: String::from("jold-2"),
+        },
+    ] {
+        assert_eq!(
+            nowhere.handle(&op),
+            RoomResult::Failed {
+                reason: String::from(NO_ROOM),
+                job: None,
+            }
+        );
+    }
+}
+
+/// How an earlier reply's command came out is said as its record says.
+#[test]
+fn an_earlier_command_is_told_as_it_came_out() {
+    let ended = |exit, signal, stopped| JobState::Ended {
+        exit,
+        signal,
+        stopped,
+    };
+    let kept = ". What it wrote then wasn't kept: run it again if you need it";
+    for (state, how) in [
+        (
+            JobState::Running,
+            "was stopped as that reply ended, if it was still running",
+        ),
+        (
+            JobState::Unknown,
+            "was stopped as that reply ended, if it was still running",
+        ),
+        (
+            ended(Some(0), None, Some(RoomStopped::Limit)),
+            "was stopped at its time limit",
+        ),
+        (
+            ended(None, Some(9), Some(RoomStopped::Asked)),
+            "was stopped",
+        ),
+        (ended(Some(2), Some(9), None), "exited with code 2"),
+        (ended(None, Some(15), None), "was ended by signal 15"),
+        (ended(None, None, None), "ended"),
+    ] {
+        assert_eq!(
+            ran_earlier("jold-3", &state),
+            format!("jold-3 ran in an earlier reply, and {how}{kept}"),
+            "{state:?}"
+        );
+    }
+}
+
 /// A session without its person there, and one with no Room, run
 /// nothing; a command that can't be asked is refused before the Room is.
 #[test]

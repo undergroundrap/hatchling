@@ -16,12 +16,14 @@
 //! what the file holds. It is carried as it came, with what isn't text
 //! shown as the replacement character.
 
-use std::collections::BTreeSet;
+use std::cell::OnceCell;
+use std::collections::{BTreeMap, BTreeSet};
 
 use hatchling_core::room::{
     Captured, End, Ended, Found, JobId, Page, Stream, WORKSPACE, check_page, check_search,
     spill_path,
 };
+use hatchling_core::run_record::JobState;
 use hatchling_core::ui::{RoomDiskCondition, RoomDiskView};
 use hatchling_core::{
     ROOM_HEAD_BYTES, ROOM_READ_LINES, ROOM_TAIL_BYTES, ROOM_WAIT_MAX_SECS, ROOM_WAIT_SECS, RoomOp,
@@ -38,7 +40,7 @@ const UNATTENDED: &str =
     "commands run only in a chat, with the owner there: this run has no computer";
 
 /// What a session is told where there is no Room to ask.
-const NO_ROOM: &str = "there is no computer on this install";
+pub(crate) const NO_ROOM: &str = "there is no computer on this install";
 
 /// What runs a command in the Room: the spawner, or a stand-in for it.
 pub(crate) trait Rooms {
@@ -149,7 +151,17 @@ pub(crate) struct RoomSession<'r> {
     over: BTreeSet<JobId>,
     /// How it hands the owner a file, where it may (WO-041).
     handing: Option<crate::hand_over::Handing<'r>>,
+    /// How each command earlier replies in its conversation ran came
+    /// out, by its name, where it has a conversation (WO-044).
+    earlier: Option<Box<Earlier<'r>>>,
+    /// What `earlier` said, once it was first asked: the records are read
+    /// once a session, however often a cell asks.
+    earlier_read: OnceCell<BTreeMap<String, JobState>>,
 }
+
+/// How each command earlier replies ran came out, by its name, as their
+/// records say.
+pub(crate) type Earlier<'r> = dyn Fn() -> BTreeMap<String, JobState> + 'r;
 
 impl Drop for RoomSession<'_> {
     /// A session that ends stops what it left running: nothing is there
@@ -194,7 +206,16 @@ impl<'r> RoomSession<'r> {
             ran: BTreeSet::new(),
             over: BTreeSet::new(),
             handing: None,
+            earlier: None,
+            earlier_read: OnceCell::new(),
         }
+    }
+
+    /// Answers a name it didn't run from what `earlier` says of it.
+    #[must_use]
+    pub(crate) fn asking_earlier(mut self, earlier: Box<Earlier<'r>>) -> Self {
+        self.earlier = Some(earlier);
+        self
     }
 
     /// Hands the owner a file as `handing` does.
@@ -210,18 +231,7 @@ impl<'r> RoomSession<'r> {
             return refused(UNATTENDED);
         }
         let Some(rooms) = self.rooms else {
-            let reason = String::from(NO_ROOM);
-            return if matches!(op, RoomOp::Read { .. }) {
-                RoomResult::NoPage { reason }
-            } else if matches!(op, RoomOp::Search { .. }) {
-                RoomResult::NoSearch { reason }
-            } else if matches!(op, RoomOp::Write { .. } | RoomOp::Edit { .. }) {
-                RoomResult::NoChange { reason }
-            } else if matches!(op, RoomOp::HandOver { .. } | RoomOp::HandOverFolder { .. }) {
-                RoomResult::NotHandedOver { reason }
-            } else {
-                RoomResult::Failed { reason, job: None }
-            };
+            return self.roomless(op);
         };
         match op {
             RoomOp::Run {
@@ -260,7 +270,7 @@ impl<'r> RoomSession<'r> {
             }
             RoomOp::Job { job, wait_secs } => {
                 let Some(job) = self.own(job) else {
-                    return RoomResult::Unknown { job: job.clone() };
+                    return self.not_own(job);
                 };
                 match rooms.job(&job, wait(*wait_secs)) {
                     Ok(answer) => self.told(rooms, answer.job),
@@ -272,7 +282,7 @@ impl<'r> RoomSession<'r> {
             }
             RoomOp::Stop { job } => {
                 let Some(job) = self.own(job) else {
-                    return RoomResult::Unknown { job: job.clone() };
+                    return self.not_own(job);
                 };
                 match rooms.stop(&job) {
                     Ok(answer) => self.told(rooms, answer.job),
@@ -322,6 +332,52 @@ impl<'r> RoomSession<'r> {
     fn name(&mut self) -> Option<JobId> {
         self.named = self.named.checked_add(1)?;
         format!("{}-{}", self.stem, self.named).parse().ok()
+    }
+
+    /// What `op` is answered where there is no Room to ask. What an
+    /// earlier reply's command came to is in its record all the same.
+    fn roomless(&self, op: &RoomOp) -> RoomResult {
+        if let RoomOp::Job { job, .. } | RoomOp::Stop { job } = op {
+            if let Some(told) = self.earlier_told(job) {
+                return told;
+            }
+        }
+        let reason = String::from(NO_ROOM);
+        if matches!(op, RoomOp::Read { .. }) {
+            RoomResult::NoPage { reason }
+        } else if matches!(op, RoomOp::Search { .. }) {
+            RoomResult::NoSearch { reason }
+        } else if matches!(op, RoomOp::Write { .. } | RoomOp::Edit { .. }) {
+            RoomResult::NoChange { reason }
+        } else if matches!(op, RoomOp::HandOver { .. } | RoomOp::HandOverFolder { .. }) {
+            RoomResult::NotHandedOver { reason }
+        } else {
+            RoomResult::Failed { reason, job: None }
+        }
+    }
+
+    /// What the session is told of `name`, a command it didn't run: how a
+    /// command an earlier reply ran by that name came out, or that it ran
+    /// none. In the broker's words, as a refusal: a lost answer would say
+    /// this session's Room closed, and an ended one would say what it
+    /// wrote, which no record keeps.
+    fn not_own(&self, name: &str) -> RoomResult {
+        self.earlier_told(name)
+            .unwrap_or_else(|| RoomResult::Unknown {
+                job: name.to_owned(),
+            })
+    }
+
+    /// What the session is told of `name` as an earlier reply's record
+    /// says it came out: none where no record keeps it.
+    fn earlier_told(&self, name: &str) -> Option<RoomResult> {
+        // Only a name the broker could have given is looked for.
+        name.parse::<JobId>().ok()?;
+        let earlier = self.earlier.as_ref()?;
+        let state = self.earlier_read.get_or_init(earlier).get(name)?;
+        Some(RoomResult::Refused {
+            reason: ran_earlier(name, state),
+        })
     }
 
     /// The command `name` names, if this session ran it.
@@ -385,6 +441,47 @@ impl<'r> RoomSession<'r> {
             }
         }
     }
+}
+
+/// What a session is told of `job`, run by an earlier reply, that came to
+/// `state`.
+fn ran_earlier(job: &str, state: &JobState) -> String {
+    let how = match state {
+        JobState::Lost { why } => {
+            return format!(
+                "{job} ran in an earlier reply, and was lost: {why}. What it wrote to /workspace then is there, and may be half done"
+            );
+        }
+        JobState::Running | JobState::Unknown => {
+            String::from("was stopped as that reply ended, if it was still running")
+        }
+        JobState::Ended {
+            stopped: Some(RoomStopped::Limit),
+            ..
+        } => String::from("was stopped at its time limit"),
+        JobState::Ended {
+            stopped: Some(RoomStopped::Asked),
+            ..
+        } => String::from("was stopped"),
+        JobState::Ended {
+            exit: Some(code),
+            stopped: None,
+            ..
+        } => format!("exited with code {code}"),
+        JobState::Ended {
+            exit: None,
+            signal: Some(signal),
+            stopped: None,
+        } => format!("was ended by signal {signal}"),
+        JobState::Ended {
+            exit: None,
+            signal: None,
+            stopped: None,
+        } => String::from("ended"),
+    };
+    format!(
+        "{job} ran in an earlier reply, and {how}. What it wrote then wasn't kept: run it again if you need it"
+    )
 }
 
 /// What reading a page of the file a session names comes to, asked of
