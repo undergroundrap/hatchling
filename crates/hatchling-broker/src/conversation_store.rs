@@ -2347,7 +2347,7 @@ mod tests {
         assert_eq!(store.job_states().unwrap().get("j1-3").cloned(), None);
         // A run that never finished: its receipt is read first.
         store.begin_in_flight(&noted(10, "q2")).unwrap();
-        assert!(store.hold_interrupted(50).unwrap().is_some());
+        assert!(store.hold_interrupted(50, |_| {}).unwrap().is_some());
         assert!(matches!(
             store.job_states().unwrap().get("j1-1").cloned(),
             Some(JobState::Lost { .. })
@@ -2359,7 +2359,7 @@ mod tests {
         store
             .update_in_flight(&run(11), |note| note.moved = true)
             .unwrap();
-        assert!(store.hold_interrupted(60).unwrap().is_some());
+        assert!(store.hold_interrupted(60, |_| {}).unwrap().is_some());
         assert_eq!(store.job_states().unwrap().get("j1-1").cloned(), None);
     }
 
