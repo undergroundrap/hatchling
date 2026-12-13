@@ -1,0 +1,589 @@
+//! A chat run in flight, and what it left when Hatchling stopped (WO-044,
+//! #1191).
+//!
+//! The chat writes a [`Note`] as it starts a run: the owner's message, and
+//! when it was sent. The run's session adds each Room command to it before
+//! the command is started ([`Noting::starting`]), the owner's further
+//! messages the run is given ([`Noting::given`]), and what the run did
+//! once that changes ([`Noting::noted`]), each string checked against the
+//! vault first. A note that can't be written is logged, and the run goes
+//! on. The note is cleared once the run's exchange is kept, and as the
+//! run ends with the broker still up. A note whose run's exchange was kept
+//! is of a run that was answered, and the start drops it.
+//!
+//! A note the broker finds at start is of a run that never finished. It's
+//! made [`Interrupted`]: the owner is shown their message and that it
+//! wasn't answered, and the next run in the conversation is given the
+//! run's record, each command still running marked lost. Its conversation
+//! is taken to have read from outside, since nobody can tell whether it
+//! did (WO-057). Nothing is run again by itself. A run whose conversation
+//! the owner left before it stopped ([`Note::moved`]) is shown, and given
+//! to no run.
+//!
+//! The note is sealed in the conversation store, under the vault's key. No
+//! session op reaches it.
+
+use hatchling_core::run_record::{Effect, JobState, MAX_TEXT_BYTES, RunRecord, WITHHELD};
+use serde::{Deserialize, Serialize};
+
+use crate::conversation_store::ConversationStore;
+use crate::run_record::{Asked, Journal};
+
+/// Why a command still running when Hatchling stopped is lost.
+pub const STOPPED: &str = "Hatchling stopped while it ran";
+
+/// The most bytes the owner's words in a note take, as the note is
+/// written.
+///
+/// Its message and the further messages it was given count together. With
+/// a record's bytes, a note and what it becomes always fit the store.
+pub const MAX_SAID_BYTES: usize = 48 * 1024;
+
+/// A chat run in flight: what's kept of it until it ends.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Note {
+    /// The run's token (`run-…`).
+    pub run: String,
+    /// The owner's message it answers, within [`MAX_SAID_BYTES`].
+    pub said: String,
+    /// When it was sent, in seconds since the Unix epoch.
+    pub sent_at: i64,
+    /// What the run did outside itself so far, checked against the vault.
+    #[serde(default)]
+    pub record: RunRecord,
+    /// A command it asked the Room to start, before the Room answered:
+    /// checked, and cut as a record's command is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starting: Option<String>,
+    /// The owner's further messages it was given as it went, within what
+    /// [`MAX_SAID_BYTES`] leaves.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub given: Vec<String>,
+    /// Whether the owner started a new conversation while it ran: what it
+    /// did isn't the new one's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub moved: bool,
+}
+
+/// What a run that never finished left, once Hatchling is back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Interrupted {
+    /// The owner's message it was answering: empty if it couldn't be kept.
+    pub said: String,
+    /// The owner's further messages it was given.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub given: Vec<String>,
+    /// When the message was sent.
+    pub sent_at: i64,
+    /// When Hatchling came back.
+    pub back_at: i64,
+    /// The run's record, each command still running marked lost.
+    pub record: RunRecord,
+    /// How many commands were lost with it.
+    pub lost: u32,
+    /// Whether the owner had left its conversation: given to no run.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub moved: bool,
+}
+
+impl Note {
+    /// The note of the run `run`, answering `said`, sent at `sent_at`.
+    #[must_use]
+    pub fn new(run: &str, said: &str, sent_at: i64) -> Self {
+        let mut said = said.to_owned();
+        cut_written(&mut said, MAX_SAID_BYTES);
+        Self {
+            run: run.to_owned(),
+            said,
+            sent_at,
+            record: RunRecord::new(run),
+            starting: None,
+            given: Vec::new(),
+            moved: false,
+        }
+    }
+
+    /// Keeps `messages`, the owner's further messages the run was given,
+    /// within what [`MAX_SAID_BYTES`] leaves: one past it is cut, and
+    /// those after it go.
+    pub fn give(&mut self, messages: &[String]) {
+        let mut left = MAX_SAID_BYTES.saturating_sub(
+            std::iter::once(&self.said)
+                .chain(&self.given)
+                .map(|text| written(text))
+                .fold(0_usize, usize::saturating_add),
+        );
+        for message in messages {
+            let mut kept = message.clone();
+            cut_written(&mut kept, left);
+            if kept.is_empty() {
+                break;
+            }
+            left = left.saturating_sub(written(&kept));
+            self.given.push(kept);
+        }
+    }
+
+    /// What it says once Hatchling is back at `back_at`: a command still
+    /// running, or not yet answered for, is lost, and one being started
+    /// may have been, counted even when the record has no room for it.
+    #[must_use]
+    pub fn interrupted(self, back_at: i64) -> Interrupted {
+        let mut record = self.record;
+        let mut unrecorded = 0_u32;
+        if let Some(command) = self.starting {
+            let before = record.entries.len();
+            record.note(
+                back_at,
+                Effect::RoomJob {
+                    job: String::new(),
+                    command,
+                    state: JobState::Unknown,
+                },
+            );
+            if record.entries.len() == before {
+                unrecorded = 1;
+            }
+        }
+        let lost = record.lose_running(STOPPED).saturating_add(unrecorded);
+        Interrupted {
+            said: self.said,
+            given: self.given,
+            sent_at: self.sent_at,
+            back_at,
+            record,
+            lost,
+            moved: self.moved,
+        }
+    }
+}
+
+/// The bytes `text` takes as the note writes it, quotes and escapes and
+/// all.
+fn written(text: &str) -> usize {
+    serde_json::to_string(text).map_or(usize::MAX, |json| json.len())
+}
+
+/// `text` cut, at a character's edge, to what takes at most `max` bytes as
+/// the note writes it.
+fn cut_written(text: &mut String, max: usize) {
+    if written(text) <= max {
+        return;
+    }
+    // The longest prefix that fits: what fits grows with the prefix.
+    let edges: Vec<usize> = text
+        .char_indices()
+        .map(|(at, _)| at)
+        .chain(std::iter::once(text.len()))
+        .collect();
+    let fits =
+        edges.partition_point(|&end| text.get(..end).is_some_and(|head| written(head) <= max));
+    let end = fits
+        .checked_sub(1)
+        .and_then(|at| edges.get(at))
+        .copied()
+        .unwrap_or(0);
+    text.truncate(end);
+}
+
+/// `text` cut to at most `max` bytes, at a character's edge.
+fn cut(text: &mut String, max: usize) {
+    if text.len() <= max {
+        return;
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end = end.saturating_sub(1);
+    }
+    text.truncate(end);
+}
+
+/// A chat run's session, keeping its note: each Room command before it's
+/// started, and what the run did once it changes, checked against the
+/// vault first as the run's record is.
+pub struct Noting<'k> {
+    store: ConversationStore<'k>,
+    run: String,
+    /// The record last noted.
+    noted: RunRecord,
+    /// Whether a command being started is noted, not yet answered for.
+    starting: bool,
+}
+
+impl std::fmt::Debug for Noting<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Noting")
+            .field("run", &self.run)
+            .field("starting", &self.starting)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'k> Noting<'k> {
+    /// Keeps the note of the run `run` in `store`.
+    #[must_use]
+    pub fn new(store: ConversationStore<'k>, run: &str) -> Self {
+        Self {
+            store,
+            run: run.to_owned(),
+            noted: RunRecord::new(run),
+            starting: false,
+        }
+    }
+
+    /// Notes that the run is starting the command `asked` is, if it's one:
+    /// its words withheld when `holds` says they hold a secret, or can't
+    /// say. Called before the command is started, so one that ran always
+    /// has a note.
+    pub fn starting(&mut self, asked: &Asked, mut holds: impl FnMut(&str) -> Option<bool>) {
+        let Asked::Run { command, words } = asked else {
+            return;
+        };
+        let mut kept = if holds(&words.join(" ")) == Some(false) {
+            command.clone()
+        } else {
+            WITHHELD.to_owned()
+        };
+        cut(&mut kept, MAX_TEXT_BYTES);
+        self.starting = true;
+        if let Err(error) = self
+            .store
+            .update_in_flight(&self.run, |note| note.starting = Some(kept))
+        {
+            tracing::warn!(%error, "a command being started can't be noted");
+        }
+    }
+
+    /// Notes `messages`, the owner's further messages the run was just
+    /// given (#1191): they're shown with its message if it never finishes.
+    pub fn given(&mut self, messages: &[String]) {
+        if messages.is_empty() {
+            return;
+        }
+        if let Err(error) = self
+            .store
+            .update_in_flight(&self.run, |note| note.give(messages))
+        {
+            tracing::warn!(%error, "the owner's further messages can't be noted");
+        }
+    }
+
+    /// Notes what `journal` holds now, checked with `holds`, if it changed
+    /// or a command being started has been answered for: it's in the
+    /// record by its name, if the Room started it.
+    pub fn noted(&mut self, journal: &Journal, holds: impl FnMut(&str) -> Option<bool>) {
+        let so_far = journal.so_far();
+        if so_far.record == self.noted && !self.starting {
+            return;
+        }
+        self.noted = so_far.record.clone();
+        let record = crate::run_record::checked(so_far, holds);
+        self.starting = false;
+        if let Err(error) = self.store.update_in_flight(&self.run, |note| {
+            note.record = record;
+            note.starting = None;
+        }) {
+            tracing::warn!(%error, "what a run did can't be noted");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A chat run's token.
+    const RUN: &str = "run-0000000000000000000000a1";
+
+    fn job(name: &str, state: JobState) -> Effect {
+        Effect::RoomJob {
+            job: name.to_owned(),
+            command: format!("cmd {name}"),
+            state,
+        }
+    }
+
+    fn states(record: &RunRecord) -> Vec<(String, JobState)> {
+        record
+            .entries
+            .iter()
+            .filter_map(|entry| {
+                if let Effect::RoomJob { job, state, .. } = &entry.effect {
+                    Some((job.clone(), state.clone()))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    /// A note keeps the owner's message cut to its bound as the note
+    /// writes it, escapes and all, at a character.
+    #[test]
+    fn a_note_keeps_the_message_cut() {
+        let note = Note::new("run-1", &"é".repeat(MAX_SAID_BYTES), 5);
+        assert_eq!(note.said, "é".repeat((MAX_SAID_BYTES - 2) / 2));
+        for (one, written_as) in [("\"", 2), ("\u{1}", 6), ("a", 1)] {
+            let said = Note::new("run-1", &one.repeat(MAX_SAID_BYTES), 5).said;
+            assert_eq!(
+                said,
+                one.repeat((MAX_SAID_BYTES - 2) / written_as),
+                "{one:?}"
+            );
+            assert!(written(&said) <= MAX_SAID_BYTES);
+        }
+        assert_eq!(Note::new("run-1", "short", 5).said, "short");
+        assert_eq!((note.run.as_str(), note.sent_at), ("run-1", 5));
+        assert_eq!(note.record, RunRecord::new("run-1"));
+        assert_eq!(note.starting, None);
+    }
+
+    /// Once Hatchling is back, a command still running or not answered for
+    /// is lost, one that ended stays as it ended, and one being started is
+    /// noted as lost too: each counted.
+    #[test]
+    fn an_interrupted_run_loses_what_was_still_running() {
+        let mut note = Note::new("run-1", "build it", 5);
+        let ended = JobState::Ended {
+            exit: Some(0),
+            signal: None,
+            stopped: None,
+        };
+        note.record.note(6, job("j1-1", ended.clone()));
+        note.record.note(7, job("j1-2", JobState::Running));
+        note.record.note(8, job("j1-3", JobState::Unknown));
+        note.starting = Some(String::from("make"));
+        let interrupted = note.interrupted(50);
+        let lost = JobState::Lost {
+            why: STOPPED.to_owned(),
+        };
+        assert_eq!(
+            states(&interrupted.record),
+            [
+                (String::from("j1-1"), ended),
+                (String::from("j1-2"), lost.clone()),
+                (String::from("j1-3"), lost.clone()),
+                (String::new(), lost),
+            ]
+        );
+        assert_eq!(interrupted.lost, 3);
+        assert_eq!(
+            (
+                interrupted.said.as_str(),
+                interrupted.sent_at,
+                interrupted.back_at
+            ),
+            ("build it", 5, 50)
+        );
+        assert_eq!(interrupted.record.run, "run-1");
+    }
+
+    /// A store in a scratch directory, and its key.
+    fn store_in(
+        name: &str,
+    ) -> (
+        crate::Config,
+        crate::api_auth::tests::Scratch,
+        hatchling_vault::MasterKey,
+    ) {
+        let scratch = crate::api_auth::tests::scratch(&format!("in-flight-{name}"));
+        let mut config = crate::api_auth::tests::owner_config(None);
+        config.scheduler.conversation = scratch.0.join("conversation");
+        (
+            config,
+            scratch,
+            hatchling_vault::MasterKey::generate().unwrap(),
+        )
+    }
+
+    fn asked_run(words: &[&str]) -> Asked {
+        crate::run_record::asked(&hatchling_core::SessionRequest::Room(
+            hatchling_core::RoomOp::Run {
+                argv: words.iter().map(|word| (*word).to_owned()).collect(),
+                dir: None,
+                stdin: None,
+                wait_secs: None,
+                limit_secs: None,
+            },
+        ))
+    }
+
+    /// A command is noted before it starts, as the record keeps it, but
+    /// withheld when the vault says it holds a secret or can't say; what
+    /// isn't a command notes nothing.
+    #[test]
+    fn a_command_is_noted_before_it_starts() {
+        let (config, _scratch, key) = store_in("starting");
+        let store = || ConversationStore::of(&config, &key).unwrap();
+        let mut noting = Noting::new(store(), RUN);
+        noting.starting(&Asked::Other, |_| Some(false));
+        assert_eq!(store().in_flight().unwrap(), None);
+        let starting = |noting: &mut Noting<'_>, holds: Option<bool>| {
+            noting.starting(&asked_run(&["make", "a b"]), |_| holds);
+            store().in_flight().unwrap().and_then(|note| note.starting)
+        };
+        assert_eq!(
+            starting(&mut noting, Some(false)),
+            Some(String::from("make 'a b'"))
+        );
+        let mut noting = Noting::new(store(), RUN);
+        assert_eq!(starting(&mut noting, Some(true)), Some(WITHHELD.to_owned()));
+        let mut noting = Noting::new(store(), RUN);
+        assert_eq!(starting(&mut noting, None), Some(WITHHELD.to_owned()));
+    }
+
+    /// What the run did is noted once it changes, or once a command being
+    /// started is answered for, checked as the run's record is: unchanged,
+    /// nothing is checked.
+    #[test]
+    fn what_a_run_did_is_noted_as_it_changes() {
+        let (config, _scratch, key) = store_in("noted");
+        let store = ConversationStore::of(&config, &key).unwrap();
+        let mut noting = Noting::new(ConversationStore::of(&config, &key).unwrap(), RUN);
+        let checks = std::cell::Cell::new(0_u32);
+        let holds = |_: &str| {
+            checks.set(checks.get() + 1);
+            Some(false)
+        };
+        let mut journal = Journal::new(RUN);
+        noting.noted(&journal, holds);
+        assert_eq!(store.in_flight().unwrap(), None, "nothing changed");
+        noting.starting(&asked_run(&["make"]), holds);
+        let refused = hatchling_core::SessionResponse::Room(hatchling_core::RoomResult::Refused {
+            reason: String::from("no"),
+        });
+        journal.note(asked_run(&["make"]), None, &refused, 6);
+        noting.noted(&journal, holds);
+        let note = store.in_flight().unwrap().unwrap();
+        assert_eq!(note.starting, None, "answered for");
+        assert!(note.record.entries.is_empty());
+        let running = hatchling_core::SessionResponse::Room(hatchling_core::RoomResult::Running {
+            job: String::from("j1-1"),
+            ran_ms: 1,
+        });
+        journal.note(asked_run(&["make"]), None, &running, 7);
+        noting.noted(&journal, holds);
+        let note = store.in_flight().unwrap().unwrap();
+        assert_eq!(
+            states(&note.record),
+            [(String::from("j1-1"), JobState::Running)]
+        );
+        let checked = checks.get();
+        noting.noted(&journal, holds);
+        assert_eq!(checks.get(), checked, "unchanged, nothing is checked");
+        // A command whose words hold a secret is noted withheld.
+        let again = hatchling_core::SessionResponse::Room(hatchling_core::RoomResult::Running {
+            job: String::from("j1-2"),
+            ran_ms: 1,
+        });
+        journal.note(asked_run(&["make", "sk-held"]), None, &again, 8);
+        noting.noted(&journal, |text: &str| Some(text.contains("sk-held")));
+        let note = store.in_flight().unwrap().unwrap();
+        let commands: Vec<String> = note
+            .record
+            .entries
+            .iter()
+            .filter_map(|entry| {
+                if let Effect::RoomJob { command, .. } = &entry.effect {
+                    Some(command.clone())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(commands, [String::from("make"), WITHHELD.to_owned()]);
+    }
+
+    /// A long command is noted cut to a record's text bound, at a
+    /// character's edge.
+    #[test]
+    fn a_long_command_is_noted_cut() {
+        let (config, _scratch, key) = store_in("long");
+        let store = ConversationStore::of(&config, &key).unwrap();
+        let mut noting = Noting::new(ConversationStore::of(&config, &key).unwrap(), RUN);
+        let long = format!("a{}", "é".repeat(MAX_TEXT_BYTES));
+        noting.starting(&asked_run(&[long.as_str()]), |_| Some(false));
+        let kept = store.in_flight().unwrap().unwrap().starting.unwrap();
+        assert!(kept.len() <= MAX_TEXT_BYTES, "{} bytes", kept.len());
+        assert!(kept.len() + 2 > MAX_TEXT_BYTES, "{} bytes", kept.len());
+        assert!(kept.ends_with('é'));
+    }
+
+    /// The owner's further messages a run is given are noted with its
+    /// message, and a session's noting is shown by its run.
+    #[test]
+    fn further_messages_given_are_noted() {
+        let (config, _scratch, key) = store_in("given");
+        let store = ConversationStore::of(&config, &key).unwrap();
+        store.begin_in_flight(&Note::new(RUN, "q", 5)).unwrap();
+        let mut noting = Noting::new(ConversationStore::of(&config, &key).unwrap(), RUN);
+        noting.given(&[]);
+        assert!(store.in_flight().unwrap().unwrap().given.is_empty());
+        noting.given(&[String::from("and this")]);
+        let note = store.in_flight().unwrap().unwrap();
+        assert_eq!(
+            (note.said.as_str(), note.given.as_slice()),
+            ("q", &[String::from("and this")][..])
+        );
+        let shown = format!("{noting:?}");
+        assert!(shown.contains(RUN) && shown.contains("starting"), "{shown}");
+    }
+
+    /// A long message is kept whole while it's within the bound.
+    #[test]
+    fn a_long_message_is_kept_whole() {
+        let said = "x".repeat(40 * 1024);
+        assert_eq!(Note::new(RUN, &said, 5).said, said);
+    }
+
+    /// The owner's further messages are kept within what the message
+    /// leaves: one past it is cut, and those after it go.
+    #[test]
+    fn further_messages_share_the_messages_bound() {
+        let mut note = Note::new("run-1", "q", 5);
+        note.give(&[String::from("a"), String::from("b")]);
+        assert_eq!(note.given, ["a", "b"]);
+        note.give(&["x".repeat(MAX_SAID_BYTES), String::from("c")]);
+        assert_eq!(note.given.len(), 3);
+        let total: usize = std::iter::once(&note.said)
+            .chain(&note.given)
+            .map(|text| written(text))
+            .sum();
+        assert_eq!(total, MAX_SAID_BYTES);
+        note.give(&[String::from("d")]);
+        assert_eq!(note.given.len(), 3, "nothing left for it");
+        let interrupted = note.interrupted(9);
+        assert_eq!(interrupted.given.len(), 3);
+        assert!(!interrupted.moved);
+    }
+
+    /// A command being started is counted lost even when the record has no
+    /// room left to name it.
+    #[test]
+    fn a_command_being_started_counts_when_the_record_is_full() {
+        let mut note = Note::new("run-1", "q", 5);
+        for at in 0..hatchling_core::run_record::MAX_ENTRIES {
+            note.record.note(
+                1,
+                Effect::LibraryItem {
+                    name: format!("item-{at}.md"),
+                    bytes: 1,
+                },
+            );
+        }
+        note.starting = Some(String::from("make"));
+        let interrupted = note.interrupted(9);
+        assert_eq!(interrupted.lost, 1);
+        assert!(states(&interrupted.record).is_empty());
+    }
+
+    /// A run that started nothing in the Room lost nothing.
+    #[test]
+    fn a_run_that_ran_nothing_lost_nothing() {
+        let interrupted = Note::new("run-1", "hi", 5).interrupted(9);
+        assert_eq!(interrupted.lost, 0);
+        assert!(interrupted.record.entries.is_empty());
+    }
+}

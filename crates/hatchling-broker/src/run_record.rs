@@ -344,6 +344,16 @@ impl Journal {
         }
     }
 
+    /// The record so far, with what checking it needs: what a run in
+    /// flight has done (WO-044).
+    #[must_use]
+    pub fn so_far(&self) -> Finished {
+        Finished {
+            record: self.record.clone(),
+            words: self.words.clone(),
+        }
+    }
+
     /// The record, with what the run spent.
     #[must_use]
     pub fn finish(mut self, spend: Spend) -> Finished {
@@ -359,7 +369,7 @@ impl Journal {
 /// replaced by the withheld mark. The whole record is checked once first;
 /// only when that finds one, or can't say, is each string checked, so that
 /// it alone is withheld. A command is checked by its words as asked, too.
-fn checked(
+pub(crate) fn checked(
     finished: impl Into<Finished>,
     mut holds: impl FnMut(&str) -> Option<bool>,
 ) -> RunRecord {

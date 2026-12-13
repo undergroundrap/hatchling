@@ -388,6 +388,24 @@ impl RunRecord {
         }
     }
 
+    /// Each command it keeps still running, or not answered for, now lost
+    /// for `why`: how many were.
+    pub fn lose_running(&mut self, why: &str) -> u32 {
+        let mut lost = 0_u32;
+        for entry in &mut self.entries {
+            if let Effect::RoomJob { state, .. } = &mut entry.effect {
+                if matches!(state, JobState::Running | JobState::Unknown) {
+                    let mut why = why.to_owned();
+                    cut(&mut why, MAX_NAME_BYTES);
+                    *state = JobState::Lost { why };
+                    lost = lost.saturating_add(1);
+                }
+            }
+        }
+        self.cut_to(MAX_RECORD_BYTES);
+        lost
+    }
+
     /// The command `job` it keeps, its words withheld.
     pub fn withhold_command(&mut self, job: &str) {
         for entry in &mut self.entries {
@@ -572,6 +590,37 @@ mod tests {
             })
         );
         assert!(record.withheld());
+    }
+
+    /// Each command still running or not answered for is lost, counted;
+    /// one that ended, or was lost already, stays as it was.
+    #[test]
+    fn what_was_still_running_is_lost() {
+        let mut record = RunRecord::new("run-1");
+        let ended = JobState::Ended {
+            exit: Some(1),
+            signal: None,
+            stopped: None,
+        };
+        let before = JobState::Lost {
+            why: String::from("the Room stopped"),
+        };
+        record.note(1, job("j1-1", "a"));
+        record.note(2, wrote("x"));
+        record.note(3, job("j1-2", "b"));
+        record.settle("j1-2", ended.clone());
+        record.note(4, job("j1-3", "c"));
+        record.settle("j1-3", JobState::Unknown);
+        record.note(5, job("j1-4", "d"));
+        record.settle("j1-4", before.clone());
+        assert_eq!(record.lose_running(&"w".repeat(MAX_NAME_BYTES + 3)), 2);
+        let lost = JobState::Lost {
+            why: "w".repeat(MAX_NAME_BYTES),
+        };
+        assert_eq!(state_of(&record, "j1-1"), Some(lost.clone()));
+        assert_eq!(state_of(&record, "j1-2"), Some(ended));
+        assert_eq!(state_of(&record, "j1-3"), Some(lost));
+        assert_eq!(state_of(&record, "j1-4"), Some(before));
     }
 
     /// A command's words are withheld by its name alone.
