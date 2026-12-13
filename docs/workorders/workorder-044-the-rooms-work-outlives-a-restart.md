@@ -62,7 +62,7 @@ See [TEMPLATE.md](TEMPLATE.md#gates).
 
 Filled in at close. As each slice lands:
 
-- **Slice 1a, the record names each command** (`Effect::RoomJob`, its `JobState`): noted as the Room answers its start, with its words quoted as a shell reads them back, and settled in place when a check or a stop says how it came out. Its command and why it was lost are bounded and checked against the vault as the record's other strings are. Tests: `run_record::tests::a_command_is_settled_in_place`, `a_commands_strings_are_bounded_and_withheld`, `a_settle_past_the_bytes_lets_the_last_go`, `a_command_reads_as_its_kind_and_state` (core); `a_command_is_kept_as_its_words_quoted`, `a_command_is_noted_as_it_starts`, `a_command_asked_after_is_settled_in_place`, `a_command_with_a_secret_is_withheld` (broker).
+- **Slice 1a, the record names each command** (`Effect::RoomJob`, its `JobState`): noted as the Room answers its start (as unknown when the Room didn't answer whether it started), its words quoted where a shell would read them otherwise, and settled in place when a check or a stop says how it came out. Its command and why it was lost are bounded and checked against the vault as the record's other strings are, and the command by its words as asked too, so a secret its quoting changed or its cut hid is found. Tests: `run_record::tests::a_command_is_settled_in_place`, `a_commands_strings_are_bounded_and_withheld`, `a_settle_past_the_bytes_lets_the_last_go`, `a_command_reads_as_its_kind_and_state`, `a_commands_words_are_withheld_by_its_name` (core); `a_command_is_kept_as_its_words_quoted`, `a_command_is_noted_as_it_starts`, `a_command_asked_after_is_settled_in_place`, `a_command_with_a_secret_is_withheld` (broker).
 
 ## Notes
 

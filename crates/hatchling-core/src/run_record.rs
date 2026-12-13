@@ -86,8 +86,10 @@ pub enum Sent {
 #[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
 pub enum JobState {
     /// Still running when it was last asked after. A run's commands still
-    /// running when it ends are stopped then.
+    /// running when it ends are stopped then, unless they ended first.
     Running,
+    /// The Room didn't answer whether it started: it may have run.
+    Unknown,
     /// It ended.
     Ended {
         /// The exit code of its first process, when that returned one.
@@ -386,6 +388,20 @@ impl RunRecord {
         }
     }
 
+    /// The command `job` it keeps, its words withheld.
+    pub fn withhold_command(&mut self, job: &str) {
+        for entry in &mut self.entries {
+            if let Effect::RoomJob {
+                job: name, command, ..
+            } = &mut entry.effect
+            {
+                if name == job {
+                    WITHHELD.clone_into(command);
+                }
+            }
+        }
+    }
+
     /// The bytes its entries take, as JSON.
     #[must_use]
     pub fn bytes(&self) -> usize {
@@ -558,6 +574,28 @@ mod tests {
         assert!(record.withheld());
     }
 
+    /// A command's words are withheld by its name alone.
+    #[test]
+    fn a_commands_words_are_withheld_by_its_name() {
+        let mut record = RunRecord::new("run-1");
+        record.note(1, job("j1-1", "make"));
+        record.note(2, job("j1-2", "make"));
+        record.withhold_command("j1-2");
+        record.withhold_command("j1-9");
+        let commands: Vec<_> = record
+            .entries
+            .iter()
+            .filter_map(|entry| {
+                if let Effect::RoomJob { command, .. } = &entry.effect {
+                    Some(command.as_str())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(commands, ["make", WITHHELD]);
+    }
+
     /// A settle that takes the record past its bytes lets its last entries
     /// go, counted by kind, as any cut does.
     #[test]
@@ -621,6 +659,15 @@ mod tests {
         let lost =
             r#"{"kind":"room_job","job":"j","command":"c","state":{"state":"lost","why":"w"}}"#;
         assert!(serde_json::from_str::<Effect>(lost).is_ok());
+        let unknown = Effect::RoomJob {
+            job: String::from("j"),
+            command: String::from("c"),
+            state: JobState::Unknown,
+        };
+        assert_eq!(
+            serde_json::to_string(&unknown).unwrap(),
+            r#"{"kind":"room_job","job":"j","command":"c","state":{"state":"unknown"}}"#
+        );
     }
 
     fn effects(record: &RunRecord) -> Vec<Effect> {
