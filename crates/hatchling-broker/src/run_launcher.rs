@@ -475,6 +475,13 @@ pub(crate) fn scoped_config_with(
         // And kept in its trace (WO-060).
         trace: config.scheduler.trace.clone(),
         library: run_library(config, request),
+        // A chat run's session notes what it does in its conversation's
+        // store as it goes (WO-044); no other run reaches the conversation.
+        conversation: if request.chat {
+            config.scheduler.conversation.clone()
+        } else {
+            PathBuf::new()
+        },
         // Its model calls sum to no more than its kind's budget (WO-051).
         run_tokens: Some(run_tokens(request.chat)),
         ..SchedulerConfig::disabled()
@@ -2287,6 +2294,22 @@ mod tests {
         let chat = scoped_config(&broker, &chat, "run-1", run_socket());
         assert_eq!(chat.web.profiles, broker.web.profiles);
         assert_eq!(chat.web.credentials, broker.web.credentials);
+    }
+
+    /// A chat run's session reaches its conversation's store, where it
+    /// notes what it does (WO-044); a scheduled run's reaches none.
+    #[test]
+    fn only_a_chat_run_reaches_the_conversation() {
+        let mut broker = config();
+        broker.scheduler.conversation = PathBuf::from("/srv/h/conversation");
+        let scheduled = scoped_config(&broker, &request(Vec::new()), "run-1", run_socket());
+        assert_eq!(scheduled.scheduler.conversation, PathBuf::new());
+        let chat = RunRequest {
+            chat: true,
+            ..request(Vec::new())
+        };
+        let chat = scoped_config(&broker, &chat, "run-1", run_socket());
+        assert_eq!(chat.scheduler.conversation, broker.scheduler.conversation);
     }
 
     /// The Library goes to a chat run, which gives the owner a file with
