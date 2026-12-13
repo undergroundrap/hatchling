@@ -2,9 +2,9 @@
 // generated from hatchling-core by `cargo run -p hatchling-dev -- protocol-schema --write`.
 // Do not edit: regenerate with `npm run protocol:generate`. `npm run protocol:check` fails on drift.
 /** The frontend protocol version this build speaks. */
-export const UI_SCHEMA_VERSION = 46;
+export const UI_SCHEMA_VERSION = 47;
 /** The broker session protocol version the schema was generated at. */
-export const SESSION_PROTOCOL_VERSION = 44;
+export const SESSION_PROTOCOL_VERSION = 45;
 /** The mismatch sentence when this frontend is the newer side. */
 export const INCOMPATIBLE_FRONTEND_NEWER = 'frontend v{frontend} needs broker ≥ v{frontend}; broker is v{backend} — restart the broker to update';
 /** The mismatch sentence when the backend is the newer side. */
@@ -4110,6 +4110,16 @@ export type ScheduleOp = {
     readonly op: 'retry';
 } | {
     /**
+     * The schedule id.
+     */
+    readonly id: string;
+    /**
+     * Whether it keeps running.
+     */
+    readonly on: boolean;
+    readonly op: 'keep-running';
+} | {
+    /**
      * Resume after this parked result: a previous page's `next`.
      */
     readonly after?: string | null;
@@ -4194,6 +4204,12 @@ export type ScheduleResult = {
 } | {
     readonly result: 'dismissed';
 } | {
+    /**
+     * Whether it keeps running.
+     */
+    readonly on: boolean;
+    readonly result: 'keeps-running';
+} | {
     readonly result: 'proposed';
     /**
      * Its timing in words, as the owner was shown it.
@@ -4263,6 +4279,11 @@ export type ScheduleSummary = {
      * The id, for `Cancel`.
      */
     readonly id: string;
+    /**
+     * Whether the owner marked it to keep running while Hatchling is
+     * paused for their being away (v45, WO-070).
+     */
+    readonly keeps_running?: boolean;
     /**
      * What its runs are.
      */
@@ -4766,6 +4787,16 @@ export type SessionRequest = {
      */
     readonly id: string;
     readonly op: 'retry';
+} | {
+    /**
+     * The schedule id.
+     */
+    readonly id: string;
+    /**
+     * Whether it keeps running.
+     */
+    readonly on: boolean;
+    readonly op: 'keep-running';
 } | {
     /**
      * Resume after this parked result: a previous page's `next`.

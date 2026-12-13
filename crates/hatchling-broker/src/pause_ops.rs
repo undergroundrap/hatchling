@@ -15,7 +15,7 @@
 use std::sync::{Mutex, PoisonError};
 
 use hatchling_core::ui::{MissedFire, PauseView, PausedBy};
-use hatchling_scheduler::Timestamp;
+use hatchling_scheduler::{Pause as Holds, Timestamp};
 use hatchling_vault::{OpensStores, SealedVault};
 use serde::{Deserialize, Serialize};
 
@@ -93,17 +93,32 @@ pub fn held(scheduler: &SchedulerConfig, key: &dyn OpensStores) -> bool {
     pause_here(scheduler, key).is_some()
 }
 
+/// What the pause holds back from the schedules now: nothing, all but
+/// those the owner marked to keep running while they're away, or all.
+#[must_use]
+pub fn holds(scheduler: &SchedulerConfig, key: &dyn OpensStores) -> Holds {
+    match pause_here(scheduler, key) {
+        None => Holds::Off,
+        Some(PauseView {
+            by: PausedBy::Away, ..
+        }) => Holds::Away,
+        Some(_) => Holds::On,
+    }
+}
+
 /// Pauses Hatchling at `now`, `by` the owner or their being away, and the
 /// pause as it then stands.
 ///
 /// A pause already on stays as it was, since when it began, except that
 /// the owner's own pause takes the place of an away one: being away
 /// spares the schedules the owner marked to keep running, and their own
-/// pause doesn't. One that couldn't be read is replaced.
+/// pause doesn't. One that couldn't be read is replaced by the owner's,
+/// since now, whoever pauses: being away never spares what it held back.
 ///
 /// Once it's written, each run in flight that runs without the owner is
 /// stopped, its whole tree, as is each launched until the pause is lifted:
-/// a run the owner started in the chat isn't.
+/// a run the owner started in the chat isn't, nor, while it's the away
+/// pause, one of a schedule the owner marked to keep running.
 ///
 /// # Errors
 ///
@@ -120,16 +135,23 @@ pub fn pause(
     }
     let _serial = UPDATE.lock().unwrap_or_else(PoisonError::into_inner);
     let vault = vault(&scheduler.root, key)?;
-    let kept: Option<Kept> = read_json(&vault, PAUSE).unwrap_or_else(|error| {
-        tracing::warn!(%error, "the pause couldn't be read: it's written afresh");
-        None
-    });
-    let pause = match kept.and_then(|kept| kept.paused) {
-        Some(on) if on.by == by || on.by == PausedBy::Owner => on,
-        Some(_) | None => Pause {
-            since: u64::try_from(now.as_second()).unwrap_or(0),
-            by,
+    let since = u64::try_from(now.as_second()).unwrap_or(0);
+    // One that can't be read held everything back: it's written afresh as
+    // the owner's, never as the away pause, which would let what they
+    // marked to keep running run again.
+    let kept = read_json::<Kept>(&vault, PAUSE).map_or_else(
+        |error| {
+            tracing::warn!(%error, "the pause couldn't be read: it's written afresh, as the owner's");
+            Some(Pause {
+                since,
+                by: PausedBy::Owner,
+            })
         },
+        |kept| kept.and_then(|kept| kept.paused),
+    );
+    let pause = match kept {
+        Some(on) if on.by == by || on.by == PausedBy::Owner => on,
+        Some(_) | None => Pause { since, by },
     };
     write_json(
         &vault,
@@ -138,7 +160,7 @@ pub fn pause(
             paused: Some(pause),
         },
     )?;
-    let stopped = crate::run_launcher::pause_runs(&scheduler.root);
+    let stopped = crate::run_launcher::pause_runs(&scheduler.root, pause.by == PausedBy::Away);
     tracing::info!(
         stopped,
         "paused: the runs in flight without the owner are stopped"
@@ -149,8 +171,10 @@ pub fn pause(
 /// Lifts the pause at `now`, and what the schedules missed.
 ///
 /// Each schedule due by then moves on to its first fire after `now`, and
-/// what each missed is answered, none of it run. Nothing moves when
-/// Hatchling wasn't paused, and the answer is empty.
+/// what each missed is answered, none of it run, but for a schedule the
+/// owner marked to keep running when it's the away pause that's lifted:
+/// that one ran on. Nothing moves when Hatchling wasn't paused, and the
+/// answer is empty.
 ///
 /// The schedules move on before the pause is lifted, so a tick between
 /// never sees a missed fire due and unpaused.
@@ -171,14 +195,16 @@ pub fn resume(
     let _serial = UPDATE.lock().unwrap_or_else(PoisonError::into_inner);
     let vault = vault(&scheduler.root, key)?;
     // One that can't be read is a pause, and lifting it moves the
-    // schedules on as for any.
-    let paused = read_json::<Kept>(&vault, PAUSE)
-        .map_or(true, |kept| kept.and_then(|kept| kept.paused).is_some());
-    if !paused {
+    // schedules on as for the owner's.
+    let by = read_json::<Kept>(&vault, PAUSE).map_or(Some(PausedBy::Unreadable), |kept| {
+        kept.and_then(|kept| kept.paused).map(|pause| pause.by)
+    });
+    let Some(by) = by else {
         crate::run_launcher::resume_runs(&scheduler.root);
         return Ok(Vec::new());
-    }
-    let missed = SealedScheduleStore::new(&scheduler.root, key).move_on_from(now)?;
+    };
+    let missed =
+        SealedScheduleStore::new(&scheduler.root, key).move_on_from(now, by == PausedBy::Away)?;
     // The board first: a tick that reads the pause lifted never launches
     // a run the board would stop. Were the write to fail, the store is
     // still paused, and no tick launches anything.

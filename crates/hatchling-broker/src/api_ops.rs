@@ -1187,6 +1187,7 @@ fn schedule_needs(op: &ScheduleOp, owner: &BTreeSet<ScheduleGrant>) -> BTreeSet<
         | ScheduleOp::Retry { .. }
         | ScheduleOp::ListParked { .. }
         | ScheduleOp::Dismiss { .. }
+        | ScheduleOp::KeepRunning { .. }
         | ScheduleOp::Propose { .. } => owner.clone(),
     }
 }

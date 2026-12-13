@@ -675,6 +675,16 @@ pub enum ScheduleOp {
         /// The schedule id.
         id: String,
     },
+    /// Mark a schedule the owner created to keep running, or not, while
+    /// Hatchling is paused for their being away (v45, WO-070): a backup,
+    /// say. Their own pause still pauses it. The owner's alone.
+    #[serde(rename = "keep-running")]
+    KeepRunning {
+        /// The schedule id.
+        id: String,
+        /// Whether it keeps running.
+        on: bool,
+    },
     /// List the results that couldn't be delivered, kept for the owner, a
     /// page at a time, oldest first. The owner's alone.
     #[serde(rename = "list-parked")]
@@ -1004,6 +1014,13 @@ pub enum ScheduleResult {
     /// The parked result is dismissed.
     #[serde(rename = "dismissed")]
     Dismissed,
+    /// The schedule keeps running while Hatchling is paused for the
+    /// owner's being away, or no longer does, as `on` says (v45).
+    #[serde(rename = "keeps-running")]
+    KeepsRunning {
+        /// Whether it keeps running.
+        on: bool,
+    },
     /// A proposal was put to the owner (v19): nothing is scheduled unless
     /// they approve it.
     #[serde(rename = "proposed")]
@@ -1089,6 +1106,10 @@ pub struct ScheduleSummary {
     /// the broker recorded this).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<String>,
+    /// Whether the owner marked it to keep running while Hatchling is
+    /// paused for their being away (v45, WO-070).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keeps_running: bool,
 }
 
 /// What a schedule's runs are.
@@ -4035,6 +4056,7 @@ mod tests {
                 next_due: 1_790_000_000,
                 held: None,
                 task: None,
+                keeps_running: false,
             }],
             next: Some(String::from("sch-1")),
         };
@@ -4062,10 +4084,44 @@ mod tests {
             serde_json::from_str::<ScheduleResult>(&json).unwrap(),
             listed
         );
+        // One the owner marked to keep running while they're away says so
+        // (v45); one that doesn't keeps the field off the wire.
+        let mut kept = schedules.first().unwrap().clone();
+        kept.keeps_running = true;
+        let kept_json = serde_json::to_value(&kept).unwrap();
+        assert_eq!(
+            kept_json.get("keeps_running"),
+            Some(&serde_json::json!(true))
+        );
+        assert_eq!(
+            serde_json::from_value::<ScheduleSummary>(kept_json).unwrap(),
+            kept
+        );
         assert_eq!(
             serde_json::to_string(&ScheduleKind::Task).unwrap(),
             r#""task""#
         );
+    }
+
+    /// v45: the owner marks a schedule to keep running while they're
+    /// away, and is answered whether it does.
+    #[test]
+    fn keep_running_wire_forms_are_pinned() {
+        let op = ScheduleOp::KeepRunning {
+            id: String::from("sch-1"),
+            on: true,
+        };
+        let json = serde_json::to_string(&op).unwrap();
+        assert_eq!(json, r#"{"op":"keep-running","id":"sch-1","on":true}"#);
+        assert_eq!(serde_json::from_str::<ScheduleOp>(&json).unwrap(), op);
+        let answered = ScheduleResult::KeepsRunning { on: false };
+        let json = serde_json::to_string(&answered).unwrap();
+        assert_eq!(json, r#"{"result":"keeps-running","on":false}"#);
+        assert_eq!(
+            serde_json::from_str::<ScheduleResult>(&json).unwrap(),
+            answered
+        );
+        assert_eq!(crate::PROTOCOL_VERSION, 45);
     }
 
     #[test]
@@ -5780,7 +5836,7 @@ mod room_tests {
             serde_json::from_str::<SessionResponse>(&json).unwrap(),
             none
         );
-        assert_eq!(crate::PROTOCOL_VERSION, 44);
+        assert_eq!(crate::PROTOCOL_VERSION, 45);
     }
 
     /// A write, an edit and what they come to go as the protocol document
@@ -5885,7 +5941,7 @@ mod room_tests {
             },
             r#"{"kind":"room","result":"no-change","reason":"the Room has no such file"}"#,
         );
-        assert_eq!(crate::PROTOCOL_VERSION, 44);
+        assert_eq!(crate::PROTOCOL_VERSION, 45);
     }
 
     /// A hand-over and its results go on the wire as written, and a field
@@ -5964,7 +6020,7 @@ mod room_tests {
         assert!(
             serde_json::from_str::<LeftOut>(r#"{"links":0,"mounts":0,"others":0,"x":1}"#).is_err()
         );
-        assert_eq!(crate::PROTOCOL_VERSION, 44);
+        assert_eq!(crate::PROTOCOL_VERSION, 45);
     }
 
     /// A suggested idea says what it needs and the goal it comes from
@@ -6023,7 +6079,7 @@ mod room_tests {
         ] {
             assert!(asked(&format!("{start}{rest}")).is_err(), "{why}");
         }
-        assert_eq!(crate::PROTOCOL_VERSION, 44);
+        assert_eq!(crate::PROTOCOL_VERSION, 45);
     }
 
     /// v40 (WO-057): a proposal kept at once is answered `kept`, with the
@@ -6037,7 +6093,7 @@ mod room_tests {
         assert_eq!(json, r#"{"result":"kept","id":"kept-0a1b"}"#);
         assert_eq!(serde_json::from_str::<MemoryResult>(&json).unwrap(), kept);
         assert!(serde_json::from_str::<MemoryResult>(r#"{"result":"kept"}"#).is_err());
-        assert_eq!(crate::PROTOCOL_VERSION, 44);
+        assert_eq!(crate::PROTOCOL_VERSION, 45);
     }
 
     /// v41 (WO-068): a recall says which of what it gives has a correction
@@ -6066,7 +6122,7 @@ mod room_tests {
             )
             .is_err()
         );
-        assert_eq!(crate::PROTOCOL_VERSION, 44);
+        assert_eq!(crate::PROTOCOL_VERSION, 45);
     }
 
     /// v42 (WO-068): a run asks to forget a memory by its id, and hears
@@ -6087,6 +6143,6 @@ mod room_tests {
             serde_json::from_str::<MemoryResult>(&json).unwrap(),
             MemoryResult::Forgotten
         );
-        assert_eq!(crate::PROTOCOL_VERSION, 44);
+        assert_eq!(crate::PROTOCOL_VERSION, 45);
     }
 }

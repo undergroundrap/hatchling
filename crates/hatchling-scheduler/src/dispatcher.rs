@@ -120,6 +120,10 @@ pub struct RunRequest {
     /// Whether it answers the user's message on the local channel: its
     /// agent then speaks with the chat prompt, not the worker's.
     pub chat: bool,
+    /// Whether it's a fire of a schedule the owner marked to keep running
+    /// while they're away (WO-070): Hatchling's pausing for their being
+    /// away spares it, and their own pause doesn't.
+    pub keeps_running: bool,
     /// For a chat run, the conversation's last exchanges, oldest first
     /// (WO-026): only the broker's record of what the owner said and was
     /// shown. Empty for every other run.
@@ -490,6 +494,7 @@ struct Start<'a> {
     space: Option<&'a str>,
     feed: Option<&'a FeedSpec>,
     kind: Kind,
+    keeps_running: bool,
 }
 
 /// The dispatcher's state: the runs in flight, one per schedule at most,
@@ -520,6 +525,19 @@ impl<R> std::fmt::Debug for Dispatcher<R> {
     }
 }
 
+/// What the owner's pause holds back (WO-070).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Pause {
+    /// It's off: everything runs.
+    #[default]
+    Off,
+    /// Hatchling paused itself, as the owner has been away: only the
+    /// fires of schedules they marked to keep running start.
+    Away,
+    /// It's on: nothing starts.
+    On,
+}
+
 /// The services one tick uses.
 pub struct Services<'a, S, L, D> {
     /// The schedule store.
@@ -535,9 +553,9 @@ pub struct Services<'a, S, L, D> {
     pub events: &'a [HookSource],
     /// The channels whose messages the broker authenticates.
     pub authenticated: &'a BTreeSet<String>,
-    /// Whether the owner's pause is on (WO-070): then nothing starts, and
-    /// what's in flight is still taken as it ends, and delivered.
-    pub paused: bool,
+    /// The owner's pause, when it's on (WO-070): what's in flight is still
+    /// taken as it ends, and delivered.
+    pub paused: Pause,
     /// How many times the owner has paused since the broker started
     /// (WO-070): a claim left unsettled across a pause is the pause's,
     /// even once it's lifted.
@@ -575,10 +593,11 @@ impl<R: Run> Dispatcher<R> {
         deliver_stored(services, &mut report)?;
         // Paused, no fire, settled claim or hook starts a run (WO-070): the
         // owner's resume moves each schedule on from then.
-        if services.paused {
+        if services.paused == Pause::On {
             self.settle_paused(services, &mut report);
             return Ok(report);
         }
+        let away = services.paused == Pause::Away;
         let schedules = services.store.load()?;
         self.settle(&schedules, services, &mut report);
         for schedule in &schedules {
@@ -586,6 +605,10 @@ impl<R: Run> Dispatcher<R> {
                 // A claim that may have landed stops every fire until a
                 // write settles it.
                 break;
+            }
+            // Away, only what the owner marked to keep running fires.
+            if away && !schedule.keeps_running {
+                continue;
             }
             let Some(due) = schedule.due() else {
                 continue;
@@ -596,6 +619,10 @@ impl<R: Run> Dispatcher<R> {
             self.fire(schedule, due, now, services, &mut report);
         }
         deliver_stored(services, &mut report)?;
+        if away {
+            // No hook starts while it's on, as for the owner's pause.
+            return Ok(report);
+        }
         let mut events: Vec<HookSource> = Vec::new();
         for event in services.events {
             if !authenticated(event, services.authenticated) {
@@ -628,6 +655,7 @@ impl<R: Run> Dispatcher<R> {
                             space: None,
                             feed: None,
                             kind: Kind::Hook,
+                            keeps_running: false,
                         },
                         services,
                         &mut report,
@@ -822,6 +850,7 @@ impl<R: Run> Dispatcher<R> {
                     space: schedule.space.as_deref(),
                     feed: schedule.feed.as_ref(),
                     kind: Kind::Schedule,
+                    keeps_running: schedule.keeps_running,
                 },
                 services,
                 report,
@@ -857,6 +886,12 @@ impl<R: Run> Dispatcher<R> {
             let Some(schedule) = schedules.iter().find(|schedule| schedule.id == id) else {
                 continue;
             };
+            if services.paused == Pause::Away && !schedule.keeps_running {
+                // Away, only what keeps running starts, a settled claim
+                // included.
+                self.settle_as_paused(id, (due, missed, pauses), services, report);
+                continue;
+            }
             match services
                 .store
                 .record(&id, due.as_second(), OccurrenceState::Claimed)
@@ -874,6 +909,7 @@ impl<R: Run> Dispatcher<R> {
                         space: schedule.space.as_deref(),
                         feed: schedule.feed.as_ref(),
                         kind: Kind::Schedule,
+                        keeps_running: schedule.keeps_running,
                     },
                     services,
                     report,
@@ -968,6 +1004,7 @@ impl<R: Run> Dispatcher<R> {
             space: start.space.map(str::to_owned),
             feed: start.feed.cloned(),
             chat: false,
+            keeps_running: start.keeps_running,
             history: Vec::new(),
             earlier: Vec::new(),
             records: Vec::new(),
@@ -1419,7 +1456,7 @@ mod tests {
             held: &held,
             events: &[],
             authenticated: &authenticated,
-            paused: false,
+            paused: Pause::Off,
             pauses: 0,
         };
         let mut dispatcher = Dispatcher::<Running>::default();
@@ -1437,6 +1474,7 @@ mod tests {
             space: Some("garden"),
             feed: None,
             kind: Kind::Schedule,
+            keeps_running: true,
         };
         dispatcher.start(&start, &services, &mut report);
         let asked = launcher.0.borrow();
@@ -1451,6 +1489,7 @@ mod tests {
         );
         assert_eq!((request.due, request.missed, request.depth), (due, true, 2));
         assert_eq!(request.space.as_deref(), Some("garden"));
+        assert!(request.keeps_running, "the away pause spares it");
         assert!(
             !request.chat,
             "scheduled work speaks with the worker's prompt"
@@ -1662,7 +1701,7 @@ mod tests {
             held: &held,
             events: &[],
             authenticated: &authenticated,
-            paused: false,
+            paused: Pause::Off,
             pauses: 0,
         };
         let mut dispatcher = Dispatcher::<Done>::default();
@@ -1723,7 +1762,7 @@ mod tests {
             held: &held,
             events: &[],
             authenticated: &authenticated,
-            paused: false,
+            paused: Pause::Off,
             pauses: 0,
         };
         let park = |text: &str, reason: String| Parked {
@@ -1786,7 +1825,7 @@ mod tests {
             held: &held,
             events: &[],
             authenticated: &authenticated,
-            paused: false,
+            paused: Pause::Off,
             pauses: 0,
         };
         let park = |text: &str, reason: String| Parked {
@@ -1825,7 +1864,7 @@ mod tests {
             held: &held,
             events: &[],
             authenticated: &authenticated,
-            paused: false,
+            paused: Pause::Off,
             pauses: 0,
         };
         let mut dispatcher = Dispatcher::<Done>::default();
@@ -1934,7 +1973,7 @@ mod tests {
             held: &held,
             events: &[],
             authenticated: &authenticated,
-            paused: false,
+            paused: Pause::Off,
             pauses: 0,
         };
         let mut dispatcher = Dispatcher::<PausedRun>::default();
@@ -1989,7 +2028,7 @@ mod tests {
             held: &held,
             events: &[],
             authenticated: &authenticated,
-            paused: true,
+            paused: Pause::On,
             pauses: 0,
         };
         let report = dispatcher.tick(due_at(), &services).unwrap();
@@ -2022,7 +2061,7 @@ mod tests {
             (PAUSED_BEFORE_START, Some(Ending::Paused))
         );
         let services = Services {
-            paused: false,
+            paused: Pause::Off,
             pauses: 0,
             ..services
         };
@@ -2068,13 +2107,61 @@ mod tests {
             held: &held,
             events: &[],
             authenticated: &authenticated,
-            paused: false,
+            paused: Pause::Off,
             pauses: 1,
         };
         let report = dispatcher.tick(due_at(), &services).unwrap();
         assert_eq!(report.paused, [String::from("sch-1")]);
         assert!(dispatcher.uncertain.is_empty());
         assert!(launcher.0.borrow().is_empty(), "never launched");
+    }
+
+    /// Away (WO-070), a claim that may have landed is settled as the
+    /// pause's unless its schedule keeps running: that one is launched, and
+    /// its run told so.
+    #[test]
+    fn away_a_landed_claim_launches_only_if_it_keeps_running() {
+        let (held, authenticated) = (BTreeSet::new(), BTreeSet::new());
+        for kept in [false, true] {
+            let mut claimed = hourly();
+            claimed.keeps_running = kept;
+            claimed.next_due = due_at().as_second() + 3600;
+            claimed.ledger.occurrence = Some(Occurrence {
+                due: due_at().as_second(),
+                missed: false,
+                state: OccurrenceState::Claimed,
+            });
+            let store = One {
+                schedule: RefCell::new(Some(claimed)),
+                ..One::default()
+            };
+            let launcher = Asked::default();
+            let mut dispatcher = Dispatcher::<Running>::default();
+            dispatcher
+                .uncertain
+                .insert(String::from("sch-1"), (due_at(), false, 0));
+            let services = Services {
+                store: &store,
+                launcher: &launcher,
+                delivery: &Plain,
+                held: &held,
+                events: &[],
+                authenticated: &authenticated,
+                paused: Pause::Away,
+                pauses: 0,
+            };
+            let report = dispatcher.tick(due_at(), &services).unwrap();
+            assert!(dispatcher.uncertain.is_empty());
+            let asked = launcher.0.borrow();
+            if kept {
+                assert!(report.paused.is_empty(), "{report:?}");
+                assert_eq!(asked.len(), 1);
+                assert!(asked.first().unwrap().keeps_running);
+            } else {
+                assert_eq!(report.paused, [String::from("sch-1")]);
+                assert!(asked.is_empty(), "never launched");
+            }
+        }
     }
 
     /// `settle`, called directly (WO-025, part 3): a claim whose write
@@ -2108,7 +2195,7 @@ mod tests {
             held: &held,
             events: &[],
             authenticated: &authenticated,
-            paused: false,
+            paused: Pause::Off,
             pauses: 0,
         };
         dispatcher.settle(std::slice::from_ref(&claimed), &services, &mut report);

@@ -5153,6 +5153,27 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             {
                 "additionalProperties": false,
                 "properties": {
+                    "id": {
+                        "type": "string"
+                    },
+                    "on": {
+                        "type": "boolean"
+                    },
+                    "op": {
+                        "const": "keep-running",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "op",
+                    "id",
+                    "on"
+                ],
+                "type": "object"
+            },
+            {
+                "additionalProperties": false,
+                "properties": {
                     "after": {
                         "type": [
                             "string",
@@ -5439,6 +5460,22 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             },
             {
                 "properties": {
+                    "on": {
+                        "type": "boolean"
+                    },
+                    "result": {
+                        "const": "keeps-running",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result",
+                    "on"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
                     "result": {
                         "const": "proposed",
                         "type": "string"
@@ -5540,6 +5577,9 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             },
             "id": {
                 "type": "string"
+            },
+            "keeps_running": {
+                "type": "boolean"
             },
             "kind": {
                 "$ref": "#/$defs/ScheduleKind"

@@ -558,6 +558,7 @@ fn created_id(result: ScheduleResult) -> String {
         | ScheduleResult::Retried
         | ScheduleResult::Parked { .. }
         | ScheduleResult::Dismissed
+        | ScheduleResult::KeepsRunning { .. }
         | ScheduleResult::Proposed { .. }
         | ScheduleResult::Unasked { .. }) => format!("not created: {other:?}"),
     }

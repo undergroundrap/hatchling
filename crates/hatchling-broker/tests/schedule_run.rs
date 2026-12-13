@@ -163,6 +163,7 @@ fn every_minute(
         | ScheduleResult::Retried
         | ScheduleResult::Parked { .. }
         | ScheduleResult::Dismissed
+        | ScheduleResult::KeepsRunning { .. }
         | ScheduleResult::Proposed { .. }
         | ScheduleResult::Unasked { .. }) => format!("not created: {other:?}"),
     }
@@ -452,6 +453,7 @@ fn the_owners_stop_ends_a_chat_run_in_its_cell_at_once() {
         space: None,
         feed: None,
         chat,
+        keeps_running: false,
         history: Vec::new(),
         earlier: Vec::new(),
         records: Vec::new(),
@@ -493,9 +495,22 @@ fn the_owners_stop_ends_a_chat_run_in_its_cell_at_once() {
     assert!(run_dirs(&config.scheduler.run_root()).is_empty());
 }
 
+/// How `run` ended, once stopped by a pause that began `since`.
+fn stopped(run: &mut impl Run, since: Instant) -> Result<String, String> {
+    loop {
+        if let Some(end) = run.poll() {
+            return end;
+        }
+        assert!(since.elapsed() < RUN_DEADLINE / 2, "stopped, not timed out");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// The owner's pause ends a scheduled run in its cell there and then,
 /// kept as the pause's, and leaves nothing behind; a chat run they started
-/// runs on. Resumed, a run launched runs (WO-070).
+/// runs on. The away pause ends one too, but not the run of a schedule
+/// the owner marked to keep running, which their own pause then ends.
+/// Resumed, a run launched runs (WO-070).
 #[test]
 fn the_owners_pause_ends_a_scheduled_run_in_its_cell_and_not_a_chat_run() {
     if !guard_cell_available().unwrap() {
@@ -504,8 +519,12 @@ fn the_owners_pause_ends_a_scheduled_run_in_its_cell_and_not_a_chat_run() {
     let base = base("owner-pause");
     let config = config(&base, &[]);
     let key = MasterKey::generate().unwrap();
-    let request = |chat: bool| RunRequest {
-        schedule_id: String::from(if chat { "chat" } else { "sch-paused" }),
+    let request = |chat: bool, kept: bool| RunRequest {
+        schedule_id: String::from(match (chat, kept) {
+            (true, _) => "chat",
+            (false, true) => "sch-kept",
+            (false, false) => "sch-paused",
+        }),
         task: String::from("hang"),
         grants: vec![send()],
         due: ts("2026-09-21T12:01:01Z"),
@@ -516,6 +535,7 @@ fn the_owners_pause_ends_a_scheduled_run_in_its_cell_and_not_a_chat_run() {
         space: None,
         feed: None,
         chat,
+        keeps_running: kept,
         history: Vec::new(),
         earlier: Vec::new(),
         records: Vec::new(),
@@ -523,27 +543,17 @@ fn the_owners_pause_ends_a_scheduled_run_in_its_cell_and_not_a_chat_run() {
     let now = ts("2026-09-21T12:02:00Z");
     std::thread::scope(|scope| {
         let launcher = CellLauncher::new(scope, &config, &key, env(&config, RUN_DEADLINE));
-        let mut scheduled = launcher.launch(request(false)).unwrap();
-        let mut chat = launcher.launch(request(true)).unwrap();
+        let mut scheduled = launcher.launch(request(false, false)).unwrap();
+        let mut chat = launcher.launch(request(true, false)).unwrap();
+        let mut kept = launcher.launch(request(false, true)).unwrap();
         assert_eq!(scheduled.poll(), None, "it hangs until it's stopped");
-        let paused = Instant::now();
-        hatchling_broker::pause_ops::pause(
-            &config.scheduler,
-            &key,
-            now,
-            hatchling_core::ui::PausedBy::Owner,
-        )
-        .unwrap();
-        let end = loop {
-            if let Some(end) = scheduled.poll() {
-                break end;
-            }
-            assert!(
-                paused.elapsed() < RUN_DEADLINE / 2,
-                "stopped, not timed out"
-            );
-            std::thread::sleep(Duration::from_millis(20));
+        let pause = |by| {
+            hatchling_broker::pause_ops::pause(&config.scheduler, &key, now, by).unwrap();
+            Instant::now()
         };
+        let paused = pause(hatchling_core::ui::PausedBy::Away);
+        let end = stopped(&mut scheduled, paused);
+        assert_eq!(kept.poll(), None, "the away pause spares it");
         assert_eq!(
             end,
             Err(String::from(
@@ -556,8 +566,15 @@ fn the_owners_pause_ends_a_scheduled_run_in_its_cell_and_not_a_chat_run() {
         );
         assert_eq!(chat.poll(), None, "the owner's chat run runs on");
         drop(chat);
+        let paused = pause(hatchling_core::ui::PausedBy::Owner);
+        assert_eq!(
+            stopped(&mut kept, paused),
+            Err(String::from(
+                "You paused Hatchling, so it stopped this run."
+            ))
+        );
         hatchling_broker::pause_ops::resume(&config.scheduler, &key, now).unwrap();
-        let mut after = launcher.launch(request(false)).unwrap();
+        let mut after = launcher.launch(request(false, false)).unwrap();
         assert_eq!(after.poll(), None, "resumed, a run launched runs");
         drop(after);
     });
@@ -642,6 +659,7 @@ fn run_to_end(launcher: &CellLauncher<'_, '_>, task: &str) -> Result<String, Str
             space: None,
             feed: None,
             chat: false,
+            keeps_running: false,
             history: Vec::new(),
             earlier: Vec::new(),
             records: Vec::new(),
@@ -1457,6 +1475,7 @@ fn one_run_cannot_reach_another_run_s_socket() {
         space: None,
         feed: None,
         chat: false,
+        keeps_running: false,
         history: Vec::new(),
         earlier: Vec::new(),
         records: Vec::new(),
@@ -1619,6 +1638,7 @@ fn scheduled(id: &str, task: String, due: Timestamp) -> RunRequest {
         space: None,
         feed: None,
         chat: false,
+        keeps_running: false,
         history: Vec::new(),
         earlier: Vec::new(),
         records: Vec::new(),
@@ -1756,6 +1776,7 @@ fn dropping_a_running_cell_cancels_it_and_cleans_its_resources() {
                 space: None,
                 feed: None,
                 chat: false,
+                keeps_running: false,
                 history: Vec::new(),
                 earlier: Vec::new(),
                 records: Vec::new(),

@@ -184,6 +184,7 @@ fn why_not(created: &ScheduleResult, when: &ScheduleSpec) -> String {
         | ScheduleResult::Retried
         | ScheduleResult::Parked { .. }
         | ScheduleResult::Dismissed
+        | ScheduleResult::KeepsRunning { .. }
         | ScheduleResult::Proposed { .. }
         | ScheduleResult::Unasked { .. } => String::from("the broker refused it"),
     }

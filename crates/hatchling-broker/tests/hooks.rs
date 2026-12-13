@@ -221,6 +221,7 @@ fn run_request(grants: Vec<ScheduleGrant>, depth: u32) -> RunRequest {
         space: None,
         feed: None,
         chat: false,
+        keeps_running: false,
         history: Vec::new(),
         earlier: Vec::new(),
         records: Vec::new(),
@@ -256,6 +257,7 @@ fn schedule_id(result: &ScheduleResult) -> String {
         | ScheduleResult::Retried
         | ScheduleResult::Parked { .. }
         | ScheduleResult::Dismissed
+        | ScheduleResult::KeepsRunning { .. }
         | ScheduleResult::Proposed { .. }
         | ScheduleResult::Unasked { .. }) => format!("not created: {other:?}"),
     }

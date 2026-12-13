@@ -255,6 +255,11 @@ pub struct Schedule {
     /// recorded, which may be a cell's.
     #[serde(default)]
     pub task_shown: bool,
+    /// Whether the owner marked it to keep running while Hatchling is
+    /// paused for their being away (WO-070): only on one they created.
+    /// Their own pause still pauses it. Off for one stored before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keeps_running: bool,
     /// For a follow-up, the run that asked for it, by its token: if that
     /// run is stopped for trying to send a secret, the follow-up is held
     /// for the owner. Broker-set; never on the wire.
@@ -429,6 +434,7 @@ pub fn validate(
         feed: None,
         creator: Creator::Owner,
         task_shown: false,
+        keeps_running: false,
         asked_by: None,
         ledger: Ledger::default(),
     })

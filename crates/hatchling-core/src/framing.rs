@@ -15,6 +15,10 @@ use crate::Error;
 /// path; a peer speaking anything else is a protocol violation, not a
 /// negotiation.
 ///
+/// v45 lets the owner mark a schedule they created to keep running while
+/// Hatchling is paused for their being away (`ScheduleOp::KeepRunning`,
+/// answered `ScheduleResult::KeepsRunning`, WO-070), and a listing says
+/// which do (`ScheduleSummary`'s `keeps_running`).
 /// v44 says what the memories a run's recall index can't list are about
 /// (`MemoryResult::Recalled`'s `subjects_json`, #1108): the words their
 /// lines begin with, and how many begin with them.
@@ -139,7 +143,7 @@ use crate::Error;
 /// (`EgressOp` / `EgressResult`). v2 adds the post-handshake vault
 /// session (`VaultOp` / `VaultResult`). v1 peers fail closed at the
 /// version check, in both directions.
-pub const PROTOCOL_VERSION: u16 = 44;
+pub const PROTOCOL_VERSION: u16 = 45;
 
 /// Largest single frame accepted, in bytes. Bounds allocation against a
 /// malicious or broken peer before any heap grows.

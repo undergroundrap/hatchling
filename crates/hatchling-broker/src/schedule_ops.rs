@@ -295,6 +295,36 @@ impl<'k> SealedScheduleStore<'k> {
         Ok(true)
     }
 
+    /// Marks `id`, a schedule the owner wrote, to keep running while
+    /// Hatchling is paused for their being away, or not, as `on` says
+    /// (WO-070). Returns whether there's such a schedule: one whose task
+    /// they wrote, a proposal they approved included. One an agent
+    /// created, a follow-up or a space's task included, never keeps
+    /// running, nor does a feed, nor one stored before the broker recorded
+    /// who wrote its task, which may be an agent's.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error`] on a backend failure.
+    pub fn keep_running(&self, id: &str, on: bool) -> Result<bool, Error> {
+        let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+        let vault = self.vault()?;
+        let Some(mut stored) = Self::latest(&vault, id)? else {
+            return Ok(false);
+        };
+        if stored.creator != Creator::Owner || !stored.task_shown {
+            return Ok(false);
+        }
+        if stored.keeps_running != on {
+            stored.keeps_running = on;
+            // A tick that read the schedule before the mark has its claim
+            // refused, and reads it afresh.
+            stored.ledger.revision = stored.ledger.revision.saturating_add(1);
+            write_json(&vault, &entry_name(id), &stored)?;
+        }
+        Ok(true)
+    }
+
     /// Marks the held fire on `id` resolved, as the owner says: one of
     /// unknown outcome (WO-025), or one held because a run was stopped for
     /// a secret. The schedule resumes its cadence, and a one-shot is done.
@@ -491,13 +521,15 @@ impl SealedScheduleStore<'_> {
     /// answered; none of it runs. A fire claimed before the pause keeps its
     /// own record: only the schedule's next fire moves. A fire the owner
     /// retried while paused stays due, and runs once the pause is lifted:
-    /// it's theirs, not missed.
+    /// it's theirs, not missed. With `spared`, as a pause for the owner's
+    /// being away is lifted, a schedule they marked to keep running isn't
+    /// moved: it kept running, and one due now runs at the next tick.
     ///
     /// # Errors
     ///
     /// Returns [`Error`] on a backend failure: then not every one may be
     /// moved on yet.
-    pub fn move_on_from(&self, now: Timestamp) -> Result<Vec<MissedFire>, Error> {
+    pub fn move_on_from(&self, now: Timestamp, spared: bool) -> Result<Vec<MissedFire>, Error> {
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
         let vault = self.vault()?;
         let index: Vec<String> = read_json(&vault, INDEX)?.unwrap_or_default();
@@ -508,7 +540,7 @@ impl SealedScheduleStore<'_> {
             let Some(due) = stored.due().filter(|due| *due <= now) else {
                 continue;
             };
-            if stored.ledger.retried {
+            if stored.ledger.retried || (spared && stored.keeps_running) {
                 continue;
             }
             let Ok(timing) = Timing::parse(&stored.when) else {
@@ -913,10 +945,16 @@ pub fn handle_schedule_op(
         | ScheduleOp::Retry { .. }
         | ScheduleOp::ListParked { .. }
         | ScheduleOp::Dismiss { .. }
+        | ScheduleOp::KeepRunning { .. }
             if caller != Creator::Owner || !config.scheduler.enabled() =>
         {
             ScheduleResult::Denied
         }
+        ScheduleOp::KeepRunning { id, on } => owned(
+            SealedScheduleStore::new(&config.scheduler.root, key).keep_running(id, *on),
+            ScheduleResult::KeepsRunning { on: *on },
+            "keep running",
+        ),
         ScheduleOp::Resolve { id } => owned(
             SealedScheduleStore::new(&config.scheduler.root, key).mark_resolved(id),
             ScheduleResult::Resolved,
@@ -1095,6 +1133,7 @@ fn summary(schedule: &Schedule) -> ScheduleSummary {
         grants: schedule.grants.clone(),
         next_due: schedule.next_due,
         task: schedule.task_shown.then(|| schedule.task.clone()),
+        keeps_running: schedule.keeps_running,
         held: schedule
             .ledger
             .occurrence
@@ -1649,7 +1688,7 @@ pub fn dispatch_once<L: Launcher>(
             authenticated: &authenticated,
             // The owner's pause (WO-070): a message that arrived while it's
             // on was taken above, so it starts no hook when it's lifted.
-            paused: crate::pause_ops::held(&config.scheduler, key),
+            paused: crate::pause_ops::holds(&config.scheduler, key),
             // A claim left unsettled across a pause, even one lifted since,
             // is settled as the pause's: it never launches after it.
             pauses: crate::run_launcher::pauses_of(&config.scheduler.root),
@@ -2039,6 +2078,7 @@ mod tests {
             feed: None,
             creator: Creator::Agent,
             task_shown: false,
+            keeps_running: false,
             asked_by: None,
             ledger: hatchling_scheduler::Ledger::default(),
         };
@@ -2054,6 +2094,7 @@ mod tests {
                 next_due: 42,
                 held: None,
                 task: None,
+                keeps_running: false,
             }
         );
         assert!(!serde_json::to_string(&shown).unwrap().contains("task text"));
@@ -2061,6 +2102,7 @@ mod tests {
         let owners = Schedule {
             creator: Creator::Owner,
             task_shown: true,
+            keeps_running: false,
             ..schedule.clone()
         };
         assert_eq!(summary(&owners).task.as_deref(), Some("the task text"));
@@ -2113,6 +2155,7 @@ mod tests {
             next_due: 0,
             held: None,
             task: None,
+            keeps_running: false,
         };
         let cost = |summary: &ScheduleSummary| {
             hatchling_memory::reply_encoded_len(serde_json::to_string(summary).unwrap().as_bytes())
@@ -2743,6 +2786,76 @@ mod tests {
             },
         ] {
             assert_eq!(op(refused, Creator::Agent), ScheduleResult::Denied);
+        }
+    }
+
+    /// The owner marks a schedule whose task they wrote to keep running
+    /// while they're away, and unmarks it (WO-070): a listing says which
+    /// do, and the record moves on, so a tick that read it before has its
+    /// claim refused. One an agent created isn't found, nor one whose task
+    /// the owner didn't write (a space's task, or one stored before that
+    /// was recorded), nor one that's gone; and a cell can't mark any.
+    #[test]
+    fn the_owner_marks_a_schedule_to_keep_running() {
+        let (config, _dir, master) = claimed_then_died("keep-running");
+        let store = SealedScheduleStore::new(&config.scheduler.root, &master);
+        let vault = SealedVault::open_in(
+            &config.scheduler.root,
+            &master,
+            hatchling_vault::Store::SCHEDULES,
+        )
+        .unwrap();
+        let stored = |id: &str| SealedScheduleStore::latest(&vault, id).unwrap().unwrap();
+        let like = |id: &str, creator: Creator, task_shown: bool| {
+            let mut schedule = stored("sch-b");
+            schedule.id = id.to_owned();
+            schedule.creator = creator;
+            schedule.task_shown = task_shown;
+            assert!(store.insert(&schedule).unwrap());
+        };
+        like("sch-mine", Creator::Owner, true);
+        like("sch-agents", Creator::Agent, true);
+        like("sch-unwritten", Creator::Owner, false);
+        let now = Timestamp::from_second(1_790_010_000).unwrap();
+        let mark = |id: &str, on: bool, caller: Creator| {
+            let op = ScheduleOp::KeepRunning {
+                id: id.to_owned(),
+                on,
+            };
+            handle_schedule_op(&config, &master, &op, now, caller)
+        };
+        let revision = stored("sch-mine").ledger.revision;
+        assert!(!summary(&stored("sch-mine")).keeps_running);
+        assert_eq!(
+            mark("sch-mine", true, Creator::Agent),
+            ScheduleResult::Denied
+        );
+        assert!(!stored("sch-mine").keeps_running, "a cell marked it");
+        assert_eq!(
+            mark("sch-mine", true, Creator::Owner),
+            ScheduleResult::KeepsRunning { on: true }
+        );
+        let marked = stored("sch-mine");
+        assert!(marked.keeps_running && summary(&marked).keeps_running);
+        assert_eq!(marked.ledger.revision, revision + 1);
+        assert!(!stored("sch-b").keeps_running, "only the one named");
+        // Marked again as it is, nothing's written.
+        assert_eq!(
+            mark("sch-mine", true, Creator::Owner),
+            ScheduleResult::KeepsRunning { on: true }
+        );
+        assert_eq!(stored("sch-mine").ledger.revision, revision + 1);
+        assert_eq!(
+            mark("sch-mine", false, Creator::Owner),
+            ScheduleResult::KeepsRunning { on: false }
+        );
+        assert!(!stored("sch-mine").keeps_running);
+        assert_eq!(stored("sch-mine").ledger.revision, revision + 2);
+        for id in ["sch-agents", "sch-unwritten", "sch-none"] {
+            assert_eq!(mark(id, true, Creator::Owner), ScheduleResult::NotFound);
+        }
+        for id in ["sch-agents", "sch-unwritten"] {
+            assert!(!stored(id).keeps_running, "{id} marked");
         }
     }
 

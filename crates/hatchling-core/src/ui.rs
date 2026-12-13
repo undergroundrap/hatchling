@@ -177,7 +177,10 @@ pub use surfaces::{
 /// activity event `run_interrupted`.
 /// 46: the owner's pause (WO-070): the actions `pause` and `resume`,
 /// answered `paused` and `resumed`, and the setup's `paused`.
-pub const UI_SCHEMA_VERSION: u16 = 46;
+/// 47: schedules that keep running while the owner is away (WO-070):
+/// `manage_schedule`'s `keep-running`, answered `keeps-running`, and a
+/// schedule summary's `keeps_running`.
+pub const UI_SCHEMA_VERSION: u16 = 47;
 
 /// The incompatibility sentence when the frontend is newer than the
 /// backend. `{frontend}` and `{backend}` are replaced by the versions.
@@ -3627,7 +3630,7 @@ mod tests {
                 &expected,
             );
         }
-        assert_eq!(UI_SCHEMA_VERSION, 46);
+        assert_eq!(UI_SCHEMA_VERSION, 47);
     }
 
     /// A batch card's items on the wire (WO-055, v15): each memory's fields
@@ -6089,7 +6092,7 @@ mod tests {
             );
         }
         assert!(serde_json::from_str::<SuggestionState>("\"retired\"").is_err());
-        assert_eq!(PROTOCOL_VERSION, 44);
+        assert_eq!(PROTOCOL_VERSION, 45);
     }
 
     /// v30: a chat answer says when its run ran out of steps, and is
@@ -6155,6 +6158,6 @@ mod tests {
             )
         );
         assert_eq!(serde_json::from_str::<Suggestion>(&json).unwrap(), said);
-        assert_eq!(PROTOCOL_VERSION, 44);
+        assert_eq!(PROTOCOL_VERSION, 45);
     }
 }
