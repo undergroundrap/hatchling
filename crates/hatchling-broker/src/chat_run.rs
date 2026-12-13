@@ -1098,7 +1098,10 @@ pub fn chat_forever<'scope, 'env>(
     let launcher = crate::CellLauncher::new(scope, config, key, env);
     let delivery = crate::schedule_ops::HubDelivery::new(Some(hub));
     let store = ConversationStore::of(config, key);
-    let kept = match store.as_ref().map(conversation_store::at_start) {
+    let kept = match store
+        .as_ref()
+        .map(|store| conversation_store::at_start(store, config))
+    {
         Some(Resumed::Kept(kept)) => kept.clone(),
         Some(Resumed::Unreadable) | None => Conversation::default(),
     };

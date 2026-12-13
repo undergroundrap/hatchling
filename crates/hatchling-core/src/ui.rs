@@ -172,7 +172,10 @@ pub use surfaces::{
 /// `description`.
 /// 43: what a chain of corrections and merges retired before (#1153):
 /// `Kept`'s `earlier`.
-pub const UI_SCHEMA_VERSION: u16 = 44;
+/// 44: the skills a run was told of (WO-069): a run summary's `skills`.
+/// 45: a chat run Hatchling stopped while it answered (WO-044): the
+/// activity event `run_interrupted`.
+pub const UI_SCHEMA_VERSION: u16 = 45;
 
 /// The incompatibility sentence when the frontend is newer than the
 /// backend. `{frontend}` and `{backend}` are replaced by the versions.
@@ -492,6 +495,7 @@ pub const fn activity_state(event: &SubagentEvent) -> ActivityState {
             ..
         } => ActivityState::Partial,
         SubagentEvent::Killed { .. }
+        | SubagentEvent::RunInterrupted { .. }
         | SubagentEvent::FileIn {
             ended: FileInEnded::Unknown | FileInEnded::Abandoned,
             ..
@@ -3383,6 +3387,17 @@ mod tests {
         }
     }
 
+    /// A chat run Hatchling stopped while it answered is activity by its
+    /// run and how many commands it lost (WO-044): never what they were.
+    #[test]
+    fn a_run_hatchling_stopped_is_activity_by_its_count_of_lost_commands() {
+        pinned(
+            &event(SubagentEvent::RunInterrupted { lost: 2 }),
+            &json!({"event_id": "run-1:3", "ts": "2026-10-07T02:00:00Z", "run_id": "run-1",
+                "event": "run_interrupted", "lost": 2}),
+        );
+    }
+
     /// Each decision approves for its own scope, and a denial for none
     /// (WO-036): what a card's scopes are checked against.
     #[test]
@@ -3461,7 +3476,7 @@ mod tests {
                 &expected,
             );
         }
-        assert_eq!(UI_SCHEMA_VERSION, 44);
+        assert_eq!(UI_SCHEMA_VERSION, 45);
     }
 
     /// A batch card's items on the wire (WO-055, v15): each memory's fields
@@ -3812,6 +3827,10 @@ mod tests {
             (file_in(FileInEnded::Refused), ActivityState::Failed),
             (file_in(FileInEnded::Unknown), ActivityState::Interrupted),
             (file_in(FileInEnded::Abandoned), ActivityState::Interrupted),
+            (
+                SubagentEvent::RunInterrupted { lost: 2 },
+                ActivityState::Interrupted,
+            ),
             (
                 SubagentEvent::RunSummary {
                     cell_id: String::from("run-1"),

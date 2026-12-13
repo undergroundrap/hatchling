@@ -125,6 +125,15 @@ interface Handed {
     lastAt: string;
     readonly given: Given[];
 }
+/** A chat run Hatchling stopped while it answered, found as it came back (WO-044). */
+interface Stopped {
+    readonly kind: 'stopped';
+    readonly id: string;
+    readonly startedAt: string;
+    lastAt: string;
+    /** How many of its commands were lost: never what they were. */
+    readonly lost: number;
+}
 /** The files sent into the agent's inbox, one thread per run id. */
 interface Crossings {
     readonly kind: 'files';
@@ -618,6 +627,29 @@ function projectHanded(handed: Handed): ActivityThread {
         pendingSteps: [],
     };
 }
+function projectStopped(stopped: Stopped): ActivityThread {
+    const laneId = `${stopped.id}:stopped`;
+    const lost = stopped.lost === 0 ? 'No command was running in its computer.' : `It lost ${count(stopped.lost, 'command', 'commands')} in its computer.`;
+    const summary = `Hatchling stopped before it answered you. ${lost} Nothing was run again.`;
+    const subtitle = stopped.lost === 0 ? 'No command was running then' : `${count(stopped.lost, 'command', 'commands')} lost when it stopped`;
+    const row: ActivityRow = { id: stopped.id, workId: stopped.id, laneId, title: 'Stopped before it answered', subtitle, icon: 'warning', report: summary, startedAt: stopped.startedAt, endedAt: stopped.startedAt, durationMs: null, outputFailed: false, status: 'interrupted', phase: 'action' };
+    return {
+        id: laneId,
+        name: 'An answer Hatchling stopped',
+        subtitle,
+        statusTitle: 'Interrupted',
+        state: 'interrupted',
+        verdict: 'interrupted',
+        summary,
+        finishMessage: summary,
+        time: clockTime(stopped.lastAt),
+        startedAt: stopped.startedAt,
+        endedAt: stopped.startedAt,
+        evidenceArtifactId: null,
+        lanes: [{ id: laneId, name: 'When Hatchling came back', parentId: null, rows: [row] }],
+        pendingSteps: [],
+    };
+}
 function projectCrossings(crossings: Crossings): ActivityThread {
     const all = crossings.crossings;
     const placed = all.filter(crossing => crossing.ended === 'placed').length;
@@ -641,7 +673,7 @@ function projectCrossings(crossings: Crossings): ActivityThread {
     };
 }
 /** One thread, whichever kind it is. */
-function projectAny(thread: Run | Calls | Harnessed | Crossings | Handed | Task | Trail): ActivityThread {
+function projectAny(thread: Run | Calls | Harnessed | Crossings | Handed | Stopped | Task | Trail): ActivityThread {
     switch (thread.kind) {
         case 'task':
             return projectTask(thread);
@@ -657,6 +689,8 @@ function projectAny(thread: Run | Calls | Harnessed | Crossings | Handed | Task 
             return projectCrossings(thread);
         case 'handed':
             return projectHanded(thread);
+        case 'stopped':
+            return projectStopped(thread);
     }
 }
 /** The activity threads, built from activity events in sequence order. */
@@ -665,6 +699,7 @@ export class ActivityBook {
     readonly #calls = new Map<string, Calls>();
     readonly #crossings = new Map<string, Crossings>();
     readonly #handed = new Map<string, Handed>();
+    readonly #stopped = new Map<string, Stopped>();
     readonly #harnessed = new Map<string, Harnessed>();
     readonly #tasks = new Map<string, Task>();
     readonly #trails = new Map<string, Trail>();
@@ -673,7 +708,7 @@ export class ActivityBook {
     /** The tasks another's run took into it: its answer is theirs, and they are no threads of their own. */
     readonly #joined = new Set<Task>();
     /** Every thread, in the order each first appeared. */
-    readonly #order: (Run | Calls | Harnessed | Crossings | Handed | Task | Trail)[] = [];
+    readonly #order: (Run | Calls | Harnessed | Crossings | Handed | Stopped | Task | Trail)[] = [];
     /** The cell of the run whose trail is the thread `threadId`; none for any other thread (WO-060). */
     cellOf(threadId: string): string | undefined {
         return this.#trails.get(threadId)?.cell;
@@ -713,6 +748,13 @@ export class ActivityBook {
                 return;
             handed.lastAt = event.ts;
             handed.given.push({ id: event.event_id, at: event.ts, name: event.name ?? null, bytes: event.bytes, ended: event.ended, files: event.files ?? null });
+            return;
+        }
+        if (event.event === 'run_interrupted') {
+            // Written once, as Hatchling came back: one seen again in a replay
+            // changes nothing.
+            if (!this.#stopped.has(event.event_id))
+                this.#begin<Stopped>(this.#stopped, { kind: 'stopped', id: event.event_id, startedAt: event.ts, lastAt: event.ts, lost: event.lost });
             return;
         }
         if (event.event === 'api_call') {
@@ -792,7 +834,7 @@ export class ActivityBook {
         asked.lastAt = ts;
     }
     /** Records a new thread under its id, in arrival order. */
-    #begin<Thread extends Run | Calls | Harnessed | Crossings | Handed | Task | Trail>(threads: Map<string, Thread>, thread: Thread): Thread {
+    #begin<Thread extends Run | Calls | Harnessed | Crossings | Handed | Stopped | Task | Trail>(threads: Map<string, Thread>, thread: Thread): Thread {
         threads.set(thread.id, thread);
         this.#order.push(thread);
         return thread;
