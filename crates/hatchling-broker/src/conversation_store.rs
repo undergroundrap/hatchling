@@ -37,6 +37,7 @@
 //!   ([`ConversationStore::taint_if`]): a conversation tainted before a
 //!   restart is still tainted after it, and a new one isn't.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock, PoisonError};
 
@@ -659,37 +660,31 @@ impl<'k> ConversationStore<'k> {
         Self::records_in(&self.vault()?)
     }
 
-    /// How the command `job` came out, as the conversation last said
-    /// (WO-044): in the receipt of a run that never finished, unless the
-    /// owner had left its conversation, then in each exchange's record
-    /// from the latest. None for a name none of them keeps.
+    /// How each command the conversation's runs ran came out, by its
+    /// name, as last said (WO-044): in the receipt of a run that never
+    /// finished, unless the owner had left its conversation, then in each
+    /// exchange's record from the latest.
     ///
     /// # Errors
     ///
     /// Why they can't be read: the store's failure, or a record or
     /// receipt that isn't one.
-    pub fn job_state(&self, job: &str) -> Result<Option<JobState>, String> {
+    pub fn job_states(&self) -> Result<BTreeMap<String, JobState>, String> {
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
         let vault = self.vault()?;
         let receipt = Self::read_whole::<Interrupted>(&vault, INTERRUPTED)?
             .filter(|receipt| !receipt.moved)
             .map(|receipt| receipt.record);
         let records = Self::records_in(&vault)?;
-        Ok(receipt
-            .iter()
-            .chain(records.iter().rev().flatten())
-            .find_map(|record| {
-                record.entries.iter().find_map(|entry| {
-                    if let Effect::RoomJob {
-                        job: name, state, ..
-                    } = &entry.effect
-                    {
-                        (name == job).then(|| state.clone())
-                    } else {
-                        None
-                    }
-                })
-            }))
+        let mut states = BTreeMap::new();
+        for record in receipt.iter().chain(records.iter().rev().flatten()) {
+            for entry in &record.entries {
+                if let Effect::RoomJob { job, state, .. } = &entry.effect {
+                    states.entry(job.clone()).or_insert_with(|| state.clone());
+                }
+            }
+        }
+        Ok(states)
     }
 
     /// What [`ConversationStore::records`] reads, from `vault`.
@@ -2272,7 +2267,7 @@ mod tests {
         };
         let (config, _scratch, key) = kept("job-state");
         let store = ConversationStore::of(&config, &key).unwrap();
-        assert_eq!(store.job_state("j1-1").unwrap(), None);
+        assert_eq!(store.job_states().unwrap().get("j1-1").cloned(), None);
         let first = holding(&[exchange("q0", "a0")]);
         let earlier = jobs_of(1, &[("j1-1", exited(0)), ("j1-2", lost.clone())]);
         assert!(
@@ -2287,25 +2282,28 @@ mod tests {
                 .keep_if(|| true, &both, Some(&run(2)), Some(&later), None)
                 .unwrap()
         );
-        assert_eq!(store.job_state("j1-1").unwrap(), Some(exited(3)));
-        assert_eq!(store.job_state("j1-2").unwrap(), Some(lost));
-        assert_eq!(store.job_state("j1-3").unwrap(), None);
+        assert_eq!(
+            store.job_states().unwrap().get("j1-1").cloned(),
+            Some(exited(3))
+        );
+        assert_eq!(store.job_states().unwrap().get("j1-2").cloned(), Some(lost));
+        assert_eq!(store.job_states().unwrap().get("j1-3").cloned(), None);
         // A run that never finished: its receipt is read first.
         store.begin_in_flight(&noted(10, "q2")).unwrap();
         assert!(store.hold_interrupted(50).unwrap().is_some());
         assert!(matches!(
-            store.job_state("j1-1").unwrap(),
+            store.job_states().unwrap().get("j1-1").cloned(),
             Some(JobState::Lost { .. })
         ));
         store.start_new(|| {}).unwrap();
-        assert_eq!(store.job_state("j1-1").unwrap(), None);
+        assert_eq!(store.job_states().unwrap().get("j1-1").cloned(), None);
         // One whose conversation the owner left is given to no run.
         store.begin_in_flight(&noted(11, "q3")).unwrap();
         store
             .update_in_flight(&run(11), |note| note.moved = true)
             .unwrap();
         assert!(store.hold_interrupted(60).unwrap().is_some());
-        assert_eq!(store.job_state("j1-1").unwrap(), None);
+        assert_eq!(store.job_states().unwrap().get("j1-1").cloned(), None);
     }
 
     /// The chat's store keeps a run's note as it starts and clears it as

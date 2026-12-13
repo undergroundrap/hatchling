@@ -417,13 +417,31 @@ fn a_session_reaches_only_its_own_commands() {
 fn a_command_an_earlier_reply_ran_is_told_from_its_record() {
     let fake = Fake::default();
     fake.answers_run(Ok(RoomJobState::Running { ran_ms: 1 }));
-    let mut room = session(&fake).asking_earlier(Box::new(|name| match name {
-        "jold-1" => Some(JobState::Lost {
-            why: String::from("Hatchling stopped while it ran"),
-        }),
-        "jabc-1" => Some(JobState::Unknown),
-        _ => None,
+    let reads = std::cell::Cell::new(0_u32);
+    let mut room = session(&fake).asking_earlier(Box::new(|| {
+        reads.set(reads.get() + 1);
+        BTreeMap::from([
+            (
+                String::from("jold-1"),
+                JobState::Lost {
+                    why: String::from("Hatchling stopped while it ran"),
+                },
+            ),
+            (String::from("jabc-1"), JobState::Unknown),
+            (String::from("not a name"), JobState::Unknown),
+        ])
     }));
+    // A name that can't be one the broker gave reads nothing.
+    assert_eq!(
+        room.handle(&RoomOp::Job {
+            job: String::from("not a name"),
+            wait_secs: None,
+        }),
+        RoomResult::Unknown {
+            job: String::from("not a name")
+        }
+    );
+    assert_eq!(reads.get(), 0);
     let lost = "jold-1 ran in an earlier reply, and was lost: Hatchling stopped while it ran. What it wrote to /workspace then is there, and may be half done";
     for op in [
         RoomOp::Job {
@@ -469,12 +487,16 @@ fn a_command_an_earlier_reply_ran_is_told_from_its_record() {
             ran_ms: 2
         }
     );
+    assert_eq!(reads.get(), 1, "the records are read once a session");
     // With no Room now, the record still answers; nothing else does.
     let mut nowhere = RoomSession::over_rooms(true, None, Some(String::from("j"))).asking_earlier(
-        Box::new(|name| {
-            (name == "jold-1").then(|| JobState::Lost {
-                why: String::from("Hatchling stopped while it ran"),
-            })
+        Box::new(|| {
+            BTreeMap::from([(
+                String::from("jold-1"),
+                JobState::Lost {
+                    why: String::from("Hatchling stopped while it ran"),
+                },
+            )])
         }),
     );
     assert_eq!(

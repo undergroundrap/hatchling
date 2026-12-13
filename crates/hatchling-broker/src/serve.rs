@@ -1013,11 +1013,15 @@ fn serve_session(
             cell_id,
             session_id.as_str(),
         ))
-        .asking_earlier(Box::new(move |job| {
-            earlier.as_ref()?.job_state(job).unwrap_or_else(|error| {
-                tracing::warn!(%error, "a chat's earlier commands can't be read");
-                None
-            })
+        .asking_earlier(Box::new(move || {
+            earlier
+                .as_ref()
+                .map_or_else(std::collections::BTreeMap::new, |store| {
+                    store.job_states().unwrap_or_else(|error| {
+                        tracing::warn!(%error, "a chat's earlier commands can't be read");
+                        std::collections::BTreeMap::new()
+                    })
+                })
         }));
     let _admissions = crate::space_ops::EndAdmissions(space_session.pin.session.clone());
     // What the session does, as the broker serves it: summarized in the

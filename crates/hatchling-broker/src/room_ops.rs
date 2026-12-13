@@ -16,7 +16,8 @@
 //! what the file holds. It is carried as it came, with what isn't text
 //! shown as the replacement character.
 
-use std::collections::BTreeSet;
+use std::cell::OnceCell;
+use std::collections::{BTreeMap, BTreeSet};
 
 use hatchling_core::room::{
     Captured, End, Ended, Found, JobId, Page, Stream, WORKSPACE, check_page, check_search,
@@ -150,14 +151,17 @@ pub(crate) struct RoomSession<'r> {
     over: BTreeSet<JobId>,
     /// How it hands the owner a file, where it may (WO-041).
     handing: Option<crate::hand_over::Handing<'r>>,
-    /// How a command an earlier reply in its conversation ran came out,
-    /// by its name, where it has a conversation (WO-044).
+    /// How each command earlier replies in its conversation ran came
+    /// out, by its name, where it has a conversation (WO-044).
     earlier: Option<Box<Earlier<'r>>>,
+    /// What `earlier` said, once it was first asked: the records are read
+    /// once a session, however often a cell asks.
+    earlier_read: OnceCell<BTreeMap<String, JobState>>,
 }
 
-/// How a command of the name it's given came out, as an earlier reply's
-/// record says: none for one no record keeps.
-pub(crate) type Earlier<'r> = dyn Fn(&str) -> Option<JobState> + 'r;
+/// How each command earlier replies ran came out, by its name, as their
+/// records say.
+pub(crate) type Earlier<'r> = dyn Fn() -> BTreeMap<String, JobState> + 'r;
 
 impl Drop for RoomSession<'_> {
     /// A session that ends stops what it left running: nothing is there
@@ -203,6 +207,7 @@ impl<'r> RoomSession<'r> {
             over: BTreeSet::new(),
             handing: None,
             earlier: None,
+            earlier_read: OnceCell::new(),
         }
     }
 
@@ -366,9 +371,12 @@ impl<'r> RoomSession<'r> {
     /// What the session is told of `name` as an earlier reply's record
     /// says it came out: none where no record keeps it.
     fn earlier_told(&self, name: &str) -> Option<RoomResult> {
-        let state = self.earlier.as_ref().and_then(|earlier| earlier(name))?;
+        // Only a name the broker could have given is looked for.
+        name.parse::<JobId>().ok()?;
+        let earlier = self.earlier.as_ref()?;
+        let state = self.earlier_read.get_or_init(earlier).get(name)?;
         Some(RoomResult::Refused {
-            reason: ran_earlier(name, &state),
+            reason: ran_earlier(name, state),
         })
     }
 
