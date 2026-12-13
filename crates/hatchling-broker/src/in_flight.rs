@@ -7,8 +7,9 @@
 //! messages the run is given ([`Noting::given`]), and what the run did
 //! once that changes ([`Noting::noted`]), each string checked against the
 //! vault first. A note that can't be written is logged, and the run goes
-//! on. The note is cleared in the same write that keeps the run's
-//! exchange, and as the run ends with the broker still up.
+//! on. The note is cleared once the run's exchange is kept, and as the
+//! run ends with the broker still up. A note whose run's exchange was kept
+//! is of a run that was answered, and the start drops it.
 //!
 //! A note the broker finds at start is of a run that never finished. It's
 //! made [`Interrupted`]: the owner is shown their message and that it
@@ -435,7 +436,7 @@ mod tests {
 
     /// What the run did is noted once it changes, or once a command being
     /// started is answered for, checked as the run's record is: unchanged,
-    /// nothing is checked or written.
+    /// nothing is checked.
     #[test]
     fn what_a_run_did_is_noted_as_it_changes() {
         let (config, _scratch, key) = store_in("noted");
@@ -511,7 +512,7 @@ mod tests {
     }
 
     /// The owner's further messages a run is given are noted with its
-    /// message, and a session's noting is shown by its run alone.
+    /// message, and a session's noting is shown by its run.
     #[test]
     fn further_messages_given_are_noted() {
         let (config, _scratch, key) = store_in("given");
