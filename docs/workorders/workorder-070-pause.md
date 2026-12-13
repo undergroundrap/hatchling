@@ -40,6 +40,8 @@ WO-054's background clock already takes a pause as an input and honors it before
 
 **Slices:** (1) the pause and resume, what they hold back and stop, the command line; (2) the app's switch and the note on every page; (3) away, its setting and *keeps running*.
 
+**Approved by the maintainer, 2026-12-12,** as written here, the protocol changes above included.
+
 ## Scope
 
 **In scope:** the above.
