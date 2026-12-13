@@ -495,6 +495,48 @@ mod tests {
         assert_eq!(commands, [String::from("make"), WITHHELD.to_owned()]);
     }
 
+    /// A long command is noted cut to a record's text bound, at a
+    /// character's edge.
+    #[test]
+    fn a_long_command_is_noted_cut() {
+        let (config, _scratch, key) = store_in("long");
+        let store = ConversationStore::of(&config, &key).unwrap();
+        let mut noting = Noting::new(ConversationStore::of(&config, &key).unwrap(), RUN);
+        let long = format!("a{}", "é".repeat(MAX_TEXT_BYTES));
+        noting.starting(&asked_run(&[long.as_str()]), |_| Some(false));
+        let kept = store.in_flight().unwrap().unwrap().starting.unwrap();
+        assert!(kept.len() <= MAX_TEXT_BYTES, "{} bytes", kept.len());
+        assert!(kept.len() + 2 > MAX_TEXT_BYTES, "{} bytes", kept.len());
+        assert!(kept.ends_with('é'));
+    }
+
+    /// The owner's further messages a run is given are noted with its
+    /// message, and a session's noting is shown by its run alone.
+    #[test]
+    fn further_messages_given_are_noted() {
+        let (config, _scratch, key) = store_in("given");
+        let store = ConversationStore::of(&config, &key).unwrap();
+        store.begin_in_flight(&Note::new(RUN, "q", 5)).unwrap();
+        let mut noting = Noting::new(ConversationStore::of(&config, &key).unwrap(), RUN);
+        noting.given(&[]);
+        assert!(store.in_flight().unwrap().unwrap().given.is_empty());
+        noting.given(&[String::from("and this")]);
+        let note = store.in_flight().unwrap().unwrap();
+        assert_eq!(
+            (note.said.as_str(), note.given.as_slice()),
+            ("q", &[String::from("and this")][..])
+        );
+        let shown = format!("{noting:?}");
+        assert!(shown.contains(RUN) && shown.contains("starting"), "{shown}");
+    }
+
+    /// A long message is kept whole while it's within the bound.
+    #[test]
+    fn a_long_message_is_kept_whole() {
+        let said = "x".repeat(40 * 1024);
+        assert_eq!(Note::new(RUN, &said, 5).said, said);
+    }
+
     /// The owner's further messages are kept within what the message
     /// leaves: one past it is cut, and those after it go.
     #[test]

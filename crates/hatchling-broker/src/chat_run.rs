@@ -1077,6 +1077,14 @@ fn resumes_told(held: Option<&[String]>) -> bool {
     held.is_none_or(|held| !held.is_empty())
 }
 
+/// What the next run is given of a run that never finished (WO-044): its
+/// record, unless the owner had left its conversation.
+fn given_after_restart(interrupted: Option<&crate::in_flight::Interrupted>) -> Option<&RunRecord> {
+    interrupted
+        .filter(|interrupted| !interrupted.moved)
+        .map(|interrupted| &interrupted.record)
+}
+
 /// The chat loop: forever, with the real launcher and the hub's own
 /// delivery, resting [`CHAT_POLL`] whenever there is nothing to do.
 pub fn chat_forever<'scope, 'env>(
@@ -1131,10 +1139,8 @@ pub fn chat_forever<'scope, 'env>(
     // the next run is given what it did, as a continuation is.
     // One whose conversation the owner had left is shown, and given to no
     // run.
-    if let Some(interrupted) =
-        conversation_store::interrupted_at_start().filter(|interrupted| !interrupted.moved)
-    {
-        chat.after_interrupted(&interrupted.record);
+    if let Some(record) = given_after_restart(conversation_store::interrupted_at_start()) {
+        chat.after_interrupted(record);
     }
     loop {
         let step = chat_turn(
@@ -1564,6 +1570,20 @@ mod tests {
         }
     }
 
+    /// The next run is given what a run that never finished did, unless
+    /// the owner had left its conversation (WO-044).
+    #[test]
+    fn a_run_that_never_finished_is_given_unless_its_conversation_was_left() {
+        let mut interrupted = crate::in_flight::Note::new("run-left", "q", 5).interrupted(9);
+        assert_eq!(
+            given_after_restart(Some(&interrupted)).map(|record| record.run.as_str()),
+            Some("run-left")
+        );
+        interrupted.moved = true;
+        assert_eq!(given_after_restart(Some(&interrupted)), None);
+        assert_eq!(given_after_restart(None), None);
+    }
+
     /// A run's note is begun as it starts, with the owner's message and
     /// when, and cleared as it ends, once its exchange is kept (WO-044).
     #[test]
@@ -1572,7 +1592,13 @@ mod tests {
         launches.outcomes.borrow_mut().push(Ok(answering("a1")));
         let answers = Answers::default();
         let recorded = Recorded::default();
-        let mut chat = Chat::resuming(vec![send_local()], 2, Conversation::default(), &recorded);
+        // Kept through an `Option`, as the chat's store is.
+        let mut chat = Chat::resuming(
+            vec![send_local()],
+            2,
+            Conversation::default(),
+            Some(&recorded),
+        );
         let now = Timestamp::now();
         assert_eq!(
             chat.step(|| Some((message("q1"), 2)), 2, &launches, &answers, now),

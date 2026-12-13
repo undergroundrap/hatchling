@@ -1607,7 +1607,8 @@ mod tests {
     }
 
     /// The store is read once a broker: the chat and the app are given the
-    /// same, even after it changes.
+    /// same, even after it changes. A run that never finished is held
+    /// then, and shown after what was kept (WO-044).
     #[test]
     fn what_was_kept_at_the_start_is_read_once() {
         let (config, _scratch, key) = kept("at-start");
@@ -1618,8 +1619,13 @@ mod tests {
                 .keep_if(|| true, &kept, Some(&run(9)), None, None)
                 .unwrap()
         );
+        store.begin_in_flight(&noted(10, "q1")).unwrap();
         let first = at_start(&store);
         assert_eq!(first, &Resumed::Kept(kept));
+        assert_eq!(
+            interrupted_at_start().map(|interrupted| interrupted.said.as_str()),
+            Some("q1")
+        );
         // The answer is shown again with the run read with it (WO-043).
         let bus = Bus::starting_at(1);
         show(&bus, first);
@@ -1634,7 +1640,7 @@ mod tests {
                 }
             })
             .collect();
-        assert_eq!(runs, [None, None, Some(run(9))]);
+        assert_eq!(runs, [None, None, Some(run(9)), None, None]);
         store.start_new(|| {}).unwrap();
         assert!(std::ptr::eq(at_start(&store), first));
     }
@@ -2087,6 +2093,24 @@ mod tests {
                 .keep_if(|| true, &both, Some(&run(1)), None, None)
                 .unwrap()
         );
+        assert_eq!(store.in_flight().unwrap(), None);
+    }
+
+    /// The chat's store keeps a run's note as it starts and clears it as
+    /// it ends.
+    #[test]
+    fn the_chats_store_keeps_a_runs_note() {
+        let (config, _scratch, key) = kept("in-flight-sealed");
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let store = ConversationStore::of(&config, &key).unwrap();
+        let sealed = SealedConversation::new(ConversationStore::of(&config, &key).unwrap(), &hub);
+        Keeps::began(&sealed, &run(3), "q3", 7);
+        let note = store.in_flight().unwrap().unwrap();
+        assert_eq!(
+            (note.run, note.said, note.sent_at),
+            (run(3), String::from("q3"), 7)
+        );
+        Keeps::ended(&sealed, &run(3));
         assert_eq!(store.in_flight().unwrap(), None);
     }
 
