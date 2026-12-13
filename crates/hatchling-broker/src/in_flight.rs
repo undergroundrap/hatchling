@@ -22,8 +22,6 @@
 //! The note is sealed in the conversation store, under the vault's key. No
 //! session op reaches it.
 
-use std::collections::HashMap;
-
 use hatchling_core::run_record::{Effect, JobState, MAX_TEXT_BYTES, RunRecord, WITHHELD};
 use serde::{Deserialize, Serialize};
 
@@ -201,12 +199,9 @@ fn cut(text: &mut String, max: usize) {
     text.truncate(end);
 }
 
-/// The most answers a [`Noting`] remembers before it forgets them all.
-const MAX_KNOWN: usize = 256;
-
 /// A chat run's session, keeping its note: each Room command before it's
-/// started, and what the run did once it changes, each string checked
-/// against the vault first, and each checked once.
+/// started, and what the run did once it changes, checked against the
+/// vault first as the run's record is.
 pub struct Noting<'k> {
     store: ConversationStore<'k>,
     run: String,
@@ -214,9 +209,6 @@ pub struct Noting<'k> {
     noted: RunRecord,
     /// Whether a command being started is noted, not yet answered for.
     starting: bool,
-    /// What the vault said of each string checked: one asked about again
-    /// isn't checked again.
-    known: HashMap<String, bool>,
 }
 
 impl std::fmt::Debug for Noting<'_> {
@@ -237,23 +229,7 @@ impl<'k> Noting<'k> {
             run: run.to_owned(),
             noted: RunRecord::new(run),
             starting: false,
-            known: HashMap::new(),
         }
-    }
-
-    /// What `holds` says of `text`, or what it said before.
-    fn holds(&mut self, text: &str, holds: &mut impl FnMut(&str) -> Option<bool>) -> Option<bool> {
-        if let Some(known) = self.known.get(text) {
-            return Some(*known);
-        }
-        let answer = holds(text);
-        if let Some(answer) = answer {
-            if self.known.len() >= MAX_KNOWN {
-                self.known.clear();
-            }
-            self.known.insert(text.to_owned(), answer);
-        }
-        answer
     }
 
     /// Notes that the run is starting the command `asked` is, if it's one:
@@ -264,7 +240,7 @@ impl<'k> Noting<'k> {
         let Asked::Run { command, words } = asked else {
             return;
         };
-        let mut kept = if self.holds(&words.join(" "), &mut holds) == Some(false) {
+        let mut kept = if holds(&words.join(" ")) == Some(false) {
             command.clone()
         } else {
             WITHHELD.to_owned()
@@ -296,13 +272,13 @@ impl<'k> Noting<'k> {
     /// Notes what `journal` holds now, checked with `holds`, if it changed
     /// or a command being started has been answered for: it's in the
     /// record by its name, if the Room started it.
-    pub fn noted(&mut self, journal: &Journal, mut holds: impl FnMut(&str) -> Option<bool>) {
+    pub fn noted(&mut self, journal: &Journal, holds: impl FnMut(&str) -> Option<bool>) {
         let so_far = journal.so_far();
         if so_far.record == self.noted && !self.starting {
             return;
         }
         self.noted = so_far.record.clone();
-        let record = crate::run_record::checked(so_far, |text| self.holds(text, &mut holds));
+        let record = crate::run_record::checked(so_far, holds);
         self.starting = false;
         if let Err(error) = self.store.update_in_flight(&self.run, |note| {
             note.record = record;
@@ -458,7 +434,8 @@ mod tests {
     }
 
     /// What the run did is noted once it changes, or once a command being
-    /// started is answered for, and each string is checked once.
+    /// started is answered for, checked as the run's record is: unchanged,
+    /// nothing is checked or written.
     #[test]
     fn what_a_run_did_is_noted_as_it_changes() {
         let (config, _scratch, key) = store_in("noted");
@@ -493,18 +470,29 @@ mod tests {
             [(String::from("j1-1"), JobState::Running)]
         );
         let checked = checks.get();
+        noting.noted(&journal, holds);
+        assert_eq!(checks.get(), checked, "unchanged, nothing is checked");
+        // A command whose words hold a secret is noted withheld.
         let again = hatchling_core::SessionResponse::Room(hatchling_core::RoomResult::Running {
             job: String::from("j1-2"),
             ran_ms: 1,
         });
-        journal.note(asked_run(&["make"]), None, &again, 8);
-        noting.noted(&journal, holds);
-        assert_eq!(states(&store.in_flight().unwrap().unwrap().record).len(), 2);
-        assert!(
-            checks.get() < checked * 2,
-            "{checked} then {}: each string checked once",
-            checks.get()
-        );
+        journal.note(asked_run(&["make", "sk-held"]), None, &again, 8);
+        noting.noted(&journal, |text: &str| Some(text.contains("sk-held")));
+        let note = store.in_flight().unwrap().unwrap();
+        let commands: Vec<String> = note
+            .record
+            .entries
+            .iter()
+            .filter_map(|entry| {
+                if let Effect::RoomJob { command, .. } = &entry.effect {
+                    Some(command.clone())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(commands, [String::from("make"), WITHHELD.to_owned()]);
     }
 
     /// The owner's further messages are kept within what the message
