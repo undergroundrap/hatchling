@@ -3095,6 +3095,36 @@ exec sleep 30
         assert!(!stop_chat_run(&cell), "its place went with it");
     }
 
+    /// The pause board keeps each store's pause and runs apart: a run
+    /// dropped leaves the others on it, another store's pause is its own,
+    /// and lifting one leaves the other's on (WO-070).
+    #[test]
+    fn the_pause_board_keeps_each_stores_pause_and_runs_apart() {
+        let root = |name: &str| {
+            std::env::temp_dir().join(format!("hatchling-board-{name}-{}", std::process::id()))
+        };
+        let (first, second) = (root("first"), root("second"));
+        let (kept, dropped, twin) = (HeldHit::default(), HeldHit::default(), HeldHit::default());
+        let _kept = Pausable::new(&first, "kept", &kept);
+        drop(Pausable::new(&first, "dropped", &dropped));
+        let _twin = Pausable::new(&second, "kept", &twin);
+        drop(Pausable::new(&second, "gone", &HeldHit::default()));
+        assert_eq!(pause_runs(&second), 1, "the other store's own run");
+        assert!(twin.paused() && !kept.over());
+        assert_eq!(pause_runs(&first), 1, "a run dropped leaves the other");
+        assert!(kept.paused() && !dropped.over());
+        let late = HeldHit::default();
+        let _late = Pausable::new(&first, "late", &late);
+        assert!(late.paused(), "both paused: a run launched is stopped");
+        resume_runs(&first);
+        let (on_first, on_second) = (HeldHit::default(), HeldHit::default());
+        let _on_first = Pausable::new(&first, "after", &on_first);
+        let _on_second = Pausable::new(&second, "after", &on_second);
+        assert!(!on_first.over(), "lifted");
+        assert!(on_second.paused(), "the other store's pause stays");
+        resume_runs(&second);
+    }
+
     /// A run without its owner, in flight as they pause, ends the moment
     /// it's next looked at: killed, its directory gone, and kept as the
     /// pause's. Once it's dropped the pause has nothing of it to stop

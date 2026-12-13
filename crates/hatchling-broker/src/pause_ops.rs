@@ -139,12 +139,10 @@ pub fn pause(
         },
     )?;
     let stopped = crate::run_launcher::pause_runs(&scheduler.root);
-    if stopped > 0 {
-        tracing::info!(
-            stopped,
-            "the pause stopped the runs in flight without the owner"
-        );
-    }
+    tracing::info!(
+        stopped,
+        "paused: the runs in flight without the owner are stopped"
+    );
     Ok(pause.view())
 }
 
