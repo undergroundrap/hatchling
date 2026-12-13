@@ -52,6 +52,7 @@ const fn setup(paused: Option<PauseView>) -> SetupState {
         keep_running: None,
         stopped: None,
         paused,
+        away: None,
     }
 }
 

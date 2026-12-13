@@ -1655,6 +1655,9 @@ pub fn dispatch_forever<'scope, 'env>(
         hatchling_scheduler::background::Clock::new(crate::background_ops::loops());
     loop {
         std::thread::sleep(until_next_tick(Timestamp::now()));
+        // Past the owner's away setting, Hatchling pauses itself, once,
+        // before the tick reads the pause (WO-070).
+        crate::away::check(&config.scheduler, key, Timestamp::now());
         match dispatch_once(
             &mut dispatcher,
             config,

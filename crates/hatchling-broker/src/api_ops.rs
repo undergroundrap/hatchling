@@ -39,12 +39,12 @@ use hatchling_core::FileInEnded;
 use hatchling_core::messages::{ScheduleGrant, ScheduleOp};
 use hatchling_core::subagent::{ActivityEvent, SubagentEvent};
 use hatchling_core::ui::{
-    ActionRefusal, AgentState, ApiOutcome, ApiRequest, ChatAuthor, ChatMessage, ControlRefusal,
-    Decision, FILE_IN_PART_BYTES, FOLDER_PAGE, FileIn, FileInRefusal, FileOutRefusal, FolderEntry,
-    GoalOp, GrantOp, Handoff, InboxFile, KeptOp, LibraryFile, LibraryFolder, LibraryStanding,
-    PauseView, PausedBy, ProfileOp, ProfileResult, ReviewOp, RoomDiskView, RunsOp, SetupState,
-    SignInOp, SkillsOp, StoppedView, SuggestionOp, UiAction, UiActionResult, UiEventBody,
-    VaultProtection,
+    ActionRefusal, AgentState, ApiOutcome, ApiRequest, AwayAfter, ChatAuthor, ChatMessage,
+    ControlRefusal, Decision, FILE_IN_PART_BYTES, FOLDER_PAGE, FileIn, FileInRefusal,
+    FileOutRefusal, FolderEntry, GoalOp, GrantOp, Handoff, InboxFile, KeptOp, LibraryFile,
+    LibraryFolder, LibraryStanding, PauseView, PausedBy, ProfileOp, ProfileResult, ReviewOp,
+    RoomDiskView, RunsOp, SetupState, SignInOp, SkillsOp, StoppedView, SuggestionOp, UiAction,
+    UiActionResult, UiEventBody, VaultProtection,
 };
 use hatchling_scheduler::{Creator, Timestamp};
 use hatchling_vault::OpensStores;
@@ -113,12 +113,13 @@ pub const API_RUN_ID: &str = "api";
 /// Whether Hatchling is kept running, and whether it's paused.
 ///
 /// What Windows said, and the latest stretch it wasn't running (WO-054),
-/// and the owner's pause (WO-070).
+/// and the owner's pause, and after how long away it pauses (WO-070).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Upkeep {
     keep_running: Option<bool>,
     stopped: Option<StoppedView>,
     paused: Option<PauseView>,
+    away: Option<AwayAfter>,
 }
 
 impl Upkeep {
@@ -130,6 +131,7 @@ impl Upkeep {
             )),
             stopped: crate::background_ops::last_stop(&config.scheduler, key),
             paused: crate::pause_ops::pause_here(&config.scheduler, key),
+            away: crate::away::setting(&config.scheduler),
         }
     }
 }
@@ -188,6 +190,7 @@ fn setup_answer(
                     keep_running: running.keep_running,
                     stopped: running.stopped,
                     paused: running.paused,
+                    away: running.away,
                 },
             },
             ApiOutcome::Served,
@@ -301,6 +304,11 @@ impl<'a> Ops<'a> {
         // The owner's alone: a caller holding less than every grant the
         // owner holds can't.
         let owns = caller.holds(&owner);
+        // The owner's own doing, not a read the app makes by itself, is
+        // their being there (WO-070).
+        if owns && crate::away::counts(action) {
+            crate::away::seen(&self.config.scheduler, self.key, Timestamp::now());
+        }
         match action {
             UiAction::SendMessage { chat_id, text } => {
                 if !owns {
@@ -331,6 +339,7 @@ impl<'a> Ops<'a> {
             UiAction::ReadSetup {} => read_setup(owns, || Upkeep::here(self.config, self.key)),
             UiAction::Pause {} => self.pause(owns),
             UiAction::Resume {} => self.resume(owns),
+            UiAction::SetAway { after } => self.set_away(owns, *after),
             UiAction::ReadModel {}
             | UiAction::SetModel { .. }
             | UiAction::SetModelReasoning { .. }
@@ -1032,6 +1041,25 @@ impl Ops<'_> {
             }
             Err(error) => {
                 tracing::warn!(%error, "Hatchling couldn't be resumed: it's still paused");
+                refused(ActionRefusal::Unavailable)
+            }
+        }
+    }
+
+    /// The owner's away setting (WO-070): after how long without them
+    /// Hatchling pauses itself. Days out of range are a bad request.
+    fn set_away(&self, owns: bool, after: AwayAfter) -> (UiActionResult, ApiOutcome) {
+        let refused = |reason| (UiActionResult::Refused { reason }, ApiOutcome::Refused);
+        if !owns {
+            return refused(ActionRefusal::NotGranted);
+        }
+        if !crate::away::valid(after) {
+            return refused(ActionRefusal::BadRequest);
+        }
+        match crate::away::set(&self.config.scheduler, after) {
+            Ok(()) => (UiActionResult::Away { after }, ApiOutcome::Served),
+            Err(error) => {
+                tracing::warn!(%error, "the away setting couldn't be kept");
                 refused(ActionRefusal::Unavailable)
             }
         }
@@ -3305,6 +3333,7 @@ mod tests {
             keep_running: Some(false),
             stopped: Some(StoppedView { from: 10, to: 70 }),
             paused: None,
+            away: Some(AwayAfter::Days(3)),
         };
         let room = crate::room_disk::view_here();
         let (said, outcome) = setup_answer(Some(Ok(vault)), None, room, false, running);
@@ -3315,6 +3344,7 @@ mod tests {
                 UiActionResult::Setup { setup }
                     if setup.keep_running == Some(false)
                         && setup.stopped == Some(StoppedView { from: 10, to: 70 })
+                        && setup.away == Some(AwayAfter::Days(3))
             ),
             "{said:?}"
         );
@@ -3391,6 +3421,7 @@ mod tests {
                             keep_running: None,
                             stopped: None,
                             paused: None,
+                            away: None,
                         }
                     },
                     ApiOutcome::Served
@@ -4631,6 +4662,64 @@ mod tests {
             );
         }
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Only the owner sets after how long away Hatchling pauses itself
+    /// (WO-070), in range, and the setup says it. What the owner does is
+    /// their being there; what they read isn't, nor anything another
+    /// caller does. With no schedule store, there's no setting.
+    #[test]
+    fn only_the_owner_sets_the_away_days_and_only_their_doing_is_seen() {
+        let root = std::env::temp_dir().join(format!("hatchling-api-away-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(crate::config::owner_dir_of(&root));
+        let mut config = owner_config(root.to_str());
+        config.goals.grants = Vec::new();
+        let mut off = owner_config(None);
+        off.goals.grants = Vec::new();
+        let key = MasterKey::generate().unwrap();
+        let skills = Skills::load(&SkillConfig::disabled()).unwrap();
+        let bus = Arc::new(Bus::starting_at(1));
+        let ops = Ops::new(&config, &key, &skills, None, Arc::clone(&bus));
+        let mut replies = Replies::default();
+        let refused = |reason| (UiActionResult::Refused { reason }, ApiOutcome::Refused);
+        let owner = caller(&[local_send()]);
+        let other = caller(&[ScheduleGrant::ChannelSend {
+            channel: String::from("elsewhere"),
+        }]);
+        let set = |after| UiAction::SetAway { after };
+        let seen = || crate::away::last_seen(&config.scheduler, &key);
+        assert_eq!(Upkeep::here(&config, &key).away, Some(AwayAfter::DEFAULT));
+        assert_eq!(
+            ops.handle(&other, &set(AwayAfter::Never), &mut replies),
+            refused(ActionRefusal::NotGranted)
+        );
+        assert_eq!(seen(), None, "another caller isn't the owner");
+        let _ = ops.handle(&owner, &UiAction::ReadSetup {}, &mut replies);
+        assert_eq!(seen(), None, "a read isn't being there");
+        for days in [0, hatchling_core::ui::MAX_AWAY_DAYS + 1] {
+            assert_eq!(
+                ops.handle(&owner, &set(AwayAfter::Days(days)), &mut replies),
+                refused(ActionRefusal::BadRequest)
+            );
+        }
+        assert_eq!(Upkeep::here(&config, &key).away, Some(AwayAfter::DEFAULT));
+        let before = Timestamp::now().as_second();
+        let after = AwayAfter::Days(30);
+        assert_eq!(
+            ops.handle(&owner, &set(after), &mut replies),
+            (UiActionResult::Away { after }, ApiOutcome::Served)
+        );
+        assert_eq!(Upkeep::here(&config, &key).away, Some(after));
+        assert!(seen().is_some_and(|at| at >= before), "{:?}", seen());
+        let alone = Ops::new(&off, &key, &skills, None, Arc::clone(&bus));
+        assert_eq!(
+            alone.handle(&owner, &set(after), &mut replies),
+            refused(ActionRefusal::Unavailable)
+        );
+        assert_eq!(Upkeep::here(&off, &key).away, None);
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(crate::config::owner_dir_of(&root));
     }
 
     /// Only the owner stops the chat's run in flight, in the local chat:
