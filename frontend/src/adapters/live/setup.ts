@@ -3,7 +3,7 @@
 // guesses, and what it reads is counts and a date, never a key.
 import type { LiveClient } from './client.js';
 import type { ActionRefusal, MissedFire, RoomDiskView as WireRoomDisk, SetupState as WireSetup } from './protocol/generated.js';
-import type { MissedFireView, PauseOutcome, RoomDiskView, SetupChoice, SetupPort, SetupState, SetupView } from '../../session/setup.js';
+import type { AwayAfterView, AwayOutcome, MissedFireView, PauseOutcome, RoomDiskView, SetupChoice, SetupPort, SetupState, SetupView } from '../../session/setup.js';
 const REFUSED = 'Hatchling couldn’t say what’s set up. `hatchling-broker doctor`, run as root, checks everything.';
 const UNEXPECTED = 'Hatchling answered with something else.';
 /** Why a pause or resume was refused, in words. */
@@ -23,6 +23,20 @@ const PAUSE_REFUSED: Readonly<Record<'pause' | 'resume', Readonly<Record<ActionR
         too_big: 'Hatchling’s answer was too long to send.',
     },
 };
+/** Why the away setting was refused, in words. */
+const AWAY_REFUSED: Readonly<Record<ActionRefusal, string>> = {
+    not_connected: 'Not connected to Hatchling, so it wasn’t asked.',
+    bad_request: 'Hatchling didn’t take that setting: this app and Hatchling may be different versions.',
+    not_granted: 'Only you can set when Hatchling pauses itself, from your own app.',
+    unavailable: 'Hatchling couldn’t keep the setting: scheduling may be off, or it couldn’t be written. Its log says why: `journalctl -u hatchling`.',
+    too_big: 'Hatchling’s answer was too long to send.',
+};
+/** The broker's away setting, in the app's words: days, or never. */
+function awayOf(after: WireSetup['away']): AwayAfterView | null {
+    if (after === undefined || after === null)
+        return null;
+    return after === 'never' ? 'never' : after.days;
+}
 /** A schedule's missed fires, in the app's words. */
 function missedOf(fire: MissedFire): MissedFireView {
     return { scheduleId: fire.schedule_id, first: fire.first, count: fire.count, once: fire.once ?? false };
@@ -56,6 +70,7 @@ export function setupOf(setup: WireSetup): SetupView {
         keepRunning: setup.keep_running ?? null,
         stopped: setup.stopped ? { from: setup.stopped.from, to: setup.stopped.to } : null,
         paused: setup.paused ? { since: setup.paused.since ?? null, by: setup.paused.by } : null,
+        away: awayOf(setup.away),
     };
 }
 export class LiveSetup implements SetupPort {
@@ -95,6 +110,23 @@ export class LiveSetup implements SetupPort {
     }
     resume(): Promise<PauseOutcome> {
         return this.#pausing('resume');
+    }
+    /** Asks the broker to set the away setting, then reads what's set up again, whatever came of it. */
+    async setAway(after: AwayAfterView): Promise<AwayOutcome> {
+        const reply = await this.#client.request(this.#nextId(), { action: 'set_away', after: after === 'never' ? 'never' : { days: after } });
+        let outcome: AwayOutcome;
+        if (reply.kind === 'unsent')
+            outcome = { kind: 'failed', detail: reply.detail };
+        else if (reply.kind === 'unknown')
+            outcome = { kind: 'uncertain', detail: reply.detail };
+        else if (reply.result.result === 'away')
+            outcome = { kind: 'set' };
+        else if (reply.result.result === 'refused')
+            outcome = { kind: 'failed', detail: AWAY_REFUSED[reply.result.reason] };
+        else
+            outcome = { kind: 'failed', detail: UNEXPECTED };
+        await this.refresh();
+        return outcome;
     }
     /** Asks the broker to `pause` or `resume`, then reads what's set up again, whatever came of it. */
     async #pausing(asked: 'pause' | 'resume'): Promise<PauseOutcome> {

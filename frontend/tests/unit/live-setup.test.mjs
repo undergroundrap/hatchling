@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { LiveSetup, roomDiskOf, setupOf } from '../../dist/app/adapters/live/setup.js';
-import { ago, missedNote, MISSED_COUNTED, pausedNote, setupFinished, setupProgress, setupReminder, setupSteps, STEP_STATUS, STOP_SAID_FOR, stoppedNote } from '../../dist/app/session/setup.js';
+import { ago, AWAY_CHOICES, awaySaid, missedNote, MISSED_COUNTED, pausedNote, setupFinished, setupProgress, setupReminder, setupSteps, STEP_STATUS, STOP_SAID_FOR, stoppedNote } from '../../dist/app/session/setup.js';
 const NOW = 2000000000;
 const DAY = 86400;
 const model = { endpoint: 'http://127.0.0.1:11434/v1', configured: 'qwen3.5:9b', chosen: null, available: null, window: null, size: null, onCpu: null, other: null, switched: false };
@@ -130,8 +130,8 @@ function live() {
 }
 const settle = () => new Promise(resolve => setTimeout(resolve, 0));
 test('the broker\'s word, in the app\'s', () => {
-    assert.deepEqual(setupOf(wire), { tier: 'hardware_key', keys: 1, codes: 9, codesUnconfirmed: false, lastBackup: null, windowsSetup: false, roomDisk: null, processLimitsOnly: false, keepRunning: null, stopped: null, paused: null });
-    assert.deepEqual(setupOf({ vault: { ...wire.vault, codes_unconfirmed: true }, last_backup: 7, windows_setup: true }), { tier: 'hardware_key', keys: 1, codes: 9, codesUnconfirmed: true, lastBackup: 7, windowsSetup: true, roomDisk: null, processLimitsOnly: false, keepRunning: null, stopped: null, paused: null });
+    assert.deepEqual(setupOf(wire), { tier: 'hardware_key', keys: 1, codes: 9, codesUnconfirmed: false, lastBackup: null, windowsSetup: false, roomDisk: null, processLimitsOnly: false, keepRunning: null, stopped: null, paused: null, away: null });
+    assert.deepEqual(setupOf({ vault: { ...wire.vault, codes_unconfirmed: true }, last_backup: 7, windows_setup: true }), { tier: 'hardware_key', keys: 1, codes: 9, codesUnconfirmed: true, lastBackup: 7, windowsSetup: true, roomDisk: null, processLimitsOnly: false, keepRunning: null, stopped: null, paused: null, away: null });
     assert.equal(setupOf({ ...wire, process_limits_only: true }).processLimitsOnly, true, 'rooms held by process limits alone are said');
     const kept = setupOf({ ...wire, keep_running: false, stopped: { from: 10, to: 70 } });
     assert.equal(kept.keepRunning, false, 'keeping Hatchling running is said as Windows said it');
@@ -238,7 +238,8 @@ test('the owner\'s pause, in the app\'s words: since when and why, and none when
     const when = seconds => `T${seconds}`;
     assert.equal(pausedNote(null, when), null);
     assert.deepEqual(pausedNote({ since: 70, by: 'owner' }, when), { title: 'Hatchling is paused', note: 'You paused it on T70. Schedules, follow-ups and background work wait until you resume. Your chat still answers.' });
-    assert.match(pausedNote({ since: 70, by: 'away' }, when).note, /^It paused itself on T70, as you’d been away\./u);
+    assert.deepEqual(pausedNote({ since: 70, by: 'away' }, when), { title: 'Hatchling paused itself while you were away', note: 'It paused on T70, as nothing had come from you in this app or at its command line for as long as your setting says. Schedules you marked to keep running still run. Everything else waits until you resume: other schedules, follow-ups and background work. Your chat still answers.' });
+    assert.match(pausedNote({ since: null, by: 'away' }, when).note, /^It paused, as nothing had come from you/u);
     assert.match(pausedNote({ since: null, by: 'unreadable' }, when).note, /^Its pause couldn’t be read, so it holds back as though paused\./u);
 });
 test('what was due while paused is said once the owner resumes, none of it run (WO-070)', () => {
@@ -284,4 +285,37 @@ test('pausing and resuming ask the broker, say what came of it, and read what\'s
     client.replies.push({ kind: 'unknown', detail: 'It may still have been received.' }, setup(null));
     assert.deepEqual(await port.resume(), { kind: 'uncertain', detail: 'It may still have been received.' }, 'asked, with no answer, is not said as not done');
     assert.equal(answered(), 3, 'it may have been done, so it\'s read again');
+});
+test('the away setting, in the app\'s words: days or never, and none when scheduling is off (WO-070)', () => {
+    assert.equal(setupOf(wire).away, null);
+    assert.equal(setupOf({ ...wire, away: null }).away, null);
+    assert.equal(setupOf({ ...wire, away: { days: 14 } }).away, 14);
+    assert.equal(setupOf({ ...wire, away: 'never' }).away, 'never');
+    assert.deepEqual(AWAY_CHOICES.map(awaySaid), ['After a day', 'After 3 days', 'After a week', 'After 2 weeks', 'After 30 days', 'After 90 days', 'Never']);
+    assert.equal(awaySaid(28), 'After 4 weeks');
+    assert.equal(awaySaid(35), 'After 35 days');
+});
+test('setting the away days asks the broker, says what came of it, and reads what\'s set up again (WO-070)', async () => {
+    const { client, port, answered: reread } = live();
+    const setup = away => answered({ result: 'setup', setup: { ...wire, away } });
+    client.replies.push(answered({ result: 'away', after: { days: 30 } }), setup({ days: 30 }));
+    assert.deepEqual(await port.setAway(30), { kind: 'set' });
+    assert.deepEqual(client.asked.map(asked => asked.action), [{ action: 'set_away', after: { days: 30 } }, { action: 'read_setup' }]);
+    assert.equal(port.current().setup.away, 30);
+    client.replies.push(answered({ result: 'away', after: 'never' }), setup('never'));
+    assert.deepEqual(await port.setAway('never'), { kind: 'set' });
+    assert.deepEqual(client.asked[2].action, { action: 'set_away', after: 'never' });
+    assert.equal(port.current().setup.away, 'never');
+    for (const [reason, said] of [['not_granted', /^Only you can set when Hatchling pauses itself/u], ['unavailable', /^Hatchling couldn’t keep the setting/u], ['bad_request', /^Hatchling didn’t take that setting/u], ['not_connected', /^Not connected/u], ['too_big', /too long/u]]) {
+        client.replies.push(answered({ result: 'refused', reason }), setup('never'));
+        assert.match((await port.setAway(3)).detail, said, reason);
+    }
+    client.replies.push(answered({ result: 'paused', pause: { since: 1, by: 'owner' } }), setup('never'));
+    assert.deepEqual(await port.setAway(3), { kind: 'failed', detail: 'Hatchling answered with something else.' });
+    client.replies.push({ kind: 'unsent', detail: 'Not connected.' }, { kind: 'unsent', detail: 'Not connected.' });
+    assert.deepEqual(await port.setAway(3), { kind: 'failed', detail: 'Not connected.' });
+    client.replies.push({ kind: 'unknown', detail: 'It may still have been received.' }, setup({ days: 3 }));
+    assert.deepEqual(await port.setAway(3), { kind: 'uncertain', detail: 'It may still have been received.' });
+    assert.equal(port.current().setup.away, 3, 'read again either way');
+    assert.equal(reread(), 0, 'the setting changes nothing else to read');
 });

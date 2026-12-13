@@ -8,11 +8,16 @@
 import type { CommandResult, ScheduledJob } from '../../protocol/models.js';
 import type { AttentionAction, AttentionItem, AttentionPort } from '../../session/attention.js';
 import { HIDDEN_TASK } from '../../session/attention.js';
+import { KEEPS_RUNNING, PAUSES_WHEN_AWAY } from '../../session/setup.js';
 import type { LiveClient } from './client.js';
 import type { HeldFire, ParkedSummary, ScheduleGrant, ScheduleOp, ScheduleRefusal, ScheduleResult, ScheduleSpec, ScheduleSummary } from './protocol/generated.js';
 const CREATED = 'Scheduled. Its results arrive in this chat.';
 const CANCELLED = 'Removed. It won’t run again.';
 const GONE = 'This schedule was already gone.';
+/** A keep-running mark the broker didn't find: gone, or not one whose task the owner wrote. */
+const NOT_MARKABLE = 'Only a schedule whose task you wrote can keep running while you’re away, and this one isn’t, or is gone.';
+/** A keep-running mark refused this connection. */
+const NOT_THE_OWNERS = 'Only you can choose what keeps running while you’re away, from your own app.';
 const OFF = 'Hatchling has no scheduler: the operator has not turned scheduled work on.';
 const FAILED = "Hatchling couldn't change its schedules, so nothing changed. `hatchling-broker doctor`, run as root, checks the install.";
 const UNCONFIRMED = 'Hatchling answered with something else, so the change is not confirmed. Check the list again.';
@@ -328,6 +333,29 @@ export class LiveSchedules implements AttentionPort {
             case 'not-found':
                 await this.refresh();
                 return { ok: false, message: GONE };
+            default:
+                return { ok: false, message: this.#refusal(outcome) };
+        }
+    }
+    /** Whether the schedule `id` keeps running while the owner is away: none when it isn't listed, or its task isn't the owner's, so it can't be marked. */
+    keepsRunning(id: string): boolean | undefined {
+        const summary = this.#summaries.find(listed => listed.id === id);
+        return typeof summary?.task === 'string' ? summary.keeps_running ?? false : undefined;
+    }
+    /** Mark the schedule `id` to keep running while Hatchling is paused for the owner's being away, or unmark it. */
+    async keepRunning(id: string, on: boolean): Promise<CommandResult> {
+        const outcome = await this.#change({ op: 'keep-running', id, on });
+        if (typeof outcome === 'string')
+            return { ok: false, message: outcome };
+        switch (outcome.result) {
+            case 'keeps-running':
+                await this.refresh();
+                return { ok: true, message: outcome.on ? KEEPS_RUNNING : PAUSES_WHEN_AWAY };
+            case 'not-found':
+                await this.refresh();
+                return { ok: false, message: NOT_MARKABLE };
+            case 'denied':
+                return { ok: false, message: NOT_THE_OWNERS };
             default:
                 return { ok: false, message: this.#refusal(outcome) };
         }

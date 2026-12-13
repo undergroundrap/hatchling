@@ -665,6 +665,13 @@ test('scheduled work: made with the welcome\'s grants, listed, removed, and what
         assert.match(result.message, /Remove it/, command.type);
     }
     assert.equal(transport.sent.length, sent, 'nothing sent for what isn\'t there');
+    const marking = adapter.attention.keepRunning('sch-1', true);
+    const mark = transport.last();
+    assert.deepEqual(mark.action, { action: 'manage_schedule', op: { op: 'keep-running', id: 'sch-1', on: true } });
+    answer(transport, mark.request_id, { result: 'schedule', outcome: { result: 'keeps-running', on: true } });
+    await flush();
+    await lists([]);
+    assert.equal((await marking).ok, true);
     const removing = adapter.execute({ type: 'job.delete', id: 'sch-1' });
     const cancel = transport.last();
     assert.deepEqual(cancel.action, { action: 'manage_schedule', op: { op: 'cancel', id: 'sch-1' } });

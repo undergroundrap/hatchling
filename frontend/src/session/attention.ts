@@ -25,4 +25,8 @@ export interface AttentionPort {
     items(): readonly AttentionItem[];
     /** Do `action` about the item `id`. */
     act(id: string, action: AttentionAction): Promise<CommandResult>;
+    /** Whether the schedule `id` keeps running while Hatchling is paused for the owner's being away (WO-070): none when it can't be marked, as its task isn't the owner's. */
+    keepsRunning?(id: string): boolean | undefined;
+    /** Mark the schedule `id` to keep running while the owner is away, or unmark it. */
+    keepRunning?(id: string, on: boolean): Promise<CommandResult>;
 }
