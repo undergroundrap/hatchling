@@ -118,7 +118,7 @@ The record is new information given to a run, and new content kept at rest. Both
 - [ ] The plan is bounded, gate-scanned, shown to the owner and given to a continuation under its own header, in the agent's role. Tests cover each.
 - [ ] A subagent's effects are in its parent's record, marked as the child's. A test spawns one that writes a file.
 - [ ] A record keeps its run's last tool result, bounded and fenced, and a continuation is given it in the agent's role. A test stops a run after a failing command and reads what the continuation was given.
-- [ ] A record names each Room job still running and each approval still unanswered when its run ended, and a continuation is told of them. Tests leave one of each.
+- [ ] A record names each Room job still running and each approval still unanswered when its run ended, and a continuation is told of them. Tests leave one of each. **The Room's part is done** in [WO-044](workorder-044-the-rooms-work-outlives-a-restart.md)'s slice 1a: each command, with how it came out or that it was still running. Approvals still unanswered aren't yet.
 - [ ] The continuation's task tells it to check the record against its computer. A test reads the task.
 - [ ] A continuation is refused a message identical to one its chain already sent on that channel, and it goes once the owner approves. A test sends one, continues, sends it again.
 - [ ] The record tool returns the run's record and its chain's as the broker holds them, fenced, and no op writes through it. A test sends a message, calls the tool, and finds the send.

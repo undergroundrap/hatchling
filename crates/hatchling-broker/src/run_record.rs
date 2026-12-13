@@ -11,13 +11,13 @@
 //! string that holds a secret is kept as withheld, and one that can't be
 //! checked is withheld too ([`publish`]).
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Mutex, PoisonError};
 
 use hatchling_core::messages::{
-    ChannelOp, ChannelResult, RoomResult, SessionRequest, SessionResponse,
+    ChannelOp, ChannelResult, RoomOp, RoomResult, SessionRequest, SessionResponse,
 };
-use hatchling_core::run_record::{Effect, RunRecord, Sent, Spend};
+use hatchling_core::run_record::{Effect, JobState, RunRecord, Sent, Spend};
 use hatchling_core::subagent::ToolUse;
 
 use crate::run_trail::{Ending, ending_of};
@@ -69,13 +69,73 @@ pub enum Asked {
         /// Whether a rail approval was presented.
         approved: bool,
     },
+    /// A command to run in the Room.
+    Run {
+        /// Its words, as the record keeps them.
+        command: String,
+        /// Its words as asked, for the check against the vault alone.
+        words: Vec<String>,
+    },
     /// Anything else: its answer says all the journal keeps.
     Other,
+}
+
+/// `argv` as one line a person can read: its words apart, each one quoted
+/// where a shell would take it apart or read it as something else. The
+/// record cuts a long one, perhaps inside a quote.
+fn command_of(argv: &[String]) -> String {
+    argv.iter()
+        .map(|word| {
+            let plain = !word.is_empty()
+                && word
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"-_./=:,+@%^".contains(&byte));
+            if plain {
+                word.clone()
+            } else {
+                format!("'{}'", word.replace('\'', r"'\''"))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// How a Room answer says the command it names came out, with its name:
+/// none for an answer that names no command.
+fn job_state(result: &RoomResult) -> Option<(&str, JobState)> {
+    if let RoomResult::Running { job, .. } = result {
+        return Some((job, JobState::Running));
+    }
+    if let RoomResult::Ended {
+        job,
+        exit,
+        signal,
+        stopped,
+        ..
+    } = result
+    {
+        let state = JobState::Ended {
+            exit: *exit,
+            signal: *signal,
+            stopped: *stopped,
+        };
+        return Some((job, state));
+    }
+    if let RoomResult::Lost { job, why } = result {
+        return Some((job, JobState::Lost { why: why.clone() }));
+    }
+    None
 }
 
 /// What of `request` the journal will need once it's answered.
 #[must_use]
 pub fn asked(request: &SessionRequest) -> Asked {
+    if let SessionRequest::Room(RoomOp::Run { argv, .. }) = request {
+        return Asked::Run {
+            command: command_of(argv),
+            words: argv.clone(),
+        };
+    }
     if let SessionRequest::Channel(ChannelOp::Send {
         channel,
         text,
@@ -95,7 +155,25 @@ pub fn asked(request: &SessionRequest) -> Asked {
 
 /// The effects a request, `asked` of it and used as `tool`, had once
 /// answered with `response`.
+/// The command a Room answer to a run names, and how it came out: one the
+/// Room didn't answer for may have run all the same.
+fn started(result: &RoomResult) -> Option<(&str, JobState)> {
+    if let RoomResult::Failed { job: Some(job), .. } = result {
+        return Some((job, JobState::Unknown));
+    }
+    job_state(result)
+}
+
 fn effects(asked: Asked, tool: Option<ToolUse>, response: &SessionResponse) -> Vec<Effect> {
+    if let (Asked::Run { command, .. }, SessionResponse::Room(result)) = (&asked, response) {
+        if let Some((job, state)) = started(result) {
+            return vec![Effect::RoomJob {
+                job: job.to_owned(),
+                command: command.clone(),
+                state,
+            }];
+        }
+    }
     if let (
         Asked::Send {
             channel,
@@ -197,6 +275,29 @@ fn room_effect(result: &RoomResult) -> Option<Effect> {
 #[derive(Debug)]
 pub struct Journal {
     record: RunRecord,
+    /// Each kept command's words as asked, by its name.
+    words: BTreeMap<String, Vec<String>>,
+}
+
+/// A run's record as its session ended, with what checking it needs.
+///
+/// That's what the record doesn't keep: each command's words as they were
+/// asked, unquoted and uncut, so a secret quoting or cutting changed is
+/// found.
+#[derive(Debug)]
+pub struct Finished {
+    /// The record.
+    pub record: RunRecord,
+    words: BTreeMap<String, Vec<String>>,
+}
+
+impl From<RunRecord> for Finished {
+    fn from(record: RunRecord) -> Self {
+        Self {
+            record,
+            words: BTreeMap::new(),
+        }
+    }
 }
 
 impl Journal {
@@ -205,6 +306,7 @@ impl Journal {
     pub fn new(run: &str) -> Self {
         Self {
             record: RunRecord::new(run),
+            words: BTreeMap::new(),
         }
     }
 
@@ -217,33 +319,73 @@ impl Journal {
         response: &SessionResponse,
         at: i64,
     ) {
+        // A command asked after, or stopped: how it came out settles what
+        // was noted of it as it started.
+        if let (Asked::Other, SessionResponse::Room(result)) = (&asked, response) {
+            if let Some((job, state)) = job_state(result) {
+                self.record.settle(job, state);
+            }
+        }
+        let words =
+            if let (Asked::Run { words, .. }, SessionResponse::Room(result)) = (&asked, response) {
+                started(result).map(|(job, _)| (job.to_owned(), words.clone()))
+            } else {
+                None
+            };
+        let before = self.record.entries.len();
         for effect in effects(asked, tool, response) {
             self.record.note(at, effect);
+        }
+        // Kept only for a command the record keeps.
+        if let Some((job, words)) = words {
+            if self.record.entries.len() > before {
+                self.words.insert(job, words);
+            }
         }
     }
 
     /// The record, with what the run spent.
     #[must_use]
-    pub fn finish(mut self, spend: Spend) -> RunRecord {
+    pub fn finish(mut self, spend: Spend) -> Finished {
         self.record.spend = spend;
-        self.record
+        Finished {
+            record: self.record,
+            words: self.words,
+        }
     }
 }
 
 /// `record`, each string `holds` says holds a secret, or can't say,
 /// replaced by the withheld mark. The whole record is checked once first;
 /// only when that finds one, or can't say, is each string checked, so that
-/// it alone is withheld.
-fn checked(mut record: RunRecord, mut holds: impl FnMut(&str) -> Option<bool>) -> RunRecord {
-    let texts = record.texts();
+/// it alone is withheld. A command is checked by its words as asked, too.
+fn checked(
+    finished: impl Into<Finished>,
+    mut holds: impl FnMut(&str) -> Option<bool>,
+) -> RunRecord {
+    let Finished { mut record, words } = finished.into();
+    let asked: Vec<(String, String)> = words
+        .into_iter()
+        .map(|(job, words)| (job, words.join(" ")))
+        .collect();
+    let mut texts = record.texts();
+    for (_, words) in &asked {
+        texts.push('\n');
+        texts.push_str(words);
+    }
     if !texts.is_empty() && holds(&texts) != Some(false) {
         record.withhold(|text| holds(text) != Some(false));
+        for (job, words) in &asked {
+            if holds(words) != Some(false) {
+                record.withhold_command(job);
+            }
+        }
     }
     record
 }
 
 /// Holds `record` for the chat to take, [`checked`] with `holds` first.
-pub fn publish(record: RunRecord, holds: impl FnMut(&str) -> Option<bool>) {
+pub fn publish(record: impl Into<Finished>, holds: impl FnMut(&str) -> Option<bool>) {
     let record = checked(record, holds);
     HELD.lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -282,7 +424,7 @@ mod tests {
     fn noted(asked: Asked, tool: Option<ToolUse>, response: &SessionResponse) -> Vec<Effect> {
         let mut journal = Journal::new(RUN);
         journal.note(asked, tool, response, 7);
-        let record = journal.finish(Spend::default());
+        let record = journal.finish(Spend::default()).record;
         assert!(record.entries.iter().all(|entry| entry.at == 7));
         record
             .entries
@@ -450,6 +592,250 @@ mod tests {
         );
     }
 
+    fn run(argv: &[&str]) -> SessionRequest {
+        SessionRequest::Room(RoomOp::Run {
+            argv: argv.iter().map(|word| (*word).to_owned()).collect(),
+            dir: None,
+            stdin: None,
+            wait_secs: None,
+            limit_secs: None,
+        })
+    }
+
+    const fn room(result: RoomResult) -> SessionResponse {
+        SessionResponse::Room(result)
+    }
+
+    fn ended(job: &str, exit: Option<u8>) -> RoomResult {
+        let none = hatchling_core::messages::RoomText::default();
+        RoomResult::Ended {
+            job: job.to_owned(),
+            exit,
+            signal: None,
+            stopped: None,
+            ran_ms: 5,
+            stdout: none.clone(),
+            stderr: none,
+        }
+    }
+
+    /// A command's words are kept as one line a person can read back: a
+    /// word with a space, a quote or anything a shell reads is quoted.
+    #[test]
+    fn a_command_is_kept_as_its_words_quoted() {
+        let asked_of = |argv: &[&str]| {
+            if let Asked::Run { command, .. } = asked(&run(argv)) {
+                command
+            } else {
+                String::from("not asked as a run")
+            }
+        };
+        assert_eq!(
+            asked_of(&["cargo", "test", "-p", "a_b"]),
+            "cargo test -p a_b"
+        );
+        assert_eq!(
+            asked_of(&["sh", "-c", "echo hi; rm x"]),
+            "sh -c 'echo hi; rm x'"
+        );
+        assert_eq!(asked_of(&["echo", "it's", ""]), r"echo 'it'\''s' ''");
+        assert_eq!(asked_of(&["a$b", "c*", "~d"]), "'a$b' 'c*' '~d'");
+    }
+
+    /// A command is noted as the Room answers its start, running or ended,
+    /// and as unknown when the Room didn't answer whether it started; one
+    /// the Room refused, or said it never started, isn't.
+    #[test]
+    fn a_command_is_noted_as_it_starts() {
+        let started = noted_for(
+            &run(&["make"]),
+            &room(RoomResult::Running {
+                job: String::from("j1-1"),
+                ran_ms: 1,
+            }),
+        );
+        assert_eq!(
+            started,
+            [Effect::RoomJob {
+                job: String::from("j1-1"),
+                command: String::from("make"),
+                state: JobState::Running,
+            }]
+        );
+        let at_once = noted_for(&run(&["true"]), &room(ended("j1-2", Some(0))));
+        assert_eq!(
+            at_once,
+            [Effect::RoomJob {
+                job: String::from("j1-2"),
+                command: String::from("true"),
+                state: JobState::Ended {
+                    exit: Some(0),
+                    signal: None,
+                    stopped: None,
+                },
+            }]
+        );
+        let unanswered = room(RoomResult::Failed {
+            reason: String::from("no answer"),
+            job: Some(String::from("j1-3")),
+        });
+        assert_eq!(
+            noted_for(&run(&["make"]), &unanswered),
+            [Effect::RoomJob {
+                job: String::from("j1-3"),
+                command: String::from("make"),
+                state: JobState::Unknown,
+            }]
+        );
+        let never = room(RoomResult::Failed {
+            reason: String::from("no room"),
+            job: None,
+        });
+        assert!(noted_for(&run(&["make"]), &never).is_empty());
+        let refused = room(RoomResult::Refused {
+            reason: String::from("no"),
+        });
+        assert!(
+            !noted_for(&run(&["make"]), &refused)
+                .iter()
+                .any(|effect| matches!(effect, Effect::RoomJob { .. }))
+        );
+    }
+
+    /// Asked after, or stopped, a command settles what was noted of it as
+    /// it started: in place, nothing added. One the Room didn't answer for
+    /// is settled too, and a name never noted changes nothing.
+    #[test]
+    fn a_command_asked_after_is_settled_in_place() {
+        let mut journal = Journal::new(RUN);
+        let running = |job: &str| {
+            room(RoomResult::Running {
+                job: job.to_owned(),
+                ran_ms: 1,
+            })
+        };
+        journal.note(asked(&run(&["make"])), None, &running("j1-1"), 1);
+        journal.note(asked(&run(&["sleep", "9"])), None, &running("j1-2"), 2);
+        let unanswered = room(RoomResult::Failed {
+            reason: String::from("no answer"),
+            job: Some(String::from("j1-3")),
+        });
+        journal.note(asked(&run(&["true"])), None, &unanswered, 3);
+        // One the Room didn't answer for, asked after: it's running.
+        journal.note(Asked::Other, None, &running("j1-3"), 4);
+        let check = SessionRequest::Room(RoomOp::Job {
+            job: String::from("j1-1"),
+            wait_secs: None,
+        });
+        journal.note(asked(&check), None, &room(ended("j1-1", Some(2))), 3);
+        let stop = SessionRequest::Room(RoomOp::Stop {
+            job: String::from("j1-2"),
+        });
+        let lost = RoomResult::Lost {
+            job: String::from("j1-2"),
+            why: String::from("the Room stopped"),
+        };
+        journal.note(asked(&stop), None, &room(lost), 4);
+        // A name never noted.
+        journal.note(Asked::Other, None, &room(ended("j9-1", Some(0))), 5);
+        let record = journal.finish(Spend::default()).record;
+        let states: Vec<_> = record
+            .entries
+            .iter()
+            .filter_map(|entry| {
+                if let Effect::RoomJob { job, state, .. } = &entry.effect {
+                    Some((entry.at, job.as_str(), state.clone()))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(record.entries.len(), states.len());
+        assert_eq!(
+            states,
+            [
+                (
+                    1,
+                    "j1-1",
+                    JobState::Ended {
+                        exit: Some(2),
+                        signal: None,
+                        stopped: None,
+                    }
+                ),
+                (
+                    2,
+                    "j1-2",
+                    JobState::Lost {
+                        why: String::from("the Room stopped"),
+                    }
+                ),
+                (3, "j1-3", JobState::Running),
+            ]
+        );
+    }
+
+    /// A command past the record's bounds is counted, not kept, and its
+    /// words aren't kept to be checked either.
+    #[test]
+    fn a_command_past_the_bounds_keeps_no_words() {
+        let mut journal = Journal::new(RUN);
+        let running = |job: String| room(RoomResult::Running { job, ran_ms: 1 });
+        for n in 0..hatchling_core::run_record::MAX_ENTRIES {
+            journal.note(asked(&run(&["make"])), None, &running(format!("j1-{n}")), 1);
+        }
+        let past = asked(&run(&["echo", "past-the-bounds"]));
+        journal.note(past, None, &running(String::from("j1-x")), 2);
+        let mut read = Vec::new();
+        let record = checked(journal.finish(Spend::default()), |text| {
+            read.push(text.to_owned());
+            Some(false)
+        });
+        assert_eq!(record.more.get("room_job"), Some(&1));
+        assert!(!read.is_empty());
+        assert!(read.iter().all(|text| !text.contains("past-the-bounds")));
+    }
+
+    /// A command that held a secret is withheld when the record is held for
+    /// the chat, as a message's text is: found in its words as asked, so a
+    /// secret its quoting changed, or one past where it was cut, is found
+    /// too. A command without one is kept.
+    #[test]
+    fn a_command_with_a_secret_is_withheld() {
+        let mut journal = Journal::new(RUN);
+        let running = |job: &str| {
+            room(RoomResult::Running {
+                job: job.to_owned(),
+                ran_ms: 1,
+            })
+        };
+        let plain = ["curl", "-H", "key: sk'123"];
+        let quoted = ["echo", "sk'123"];
+        let late = "x".repeat(hatchling_core::run_record::MAX_TEXT_BYTES);
+        let cut = ["echo", late.as_str(), "sk'123"];
+        for (n, argv) in [&plain[..], &quoted[..], &cut[..], &["make"][..]]
+            .into_iter()
+            .enumerate()
+        {
+            journal.note(asked(&run(argv)), None, &running(&format!("j1-{n}")), 1);
+        }
+        let record = checked(journal.finish(Spend::default()), |text| {
+            Some(text.contains("sk'123"))
+        });
+        let commands: Vec<_> = record
+            .entries
+            .iter()
+            .filter_map(|entry| {
+                if let Effect::RoomJob { command, .. } = &entry.effect {
+                    Some(command.as_str())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(commands, [WITHHELD, WITHHELD, WITHHELD, "make"]);
+    }
+
     #[test]
     fn an_approval_asked_and_a_refusal_are_noted_by_the_tool() {
         let propose = SessionRequest::Memory(MemoryOp::Propose {
@@ -498,7 +884,7 @@ mod tests {
             input_tokens: 30,
             output_tokens: 4,
         };
-        let record = Journal::new(RUN).finish(spend);
+        let record = Journal::new(RUN).finish(spend).record;
         assert_eq!((record.run.as_str(), record.spend), (RUN, spend));
         assert!(record.is_empty());
     }
