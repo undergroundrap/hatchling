@@ -75,16 +75,13 @@ pub const fn valid(after: AwayAfter) -> bool {
 }
 
 /// The setting kept in `owner_dir`: two weeks when none is, or when what's
-/// there doesn't read (logged), or is out of range.
+/// there can't be opened, doesn't read (logged), or is out of range.
 #[must_use]
 pub fn setting_in(owner_dir: &Path) -> AwayAfter {
-    let file = match std::fs::File::open(owner_dir.join(AWAY_FILE)) {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return AwayAfter::DEFAULT,
-        Err(error) => {
-            tracing::error!(%error, "the away setting can't be read: two weeks it is");
-            return AwayAfter::DEFAULT;
-        }
+    // None kept, or one that can't be opened, is two weeks alike: the
+    // setup reply says which is in force.
+    let Ok(file) = std::fs::File::open(owner_dir.join(AWAY_FILE)) else {
+        return AwayAfter::DEFAULT;
     };
     let mut text = Vec::new();
     let read = file.take(MAX_FILE_BYTES + 1).read_to_end(&mut text);
