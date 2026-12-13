@@ -488,7 +488,13 @@ fn a_command_an_earlier_reply_ran_is_told_from_its_record() {
         }
     );
     assert_eq!(reads.get(), 1, "the records are read once a session");
-    // With no Room now, the record still answers; nothing else does.
+}
+
+/// With no Room now, an earlier reply's record still answers its command;
+/// nothing else does.
+#[test]
+fn with_no_room_an_earlier_command_is_still_told() {
+    let lost = "jold-1 ran in an earlier reply, and was lost: Hatchling stopped while it ran. What it wrote to /workspace then is there, and may be half done";
     let mut nowhere = RoomSession::over_rooms(true, None, Some(String::from("j"))).asking_earlier(
         Box::new(|| {
             BTreeMap::from([(
