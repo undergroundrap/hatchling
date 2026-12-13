@@ -15,9 +15,9 @@ use std::collections::VecDeque;
 use std::sync::{Mutex, PoisonError};
 
 use hatchling_core::messages::{
-    ChannelOp, ChannelResult, RoomResult, SessionRequest, SessionResponse,
+    ChannelOp, ChannelResult, RoomOp, RoomResult, SessionRequest, SessionResponse,
 };
-use hatchling_core::run_record::{Effect, RunRecord, Sent, Spend};
+use hatchling_core::run_record::{Effect, JobState, RunRecord, Sent, Spend};
 use hatchling_core::subagent::ToolUse;
 
 use crate::run_trail::{Ending, ending_of};
@@ -69,13 +69,69 @@ pub enum Asked {
         /// Whether a rail approval was presented.
         approved: bool,
     },
+    /// A command to run in the Room: its words, as the record keeps them.
+    Run {
+        /// The command.
+        command: String,
+    },
     /// Anything else: its answer says all the journal keeps.
     Other,
+}
+
+/// `argv` as one line: its words apart, each one quoted as a shell would
+/// need it to be read back the same.
+fn command_of(argv: &[String]) -> String {
+    argv.iter()
+        .map(|word| {
+            let plain = !word.is_empty()
+                && word
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"-_./=:,+@%^".contains(&byte));
+            if plain {
+                word.clone()
+            } else {
+                format!("'{}'", word.replace('\'', r"'\''"))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// How a Room answer says the command it names came out, with its name:
+/// none for an answer that names no command.
+fn job_state(result: &RoomResult) -> Option<(&str, JobState)> {
+    if let RoomResult::Running { job, .. } = result {
+        return Some((job, JobState::Running));
+    }
+    if let RoomResult::Ended {
+        job,
+        exit,
+        signal,
+        stopped,
+        ..
+    } = result
+    {
+        let state = JobState::Ended {
+            exit: *exit,
+            signal: *signal,
+            stopped: *stopped,
+        };
+        return Some((job, state));
+    }
+    if let RoomResult::Lost { job, why } = result {
+        return Some((job, JobState::Lost { why: why.clone() }));
+    }
+    None
 }
 
 /// What of `request` the journal will need once it's answered.
 #[must_use]
 pub fn asked(request: &SessionRequest) -> Asked {
+    if let SessionRequest::Room(RoomOp::Run { argv, .. }) = request {
+        return Asked::Run {
+            command: command_of(argv),
+        };
+    }
     if let SessionRequest::Channel(ChannelOp::Send {
         channel,
         text,
@@ -96,6 +152,15 @@ pub fn asked(request: &SessionRequest) -> Asked {
 /// The effects a request, `asked` of it and used as `tool`, had once
 /// answered with `response`.
 fn effects(asked: Asked, tool: Option<ToolUse>, response: &SessionResponse) -> Vec<Effect> {
+    if let (Asked::Run { command }, SessionResponse::Room(result)) = (&asked, response) {
+        if let Some((job, state)) = job_state(result) {
+            return vec![Effect::RoomJob {
+                job: job.to_owned(),
+                command: command.clone(),
+                state,
+            }];
+        }
+    }
     if let (
         Asked::Send {
             channel,
@@ -217,6 +282,13 @@ impl Journal {
         response: &SessionResponse,
         at: i64,
     ) {
+        // A command asked after, or stopped: how it came out settles what
+        // was noted of it as it started.
+        if let (Asked::Other, SessionResponse::Room(result)) = (&asked, response) {
+            if let Some((job, state)) = job_state(result) {
+                self.record.settle(job, state);
+            }
+        }
         for effect in effects(asked, tool, response) {
             self.record.note(at, effect);
         }
@@ -447,6 +519,184 @@ mod tests {
             [Effect::Refused {
                 tool: ToolUse::Room
             }]
+        );
+    }
+
+    fn run(argv: &[&str]) -> SessionRequest {
+        SessionRequest::Room(RoomOp::Run {
+            argv: argv.iter().map(|word| (*word).to_owned()).collect(),
+            dir: None,
+            stdin: None,
+            wait_secs: None,
+            limit_secs: None,
+        })
+    }
+
+    const fn room(result: RoomResult) -> SessionResponse {
+        SessionResponse::Room(result)
+    }
+
+    fn ended(job: &str, exit: Option<u8>) -> RoomResult {
+        let none = hatchling_core::messages::RoomText::default();
+        RoomResult::Ended {
+            job: job.to_owned(),
+            exit,
+            signal: None,
+            stopped: None,
+            ran_ms: 5,
+            stdout: none.clone(),
+            stderr: none,
+        }
+    }
+
+    /// A command's words are kept as one line a person can read back: a
+    /// word with a space, a quote or anything a shell reads is quoted.
+    #[test]
+    fn a_command_is_kept_as_its_words_quoted() {
+        let asked_of = |argv: &[&str]| {
+            if let Asked::Run { command } = asked(&run(argv)) {
+                command
+            } else {
+                String::from("not asked as a run")
+            }
+        };
+        assert_eq!(
+            asked_of(&["cargo", "test", "-p", "a_b"]),
+            "cargo test -p a_b"
+        );
+        assert_eq!(
+            asked_of(&["sh", "-c", "echo hi; rm x"]),
+            "sh -c 'echo hi; rm x'"
+        );
+        assert_eq!(asked_of(&["echo", "it's", ""]), r"echo 'it'\''s' ''");
+        assert_eq!(asked_of(&["a$b", "c*", "~d"]), "'a$b' 'c*' '~d'");
+    }
+
+    /// A command is noted as the Room answers its start, running or ended;
+    /// one the Room refused, or never answered, isn't.
+    #[test]
+    fn a_command_is_noted_as_it_starts() {
+        let started = noted_for(
+            &run(&["make"]),
+            &room(RoomResult::Running {
+                job: String::from("j1-1"),
+                ran_ms: 1,
+            }),
+        );
+        assert_eq!(
+            started,
+            [Effect::RoomJob {
+                job: String::from("j1-1"),
+                command: String::from("make"),
+                state: JobState::Running,
+            }]
+        );
+        let at_once = noted_for(&run(&["true"]), &room(ended("j1-2", Some(0))));
+        assert_eq!(
+            at_once,
+            [Effect::RoomJob {
+                job: String::from("j1-2"),
+                command: String::from("true"),
+                state: JobState::Ended {
+                    exit: Some(0),
+                    signal: None,
+                    stopped: None,
+                },
+            }]
+        );
+        let unanswered = room(RoomResult::Failed {
+            reason: String::from("no answer"),
+            job: Some(String::from("j1-3")),
+        });
+        assert!(noted_for(&run(&["make"]), &unanswered).is_empty());
+    }
+
+    /// Asked after, or stopped, a command settles what was noted of it as
+    /// it started: in place, nothing added. Another session's name, or
+    /// one never noted, changes nothing.
+    #[test]
+    fn a_command_asked_after_is_settled_in_place() {
+        let mut journal = Journal::new(RUN);
+        let running = |job: &str| {
+            room(RoomResult::Running {
+                job: job.to_owned(),
+                ran_ms: 1,
+            })
+        };
+        journal.note(asked(&run(&["make"])), None, &running("j1-1"), 1);
+        journal.note(asked(&run(&["sleep", "9"])), None, &running("j1-2"), 2);
+        let check = SessionRequest::Room(RoomOp::Job {
+            job: String::from("j1-1"),
+            wait_secs: None,
+        });
+        journal.note(asked(&check), None, &room(ended("j1-1", Some(2))), 3);
+        let lost = RoomResult::Lost {
+            job: String::from("j1-2"),
+            why: String::from("the Room stopped"),
+        };
+        journal.note(Asked::Other, None, &room(lost), 4);
+        journal.note(Asked::Other, None, &room(ended("j9-1", Some(0))), 5);
+        let record = journal.finish(Spend::default());
+        let states: Vec<_> = record
+            .entries
+            .iter()
+            .filter_map(|entry| {
+                if let Effect::RoomJob { job, state, .. } = &entry.effect {
+                    Some((entry.at, job.as_str(), state.clone()))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(record.entries.len(), states.len());
+        assert_eq!(
+            states,
+            [
+                (
+                    1,
+                    "j1-1",
+                    JobState::Ended {
+                        exit: Some(2),
+                        signal: None,
+                        stopped: None,
+                    }
+                ),
+                (
+                    2,
+                    "j1-2",
+                    JobState::Lost {
+                        why: String::from("the Room stopped"),
+                    }
+                ),
+            ]
+        );
+    }
+
+    /// A command that held a secret is withheld when the record is held for
+    /// the chat, as a message's text is.
+    #[test]
+    fn a_command_with_a_secret_is_withheld() {
+        let mut journal = Journal::new(RUN);
+        let answer = room(RoomResult::Running {
+            job: String::from("j1-1"),
+            ran_ms: 1,
+        });
+        journal.note(
+            asked(&run(&["curl", "-H", "key: sk-123"])),
+            None,
+            &answer,
+            1,
+        );
+        let record = checked(journal.finish(Spend::default()), |text| {
+            Some(text.contains("sk-123"))
+        });
+        assert_eq!(
+            record.entries.first().map(|entry| entry.effect.clone()),
+            Some(Effect::RoomJob {
+                job: String::from("j1-1"),
+                command: WITHHELD.to_owned(),
+                state: JobState::Running,
+            })
         );
     }
 

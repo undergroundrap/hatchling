@@ -2,7 +2,7 @@
 //! saw it happen, never as the agent tells it.
 //!
 //! Each effect is an [`Entry`]: a message sent, a file written in the
-//! Room, an item handed to the owner's Library, an approval asked or used,
+//! Room, a command run there and how it came out (WO-044), an item handed to the owner's Library, an approval asked or used,
 //! a use refused. The record also carries the run's spend. It's bounded
 //! ([`MAX_ENTRIES`], [`MAX_RECORD_BYTES`]): past either bound, an effect is
 //! counted by its kind in [`RunRecord::more`] instead of kept.
@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::RoomStopped;
 use crate::subagent::ToolUse;
 
 /// The most entries a record keeps.
@@ -79,6 +80,33 @@ pub enum Sent {
     Redacted,
 }
 
+/// How a command run in the Room came out, as last known.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+pub enum JobState {
+    /// Still running when it was last asked after. A run's commands still
+    /// running when it ends are stopped then.
+    Running,
+    /// It ended.
+    Ended {
+        /// The exit code of its first process, when that returned one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exit: Option<u8>,
+        /// The signal that ended its first process, when one did.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        signal: Option<u8>,
+        /// Why it was stopped, when it was.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stopped: Option<RoomStopped>,
+    },
+    /// It ended with the Room, or with Hatchling, before it could.
+    Lost {
+        /// Why, cut to [`MAX_NAME_BYTES`].
+        why: String,
+    },
+}
+
 /// One effect a run had outside itself.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -111,6 +139,16 @@ pub enum Effect {
         bytes: u64,
         /// How many places were changed.
         replaced: u32,
+    },
+    /// A command run in the Room (WO-044).
+    RoomJob {
+        /// The broker's name for it.
+        job: String,
+        /// The command: its words, each one quoted where it must be, cut
+        /// to [`MAX_TEXT_BYTES`].
+        command: String,
+        /// How it came out, as last known.
+        state: JobState,
     },
     /// A file handed to the owner's Library.
     LibraryItem {
@@ -153,6 +191,7 @@ impl Effect {
             Self::MessageSent { .. } => "message_sent",
             Self::RoomWrote { .. } => "room_wrote",
             Self::RoomEdited { .. } => "room_edited",
+            Self::RoomJob { .. } => "room_job",
             Self::LibraryItem { .. } => "library_item",
             Self::LibraryFolder { .. } => "library_folder",
             Self::ApprovalAsked { .. } => "approval_asked",
@@ -181,6 +220,17 @@ impl Effect {
                 texts
             }
             Self::RoomWrote { path, .. } | Self::RoomEdited { path, .. } => vec![path.as_str()],
+            Self::RoomJob {
+                job,
+                command,
+                state,
+            } => {
+                let mut texts = vec![job.as_str(), command.as_str()];
+                if let JobState::Lost { why } = state {
+                    texts.push(why.as_str());
+                }
+                texts
+            }
             Self::LibraryItem { name, .. } | Self::LibraryFolder { name, .. } => {
                 vec![name.as_str()]
             }
@@ -200,6 +250,17 @@ impl Effect {
             }
             Self::RoomWrote { path, .. } | Self::RoomEdited { path, .. } => {
                 vec![(path, MAX_NAME_BYTES)]
+            }
+            Self::RoomJob {
+                job,
+                command,
+                state,
+            } => {
+                let mut strings = vec![(job, MAX_NAME_BYTES), (command, MAX_TEXT_BYTES)];
+                if let JobState::Lost { why } = state {
+                    strings.push((why, MAX_NAME_BYTES));
+                }
+                strings
             }
             Self::LibraryItem { name, .. } | Self::LibraryFolder { name, .. } => {
                 vec![(name, MAX_NAME_BYTES)]
@@ -300,6 +361,31 @@ impl RunRecord {
         }
     }
 
+    /// The command `job` it keeps, now `state`. Should that take the record
+    /// past its bytes, its last entries are let go as [`Self::cut_to`]
+    /// lets them go. One that was counted, not kept, stays counted.
+    pub fn settle(&mut self, job: &str, mut state: JobState) {
+        if let JobState::Lost { why } = &mut state {
+            cut(why, MAX_NAME_BYTES);
+        }
+        let kept = self.entries.iter_mut().find_map(|entry| {
+            if let Effect::RoomJob {
+                job: name,
+                state: kept,
+                ..
+            } = &mut entry.effect
+            {
+                (name == job).then_some(kept)
+            } else {
+                None
+            }
+        });
+        if let Some(kept) = kept {
+            *kept = state;
+            self.cut_to(MAX_RECORD_BYTES);
+        }
+    }
+
     /// The bytes its entries take, as JSON.
     #[must_use]
     pub fn bytes(&self) -> usize {
@@ -380,6 +466,161 @@ mod tests {
             bytes: 1,
             replaced: false,
         }
+    }
+
+    fn job(name: &str, command: &str) -> Effect {
+        Effect::RoomJob {
+            job: name.to_owned(),
+            command: command.to_owned(),
+            state: JobState::Running,
+        }
+    }
+
+    fn state_of(record: &RunRecord, name: &str) -> Option<JobState> {
+        record.entries.iter().find_map(|entry| {
+            if let Effect::RoomJob { job, state, .. } = &entry.effect {
+                (job == name).then(|| state.clone())
+            } else {
+                None
+            }
+        })
+    }
+
+    /// A command is noted once, as it's started, and then settled in
+    /// place: how it came out replaces "running", and nothing is added.
+    /// A name the record doesn't keep changes nothing.
+    #[test]
+    fn a_command_is_settled_in_place() {
+        let mut record = RunRecord::new("run-1");
+        record.note(1, job("j1-1", "cargo test"));
+        record.note(2, wrote("a.txt"));
+        record.note(3, job("j1-2", "sleep 60"));
+        let ended = JobState::Ended {
+            exit: Some(0),
+            signal: None,
+            stopped: None,
+        };
+        record.settle("j1-1", ended.clone());
+        record.settle(
+            "j1-2",
+            JobState::Lost {
+                why: "gone".to_owned(),
+            },
+        );
+        record.settle("j1-9", ended.clone());
+        assert_eq!(record.entries.len(), 3);
+        assert_eq!(state_of(&record, "j1-1"), Some(ended));
+        assert_eq!(
+            state_of(&record, "j1-2"),
+            Some(JobState::Lost {
+                why: "gone".to_owned()
+            })
+        );
+        assert_eq!(record.entries.first().map(|entry| entry.at), Some(1));
+        assert_eq!(
+            record.texts(),
+            "j1-1\ncargo test\na.txt\nj1-2\nsleep 60\ngone"
+        );
+        assert!(record.more.is_empty());
+    }
+
+    /// Its command is cut as a message's text is, and why it was lost as a
+    /// name is: noted or settled. A secret in either is withheld.
+    #[test]
+    fn a_commands_strings_are_bounded_and_withheld() {
+        let mut record = RunRecord::new("run-1");
+        record.note(1, job("j1-1", &"é".repeat(MAX_TEXT_BYTES)));
+        record.settle(
+            "j1-1",
+            JobState::Lost {
+                why: "w".repeat(MAX_NAME_BYTES + 9),
+            },
+        );
+        let Some(Effect::RoomJob { command, state, .. }) =
+            record.entries.first().map(|entry| entry.effect.clone())
+        else {
+            unreachable!("the command is kept");
+        };
+        assert_eq!(command, "é".repeat(MAX_TEXT_BYTES / 2));
+        assert_eq!(
+            state,
+            JobState::Lost {
+                why: "w".repeat(MAX_NAME_BYTES)
+            }
+        );
+        record.withhold(|text| text.starts_with('w'));
+        assert_eq!(
+            state_of(&record, "j1-1"),
+            Some(JobState::Lost {
+                why: WITHHELD.to_owned()
+            })
+        );
+        assert!(record.withheld());
+    }
+
+    /// A settle that takes the record past its bytes lets its last entries
+    /// go, counted by kind, as any cut does.
+    #[test]
+    fn a_settle_past_the_bytes_lets_the_last_go() {
+        let mut record = RunRecord::new("run-1");
+        record.note(1, job("j1-1", "make"));
+        // Filled to its bytes: large entries, then small ones, till none fits.
+        let large = "p".repeat(MAX_NAME_BYTES);
+        for path in [large.as_str(), "p"] {
+            for _ in 0..MAX_ENTRIES {
+                record.note(2, wrote(path));
+            }
+        }
+        record.more.clear();
+        let kept = record.entries.len();
+        assert!(kept < MAX_ENTRIES);
+        record.settle(
+            "j1-1",
+            JobState::Lost {
+                why: "w".repeat(MAX_NAME_BYTES),
+            },
+        );
+        assert!(record.bytes() <= MAX_RECORD_BYTES);
+        let gone = kept - record.entries.len();
+        assert!(gone > 0);
+        assert_eq!(
+            record.more.get("room_wrote"),
+            Some(&u32::try_from(gone).unwrap())
+        );
+        assert!(matches!(
+            state_of(&record, "j1-1"),
+            Some(JobState::Lost { .. })
+        ));
+    }
+
+    /// The entry, as a run is given it.
+    #[test]
+    fn a_command_reads_as_its_kind_and_state() {
+        let mut record = RunRecord::new("run-1");
+        record.note(1, job("j1-1", "make"));
+        record.settle(
+            "j1-1",
+            JobState::Ended {
+                exit: None,
+                signal: Some(9),
+                stopped: Some(RoomStopped::Limit),
+            },
+        );
+        let effect = record
+            .entries
+            .first()
+            .map(|entry| entry.effect.clone())
+            .unwrap();
+        let json = serde_json::to_string(&effect).unwrap();
+        assert_eq!(
+            json,
+            r#"{"kind":"room_job","job":"j1-1","command":"make","state":{"state":"ended","signal":9,"stopped":"limit"}}"#
+        );
+        let back: Effect = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, effect);
+        let lost =
+            r#"{"kind":"room_job","job":"j","command":"c","state":{"state":"lost","why":"w"}}"#;
+        assert!(serde_json::from_str::<Effect>(lost).is_ok());
     }
 
     fn effects(record: &RunRecord) -> Vec<Effect> {
@@ -802,6 +1043,7 @@ mod tests {
                 replaced: 0,
             }
             .kind(),
+            job("", "").kind(),
             Effect::LibraryItem {
                 name: String::new(),
                 bytes: 0,
@@ -832,6 +1074,7 @@ mod tests {
                 "message_sent",
                 "room_wrote",
                 "room_edited",
+                "room_job",
                 "library_item",
                 "library_folder",
                 "approval_asked",
