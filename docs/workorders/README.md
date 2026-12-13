@@ -85,7 +85,7 @@ WO-002 to WO-011 come from the pre-launch review of the trust boundary: see [Kno
 | [041](workorder-041-files-between-you-and-the-agents-computer.md) | Files between you and the agent's computer: attach one in, hand one out | yes | CLOSED |
 | [042](workorder-042-keep-the-docs-and-the-queue-honest-in-ci.md) | Keep the docs and the queue honest in CI |  | DONE |
 | [043](workorder-043-folders-and-the-chats-files.md) | Folders, and the chat's files: give a project back, keep it in the chat, take what you need | yes | CLOSED |
-| [044](workorder-044-the-rooms-work-outlives-a-restart.md) | The Room's work outlives a restart: kept job records, receipts, and lock drilled with work running | yes | QUEUED |
+| [044](workorder-044-the-rooms-work-outlives-a-restart.md) | The Room's work outlives a restart: kept job records, receipts, and lock drilled with work running | yes | IN-PROGRESS |
 | [045](workorder-045-the-evaluation-harness.md) | The evaluation harness: how each model does as Hatchling's agent, measured and published |  | IN-PROGRESS |
 | [046](workorder-046-signed-playbook-skills.md) | Signed playbook skills: manifest v2, a signer, discovery, and the first skills | yes | CLOSED |
 | [047](workorder-047-memory-and-goals-sealed.md) | Memory and goals sealed where they live, like the vault's other stores | yes | CLOSED |
