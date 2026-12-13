@@ -493,6 +493,77 @@ fn the_owners_stop_ends_a_chat_run_in_its_cell_at_once() {
     assert!(run_dirs(&config.scheduler.run_root()).is_empty());
 }
 
+/// The owner's pause ends a scheduled run in its cell there and then,
+/// kept as the pause's, and leaves nothing behind; a chat run they started
+/// runs on. Resumed, a run launched runs (WO-070).
+#[test]
+fn the_owners_pause_ends_a_scheduled_run_in_its_cell_and_not_a_chat_run() {
+    if !guard_cell_available().unwrap() {
+        return;
+    }
+    let base = base("owner-pause");
+    let config = config(&base, &[]);
+    let key = MasterKey::generate().unwrap();
+    let request = |chat: bool| RunRequest {
+        schedule_id: String::from(if chat { "chat" } else { "sch-paused" }),
+        task: String::from("hang"),
+        grants: vec![send()],
+        due: ts("2026-09-21T12:01:01Z"),
+        missed: false,
+        channel: String::from("local"),
+        depth: 0,
+        event: None,
+        space: None,
+        feed: None,
+        chat,
+        history: Vec::new(),
+        earlier: Vec::new(),
+        records: Vec::new(),
+    };
+    let now = ts("2026-09-21T12:02:00Z");
+    std::thread::scope(|scope| {
+        let launcher = CellLauncher::new(scope, &config, &key, env(&config, RUN_DEADLINE));
+        let mut scheduled = launcher.launch(request(false)).unwrap();
+        let mut chat = launcher.launch(request(true)).unwrap();
+        assert_eq!(scheduled.poll(), None, "it hangs until it's stopped");
+        let paused = Instant::now();
+        hatchling_broker::pause_ops::pause(
+            &config.scheduler,
+            &key,
+            now,
+            hatchling_core::ui::PausedBy::Owner,
+        )
+        .unwrap();
+        let end = loop {
+            if let Some(end) = scheduled.poll() {
+                break end;
+            }
+            assert!(
+                paused.elapsed() < RUN_DEADLINE / 2,
+                "stopped, not timed out"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(
+            end,
+            Err(String::from(
+                "You paused Hatchling, so it stopped this run."
+            ))
+        );
+        assert_eq!(
+            scheduled.ending(),
+            Some(hatchling_scheduler::Ending::Paused)
+        );
+        assert_eq!(chat.poll(), None, "the owner's chat run runs on");
+        drop(chat);
+        hatchling_broker::pause_ops::resume(&config.scheduler, &key, now).unwrap();
+        let mut after = launcher.launch(request(false)).unwrap();
+        assert_eq!(after.poll(), None, "resumed, a run launched runs");
+        drop(after);
+    });
+    assert!(run_dirs(&config.scheduler.run_root()).is_empty());
+}
+
 #[test]
 fn a_hung_run_blocks_the_next_fire_until_the_timeout_reaps_it() {
     if !guard_cell_available().unwrap() {

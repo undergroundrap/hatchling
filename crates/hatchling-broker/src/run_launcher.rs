@@ -635,6 +635,9 @@ pub struct CellRun<'scope> {
     unheld: Option<RunEnd>,
     /// A chat run's place among those its owner can stop, while it runs.
     stoppable: Option<Stoppable>,
+    /// A run without its owner's place among those their pause stops,
+    /// while it runs (WO-070).
+    pausable: Option<Pausable>,
     /// Its model's endpoint and name: a run that fails in a way the
     /// capability probe exists to catch forgets the model's pass (WO-061).
     model: Option<(String, String)>,
@@ -682,6 +685,85 @@ pub(crate) fn stop_chat_run(cell: &str) -> bool {
     })
 }
 
+/// The runs that run without their owner, and the pauses that hold them,
+/// by the schedule store each belongs to: what a pause stops (WO-070).
+static PAUSABLE: Mutex<PauseBoard> = Mutex::new(PauseBoard {
+    paused: Vec::new(),
+    runs: Vec::new(),
+});
+
+/// [`PAUSABLE`]'s state.
+#[derive(Debug)]
+struct PauseBoard {
+    /// The stores whose owner has paused, since this broker started.
+    paused: Vec<PathBuf>,
+    /// Each run's store, cell token and hit.
+    runs: Vec<(PathBuf, String, HeldHit)>,
+}
+
+fn pausable() -> MutexGuard<'static, PauseBoard> {
+    PAUSABLE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A run's place in [`PAUSABLE`], given up as its run is dropped.
+#[derive(Debug)]
+pub(crate) struct Pausable(PathBuf, String);
+
+impl Pausable {
+    /// `hit`'s run, in `cell`, of the store at `root`, is stopped by a pause
+    /// until this is dropped: at once, if one has begun. A run launched as
+    /// a pause lands is stopped either way, never left running.
+    pub(crate) fn new(root: &Path, cell: &str, hit: &HeldHit) -> Self {
+        let mut board = pausable();
+        let paused = board.paused.iter().any(|held| held == root);
+        board
+            .runs
+            .retain(|(held, token, _)| !(held == root && token == cell));
+        board
+            .runs
+            .push((root.to_path_buf(), cell.to_owned(), hit.clone()));
+        drop(board);
+        if paused {
+            hit.pause();
+        }
+        Self(root.to_path_buf(), cell.to_owned())
+    }
+}
+
+impl Drop for Pausable {
+    fn drop(&mut self) {
+        pausable()
+            .runs
+            .retain(|(root, cell, _)| !(*root == self.0 && *cell == self.1));
+    }
+}
+
+/// The owner of the store at `root` paused (WO-070): each of its runs in
+/// flight is stopped, its whole tree, there and then, as is each launched
+/// until [`resume_runs`]. How many were stopped.
+pub(crate) fn pause_runs(root: &Path) -> usize {
+    let hits: Vec<HeldHit> = {
+        let mut board = pausable();
+        if !board.paused.iter().any(|held| held == root) {
+            board.paused.push(root.to_path_buf());
+        }
+        board
+            .runs
+            .iter()
+            .filter(|(held, _, _)| held == root)
+            .map(|(_, _, hit)| hit.clone())
+            .collect()
+    };
+    hits.iter().for_each(HeldHit::pause);
+    hits.len()
+}
+
+/// The owner of the store at `root` lifted their pause (WO-070): runs
+/// launched from now run.
+pub(crate) fn resume_runs(root: &Path) {
+    pausable().paused.retain(|held| held != root);
+}
+
 impl std::fmt::Debug for CellRun<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CellRun")
@@ -713,9 +795,16 @@ impl<'scope> Launcher for CellLauncher<'scope, '_> {
         let (run, scoped) = launch_parts(self.config, &request);
         let hit = HeldHit::default();
         let mut started = self.launch_cell(&request.schedule_id, run, hit.clone(), scoped)?;
-        // A chat run's owner is there, and can stop it (WO-051).
+        // A chat run's owner is there, and can stop it (WO-051); any other
+        // runs without them, and their pause stops it (WO-070).
         if request.chat {
             started.stoppable = Some(Stoppable::new(&started.token, &hit));
+        } else {
+            started.pausable = Some(Pausable::new(
+                &self.config.scheduler.root,
+                &started.token,
+                &hit,
+            ));
         }
         // Its session may ask for a follow-up, kept in the broker's store.
         if self.config.scheduler.enabled() {
@@ -859,6 +948,7 @@ impl<'scope> CellLauncher<'scope, '_> {
             followups: None,
             unheld: None,
             stoppable: None,
+            pausable: None,
             model,
         })
     }
@@ -888,7 +978,11 @@ impl Run for CellRun<'_> {
             Some(end) => end,
             None => self.poll_end()?,
         };
-        if matches!(end, RunEnd::Stopped(_) | RunEnd::OwnerStopped) && !self.hold_followups() {
+        let stopped = matches!(
+            end,
+            RunEnd::Stopped(_) | RunEnd::OwnerStopped | RunEnd::Paused
+        );
+        if stopped && !self.hold_followups() {
             // Not over until they're held: a follow-up left free would run
             // on its own, another run of tries with nobody asked.
             self.unheld = Some(end);
@@ -930,6 +1024,10 @@ impl Run for CellRun<'_> {
                 self.ending = Some(hatchling_scheduler::Ending::OwnerStopped);
                 Err(String::from(crate::chat_run::YOU_STOPPED))
             }
+            RunEnd::Paused => {
+                self.ending = Some(hatchling_scheduler::Ending::Paused);
+                Err(String::from(crate::chat_run::YOU_PAUSED))
+            }
             RunEnd::Failed(reason) => Err(reason),
         })
     }
@@ -969,13 +1067,16 @@ pub(crate) enum RunEnd {
     /// Its owner stopped it, from the app, and it's over, whatever it
     /// wrote (WO-051).
     OwnerStopped,
+    /// Its owner paused Hatchling as it ran, and it's over, whatever it
+    /// wrote (WO-070).
+    Paused,
     /// It could not be waited on.
     Failed(String),
 }
 
 impl CellRun<'_> {
     /// Holds, for the owner, each follow-up this run asked for that hasn't
-    /// run: it was stopped, for a secret or by them. Whether they're all
+    /// run: it was stopped, for a secret, by them or by their pause. Whether they're all
     /// held: `false` while the store can't, to try again.
     fn hold_followups(&self) -> bool {
         let Some((root, key)) = &self.followups else {
@@ -1003,7 +1104,8 @@ impl CellRun<'_> {
     /// How the run ended, once it has; `None` while it runs, and after
     /// its end was taken. Past its timeout it is killed and ends
     /// [`RunEnd::TimedOut`]; after a hit, [`RunEnd::Stopped`], and after
-    /// its owner's Stop, [`RunEnd::OwnerStopped`].
+    /// its owner's Stop, [`RunEnd::OwnerStopped`], and after their pause,
+    /// [`RunEnd::Paused`].
     pub(crate) fn poll_end(&mut self) -> Option<RunEnd> {
         if self.done {
             return None;
@@ -1059,12 +1161,13 @@ impl CellRun<'_> {
     }
 
     /// How the run's tree was stopped, if it was: on a hit, which comes
-    /// first, or by its owner.
+    /// first, by its owner, or by their pause.
     fn stopped(&self) -> Option<RunEnd> {
         self.hit
             .seen()
             .map(RunEnd::Stopped)
             .or_else(|| self.hit.stopped().then_some(RunEnd::OwnerStopped))
+            .or_else(|| self.hit.paused().then_some(RunEnd::Paused))
     }
 
     /// Kills the run now, and returns what it had written to stdout.
@@ -2639,6 +2742,7 @@ mod tests {
             followups: None,
             unheld: None,
             stoppable: None,
+            pausable: None,
             model: None,
         }
     }
@@ -2991,6 +3095,45 @@ exec sleep 30
         assert!(!stop_chat_run(&cell), "its place went with it");
     }
 
+    /// A run without its owner, in flight as they pause, ends the moment
+    /// it's next looked at: killed, its directory gone, and kept as the
+    /// pause's. Once it's dropped the pause has nothing of it to stop
+    /// (WO-070).
+    #[test]
+    fn a_run_in_flight_as_the_owner_pauses_is_killed_and_ends_paused() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = helper_dir("paused");
+        let script = dir.join("linger");
+        std::fs::write(
+            &script,
+            "#!/bin/sh
+exec sleep 30
+",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut run = helper_run(&script, &dir, Duration::from_secs(30));
+        let root =
+            std::env::temp_dir().join(format!("hatchling-paused-root-{}", std::process::id()));
+        run.pausable = Some(Pausable::new(&root, "paused-run", &run.hit));
+        assert_eq!(run.poll(), None, "not paused: it runs on");
+        let started = Instant::now();
+        assert_eq!(pause_runs(&root), 1);
+        assert_eq!(
+            run.poll(),
+            Some(Err(String::from(crate::chat_run::YOU_PAUSED)))
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "killed, not waited for"
+        );
+        assert_eq!(run.ending(), Some(hatchling_scheduler::Ending::Paused));
+        assert!(!dir.exists());
+        drop(run);
+        assert_eq!(pause_runs(&root), 0, "its place went with it");
+        resume_runs(&root);
+    }
+
     /// A run that ended before it was looked at, its owner having stopped
     /// it, is stopped too: what it wrote is never delivered (WO-051).
     #[test]
@@ -3012,6 +3155,59 @@ echo the answer
         assert_eq!(run.poll_end(), Some(RunEnd::OwnerStopped));
         assert!(!dir.exists());
         assert!(run.egress_cut.is_cut());
+    }
+
+    /// A run the pause stopped holds each follow-up it asked for that
+    /// hasn't run, for the owner, as a stopped run does: it doesn't fire on
+    /// its own once the pause is lifted (WO-070).
+    #[test]
+    fn a_run_the_pause_stopped_holds_its_followups() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        use hatchling_scheduler::{FollowupParent, OccurrenceState, Store as _};
+        let dir = helper_dir("paused-followups");
+        let script = dir.join("linger");
+        std::fs::write(&script, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let key = MasterKey::generate().unwrap();
+        let root = dir.with_extension("schedules");
+        let _ = std::fs::remove_dir_all(&root);
+        let store = crate::SealedScheduleStore::new(&root, &key);
+        let grants = vec![ScheduleGrant::ChannelSend {
+            channel: String::from("local"),
+        }];
+        let parent = FollowupParent {
+            grants: &grants,
+            channel: "local",
+            depth: 0,
+        };
+        let mut followup = hatchling_scheduler::validate_followup(
+            String::from("sch-mine"),
+            &parent,
+            String::from("again"),
+            600,
+            grants.clone(),
+            Timestamp::now(),
+        )
+        .unwrap();
+        followup.asked_by = Some(String::from("helper-test"));
+        assert!(store.insert(&followup).unwrap());
+        let mut run = helper_run(&script, &dir, Duration::from_secs(30));
+        run.followups = Some((root.clone(), &key));
+        run.hit.pause();
+        assert_eq!(
+            run.poll(),
+            Some(Err(String::from(crate::chat_run::YOU_PAUSED)))
+        );
+        let held = store
+            .load()
+            .unwrap()
+            .into_iter()
+            .find(|schedule| schedule.id == "sch-mine")
+            .and_then(|schedule| schedule.ledger.occurrence)
+            .map(|fire| fire.state);
+        assert_eq!(held, Some(OccurrenceState::Stopped { started: false }));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// A stopped run is over only once each follow-up it asked for that

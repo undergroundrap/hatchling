@@ -86,6 +86,9 @@ use crate::schedule::{Occurrence, OccurrenceState, Outcome, Schedule, Timing, ef
 /// stalled) produces a missed fire.
 pub const MISSED_GRACE_SECS: i64 = 60;
 
+/// Why a claim settled while paused never ran (WO-070).
+pub const PAUSED_BEFORE_START: &str = "Hatchling was paused before this run started.";
+
 /// One scheduled or hook run, as the launcher is asked to start it.
 /// Every field is the broker's: none comes from a run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -310,6 +313,9 @@ pub enum Ending {
     Stopped(SentTo),
     /// Its owner stopped it, from the app (WO-051).
     OwnerStopped,
+    /// The owner paused Hatchling while it ran, or before a claim that
+    /// may have landed was settled (WO-070).
+    Paused,
 }
 
 /// Where a run's secret was caught going: all the person is told of it,
@@ -446,6 +452,9 @@ pub struct TickReport {
     /// a secret, as was a hook's. A schedule or hook held as its stopped
     /// run ends is here too.
     pub held: Vec<String>,
+    /// Claims that may have landed, settled while paused as runs the pause
+    /// stopped (WO-070), by schedule id.
+    pub paused: Vec<String>,
 }
 
 /// What a run in flight was started for.
@@ -562,6 +571,7 @@ impl<R: Run> Dispatcher<R> {
         // Paused, no fire, settled claim or hook starts a run (WO-070): the
         // owner's resume moves each schedule on from then.
         if services.paused {
+            self.settle_paused(services, &mut report);
             return Ok(report);
         }
         let schedules = services.store.load()?;
@@ -653,8 +663,13 @@ impl<R: Run> Dispatcher<R> {
                 },
             });
             // A run stopped for a secret didn't finish: what waits on its
-            // finishing waits with it, held, for the owner.
-            if active.kind == Kind::Schedule && !active.ended.as_ref().is_some_and(stopped) {
+            // finishing waits with it, held, for the owner. Nor did one the
+            // pause stopped, and nothing waits on it.
+            let unfinished = active
+                .ended
+                .as_ref()
+                .is_some_and(|outcome| stopped(outcome) || paused(outcome));
+            if active.kind == Kind::Schedule && !unfinished {
                 events.push(HookSource::ScheduleRunFinished {
                     schedule_id: id.clone(),
                 });
@@ -864,6 +879,39 @@ impl<R: Run> Dispatcher<R> {
         }
     }
 
+    /// Paused, settles each claim that may have landed as the pause's
+    /// (WO-070): its fire, if it landed, is kept as a run the pause
+    /// stopped, so it never launches once the pause is lifted. One whose
+    /// write fails again stays unsettled, and nothing is launched.
+    fn settle_paused<S: Store, L, D: Delivery>(
+        &mut self,
+        services: &Services<'_, S, L, D>,
+        report: &mut TickReport,
+    ) {
+        for (id, (due, missed)) in std::mem::take(&mut self.uncertain) {
+            let outcome = Outcome::Failed {
+                reason: String::from(PAUSED_BEFORE_START),
+                ending: Some(Ending::Paused),
+            };
+            match services
+                .store
+                .record(&id, due.as_second(), OccurrenceState::Finished { outcome })
+            {
+                Ok(true) => {
+                    tracing::warn!(schedule = %id, "a claim that landed as Hatchling was paused: kept as stopped by the pause, never launched");
+                    report.paused.push(id);
+                }
+                Ok(false) => {
+                    tracing::warn!(schedule = %id, "a failed claim did not land: nothing to settle");
+                }
+                Err(error) => {
+                    tracing::error!(schedule = %id, %error, "a failed claim could not be settled while paused: still nothing launched");
+                    self.uncertain.insert(id, (due, missed));
+                }
+            }
+        }
+    }
+
     /// Starts one run of a schedule or hook: skipped while its previous
     /// run is active, with the grants the creator still holds. A schedule
     /// run starts only on a committed claim; one that can't start is
@@ -1002,6 +1050,17 @@ fn deliver_stored<S: Store, L, D: Delivery>(
         }
     }
     Ok(())
+}
+
+/// Whether `outcome` is a run the owner's pause stopped (WO-070).
+const fn paused(outcome: &Outcome) -> bool {
+    matches!(
+        outcome,
+        Outcome::Failed {
+            ending: Some(Ending::Paused),
+            ..
+        }
+    )
 }
 
 /// Whether `outcome` is a run stopped for trying to send a secret.
@@ -1803,6 +1862,135 @@ mod tests {
         );
         dispatcher.store_ended(&services, &mut report);
         assert_eq!(dispatcher.active(), 1, "kept, to try again");
+    }
+
+    /// A run the pause stopped is stored as the pause's, and didn't
+    /// finish: nothing waits on it, so no hook on its schedule's finishing
+    /// fires (WO-070).
+    #[test]
+    fn a_run_the_pause_stopped_is_kept_as_its_and_fires_no_finished_hook() {
+        /// A run the pause stopped as it was first looked at.
+        struct PausedRun;
+        impl Run for PausedRun {
+            fn poll(&mut self) -> Option<Result<String, String>> {
+                Some(Err(String::from("paused")))
+            }
+            fn ending(&self) -> Option<Ending> {
+                Some(Ending::Paused)
+            }
+        }
+        /// Starts runs the pause stops.
+        struct Pausing;
+        impl Launcher for Pausing {
+            type Run = PausedRun;
+            fn launch(&self, _request: RunRequest) -> Result<PausedRun, String> {
+                Ok(PausedRun)
+            }
+        }
+        let (held, authenticated) = (BTreeSet::new(), BTreeSet::new());
+        let store = One {
+            schedule: RefCell::new(Some(hourly())),
+            ..One::default()
+        };
+        let services = Services {
+            store: &store,
+            launcher: &Pausing,
+            delivery: &Plain,
+            held: &held,
+            events: &[],
+            authenticated: &authenticated,
+            paused: false,
+        };
+        let mut dispatcher = Dispatcher::<PausedRun>::default();
+        let mut report = TickReport::default();
+        dispatcher.fire(&hourly(), due_at(), due_at(), &services, &mut report);
+        let events = dispatcher.store_finished(&services, &mut report);
+        assert!(events.is_empty(), "{events:?}");
+        let stored = store.load().unwrap().into_iter().next().unwrap();
+        assert!(matches!(
+            stored.ledger.occurrence,
+            Some(Occurrence {
+                state: OccurrenceState::Finished {
+                    outcome: Outcome::Failed {
+                        ending: Some(Ending::Paused),
+                        ..
+                    }
+                },
+                ..
+            })
+        ));
+    }
+
+    /// Paused, a claim that may have landed is settled as the pause's
+    /// (WO-070): kept unsettled while its write fails, then kept as a run
+    /// the pause stopped, delivered as such, and never launched, then or
+    /// once the pause is lifted.
+    #[test]
+    fn paused_a_landed_claim_is_settled_as_stopped_and_never_launched() {
+        let (held, authenticated) = (BTreeSet::new(), BTreeSet::new());
+        let mut claimed = hourly();
+        // Landed: its fire claimed, and its cadence moved on.
+        claimed.next_due = due_at().as_second() + 3600;
+        claimed.ledger.occurrence = Some(Occurrence {
+            due: due_at().as_second(),
+            missed: false,
+            state: OccurrenceState::Claimed,
+        });
+        let broken = One {
+            schedule: RefCell::new(Some(claimed.clone())),
+            broken: true,
+            ..One::default()
+        };
+        let launcher = Asked::default();
+        let mut dispatcher = Dispatcher::<Running>::default();
+        dispatcher
+            .uncertain
+            .insert(String::from("sch-1"), (due_at(), false));
+        let services = Services {
+            store: &broken,
+            launcher: &launcher,
+            delivery: &Plain,
+            held: &held,
+            events: &[],
+            authenticated: &authenticated,
+            paused: true,
+        };
+        let report = dispatcher.tick(due_at(), &services).unwrap();
+        assert!(report.paused.is_empty());
+        assert_eq!(dispatcher.uncertain.len(), 1, "kept while its write fails");
+        let healthy = One {
+            schedule: RefCell::new(Some(claimed)),
+            ..One::default()
+        };
+        let services = Services {
+            store: &healthy,
+            ..services
+        };
+        let report = dispatcher.tick(due_at(), &services).unwrap();
+        assert_eq!(report.paused, [String::from("sch-1")]);
+        assert!(dispatcher.uncertain.is_empty());
+        let stored = healthy.load().unwrap().into_iter().next().unwrap();
+        let Some(Occurrence {
+            state:
+                OccurrenceState::Finished {
+                    outcome: Outcome::Failed { reason, ending },
+                },
+            ..
+        }) = stored.ledger.occurrence
+        else {
+            unreachable!("kept as the pause's: {:?}", stored.ledger.occurrence);
+        };
+        assert_eq!(
+            (reason.as_str(), ending),
+            (PAUSED_BEFORE_START, Some(Ending::Paused))
+        );
+        let services = Services {
+            paused: false,
+            ..services
+        };
+        let report = dispatcher.tick(due_at(), &services).unwrap();
+        assert_eq!(report.parked, [String::from("sch-1")]);
+        assert!(launcher.0.borrow().is_empty(), "never launched");
     }
 
     /// `settle`, called directly (WO-025, part 3): a claim whose write

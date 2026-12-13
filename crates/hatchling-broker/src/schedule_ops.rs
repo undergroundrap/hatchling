@@ -1765,6 +1765,12 @@ mod tests {
             anonymous.starts_with("Scheduled work didn't finish. The agent took too long"),
             "{anonymous}"
         );
+        // A run the pause stopped is named, and said to be the pause's.
+        let paused = failure_notice(&failed(Some("t"), true, Some(Ending::Paused)), None, None);
+        assert_eq!(
+            paused,
+            "Your scheduled work “t” didn't finish. You paused Hatchling, so it stopped this run. It's kept for you to review."
+        );
         let unstarted = failure_notice(&failed(Some("t"), false, None), None, None);
         assert!(
             unstarted.contains("didn't run") && unstarted.contains("doctor"),

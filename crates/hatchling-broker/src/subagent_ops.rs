@@ -283,6 +283,13 @@ pub(crate) fn outcome_of(end: RunEnd, budget: u32, secrets: &SecretSet) -> (u32,
             budget,
             failed(ChildFailure::CellFailed, "the run was stopped by its owner"),
         ),
+        RunEnd::Paused => (
+            budget,
+            failed(
+                ChildFailure::CellFailed,
+                "the run was stopped by its owner's pause",
+            ),
+        ),
         RunEnd::Failed(_) => (
             budget,
             failed(
@@ -1100,6 +1107,16 @@ mod tests {
                     detail: String::from(
                         "the run was stopped: an agent in it tried to send a held secret"
                     ),
+                }
+            )
+        );
+        assert_eq!(
+            failure(RunEnd::Paused),
+            (
+                6,
+                ChildOutcome::Failed {
+                    failure: ChildFailure::CellFailed,
+                    detail: String::from("the run was stopped by its owner's pause"),
                 }
             )
         );

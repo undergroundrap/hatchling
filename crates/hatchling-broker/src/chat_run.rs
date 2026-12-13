@@ -89,6 +89,9 @@ pub const fn stopped_told(to: hatchling_scheduler::SentTo) -> &'static str {
 /// What the owner is told of a run they stopped, from the app (WO-051).
 pub const YOU_STOPPED: &str = "You stopped it.";
 
+/// What a run the owner's pause stopped is said to have come to (WO-070).
+pub const YOU_PAUSED: &str = "You paused Hatchling, so it stopped this run.";
+
 /// What the person is told when a chat run failed as `ending` says.
 ///
 /// In plain words, and what they can do about it, naming `model`, the
@@ -104,6 +107,7 @@ pub fn chat_failed(ending: Option<hatchling_scheduler::Ending>, model: Option<&s
         ),
         Some(hatchling_scheduler::Ending::Stopped(to)) => String::from(stopped_told(to)),
         Some(hatchling_scheduler::Ending::OwnerStopped) => String::from(YOU_STOPPED),
+        Some(hatchling_scheduler::Ending::Paused) => String::from(YOU_PAUSED),
         Some(hatchling_scheduler::Ending::Exited(code)) => match RunFailure::from_code(code) {
             Some(RunFailure::ModelUnavailable) => format!(
                 "Hatchling couldn't get an answer from its model{named}. Check that it is running and reachable; `sudo hatchling-broker doctor` tests it."
@@ -3419,6 +3423,15 @@ mod tests {
         assert!(
             unnamed.starts_with("The model's server refused"),
             "{unnamed}"
+        );
+    }
+
+    /// A run the owner's pause stopped is said to be the pause's (WO-070).
+    #[test]
+    fn a_run_the_pause_stopped_is_said_to_be_the_pauses() {
+        assert_eq!(
+            chat_failed(Some(hatchling_scheduler::Ending::Paused), Some("m")),
+            "You paused Hatchling, so it stopped this run."
         );
     }
 

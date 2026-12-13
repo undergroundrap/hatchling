@@ -317,3 +317,43 @@ fn missed_fires_are_counted_to_their_bound() {
     let (count, _) = crate::schedule_ops::missed_from(&every_minute, from, at(T0 + 120));
     assert_eq!(count, 3);
 }
+
+/// Pausing stops each run in flight that runs without the owner, of this
+/// store only, and each launched while paused as it's launched; a chat run
+/// the owner started runs on. Once the pause is lifted, a run launched
+/// runs (WO-070).
+#[test]
+fn pausing_stops_the_runs_without_the_owner_and_those_launched_until_resumed() {
+    use crate::held_check::HeldHit;
+    use crate::run_launcher::{Pausable, Stoppable};
+    let root = root("stops");
+    let elsewhere = self::root("stops-elsewhere");
+    let key = MasterKey::generate().unwrap();
+    let config = config(&root);
+    let (scheduled, chat, other) = (HeldHit::default(), HeldHit::default(), HeldHit::default());
+    let cell = |name: &str| format!("pause-{name}-{}", std::process::id());
+    let _scheduled = Pausable::new(&root, &cell("scheduled"), &scheduled);
+    let _chat = Stoppable::new(&cell("chat"), &chat);
+    let _other = Pausable::new(&elsewhere, &cell("other"), &other);
+    pause(&config, &key, at(T0), PausedBy::Owner).unwrap();
+    assert!(scheduled.paused(), "a run without the owner is stopped");
+    assert!(!chat.over(), "the owner's chat run runs on");
+    assert!(!other.over(), "another store's run runs on");
+    let late = HeldHit::default();
+    let launched = Pausable::new(&root, &cell("late"), &late);
+    assert!(late.paused(), "launched as the pause landed: stopped too");
+    drop(launched);
+    resume(&config, &key, at(T0 + 60)).unwrap();
+    let after = HeldHit::default();
+    let _after = Pausable::new(&root, &cell("after"), &after);
+    assert!(!after.over(), "resumed, a run launched runs");
+    // A resume with no pause on lifts the board's too.
+    pause(&config, &key, at(T0 + 120), PausedBy::Owner).unwrap();
+    assert!(after.paused());
+    write_json(&vault(&config.root, &key).unwrap(), PAUSE, &Kept::default()).unwrap();
+    resume(&config, &key, at(T0 + 180)).unwrap();
+    let last = HeldHit::default();
+    let _last = Pausable::new(&root, &cell("last"), &last);
+    assert!(!last.over());
+    let _ = std::fs::remove_dir_all(&root);
+}

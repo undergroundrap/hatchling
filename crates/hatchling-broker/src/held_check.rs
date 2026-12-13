@@ -157,6 +157,8 @@ struct Tree {
     to: Option<SentTo>,
     /// Whether its owner stopped it, from the app (WO-051).
     owner: bool,
+    /// Whether the owner's pause stopped it (WO-070).
+    paused: bool,
     /// The tree's cells, while their runs last and until a hit.
     cells: Vec<Held>,
 }
@@ -201,6 +203,17 @@ impl HeldHit {
         cells.iter().for_each(kill);
     }
 
+    /// Ends the run: the owner paused Hatchling while it ran (WO-070). As
+    /// for a hit, every cell held is killed before this returns.
+    pub fn pause(&self) {
+        let cells = {
+            let mut tree = self.tree();
+            tree.paused = true;
+            std::mem::take(&mut tree.cells)
+        };
+        cells.iter().for_each(kill);
+    }
+
     /// Where the hit was on its way to, once there's been one.
     #[must_use]
     pub fn seen(&self) -> Option<SentTo> {
@@ -213,12 +226,18 @@ impl HeldHit {
         self.tree().owner
     }
 
-    /// Whether the tree is over, on a hit or its owner's Stop: nothing it
-    /// sends after is read.
+    /// Whether the owner's pause stopped it ([`HeldHit::pause`]).
+    #[must_use]
+    pub fn paused(&self) -> bool {
+        self.tree().paused
+    }
+
+    /// Whether the tree is over, on a hit, its owner's Stop or their pause:
+    /// nothing it sends after is read.
     #[must_use]
     pub fn over(&self) -> bool {
         let tree = self.tree();
-        tree.to.is_some() || tree.owner
+        tree.to.is_some() || tree.owner || tree.paused
     }
 
     /// Holds `cell`, a cell of this tree, for a hit to kill: at once if
@@ -227,7 +246,7 @@ impl HeldHit {
         let weak = Arc::downgrade(cell);
         let cell: Held = weak;
         let mut tree = self.tree();
-        if tree.to.is_none() && !tree.owner {
+        if tree.to.is_none() && !tree.owner && !tree.paused {
             // A tree's runs come and go: what's left is what's alive.
             tree.cells.retain(|held| held.strong_count() > 0);
             tree.cells.push(cell);
@@ -489,6 +508,34 @@ mod tests {
         assert!(dies(&late), "a cell held after the Stop dies as it's held");
         assert_eq!(elsewhere.try_wait().unwrap(), None, "another tree runs on");
         assert!(!other.over());
+        let _ = elsewhere.terminate();
+        assert!(dies(&elsewhere));
+    }
+
+    /// The owner's pause kills each cell the tree holds, and one held
+    /// after it, as a Stop does; it's neither a hit nor a Stop (WO-070).
+    #[test]
+    fn a_pause_kills_each_cell_it_holds_and_is_neither_a_hit_nor_a_stop() {
+        let (hit, other) = (HeldHit::default(), HeldHit::default());
+        let (parent, child, elsewhere) = (lingering(), lingering(), lingering());
+        hit.hold(&parent);
+        let tree = hit.clone();
+        tree.hold(&child);
+        other.hold(&elsewhere);
+        assert!(!hit.over() && !hit.paused());
+        // Paused from another thread, as the owner's pause comes.
+        std::thread::spawn(move || tree.pause()).join().unwrap();
+        assert!(dies(&parent) && dies(&child), "the tree's cells are killed");
+        assert!(hit.over() && hit.paused(), "seen across the tree");
+        assert!(
+            hit.seen().is_none() && !hit.stopped(),
+            "neither a hit nor a Stop"
+        );
+        let late = lingering();
+        hit.hold(&late);
+        assert!(dies(&late), "a cell held after the pause dies as it's held");
+        assert!(!other.over() && !other.paused());
+        assert_eq!(elsewhere.try_wait().unwrap(), None, "another tree runs on");
         let _ = elsewhere.terminate();
         assert!(dies(&elsewhere));
     }
