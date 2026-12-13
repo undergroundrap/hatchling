@@ -152,7 +152,7 @@ export class LiveAdapter implements ProtocolAdapter {
         this.#usage = new LiveUsage(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`);
         this.usage = this.#usage;
         this.model = new LiveModel(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`);
-        this.setup = new LiveSetup(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`);
+        this.setup = new LiveSetup(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`, () => { void this.#schedules.refresh(); });
         this.#goals = new LiveGoals(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`);
         this.goals = this.#goals;
         this.#feed = new LiveFeed(this.#client, this.#schedules, () => this.#publish(), () => `live-command-${++this.#serial}`);

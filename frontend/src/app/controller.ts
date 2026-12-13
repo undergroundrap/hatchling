@@ -1,3 +1,4 @@
+import { pauseNote } from './pause-note.js';
 import { writeRouteHash } from './route-location.js';
 import { ContentLoading } from './content-loading.js';
 import { FrameDraw } from './frame-draw.js';
@@ -184,11 +185,10 @@ export class App implements AppContext {
         window.clearTimeout(this.pressTimer);
         this.pressTimer = window.setTimeout(this.frame.release, 1000);
     };
-    /** Back from a terminal or another tab, the chip and the checklist read what's changed. */
+    /** Back from a terminal or another tab, the chip, the checklist and the pause's note read what's changed. */
     private readonly onFocus = (): void => {
         void this.adapter.model?.refresh();
-        if (this.ui.route === 'setup')
-            void this.adapter.setup?.refresh();
+        void this.adapter.setup?.refresh();
     };
     render = (): void => {
         this.frame.cancel();
@@ -222,6 +222,12 @@ export class App implements AppContext {
                     this.ui.pageNavOpen = !this.ui.pageNavOpen;
                 this.render();
             }), h('span', {}, 'hatchling'), iconButton('settings', 'Open settings', () => this.openSettings())));
+        // Paused, every page says so, with the switch to resume (WO-070).
+        const paused = pauseNote(this);
+        if (paused !== null) {
+            main.classList.add('has-pause-notice');
+            main.append(paused);
+        }
         switch (this.ui.route) {
             case 'chat':
                 main.append(renderChat(this));
