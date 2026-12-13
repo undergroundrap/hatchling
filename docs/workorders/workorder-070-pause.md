@@ -1,0 +1,73 @@
+# WO-070: Pause: everything that runs without the owner, at once, and on its own when they've been away
+
+**Status:** IN-PROGRESS
+**Area:** `crates/hatchling-broker` (the pause, the dispatcher's schedules and follow-ups, the background clock's gate, Stop for runs in flight, the local API, the command line), `crates/hatchling-scheduler` (a schedule that must keep running), `crates/hatchling-core` (the pause's state, the owner's actions and settings on the wire), `frontend/` (the switch, the note on every page, what was paused), `docs/`
+**Issue:** [#673](https://github.com/undergroundrap/hatchling/issues/673)
+**Trust boundary:** yes
+
+## Problem
+
+Hatchling runs work the owner isn't watching: schedules they approved, follow-ups those runs set, the background loops (WO-054). An always-on agent should never keep spending, or acting, for someone who's stopped looking. Today the only way to stop it all is one schedule at a time, and nothing notices when the owner has been away for weeks.
+
+WO-054's background clock already takes a pause as an input and honors it before each run and each step, but nothing sets one: the broker passes "not paused".
+
+## Threat model
+
+| Threat | What stops it |
+|---|---|
+| A run, or text it read, lifts the pause | Only the owner lifts it: their app connection or the command line on the machine. No session op reads or writes it, so a run can't. |
+| Paused, something still runs and spends | The pause is checked where each kind starts: a schedule's fire, a follow-up, a background run, and before each background step. A run in flight that the owner didn't start is stopped, as Stop stops one (WO-051). A test starts each kind while paused. |
+| Resumed, everything missed fires at once | On resume, each schedule's next fire is worked out from now. What was missed is listed for the owner, never run. |
+| A run keeps Hatchling from noticing the owner is away | Only the owner's own actions count as being there: a message in the app's chat, an action through the app's connection, or the command line. A run's output, a channel's message or a schedule firing doesn't. |
+| The away pause stops something the owner needs | A schedule the owner marks *keeps running* (a backup, say) is never paused by being away; the owner's own pause still pauses it. The away pause is a setting: 14 days by default, the owner's number, or never. |
+| The owner doesn't know it's paused, or why | Paused, every page says so, since when and why (the owner's pause, or away since when), with the switch to resume. The next time the owner opens the app after an away pause, they're told what was paused and when. |
+| The pause is lost in a restart, and work starts again | It's kept as one sealed entry beside the background clock's, under the vault's key, and read before the dispatcher's first tick. One that can't be read is taken as paused, and said. |
+
+## Design
+
+- **The pause** is one sealed entry in the schedule store: paused or not, since when, and why (`owner` or `away`). Set by the owner's `pause`, lifted by their `resume`; the away pause sets it with `away`.
+- **What it holds back:** schedules' fires and the follow-ups they'd start, and the background clock (its gate's `paused`). Runs the owner starts in the chat aren't paused: they're the owner looking.
+- **What it stops:** a scheduled, follow-up or background run in flight, through Stop (WO-051), so its record says it was stopped and why.
+- **Resume:** each schedule's next fire is worked out from now, and the fires missed while paused are listed for the owner: which schedule, and when it would have fired. None of them runs.
+- **Away:** the broker keeps when the owner was last there (as above). Past the setting's days, it pauses with `away`, except schedules marked *keeps running*. The owner's next action in the app is told what was paused and since when; resuming is theirs.
+- **The command line:** `hatchling-broker pause`, `resume` and `paused`, for an owner at the machine, as other owner commands are.
+
+**On the wire, for the maintainer's approval:**
+- UI actions `pause` and `resume`, the owner's alone (refused on any other connection, as Stop is).
+- The pause's state on the setup reply: paused, since, why, and the missed fires to list.
+- The settings: the away days (a number, or never).
+- A schedule's `keeps_running` flag, set by the owner on a schedule they approved.
+
+**Slices:** (1) the pause and resume, what they hold back and stop, the command line; (2) the app's switch and the note on every page; (3) away, its setting and *keeps running*.
+
+**Approved by the maintainer, 2026-12-12,** as written here, the protocol changes above included.
+
+## Scope
+
+**In scope:** the above.
+
+**Not in scope:** pausing the owner's own chat; pausing a channel's incoming messages (they're answered by chat runs the owner's message starts); waking a sleeping machine.
+
+## Acceptance criteria
+
+- [ ] Paused, no schedule fires, no follow-up starts, no background run starts and none takes another step; a test tries each kind.
+- [ ] Pausing stops a scheduled, follow-up or background run in flight, and its record says it was stopped by the pause; a chat run the owner started isn't stopped.
+- [ ] Resumed, each schedule fires next from now, and the fires missed while paused are listed and none runs; a test pauses across several due times.
+- [ ] No session op lifts or reads the pause; a test sends every op while paused.
+- [ ] The pause survives a restart; one that can't be read is taken as paused.
+- [ ] After the setting's days with no action of the owner's, everything but *keeps running* schedules pauses, and the app says what was paused and since when; a run's or a channel's activity doesn't count as the owner's. Tests cover each.
+- [ ] Every page says when Hatchling is paused, since when and why, with the switch.
+- [ ] Each new guard fails its test when removed.
+
+## Gates
+
+See [TEMPLATE.md](TEMPLATE.md#gates). It changes the UI protocol (above), stated here for the maintainer's approval with the design.
+
+## Evidence
+
+Filled in at close.
+
+## Notes
+
+- **Placement (the maintainer, 2026-12-12):** v0.13, "Always on", from `Later`. WO-054's last criterion, the pause, is this work order's: WO-054 closes when it lands.
+- WO-054's clock already honors the pause in its tests (`the_pause_holds_every_loop_and_each_catches_up_once`); this builds what sets it.
