@@ -473,6 +473,25 @@ fn the_index_room_counts_what_a_run_is_told_of_descriptions_once() {
     assert!(choose(&entries, &[], first + told - 1, 0).index.is_empty());
 }
 
+/// A title's cut and the space it backs up to are counted in characters,
+/// not bytes: a space at the 15th character of text whose letters take two
+/// bytes each doesn't back it up, and one past the 20th does (#1182).
+#[test]
+fn a_title_is_cut_in_characters_whatever_their_bytes() {
+    let early = format!("{} {}", "é".repeat(15), "y".repeat(50));
+    assert_eq!(
+        title_of(&early),
+        format!("{} {}…", "é".repeat(15), "y".repeat(44))
+    );
+    let late = format!("{} {}", "é".repeat(30), "y".repeat(50));
+    assert_eq!(title_of(&late), format!("{}…", "é".repeat(30)));
+    let at_twenty = format!("{} {}", "語".repeat(20), "y".repeat(50));
+    assert_eq!(
+        title_of(&at_twenty),
+        format!("{} {}…", "語".repeat(20), "y".repeat(39))
+    );
+}
+
 /// A title ends at any line or paragraph separator, not only a line break.
 #[test]
 fn a_title_ends_at_any_line_separator() {

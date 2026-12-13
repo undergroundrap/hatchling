@@ -149,10 +149,12 @@ pub fn title_of(content: &str) -> String {
         return line.to_owned();
     }
     let cut: String = line.chars().take(MAX_TITLE_CHARS).collect();
+    // Backed up to the last space only when it's past the 20th character:
+    // counted in characters, as the cut is, not bytes (#1182).
     let words = cut
         .rfind(' ')
-        .filter(|at| *at > MAX_TITLE_CHARS / 3)
         .and_then(|at| cut.get(..at))
+        .filter(|words| words.chars().count() > MAX_TITLE_CHARS / 3)
         .unwrap_or(cut.as_str());
     format!("{}…", words.trim_end())
 }
