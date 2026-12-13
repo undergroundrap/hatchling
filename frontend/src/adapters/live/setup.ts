@@ -2,10 +2,25 @@
 // owner comes back from their terminal. Only the broker says; this app never
 // guesses, and what it reads is counts and a date, never a key.
 import type { LiveClient } from './client.js';
-import type { RoomDiskView as WireRoomDisk, SetupState as WireSetup } from './protocol/generated.js';
-import type { RoomDiskView, SetupChoice, SetupPort, SetupState, SetupView } from '../../session/setup.js';
+import type { ActionRefusal, MissedFire, RoomDiskView as WireRoomDisk, SetupState as WireSetup } from './protocol/generated.js';
+import type { MissedFireView, PauseOutcome, RoomDiskView, SetupChoice, SetupPort, SetupState, SetupView } from '../../session/setup.js';
 const REFUSED = 'Hatchling couldn’t say what’s set up. `hatchling-broker doctor`, run as root, checks everything.';
 const UNEXPECTED = 'Hatchling answered with something else.';
+/** Why a pause or resume was refused, in words. */
+const PAUSE_REFUSED: Readonly<Record<'pause' | 'resume', Readonly<Partial<Record<ActionRefusal, string>>>>> = {
+    pause: {
+        not_granted: 'Only you can pause Hatchling, from your own app or its command line.',
+        unavailable: 'Hatchling couldn’t pause: scheduling may be off, or its pause couldn’t be written. Its log says why: `journalctl -u hatchling`.',
+    },
+    resume: {
+        not_granted: 'Only you can resume Hatchling, from your own app or its command line.',
+        unavailable: 'Hatchling couldn’t resume, and it’s still paused, though some schedules may have moved on. Its log says why: `journalctl -u hatchling`.',
+    },
+};
+/** A schedule's missed fires, in the app's words. */
+function missedOf(fire: MissedFire): MissedFireView {
+    return { scheduleId: fire.schedule_id, first: fire.first, count: fire.count, once: fire.once ?? false };
+}
 function storageKey(choice: SetupChoice): string {
     return `hatchling.setup.${choice}`;
 }
@@ -34,6 +49,7 @@ export function setupOf(setup: WireSetup): SetupView {
         processLimitsOnly: setup.process_limits_only ?? false,
         keepRunning: setup.keep_running ?? null,
         stopped: setup.stopped ? { from: setup.stopped.from, to: setup.stopped.to } : null,
+        paused: setup.paused ? { since: setup.paused.since ?? null, by: setup.paused.by } : null,
     };
 }
 export class LiveSetup implements SetupPort {
@@ -64,6 +80,29 @@ export class LiveSetup implements SetupPort {
         else
             this.#state = { kind: 'failed', detail: reply.result.result === 'refused' ? REFUSED : UNEXPECTED };
         this.#changed();
+    }
+    pause(): Promise<PauseOutcome> {
+        return this.#pausing('pause');
+    }
+    resume(): Promise<PauseOutcome> {
+        return this.#pausing('resume');
+    }
+    /** Asks the broker to `pause` or `resume`, then reads what's set up again, whatever came of it. */
+    async #pausing(asked: 'pause' | 'resume'): Promise<PauseOutcome> {
+        const reply = await this.#client.request(this.#nextId(), { action: asked });
+        let outcome: PauseOutcome;
+        if (reply.kind !== 'answered')
+            outcome = { kind: 'failed', detail: reply.detail };
+        else if (reply.result.result === 'paused' && asked === 'pause')
+            outcome = { kind: 'paused' };
+        else if (reply.result.result === 'resumed' && asked === 'resume')
+            outcome = { kind: 'resumed', missed: reply.result.missed.map(missedOf) };
+        else if (reply.result.result === 'refused')
+            outcome = { kind: 'failed', detail: PAUSE_REFUSED[asked][reply.result.reason] ?? UNEXPECTED };
+        else
+            outcome = { kind: 'failed', detail: UNEXPECTED };
+        await this.refresh();
+        return outcome;
     }
     /** Whether `choice` was made, here or in an earlier visit in this browser. */
     remembers(choice: SetupChoice): boolean {

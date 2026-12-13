@@ -138,6 +138,16 @@ test('summary and per-step artifact references resolve to local downloadable evi
     }
     assert.match(state.artifacts.find((item) => item.id === 'dynamic-loader').content, /illustrat|scripted/i);
 });
+test('paused, the agent is said to be paused, why, and its owner\'s own chat work first (WO-070)', () => {
+    const state = createFixtures();
+    const paused = agentStatus(state, undefined, [], { since: 7, by: 'owner' });
+    assert.deepEqual([paused.label, paused.kind, paused.icon], ['Paused', 'paused', 'pause']);
+    assert.equal(paused.detail, 'Nothing runs without you until you resume.');
+    assert.match(agentStatus(state, undefined, [], { since: 7, by: 'away' }).detail, /while you were away/u);
+    startCi(state);
+    assert.equal(agentStatus(state, undefined, [], { since: 7, by: 'owner' }).label, 'Fixing CI', 'the chat\'s own run is said first');
+    assert.equal(agentStatus(createFixtures(), undefined, [], null).label, 'Connected');
+});
 test('agent status is Connected only at rest and uses concrete live status titles', () => {
     const state = createFixtures();
     assert.equal(agentStatus(state).label, 'Connected');

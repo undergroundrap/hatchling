@@ -1,6 +1,7 @@
 import type { TaskApproval } from '../../session/task-approvals.js';
 import type { ConnectionState } from '../../session/chat-session.js';
 import type { AppState, DeepReadonly, IconName } from '../../protocol/models.js';
+import type { PauseView } from '../../session/setup.js';
 export interface AgentStatus {
     label: string;
     detail: string;
@@ -9,7 +10,7 @@ export interface AgentStatus {
     threadId: string | null;
 }
 /** Status is derived from active adapter work, never a cosmetic clock or random rotating phrase. */
-export function agentStatus(state: DeepReadonly<AppState>, connection?: ConnectionState, approvals: readonly TaskApproval[] = []): AgentStatus {
+export function agentStatus(state: DeepReadonly<AppState>, connection?: ConnectionState, approvals: readonly TaskApproval[] = [], paused: PauseView | null = null): AgentStatus {
     if (connection && connection.kind !== 'ready') {
         const labels = { offline: 'Offline', reconnecting: 'Reconnecting', restarting: 'Workspace restarting', unavailable: 'Service unavailable', 'sign-in-required': 'Session needs attention', locked: 'Locked' };
         return { label: labels[connection.kind], detail: connection.detail, kind: 'waiting', icon: ['reconnecting', 'restarting'].includes(connection.kind) ? 'refresh' : 'warning', threadId: null };
@@ -18,6 +19,9 @@ export function agentStatus(state: DeepReadonly<AppState>, connection?: Connecti
     if (approval)
         return { label: 'Waiting for approval', detail: approval.description, kind: 'waiting', icon: 'shield', threadId: approval.threadId };
     const active = state.threads.find((thread) => thread.state === 'running');
+    // The owner's pause (WO-070): their own chat still runs, and says so first.
+    if (paused !== null && !active)
+        return { label: 'Paused', detail: paused.by === 'away' ? 'Paused while you were away. Nothing runs without you until you resume.' : 'Nothing runs without you until you resume.', kind: 'paused', icon: 'pause', threadId: null };
     if (state.turn === 'interrupted')
         return { label: 'Work is paused', detail: 'Resume the saved activity when ready.', kind: 'paused', icon: 'pause', threadId: state.threads.find((thread) => thread.state === 'interrupted')?.id ?? null };
     if (state.turn === 'stalled')

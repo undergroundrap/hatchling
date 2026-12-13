@@ -1,0 +1,150 @@
+// The owner's pause in the app (WO-070), over a fake DOM and setup port:
+// every page's note says Hatchling is paused, since when and why, with the
+// switch to resume; Settings' switch pauses and resumes; what was due while
+// paused is said once the owner resumes, none of it run.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+class FakeNode {
+    childNodes = [];
+    append(...nodes) { this.childNodes.push(...nodes); }
+}
+class FakeText extends FakeNode {
+    constructor(data) { super(); this.data = data; }
+}
+class FakeElement extends FakeNode {
+    attributes = new Map();
+    listeners = new Map();
+    classList = { toggle() { } };
+    constructor(tag) { super(); this.tagName = tag; }
+    setAttribute(name, value) { this.attributes.set(name, value); }
+    getAttribute(name) { return this.attributes.get(name) ?? null; }
+    addEventListener(name, handler) { this.listeners.set(name, handler); }
+    fire(name) { return this.listeners.get(name)?.({ preventDefault() { } }); }
+}
+globalThis.Node = FakeNode;
+globalThis.document = { createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), querySelectorAll: () => [], activeElement: null, body: null, getElementById: () => null };
+const { pauseNote, pauseOf, pauseSwitch, pauseHatchling, resumeHatchling } = await import('../../dist/app/app/pause-note.js');
+/** All the text under `node`. */
+function text(node) {
+    return node instanceof FakeText ? node.data : node.childNodes.map(text).join('');
+}
+/** Every element under `node` with `tag`. */
+function all(node, tag) {
+    const found = node.tagName === tag ? [node] : [];
+    return found.concat(...node.childNodes.filter(child => child instanceof FakeElement).map(child => all(child, tag)));
+}
+const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+/** A setup port that answers as told, and what it was asked. */
+function port(paused, outcomes = {}) {
+    const asked = [];
+    let state = { kind: 'read', setup: { paused } };
+    return {
+        asked,
+        set(next) { state = next; },
+        current: () => state,
+        pause: async () => { asked.push('pause'); return outcomes.pause ?? { kind: 'paused' }; },
+        resume: async () => { asked.push('resume'); return outcomes.resume ?? { kind: 'resumed', missed: [] }; },
+    };
+}
+function context(setup, jobs = []) {
+    const opened = [];
+    let renders = 0;
+    const state = { jobs };
+    return {
+        setup, state, opened, renders: () => renders,
+        dialogs: { open: (title, body) => { opened.push({ title, said: text(body) }); } },
+        render: () => { renders += 1; },
+    };
+}
+test('no note while Hatchling isn\'t paused, before it\'s been read, or with nothing to read it from', () => {
+    assert.equal(pauseNote(context(port(null))), null);
+    const unread = port(null);
+    unread.set({ kind: 'unread' });
+    assert.equal(pauseNote(context(unread)), null);
+    assert.equal(pauseOf(context(unread)), null);
+    assert.equal(pauseNote(context(undefined)), null);
+});
+test('paused, every page\'s note says so, why, and resumes from its button', async () => {
+    const setup = port({ since: null, by: 'unreadable' });
+    const ctx = context(setup);
+    const note = pauseNote(ctx);
+    assert.equal(note.getAttribute('role'), 'status');
+    assert.match(text(note), /^Hatchling is paused.*Its pause couldn’t be read.*Your chat still answers\./u);
+    const [resume] = all(note, 'button');
+    assert.equal(text(resume), 'Resume');
+    resume.fire('click');
+    await settle();
+    assert.deepEqual(setup.asked, ['resume']);
+    assert.deepEqual(ctx.opened, [{ title: 'Hatchling is running again', said: 'Nothing was due while Hatchling was paused.' }]);
+    assert.equal(ctx.renders(), 1);
+});
+test('what was due while paused is named as the owner knew it, before the resume removes a one-shot', async () => {
+    const missed = [{ scheduleId: 'sch-1', first: 60, count: 2, once: false }, { scheduleId: 'sch-2', first: 60, count: 1, once: true }, { scheduleId: 'sch-3', first: 60, count: 1, once: false }];
+    const setup = port({ since: 60, by: 'owner' }, { resume: { kind: 'resumed', missed } });
+    const jobs = [{ id: 'sch-1', title: 'tidy the inbox' }, { id: 'sch-2', title: 'Scheduled work (its task isn’t shown: you didn’t write it here)' }];
+    const ctx = context(setup, jobs);
+    const resuming = resumeHatchling(ctx);
+    jobs.length = 0;
+    await resuming;
+    const [said] = ctx.opened;
+    assert.match(said.said, /“tidy the inbox” missed 2 runs, from .*\. Scheduled work missed its one run, from .*\. Scheduled work missed a run, from /u);
+});
+test('a pause or resume that didn\'t take is said; one that did says nothing more', async () => {
+    const failing = port(null, { pause: { kind: 'failed', detail: 'Only you can pause Hatchling.' }, resume: { kind: 'failed', detail: 'Still paused.' } });
+    const ctx = context(failing);
+    await pauseHatchling(ctx);
+    await resumeHatchling(ctx);
+    assert.deepEqual(ctx.opened, [{ title: 'Hatchling isn’t paused', said: 'Only you can pause Hatchling.' }, { title: 'Hatchling is still paused', said: 'Still paused.' }]);
+    const quiet = context(port(null));
+    await pauseHatchling(quiet);
+    assert.deepEqual(quiet.opened, []);
+    assert.equal(quiet.renders(), 1);
+    const none = context(undefined);
+    await pauseHatchling(none);
+    await resumeHatchling(none);
+    assert.equal(none.renders(), 0, 'nothing to ask');
+});
+test('Settings\' switch shows the pause as read, pauses and resumes, and waits until it\'s read', async () => {
+    const setup = port(null);
+    const ctx = context(setup);
+    let refreshed = 0;
+    const off = pauseSwitch(ctx, () => { refreshed += 1; });
+    assert.match(text(off), /^PausePause everything that runs without you/u);
+    const [input] = all(off, 'input');
+    assert.equal(input.getAttribute('checked'), null);
+    input.checked = true;
+    input.fire('change');
+    await settle();
+    assert.deepEqual(setup.asked, ['pause']);
+    assert.equal(refreshed, 1);
+    setup.set({ kind: 'read', setup: { paused: { since: 60, by: 'owner' } } });
+    const [on] = all(pauseSwitch(ctx, () => { refreshed += 1; }), 'input');
+    assert.equal(on.getAttribute('checked'), '');
+    on.checked = false;
+    on.fire('change');
+    await settle();
+    assert.deepEqual(setup.asked, ['pause', 'resume']);
+    assert.equal(refreshed, 2);
+    setup.set({ kind: 'unread' });
+    const reading = pauseSwitch(ctx, () => undefined);
+    assert.equal(all(reading, 'input').length, 0);
+    assert.match(text(reading), /Reading whether Hatchling is paused/u);
+    assert.match(text(pauseSwitch(context(undefined), () => undefined)), /Reading whether Hatchling is paused/u);
+});
+test('when what\'s set up can\'t be read, Settings says so and still pauses and resumes', async () => {
+    const setup = port(null);
+    setup.set({ kind: 'failed', detail: 'Hatchling couldn’t say what’s set up.' });
+    const ctx = context(setup);
+    let refreshed = 0;
+    const failed = pauseSwitch(ctx, () => { refreshed += 1; });
+    assert.equal(all(failed, 'input').length, 0, 'no switch shows a state it couldn\'t read');
+    assert.match(text(failed), /Hatchling couldn’t say whether it’s paused.*Hatchling couldn’t say what’s set up\. Schedules, follow-ups/u);
+    const [pause, resume] = all(failed, 'button');
+    assert.deepEqual([text(pause), text(resume)], ['Pause', 'Resume']);
+    pause.fire('click');
+    await settle();
+    resume.fire('click');
+    await settle();
+    assert.deepEqual(setup.asked, ['pause', 'resume']);
+    assert.equal(refreshed, 2);
+});

@@ -2,6 +2,7 @@ import { profileReturn, profileVisibility } from './profile-motion.js';
 import type { AppContext } from '../../app/context.js';
 import { h } from '../../components/dom.js';
 import { agentStatus } from './agent-status.js';
+import { pauseOf } from '../../app/pause-note.js';
 let flight: Animation | null = null;
 let ghost: HTMLElement | null = null;
 /** Local view transition; neither pausing the agent nor altering its work. */
@@ -62,7 +63,7 @@ export function setContextOpen(ctx: AppContext, open: boolean): void {
 }
 export function avatarSource(ctx: AppContext): string { return ctx.state.settings.avatar || './media/hatchling-avatar.png'; }
 export function floatingAgent(ctx: AppContext): HTMLElement {
-    const status = agentStatus(ctx.state, ctx.delivery.connection, ctx.approvals.pending());
+    const status = agentStatus(ctx.state, ctx.delivery.connection, ctx.approvals.pending(), pauseOf(ctx));
     const control = h('button', { type: 'button', class: `floating-agent-toggle ${status.kind}`, 'aria-label': 'Show agent status', 'aria-expanded': 'false', 'aria-description': status.label, 'data-tooltip': `${ctx.state.settings.name}
 ${status.label}` }, h('img', { src: ctx.state.settings.avatar || './media/rail-avatar.png', alt: '', width: 54, height: 54 }));
     control.addEventListener('click', () => {

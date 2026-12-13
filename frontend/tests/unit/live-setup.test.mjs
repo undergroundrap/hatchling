@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { LiveSetup, roomDiskOf, setupOf } from '../../dist/app/adapters/live/setup.js';
-import { ago, setupFinished, setupProgress, setupReminder, setupSteps, STEP_STATUS, STOP_SAID_FOR, stoppedNote } from '../../dist/app/session/setup.js';
+import { ago, missedNote, MISSED_COUNTED, pausedNote, setupFinished, setupProgress, setupReminder, setupSteps, STEP_STATUS, STOP_SAID_FOR, stoppedNote } from '../../dist/app/session/setup.js';
 const NOW = 2000000000;
 const DAY = 86400;
 const model = { endpoint: 'http://127.0.0.1:11434/v1', configured: 'qwen3.5:9b', chosen: null, available: null, window: null, size: null, onCpu: null, other: null, switched: false };
@@ -129,8 +129,8 @@ function live() {
 }
 const settle = () => new Promise(resolve => setTimeout(resolve, 0));
 test('the broker\'s word, in the app\'s', () => {
-    assert.deepEqual(setupOf(wire), { tier: 'hardware_key', keys: 1, codes: 9, codesUnconfirmed: false, lastBackup: null, windowsSetup: false, roomDisk: null, processLimitsOnly: false, keepRunning: null, stopped: null });
-    assert.deepEqual(setupOf({ vault: { ...wire.vault, codes_unconfirmed: true }, last_backup: 7, windows_setup: true }), { tier: 'hardware_key', keys: 1, codes: 9, codesUnconfirmed: true, lastBackup: 7, windowsSetup: true, roomDisk: null, processLimitsOnly: false, keepRunning: null, stopped: null });
+    assert.deepEqual(setupOf(wire), { tier: 'hardware_key', keys: 1, codes: 9, codesUnconfirmed: false, lastBackup: null, windowsSetup: false, roomDisk: null, processLimitsOnly: false, keepRunning: null, stopped: null, paused: null });
+    assert.deepEqual(setupOf({ vault: { ...wire.vault, codes_unconfirmed: true }, last_backup: 7, windows_setup: true }), { tier: 'hardware_key', keys: 1, codes: 9, codesUnconfirmed: true, lastBackup: 7, windowsSetup: true, roomDisk: null, processLimitsOnly: false, keepRunning: null, stopped: null, paused: null });
     assert.equal(setupOf({ ...wire, process_limits_only: true }).processLimitsOnly, true, 'rooms held by process limits alone are said');
     const kept = setupOf({ ...wire, keep_running: false, stopped: { from: 10, to: 70 } });
     assert.equal(kept.keepRunning, false, 'keeping Hatchling running is said as Windows said it');
@@ -229,4 +229,46 @@ test('a stop is said for a week after it ended, and not after', () => {
     assert.equal(stoppedNote({ from: 0, to: NOW - STOP_SAID_FOR - 1 }, NOW, when), null);
     assert.equal(stoppedNote(null, NOW, when), null);
     assert.match(stoppedNote(stopped, NOW), /^Hatchling wasn’t running from .+ to .+, so/, 'the browser says the moments');
+});
+test('the owner\'s pause, in the app\'s words: since when and why, and none when it isn\'t paused (WO-070)', () => {
+    assert.equal(setupOf(wire).paused, null);
+    assert.deepEqual(setupOf({ ...wire, paused: { since: 70, by: 'owner' } }).paused, { since: 70, by: 'owner' });
+    assert.deepEqual(setupOf({ ...wire, paused: { by: 'unreadable' } }).paused, { since: null, by: 'unreadable' });
+    const when = seconds => `T${seconds}`;
+    assert.equal(pausedNote(null, when), null);
+    assert.deepEqual(pausedNote({ since: 70, by: 'owner' }, when), { title: 'Hatchling is paused', note: 'You paused it on T70. Schedules, follow-ups and background work wait until you resume. Your chat still answers.' });
+    assert.match(pausedNote({ since: 70, by: 'away' }, when).note, /^It paused itself on T70, as you’d been away\./u);
+    assert.match(pausedNote({ since: null, by: 'unreadable' }, when).note, /^Its pause couldn’t be read, so it holds back as though paused\./u);
+});
+test('what was due while paused is said once the owner resumes, none of it run (WO-070)', () => {
+    const when = seconds => `T${seconds}`;
+    const name = id => (id === 'sch-1' ? '“tidy the inbox”' : 'Scheduled work');
+    assert.equal(missedNote([], name, when), 'Nothing was due while Hatchling was paused.');
+    const said = missedNote([
+        { scheduleId: 'sch-1', first: 60, count: 3, once: false },
+        { scheduleId: 'sch-2', first: 90, count: 1, once: true },
+        { scheduleId: 'sch-3', first: 120, count: 1, once: false },
+        { scheduleId: 'sch-4', first: 150, count: MISSED_COUNTED, once: false },
+    ], name, when);
+    assert.equal(said, 'None of what was due while Hatchling was paused ran. “tidy the inbox” missed 3 runs, from T60. Scheduled work missed its one run, from T90. Scheduled work missed a run, from T120. Scheduled work missed 1000 or more runs, from T150. Each schedule runs next from now.');
+});
+test('pausing and resuming ask the broker, say what came of it, and read what\'s set up again (WO-070)', async () => {
+    const { client, port, changes } = live();
+    const setup = paused => answered({ result: 'setup', setup: { ...wire, paused } });
+    client.replies.push(answered({ result: 'paused', pause: { since: 70, by: 'owner' } }), setup({ since: 70, by: 'owner' }));
+    assert.deepEqual(await port.pause(), { kind: 'paused' });
+    assert.deepEqual(client.asked.map(asked => asked.action), [{ action: 'pause' }, { action: 'read_setup' }]);
+    assert.deepEqual(port.current().setup.paused, { since: 70, by: 'owner' });
+    client.replies.push(answered({ result: 'resumed', missed: [{ schedule_id: 'sch-1', first: 60, count: 2 }, { schedule_id: 'sch-2', first: 90, count: 1, once: true }] }), setup(null));
+    assert.deepEqual(await port.resume(), { kind: 'resumed', missed: [{ scheduleId: 'sch-1', first: 60, count: 2, once: false }, { scheduleId: 'sch-2', first: 90, count: 1, once: true }] });
+    assert.equal(port.current().setup.paused, null);
+    assert.equal(changes(), 2);
+    client.replies.push(answered({ result: 'refused', reason: 'not_granted' }), setup(null));
+    assert.match((await port.pause()).detail, /^Only you can pause Hatchling/u);
+    client.replies.push(answered({ result: 'refused', reason: 'unavailable' }), setup({ since: 70, by: 'owner' }));
+    assert.match((await port.resume()).detail, /still paused, though some schedules may have moved on/u);
+    client.replies.push(answered({ result: 'resumed', missed: [] }), setup(null));
+    assert.deepEqual(await port.pause(), { kind: 'failed', detail: 'Hatchling answered with something else.' }, 'a resume answered to a pause');
+    client.replies.push({ kind: 'unsent', detail: 'Not connected.' }, { kind: 'unsent', detail: 'Not connected.' });
+    assert.deepEqual(await port.resume(), { kind: 'failed', detail: 'Not connected.' });
 });

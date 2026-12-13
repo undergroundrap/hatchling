@@ -1,3 +1,4 @@
+import { pauseNote } from './pause-note.js';
 import { writeRouteHash } from './route-location.js';
 import { ContentLoading } from './content-loading.js';
 import { FrameDraw } from './frame-draw.js';
@@ -222,6 +223,12 @@ export class App implements AppContext {
                     this.ui.pageNavOpen = !this.ui.pageNavOpen;
                 this.render();
             }), h('span', {}, 'hatchling'), iconButton('settings', 'Open settings', () => this.openSettings())));
+        // Paused, every page says so, with the switch to resume (WO-070).
+        const paused = pauseNote(this);
+        if (paused !== null) {
+            main.classList.add('has-pause-notice');
+            main.append(paused);
+        }
         switch (this.ui.route) {
             case 'chat':
                 main.append(renderChat(this));

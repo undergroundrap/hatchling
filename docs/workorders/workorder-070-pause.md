@@ -56,7 +56,7 @@ WO-054's background clock already takes a pause as an input and honors it before
 - [ ] No session op lifts or reads the pause; a test sends every op while paused.
 - [ ] The pause survives a restart; one that can't be read is taken as paused.
 - [ ] After the setting's days with no action of the owner's, everything but *keeps running* schedules pauses, and the app says what was paused and since when; a run's or a channel's activity doesn't count as the owner's. Tests cover each.
-- [ ] Every page says when Hatchling is paused, since when and why, with the switch.
+- [x] Every page says when Hatchling is paused, since when and why, with the switch. (Slice 2; the away pause's wording is tested with it, and set by slice 3.)
 - [ ] Each new guard fails its test when removed.
 
 ## Gates
@@ -90,3 +90,8 @@ Filled in at close.
   - A chat run the owner started isn't on the board, and runs on.
   - A claim left unsettled across a pause is the pause's even if the owner resumed before the next tick: the dispatcher is told how many times the owner has paused, and each unsettled claim remembers the count it was made under. The board is lifted before the resume is written, so a tick that reads the pause lifted never launches a run the board would stop.
   - From the slice's review, left as they are: a run launched as the pause lands starts its cell and is killed at once, rather than being refused before its cell starts (no escape, a cell start spent); the board stops every run without the owner whatever stopped it, so the away pause (slice 3) must pass why it paused and spare *keeps running* schedules; a background loop's run is recorded as stopped, not as stopped by the pause, and is stopped at the clock's next tick, within a minute; a run that ended but wasn't yet taken when the pause lands is taken as stopped by it, as with Stop (WO-051).
+- **Slice 2 (the app's switch and the note on every page):**
+  - The pause is read from the setup reply (`paused`, since when and why), which the app reads as the connection opens and after each pause or resume. While paused, every page shows a note above its content, with Resume; the agent's status says Paused, and why when it's the away pause, unless the owner's own chat is running, which is said first. **Settings › General › Pause** is the switch.
+  - The missed fires are shown from the `resume` answer, once, as the owner resumes in the app: each schedule by its task when the owner wrote it ("Scheduled work" otherwise), how many runs it missed (to 1000, said as "1000 or more"), from when, and that none of them ran. Names are taken before the resume, as a one-shot that missed its fire is removed by it. The setup reply doesn't carry them: a resume from the command line lists them there, and the app doesn't list them again. Keeping them for the app after a resume elsewhere would be a protocol change, for the maintainer.
+  - The setup reply is refused when the vault keeper can't say who opens the vault. Then the app shows no note, and Settings says it couldn't read whether Hatchling is paused, with Pause and Resume buttons, which don't need the keeper. The pause itself holds either way. A read of the pause of its own, for the app and `hatchling-broker paused`, would be a protocol change, for the maintainer.
+  - The sample workspace has no broker, so no pause: the switch and the note are the connected app's.

@@ -3,6 +3,7 @@ import type { Theme, IconName, InterfaceSize } from '../../protocol/models.js';
 import { h } from '../../components/dom.js';
 import { icon } from '../../components/icons.js';
 import { button, selectField } from '../../components/ui.js';
+import { pauseSwitch } from '../../app/pause-note.js';
 import { accents } from './appearance.js';
 import { editIdentity } from '../context/identity.js';
 import { liveUsage } from './usage.js';
@@ -31,7 +32,7 @@ export function generalTab(ctx: AppContext, refresh: () => void): HTMLElement {
     }, { variant: 'link', className: 'upgrade-link' })));
     // Connected to Hatchling, what the model really used, as the broker counted
     // it: never a sample quota shown as though it were the owner's.
-    root.append(...(ctx.state.mode === 'live' ? [liveModel(ctx, refresh), liveMemoryMode(ctx, refresh), ...liveSetup(ctx), liveUsage(ctx, refresh)] : [account, sampleUsage()]));
+    root.append(...(ctx.state.mode === 'live' ? [liveModel(ctx, refresh), liveMemoryMode(ctx, refresh), pauseSwitch(ctx, refresh), ...liveSetup(ctx), liveUsage(ctx, refresh)] : [account, sampleUsage()]));
     const language = h('button', { class: 'settings-group general-language', type: 'button' }, h('span', {}, 'Language'), icon('chevron', 15));
     language.addEventListener('click', () => {
         const choices = selectField('Language', 'language', [{ value: 'English', label: 'English' }], 'English');

@@ -43,7 +43,33 @@ export interface SetupView {
     readonly keepRunning: boolean | null;
     /** The latest stretch Hatchling wasn't running: none when there's been none. */
     readonly stopped: StoppedView | null;
+    /** The owner's pause (WO-070): none when Hatchling isn't paused. */
+    readonly paused: PauseView | null;
 }
+/** Why Hatchling is paused: the owner paused it, it paused itself as they'd been away, or its pause couldn't be read. */
+export type PausedBy = 'owner' | 'away' | 'unreadable';
+/** The owner's pause, as the broker said: since when, in Unix seconds (none when it couldn't be read), and why. */
+export interface PauseView {
+    readonly since: number | null;
+    readonly by: PausedBy;
+}
+/** A schedule's fires missed while Hatchling was paused, none of them run: from when, how many, and whether it fired only once. */
+export interface MissedFireView {
+    readonly scheduleId: string;
+    readonly first: number;
+    readonly count: number;
+    readonly once: boolean;
+}
+/** What pausing or resuming came to. */
+export type PauseOutcome = {
+    readonly kind: 'paused';
+} | {
+    readonly kind: 'resumed';
+    readonly missed: readonly MissedFireView[];
+} | {
+    readonly kind: 'failed';
+    readonly detail: string;
+};
 /** A stretch Hatchling wasn't running, stopped or with the machine asleep, in Unix seconds. */
 export interface StoppedView {
     readonly from: number;
@@ -64,6 +90,10 @@ export type SetupChoice = 'closed' | 'no-key';
 export interface SetupPort {
     current(): SetupState;
     refresh(): Promise<void>;
+    /** Pauses everything that runs without the owner (WO-070), then reads what's set up again. */
+    pause(): Promise<PauseOutcome>;
+    /** Lifts the pause, then reads what's set up again. */
+    resume(): Promise<PauseOutcome>;
     remembers(choice: SetupChoice): boolean;
     remember(choice: SetupChoice): void;
 }
@@ -148,6 +178,32 @@ export function stoppedNote(stopped: StoppedView | null, now: number, when: (sec
         return null;
     return `Hatchling wasn’t running from ${when(stopped.from)} to ${when(stopped.to)}, so anything scheduled for then didn’t run on time.`;
 }
+/** What every page says while Hatchling is paused (WO-070): none while it isn't. */
+export function pausedNote(paused: PauseView | null, when: (seconds: number) => string = whenSaid): {
+    readonly title: string;
+    readonly note: string;
+} | null {
+    if (paused === null)
+        return null;
+    const since = paused.since === null ? '' : ` on ${when(paused.since)}`;
+    const why = paused.by === 'owner' ? `You paused it${since}.` : paused.by === 'away' ? `It paused itself${since}, as you’d been away.` : 'Its pause couldn’t be read, so it holds back as though paused.';
+    return { title: 'Hatchling is paused', note: `${why} Schedules, follow-ups and background work wait until you resume. Your chat still answers.` };
+}
+/** What the owner is told once they resume: each schedule's fires missed while paused, by `name`, none of them run. */
+export function missedNote(missed: readonly MissedFireView[], name: (scheduleId: string) => string, when: (seconds: number) => string = whenSaid): string {
+    if (missed.length === 0)
+        return 'Nothing was due while Hatchling was paused.';
+    const runs = (fire: MissedFireView): string => {
+        if (fire.once)
+            return 'its one run';
+        const many = fire.count >= MISSED_COUNTED ? `${fire.count} or more runs` : `${fire.count} runs`;
+        return fire.count === 1 ? 'a run' : many;
+    };
+    const each = missed.map(fire => `${name(fire.scheduleId)} missed ${runs(fire)}, from ${when(fire.first)}`);
+    return `None of what was due while Hatchling was paused ran. ${each.join('. ')}. Each schedule runs next from now.`;
+}
+/** The most missed fires the broker counts for one schedule. */
+export const MISSED_COUNTED = 1000;
 /** Where each step is on a Windows install: the Start menu, with no command to type. */
 const START_MENU: Readonly<Partial<Record<SetupStep['id'], string>>> = {
     vault: 'Open the Start menu and type Protect your vault.',
