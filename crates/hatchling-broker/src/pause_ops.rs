@@ -1,0 +1,183 @@
+//! The owner's pause (WO-070): nothing that runs without them starts.
+//!
+//! No schedule fires, no follow-up starts, and no background loop runs or
+//! takes another step. Their own chat still answers: that's the owner
+//! looking.
+//!
+//! The pause is one sealed entry in the schedule store, beside the
+//! background clock's, under that store's key: a schedule op can't name
+//! it, and no session op reads or writes it. Only the owner's own
+//! connection, the app's or the command line's, sets or lifts it.
+//!
+//! It's read before each tick. One that can't be read is taken as paused,
+//! and said as such: Hatchling can't tell that it isn't.
+
+use std::sync::{Mutex, PoisonError};
+
+use hatchling_core::ui::{MissedFire, PauseView, PausedBy};
+use hatchling_scheduler::Timestamp;
+use hatchling_vault::{OpensStores, SealedVault};
+use serde::{Deserialize, Serialize};
+
+use crate::schedule_ops::{SealedScheduleStore, read_json, write_json};
+use crate::{Error, SchedulerConfig};
+
+/// The pause's entry in the schedule store.
+const PAUSE: &str = "pause-state";
+
+/// One change to the pause at a time, within this broker.
+static UPDATE: Mutex<()> = Mutex::new(());
+
+/// The pause as it's kept: none when Hatchling isn't paused.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Kept {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    paused: Option<Pause>,
+}
+
+/// A pause that's on: since when, in Unix seconds, and why.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct Pause {
+    since: u64,
+    by: PausedBy,
+}
+
+impl Pause {
+    const fn view(self) -> PauseView {
+        PauseView {
+            since: Some(self.since),
+            by: self.by,
+        }
+    }
+}
+
+/// The pause's entry is read from, and written to, the store at `root`.
+fn vault<'k>(
+    root: &'k std::path::Path,
+    key: &'k dyn OpensStores,
+) -> Result<SealedVault<'k>, Error> {
+    SealedVault::open_in(root, key, hatchling_vault::Store::SCHEDULES)
+        .map_err(|source| Error::Vault { source })
+}
+
+/// The pause as it's kept, or why it can't be read.
+fn read(scheduler: &SchedulerConfig, key: &dyn OpensStores) -> Result<Kept, Error> {
+    Ok(read_json(&vault(&scheduler.root, key)?, PAUSE)?.unwrap_or_default())
+}
+
+/// Whether Hatchling is paused, since when and why.
+///
+/// None when it isn't, or when the broker has no schedule store, so
+/// nothing runs without the owner anyway. A pause that can't be read is
+/// one: Hatchling can't tell that it isn't paused.
+#[must_use]
+pub fn pause_here(scheduler: &SchedulerConfig, key: &dyn OpensStores) -> Option<PauseView> {
+    if !scheduler.enabled() {
+        return None;
+    }
+    match read(scheduler, key) {
+        Ok(kept) => kept.paused.map(Pause::view),
+        Err(error) => {
+            tracing::warn!(%error, "the pause can't be read: Hatchling holds back as though paused");
+            Some(PauseView {
+                since: None,
+                by: PausedBy::Unreadable,
+            })
+        }
+    }
+}
+
+/// Whether nothing that runs without the owner may start now.
+#[must_use]
+pub fn held(scheduler: &SchedulerConfig, key: &dyn OpensStores) -> bool {
+    pause_here(scheduler, key).is_some()
+}
+
+/// Pauses Hatchling at `now`, `by` the owner or their being away, and the
+/// pause as it then stands.
+///
+/// A pause already on stays as it was, since when it began, except that
+/// the owner's own pause takes the place of an away one: being away
+/// spares the schedules the owner marked to keep running, and their own
+/// pause doesn't. One that couldn't be read is replaced.
+///
+/// # Errors
+///
+/// Returns [`Error`] when the broker has no schedule store, or the pause
+/// can't be written.
+pub fn pause(
+    scheduler: &SchedulerConfig,
+    key: &dyn OpensStores,
+    now: Timestamp,
+    by: PausedBy,
+) -> Result<PauseView, Error> {
+    if !scheduler.enabled() {
+        return Err(no_store());
+    }
+    let _serial = UPDATE.lock().unwrap_or_else(PoisonError::into_inner);
+    let vault = vault(&scheduler.root, key)?;
+    let kept: Option<Kept> = read_json(&vault, PAUSE).unwrap_or_else(|error| {
+        tracing::warn!(%error, "the pause couldn't be read: it's written afresh");
+        None
+    });
+    let pause = match kept.and_then(|kept| kept.paused) {
+        Some(on) if on.by == by || on.by == PausedBy::Owner => on,
+        Some(_) | None => Pause {
+            since: u64::try_from(now.as_second()).unwrap_or(0),
+            by,
+        },
+    };
+    write_json(
+        &vault,
+        PAUSE,
+        &Kept {
+            paused: Some(pause),
+        },
+    )?;
+    Ok(pause.view())
+}
+
+/// Lifts the pause at `now`, and what the schedules missed.
+///
+/// Each schedule due by then moves on to its first fire after `now`, and
+/// what each missed is answered, none of it run. Nothing moves when
+/// Hatchling wasn't paused, and the answer is empty.
+///
+/// The schedules move on before the pause is lifted, so a tick between
+/// never sees a missed fire due and unpaused.
+///
+/// # Errors
+///
+/// Returns [`Error`] when the broker has no schedule store, or the store
+/// can't be read or written: then Hatchling is still paused, though some
+/// schedules may have moved on.
+pub fn resume(
+    scheduler: &SchedulerConfig,
+    key: &dyn OpensStores,
+    now: Timestamp,
+) -> Result<Vec<MissedFire>, Error> {
+    if !scheduler.enabled() {
+        return Err(no_store());
+    }
+    let _serial = UPDATE.lock().unwrap_or_else(PoisonError::into_inner);
+    let vault = vault(&scheduler.root, key)?;
+    // One that can't be read is a pause, and lifting it moves the
+    // schedules on as for any.
+    let paused = read_json::<Kept>(&vault, PAUSE)
+        .map_or(true, |kept| kept.and_then(|kept| kept.paused).is_some());
+    if !paused {
+        return Ok(Vec::new());
+    }
+    let missed = SealedScheduleStore::new(&scheduler.root, key).move_on_from(now)?;
+    write_json(&vault, PAUSE, &Kept::default())?;
+    Ok(missed)
+}
+
+fn no_store() -> Error {
+    Error::ScheduleStore {
+        reason: String::from("scheduling is off: there's nothing to pause"),
+    }
+}
+
+#[cfg(test)]
+mod tests;

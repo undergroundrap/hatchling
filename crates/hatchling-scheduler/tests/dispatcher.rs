@@ -362,6 +362,7 @@ struct World {
     held: BTreeSet<ScheduleGrant>,
     authenticated: BTreeSet<String>,
     dispatcher: Dispatcher<FakeRun>,
+    paused: bool,
 }
 
 impl World {
@@ -373,6 +374,7 @@ impl World {
             held: held(),
             authenticated: BTreeSet::from([String::from("local")]),
             dispatcher: Dispatcher::default(),
+            paused: false,
         }
     }
 
@@ -389,6 +391,7 @@ impl World {
             held: &self.held,
             events,
             authenticated: &self.authenticated,
+            paused: self.paused,
         };
         self.dispatcher.tick(ts(now), &services).unwrap()
     }
@@ -818,6 +821,42 @@ fn finished(id: &str) -> HookSource {
     HookSource::ScheduleRunFinished {
         schedule_id: id.to_owned(),
     }
+}
+
+/// Paused (WO-070), nothing starts: a due schedule doesn't fire, nor does
+/// an event's hook or one a run's end would start. What was in flight is
+/// still taken as it ends, and delivered.
+#[test]
+fn paused_nothing_starts_and_what_ran_is_still_delivered() {
+    let mut world = World::new();
+    schedule(
+        &world.store,
+        "s",
+        cron("30 9 * * *", "Europe/Berlin"),
+        "2026-09-21T12:00:00Z",
+    );
+    world.hook("on-message", message("local"), vec![send("local")]);
+    world.hook("after-s", finished("s"), vec![send("local")]);
+    assert_eq!(
+        world.tick("2026-09-22T07:30:05Z").launched,
+        [(String::from("s"), false)]
+    );
+    world.paused = true;
+    world.launcher.run(0).finish(Ok("done"));
+    // A day on, the schedule is due again, a message came, and its run
+    // ended: its output is delivered, and nothing starts.
+    let report = world.tick_with("2026-09-23T07:30:05Z", &[message("local")]);
+    assert_eq!(report.delivered, ["s"]);
+    assert!(report.launched.is_empty(), "{report:?}");
+    assert_eq!(world.requests().len(), 1);
+    assert_eq!(world.dispatcher.active(), 0);
+    assert_eq!(world.next_due("s").as_deref(), Some("2026-09-23T07:30:00Z"));
+    // Lifted, what's due fires again.
+    world.paused = false;
+    assert_eq!(
+        world.tick("2026-09-23T07:31:00Z").launched,
+        [(String::from("s"), true)]
+    );
 }
 
 #[test]

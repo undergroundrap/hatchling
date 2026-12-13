@@ -239,6 +239,8 @@ export class LiveApprovals implements TaskApprovalPort {
             case 'conversation_started':
             case 'schedule':
             case 'setup':
+            case 'paused':
+            case 'resumed':
             case 'grants':
             case 'skill':
             case 'artifact_opened':

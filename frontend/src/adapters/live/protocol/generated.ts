@@ -2,7 +2,7 @@
 // generated from hatchling-core by `cargo run -p hatchling-dev -- protocol-schema --write`.
 // Do not edit: regenerate with `npm run protocol:generate`. `npm run protocol:check` fails on drift.
 /** The frontend protocol version this build speaks. */
-export const UI_SCHEMA_VERSION = 45;
+export const UI_SCHEMA_VERSION = 46;
 /** The broker session protocol version the schema was generated at. */
 export const SESSION_PROTOCOL_VERSION = 44;
 /** The mismatch sentence when this frontend is the newer side. */
@@ -398,7 +398,7 @@ export type ApiOutcome = 'served' | 'refused';
  * What one API call asked for: the request's kind, never its content
  * (a message's text, a file, a schedule's task).
  */
-export type ApiRequest = 'hello' | 'subscribe' | 'send_message' | 'new_conversation' | 'stop_run' | 'keep_going' | 'decide' | 'manage_schedule' | 'manage_grants' | 'invoke_skill' | 'open_artifact' | 'share_artifact' | 'attach_artifact' | 'save_file' | 'take_control' | 'return_control' | 'stop_browser' | 'browser_input' | 'keep_signed_in' | 'manage_profiles' | 'manage_sign_ins' | 'manage_goals' | 'manage_memory' | 'manage_skills' | 'list_decisions' | 'list_covered' | 'read_usage' | 'set_usage_limits' | 'read_model' | 'read_setup' | 'set_model' | 'set_model_reasoning' | 'switch_model_server' | 'read_feed' | 'manage_suggestions' | 'manage_review' | 'manage_runs' | 'give_code' | 'decline_code' | 'begin_file_in' | 'file_in_part' | 'end_file_in' | 'list_inbox' | 'remove_inbox_file' | 'list_library' | 'begin_file_out' | 'file_out_part' | 'remove_library_file' | 'list_folder';
+export type ApiRequest = 'hello' | 'subscribe' | 'send_message' | 'new_conversation' | 'stop_run' | 'keep_going' | 'decide' | 'manage_schedule' | 'manage_grants' | 'invoke_skill' | 'open_artifact' | 'share_artifact' | 'attach_artifact' | 'save_file' | 'take_control' | 'return_control' | 'stop_browser' | 'browser_input' | 'keep_signed_in' | 'manage_profiles' | 'manage_sign_ins' | 'manage_goals' | 'manage_memory' | 'manage_skills' | 'list_decisions' | 'list_covered' | 'read_usage' | 'set_usage_limits' | 'read_model' | 'read_setup' | 'pause' | 'resume' | 'set_model' | 'set_model_reasoning' | 'switch_model_server' | 'read_feed' | 'manage_suggestions' | 'manage_review' | 'manage_runs' | 'give_code' | 'decline_code' | 'begin_file_in' | 'file_in_part' | 'end_file_in' | 'list_inbox' | 'remove_inbox_file' | 'list_library' | 'begin_file_out' | 'file_out_part' | 'remove_library_file' | 'list_folder';
 /**
  * A bearer token, presented in `Hello` for a token provider.
  *
@@ -2967,6 +2967,30 @@ export type MemoryUsage = {
     readonly sources: readonly (UsageBySource)[];
 };
 /**
+ * The fires one schedule missed while Hatchling was paused (WO-070),
+ * listed for the owner as the pause is lifted: none of them ran.
+ */
+export type MissedFire = {
+    /**
+     * How many fires it missed, counted to [`MAX_MISSED_COUNTED`]: one
+     * that missed more is said to have missed that many.
+     */
+    readonly count: number;
+    /**
+     * When its first missed fire was due, in Unix seconds.
+     */
+    readonly first: number;
+    /**
+     * Whether it fires only once: then it's gone, as its one fire was
+     * missed.
+     */
+    readonly once?: boolean;
+    /**
+     * The schedule.
+     */
+    readonly schedule_id: string;
+};
+/**
  * Thinking behavior requested from an OpenAI-compatible endpoint.
  */
 export type ModelReasoning = 'provider-default' | 'disabled' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
@@ -3348,6 +3372,25 @@ export type ParkedSummary = {
      */
     readonly text: string;
 };
+/**
+ * Hatchling's pause (WO-070), as the owner is shown it: nothing that
+ * runs without them starts while it's on.
+ */
+export type PauseView = {
+    /**
+     * Why.
+     */
+    readonly by: PausedBy;
+    /**
+     * When it was paused, in Unix seconds: none when its pause couldn't
+     * be read.
+     */
+    readonly since?: number | null;
+};
+/**
+ * Why Hatchling is paused (WO-070).
+ */
+export type PausedBy = 'owner' | 'away' | 'unreadable';
 /**
  * An operation on the owner's signed-in profiles (WO-030).
  */
@@ -5434,6 +5477,11 @@ export type SetupState = {
      */
     readonly last_backup?: number | null;
     /**
+     * Whether Hatchling is paused (v46, WO-070): since when, and why.
+     * None when it isn't.
+     */
+    readonly paused?: PauseView | null;
+    /**
      * Whether cells are held by process limits alone, with no cgroup to
      * bound each one's memory and CPU as a whole: weaker, so the app's
      * security page says it of an install that has it.
@@ -6600,6 +6648,10 @@ export type UiAction = {
 } | {
     readonly action: 'read_setup';
 } | {
+    readonly action: 'pause';
+} | {
+    readonly action: 'resume';
+} | {
     readonly action: 'set_model';
     /**
      * The model, by its id on the server; none goes back to the one
@@ -6971,6 +7023,18 @@ export type UiActionResult = {
      * It.
      */
     readonly setup: SetupState;
+} | {
+    /**
+     * Since when, and why.
+     */
+    readonly pause: PauseView;
+    readonly result: 'paused';
+} | {
+    /**
+     * The fires missed, a schedule each.
+     */
+    readonly missed: readonly (MissedFire)[];
+    readonly result: 'resumed';
 } | {
     /**
      * They.

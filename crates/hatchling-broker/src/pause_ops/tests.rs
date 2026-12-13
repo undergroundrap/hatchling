@@ -1,0 +1,319 @@
+use std::collections::BTreeSet;
+
+use hatchling_core::{ScheduleGrant, ScheduleSpec};
+use hatchling_scheduler::{Store as _, validate};
+use hatchling_vault::MasterKey;
+
+use super::*;
+
+/// 2026-11-26T11:31:00Z.
+const T0: i64 = 1_795_692_660;
+
+fn at(second: i64) -> Timestamp {
+    Timestamp::from_second(second).unwrap()
+}
+
+fn config(root: &std::path::Path) -> SchedulerConfig {
+    let mut config = SchedulerConfig::disabled();
+    config.root = root.to_path_buf();
+    config
+}
+
+fn root(name: &str) -> std::path::PathBuf {
+    let root = std::env::temp_dir().join(format!(
+        "hatchling-test-pause-{name}-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    root
+}
+
+/// A schedule made at `made`, as the broker makes one: `when` in UTC.
+fn schedule(id: &str, when: ScheduleSpec, made: i64) -> hatchling_scheduler::Schedule {
+    let send = ScheduleGrant::ChannelSend {
+        channel: String::from("local"),
+    };
+    validate(
+        id.to_owned(),
+        when,
+        String::from("tidy the inbox"),
+        vec![send.clone()],
+        String::from("local"),
+        &BTreeSet::from([send]),
+        at(made),
+    )
+    .unwrap()
+}
+
+/// Writes something that isn't a pause in the pause's entry.
+fn spoil(config: &SchedulerConfig, key: &dyn OpensStores) {
+    write_json(&vault(&config.root, key).unwrap(), PAUSE, &"not a pause").unwrap();
+}
+
+fn hourly() -> ScheduleSpec {
+    ScheduleSpec::Cron {
+        expr: String::from("0 * * * *"),
+        tz: String::from("UTC"),
+    }
+}
+
+/// The pause is kept sealed across brokers: a second read, as a restarted
+/// broker's, finds it as it was set. Under another key it can't be read,
+/// and that's a pause too.
+#[test]
+fn the_pause_survives_a_restart_and_one_unread_is_a_pause() {
+    let root = root("restart");
+    let key = MasterKey::generate().unwrap();
+    let config = config(&root);
+    assert_eq!(pause_here(&config, &key), None, "none set");
+    assert!(!held(&config, &key));
+    let set = pause(&config, &key, at(T0), PausedBy::Owner).unwrap();
+    let since = Some(u64::try_from(T0).unwrap());
+    assert_eq!(
+        set,
+        PauseView {
+            since,
+            by: PausedBy::Owner
+        }
+    );
+    assert_eq!(
+        pause_here(&config, &key),
+        Some(set),
+        "as a restart reads it"
+    );
+    assert!(held(&config, &key));
+    let other = MasterKey::generate().unwrap();
+    assert_eq!(
+        pause_here(&config, &other),
+        Some(PauseView {
+            since: None,
+            by: PausedBy::Unreadable
+        })
+    );
+    assert!(held(&config, &other));
+    // With no schedule store there's nothing to pause, and nothing held.
+    let off = SchedulerConfig::disabled();
+    assert_eq!(pause_here(&off, &key), None);
+    assert!(pause(&off, &key, at(T0), PausedBy::Owner).is_err());
+    assert!(resume(&off, &key, at(T0)).is_err());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Pausing again keeps the pause since it began; the owner's own pause
+/// takes the place of an away one, and being away never takes the place
+/// of the owner's. One that can't be read is written afresh.
+#[test]
+fn a_pause_on_stays_as_it_began_unless_the_owner_pauses_an_away_one() {
+    let root = root("again");
+    let key = MasterKey::generate().unwrap();
+    let config = config(&root);
+    let away = pause(&config, &key, at(T0), PausedBy::Away).unwrap();
+    assert_eq!(
+        pause(&config, &key, at(T0 + 60), PausedBy::Away).unwrap(),
+        away
+    );
+    let owner = pause(&config, &key, at(T0 + 120), PausedBy::Owner).unwrap();
+    let since = Some(u64::try_from(T0 + 120).unwrap());
+    assert_eq!(
+        owner,
+        PauseView {
+            since,
+            by: PausedBy::Owner
+        }
+    );
+    assert_eq!(
+        pause(&config, &key, at(T0 + 180), PausedBy::Away).unwrap(),
+        owner
+    );
+    assert_eq!(
+        pause(&config, &key, at(T0 + 240), PausedBy::Owner).unwrap(),
+        owner
+    );
+    spoil(&config, &key);
+    let afresh = pause(&config, &key, at(T0 + 300), PausedBy::Owner).unwrap();
+    assert_eq!(afresh.since, Some(u64::try_from(T0 + 300).unwrap()));
+    assert_eq!(pause_here(&config, &key), Some(afresh));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Resumed after several due times, each schedule moves on to its first
+/// fire after now, and what it missed is answered: an hourly one its
+/// count, a one-shot gone. A schedule not yet due stays as it was.
+/// Resuming again, or when Hatchling wasn't paused, moves nothing.
+#[test]
+fn resumed_each_schedule_moves_on_from_now_and_its_missed_fires_are_listed() {
+    let root = root("resume");
+    let key = MasterKey::generate().unwrap();
+    let config = config(&root);
+    let store = SealedScheduleStore::new(&root, &key);
+    // T0 is 11:31: the hourly one is due at 12:00.
+    let hourly = schedule("sch-hourly", hourly(), T0);
+    let once = schedule(
+        "sch-once",
+        ScheduleSpec::Once {
+            at: String::from("2026-11-26T13:15"),
+            tz: String::from("UTC"),
+        },
+        T0,
+    );
+    let later = schedule(
+        "sch-later",
+        ScheduleSpec::Once {
+            at: String::from("2026-11-27T09:00"),
+            tz: String::from("UTC"),
+        },
+        T0,
+    );
+    for made in [&hourly, &once, &later] {
+        assert!(store.insert(made).unwrap());
+    }
+    // Not paused: resuming moves nothing, though the hourly one is due.
+    let noon = T0 + 29 * 60;
+    assert_eq!(resume(&config, &key, at(noon + 60)).unwrap(), []);
+    assert_eq!(store.load().unwrap().len(), 3);
+    let _ = pause(&config, &key, at(T0), PausedBy::Owner).unwrap();
+    // 14:30: it missed 12:00, 13:00 and 14:00, and the one-shot its 13:15.
+    let resumed_at = noon + 2 * 3600 + 30 * 60;
+    let missed = resume(&config, &key, at(resumed_at)).unwrap();
+    assert_eq!(
+        missed,
+        [
+            MissedFire {
+                schedule_id: String::from("sch-hourly"),
+                first: u64::try_from(noon).unwrap(),
+                count: 3,
+                once: false,
+            },
+            MissedFire {
+                schedule_id: String::from("sch-once"),
+                first: u64::try_from(once.next_due).unwrap(),
+                count: 1,
+                once: true,
+            },
+        ]
+    );
+    assert_eq!(pause_here(&config, &key), None, "lifted");
+    let kept = store.load().unwrap();
+    let ids: Vec<&str> = kept.iter().map(|kept| kept.id.as_str()).collect();
+    assert_eq!(ids, ["sch-hourly", "sch-later"], "the one-shot is gone");
+    let next = kept.iter().map(|kept| kept.next_due).collect::<Vec<_>>();
+    assert_eq!(next, [noon + 3 * 3600, later.next_due]);
+    assert_eq!(resume(&config, &key, at(resumed_at + 60)).unwrap(), []);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A held one-shot the owner retries while paused stays due across the
+/// resume, and isn't listed as missed: it's theirs, and runs once lifted.
+/// Claimed, it's no longer marked retried.
+#[test]
+fn a_fire_retried_while_paused_stays_due_and_isnt_missed() {
+    let root = root("retried");
+    let key = MasterKey::generate().unwrap();
+    let config = config(&root);
+    let store = SealedScheduleStore::new(&root, &key);
+    let once = schedule(
+        "sch-once",
+        ScheduleSpec::Once {
+            at: String::from("2026-11-26T13:15"),
+            tz: String::from("UTC"),
+        },
+        T0,
+    );
+    let due = once.next_due;
+    assert!(store.insert(&once).unwrap());
+    // Claimed, then the broker died: held, of unknown outcome.
+    assert_eq!(
+        store.claim_due("sch-once", 0, due, None, false).unwrap(),
+        hatchling_scheduler::Claim::Claimed
+    );
+    assert_eq!(store.hold_in_flight().unwrap(), ["sch-once"]);
+    let _ = pause(&config, &key, at(due + 60), PausedBy::Owner).unwrap();
+    assert!(store.retry("sch-once", at(due + 120)).unwrap());
+    assert_eq!(resume(&config, &key, at(due + 3600)).unwrap(), []);
+    let kept = store.load().unwrap();
+    let retried = kept.first().unwrap();
+    assert_eq!(retried.next_due, due + 120, "still due, as retried");
+    assert!(retried.ledger.retried && !retried.ledger.exhausted);
+    let revision = retried.ledger.revision;
+    assert_eq!(
+        store
+            .claim_due("sch-once", revision, due + 120, None, true)
+            .unwrap(),
+        hatchling_scheduler::Claim::Claimed
+    );
+    assert!(!store.load().unwrap().first().unwrap().ledger.retried);
+    // A retried fire that's skipped, a run of it being active, is no
+    // longer marked either.
+    let cron = schedule("sch-hourly", hourly(), T0);
+    let first = cron.next_due;
+    assert!(store.insert(&cron).unwrap());
+    let _ = store
+        .claim_due("sch-hourly", 0, first, Some(first + 3600), false)
+        .unwrap();
+    let _ = store.hold_in_flight().unwrap();
+    assert!(store.retry("sch-hourly", at(first + 60)).unwrap());
+    let marked = store.load().unwrap();
+    let marked = marked.iter().find(|kept| kept.id == "sch-hourly").unwrap();
+    assert!(marked.ledger.retried);
+    assert!(
+        store
+            .skip_due(
+                "sch-hourly",
+                marked.ledger.revision,
+                first + 60,
+                Some(first + 3600)
+            )
+            .unwrap()
+    );
+    let skipped = store.load().unwrap();
+    assert!(
+        !skipped
+            .iter()
+            .find(|kept| kept.id == "sch-hourly")
+            .unwrap()
+            .ledger
+            .retried
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A pause that can't be read is lifted as any: the schedules move on.
+#[test]
+fn an_unreadable_pause_is_lifted_and_moves_the_schedules_on() {
+    let root = root("unread");
+    let key = MasterKey::generate().unwrap();
+    let config = config(&root);
+    let _ = pause(&config, &key, at(T0), PausedBy::Owner).unwrap();
+    spoil(&config, &key);
+    assert_eq!(
+        pause_here(&config, &key),
+        Some(PauseView {
+            since: None,
+            by: PausedBy::Unreadable
+        })
+    );
+    let store = SealedScheduleStore::new(&root, &key);
+    assert!(store.insert(&schedule("sch-hourly", hourly(), T0)).unwrap());
+    assert!(held(&config, &key), "unreadable");
+    let missed = resume(&config, &key, at(T0 + 3600)).unwrap();
+    assert_eq!(missed.len(), 1);
+    assert!(!held(&config, &key));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A cron that missed more fires than are counted is said to have missed
+/// that many, and still moves on from now.
+#[test]
+fn missed_fires_are_counted_to_their_bound() {
+    let every_minute = hatchling_scheduler::Timing::parse(&ScheduleSpec::Cron {
+        expr: String::from("* * * * *"),
+        tz: String::from("UTC"),
+    })
+    .unwrap();
+    let from = at(T0);
+    let (count, next) = crate::schedule_ops::missed_from(&every_minute, from, at(T0 + 60 * 5000));
+    assert_eq!(count, hatchling_core::ui::MAX_MISSED_COUNTED);
+    assert_eq!(next, Some(at(T0 + 60 * 5001)));
+    let (count, _) = crate::schedule_ops::missed_from(&every_minute, from, at(T0 + 120));
+    assert_eq!(count, 3);
+}

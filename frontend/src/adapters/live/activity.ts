@@ -411,6 +411,8 @@ const REQUESTS: Readonly<Record<ApiRequest, string>> = {
     set_usage_limits: 'Set the usage limits',
     read_model: 'Read the model',
     read_setup: 'Read what’s set up',
+    pause: 'Paused Hatchling',
+    resume: 'Resumed Hatchling',
     set_model: 'Chose the model',
     set_model_reasoning: 'Chose how hard the model thinks',
     switch_model_server: 'Switched the model server',

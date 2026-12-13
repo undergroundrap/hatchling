@@ -302,6 +302,11 @@ pub struct Ledger {
     /// The claimed fire not yet resolved, if there is one.
     #[serde(default)]
     pub occurrence: Option<Occurrence>,
+    /// The owner retried its held fire, and it hasn't been claimed since:
+    /// lifting a pause leaves it due, as the owner's, not a missed fire
+    /// (WO-070).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub retried: bool,
 }
 
 /// One fire of a schedule, from its claim until it is resolved (WO-025).
