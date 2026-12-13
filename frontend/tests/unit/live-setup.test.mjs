@@ -311,7 +311,7 @@ test('setting the away days asks the broker, says what came of it, and reads wha
         assert.match((await port.setAway(3)).detail, said, reason);
     }
     client.replies.push(answered({ result: 'paused', pause: { since: 1, by: 'owner' } }), setup('never'));
-    assert.deepEqual(await port.setAway(3), { kind: 'failed', detail: 'Hatchling answered with something else.' });
+    assert.deepEqual(await port.setAway(3), { kind: 'uncertain', detail: 'Hatchling answered with something else.' }, 'an answer to another ask: what\'s set is read again, not assumed');
     client.replies.push({ kind: 'unsent', detail: 'Not connected.' }, { kind: 'unsent', detail: 'Not connected.' });
     assert.deepEqual(await port.setAway(3), { kind: 'failed', detail: 'Not connected.' });
     client.replies.push({ kind: 'unknown', detail: 'It may still have been received.' }, setup({ days: 3 }));

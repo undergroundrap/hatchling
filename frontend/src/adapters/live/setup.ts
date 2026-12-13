@@ -124,7 +124,8 @@ export class LiveSetup implements SetupPort {
         else if (reply.result.result === 'refused')
             outcome = { kind: 'failed', detail: AWAY_REFUSED[reply.result.reason] };
         else
-            outcome = { kind: 'failed', detail: UNEXPECTED };
+            // An answer not to this ask: what's set is read again, not assumed.
+            outcome = { kind: 'uncertain', detail: UNEXPECTED };
         await this.refresh();
         return outcome;
     }

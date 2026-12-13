@@ -17,7 +17,7 @@ const GONE = 'This schedule was already gone.';
 /** A keep-running mark the broker didn't find: gone, or not one whose task the owner wrote. */
 const NOT_MARKABLE = 'Only a schedule whose task you wrote can keep running while you’re away, and this one isn’t, or is gone.';
 /** A keep-running mark refused this connection. */
-const NOT_THE_OWNERS = 'Only you can choose what keeps running while you’re away, from your own app.';
+const NOT_THE_OWNERS = 'Only you can choose what keeps running while you’re away, from your own app, and only while scheduling is on.';
 const OFF = 'Hatchling has no scheduler: the operator has not turned scheduled work on.';
 const FAILED = "Hatchling couldn't change its schedules, so nothing changed. `hatchling-broker doctor`, run as root, checks the install.";
 const UNCONFIRMED = 'Hatchling answered with something else, so the change is not confirmed. Check the list again.';
@@ -345,8 +345,11 @@ export class LiveSchedules implements AttentionPort {
     /** Mark the schedule `id` to keep running while Hatchling is paused for the owner's being away, or unmark it. */
     async keepRunning(id: string, on: boolean): Promise<CommandResult> {
         const outcome = await this.#change({ op: 'keep-running', id, on });
-        if (typeof outcome === 'string')
+        if (typeof outcome === 'string') {
+            // It may have been marked: the card shows what's kept, read again.
+            await this.refresh();
             return { ok: false, message: outcome };
+        }
         switch (outcome.result) {
             case 'keeps-running':
                 await this.refresh();

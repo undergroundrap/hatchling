@@ -248,9 +248,14 @@ test('a schedule is marked to keep running while the owner is away, or unmarked,
     const other = surface([schedule({ result: 'not-found' }), listed([]), kept([])]);
     assert.match((await other.schedules.keepRunning('sch-2', true)).message, /^Only a schedule whose task you wrote/u);
     assert.equal(other.client.sent.length, 3, 'and the list is asked again');
-    for (const [answer, says] of [[schedule({ result: 'denied' }), /^Only you can choose what keeps running/u], [schedule({ result: 'schedule-error' }), /couldn't change its schedules/u], [{ kind: 'unknown', detail: 'No answer.' }, /No answer/u]]) {
+    for (const [answer, says] of [[schedule({ result: 'denied' }), /^Only you can choose what keeps running while you’re away, from your own app, and only while scheduling is on\.$/u], [schedule({ result: 'schedule-error' }), /couldn't change its schedules/u]]) {
         const { schedules, client } = surface([answer]);
         assert.match((await schedules.keepRunning('sch-1', true)).message, says);
         assert.equal(client.sent.length, 1, 'nothing read again');
     }
+    // No answer: it may have been marked, so the card reads what's kept again.
+    const unsure = surface([{ kind: 'unknown', detail: 'No answer.' }, listed([summary('sch-1', { task: 'Back up', keeps_running: true })]), kept([])]);
+    assert.deepEqual(await unsure.schedules.keepRunning('sch-1', true), { ok: false, message: 'No answer.' });
+    assert.equal(unsure.client.sent.length, 3);
+    assert.equal(unsure.schedules.keepsRunning('sch-1'), true);
 });
