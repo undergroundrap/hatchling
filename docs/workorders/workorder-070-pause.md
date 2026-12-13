@@ -74,7 +74,11 @@ Filled in at close.
   - A pause that can't be read is said as `by: unreadable`, with no `since`: the design's "one that can't be read is taken as paused, and said".
   - Pausing again keeps the pause as it began, except that the owner's pause takes the place of an away one, never the other way.
   - The fires missed are answered to `resume` (`resumed`), counted to 1000 a schedule. Showing them in the app, on the setup reply, comes with the app's switch (slice 2).
-  - Stopping a scheduled, follow-up or background run already in flight when the pause begins is slice 1b.
+  - A fire the owner retries while paused is theirs: it stays due across the resume, runs once the pause is lifted, and isn't listed as missed.
+  - Stopping a scheduled, follow-up or background run already in flight when the pause begins is slice 1b. It's also where these go, from slice 1a's review:
+    - A claim made just before the pause whose write landed but wasn't confirmed is still the dispatcher's to settle, and would launch after the resume: 1b settles it as stopped by the pause.
+    - A tick reads the pause before it fires: a pause that lands between that read and a launch answers `paused` while one run starts. 1b serializes the pause with the tick, or checks again just before a launch.
+  - `hatchling-broker paused` reads the pause from what's set up, which needs the vault keeper: when the keeper can't say, neither can `paused`. Slice 2 gives the pause a read of its own if the app needs one.
 
 - **Placement (the maintainer, 2026-12-12):** v0.13, "Always on", from `Later`. WO-054's last criterion, the pause, is this work order's: WO-054 closes when it lands.
 - WO-054's clock already honors the pause in its tests (`the_pause_holds_every_loop_and_each_catches_up_once`); this builds what sets it.

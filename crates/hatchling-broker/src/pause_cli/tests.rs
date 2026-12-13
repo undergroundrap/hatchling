@@ -187,7 +187,21 @@ fn a_refusal_or_another_answer_is_an_error() {
             reason: ActionRefusal::Unavailable,
         },
     );
+    assert!(said.unwrap_err().contains("still paused"));
+    let (_, said) = run_with(
+        Command::Pause,
+        UiActionResult::Refused {
+            reason: ActionRefusal::Unavailable,
+        },
+    );
     assert!(said.unwrap_err().contains("nothing changed"));
+    let (_, said) = run_with(
+        Command::Paused,
+        UiActionResult::Refused {
+            reason: ActionRefusal::Unavailable,
+        },
+    );
+    assert!(said.unwrap_err().contains("can't say whether"));
     let (_, said) = run_with(
         Command::Pause,
         UiActionResult::Resumed { missed: Vec::new() },

@@ -202,6 +202,81 @@ fn resumed_each_schedule_moves_on_from_now_and_its_missed_fires_are_listed() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A held one-shot the owner retries while paused stays due across the
+/// resume, and isn't listed as missed: it's theirs, and runs once lifted.
+/// Claimed, it's no longer marked retried.
+#[test]
+fn a_fire_retried_while_paused_stays_due_and_isnt_missed() {
+    let root = root("retried");
+    let key = MasterKey::generate().unwrap();
+    let config = config(&root);
+    let store = SealedScheduleStore::new(&root, &key);
+    let once = schedule(
+        "sch-once",
+        ScheduleSpec::Once {
+            at: String::from("2026-11-26T13:15"),
+            tz: String::from("UTC"),
+        },
+        T0,
+    );
+    let due = once.next_due;
+    assert!(store.insert(&once).unwrap());
+    // Claimed, then the broker died: held, of unknown outcome.
+    assert_eq!(
+        store.claim_due("sch-once", 0, due, None, false).unwrap(),
+        hatchling_scheduler::Claim::Claimed
+    );
+    assert_eq!(store.hold_in_flight().unwrap(), ["sch-once"]);
+    let _ = pause(&config, &key, at(due + 60), PausedBy::Owner).unwrap();
+    assert!(store.retry("sch-once", at(due + 120)).unwrap());
+    assert_eq!(resume(&config, &key, at(due + 3600)).unwrap(), []);
+    let kept = store.load().unwrap();
+    let retried = kept.first().unwrap();
+    assert_eq!(retried.next_due, due + 120, "still due, as retried");
+    assert!(retried.ledger.retried && !retried.ledger.exhausted);
+    let revision = retried.ledger.revision;
+    assert_eq!(
+        store
+            .claim_due("sch-once", revision, due + 120, None, true)
+            .unwrap(),
+        hatchling_scheduler::Claim::Claimed
+    );
+    assert!(!store.load().unwrap().first().unwrap().ledger.retried);
+    // A retried fire that's skipped, a run of it being active, is no
+    // longer marked either.
+    let cron = schedule("sch-hourly", hourly(), T0);
+    let first = cron.next_due;
+    assert!(store.insert(&cron).unwrap());
+    let _ = store
+        .claim_due("sch-hourly", 0, first, Some(first + 3600), false)
+        .unwrap();
+    let _ = store.hold_in_flight().unwrap();
+    assert!(store.retry("sch-hourly", at(first + 60)).unwrap());
+    let marked = store.load().unwrap();
+    let marked = marked.iter().find(|kept| kept.id == "sch-hourly").unwrap();
+    assert!(marked.ledger.retried);
+    assert!(
+        store
+            .skip_due(
+                "sch-hourly",
+                marked.ledger.revision,
+                first + 60,
+                Some(first + 3600)
+            )
+            .unwrap()
+    );
+    let skipped = store.load().unwrap();
+    assert!(
+        !skipped
+            .iter()
+            .find(|kept| kept.id == "sch-hourly")
+            .unwrap()
+            .ledger
+            .retried
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// A pause that can't be read is lifted as any: the schedules move on.
 #[test]
 fn an_unreadable_pause_is_lifted_and_moves_the_schedules_on() {

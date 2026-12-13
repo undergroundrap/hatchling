@@ -139,16 +139,23 @@ pub fn describe_missed(missed: &[MissedFire], zone: &str) -> Vec<String> {
     lines
 }
 
-/// Why the broker refused, in a sentence.
-const fn refusal(reason: ActionRefusal) -> &'static str {
-    match reason {
-        ActionRefusal::NotGranted | ActionRefusal::NotConnected => {
+/// Why the broker refused `command`, in a sentence.
+const fn refusal(command: Command, reason: ActionRefusal) -> &'static str {
+    match (command, reason) {
+        (_, ActionRefusal::NotGranted | ActionRefusal::NotConnected) => {
             "this connection may not pause or resume Hatchling: run this as Hatchling's owner"
         }
-        ActionRefusal::Unavailable => {
+        // A resume that fails part way has moved some schedules on.
+        (Command::Resume, ActionRefusal::Unavailable) => {
+            "Hatchling couldn't resume, so it's still paused, though some schedules may have moved on: scheduling may be off, or its log says why"
+        }
+        (Command::Paused, ActionRefusal::Unavailable) => {
+            "Hatchling couldn't say what's set up here, so it can't say whether it's paused: its log says why"
+        }
+        (Command::Pause, ActionRefusal::Unavailable) => {
             "Hatchling couldn't do it, so nothing changed: scheduling may be off, or its log says why"
         }
-        ActionRefusal::TooBig | ActionRefusal::BadRequest => {
+        (_, ActionRefusal::TooBig | ActionRefusal::BadRequest) => {
             "the broker couldn't take that, so nothing changed"
         }
     }
@@ -170,7 +177,7 @@ fn run(
         (Command::Pause, UiActionResult::Paused { pause }) => Ok(describe(Some(pause), zone)),
         (Command::Resume, UiActionResult::Resumed { missed }) => Ok(describe_missed(&missed, zone)),
         (Command::Paused, UiActionResult::Setup { setup }) => Ok(describe(setup.paused, zone)),
-        (_, UiActionResult::Refused { reason }) => Err(String::from(refusal(reason))),
+        (_, UiActionResult::Refused { reason }) => Err(String::from(refusal(command, reason))),
         (Command::Pause | Command::Resume | Command::Paused, _) => {
             Err(String::from("the broker answered with something else"))
         }

@@ -338,6 +338,7 @@ impl<'k> SealedScheduleStore<'k> {
         let retried = Self::change_fire(&vault, id, due, |stored| {
             stored.ledger.occurrence = None;
             stored.ledger.exhausted = false;
+            stored.ledger.retried = true;
             stored.next_due = now.as_second();
         })?;
         Ok(retried.is_some())
@@ -484,12 +485,13 @@ impl<'k> SealedScheduleStore<'k> {
 }
 
 impl SealedScheduleStore<'_> {
-    /// The latest record of `id`, when the index still names it.
     /// As the owner's pause is lifted at `now` (WO-070): each schedule due
     /// by then is moved on to its first fire after `now`, and one that
     /// fires once is removed, its one fire missed. What each missed is
     /// answered; none of it runs. A fire claimed before the pause keeps its
-    /// own record: only the schedule's next fire moves.
+    /// own record: only the schedule's next fire moves. A fire the owner
+    /// retried while paused stays due, and runs once the pause is lifted:
+    /// it's theirs, not missed.
     ///
     /// # Errors
     ///
@@ -506,11 +508,17 @@ impl SealedScheduleStore<'_> {
             let Some(due) = stored.due().filter(|due| *due <= now) else {
                 continue;
             };
+            if stored.ledger.retried {
+                continue;
+            }
             let Ok(timing) = Timing::parse(&stored.when) else {
                 tracing::warn!(schedule = %id, "a schedule's timing can't be read: left as it is");
                 continue;
             };
             let (count, next) = missed_from(&timing, due, now);
+            // Said in the log too: a resume that fails after this still
+            // moved it on.
+            tracing::info!(schedule = %id, count, "a schedule missed its fires while paused");
             missed.push(MissedFire {
                 schedule_id: id.clone(),
                 first: u64::try_from(due.as_second()).unwrap_or(0),
@@ -528,6 +536,7 @@ impl SealedScheduleStore<'_> {
         Ok(missed)
     }
 
+    /// The latest record of `id`, when the index still names it.
     fn latest(vault: &SealedVault<'_>, id: &str) -> Result<Option<Schedule>, Error> {
         let index: Vec<String> = read_json(vault, INDEX)?.unwrap_or_default();
         if !index.iter().any(|stored| stored == id) {
@@ -661,6 +670,7 @@ impl Store for SealedScheduleStore<'_> {
             missed,
             state: OccurrenceState::Claimed,
         });
+        stored.ledger.retried = false;
         match next_due {
             Some(next) => stored.next_due = next,
             None => stored.ledger.exhausted = true,
@@ -685,6 +695,7 @@ impl Store for SealedScheduleStore<'_> {
         if stored.ledger.revision != revision || stored.next_due != due {
             return Ok(false);
         }
+        stored.ledger.retried = false;
         match next_due {
             Some(next) => stored.next_due = next,
             None => stored.ledger.exhausted = true,

@@ -994,12 +994,6 @@ impl<'a> Ops<'a> {
 }
 
 impl Ops<'_> {
-    /// Starts a new conversation on the local channel (WO-026): the next
-    /// run is given nothing said before it. Every app is told, in
-    /// Hatchling's words, where the new one starts. When the owner
-    /// started it for `idea`, one on their Ideas page that they started,
-    /// the conversation is kept as that idea's; for any other id it is a
-    /// new conversation like any.
     /// The owner's pause (WO-070): nothing that runs without them starts
     /// until they resume. Answered with the pause as it then stands.
     fn pause(&self, owns: bool) -> (UiActionResult, ApiOutcome) {
@@ -1068,6 +1062,12 @@ impl Ops<'_> {
         }
     }
 
+    /// Starts a new conversation on the local channel (WO-026): the next
+    /// run is given nothing said before it. Every app is told, in
+    /// Hatchling's words, where the new one starts. When the owner
+    /// started it for `idea`, one on their Ideas page that they started,
+    /// the conversation is kept as that idea's; for any other id it is a
+    /// new conversation like any.
     fn new_conversation(&self, chat_id: &str, idea: Option<&str>) -> (UiActionResult, ApiOutcome) {
         let refused = |reason| (UiActionResult::Refused { reason }, ApiOutcome::Refused);
         if chat_id != LOCAL_CHAT {
