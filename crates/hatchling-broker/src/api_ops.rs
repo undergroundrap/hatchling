@@ -4697,6 +4697,8 @@ mod tests {
         assert_eq!(seen(), None, "another caller isn't the owner");
         let _ = ops.handle(&owner, &UiAction::ReadSetup {}, &mut replies);
         assert_eq!(seen(), None, "a read isn't being there");
+        // Refused or not, the owner's setting is their being there.
+        let before = Timestamp::now().as_second();
         for days in [0, hatchling_core::ui::MAX_AWAY_DAYS + 1] {
             assert_eq!(
                 ops.handle(&owner, &set(AwayAfter::Days(days)), &mut replies),
@@ -4704,14 +4706,13 @@ mod tests {
             );
         }
         assert_eq!(Upkeep::here(&config, &key).away, Some(AwayAfter::DEFAULT));
-        let before = Timestamp::now().as_second();
+        assert!(seen().is_some_and(|at| at >= before), "{:?}", seen());
         let after = AwayAfter::Days(30);
         assert_eq!(
             ops.handle(&owner, &set(after), &mut replies),
             (UiActionResult::Away { after }, ApiOutcome::Served)
         );
         assert_eq!(Upkeep::here(&config, &key).away, Some(after));
-        assert!(seen().is_some_and(|at| at >= before), "{:?}", seen());
         let alone = Ops::new(&off, &key, &skills, None, Arc::clone(&bus));
         assert_eq!(
             alone.handle(&owner, &set(after), &mut replies),
