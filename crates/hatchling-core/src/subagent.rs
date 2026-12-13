@@ -489,6 +489,15 @@ pub enum SubagentEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         files: Option<u32>,
     },
+    /// A chat run Hatchling stopped while it answered, found as Hatchling
+    /// came back (v45, WO-044): the event's run is that run, and its time
+    /// when Hatchling came back. How many of its commands were lost, never
+    /// what they were.
+    #[serde(rename = "run_interrupted")]
+    RunInterrupted {
+        /// Its commands still running, or starting, when Hatchling stopped.
+        lost: u32,
+    },
 }
 
 /// How a file the agent began handing its owner ended.

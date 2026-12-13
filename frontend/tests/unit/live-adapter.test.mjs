@@ -484,6 +484,30 @@ test('files the agent gave are a thread of their own: a row per file by the brok
     assert.equal(given.lanes[0].rows[0].report, 'report.pdf, 2 KB. Hatchling keeps it for you in its Library.');
     assert.match(given.lanes[0].rows[1].report, /held a secret Hatchling keeps/u);
 });
+test('a run Hatchling stopped while it answered is a thread of its own, with how many commands were lost and never what they were', () => {
+    const { transport, adapter } = connected();
+    const stopped = (seq, run, lost) => sampleEvent(seq, seq, { kind: 'activity', state: 'interrupted', event: { event: 'run_interrupted', event_id: `${run}:interrupted`, run_id: run, ts: sampleTime(seq), lost } });
+    replay(transport, [
+        stopped(1, 'run-a', 2),
+        stopped(2, 'run-b', 1),
+        stopped(3, 'run-c', 0),
+        // The same line seen again changes nothing.
+        stopped(4, 'run-a', 2),
+    ]);
+    const threads = adapter.getSnapshot().threads;
+    assert.deepEqual(threads.map(item => item.id), ['run-c:interrupted:stopped', 'run-b:interrupted:stopped', 'run-a:interrupted:stopped']);
+    for (const thread of threads)
+        assert.ok(validThreadCopy(thread.name, thread.subtitle, thread.statusTitle), thread.subtitle);
+    const [none, one, two] = threads;
+    assert.deepEqual([two.name, two.subtitle, two.statusTitle, two.state, two.verdict], ['An answer Hatchling stopped', '2 commands lost when it stopped', 'Interrupted', 'interrupted', 'interrupted']);
+    assert.equal(two.summary, 'Hatchling stopped before it answered you. It lost 2 commands in its computer. Nothing was run again.');
+    assert.equal(one.summary, 'Hatchling stopped before it answered you. It lost 1 command in its computer. Nothing was run again.');
+    assert.equal(none.subtitle, 'No command was running then');
+    assert.equal(none.summary, 'Hatchling stopped before it answered you. No command was running in its computer. Nothing was run again.');
+    assert.deepEqual(two.lanes.map(item => [item.id, item.name, item.rows.length]), [['run-a:interrupted:stopped', 'When Hatchling came back', 1]]);
+    const [row] = two.lanes[0].rows;
+    assert.deepEqual([row.id, row.title, row.status, row.outputFailed, row.icon, row.startedAt, row.report], ['run-a:interrupted', 'Stopped before it answered', 'interrupted', false, 'warning', sampleTime(1), two.summary]);
+});
 test('a file the agent gave, or that was withheld, is the app\'s own notice by the broker\'s name, shown only when it is one', () => {
     const { transport, adapter } = connected();
     const file = (fields) => ({ id: 'f1', name: 'report.pdf', bytes: 2048, sha256: 'ab', kept_at: '2026-11-17T00:00:00Z', conversation: 1, ...fields });

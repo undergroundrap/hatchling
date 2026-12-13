@@ -188,3 +188,26 @@ Frontend mapping: its own thread, "What the chat run did" or "What
 background work did", with a row per tool (`success` when every use
 was answered, `failed` when none was, `partial` otherwise) and a row
 for the model's calls. The record is `success`: a session that ended.
+
+### `run_interrupted`
+
+Emitted once, as Hatchling comes back, for a chat run it stopped while
+the run answered the owner (v45, [WO-044](workorders/workorder-044-the-rooms-work-outlives-a-restart.md)).
+Its `run_id` is the run's cell, as a `run_summary`'s `cell_id` names it:
+the run's session never ended, so no event carries its session's id.
+`ts` is when Hatchling came back. It says how many of the run's
+commands in the agent's computer were lost, never what they were, nor
+the owner's words: those are in the conversation, sealed. It's written
+as the receipt is made, before the note it came from is removed, so a
+stop between the two writes it again with the same `event_id`; a
+receipt held over a later restart isn't written again. A note that
+can't be read names no run, and writes nothing here: the broker's log
+says so, and the conversation is taken to have read from outside.
+
+| Field | Type | Notes |
+|---|---|---|
+| `lost` | u32 | The run's commands still running, or being started, when Hatchling stopped. |
+
+Frontend mapping: its own thread, "An answer Hatchling stopped",
+`interrupted`, with one row saying how many commands it lost and that
+nothing was run again.

@@ -220,7 +220,7 @@ impl Api {
         let kept = hub.and_then(|_| crate::conversation_store::ConversationStore::of(config, key));
         let resumed = kept
             .as_ref()
-            .map(|store| crate::conversation_store::at_start(store));
+            .map(|store| crate::conversation_store::at_start(store, config));
         if let Some(resumed) = resumed {
             crate::conversation_store::show(&self.bus, resumed);
         }
@@ -721,7 +721,8 @@ mod tests {
                     | SubagentEvent::HarnessRun { .. }
                     | SubagentEvent::RunSummary { .. }
                     | SubagentEvent::FileIn { .. }
-                    | SubagentEvent::FileOut { .. } => None,
+                    | SubagentEvent::FileOut { .. }
+                    | SubagentEvent::RunInterrupted { .. } => None,
                 },
             )
             .collect()
