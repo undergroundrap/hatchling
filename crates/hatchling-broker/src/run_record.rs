@@ -775,6 +775,27 @@ mod tests {
         );
     }
 
+    /// A command past the record's bounds is counted, not kept, and its
+    /// words aren't kept to be checked either.
+    #[test]
+    fn a_command_past_the_bounds_keeps_no_words() {
+        let mut journal = Journal::new(RUN);
+        let running = |job: String| room(RoomResult::Running { job, ran_ms: 1 });
+        for n in 0..hatchling_core::run_record::MAX_ENTRIES {
+            journal.note(asked(&run(&["make"])), None, &running(format!("j1-{n}")), 1);
+        }
+        let past = asked(&run(&["echo", "past-the-bounds"]));
+        journal.note(past, None, &running(String::from("j1-x")), 2);
+        let mut read = Vec::new();
+        let record = checked(journal.finish(Spend::default()), |text| {
+            read.push(text.to_owned());
+            Some(false)
+        });
+        assert_eq!(record.more.get("room_job"), Some(&1));
+        assert!(!read.is_empty());
+        assert!(read.iter().all(|text| !text.contains("past-the-bounds")));
+    }
+
     /// A command that held a secret is withheld when the record is held for
     /// the chat, as a message's text is: found in its words as asked, so a
     /// secret its quoting changed, or one past where it was cut, is found
