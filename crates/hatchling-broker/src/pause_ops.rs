@@ -101,6 +101,10 @@ pub fn held(scheduler: &SchedulerConfig, key: &dyn OpensStores) -> bool {
 /// spares the schedules the owner marked to keep running, and their own
 /// pause doesn't. One that couldn't be read is replaced.
 ///
+/// Once it's written, each run in flight that runs without the owner is
+/// stopped, its whole tree, as is each launched until the pause is lifted:
+/// a run the owner started in the chat isn't.
+///
 /// # Errors
 ///
 /// Returns [`Error`] when the broker has no schedule store, or the pause
@@ -134,6 +138,11 @@ pub fn pause(
             paused: Some(pause),
         },
     )?;
+    let stopped = crate::run_launcher::pause_runs(&scheduler.root);
+    tracing::info!(
+        stopped,
+        "paused: the runs in flight without the owner are stopped"
+    );
     Ok(pause.view())
 }
 
@@ -166,9 +175,14 @@ pub fn resume(
     let paused = read_json::<Kept>(&vault, PAUSE)
         .map_or(true, |kept| kept.and_then(|kept| kept.paused).is_some());
     if !paused {
+        crate::run_launcher::resume_runs(&scheduler.root);
         return Ok(Vec::new());
     }
     let missed = SealedScheduleStore::new(&scheduler.root, key).move_on_from(now)?;
+    // The board first: a tick that reads the pause lifted never launches
+    // a run the board would stop. Were the write to fail, the store is
+    // still paused, and no tick launches anything.
+    crate::run_launcher::resume_runs(&scheduler.root);
     write_json(&vault, PAUSE, &Kept::default())?;
     Ok(missed)
 }

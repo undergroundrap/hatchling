@@ -33,7 +33,8 @@ Usage:
 
 Run them as yourself, not with sudo. `pause` holds back everything that runs
 without you: no schedule fires, no follow-up starts, and no background loop
-runs, until you resume. Your own chat still answers. `resume` lifts it: each
+runs, until you resume; scheduled work that was running is stopped, and kept
+for you to review. Your own chat still answers. `resume` lifts it: each
 schedule fires next from now, and the fires missed while paused are listed,
 none of them run. `paused` says whether Hatchling is paused, since when and
 why. The switch in the app does the same.";
@@ -78,7 +79,7 @@ fn shown(seconds: u64, zone: &str) -> String {
 }
 
 /// What holding back means, said after every pause.
-const HOLDS: &str = "No schedule fires, no follow-up starts, and no background loop runs until you resume: `hatchling-broker resume`. Your own chat still answers.";
+const HOLDS: &str = "No schedule fires, no follow-up starts, and no background loop runs until you resume: `hatchling-broker resume`. Scheduled work that was running is stopped, and kept for you to review. Your own chat still answers.";
 
 /// `pause`, as the owner reads it, with times in `zone`: none when
 /// Hatchling isn't paused.

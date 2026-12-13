@@ -1468,6 +1468,10 @@ pub fn failure_notice(
             "{what} didn't finish. {} It's kept for you to review.",
             crate::chat_run::failed_with(failure.ending, model, reached, false)
         )
+    } else if failure.ending == Some(Ending::Paused) {
+        format!(
+            "{what} didn't run: you paused Hatchling before it started. It's kept for you to review."
+        )
     } else {
         format!(
             "{what} didn't run: Hatchling couldn't start it. `sudo hatchling-broker doctor` checks the install. It's kept for you to review."
@@ -1646,6 +1650,9 @@ pub fn dispatch_once<L: Launcher>(
             // The owner's pause (WO-070): a message that arrived while it's
             // on was taken above, so it starts no hook when it's lifted.
             paused: crate::pause_ops::held(&config.scheduler, key),
+            // A claim left unsettled across a pause, even one lifted since,
+            // is settled as the pause's: it never launches after it.
+            pauses: crate::run_launcher::pauses_of(&config.scheduler.root),
         },
     )
 }
@@ -1764,6 +1771,17 @@ mod tests {
         assert!(
             anonymous.starts_with("Scheduled work didn't finish. The agent took too long"),
             "{anonymous}"
+        );
+        // A run the pause stopped is named, and said to be the pause's.
+        let paused = failure_notice(&failed(Some("t"), true, Some(Ending::Paused)), None, None);
+        assert_eq!(
+            paused,
+            "Your scheduled work “t” didn't finish. You paused Hatchling, so it stopped this run. It's kept for you to review."
+        );
+        let kept_from = failure_notice(&failed(Some("t"), false, Some(Ending::Paused)), None, None);
+        assert_eq!(
+            kept_from,
+            "Your scheduled work “t” didn't run: you paused Hatchling before it started. It's kept for you to review."
         );
         let unstarted = failure_notice(&failed(Some("t"), false, None), None, None);
         assert!(
