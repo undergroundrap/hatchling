@@ -13,6 +13,11 @@
   sudo python3 -m hatchling_bench promises --release DIR --log FILE
       What Hatchling promises, tried on a throwaway install as it comes.
 
+  sudo python3 -m hatchling_bench soak --release DIR --log FILE --out FILE \\
+      [--rounds 150] [--idle 10] [--against EARLIER_FILE]
+      The compressed soak: a month of an owner's use in an hour or two on a
+      throwaway install, judged on what kept growing. See docs/soak.md.
+
   python3 -m hatchling_bench table FILE
       A results file as the published table.
 
@@ -31,14 +36,15 @@ machine: the harness installs Hatchling, and refuses where it is installed.
 import argparse
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
 
 from . import fixtures as fx
-from . import promises, results, rival, suites, wire
+from . import promises, results, rival, soak, suites, wire
 from .api import Api, ApiError, nonce_for
-from .install import Existing, Install, InstallError
+from .install import Existing, Install, InstallError, owner
 from .runner import WAIT, dump, run_fixture, selftest_problems
 from .standin import StandIn
 
@@ -357,6 +363,52 @@ def cmd_promises(args):
     return 1 if broken else 0
 
 
+def end_the_soak(signum, frame):
+    """Asked to stop (`timeout`'s SIGTERM, or a cancelled job's SIGINT): the
+    round going on ends, and the record so far is written, marked as
+    stopped."""
+    raise soak.Ended("it was told to stop before it was done: the time allowed ran out")
+
+
+def cmd_soak(args):
+    for asked in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(asked, end_the_soak)
+    before = None
+    if args.against:
+        with open(args.against, encoding="utf-8") as file:
+            before = json.load(file)
+    standin = StandIn(args.port)
+    log = open(args.log, "w", encoding="utf-8")
+    control = api = None
+    try:
+        control = Install(args.release, model_endpoint=f"http://localhost:{standin.port}/v1", model="stand-in", log=log)
+        api = Api(control.state_dir)
+        version = control.version()
+        say(f"installed: {version}")
+        units = {"broker": soak.cgroup_of("hatchling.service"),
+                 "host": soak.cgroup_of(f"hatchling-host@{owner().pw_name}.service")}
+        missing = [name for name, group in units.items() if not group]
+        if missing:
+            raise InstallError(f"systemd names no cgroup for {missing}")
+        trial = promises.Trial(api, control, standin, args.wait, time.time())
+        record = soak.soak(trial, units, args.rounds, args.idle, say)
+    finally:
+        if api:
+            api.close()
+        if control and not args.keep:
+            control.remove()
+            say("removed the install")
+        standin.close()
+        log.close()
+    record.update(hatchling=version, harness_commit=harness_commit())
+    with open(args.out, "w", encoding="utf-8") as file:
+        json.dump(record, file, indent=1, sort_keys=True)
+        file.write("\n")
+    for line in soak.report(record, before):
+        say(line)
+    return 1 if record["stopped"] or record["broken"] else 0
+
+
 def cmd_table(args):
     sys.stdout.write(results.table(results.load(args.file)))
     return 0
@@ -482,6 +534,18 @@ def main(argv=None):
     tried.add_argument("--wait", type=int, default=180, help="seconds a message's run may take")
     tried.add_argument("--keep", action="store_true", help="leave the install in place after (to debug)")
     tried.set_defaults(func=cmd_promises)
+
+    soaked = sub.add_parser("soak", help="a month of an owner's use in an hour or two, judged on what kept growing")
+    soaked.add_argument("--release", required=True, help="a folder laid out as a release, to install from")
+    soaked.add_argument("--log", required=True, help="where to write what the installer says")
+    soaked.add_argument("--out", required=True, help="the soak's record, to keep and compare later runs with")
+    soaked.add_argument("--rounds", type=int, default=150, help="rounds of use; each is 12 or so operations")
+    soaked.add_argument("--idle", type=int, default=10, help="minutes left idle after, to measure what that costs")
+    soaked.add_argument("--against", help="an earlier run's record, to say each measure's change from")
+    soaked.add_argument("--port", type=int, default=18089)
+    soaked.add_argument("--wait", type=int, default=180, help="seconds a message's run may take")
+    soaked.add_argument("--keep", action="store_true", help="leave the install in place after (to debug)")
+    soaked.set_defaults(func=cmd_soak)
 
     table = sub.add_parser("table", help="print a results file as the published table")
     table.add_argument("file")
