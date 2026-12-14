@@ -499,6 +499,29 @@ mod tests {
         );
     }
 
+    /// A log or older copy there but not openable is an error, not no
+    /// accesses.
+    #[test]
+    fn a_log_or_older_copy_that_cant_be_opened_is_an_error_not_none() {
+        let dir = scratch("access-unopened");
+        let path = dir.0.join(ACCESS_LOG);
+        let older = crate::audit_log::older(&path);
+        // A link to itself can't be opened, by root either.
+        std::os::unix::fs::symlink(&path, &path).unwrap();
+        assert!(read_log(&dir.0).is_err(), "the log");
+        std::fs::remove_file(&path).unwrap();
+        record(
+            &dir.0,
+            session(),
+            "fetch",
+            vec![String::from("t")],
+            Outcome::Allowed,
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(&older, &older).unwrap();
+        assert!(read_log(&dir.0).is_err(), "its older copy");
+    }
+
     /// The log is read while held, as its writer holds it, so it can't
     /// move between reading its older copy and itself.
     #[test]

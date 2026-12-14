@@ -204,12 +204,16 @@ impl Follower {
             // A move leaves the copy longer than the log, which starts
             // again; one that failed part way leaves the log whole.
             if let Some((copied, _)) = stamp.filter(|(copied, _)| length < *copied) {
-                if copied < self.offset {
+                // A copy shorter than what was read is a second move's:
+                // the first's rest is gone, and the copy is all unread.
+                let from = if copied < self.offset {
                     tracing::warn!(log = %self.log.display(), "the activity log moved twice since it was read: what moved first is skipped");
-                }
-                pushed = self
-                    .read(&older, self.offset, bus)
-                    .map_or(0, |(_, count)| count);
+                    self.partial.clear();
+                    0
+                } else {
+                    self.offset
+                };
+                pushed = self.read(&older, from, bus).map_or(0, |(_, count)| count);
                 self.offset = 0;
                 self.partial.clear();
             }
@@ -482,10 +486,26 @@ mod tests {
         std::fs::write(&log, lines(&["e2", "e3"])).unwrap();
         std::fs::write(&older, "").unwrap();
         assert_eq!(follower.poll(&bus), 1, "e3 alone, nothing read again");
+        // One that copied it all and then couldn't empty the log.
+        std::fs::write(&older, lines(&["e2", "e3"])).unwrap();
+        assert_eq!(follower.poll(&bus), 0, "a copy as long as the log");
         // One more line, then the log moves before the next look.
         std::fs::write(&older, lines(&["e2", "e3", "e4"])).unwrap();
         std::fs::write(&log, lines(&["e5"])).unwrap();
         assert_eq!(follower.poll(&bus), 2, "e4 from the copy, then e5");
+        // Read to the end, then the log moves twice before the next look:
+        // the copy is the second move's, shorter than what was read.
+        std::fs::write(&log, lines(&["e5", "e6"])).unwrap();
+        assert_eq!(follower.poll(&bus), 1, "e6");
+        std::fs::write(&older, lines(&["e7"])).unwrap();
+        std::fs::write(&log, "").unwrap();
+        assert_eq!(follower.poll(&bus), 1, "e7, from the copy's start");
+        // Read to the end, then a move with nothing after: all read already.
+        std::fs::write(&log, lines(&["e8", "e9"])).unwrap();
+        assert_eq!(follower.poll(&bus), 2, "e8 and e9");
+        std::fs::write(&older, lines(&["e8", "e9"])).unwrap();
+        std::fs::write(&log, "").unwrap();
+        assert_eq!(follower.poll(&bus), 0, "nothing read again");
         let ids: Vec<String> = bus
             .after(None)
             .into_iter()
@@ -497,7 +517,10 @@ mod tests {
                 }
             })
             .collect();
-        assert_eq!(ids, ["e0", "e1", "e2", "e3", "e4", "e5"]);
+        assert_eq!(
+            ids,
+            ["e0", "e1", "e2", "e3", "e4", "e5", "e6", "e7", "e8", "e9"]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

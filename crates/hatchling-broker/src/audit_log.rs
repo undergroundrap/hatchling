@@ -43,11 +43,12 @@ pub fn older(log: &Path) -> PathBuf {
 /// can't move to its older copy is written all the same, so no line is
 /// lost, and the move is tried again at the next line.
 pub fn append(log: &Path, line: &str) -> io::Result<()> {
-    append_within(log, line, MAX_BYTES)
+    append_within(log, line, MAX_BYTES, &STUCK_SAID)
 }
 
-/// [`append`], moving the log once it would pass `max_bytes`.
-fn append_within(log: &Path, line: &str, max_bytes: u64) -> io::Result<()> {
+/// [`append`], moving the log once it would pass `max_bytes`, and setting
+/// `said` when it first says a log couldn't move.
+fn append_within(log: &Path, line: &str, max_bytes: u64, said: &AtomicBool) -> io::Result<()> {
     let mut file = OpenOptions::new()
         .create(true)
         .read(true)
@@ -62,7 +63,7 @@ fn append_within(log: &Path, line: &str, max_bytes: u64) -> io::Result<()> {
         .saturating_add(1);
     if held > 0 && held.saturating_add(adding) > max_bytes {
         if let Err(error) = move_to_older(&mut file, log) {
-            if !STUCK_SAID.swap(true, Ordering::Relaxed) {
+            if !said.swap(true, Ordering::Relaxed) {
                 tracing::warn!(%error, log = %log.display(), "an audit log couldn't move to its older copy: it grows until it can");
             }
         }
@@ -131,17 +132,17 @@ mod tests {
         let log = dir.0.join("schedules.activity");
         // Twelve bytes a line: three fit in 36, a fourth would pass it.
         for line in ["line 000001", "line 000002", "line 000003"] {
-            append_within(&log, line, 36).unwrap();
+            append_within(&log, line, 36, &AtomicBool::new(false)).unwrap();
         }
         assert_eq!(read(&older(&log)), "", "within its bound, it stays");
-        append_within(&log, "line 000004", 36).unwrap();
+        append_within(&log, "line 000004", 36, &AtomicBool::new(false)).unwrap();
         assert_eq!(
             read(&older(&log)),
             "line 000001\nline 000002\nline 000003\n"
         );
         assert_eq!(read(&log), "line 000004\n");
         for line in ["line 000005", "line 000006", "line 000007"] {
-            append_within(&log, line, 36).unwrap();
+            append_within(&log, line, 36, &AtomicBool::new(false)).unwrap();
         }
         assert_eq!(
             read(&older(&log)),
@@ -161,24 +162,42 @@ mod tests {
     fn a_line_longer_than_the_bound_is_kept() {
         let dir = Dir::new("long");
         let log = dir.0.join("log");
-        append_within(&log, "a line far past the bound", 8).unwrap();
+        append_within(
+            &log,
+            "a line far past the bound",
+            8,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
         assert_eq!(read(&log), "a line far past the bound\n");
         assert!(!older(&log).exists(), "an empty log doesn't move");
-        append_within(&log, "next", 8).unwrap();
+        append_within(&log, "next", 8, &AtomicBool::new(false)).unwrap();
         assert_eq!(read(&older(&log)), "a line far past the bound\n");
         assert_eq!(read(&log), "next\n");
     }
 
-    /// An older copy that can't be written leaves every line in the log.
+    /// An older copy that can't be written leaves every line in the log,
+    /// and says so once, at the first line that couldn't move it.
     #[test]
     fn a_log_that_cant_move_keeps_every_line() {
         let dir = Dir::new("stuck");
         let log = dir.0.join("log");
         std::fs::create_dir(older(&log)).unwrap();
-        for line in ["one", "two", "three"] {
-            append_within(&log, line, 6).unwrap();
-        }
+        let said = AtomicBool::new(false);
+        let logged: Vec<String> = ["one", "two", "three"]
+            .into_iter()
+            .map(|line| crate::test_log::captured(|| append_within(&log, line, 6, &said).unwrap()))
+            .collect();
         assert_eq!(read(&log), "one\ntwo\nthree\n");
+        let saying: Vec<bool> = logged
+            .iter()
+            .map(|lines| lines.contains("couldn't move to its older copy"))
+            .collect();
+        assert_eq!(
+            saying,
+            [false, true, false],
+            "said once, when it first couldn't move"
+        );
     }
 
     /// A writer waits while another holds the log, as a reader of it
@@ -191,7 +210,8 @@ mod tests {
         let held = File::open(&log).unwrap();
         hatchling_sys::flock_exclusive(&held).unwrap();
         std::thread::scope(|scope| {
-            let writer = scope.spawn(|| append_within(&log, "after", 400).unwrap());
+            let writer =
+                scope.spawn(|| append_within(&log, "after", 400, &AtomicBool::new(false)).unwrap());
             std::thread::sleep(std::time::Duration::from_millis(200));
             assert_eq!(read(&log), "", "nothing written while it's held");
             drop(held);
@@ -211,7 +231,13 @@ mod tests {
                 let log = &log;
                 scope.spawn(move || {
                     for n in 0..500 {
-                        append_within(log, &format!("w{writer} {n:04}"), 6000).unwrap();
+                        append_within(
+                            log,
+                            &format!("w{writer} {n:04}"),
+                            6000,
+                            &AtomicBool::new(false),
+                        )
+                        .unwrap();
                     }
                 });
             }
