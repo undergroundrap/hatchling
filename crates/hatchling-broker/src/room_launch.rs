@@ -766,6 +766,32 @@ mod tests {
         );
     }
 
+    /// The length comes from the Room's side: one past the bound, or none
+    /// at all, is refused from the four bytes of its head, and nothing it
+    /// names is read.
+    #[test]
+    fn readiness_past_its_bound_or_empty_is_refused_from_its_head_alone() {
+        let past = u32::try_from(READINESS_BYTES + 1).unwrap();
+        for size in [u32::MAX, past, 0] {
+            let head = size.to_be_bytes();
+            let mut served = 0;
+            let said = wait_for_ready(Instant::now() + Duration::from_secs(2), |bytes, _| {
+                let rest = head.get(served..).unwrap_or_default();
+                if rest.is_empty() {
+                    return Err(io::Error::other("read past the head"));
+                }
+                let count = rest.len().min(bytes.len());
+                bytes
+                    .get_mut(..count)
+                    .unwrap()
+                    .copy_from_slice(rest.get(..count).unwrap());
+                served += count;
+                Ok(count)
+            });
+            assert_eq!(said, Err(String::from(BAD_READY)), "a head saying {size}");
+        }
+    }
+
     #[test]
     fn room_profile_is_available_only_on_its_supported_architecture() {
         assert_eq!(room_profile().is_ok(), cfg!(target_arch = "x86_64"));
