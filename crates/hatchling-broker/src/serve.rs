@@ -3094,10 +3094,10 @@ mod gate_scope_tests {
     /// connection would be waited for while it starts (#539).
     #[test]
     fn a_runs_session_asks_its_local_server_for_its_own_model() {
-        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = server.local_addr().unwrap().port();
+        let hangs_up = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = hangs_up.local_addr().unwrap().port();
         std::thread::spawn(move || {
-            for connection in server.incoming() {
+            for connection in hangs_up.incoming() {
                 drop(connection);
             }
         });
