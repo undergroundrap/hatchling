@@ -3089,14 +3089,18 @@ mod gate_scope_tests {
 
     /// A run's session asks its model's server, on this machine, for the
     /// run's model and no other, and so does a subagent's. The broker's
-    /// own session isn't held to one. Nothing listens, so a call forwarded fails.
+    /// own session isn't held to one. The server hangs up on every
+    /// connection, so a call forwarded fails, and at once: one that took no
+    /// connection would be waited for while it starts (#539).
     #[test]
     fn a_runs_session_asks_its_local_server_for_its_own_model() {
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        let hangs_up = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = hangs_up.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for connection in hangs_up.incoming() {
+                drop(connection);
+            }
+        });
         let destination = format!("localhost:{port}");
         for (name, own, other) in [
             ("run", EgressResult::EgressError, EgressResult::Denied),

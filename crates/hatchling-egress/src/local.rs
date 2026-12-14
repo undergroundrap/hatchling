@@ -31,6 +31,16 @@ use crate::{Error, Result};
 /// How long the proxy waits to connect to a local endpoint.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// How long a forward waits for a local model's server that takes no
+/// connection yet, before it fails (#539).
+///
+/// One that has just started, or started again, can take a while to
+/// listen; asking again costs nothing, as no request has been sent.
+pub const STARTING: Duration = Duration::from_secs(30);
+
+/// The longest pause between tries while a local model's server starts.
+const STARTING_PAUSE: Duration = Duration::from_millis(500);
+
 /// How long the proxy waits on a local endpoint's reads and writes.
 /// Longer than the cloud path's: a model on a desktop CPU may think
 /// for minutes. Still a bound, so the session is never held forever.
@@ -112,12 +122,25 @@ pub(crate) fn forward(
     cut: &crate::Cut,
     progress: &dyn Fn(u64),
 ) -> Result<EgressResponse> {
+    forward_waiting(pinned, request, credential, cut, progress, STARTING)
+}
+
+/// [`forward`], waiting up to `starting` for a server that takes no
+/// connection yet ([`connect_starting`]).
+fn forward_waiting(
+    pinned: &[SocketAddr],
+    request: &EgressRequest,
+    credential: Option<&[u8]>,
+    cut: &crate::Cut,
+    progress: &dyn Fn(u64),
+    starting: Duration,
+) -> Result<EgressResponse> {
     if request.method != "GET" && request.method != "POST" {
         tracing::warn!(method = %request.method, "local model endpoint method denied");
         return Err(Error::DestinationDenied);
     }
     let bytes = request_bytes(request, credential)?;
-    let mut stream = connect(pinned, cut)?;
+    let mut stream = connect_starting(pinned, cut, starting)?;
     // Held for a cut before a byte is sent: whoever asked may go (#657).
     cut.hold(&stream)?;
     stream
@@ -140,10 +163,54 @@ pub(crate) fn forward(
     )
 }
 
+/// [`connect`], tried again for up to `wait` while no pinned address takes
+/// the connection: a local model's server that is starting (#539). A cut
+/// ends the wait, and a peer that isn't pinned isn't asked again.
+pub(crate) fn connect_starting(
+    pinned: &[SocketAddr],
+    cut: &crate::Cut,
+    wait: Duration,
+) -> Result<TcpStream> {
+    let now = std::time::Instant::now();
+    let until = now.checked_add(wait).unwrap_or(now);
+    let reached = try_connect(pinned, cut);
+    if settled(&reached, cut) {
+        return reached;
+    }
+    tracing::info!("local model endpoint not taking connections yet: waiting for it to start");
+    loop {
+        let left = until.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            tracing::warn!("local model endpoint unreachable");
+            return Err(Error::UpstreamFailed);
+        }
+        std::thread::sleep(left.min(STARTING_PAUSE));
+        let reached = try_connect(pinned, cut);
+        if settled(&reached, cut) {
+            return reached;
+        }
+    }
+}
+
+/// Whether a try to connect is the last: it connected, or failed for a
+/// reason trying again won't change, or the forward was cut.
+fn settled(reached: &Result<TcpStream>, cut: &crate::Cut) -> bool {
+    !matches!(reached, Err(Error::UpstreamFailed)) || cut.is_cut()
+}
+
 /// Connects to the first pinned address that answers, then verifies
 /// the connection's actual peer before handing it back. A cut, before any
 /// address or between them, opens nothing more (#684).
 pub(crate) fn connect(pinned: &[SocketAddr], cut: &crate::Cut) -> Result<TcpStream> {
+    let reached = try_connect(pinned, cut);
+    if matches!(reached, Err(Error::UpstreamFailed)) {
+        tracing::warn!("local model endpoint unreachable");
+    }
+    reached
+}
+
+/// [`connect`], unsaid: no word in the log when nothing answers.
+fn try_connect(pinned: &[SocketAddr], cut: &crate::Cut) -> Result<TcpStream> {
     for addr in pinned {
         if cut.is_cut() {
             return Err(Error::UpstreamFailed);
@@ -157,7 +224,6 @@ pub(crate) fn connect(pinned: &[SocketAddr], cut: &crate::Cut) -> Result<TcpStre
         verify_peer(&peer, pinned)?;
         return Ok(stream);
     }
-    tracing::warn!("local model endpoint unreachable");
     Err(Error::UpstreamFailed)
 }
 
@@ -588,13 +654,20 @@ pub(crate) mod tests {
     use std::net::TcpListener;
     use std::thread::JoinHandle;
 
-    /// A forward no cut comes for.
+    /// A forward no cut comes for, that fails at once when nothing answers.
     fn forward(
         pinned: &[SocketAddr],
         request: &EgressRequest,
         credential: Option<&[u8]>,
     ) -> Result<EgressResponse> {
-        super::forward(pinned, request, credential, &crate::Cut::default(), &|_| {})
+        forward_waiting(
+            pinned,
+            request,
+            credential,
+            &crate::Cut::default(),
+            &|_| {},
+            Duration::ZERO,
+        )
     }
 
     /// A forward cut while the upstream thinks ends at once, and the
@@ -1319,6 +1392,24 @@ pub(crate) mod tests {
     }
 
     /// An address nothing listens on: a port bound, then released.
+    /// A loopback address nothing listens on, held for as long as the
+    /// socket lives: bound, without `SO_REUSEADDR`, and never listening, so
+    /// a connection to it is refused, and no other test's socket is given
+    /// its port while a forward waits on it.
+    pub(crate) fn held_dead() -> (rustix::fd::OwnedFd, SocketAddr) {
+        use rustix::net::{AddressFamily, SocketAddrAny, SocketType};
+        let socket = rustix::net::socket(AddressFamily::INET, SocketType::STREAM, None).unwrap();
+        rustix::net::bind_v4(
+            &socket,
+            &std::net::SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, 0),
+        )
+        .unwrap();
+        let SocketAddrAny::V4(bound) = rustix::net::getsockname(&socket).unwrap() else {
+            unreachable!("an IPv4 socket's own address is IPv4");
+        };
+        (socket, SocketAddr::V4(bound))
+    }
+
     pub(crate) fn dead_addr() -> SocketAddr {
         TcpListener::bind("127.0.0.1:0")
             .unwrap()
@@ -1412,13 +1503,86 @@ pub(crate) mod tests {
             Err(Error::InvalidSurrogate)
         ));
         assert_eq!(
-            (CONNECT_TIMEOUT, IO_TIMEOUT, FORWARD_TIME),
+            (CONNECT_TIMEOUT, IO_TIMEOUT, FORWARD_TIME, STARTING),
             (
                 Duration::from_secs(5),
                 Duration::from_secs(300),
-                Duration::from_secs(1200)
+                Duration::from_secs(1200),
+                Duration::from_secs(30)
             )
         );
+    }
+
+    /// A local model's server that starts listening only after the run
+    /// asked is waited for, and answers (#539): the first chat after its
+    /// server started failed while the server wasn't listening yet.
+    #[test]
+    fn a_server_that_starts_listening_late_is_waited_for() {
+        let (socket, addr) = held_dead();
+        let server = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1200));
+            rustix::net::listen(&socket, 1).unwrap();
+            let listener = TcpListener::from(socket);
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut head = Vec::new();
+            let mut byte = [0_u8; 1];
+            while !head.ends_with(b"\r\n\r\n") {
+                stream.read_exact(&mut byte).unwrap();
+                head.extend_from_slice(&byte);
+            }
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                .unwrap();
+        });
+        let asked = std::time::Instant::now();
+        let reply = super::forward(
+            &[addr],
+            &request("GET", &[], b""),
+            None,
+            &crate::Cut::default(),
+            &|_| {},
+        )
+        .unwrap();
+        assert_eq!((reply.status, reply.body.as_slice()), (200, &b"ok"[..]));
+        assert!(asked.elapsed() >= Duration::from_millis(1000));
+        server.join().unwrap();
+    }
+
+    /// The wait for a starting server ends at its bound, and at once on a
+    /// cut, with nothing reached.
+    #[test]
+    fn the_wait_for_a_starting_server_ends_at_its_bound_or_a_cut() {
+        let (_held, dead) = held_dead();
+        let dead = [dead];
+        let asked = std::time::Instant::now();
+        assert!(matches!(
+            connect_starting(&dead, &crate::Cut::default(), Duration::from_millis(1200)),
+            Err(Error::UpstreamFailed)
+        ));
+        let waited = asked.elapsed();
+        assert!(
+            waited >= Duration::from_millis(1100) && waited < Duration::from_secs(5),
+            "gave up after {waited:?}"
+        );
+        let cut = std::sync::Arc::new(crate::Cut::default());
+        let cutter = {
+            let cut = std::sync::Arc::clone(&cut);
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(300));
+                cut.cut();
+            })
+        };
+        let asked = std::time::Instant::now();
+        assert!(matches!(
+            connect_starting(&dead, &cut, STARTING),
+            Err(Error::UpstreamFailed)
+        ));
+        let waited = asked.elapsed();
+        assert!(
+            waited < Duration::from_secs(2),
+            "cut, yet waited {waited:?}"
+        );
+        cutter.join().unwrap();
     }
 
     /// A forward cut before it connects opens no connection: the
