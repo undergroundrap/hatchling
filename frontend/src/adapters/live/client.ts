@@ -23,6 +23,8 @@ export interface UiTransport {
     connect(handlers: TransportHandlers): void;
     send(text: string): void;
     close(): void;
+    /** Calls `run` after `ms` unless the returned cancel comes first: the clock the app's waits on Hatchling are timed by. */
+    wait(run: () => void, ms: number): () => void;
 }
 /** Why Hatchling refused an action. An answer too long to send is a `Reply` of `unknown` instead. */
 export type Refusal = Exclude<ActionRefusal, 'too_big'>;
@@ -47,6 +49,15 @@ export type Reply = {
     readonly tooLong?: true;
 };
 const CONNECTING: ConnectionState = { kind: 'reconnecting', detail: 'Connecting to Hatchling…' };
+/**
+ * How long a connection may wait for Hatchling's welcome before the app closes
+ * it and tries again: seconds, not minutes (#844). Longer than the broker
+ * waits for the app's hello.
+ */
+export const GREETING_MS = 15000;
+/** Tried again, saying which step didn't come: the connection opening, or Hatchling's answer. */
+const NOT_OPENED: ConnectionState = { kind: 'reconnecting', detail: 'The connection to Hatchling didn’t open, so the app is trying again.' };
+const NOT_ANSWERED: ConnectionState = { kind: 'reconnecting', detail: 'Hatchling didn’t answer the app, so it’s trying again.' };
 const READY: ConnectionState = { kind: 'ready', detail: '' };
 /**
  * A connection that opens and ends before Hatchling's welcome: the broker closes
@@ -100,6 +111,8 @@ export class LiveClient {
     readonly #settlers = new Map<string, (reply: Reply) => void>();
     #phase: 'idle' | 'greeting' | 'open' | 'ended' = 'idle';
     #generation = 0;
+    /** Stops the bound on a greeting: called once it's welcomed or ended. */
+    #greeting: () => void = () => undefined;
     #connection: ConnectionState = CONNECTING;
     /** What this connection holds, as the broker's welcome named it. */
     #grants: readonly ScheduleGrant[] = [];
@@ -128,15 +141,28 @@ export class LiveClient {
         this.#listeners.add(listener);
         return () => { this.#listeners.delete(listener); };
     }
-    /** Connect, or reconnect after a close. A connection already open or opening is kept. */
+    /**
+     * Connect, or reconnect after a close. A connection that's open is kept;
+     * one still waiting for its welcome is closed and tried again, as the owner
+     * asked to.
+     */
     connect(): void {
-        if (this.#phase !== 'idle')
+        if (this.#phase === 'open' || this.#phase === 'ended')
             return;
+        if (this.#phase === 'greeting')
+            this.#abandon();
+        this.#greet(CONNECTING);
+    }
+    #greet(connection: ConnectionState): void {
         const generation = ++this.#generation;
         const current = (): boolean => generation === this.#generation;
         this.#phase = 'greeting';
-        this.#update(CONNECTING);
+        this.#update(connection);
         let opened = false;
+        this.#greeting = this.#transport.wait(() => {
+            this.#abandon();
+            this.#greet(opened ? NOT_ANSWERED : NOT_OPENED);
+        }, GREETING_MS);
         this.#transport.connect({
             opened: () => {
                 opened = true;
@@ -205,6 +231,7 @@ export class LiveClient {
                 this.#fail(handshake.message);
                 return;
             }
+            this.#greeting();
             this.#phase = 'open';
             this.#grants = handshake.grants;
             this.#update(READY);
@@ -239,8 +266,15 @@ export class LiveClient {
         this.#lost({ kind: 'unavailable', detail }, 'idle');
         this.#transport.close();
     }
+    /** Close a greeting that's still waiting; its late callbacks are ignored. */
+    #abandon(): void {
+        this.#generation++;
+        this.#greeting();
+        this.#transport.close();
+    }
     #lost(connection: ConnectionState, phase: 'idle' | 'ended'): void {
         this.#generation++;
+        this.#greeting();
         this.#phase = phase;
         for (const requestId of [...this.#settlers.keys()])
             this.#settle(requestId, { kind: 'unknown', detail: UNANSWERED });

@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { LiveAdapter, MAX_DOWNLOAD_CHARS, downloaded } from '../../dist/app/adapters/live/adapter.js';
 import { expiryWords } from '../../dist/app/adapters/live/approvals.js';
-import { LiveClient } from '../../dist/app/adapters/live/client.js';
+import { GREETING_MS, LiveClient } from '../../dist/app/adapters/live/client.js';
 import { HOSTILE_TEXT, SAMPLE_EVENTS, SAMPLE_RUN, SAMPLE_WELCOME, sampleActivity, sampleEvent, sampleTime } from '../../dist/app/adapters/live/fixtures.js';
 import { conforms } from '../../dist/app/adapters/live/protocol/conform.js';
 import { decodeResponse, encodeRequest, isUiRequest, isUiResponse } from '../../dist/app/adapters/live/protocol/decode.js';
@@ -30,6 +30,19 @@ class FakeTransport {
     connect(handlers) { this.connects++; this.handlers.push(handlers); }
     send(text) { this.sent.push(JSON.parse(text)); }
     close() { this.closes++; }
+    /** The client's waits, on a clock the test moves by hand. */
+    waits = [];
+    wait(run, ms) {
+        const wait = { run, ms, live: true };
+        this.waits.push(wait);
+        return () => { wait.live = false; };
+    }
+    /** Every wait still running comes due. */
+    elapse() {
+        for (const wait of this.waits.splice(0))
+            if (wait.live)
+                wait.run();
+    }
     get current() { return this.handlers.at(-1); }
     open() { this.current.opened(); }
     deliver(frame) { this.current.received(typeof frame === 'string' ? frame : JSON.stringify(frame)); }
@@ -622,7 +635,7 @@ test('replays apply once: a duplicate changes nothing, and a reconnect resumes a
     await adapter.chatSession.reconnect();
     assert.equal(transport.connects, 2);
     await adapter.chatSession.reconnect();
-    assert.equal(transport.connects, 2, 'a connection already opening is kept');
+    assert.equal(transport.connects, 3, 'pressed again while it opens: tried afresh (#844)');
     transport.open();
     transport.deliver(SAMPLE_WELCOME);
     assert.deepEqual(transport.last(), { type: 'subscribe', after_seq: SAMPLE_EVENTS.length });
@@ -801,6 +814,76 @@ test('a closed connection\'s late callbacks are ignored', () => {
     old.closed('again');
     assert.equal(transport.sent.length, 0);
     assert.equal(adapter.chatSession.getSnapshot().connection.kind, 'reconnecting');
+});
+/** A transport whose close ends its connection, as the browser's does. */
+class ClosingTransport extends FakeTransport {
+    close() {
+        super.close();
+        this.current?.closed('The connection to Hatchling ended.');
+    }
+}
+/** A client on `transport`, and every connection state its listeners heard. */
+const watched = transport => {
+    const client = new LiveClient(transport, 'raw', () => undefined);
+    const heard = [];
+    client.subscribe(() => heard.push(client.connection().kind));
+    return { client, heard };
+};
+test('a greeting Hatchling doesn\'t answer is closed and tried again within seconds, saying which step didn\'t come (#844)', () => {
+    const transport = new ClosingTransport();
+    const { client, heard } = watched(transport);
+    client.connect();
+    assert.deepEqual(transport.waits.map(wait => wait.ms), [GREETING_MS]);
+    assert.ok(GREETING_MS > 10000 && GREETING_MS <= 30000, 'seconds, and longer than the broker waits for the app\'s hello');
+    transport.open();
+    assert.equal(transport.last().type, 'hello');
+    transport.elapse();
+    assert.equal(transport.closes, 1, 'the one waiting is closed');
+    assert.equal(transport.connects, 2, 'and tried again');
+    assert.deepEqual(client.connection(), { kind: 'reconnecting', detail: 'Hatchling didn’t answer the app, so it’s trying again.' });
+    transport.elapse();
+    assert.equal(transport.connects, 3);
+    assert.deepEqual(client.connection(), { kind: 'reconnecting', detail: 'The connection to Hatchling didn’t open, so the app is trying again.' });
+    assert.ok(!heard.includes('offline'), `a try again is never shown as offline: ${heard.join(', ')}`);
+    transport.open();
+    transport.deliver(SAMPLE_WELCOME);
+    assert.equal(client.connection().kind, 'ready');
+    transport.elapse();
+    assert.equal(transport.connects, 3, 'a welcomed connection is kept');
+    assert.equal(transport.closes, 2);
+});
+test('a greeting that ends before its bound waits for the owner, and says why', () => {
+    const transport = new FakeTransport();
+    const { client } = watched(transport);
+    client.connect();
+    transport.drop('Nothing listens there.');
+    transport.elapse();
+    assert.equal(transport.connects, 1);
+    assert.deepEqual(client.connection(), { kind: 'offline', detail: 'Nothing listens there.' });
+});
+test('the owner can always try again: a greeting still waiting is closed and started afresh (#844)', () => {
+    const transport = new ClosingTransport();
+    const { client, heard } = watched(transport);
+    client.connect();
+    transport.open();
+    client.connect();
+    assert.equal(transport.closes, 1, 'the one waiting is closed');
+    assert.equal(transport.connects, 2);
+    assert.deepEqual(client.connection(), { kind: 'reconnecting', detail: 'Connecting to Hatchling…' });
+    assert.equal(transport.waits.filter(wait => wait.live).length, 1, 'one bound, the new try\'s');
+    assert.ok(!heard.includes('offline'), `never shown as offline: ${heard.join(', ')}`);
+    transport.open();
+    transport.deliver(SAMPLE_WELCOME);
+    client.connect();
+    assert.equal(transport.connects, 2, 'an open connection is kept');
+    client.dispose();
+    client.connect();
+    assert.equal(transport.connects, 2, 'and one closed for good stays closed');
+    const unused = new ClosingTransport();
+    const never = watched(unused).client;
+    never.dispose();
+    never.connect();
+    assert.equal(unused.connects, 0, 'closed before it ever connected: it never does');
 });
 test('a connection that ends before the welcome says how to get back in', async () => {
     const transport = new FakeTransport();
@@ -1667,7 +1750,7 @@ test('the client: answers match their requests, a stray answer is dropped, a wai
     const client = new LiveClient(transport, 'raw', event => { events.push(event.seq); return undefined; });
     client.connect();
     client.connect();
-    assert.equal(transport.connects, 1);
+    assert.equal(transport.connects, 2, 'one still waiting for its welcome is tried again');
     client.resync();
     assert.equal(transport.sent.length, 0, 'nothing before the connection opens');
     transport.open();

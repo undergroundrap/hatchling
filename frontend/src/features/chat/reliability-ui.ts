@@ -13,7 +13,7 @@ export function connectionBanner(ctx: AppContext): HTMLElement | null {
         return null;
     const busy = connection.kind === 'reconnecting' || connection.kind === 'restarting';
     const glyph: IconName = busy ? 'refresh' : connection.kind === 'sign-in-required' || connection.kind === 'locked' ? 'lock' : 'warning';
-    const action = ctx.delivery.port ? button(connection.kind === 'sign-in-required' ? 'Reconnect session' : connection.kind === 'locked' ? 'Check again' : busy ? 'Check connection' : 'Reconnect', () => { void ctx.delivery.reconnect(); }, { variant: 'ghost', className: 'reliability-action', disabled: connection.kind === 'reconnecting' || !navigator.onLine, id: 'reconnect-chat' }) : null;
+    const action = ctx.delivery.port ? button(connection.kind === 'sign-in-required' ? 'Reconnect session' : connection.kind === 'locked' ? 'Check again' : busy ? 'Check connection' : 'Reconnect', () => { void ctx.delivery.reconnect(); }, { variant: 'ghost', className: 'reliability-action', disabled: !navigator.onLine, id: 'reconnect-chat' }) : null;
     return h('section', { class: `connection-banner connection-${connection.kind}`, role: 'status', 'aria-live': 'polite' }, h('span', { class: busy ? 'status-glyph is-spinning' : 'status-glyph' }, icon(glyph, 18)), h('div', { class: 'connection-copy' }, h('strong', {}, connectionLabels[connection.kind]), h('p', {}, connection.detail || 'Your draft and visible messages stay here.')), action);
 }
 export function historyNotice(ctx: AppContext): HTMLElement | null {

@@ -6,6 +6,8 @@ class Transport {
     connect(handlers) { this.handlers = handlers; }
     send() { }
     close() { }
+    /** A clock that never comes due. */
+    wait() { return () => undefined; }
 }
 const settle = () => new Promise(resolve => setTimeout(resolve, 0));
 test('the host says, and nothing else counts as the host', async () => {

@@ -25,6 +25,8 @@ class FakeTransport {
             queueMicrotask(() => this.deliver({ type: 'action_result', request_id: frame.request_id, result }));
     }
     close() { }
+    /** A clock that never comes due. */
+    wait() { return () => undefined; }
     deliver(frame) { this.handlers.at(-1).received(JSON.stringify(frame)); }
     open() { this.handlers.at(-1).opened(); }
     drop() { this.handlers.at(-1).closed('The network went away.'); }
