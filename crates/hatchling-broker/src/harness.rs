@@ -1700,13 +1700,7 @@ impl Harnesses {
         };
         tracing::info!(target: "activity", event = %line, "harness run");
         if let Some(log) = &self.activity_log {
-            let written = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .mode(0o600)
-                .open(log)
-                .and_then(|mut file| writeln!(file, "{line}"));
-            if let Err(error) = written {
+            if let Err(error) = crate::audit_log::append(log, &line) {
                 tracing::error!(%error, "cannot append a harness run to the activity log");
             }
         }

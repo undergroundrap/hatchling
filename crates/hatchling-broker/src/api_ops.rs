@@ -26,8 +26,6 @@
 //! unavailable. Every call, served or refused, is recorded ([`Audit`]).
 
 use std::collections::BTreeSet;
-use std::io::Write as _;
-use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
@@ -1979,13 +1977,7 @@ impl Audit {
         match serde_json::to_string(&event) {
             Ok(line) => {
                 tracing::info!(target: "activity", event = %line, "API call");
-                let written = std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .mode(0o600)
-                    .open(&self.log)
-                    .and_then(|mut file| writeln!(file, "{line}"));
-                if let Err(error) = written {
+                if let Err(error) = crate::audit_log::append(&self.log, &line) {
                     tracing::error!(%error, log = %self.log.display(), "cannot append an API call to the activity log");
                 }
             }
