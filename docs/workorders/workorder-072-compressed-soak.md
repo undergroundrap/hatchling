@@ -1,6 +1,6 @@
 # WO-072: A compressed soak: a month of use in an hour, watching what grows
 
-**Status:** QUEUED
+**Status:** IN-PROGRESS
 **Area:** `bench/` (a soak driver and judge), `.github/workflows/` (a soak job), and whichever crates hold the timers listed below
 **Issue:** [#1084](https://github.com/undergroundrap/hatchling/issues/1084)
 **Trust boundary:** no <!-- a timer a soak may shorten can only be shortened, never lengthened or turned off -->
@@ -54,6 +54,7 @@ Filled in at close.
 
 ## Notes
 
+- Two slices. The first is the soak: the driver, sampler and judge (`bench/hatchling_bench/soak.py`), the idle stretch, the `soak` workflow, and [docs/soak.md](../soak.md). Its first runs set the floors and allowances, which start as guesses. The second is the timer inventory, each timer with its treatment.
 - The owner chose this design on 2026-12-14: a compressed soak routinely in CI, the clock-driven parts covered timer by timer, and one real long run before 1.0.
 - Growth is judged per operation, not per hour, so a slow runner and a fast one judge the same.
 - The driver reuses what CI's "install as a service" job already does, a release installed on a runner with a stand-in model, and the bench harness's way of driving the agent.
