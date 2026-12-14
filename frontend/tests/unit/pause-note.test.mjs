@@ -23,9 +23,10 @@ class FakeElement extends FakeNode {
 }
 globalThis.Node = FakeNode;
 globalThis.document = { createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), querySelectorAll: () => [], activeElement: null, body: null, getElementById: () => null };
-const { pauseNote, pauseOf, pauseSwitch, pauseHatchling, resumeHatchling } = await import('../../dist/app/app/pause-note.js');
+const { pauseNote, pauseOf, pauseSwitch, pauseHatchling, resumeHatchling, setAway } = await import('../../dist/app/app/pause-note.js');
 const { HIDDEN_TASK } = await import('../../dist/app/session/attention.js');
 const { jobOf } = await import('../../dist/app/adapters/live/schedules.js');
+const { keepRunningItem, keepsRunningNote } = await import('../../dist/app/features/schedule/schedule.js');
 /** All the text under `node`. */
 function text(node) {
     return node instanceof FakeText ? node.data : node.childNodes.map(text).join('');
@@ -37,15 +38,16 @@ function all(node, tag) {
 }
 const settle = () => new Promise(resolve => setTimeout(resolve, 0));
 /** A setup port that answers as told, and what it was asked. */
-function port(paused, outcomes = {}) {
+function port(paused, outcomes = {}, away = null) {
     const asked = [];
-    let state = { kind: 'read', setup: { paused } };
+    let state = { kind: 'read', setup: { paused, away } };
     return {
         asked,
         set(next) { state = next; },
         current: () => state,
         pause: async () => { asked.push('pause'); return outcomes.pause ?? { kind: 'paused' }; },
         resume: async () => { asked.push('resume'); return outcomes.resume ?? { kind: 'resumed', missed: [] }; },
+        setAway: async (after) => { asked.push(after); return outcomes.away ?? { kind: 'set' }; },
     };
 }
 function context(setup, jobs = []) {
@@ -183,4 +185,102 @@ test('asked with no answer, it\'s said as not confirmed, never as not done', asy
     assert.deepEqual(ctx.opened.map(opened => opened.title), ['Not confirmed', 'Not confirmed']);
     assert.match(ctx.opened[0].said, /^The connection closed before Hatchling answered\. Whether Hatchling is paused shows here once it’s read again\.$/u);
     assert.match(ctx.opened[1].said, /Whether Hatchling is still paused shows here.*If it resumed, what it missed came only in its answer, and none of it ran\./u);
+});
+test('Settings offers when Hatchling pauses itself while the owner is away, and sets what they choose (WO-070)', async () => {
+    const setup = port(null, {}, 14);
+    const ctx = context(setup);
+    let refreshed = 0;
+    const shown = pauseSwitch(ctx, () => { refreshed += 1; });
+    assert.match(text(shown), /Pause by itself when I’ve been away/u);
+    assert.match(text(shown), /Reading a page doesn’t, nor does a channel’s message/u);
+    const [select] = all(shown, 'select');
+    const options = all(select, 'option');
+    assert.deepEqual(options.map(option => option.getAttribute('value')), ['1', '3', '7', '14', '30', '90', 'never']);
+    assert.deepEqual(options.filter(option => option.getAttribute('selected') === '').map(option => option.getAttribute('value')), ['14']);
+    assert.equal(select.getAttribute('aria-describedby'), 'away-after-says');
+    assert.equal(all(shown, 'p').find(p => p.getAttribute('id') === 'away-after-says') !== undefined, true, 'what counts is what the choice is described by');
+    // Picking saves nothing: stepping through the choices by keyboard sets none of them.
+    select.value = '1';
+    select.fire('change');
+    select.value = 'never';
+    select.fire('change');
+    await settle();
+    assert.deepEqual(setup.asked, []);
+    const save = all(shown, 'button').find(found => text(found) === 'Save');
+    select.value = '30';
+    save.fire('click');
+    save.fire('click');
+    await settle();
+    assert.deepEqual(setup.asked, [30], 'a second save while one is in flight asks nothing');
+    select.value = 'never';
+    save.fire('click');
+    await settle();
+    assert.deepEqual(setup.asked, [30, 'never']);
+    assert.equal(refreshed, 2);
+    // Days set at the command line are offered in their place among the rest.
+    const odd = all(pauseSwitch(context(port(null, {}, 10)), () => undefined), 'option').map(option => option.getAttribute('value'));
+    assert.deepEqual(odd, ['1', '3', '7', '10', '14', '30', '90', 'never']);
+    // With scheduling off there's no setting to offer.
+    assert.equal(all(pauseSwitch(context(port(null)), () => undefined), 'select').length, 0);
+});
+test('an away setting that didn\'t take is said, and one that may have is said as unconfirmed (WO-070)', async () => {
+    const failed = context(port(null, { away: { kind: 'failed', detail: 'Scheduling is off.' } }, 14));
+    await setAway(failed, 3);
+    assert.deepEqual(failed.opened, [{ title: 'The setting didn’t change', said: 'Scheduling is off.' }]);
+    const unsure = context(port(null, { away: { kind: 'uncertain', detail: 'No answer.' } }, 14));
+    await setAway(unsure, 3);
+    assert.equal(unsure.opened[0].title, 'Not confirmed');
+    assert.equal(unsure.opened[0].said, 'No answer. Settings shows the setting as Hatchling has it now.');
+    const done = context(port(null, {}, 14));
+    await setAway(done, 3);
+    assert.deepEqual(done.opened, []);
+    assert.equal(done.renders(), 1);
+    await setAway(context(undefined), 3);
+});
+test('a schedule card offers to keep it running while the owner is away, or to pause it, and only for one they can mark (WO-070)', async () => {
+    const marked = new Map([['sch-mine', false], ['sch-kept', true]]);
+    const asked = [];
+    const attention = {
+        items: () => [],
+        act: async () => ({ ok: true, message: '' }),
+        keepsRunning: id => marked.get(id),
+        keepRunning: async (id, on) => { asked.push([id, on]); return on ? { ok: true, message: 'Kept.' } : { ok: false, message: 'Gone.' }; },
+    };
+    const toasts = [];
+    const ctx = { ...context(port(null)), attention, toast: (message, error) => { toasts.push([message, error]); } };
+    const [keep] = keepRunningItem(ctx, 'sch-mine');
+    assert.deepEqual([keep.label, keep.icon], ['Keep running while I’m away', 'play']);
+    keep.action();
+    await settle();
+    const [pause] = keepRunningItem(ctx, 'sch-kept');
+    assert.deepEqual([pause.label, pause.icon], ['Pause it with everything else while I’m away', 'pause']);
+    pause.action();
+    await settle();
+    assert.deepEqual(asked, [['sch-mine', true], ['sch-kept', false]]);
+    assert.deepEqual(toasts, [['Kept.', false], ['Gone.', true]]);
+    assert.equal(ctx.renders(), 2);
+    assert.deepEqual(keepRunningItem(ctx, 'sch-agents'), [], 'one whose task the owner didn\'t write');
+    assert.deepEqual(keepRunningItem({ ...ctx, attention: { items: () => [], act: attention.act } }, 'sch-mine'), [], 'a port that can\'t mark');
+    assert.deepEqual(keepRunningItem({ ...ctx, attention: undefined }, 'sch-mine'), []);
+    assert.equal(text(keepsRunningNote(ctx, 'sch-kept')), 'Keeps running while Hatchling is paused for your being away.');
+    assert.equal(keepsRunningNote(ctx, 'sch-mine'), null);
+    assert.equal(keepsRunningNote(ctx, 'sch-agents'), null);
+    assert.equal(keepsRunningNote({ ...ctx, attention: undefined }, 'sch-kept'), null);
+});
+test('paused while the owner was away, Settings says what still runs, and pauses everything or resumes (WO-070)', async () => {
+    const setup = port({ since: 60, by: 'away' }, {}, 14);
+    let refreshed = 0;
+    const shown = pauseSwitch(context(setup), () => { refreshed += 1; });
+    assert.match(text(shown), /^PausePaused while you were awayHatchling paused itself while you were away\. Schedules you marked to keep running still run; everything else waits\. Pause everything to hold those too\./u);
+    assert.equal(all(shown, 'input').length, 0, 'no switch that reads as already all paused');
+    const buttons = all(shown, 'button');
+    buttons.find(found => text(found) === 'Pause everything').fire('click');
+    await settle();
+    buttons.find(found => text(found) === 'Resume').fire('click');
+    await settle();
+    assert.deepEqual(setup.asked, ['pause', 'resume']);
+    assert.equal(refreshed, 2);
+    // The owner's own pause reads as the switch, on.
+    const [on] = all(pauseSwitch(context(port({ since: 60, by: 'owner' }, {}, 14)), () => undefined), 'input');
+    assert.equal(on.getAttribute('checked'), '');
 });

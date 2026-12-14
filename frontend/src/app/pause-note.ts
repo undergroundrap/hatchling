@@ -5,11 +5,15 @@
 import type { AppContext } from './context.js';
 import { h } from '../components/dom.js';
 import { button, toggle } from '../components/ui.js';
-import { missedNote, pausedNote } from '../session/setup.js';
-import type { PauseOutcome, PauseView, SetupPort } from '../session/setup.js';
+import { AWAY_CHOICES, awaySaid, missedNote, pausedNote } from '../session/setup.js';
+import type { AwayAfterView, PauseOutcome, PauseView, SetupPort } from '../session/setup.js';
 import { HIDDEN_TASK } from '../session/attention.js';
 /** What pausing holds back, as Settings says it. */
 const SWITCH_HOLDS = 'Schedules, follow-ups and background work wait, and any of them running stops. Your chat still answers.';
+/** What the away pause holds back, as Settings says it, and how the owner's own pause takes its place. */
+const AWAY_SWITCH_HOLDS = 'Hatchling paused itself while you were away. Schedules you marked to keep running still run; everything else waits. Pause everything to hold those too.';
+/** What the away setting does, as Settings says it. */
+const AWAY_SAYS = 'Only what you do counts as being here: a message, a decision or a change, in this app or at Hatchling’s command line. Reading a page doesn’t, nor does a channel’s message or anything Hatchling does. Schedules you marked to keep running still run.';
 /** Hatchling's pause, as last read: none while it isn't paused, or before it's been read. */
 export function pauseOf(ctx: AppContext): PauseView | null {
     const setup = ctx.setup?.current();
@@ -73,6 +77,40 @@ export async function resumeHatchling(ctx: AppContext): Promise<void> {
         ctx.dialogs.open('Hatchling is running again', h('p', {}, missedNote(outcome.missed, name)), 'confirm-dialog');
     ctx.render();
 }
+/** Sets after how long without the owner Hatchling pauses itself, and says so only when it couldn't, or can't say. */
+export async function setAway(ctx: AppContext, after: AwayAfterView): Promise<void> {
+    const port = ctx.setup;
+    if (port === undefined)
+        return;
+    const outcome = await port.setAway(after);
+    if (outcome.kind === 'failed')
+        ctx.dialogs.open('The setting didn’t change', h('p', {}, outcome.detail), 'confirm-dialog');
+    else if (outcome.kind === 'uncertain')
+        unconfirmed(ctx, outcome.detail, 'Settings shows the setting as Hatchling has it now.');
+    ctx.render();
+}
+/** Ports with an away setting in flight: a second save asks nothing. */
+const saving = new WeakSet<SetupPort>();
+/** Settings' choice of after how long away Hatchling pauses itself (WO-070), `after` being what's set. */
+function awayChoice(ctx: AppContext, after: AwayAfterView, refresh: () => void): HTMLElement {
+    // Days set elsewhere, at the command line, are offered among the rest.
+    const days = [...new Set([...AWAY_CHOICES, after].filter((choice): choice is number => choice !== 'never'))].sort((a, b) => a - b);
+    const choices: readonly AwayAfterView[] = [...days, 'never'];
+    const label = 'Pause by itself when I’ve been away';
+    // Picking saves nothing: a keyboard stepping through the choices would set each in turn, Never among them.
+    const select = h('select', { name: 'away-after', id: 'field-away-after', 'aria-label': label, 'aria-describedby': 'away-after-says' }, ...choices.map(choice => h('option', { value: String(choice), selected: choice === after }, awaySaid(choice))));
+    const save = button('Save', () => {
+        const port = ctx.setup;
+        if (port === undefined || saving.has(port))
+            return;
+        saving.add(port);
+        void setAway(ctx, select.value === 'never' ? 'never' : Number(select.value)).finally(() => { saving.delete(port); }).then(() => {
+            refresh();
+            document.getElementById('field-away-after')?.focus();
+        });
+    }, { variant: 'ghost' });
+    return h('div', { class: 'away-choice' }, h('label', { class: 'form-field' }, h('span', {}, label), select), save, h('p', { class: 'data-description', id: 'away-after-says' }, AWAY_SAYS));
+}
 /** The note every page shows while Hatchling is paused: none while it isn't. */
 export function pauseNote(ctx: AppContext): HTMLElement | null {
     const said = pausedNote(pauseOf(ctx));
@@ -85,12 +123,16 @@ export function pauseNote(ctx: AppContext): HTMLElement | null {
 export function pauseSwitch(ctx: AppContext, refresh: () => void): HTMLElement {
     const setup = ctx.setup?.current();
     let control: HTMLElement;
-    if (setup?.kind === 'read')
+    if (setup?.kind === 'read' && setup.setup.paused?.by === 'away')
+        // The owner's own pause takes the away one's place, and holds what that spared.
+        control = h('div', { class: 'data-row' }, h('div', {}, h('strong', {}, 'Paused while you were away'), h('p', { class: 'data-description' }, AWAY_SWITCH_HOLDS)), button('Pause everything', () => { void pauseHatchling(ctx).then(refresh); }, { variant: 'ghost' }), button('Resume', () => { void resumeHatchling(ctx).then(refresh); }, { variant: 'ghost' }));
+    else if (setup?.kind === 'read')
         control = toggle('Pause everything that runs without you', pauseOf(ctx) !== null, (on) => { void (on ? pauseHatchling(ctx) : resumeHatchling(ctx)).then(refresh); }, SWITCH_HOLDS);
     else if (setup?.kind === 'failed')
         // Pausing and resuming don't need what couldn't be read: both stay the owner's.
         control = h('div', { class: 'data-row' }, h('div', {}, h('strong', {}, 'Hatchling couldn’t say whether it’s paused'), h('p', { class: 'data-description' }, `${setup.detail} ${SWITCH_HOLDS}`)), button('Pause', () => { void pauseHatchling(ctx).then(refresh); }, { variant: 'ghost' }), button('Resume', () => { void resumeHatchling(ctx).then(refresh); }, { variant: 'ghost' }));
     else
         control = h('p', {}, 'Reading whether Hatchling is paused…');
-    return h('section', { class: 'general-section' }, h('h3', {}, 'Pause'), h('div', { class: 'settings-group' }, control));
+    const away = setup?.kind === 'read' && setup.setup.away !== null ? awayChoice(ctx, setup.setup.away, refresh) : null;
+    return h('section', { class: 'general-section' }, h('h3', {}, 'Pause'), h('div', { class: 'settings-group' }, control, away));
 }

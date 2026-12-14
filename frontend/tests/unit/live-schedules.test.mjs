@@ -232,3 +232,30 @@ test('a connection that may list schedules but not what was kept still shows its
     assert.deepEqual(schedules.jobs().map(job => job.title), ['one']);
     assert.deepEqual(schedules.items(), []);
 });
+test('which schedules keep running while the owner is away, and only those whose task they wrote can be marked (WO-070)', async () => {
+    const { client, schedules } = surface([listed([summary('sch-1', { task: 'Back up', keeps_running: true }), summary('sch-2', { task: 'Tidy' }), summary('sch-3', { keeps_running: true })]), kept([])]);
+    await schedules.refresh();
+    assert.equal(client.sent.length, 2);
+    assert.deepEqual(['sch-1', 'sch-2', 'sch-3', 'sch-none'].map(id => schedules.keepsRunning(id)), [true, false, undefined, undefined]);
+});
+test('a schedule is marked to keep running while the owner is away, or unmarked, and the list asked again (WO-070)', async () => {
+    const marked = surface([schedule({ result: 'keeps-running', on: true }), listed([]), kept([])]);
+    assert.deepEqual(await marked.schedules.keepRunning('sch-1', true), { ok: true, message: 'It keeps running while Hatchling is paused for your being away. Your own pause still pauses it.' });
+    assert.deepEqual(marked.client.sent[0], { action: 'manage_schedule', op: { op: 'keep-running', id: 'sch-1', on: true } });
+    assert.equal(marked.client.sent.length, 3);
+    const unmarked = surface([schedule({ result: 'keeps-running', on: false }), listed([]), kept([])]);
+    assert.deepEqual(await unmarked.schedules.keepRunning('sch-1', false), { ok: true, message: 'It pauses with everything else when you’ve been away.' });
+    const other = surface([schedule({ result: 'not-found' }), listed([]), kept([])]);
+    assert.match((await other.schedules.keepRunning('sch-2', true)).message, /^Only a schedule whose task you wrote/u);
+    assert.equal(other.client.sent.length, 3, 'and the list is asked again');
+    for (const [answer, says] of [[schedule({ result: 'denied' }), /^Only you can choose what keeps running while you’re away, from your own app, and only while scheduling is on\.$/u], [schedule({ result: 'schedule-error' }), /couldn't change its schedules/u]]) {
+        const { schedules, client } = surface([answer]);
+        assert.match((await schedules.keepRunning('sch-1', true)).message, says);
+        assert.equal(client.sent.length, 1, 'nothing read again');
+    }
+    // No answer: it may have been marked, so the card reads what's kept again.
+    const unsure = surface([{ kind: 'unknown', detail: 'No answer.' }, listed([summary('sch-1', { task: 'Back up', keeps_running: true })]), kept([])]);
+    assert.deepEqual(await unsure.schedules.keepRunning('sch-1', true), { ok: false, message: 'No answer.' });
+    assert.equal(unsure.client.sent.length, 3);
+    assert.equal(unsure.schedules.keepsRunning('sch-1'), true);
+});

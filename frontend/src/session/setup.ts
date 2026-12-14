@@ -45,6 +45,8 @@ export interface SetupView {
     readonly stopped: StoppedView | null;
     /** The owner's pause (WO-070): none when Hatchling isn't paused. */
     readonly paused: PauseView | null;
+    /** After how long without the owner Hatchling pauses itself: none when scheduling is off, or from a broker from before the setting. */
+    readonly away: AwayAfterView | null;
 }
 /** Why Hatchling is paused: the owner paused it, it paused itself as they'd been away, or its pause couldn't be read. */
 export type PausedBy = 'owner' | 'away' | 'unreadable';
@@ -98,6 +100,8 @@ export interface SetupPort {
     pause(): Promise<PauseOutcome>;
     /** Lifts the pause, then reads what's set up again. */
     resume(): Promise<PauseOutcome>;
+    /** Sets after how long without the owner Hatchling pauses itself, then reads what's set up again. */
+    setAway(after: AwayAfterView): Promise<AwayOutcome>;
     remembers(choice: SetupChoice): boolean;
     remember(choice: SetupChoice): void;
 }
@@ -184,6 +188,33 @@ export function stoppedNote(stopped: StoppedView | null, now: number, when: (sec
 }
 /** What a pause holds back, and what it doesn't. */
 export const PAUSE_HOLDS = 'Schedules, follow-ups and background work wait until you resume. Your chat still answers.';
+/** What the away pause holds back (WO-070): all but what the owner marked to keep running. */
+export const AWAY_HOLDS = 'Schedules you marked to keep running still run. Everything else waits until you resume: other schedules, follow-ups and background work. Your chat still answers.';
+/** What marking a schedule to keep running while the owner is away does, once done. */
+export const KEEPS_RUNNING = 'It keeps running while Hatchling is paused for your being away. Your own pause still pauses it.';
+/** What unmarking it does, once done. */
+export const PAUSES_WHEN_AWAY = 'It pauses with everything else when you’ve been away.';
+/** After how long without the owner Hatchling pauses itself (WO-070): days, or never. */
+export type AwayAfterView = number | 'never';
+/** The choices Settings offers, two weeks being Hatchling's own until the owner chooses. */
+export const AWAY_CHOICES: readonly AwayAfterView[] = [1, 3, 7, 14, 30, 90, 'never'];
+/** The setting, in words. */
+export function awaySaid(after: AwayAfterView): string {
+    if (after === 'never')
+        return 'Never';
+    return after === 1 ? 'After a day' : after % 7 === 0 && after <= 28 ? `After ${after / 7 === 1 ? 'a week' : `${after / 7} weeks`}` : `After ${after} days`;
+}
+/** What setting it came to. */
+export type AwayOutcome = {
+    readonly kind: 'set';
+} | {
+    readonly kind: 'failed';
+    readonly detail: string;
+} | {
+    /** Asked, but no answer came: it may have been set. */
+    readonly kind: 'uncertain';
+    readonly detail: string;
+};
 /** What every page says while Hatchling is paused (WO-070): none while it isn't. */
 export function pausedNote(paused: PauseView | null, when: (seconds: number) => string = whenSaid): {
     readonly title: string;
@@ -192,7 +223,9 @@ export function pausedNote(paused: PauseView | null, when: (seconds: number) => 
     if (paused === null)
         return null;
     const since = paused.since === null ? '' : ` on ${when(paused.since)}`;
-    const why = paused.by === 'owner' ? `You paused it${since}.` : paused.by === 'away' ? `It paused itself${since}, as you’d been away.` : 'Its pause couldn’t be read, so it holds back as though paused.';
+    if (paused.by === 'away')
+        return { title: 'Hatchling paused itself while you were away', note: `It paused${since}, as nothing had come from you in this app or at its command line for as long as your setting says. ${AWAY_HOLDS}` };
+    const why = paused.by === 'owner' ? `You paused it${since}.` : 'Its pause couldn’t be read, so it holds back as though paused.';
     return { title: 'Hatchling is paused', note: `${why} ${PAUSE_HOLDS}` };
 }
 /** What the owner is told once they resume: each schedule's fires missed while paused, by `name`, none of them run. */
