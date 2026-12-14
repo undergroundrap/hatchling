@@ -25,8 +25,6 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::io::Write as _;
-use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
 
 use hatchling_core::SecretName;
@@ -186,7 +184,8 @@ pub fn record_check(
 }
 
 /// Appends `access` to the log under `root`, as one write: another
-/// thread's line can't land inside it.
+/// thread's line can't land inside it. The log is kept within a bound,
+/// its older lines in its older copy ([`crate::audit_log`]).
 fn write(root: &Path, access: &Access) -> Result<(), Error> {
     if !root.is_dir() {
         tracing::warn!(
@@ -195,24 +194,17 @@ fn write(root: &Path, access: &Access) -> Result<(), Error> {
         );
         return Ok(());
     }
-    let mut line = serde_json::to_string(access).map_err(|e| Error::VaultAccessLog {
+    let line = serde_json::to_string(access).map_err(|e| Error::VaultAccessLog {
         reason: format!("cannot encode an access record: {e}"),
     })?;
-    line.push('\n');
     let path = root.join(ACCESS_LOG);
-    std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(&path)
-        .and_then(|mut file| file.write_all(line.as_bytes()))
-        .map_err(|e| Error::VaultAccessLog {
-            reason: format!("{}: {e}", path.display()),
-        })
+    crate::audit_log::append(&path, &line).map_err(|e| Error::VaultAccessLog {
+        reason: format!("{}: {e}", path.display()),
+    })
 }
 
-/// Every access the log under `root` holds, and how many lines did not
-/// parse. No log is no accesses.
+/// Every access the log under `root` holds, its older copy's first, and
+/// how many lines did not parse. No log is no accesses.
 ///
 /// # Errors
 ///
@@ -220,15 +212,18 @@ fn write(root: &Path, access: &Access) -> Result<(), Error> {
 /// read.
 pub fn read_log(root: &Path) -> Result<(Vec<Access>, usize), Error> {
     let path = root.join(ACCESS_LOG);
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(error) => {
-            return Err(Error::VaultAccessLog {
-                reason: format!("{}: {error}", path.display()),
-            });
+    let mut text = String::new();
+    for kept in [crate::audit_log::older(&path), path] {
+        match std::fs::read_to_string(&kept) {
+            Ok(read) => text.push_str(&read),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(Error::VaultAccessLog {
+                    reason: format!("{}: {error}", kept.display()),
+                });
+            }
         }
-    };
+    }
     let mut accesses = Vec::new();
     let mut unreadable = 0;
     for line in text.lines().filter(|line| !line.trim().is_empty()) {
@@ -457,6 +452,42 @@ mod tests {
             uid: 1000,
             cell: String::from("cell-a"),
         }
+    }
+
+    /// Accesses that moved to the log's older copy are read, before the
+    /// log's own (#1217).
+    #[test]
+    fn the_older_copy_is_read_first() {
+        let dir = scratch("access-older");
+        let path = dir.0.join(ACCESS_LOG);
+        for name in ["moved", "newest"] {
+            record(
+                &dir.0,
+                session(),
+                "fetch",
+                vec![String::from(name)],
+                Outcome::Allowed,
+            )
+            .unwrap();
+            if name == "moved" {
+                std::fs::rename(&path, crate::audit_log::older(&path)).unwrap();
+            }
+        }
+        let (accesses, unreadable) = read_log(&dir.0).unwrap();
+        let names: Vec<&[String]> = accesses
+            .iter()
+            .map(|access| access.names.as_slice())
+            .collect();
+        assert_eq!(
+            (names, unreadable),
+            (
+                vec![
+                    ["moved".to_owned()].as_slice(),
+                    ["newest".to_owned()].as_slice()
+                ],
+                0
+            )
+        );
     }
 
     #[test]

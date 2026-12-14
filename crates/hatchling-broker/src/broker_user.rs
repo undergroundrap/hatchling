@@ -138,13 +138,14 @@ pub fn state_dirs(config: &Config) -> Vec<PathBuf> {
     dirs
 }
 
-/// The broker's state that is a file: the scheduler's activity log, when
-/// it is on. It sits beside the store, where the broker's user may not
-/// make it.
+/// The broker's state that is a file: the scheduler's activity log and
+/// its older copy ([`crate::audit_log`]), when it is on. They sit beside
+/// the store, where the broker's user may not make them.
 #[must_use]
 pub fn state_files(config: &Config) -> Vec<PathBuf> {
     if config.scheduler.enabled() {
-        vec![config.scheduler.activity_log()]
+        let log = config.scheduler.activity_log();
+        vec![crate::audit_log::older(&log), log]
     } else {
         Vec::new()
     }
@@ -271,7 +272,10 @@ mod tests {
         );
         assert_eq!(
             state_files(&config),
-            [PathBuf::from("/srv/h/schedules.activity"),]
+            [
+                PathBuf::from("/srv/h/schedules.activity.1"),
+                PathBuf::from("/srv/h/schedules.activity"),
+            ]
         );
     }
 
@@ -297,6 +301,11 @@ mod tests {
         assert!(meta(&base.join("schedules.runs")).is_dir());
         let log = base.join("schedules.activity");
         assert_eq!((meta(&log).len(), meta(&log).mode() & 0o777), (0, 0o600));
+        let older = base.join("schedules.activity.1");
+        assert_eq!(
+            (meta(&older).len(), meta(&older).mode() & 0o777),
+            (0, 0o600)
+        );
         std::fs::write(&log, b"kept").unwrap();
         hand_state(&config, me.0, me.1).unwrap();
         assert_eq!(std::fs::read(&log).unwrap(), b"kept");
@@ -308,7 +317,12 @@ mod tests {
         std::fs::remove_file(&log).unwrap();
         if me.0 == 0 {
             hand_state(&config, 4343, 4343).unwrap();
-            for handed in ["memory", "schedules.runs", "schedules.activity"] {
+            for handed in [
+                "memory",
+                "schedules.runs",
+                "schedules.activity",
+                "schedules.activity.1",
+            ] {
                 assert_eq!(meta(&base.join(handed)).uid(), 4343, "{handed}");
             }
         }
