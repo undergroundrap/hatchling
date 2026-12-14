@@ -43,6 +43,9 @@ css = inlineAssets(css.replaceAll('../media/', './media/'));
 let html = sourceHtml;
 html = html.replace(/<meta http-equiv="Content-Security-Policy"[^>]*>/, `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-${hash}'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; frame-src data: blob:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">`);
 html = html.replace(/<link rel="stylesheet"[^>]*>/g, '').replace('<head>', `<head>\n<style>${css}</style>`);
-html = inlineAssets(html).replace(/<script type="module" src="\.\/app\/main\.js"><\/script>/, () => `<script>${script}</script>`);
+// The loader watches files the standalone page doesn't fetch: it has none.
+html = inlineAssets(html).replace(/<script type="module" src="\.\/app\/adapters\/page-loader\.js"><\/script>\n?/, '').replace(/<script type="module" src="\.\/app\/main\.js"><\/script>/, () => `<script>${script}</script>`);
+if (/<script[^>]*\ssrc=/.test(html))
+    throw new Error('A script still names a file: the standalone page would fetch it, which its policy refuses.');
 writeFileSync('dist/hatchling-standalone.html', html);
 console.log('Built dist/hatchling-standalone.html — self-contained, no network requests.');

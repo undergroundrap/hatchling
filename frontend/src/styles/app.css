@@ -885,3 +885,14 @@ button { background-color: transparent; color: inherit; }
 .window-use-panel-row.exact { padding-top: 4px; border-top: 1px solid var(--border); }
 .window-use-panel-note { color: var(--muted); font-size: var(--text-xs); }
 .context-fit { text-align: center; }
+/* Only visible before bootstrap, when an attachment viewer blocks JavaScript, or when the
+   page's loader says a file didn't load (#527). Here so the Machine view has it too. */
+.preview-startup {
+  max-width: 520px;
+  padding: var(--space-8);
+  margin: var(--space-12) auto;
+  color: var(--text);
+  font-family: var(--font-ui);
+}
+.preview-startup h1 { margin-bottom: var(--space-4); font-size: var(--text-title); }
+.preview-startup p { margin-bottom: var(--space-3); color: var(--muted); line-height: 1.6; }

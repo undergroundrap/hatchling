@@ -36,6 +36,24 @@ test('modules are named from dist/app with `/`, nested ones too, and assets are 
     assert.ok(html.includes(`data:image/png;base64,${Buffer.from('png').toString('base64')}`));
     assert.ok(html.includes(`data:image/svg+xml;base64,${Buffer.from('<svg/>').toString('base64')}`));
 });
+test('the page\'s loader is left out: the standalone page fetches no file, and a script that names one stops the build', t => {
+    const files = {
+        'src/styles/app.css': 'body {}',
+        'public/icon.png': 'png',
+        'dist/app/main.js': 'export {};',
+        'dist/app/adapters/page-loader.js': 'export {};',
+    };
+    const loaded = PAGE.replace('<script type="module" src="./app/main.js">', '<script type="module" src="./app/adapters/page-loader.js"></script>\n<script type="module" src="./app/main.js">');
+    const root = tree(t, { ...files, 'index.html': loaded });
+    execFileSync(process.execPath, [SCRIPT], { cwd: root, stdio: 'pipe' });
+    const html = readFileSync(join(root, 'dist/hatchling-standalone.html'), 'utf8');
+    assert.doesNotMatch(html, /src="[^"]*page-loader/, 'no tag names the loader');
+    assert.doesNotMatch(html, /<script[^>]*\ssrc=/);
+    const other = tree(t, { ...files, 'index.html': PAGE.replace('<body>', '<body><script src="./extra.js"></script>') });
+    const run = spawnSync(process.execPath, [SCRIPT], { cwd: other, encoding: 'utf8' });
+    assert.notEqual(run.status, 0);
+    assert.match(run.stderr, /A script still names a file/);
+});
 test('a build with no main.js stops, rather than make a page that never starts', t => {
     const root = tree(t, {
         'index.html': PAGE,

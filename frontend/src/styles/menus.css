@@ -94,16 +94,6 @@
   z-index: 100;
   transform: none;
 }
-/* Only visible before bootstrap, or when an attachment viewer blocks JavaScript. */
-.preview-startup {
-  max-width: 520px;
-  padding: var(--space-8);
-  margin: var(--space-12) auto;
-  color: var(--text);
-  font-family: var(--font-ui);
-}
-.preview-startup h1 { margin-bottom: var(--space-4); font-size: var(--text-title); }
-.preview-startup p { margin-bottom: var(--space-3); color: var(--muted); line-height: 1.6; }
 @media (pointer: coarse) {
   .menu:not(.reaction-menu) > .menu-popover > .button { min-height: max(var(--menu-item-height), var(--control-touch)); }
 }
