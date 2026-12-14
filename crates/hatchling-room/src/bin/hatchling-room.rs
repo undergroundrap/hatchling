@@ -480,7 +480,7 @@ fn serve(stream: &UnixStream, place: &Place) -> Result<()> {
 impl Room<'_> {
     /// Serves the spawner until it closes its end.
     fn run(&mut self, stream: &UnixStream) -> Result<()> {
-        write_frame(stream, b"ready")?;
+        write_frame(stream, hatchling_core::room::readiness().as_bytes())?;
         loop {
             for said in self.finish(Instant::now()) {
                 write_frame(stream, &serde_json::to_vec(&said)?)?;

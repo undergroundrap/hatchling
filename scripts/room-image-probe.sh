@@ -154,12 +154,17 @@ with peer, endpoint, tempfile.TemporaryFile() as log:
         peer.settimeout(READY)
         try:
             with peer.makefile("rb") as frames:
-                frame = frames.read(9)
+                head = frames.read(4)
+                size = int.from_bytes(head, "big") if len(head) == 4 else 0
+                frame = frames.read(size) if 0 < size <= 256 else b""
         except TimeoutError:
             failed(f"no ready frame within {READY} s")
         ready = time.monotonic() - started
-        if frame != b"\0\0\0\x05ready":
-            failed(f"its first frame was {frame!r}, not ready")
+        # Readiness is "ready" and the name of each request the supervisor
+        # knows, after single spaces (WO-071).
+        words = frame.split(b" ")
+        if len(frame) != size or words[0] != b"ready" or b"" in words or len(words) < 2:
+            failed(f"its first frame was {head + frame!r}, not ready with what it knows")
         peer.close()
         try:
             status = process.wait(timeout=4)

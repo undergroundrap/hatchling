@@ -14,6 +14,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use hatchling_core::framing::{read_frame, write_frame};
+use hatchling_core::room::{Known, READINESS_BYTES};
 use hatchling_sys::cgroup::{CellCgroup, CgroupLimits};
 use hatchling_sys::room_image::{
     PendingRoomImageMapper, PinnedRoomImage, RoomImageActivationError, RoomImageMapper,
@@ -31,7 +32,7 @@ const SUPERVISOR: &str = "/usr/local/libexec/hatchling-room";
 const SUPERVISOR_FD: i32 = 3;
 /// The Room's host name, in its own UTS namespace: never the machine's.
 pub(crate) const HOST_NAME: &str = "hatchling-room";
-const READY: &[u8; 9] = b"\0\0\0\x05ready";
+const BAD_READY: &str = "the Room supervisor sent invalid readiness";
 const UNSUPPORTED_ARCH: &str = "the Room supervisor requires x86_64 Linux";
 const DEADLINE: Duration = Duration::from_secs(30);
 const SPAWNER_ENDED: &str = "the Room was stopped: its spawner ended";
@@ -356,12 +357,33 @@ fn admit(
     result
 }
 
+/// Waits until the supervisor has said it is ready: one frame of at most
+/// [`READINESS_BYTES`], `ready` alone or with the requests it knows
+/// (WO-071).
 fn wait_for_ready(
     deadline: Instant,
     mut read: impl FnMut(&mut [u8], Duration) -> io::Result<usize>,
 ) -> Result<(), String> {
-    let mut bytes = [0; READY.len()];
-    let mut unread = bytes.as_mut_slice();
+    let mut head = [0; 4];
+    fill(deadline, &mut read, &mut head)?;
+    let size = usize::try_from(u32::from_be_bytes(head)).unwrap_or(usize::MAX);
+    if size > READINESS_BYTES {
+        return Err(String::from(BAD_READY));
+    }
+    let mut said = vec![0; size];
+    fill(deadline, &mut read, &mut said)?;
+    Known::read(&said)
+        .map(drop)
+        .ok_or_else(|| String::from(BAD_READY))
+}
+
+/// Reads `bytes` whole from the supervisor by `deadline`.
+fn fill(
+    deadline: Instant,
+    read: &mut impl FnMut(&mut [u8], Duration) -> io::Result<usize>,
+    bytes: &mut [u8],
+) -> Result<(), String> {
+    let mut unread = bytes;
     while !unread.is_empty() {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
@@ -380,11 +402,7 @@ fn wait_for_ready(
             Err(error) => return Err(format!("cannot read Room supervisor readiness: {error}")),
         }
     }
-    if &bytes == READY {
-        Ok(())
-    } else {
-        Err(String::from("the Room supervisor sent invalid readiness"))
-    }
+    Ok(())
 }
 
 fn mount_command(program: &Path, launcher: UnixStream) -> Command {
@@ -531,6 +549,7 @@ pub(crate) fn helper_main(
 mod tests {
     use super::*;
     use crate::room_disk::{RoomDiskOp, tests::Bench};
+    use hatchling_core::room::readiness;
     use std::os::fd::AsRawFd as _;
     use std::os::unix::process::ExitStatusExt as _;
 
@@ -655,9 +674,9 @@ mod tests {
     #[test]
     fn a_room_is_admitted_when_it_is_ready_and_its_launcher_ends_cleanly() {
         let admitted = |status: i32, ready: bool, sent: Result<(), String>| {
-            let (supervisor, mut room) = UnixStream::pair().unwrap();
+            let (supervisor, room) = UnixStream::pair().unwrap();
             if ready {
-                room.write_all(READY).unwrap();
+                write_frame(&room, readiness().as_bytes()).unwrap();
             }
             drop(room);
             // A process to stand for the launcher: it ends with `status`.
@@ -719,15 +738,26 @@ mod tests {
                 },
             )
         };
-        assert_eq!(read(READY), Ok(()));
-        assert_eq!(
-            read(b"\0\0\0\x05other"),
-            Err("the Room supervisor sent invalid readiness".into())
-        );
-        assert_eq!(
-            read(b"\0\0\0\x05read"),
-            Err("the Room supervisor closed before readiness".into())
-        );
+        let framed = |said: &[u8]| {
+            let mut bytes = u32::try_from(said.len()).unwrap().to_be_bytes().to_vec();
+            bytes.extend_from_slice(said);
+            bytes
+        };
+        // What this build's supervisor says, and what one from before
+        // supervisors named what they know said.
+        assert_eq!(read(&framed(readiness().as_bytes())), Ok(()));
+        assert_eq!(read(&framed(b"ready")), Ok(()));
+        let invalid = Err(String::from(BAD_READY));
+        assert_eq!(read(&framed(b"other")), invalid);
+        assert_eq!(read(&framed(b"ready  take")), invalid);
+        let mut longest = b"ready ".to_vec();
+        longest.resize(READINESS_BYTES, b'x');
+        assert_eq!(read(&framed(&longest)), Ok(()));
+        longest.push(b'x');
+        assert_eq!(read(&framed(&longest)), invalid);
+        let closed = Err(String::from("the Room supervisor closed before readiness"));
+        assert_eq!(read(b"\0\0\0\x05read"), closed);
+        assert_eq!(read(b"\0\0"), closed);
         assert_eq!(
             wait_for_ready(Instant::now(), |_, _| Err(io::Error::other(
                 "expired readiness attempted a read"
@@ -750,8 +780,14 @@ mod tests {
 
     #[test]
     fn room_readiness_retries_interruptions_and_preserves_other_errors() {
+        let mut said = u32::try_from(readiness().len())
+            .unwrap()
+            .to_be_bytes()
+            .to_vec();
+        said.extend_from_slice(readiness().as_bytes());
         for kind in [io::ErrorKind::Interrupted, io::ErrorKind::WouldBlock] {
             let mut reads = 0;
+            let mut unsaid = said.as_slice();
             let received = wait_for_ready(
                 Instant::now() + Duration::from_secs(2),
                 |bytes, remaining| {
@@ -760,15 +796,18 @@ mod tests {
                     if reads == 1 {
                         return Err(io::Error::from(kind));
                     }
-                    bytes.copy_from_slice(READY);
-                    Ok(READY.len())
+                    let (now, later) = unsaid.split_at(bytes.len().min(unsaid.len()));
+                    bytes.get_mut(..now.len()).unwrap().copy_from_slice(now);
+                    unsaid = later;
+                    Ok(now.len())
                 },
             );
             assert_eq!(received.is_ok(), kind == io::ErrorKind::Interrupted);
             assert_eq!(
                 reads,
+                // Its length, then what it said.
                 if kind == io::ErrorKind::Interrupted {
-                    2
+                    3
                 } else {
                     1
                 }
