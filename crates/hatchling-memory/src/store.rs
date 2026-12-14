@@ -781,7 +781,8 @@ impl MemoryStore {
     /// migrate/rekey: it walks every space, but it is never exposed as
     /// an agent-reachable op. Items that cannot be read are left alone
     /// (an operator inspects those); only provably-expired items are
-    /// removed.
+    /// removed. A space that can't be listed, or an item that can't be
+    /// removed, is said and passed over: the rest are still purged.
     ///
     /// # Errors
     ///
@@ -789,11 +790,23 @@ impl MemoryStore {
     pub fn purge_expired(&self, now_secs: u64) -> Result<usize, Error> {
         let mut purged = 0;
         for space in self.backing.spaces()? {
-            for id in self.backing.ids(&space)? {
+            let ids = match self.backing.ids(&space) {
+                Ok(ids) => ids,
+                Err(error) => {
+                    tracing::warn!(%error, "a memory space couldn't be listed to purge; the rest are");
+                    continue;
+                }
+            };
+            for id in ids {
                 match self.read_item(&space, &id) {
                     Ok(Some(item)) if is_expired(&item, now_secs) => {
-                        if self.remove_expired(&space, &id, now_secs)? {
-                            purged += 1;
+                        match self.remove_expired(&space, &id, now_secs) {
+                            Ok(true) => purged += 1,
+                            Ok(false) => {}
+                            Err(error) => tracing::warn!(
+                                %error,
+                                "removing a memory past its time failed partway; the rest are purged"
+                            ),
                         }
                     }
                     // Live items stay; unreadable ones are an operator's
@@ -2439,6 +2452,45 @@ mod tests {
             store.recall(&me, &MemoryScope::User, &victim, 1_000),
             Err(Error::Corrupt)
         ));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// An unreadable item, in a space with no recall index to rebuild
+    /// without reading it, doesn't stop the purge: every other space's
+    /// expired items still go.
+    #[test]
+    fn an_unreadable_item_doesnt_stop_the_purge() {
+        let root = test_root("purge-past-corrupt");
+        let store = MemoryStore::open(&root).unwrap();
+        let brief = RetentionPolicy::Ttl { ttl_secs: 10 };
+        let mut dirs = Vec::new();
+        for uid in [1000, 2000, 3000] {
+            let who = principal(uid, "s1");
+            for name in ["broken", "gone"] {
+                store
+                    .write(
+                        &who,
+                        &MemoryScope::User,
+                        &MemoryId::from_str(name).unwrap(),
+                        "x",
+                        &[],
+                        brief,
+                        1_000,
+                    )
+                    .unwrap();
+            }
+            dirs.push(store.scope_dir(&who, &MemoryScope::User).unwrap());
+        }
+        for dir in &dirs {
+            std::fs::write(dir.join("broken.json"), "NOT JSON").unwrap();
+        }
+        // Each removal rebuilds its space's index, which reads the broken
+        // item and fails: the item is gone, and the purge goes on.
+        assert_eq!(store.purge_expired(2_000).unwrap(), 0);
+        for dir in &dirs {
+            assert!(!dir.join("gone.json").exists(), "{}", dir.display());
+            assert!(dir.join("broken.json").exists(), "left for an operator");
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 
