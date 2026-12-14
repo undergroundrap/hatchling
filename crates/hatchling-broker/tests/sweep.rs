@@ -297,10 +297,9 @@ fn the_next_start_sweeps_what_a_killed_broker_left_and_logs_each() {
             Err(_) => break None,
         }
     };
-    // Killed mid-run, however the run went: nothing cleans up after it.
-    broker.kill().unwrap();
-    broker.wait().unwrap();
     let Some(run_dir) = run_dir else {
+        broker.kill().unwrap();
+        broker.wait().unwrap();
         unreachable!(
             "the broker's run never staged its cell; it said {told:?}; under its run root: {:?}",
             std::fs::read_dir(config.scheduler.run_root()).map(|entries| entries
@@ -309,7 +308,12 @@ fn the_next_start_sweeps_what_a_killed_broker_left_and_logs_each() {
                 .collect::<Vec<_>>())
         );
     };
-    let staging = staging_in(&run_dir).expect("the run's cell staging is left behind");
+    // Read while the run is certainly alive: its helper may remove it as
+    // it dies.
+    let staging = staging_in(&run_dir).expect("the run's cell is staged");
+    // Killed mid-run, however the run went: the broker cleans up nothing.
+    broker.kill().unwrap();
+    broker.wait().unwrap();
     // Its helper and cell die with it.
     let helper = staging_pid(&staging);
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -324,7 +328,11 @@ fn the_next_start_sweeps_what_a_killed_broker_left_and_logs_each() {
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    assert!(run_dir.exists() && staging.exists());
+    // The run's directory is the killed broker's to remove, so it's left.
+    // Its staging may not be (#1219): the broker's death closes the run's
+    // connection before the kernel kills the helper, and a cell that ends
+    // on that lets the helper return and remove its own.
+    assert!(run_dir.exists(), "the killed broker's run is left");
     let said = said_by("start", &base, "");
     assert!(
         said.lines()
