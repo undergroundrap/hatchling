@@ -1,6 +1,6 @@
 # WO-071: The Room image names the requests it knows, and one older than the broker is named
 
-**Status:** IN-PROGRESS
+**Status:** CLOSED
 **Area:** `crates/hatchling-core/src/room.rs`, `crates/hatchling-room/src/bin/hatchling-room.rs`, `crates/hatchling-broker/src/room_session.rs`, the install paths
 **Issue:** [#1209](https://github.com/undergroundrap/hatchling/issues/1209), from [#967](https://github.com/undergroundrap/hatchling/issues/967)
 **Trust boundary:** yes <!-- the readiness the broker reads from the supervisor in the Room -->
@@ -28,24 +28,30 @@ It happened on a test install whose broker was current and whose Room image pred
 
 ## Acceptance criteria
 
-- [ ] The supervisor says `ready` and the name of each request it knows, its wire tag. The broker reads a bare `ready` as an image from before names, passes over a name it doesn't know, and refuses anything else as invalid readiness, as today.
-- [ ] A test fails when a request is added without its name in what readiness says.
-- [ ] A request the image didn't name is never sent. Its caller hears an error naming the Room image as older than the broker, what it can't do, and how to update it. The session stays open: a request the image named is still answered.
-- [ ] An image from before names that closes when asked something is reported as older than the broker, with the same fix, to the owner and to the model.
-- [ ] The paths that can leave a Room image older than its broker are listed in this work order's evidence, each closed or covered by the named error.
+- [x] The supervisor says `ready` and the name of each request it knows, its wire tag. The broker reads a bare `ready` as an image from before names, passes over a name it doesn't know, and refuses anything else as invalid readiness, as today. *`readiness_is_read_strictly` and `readiness_names_every_request_by_its_tag` (core); `readiness_of_all_its_bytes_is_taken` and `readiness_past_its_bound_or_empty_is_refused_from_its_head_alone` (broker).*
+- [x] A test fails when a request is added without its name in what readiness says. *`readiness_names_every_request_by_its_tag`: each request in `each_ask` goes by its wire tag, and readiness names them all, in order. `Ask::name` is an exhaustive match, so a new request can't go without a name; that it's added to `each_ask`, the list of requests the tests cover, is by hand.*
+- [x] A request the image didn't name is never sent. Its caller hears an error naming the Room image as older than the broker, what it can't do, and how to update it. The session stays open: a request the image named is still answered. *`a_request_the_supervisor_did_not_name_is_refused_by_name_and_the_rest_go_on`, `a_job_the_supervisor_did_not_name_a_part_of_is_refused_by_name`, `an_older_image_is_named_with_how_to_update_it`.*
+- [x] An image from before names that closes when asked something is reported as older than the broker, with the same fix, to the owner and to the model. *`a_supervisor_that_named_nothing_and_closed_on_a_request_is_said_to_be_older`, `only_a_close_an_older_image_explains_is_said_to_be_one`.*
+- [x] The paths that can leave a Room image older than its broker are listed in this work order's evidence, each closed or covered by the named error. *The table under Notes. The one path not covered, an older build of your own over a newer install, is named there with its fix.*
 
 ## Gates
 
 All must pass before the WO closes:
 
-- [ ] `bash scripts/check.sh` green (fmt, clippy with `-D warnings`, build, tests, seed check, `cargo deny`), on the pinned toolchain (`rust-toolchain.toml`) **and** the 1.85.0 MSRV (`RUSTUP_TOOLCHAIN=1.85.0 bash scripts/check.sh`).
-- [ ] Real-cell tests ran rather than skipped: the gate run with `HATCHLING_REQUIRE_CELL=1`, on a Linux 5.11+ kernel with unprivileged user namespaces (or WSL2).
-- [ ] **Mutation, kill floor 1.0:** `scripts/mutant-run.sh --base <base commit> -- <each changed .rs file>`. Every surviving mutant is killed by a new test, or proven equivalent in writing in `.cargo/mutants.toml`.
-- [ ] Docs that describe the changed behavior are updated in the same change.
+- [x] `bash scripts/check.sh` green (fmt, clippy with `-D warnings`, build, tests, seed check, `cargo deny`), on the pinned toolchain (`rust-toolchain.toml`) **and** the 1.85.0 MSRV (`RUSTUP_TOOLCHAIN=1.85.0 bash scripts/check.sh`).
+- [x] Real-cell tests ran rather than skipped: the gate run with `HATCHLING_REQUIRE_CELL=1`, on a Linux 5.11+ kernel with unprivileged user namespaces (or WSL2).
+- [x] **Mutation, kill floor 1.0:** `scripts/mutant-run.sh --base <base commit> -- <each changed .rs file>`. Every surviving mutant is killed by a new test, or proven equivalent in writing in `.cargo/mutants.toml`.
+- [x] Docs that describe the changed behavior are updated in the same change.
 
 ## Evidence
 
-Filled in at close.
+Landed in #1210 (squash 1c002106). `main`'s tree after the merge equals the gated head's, c989d775.
+
+- **Gates.** The quick check on c989d775: clippy 1.98.1 and 1.85.0 exit 0, every test passed; CI's `gate (1.98.1)` and `gate (1.85.0)` passed. The full chain's gate ran with real cells required (`HATCHLING_REQUIRE_CELL=1`): GL-GREEN. `docs/arch/trust-boundary.md` and `changelog.d/fixed-967-room-image-older.md` changed with it.
+- **Hand-breaks:** 19 of 19 caught. They break, in turn: a request's name, readiness leaving one out, an empty name, unknown-only names, an unnamed image, the refusal itself, a refused page, a refused stop, each part of the relabel guard (named image, failed read, a command), the agent's words, frames that come with readiness, readiness read at five bytes, admission taking readiness past its bound or any frame as readiness, admission reading the body before its size is checked, and an empty readiness taken as bare `ready`.
+- **Mutants:** core 12 tested (11 caught, 1 unviable), broker 29 tested (26 caught, 3 unviable), 0 missed. A first chain, before review, missed two: `too_old` and `closed_on` returning other text, as the tests built their expected sentences with those same functions. `an_older_image_is_named_with_how_to_update_it` now pins both sentences word for word.
+- **What CI found.** Two jobs the local gate doesn't run, "cells as root" and "reproducible room image and kernel proof", each had their own copy of the old check for exactly `\0\0\0\x05ready`: the mount helper's admission check (`room_launch.rs`) and `scripts/room-image-probe.sh`. Both now read one framed readiness of at most 256 bytes; admission judges it with `Known::read`, as the session does. Follow-ups so this can't recur unseen: #1211 (one source for the probe's names, tested locally) and #1212 (`check.sh` can run the image proof).
+- **Review.** A fresh-context review found nothing at the trust boundary: parsing is exact and bounded, and the supervisor's bytes never reach a message. Medium: any close by a bare-`ready` image with a request outstanding was called "older image", even a crash running a command; now only requests an early image could lack are relabelled. Low, fixed: the older-broker pairing and the `--allow-older` own-build path, now in the table under Notes; the changelog's claim for images already installed. A second review, of the admission and probe fix, found no high or medium defects; its low finding (no test pinned that admission refuses a length from the 4-byte head before reading its body) is fixed by `readiness_past_its_bound_or_empty_is_refused_from_its_head_alone`, and its other (the probe accepts any names after `ready`) moved to #1211.
 
 ## Notes
 
