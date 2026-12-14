@@ -3,7 +3,8 @@
 // its own; if that fails too, it says so and offers Reload, rather than staying
 // on "Opening Hatchling…" with nothing to press. It imports nothing, so it runs
 // when the app's own files don't, and it runs before them, so it hears of their
-// failure.
+// failure. It lives with the adapters because it keeps a note in the tab's
+// session storage.
 /** Kept for the tab while the one reload the page makes on its own is under way. */
 export const RELOADED = 'hatchling-reloaded-after-a-failed-load';
 /** The parts of the tab's session storage the loader uses. */
@@ -14,74 +15,92 @@ export interface Page {
     /** The tab's session storage; `undefined` where the browser refuses it. */
     readonly storage: Remembered | undefined;
     reload(): void;
-    /** Calls `listener` once the page and every script it named have loaded. */
-    loaded(listener: () => void): void;
 }
 /** Whether `target`, an event's, is a script element. */
 function isScript(target: EventTarget | null): boolean {
     return typeof target === 'object' && target !== null && 'tagName' in target && target.tagName === 'SCRIPT';
 }
-/** Whether the page already reloaded on its own. Storage it can't read counts as yes, so the page never reloads in a loop. */
-function reloadedAlready(storage: Remembered | undefined): boolean {
+/**
+ * Whether the page may reload on its own: not if it already has, and not
+ * unless it can note that it is, as a reload it couldn't note could repeat on
+ * every load. Storage it can't use never reloads.
+ */
+function mayReload(storage: Remembered | undefined): boolean {
     try {
-        return storage === undefined || storage.getItem(RELOADED) !== null;
+        if (storage === undefined || storage.getItem(RELOADED) !== null)
+            return false;
+        storage.setItem(RELOADED, '1');
+        return storage.getItem(RELOADED) === '1';
     }
     catch {
-        return true;
+        return false;
     }
 }
-/** Remember, or forget, that the page reloaded on its own. A refusal leaves it as it was. */
-function remember(storage: Remembered | undefined, reloaded: boolean): void {
+/** Forget the note, so a later failure reloads once again. A refusal leaves it as it was. */
+function forget(storage: Remembered | undefined): void {
     try {
-        if (reloaded)
-            storage?.setItem(RELOADED, '1');
-        else
-            storage?.removeItem(RELOADED);
+        storage?.removeItem(RELOADED);
     }
     catch {
-        // Unreadable storage already counts as reloaded.
+        // Storage it can't use already counts as reloaded.
     }
 }
-/** What the page shows when a reload on its own didn't help: what happened, and Reload. */
-function failure(page: Page): HTMLElement {
+/**
+ * What the page shows when a reload on its own didn't help: what happened, and
+ * Reload, in the page's main landmark. Made by hand, as the app's own builders
+ * are in the files that may not have loaded.
+ */
+function failure(page: Page): {
+    shown: HTMLElement;
+    reload: HTMLButtonElement;
+} {
     const doc = page.document;
-    const section = doc.createElement('section');
-    section.className = 'preview-startup';
-    section.setAttribute('role', 'alert');
+    const shown = doc.createElement('main');
+    shown.id = 'main';
+    shown.className = 'preview-startup';
+    const said = doc.createElement('div');
+    said.setAttribute('role', 'alert');
     const title = doc.createElement('h1');
     title.textContent = 'Hatchling couldn’t load';
     const why = doc.createElement('p');
     why.textContent = 'One of the app’s files didn’t load, so it can’t start. This can happen when the computer is short of network connections. Hatchling itself is unaffected.';
+    said.append(title, why);
     const reload = doc.createElement('button');
     reload.type = 'button';
     reload.className = 'button primary';
     reload.textContent = 'Reload';
     reload.addEventListener('click', () => { page.reload(); });
-    section.append(title, why, reload);
-    return section;
+    shown.append(said, reload);
+    return { shown, reload };
 }
 /**
- * Watch the page's scripts. A script that fails to load reloads the page once;
- * a second failure shows what happened and a Reload button. A load that
- * completes forgets the reload, so a later failure reloads once again.
+ * Watch the page's scripts while it starts: they all load, or fail, before the
+ * page has been read through. A script that fails reloads the page once; a
+ * second failure shows what happened and a Reload button. A start that
+ * completes forgets the reload, and stops watching, so a script added later
+ * can't reload a running app.
  */
 export function watchLoading(page: Page): void {
+    const doc = page.document;
     let failed = false;
-    page.document.addEventListener('error', (event) => {
+    const heard = (event: Event): void => {
         if (!isScript(event.target) || failed)
             return;
         failed = true;
-        if (!reloadedAlready(page.storage)) {
-            remember(page.storage, true);
+        if (mayReload(page.storage)) {
             page.reload();
             return;
         }
-        page.document.getElementById('app')?.replaceChildren(failure(page));
-    }, true);
-    page.loaded(() => {
+        const { shown, reload } = failure(page);
+        doc.getElementById('app')?.replaceChildren(shown);
+        reload.focus();
+    };
+    doc.addEventListener('error', heard, true);
+    doc.addEventListener('DOMContentLoaded', () => {
+        doc.removeEventListener('error', heard, true);
         if (!failed)
-            remember(page.storage, false);
-    });
+            forget(page.storage);
+    }, { once: true });
 }
 /** The tab's session storage, or `undefined` where reading it throws. */
 function tabStorage(): Remembered | undefined {
@@ -93,4 +112,4 @@ function tabStorage(): Remembered | undefined {
     }
 }
 if (typeof window !== 'undefined')
-    watchLoading({ document, storage: tabStorage(), reload: () => { window.location.reload(); }, loaded: listener => { window.addEventListener('load', listener, { once: true }); } });
+    watchLoading({ document, storage: tabStorage(), reload: () => { window.location.reload(); } });
