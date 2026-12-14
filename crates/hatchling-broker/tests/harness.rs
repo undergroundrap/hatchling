@@ -675,9 +675,31 @@ fn failures_are_reported_in_hatchlings_words() -> Result<(), String> {
         field(&flooded, "/reason"),
         "the harness wrote more than 65536 bytes"
     );
+    let binary = run("Go.\nSTUB binary blob.bin")?;
+    assert_eq!(
+        field(&binary, "/unpatchable"),
+        json!(["blob.bin"]),
+        "a change a text patch cannot carry is named, not dropped"
+    );
+    assert!(field(&binary, "/patch").is_string());
+    Ok(())
+}
+
+/// A hung harness is stopped at its timeout, not left to spin out its
+/// minute.
+#[test]
+fn a_hung_harness_is_stopped_at_its_timeout() -> Result<(), String> {
+    if !guard_cell_available()? {
+        return Ok(());
+    }
+    let deployment = Deployment::new("harness-hung")?;
+    let skills = deployment.skills("3")?;
     let started = std::time::Instant::now();
-    let hung = run("Go.\nSTUB hang")?;
-    // Stopped at its timeout, not left to spin out its minute.
+    let hung = invoke(
+        &skills,
+        "claude-code@1",
+        &brief("Go.\nSTUB hang", &["src/lib.rs"]),
+    )?;
     assert!(
         started.elapsed() < std::time::Duration::from_secs(30),
         "a hung harness took {:?}",
@@ -688,14 +710,45 @@ fn failures_are_reported_in_hatchlings_words() -> Result<(), String> {
         field(&hung, "/reason"),
         "the harness ran out of time and was stopped"
     );
-    let binary = run("Go.\nSTUB binary blob.bin")?;
-    assert_eq!(
-        field(&binary, "/unpatchable"),
-        json!(["blob.bin"]),
-        "a change a text patch cannot carry is named, not dropped"
-    );
-    assert!(field(&binary, "/patch").is_string());
     Ok(())
+}
+
+/// Nothing a hung harness's run made outlives its stop (WO-072): no
+/// directory the broker made for it in the temp dir, and, with a cgroup
+/// delegation, no cgroup, which the kernel keeps while a process is in
+/// it. The run is in a process of its own, with a temp dir of its own,
+/// so no other test's run is counted.
+#[test]
+fn a_hung_harness_leaves_nothing_behind() -> Result<(), String> {
+    if !guard_cell_available()? {
+        return Ok(());
+    }
+    let tmp = test_dir("harness-hung-tmp");
+    let _ = std::fs::remove_dir_all(&*tmp);
+    std::fs::create_dir_all(&*tmp).map_err(|e| e.to_string())?;
+    let case = "a_hung_harness_is_stopped_at_its_timeout";
+    let output = std::process::Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
+        .args(["--exact", case, "--nocapture"])
+        .env("TMPDIR", &*tmp)
+        .env("HATCHLING_REQUIRE_CELL", "1")
+        .output()
+        .map_err(|e| e.to_string())?;
+    let out = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && out.contains("1 passed"),
+        "{out}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    // The test's own deployment is the test's to remove; everything else
+    // a run makes there begins `hatchling-`.
+    let left: Vec<String> = std::fs::read_dir(&*tmp)
+        .map_err(|e| e.to_string())?
+        .filter_map(Result::ok)
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| name.starts_with("hatchling-") && !name.starts_with("hatchling-cell-test-"))
+        .collect();
+    assert!(left.is_empty(), "a hung harness's run left {left:?}");
+    common::cgroup_lifecycle_cases("harness", &[case])
 }
 
 #[test]
