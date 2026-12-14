@@ -16,12 +16,17 @@ const UNSENDABLE = 'The app could not send to Hatchling, so it disconnected.';
 export class WebSocketTransport implements UiTransport {
     readonly #url: string;
     readonly #open: (url: string) => SocketLike;
+    readonly #wait: UiTransport['wait'];
     #socket: SocketLike | null = null;
     #end: ((detail: string) => void) | null = null;
-    /** `open` makes the socket; by default, the browser's own WebSocket. */
-    constructor(url: string, open: (url: string) => SocketLike = browserSocket) {
+    /** `open` makes the socket; by default, the browser's own WebSocket. `wait` is timed by the page's clock. */
+    constructor(url: string, open: (url: string) => SocketLike = browserSocket, wait: UiTransport['wait'] = browserWait) {
         this.#url = url;
         this.#open = open;
+        this.#wait = wait;
+    }
+    wait(run: () => void, ms: number): () => void {
+        return this.#wait(run, ms);
     }
     connect(handlers: TransportHandlers): void {
         const socket = this.#open(this.#url);
@@ -62,6 +67,11 @@ export class WebSocketTransport implements UiTransport {
     close(): void {
         this.#end?.(ENDED);
     }
+}
+/** The page's clock: `run` after `ms`, unless cancelled first. */
+export function browserWait(run: () => void, ms: number): () => void {
+    const timer = setTimeout(run, ms);
+    return () => { clearTimeout(timer); };
 }
 /** The browser's WebSocket, behind the shape the transport uses. */
 export function browserSocket(url: string): SocketLike {

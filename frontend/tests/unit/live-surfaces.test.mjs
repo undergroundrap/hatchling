@@ -21,6 +21,8 @@ class FakeTransport {
     connect(handlers) { this.handlers.push(handlers); }
     send(text) { this.sent.push(JSON.parse(text)); }
     close() { this.closes++; }
+    /** A clock that never comes due. */
+    wait() { return () => undefined; }
     deliver(frame) { this.handlers.at(-1).received(JSON.stringify(frame)); }
     open() { this.handlers.at(-1).opened(); }
     last() { return this.sent.at(-1); }

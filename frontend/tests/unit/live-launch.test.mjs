@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { LiveAdapter } from '../../dist/app/adapters/live/adapter.js';
 import { BROKER_MAIN_CHAT, MAIN_CHAT, appChat, wireChat } from '../../dist/app/adapters/live/chat.js';
 import { TOKEN_FRAGMENT, TOKEN_KEY, channelUrl, liveFromPlace, sessionTokens, tabTokens, tokenIn } from '../../dist/app/adapters/live/launch.js';
-import { WebSocketTransport, browserSocket } from '../../dist/app/adapters/live/websocket.js';
+import { WebSocketTransport, browserSocket, browserWait } from '../../dist/app/adapters/live/websocket.js';
 const TOKEN = '0123456789abcdef0123456789abcdef';
 /** A socket the transport drives, recording what it was told. */
 class FakeSocket {
@@ -68,6 +68,7 @@ test('a page with a token starts live and clears the fragment at once', () => {
         assert.equal(adapter.mode, 'live');
         assert.deepEqual(replaced, ['/?x=1'], 'the token leaves the address');
         assert.deepEqual(sockets.map(socket => socket.url), ['ws://127.0.0.1:7340/ui']);
+        adapter.dispose();
     }
     finally {
         globalThis.WebSocket = original;
@@ -93,7 +94,9 @@ test('the tab keeps its token, so a reload stays connected rather than opening t
         const tokens = sessionTokens(() => storage);
         const replaced = [];
         const first = { protocol: 'http:', host: '127.0.0.1:7340', pathname: '/', search: '', hash: `#hatchling-ui=${TOKEN}` };
-        assert.ok(liveFromPlace(first, address => replaced.push(address), tokens) instanceof LiveAdapter);
+        const made = liveFromPlace(first, address => replaced.push(address), tokens);
+        assert.ok(made instanceof LiveAdapter);
+        made.dispose();
         assert.equal(storage.getItem(TOKEN_KEY), TOKEN, 'kept for the tab');
         // The reload: the address no longer holds it, the tab does.
         const reload = { ...first, hash: '#goals' };
@@ -102,9 +105,10 @@ test('the tab keeps its token, so a reload stays connected rather than opening t
         assert.equal(again.mode, 'live');
         assert.deepEqual(replaced, ['/'], 'the address is left alone on a reload');
         assert.equal(sockets.length, 2);
+        again.dispose();
         // A newer address's token replaces the kept one.
         const newer = 'fedcba9876543210fedcba9876543210';
-        liveFromPlace({ ...first, hash: `#hatchling-ui=${newer}` }, () => { }, tokens);
+        liveFromPlace({ ...first, hash: `#hatchling-ui=${newer}` }, () => { }, tokens)?.dispose();
         assert.equal(storage.getItem(TOKEN_KEY), newer);
         // Something kept that isn't a token is never used.
         storage.setItem(TOKEN_KEY, 'not a token');
@@ -171,6 +175,20 @@ test('anything but text, or a send that fails, ends the connection', () => {
     sockets[2].onclose();
     made.send('to the newest');
     assert.deepEqual(sockets[3].sent, ['to the newest']);
+});
+test('the transport times its waits by the clock it was given, the page\'s by default', async () => {
+    const asked = [];
+    const made = new WebSocketTransport('ws://h/ui', url => new FakeSocket(url), (run, ms) => { asked.push(ms); run(); return () => undefined; });
+    let ran = 0;
+    made.wait(() => ran++, 15);
+    assert.deepEqual(asked, [15]);
+    assert.equal(ran, 1);
+    // The page's clock: due after its time, and never once cancelled.
+    const fired = [];
+    browserWait(() => fired.push('due'), 0);
+    browserWait(() => fired.push('cancelled'), 0)();
+    await new Promise(resolve => setTimeout(resolve, 5));
+    assert.deepEqual(fired, ['due']);
 });
 test('the browser\'s socket is adapted to the transport\'s shape', () => {
     const original = globalThis.WebSocket;
