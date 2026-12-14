@@ -15,6 +15,7 @@ on:
       - 'bench/hatchling_bench/install.py'
       - 'bench/hatchling_bench/promises.py'
       - 'bench/hatchling_bench/standin.py'
+      - 'bench/tests/test_soak.py'
       - '.github/workflows/soak.yml'
   workflow_dispatch:
     inputs:
