@@ -164,7 +164,10 @@ mod proof {
     fn the_room_filter_allows_the_supervisor_to_run_stop_and_capture_real_jobs() {
         let dir = session("jobs");
         let (supervisor, peer) = boot(&dir);
-        assert_eq!(read_frame(&peer).unwrap(), b"ready");
+        assert_eq!(
+            read_frame(&peer).unwrap(),
+            hatchling_core::room::readiness().as_bytes()
+        );
         // A job gets none of the supervisor's descriptors or environment.
         let apart =
             "test ! -e /proc/self/fd/3 && test -z \"$ROOM_TEST_PARENT\" && exit 23; exit 24";
@@ -480,7 +483,10 @@ mod proof {
         for request in [b"[".as_slice(), b"[\"start\",\"/bin/sh\"]", unnamed] {
             let dir = session("unread");
             let (supervisor, peer) = boot(&dir);
-            assert_eq!(read_frame(&peer).unwrap(), b"ready");
+            assert_eq!(
+                read_frame(&peer).unwrap(),
+                hatchling_core::room::readiness().as_bytes()
+            );
             write_frame(&peer, request).unwrap();
             assert!(read_frame(&peer).is_err());
             let status = supervisor.wait_deadline(Duration::from_secs(4)).unwrap();
@@ -493,7 +499,10 @@ mod proof {
         for malformed in [false, true] {
             let dir = session("reaped");
             let (supervisor, peer) = boot(&dir);
-            assert_eq!(read_frame(&peer).unwrap(), b"ready");
+            assert_eq!(
+                read_frame(&peer).unwrap(),
+                hatchling_core::room::readiness().as_bytes()
+            );
             start(&peer, "sleeper", &["/bin/sleep", "60"], &dir, b"");
             let pid = supervisor.pid().get();
             let children =

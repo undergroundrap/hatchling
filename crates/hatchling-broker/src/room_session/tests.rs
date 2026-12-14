@@ -294,6 +294,10 @@ fn unanswered<T>(answer: &Receiver<T>) -> bool {
     answer.recv_timeout(SHORT).is_err()
 }
 
+/// What every supervisor said when it was ready, before supervisors
+/// named what they know: an image older than the broker says it still.
+const READY: &[u8] = b"ready";
+
 fn say_ready(room: &UnixStream) {
     write_frame(room, READY).unwrap();
 }
@@ -511,10 +515,10 @@ fn the_next_wait_to_run_out_follows_what_the_session_is_doing() {
     };
     let started = Instant::now();
     let at = |seconds| started + Duration::from_secs(seconds);
-    let clock = |used, ready| Clock {
+    let clock = |used, ready: bool| Clock {
         started,
         used: at(used),
-        ready,
+        ready: ready.then_some(Known::Unnamed),
     };
     let unready = clock(0, false);
     assert_eq!(unready.due(&limits, false), (at(5), Due::Unready));
@@ -627,7 +631,7 @@ fn an_ask_the_supervisor_cannot_take_whole_is_not_sent() {
     large.stdin = vec![0; crate::room_job::STDIN_BYTES];
     kept.run(large, ordinary(), requester, Instant::now(), reply);
     assert_eq!(
-        kept.ask(&rig.supervisor, Instant::now()),
+        kept.ask(&rig.supervisor, &Known::Unnamed, Instant::now()),
         Err(String::from(UNSENT))
     );
     assert!(kept.asked.is_none(), "an unsent ask awaits an answer");
@@ -643,14 +647,20 @@ fn an_ask_the_supervisor_cannot_take_whole_is_not_sent() {
         Instant::now(),
         reply,
     );
-    assert_eq!(kept.ask(&rig.supervisor, Instant::now()), Ok(()));
+    assert_eq!(
+        kept.ask(&rig.supervisor, &Known::Unnamed, Instant::now()),
+        Ok(())
+    );
     let asked = hears(&rig.room);
     assert_eq!(
         kept.asked.as_ref().map(|(nonce, ..)| nonce.as_str()),
         Some(asked.nonce())
     );
     // One at a time: nothing more goes until that is answered.
-    assert_eq!(kept.ask(&rig.supervisor, Instant::now()), Ok(()));
+    assert_eq!(
+        kept.ask(&rig.supervisor, &Known::Unnamed, Instant::now()),
+        Ok(())
+    );
     assert!(unasked(&rig.room, Duration::ZERO));
 }
 
@@ -697,7 +707,7 @@ fn the_next_thing_due_is_the_earliest_in_hand() {
     let clock = Clock {
         started: began,
         used: began,
-        ready: true,
+        ready: Some(Known::Unnamed),
     };
     assert_eq!(kept.next(&clock), at(50), "idle, with nothing in hand");
     kept.flights.insert(
@@ -1383,9 +1393,19 @@ fn a_session_ends_with_its_owner_its_room_or_its_supervisor() {
         ended_by(false, |far| send(far.room(), b"\0\0\0\x05readx")),
         BAD_READY
     );
+    assert_eq!(
+        ended_by(false, |far| send(far.room(), b"\0\0\0\x06ready!")),
+        BAD_READY
+    );
+    let mut long = u32::try_from(READINESS_BYTES + 1)
+        .unwrap()
+        .to_be_bytes()
+        .to_vec();
+    long.extend_from_slice(b"ready");
+    long.resize(READINESS_BYTES + 5, b'a');
     assert!(
-        ended_by(false, |far| send(far.room(), b"\0\0\0\x06ready!")).contains("oversized"),
-        "readiness is exactly its five bytes"
+        ended_by(false, |far| send(far.room(), &long)).contains("oversized"),
+        "readiness is at most its bytes"
     );
 }
 
@@ -2623,7 +2643,7 @@ fn a_page_that_cannot_be_one_ends_the_session() {
     });
     assert_eq!(read, Err(String::from(OUT_OF_TURN)));
     let read = read_by(|room, _| gone(room));
-    assert_eq!(read, Err(String::from(CLOSED)));
+    assert_eq!(read, Err(closed_on("read a file")));
     // A page in answer to anything else is out of turn too.
     let wrong: [fn(String) -> Say; 2] = [
         |nonce| Say::Page {
@@ -2997,7 +3017,7 @@ fn what_a_search_found_that_cannot_be_it_ends_the_session() {
     });
     assert_eq!(read, Err(String::from(OUT_OF_TURN)));
     let sought = sought_by(|room, _| gone(room));
-    assert_eq!(sought, Err(String::from(CLOSED)));
+    assert_eq!(sought, Err(closed_on("search files")));
     // What a search found, in answer to anything else, is out of turn.
     let wrong: [fn(String) -> Say; 2] = [
         |nonce| Say::Found {
@@ -3490,7 +3510,7 @@ fn what_a_change_came_to_that_cannot_be_it_ends_the_session() {
     let came = changed_by(write(), |room, nonce| says(room, &Say::Started { nonce }));
     assert_eq!(came, unheard(OUT_OF_TURN));
     let came = changed_by(write(), |room, _| gone(room));
-    assert_eq!(came, unheard(CLOSED));
+    assert_eq!(came, unheard(&closed_on("change a file")));
     // What a change came to, in answer to anything else, is out of turn.
     let wrong: [fn(String) -> Say; 4] = [
         |nonce| Say::Wrote {
@@ -3945,7 +3965,7 @@ fn a_piece_that_cannot_be_the_one_asked_for_ends_the_session() {
     });
     assert_eq!(taken, Err(String::from(OUT_OF_TURN)));
     let taken = taken_by(0, |room, _| gone(room));
-    assert_eq!(taken, Err(String::from(CLOSED)));
+    assert_eq!(taken, Err(closed_on("hand over a file")));
     // A piece in answer to anything else is out of turn too.
     let wrong: [fn(String) -> Say; 2] = [
         |nonce| Say::Took {
@@ -4319,7 +4339,7 @@ fn a_page_of_a_folder_that_cannot_be_the_one_asked_for_ends_the_session() {
     });
     assert_eq!(listed, Err(String::from(OUT_OF_TURN)));
     let listed = listed_by(b"", |room, _| gone(room));
-    assert_eq!(listed, Err(String::from(CLOSED)));
+    assert_eq!(listed, Err(closed_on("hand over a folder")));
     // A page in answer to anything else is out of turn too.
     let wrong: [fn(String) -> Say; 2] = [
         |nonce| Say::Listed {
@@ -4522,6 +4542,11 @@ fn a_listing_starts_a_session_and_the_next_uses_it() {
 #[test]
 fn a_failure_in_the_rooms_words_reaches_the_agent_as_it_is() {
     let said = |reason: &str| for_the_agent(reason.to_owned());
+    for what in WHATS {
+        for why in [too_old(what), closed_on(what)] {
+            assert_eq!(said(&why), why);
+        }
+    }
     let ours = [
         String::from(FULL),
         String::from(LOST),
@@ -4588,4 +4613,138 @@ fn a_failure_without_the_rooms_words_is_said_plainly_and_logged() {
         assert_eq!(for_the_agent(format!("bad\n{forged}")), UNSAID);
     });
     crate::test_log::assert_no_forged_line(&logged, forged);
+}
+
+/// Says the supervisor is ready, knowing only `names`.
+fn say_ready_knowing(room: &UnixStream, names: &[&str]) {
+    let said = std::iter::once("ready")
+        .chain(names.iter().copied())
+        .collect::<Vec<_>>()
+        .join(" ");
+    write_frame(room, said.as_bytes()).unwrap();
+}
+
+/// Each request goes by words the Room's own are made of.
+#[test]
+fn each_request_says_what_it_asks_in_the_rooms_words() {
+    let asked = [
+        Asking::Start(job("j")),
+        Asking::Stop(job("j")),
+        Asking::Piece(job("j"), Stream::Stdout, End::Head),
+        Asking::Page,
+        Asking::Search,
+        Asking::Change,
+        Asking::Take,
+        Asking::List,
+    ];
+    assert_eq!(asked.map(|asking| asking.what()), WHATS);
+}
+
+/// What a supervisor didn't name when it was ready isn't asked of it:
+/// whoever asked hears that its Room image is too old to, and how to
+/// update it, and what it named is still asked and answered (#967).
+#[test]
+fn a_request_the_supervisor_did_not_name_is_refused_by_name_and_the_rest_go_on() {
+    let (rig, mut kept) = new_rig(limits());
+    std::thread::scope(|scope| {
+        let _closed = ClosedAtEnd(rig.room.try_clone().unwrap());
+        let held = scope.spawn(|| {
+            kept.keep(&rig.supervisor, rig.launcher.as_fd())
+                .unwrap_err()
+        });
+        say_ready_knowing(&rig.room, &["start", "stop", "piece", "page"]);
+        let (_search_broker, sought) = ask_search(&rig.door, search_for("a", "/workspace"));
+        assert_eq!(wait(&sought), Err(too_old("search files")));
+        let (_change_broker, changed) =
+            ask_change(&rig.door, write_of("/workspace/a", b"a", false));
+        assert_eq!(wait(&changed), Err(too_old("change a file")));
+        let (_take_broker, took) = ask_take(&rig.door, "/workspace/a", 0);
+        assert_eq!(wait(&took), Err(too_old("hand over a file")));
+        let (_list_broker, listed) = ask_list(&rig.door, "/workspace", b"");
+        assert_eq!(wait(&listed), Err(too_old("hand over a folder")));
+        assert!(unasked(&rig.room, SHORT), "asked what it didn't name");
+        let (_page_broker, paged) = ask_page(&rig.door, "/workspace/a", 1, 1);
+        let (nonce, _) = page_asked(&rig.room);
+        says(
+            &rig.room,
+            &Say::Page {
+                nonce,
+                page: page_of(b"a\n"),
+            },
+        );
+        assert_eq!(wait(&paged), Ok(page_of(b"a\n")));
+        let (_run_broker, ran) = ask_run(&rig.door, "known");
+        starts(&rig.room, "known");
+        ends(&rig.room, "known", Ended::Exited(0), b"");
+        assert_eq!(outcome(&answered(&ran).1).0, Ended::Exited(0));
+        assert!(!held.is_finished(), "a refusal ended the session");
+        drop(rig.door);
+        assert_eq!(held.join().unwrap(), UNOWNED);
+    });
+}
+
+/// A job a supervisor can't start isn't, nor a page it can't read, and
+/// whoever asked hears why; a job it can't stop ends the session, and
+/// the job with it.
+#[test]
+fn a_job_the_supervisor_did_not_name_a_part_of_is_refused_by_name() {
+    let (rig, mut kept) = new_rig(limits());
+    std::thread::scope(|scope| {
+        let _closed = ClosedAtEnd(rig.room.try_clone().unwrap());
+        let held = scope.spawn(|| {
+            kept.keep(&rig.supervisor, rig.launcher.as_fd())
+                .unwrap_err()
+        });
+        say_ready_knowing(&rig.room, &["search"]);
+        let (_run_broker, ran) = ask_run(&rig.door, "unknown");
+        assert_eq!(wait(&ran), Err(too_old("start a command")));
+        let (_page_broker, paged) = ask_page(&rig.door, "/workspace/a", 1, 1);
+        assert_eq!(wait(&paged), Err(too_old("read a file")));
+        assert!(unasked(&rig.room, SHORT), "asked what it didn't name");
+        assert!(!held.is_finished(), "a refused start ended the session");
+        drop(rig.door);
+        assert_eq!(held.join().unwrap(), UNOWNED);
+    });
+    let (rig, mut kept) = new_rig(limits());
+    std::thread::scope(|scope| {
+        let _closed = ClosedAtEnd(rig.room.try_clone().unwrap());
+        let held = scope.spawn(|| {
+            kept.keep(&rig.supervisor, rig.launcher.as_fd())
+                .unwrap_err()
+        });
+        say_ready_knowing(&rig.room, &["start", "piece"]);
+        let (_run_broker, _ran) = ask_run(&rig.door, "unstoppable");
+        starts(&rig.room, "unstoppable");
+        let (_stop_broker, _stop) = ask_stop(&rig.door, "unstoppable");
+        assert_eq!(seen_out(held, &rig.room), too_old("stop a command"));
+    });
+}
+
+/// A supervisor that named nothing it knows and closes when asked
+/// something is of an image older than the broker, and is said to be,
+/// with how to update it. One that named what it knows only closed.
+#[test]
+fn a_supervisor_that_named_nothing_and_closed_on_a_request_is_said_to_be_older() {
+    for (named, why) in [
+        (false, closed_on("hand over a file")),
+        (true, String::from(CLOSED)),
+    ] {
+        let (rig, mut kept) = new_rig(limits());
+        std::thread::scope(|scope| {
+            let _closed = ClosedAtEnd(rig.room.try_clone().unwrap());
+            let held = scope.spawn(|| {
+                kept.keep(&rig.supervisor, rig.launcher.as_fd())
+                    .unwrap_err()
+            });
+            if named {
+                write_frame(&rig.room, hatchling_core::room::readiness().as_bytes()).unwrap();
+            } else {
+                say_ready(&rig.room);
+            }
+            let (_take_broker, _took) = ask_take(&rig.door, "/workspace/a", 0);
+            let _ = take_asked(&rig.room);
+            gone(&rig.room);
+            assert_eq!(seen_out(held, &rig.room), why, "named: {named}");
+        });
+    }
 }

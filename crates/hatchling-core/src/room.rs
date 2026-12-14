@@ -652,6 +652,92 @@ impl Ask {
             | Self::List { nonce, .. } => nonce,
         }
     }
+
+    /// The name this request goes by on the wire: its `ask` tag, one of
+    /// [`ASKS`].
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Start { .. } => "start",
+            Self::Stop { .. } => "stop",
+            Self::Piece { .. } => "piece",
+            Self::Page { .. } => "page",
+            Self::Search { .. } => "search",
+            Self::Write { .. } => "write",
+            Self::Edit { .. } => "edit",
+            Self::Take { .. } => "take",
+            Self::List { .. } => "list",
+        }
+    }
+}
+
+/// The name of every request a supervisor of this build can be asked.
+///
+/// It names them when it's ready, so a spawner newer than its Room image
+/// asks it nothing it can't read (#967).
+pub const ASKS: [&str; 9] = [
+    "start", "stop", "piece", "page", "search", "write", "edit", "take", "list",
+];
+
+/// The most bytes a supervisor's readiness takes.
+pub const READINESS_BYTES: usize = 256;
+
+/// What a supervisor of this build says when it's ready: `ready`, then
+/// the name of each request it knows.
+#[must_use]
+pub fn readiness() -> String {
+    let mut said = String::from("ready");
+    for name in ASKS {
+        said.push(' ');
+        said.push_str(name);
+    }
+    said
+}
+
+/// What a supervisor said it can be asked, when it was ready.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Known {
+    /// It said only `ready`. Every supervisor did, before readiness named
+    /// what one knows, so its Room image is older than any spawner that
+    /// reads this, and it may not know some request.
+    Unnamed,
+    /// It named these, of the requests this build knows: it's asked
+    /// nothing else.
+    Named(Vec<&'static str>),
+}
+
+impl Known {
+    /// Reads a supervisor's readiness: none when it isn't `ready`, alone
+    /// or with names after single spaces. A name this build doesn't know
+    /// is passed over, as one a newer supervisor knows.
+    #[must_use]
+    pub fn read(said: &[u8]) -> Option<Self> {
+        let mut words = said.split(|byte| *byte == b' ');
+        if words.next() != Some(b"ready".as_slice()) {
+            return None;
+        }
+        let mut named = Vec::new();
+        for word in words {
+            if word.is_empty() {
+                return None;
+            }
+            named.extend(ASKS.into_iter().filter(|name| name.as_bytes() == word));
+        }
+        Some(if said.len() == b"ready".len() {
+            Self::Unnamed
+        } else {
+            Self::Named(named)
+        })
+    }
+
+    /// Whether the supervisor can be asked `ask`.
+    #[must_use]
+    pub fn knows(&self, ask: &Ask) -> bool {
+        match self {
+            Self::Unnamed => true,
+            Self::Named(names) => names.contains(&ask.name()),
+        }
+    }
 }
 
 /// Why the supervisor didn't start a job.
@@ -2713,6 +2799,126 @@ mod tests {
             let mut with = entry(b"a", kind);
             with.size = 1;
             refused(page(1, vec![with]), b"", "a length");
+        }
+    }
+
+    /// One of each request, as the spawner sends it.
+    fn each_ask() -> Vec<Ask> {
+        let nonce = String::from("n");
+        let path = String::from("/workspace/a");
+        vec![
+            Ask::Start {
+                nonce: nonce.clone(),
+                job: job("j"),
+                argv: vec![String::from("true")],
+                dir: path.clone(),
+                stdin: Vec::new(),
+            },
+            Ask::Stop {
+                nonce: nonce.clone(),
+                job: job("j"),
+            },
+            Ask::Piece {
+                nonce: nonce.clone(),
+                job: job("j"),
+                stream: Stream::Stdout,
+                end: End::Head,
+            },
+            Ask::Page {
+                nonce: nonce.clone(),
+                path: path.clone(),
+                from: 1,
+                lines: 1,
+            },
+            Ask::Search {
+                nonce: nonce.clone(),
+                pattern: String::from("a"),
+                path: path.clone(),
+                glob: None,
+                ignore_case: false,
+                literal: true,
+            },
+            Ask::Write {
+                nonce: nonce.clone(),
+                path: path.clone(),
+                bytes: Vec::new(),
+                replace: false,
+            },
+            Ask::Edit {
+                nonce: nonce.clone(),
+                path: path.clone(),
+                old: b"a".to_vec(),
+                new: Vec::new(),
+                all: false,
+            },
+            Ask::Take {
+                nonce: nonce.clone(),
+                path: path.clone(),
+                at: 0,
+            },
+            Ask::List {
+                nonce,
+                path,
+                after: Vec::new(),
+            },
+        ]
+    }
+
+    /// Each request goes by its `ask` tag, and readiness names every one
+    /// in turn: a request added without a name in `ASKS` fails here.
+    #[test]
+    fn readiness_names_every_request_by_its_tag() {
+        let asks = each_ask();
+        let tags: Vec<String> = asks
+            .iter()
+            .map(|ask| {
+                let wire = serde_json::to_value(ask).unwrap();
+                let tag = wire.get("ask").and_then(serde_json::Value::as_str);
+                assert_eq!(tag, Some(ask.name()), "{ask:?}");
+                ask.name().to_owned()
+            })
+            .collect();
+        assert_eq!(tags, ASKS.map(String::from).to_vec());
+        assert_eq!(readiness(), format!("ready {}", ASKS.join(" ")));
+        let known = Known::read(readiness().as_bytes()).unwrap();
+        assert_eq!(known, Known::Named(ASKS.to_vec()));
+        assert!(asks.iter().all(|ask| known.knows(ask)));
+        assert!(readiness().len() <= READINESS_BYTES);
+    }
+
+    /// A bare `ready` may know anything; named requests are all that's
+    /// known, a name this build doesn't know is passed over, and anything
+    /// else isn't readiness.
+    #[test]
+    fn readiness_is_read_strictly() {
+        let asks = each_ask();
+        assert_eq!(Known::read(b"ready"), Some(Known::Unnamed));
+        assert!(asks.iter().all(|ask| Known::Unnamed.knows(ask)));
+        let older = Known::read(b"ready start stop piece page newer").unwrap();
+        assert_eq!(older, Known::Named(vec!["start", "stop", "piece", "page"]));
+        let knows: Vec<&str> = asks
+            .iter()
+            .filter(|ask| older.knows(ask))
+            .map(Ask::name)
+            .collect();
+        assert_eq!(knows, ["start", "stop", "piece", "page"]);
+        assert_eq!(Known::read(b"ready newer"), Some(Known::Named(Vec::new())));
+        for said in [
+            b"".as_slice(),
+            b"Ready",
+            b"readys",
+            b"ready ",
+            b"ready  start",
+            b"ready start ",
+            b" ready",
+            b"start ready",
+        ] {
+            assert_eq!(
+                Known::read(said),
+                None,
+                "{:?}",
+                String::from_utf8_lossy(said)
+            );
         }
     }
 }
