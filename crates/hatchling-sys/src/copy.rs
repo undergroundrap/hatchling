@@ -315,6 +315,30 @@ pub fn open_regular(path: &Path) -> io::Result<Option<std::fs::File>> {
     )
 }
 
+/// The regular file at `path`, itself and never a link's target, open to
+/// be written over: made `0600` if absent, emptied if present.
+///
+/// It's opened without waiting, and only a regular file is emptied: a
+/// FIFO or device put there is refused untouched.
+///
+/// # Errors
+///
+/// When it can't be opened or emptied, or isn't a regular file.
+pub fn open_to_replace(path: &Path) -> io::Result<std::fs::File> {
+    const FLAGS: OFlags = OFlags::WRONLY
+        .union(OFlags::CREATE)
+        .union(OFlags::NOFOLLOW)
+        .union(OFlags::NONBLOCK)
+        .union(OFlags::CLOEXEC);
+    let fd = rustix::fs::open(path, FLAGS, Mode::from_raw_mode(0o600))?;
+    let stat = rustix::fs::fstat(&fd)?;
+    if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
+        return Err(io::Error::other("not a regular file"));
+    }
+    rustix::fs::ftruncate(&fd, 0)?;
+    Ok(std::fs::File::from(fd))
+}
+
 /// `path` refused, for `reason`.
 fn refused(path: &str, reason: &'static str) -> Error {
     copy_error("walk the tree", path, io::Error::other(reason))
@@ -326,6 +350,42 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+
+    /// A file is written over in place, made owner-only when new; a link
+    /// or a FIFO at its name is refused and left as it was.
+    #[test]
+    fn only_a_regular_file_is_opened_to_replace() {
+        let dir = std::env::temp_dir().join(format!("hatchling-replace-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let made = dir.join("made");
+        open_to_replace(&made).unwrap();
+        assert_eq!(
+            std::fs::metadata(&made).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let kept = dir.join("kept");
+        std::fs::write(&kept, b"old lines").unwrap();
+        let mut over = open_to_replace(&kept).unwrap();
+        io::Write::write_all(&mut over, b"new").unwrap();
+        assert_eq!(std::fs::read(&kept).unwrap(), b"new");
+        let target = dir.join("target");
+        std::fs::write(&target, b"theirs").unwrap();
+        std::os::unix::fs::symlink(&target, dir.join("link")).unwrap();
+        assert!(open_to_replace(&dir.join("link")).is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"theirs");
+        let fifo = dir.join("fifo");
+        rustix::fs::mknodat(
+            rustix::fs::CWD,
+            &fifo,
+            FileType::Fifo,
+            Mode::from_raw_mode(0o600),
+            0,
+        )
+        .unwrap();
+        assert!(open_to_replace(&fifo).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     const ROOMY: TreeLimits = TreeLimits {
         entries: 100,

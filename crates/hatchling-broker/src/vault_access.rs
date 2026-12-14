@@ -212,17 +212,26 @@ fn write(root: &Path, access: &Access) -> Result<(), Error> {
 /// read.
 pub fn read_log(root: &Path) -> Result<(Vec<Access>, usize), Error> {
     let path = root.join(ACCESS_LOG);
-    let mut text = String::new();
-    for kept in [crate::audit_log::older(&path), path] {
-        match std::fs::read_to_string(&kept) {
-            Ok(read) => text.push_str(&read),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(Error::VaultAccessLog {
-                    reason: format!("{}: {error}", kept.display()),
-                });
-            }
-        }
+    let unread = |at: &Path, error: std::io::Error| Error::VaultAccessLog {
+        reason: format!("{}: {error}", at.display()),
+    };
+    let log = match std::fs::File::open(&path) {
+        Ok(log) => Some(log),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(unread(&path, error)),
+    };
+    // Held as its writer holds it, so it can't move between the reads.
+    if let Some(log) = &log {
+        hatchling_sys::flock_shared(log).map_err(|error| unread(&path, error))?;
+    }
+    let older = crate::audit_log::older(&path);
+    let mut text = match std::fs::read_to_string(&older) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(unread(&older, error)),
+    };
+    if let Some(mut log) = log {
+        std::io::Read::read_to_string(&mut log, &mut text).map_err(|error| unread(&path, error))?;
     }
     let mut accesses = Vec::new();
     let mut unreadable = 0;
@@ -488,6 +497,31 @@ mod tests {
                 0
             )
         );
+    }
+
+    /// The log is read while held, as its writer holds it, so it can't
+    /// move between reading its older copy and itself.
+    #[test]
+    fn the_log_is_read_held() {
+        let dir = scratch("access-held");
+        let path = dir.0.join(ACCESS_LOG);
+        record(
+            &dir.0,
+            session(),
+            "fetch",
+            vec![String::from("t")],
+            Outcome::Allowed,
+        )
+        .unwrap();
+        let held = std::fs::File::open(&path).unwrap();
+        hatchling_sys::flock_exclusive(&held).unwrap();
+        std::thread::scope(|scope| {
+            let reading = scope.spawn(|| read_log(&dir.0).unwrap().0.len());
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            assert!(!reading.is_finished(), "it waits while the log is held");
+            drop(held);
+            assert_eq!(reading.join().unwrap(), 1);
+        });
     }
 
     #[test]

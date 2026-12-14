@@ -53,7 +53,7 @@ mod test_socket;
 pub mod tree;
 pub mod umask;
 
-pub use copy::{TreeEntry, TreeLimits, copy_tree, open_regular};
+pub use copy::{TreeEntry, TreeLimits, copy_tree, open_regular, open_to_replace};
 pub use error::Error;
 pub use fds::{
     PIPE_ATOMIC_BYTES, StdioKind, cloexec_fds_above_stderr, close_fds_above_stderr_except,

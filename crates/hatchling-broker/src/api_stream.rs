@@ -193,20 +193,27 @@ impl Follower {
         let stamp = std::fs::metadata(&older)
             .and_then(|meta| Ok((meta.len(), meta.modified()?)))
             .ok();
+        let length = file.metadata().map_or(0, |meta| meta.len());
         let mut pushed = 0;
         if std::mem::take(&mut self.older_first) {
             pushed = self.read(&older, 0, bus).map_or(0, |(_, count)| count);
             self.partial.clear();
             self.older_seen = stamp;
         } else if stamp.is_some() && stamp != self.older_seen {
-            pushed = self
-                .read(&older, self.offset, bus)
-                .map_or(0, |(_, count)| count);
             self.older_seen = stamp;
-            self.offset = 0;
-            self.partial.clear();
+            // A move leaves the copy longer than the log, which starts
+            // again; one that failed part way leaves the log whole.
+            if let Some((copied, _)) = stamp.filter(|(copied, _)| length < *copied) {
+                if copied < self.offset {
+                    tracing::warn!(log = %self.log.display(), "the activity log moved twice since it was read: what moved first is skipped");
+                }
+                pushed = self
+                    .read(&older, self.offset, bus)
+                    .map_or(0, |(_, count)| count);
+                self.offset = 0;
+                self.partial.clear();
+            }
         }
-        let length = file.metadata().map_or(0, |meta| meta.len());
         if length < self.offset {
             self.offset = 0;
             self.partial.clear();
@@ -470,10 +477,14 @@ mod tests {
         let mut follower = Follower::new(log.clone());
         assert_eq!(follower.poll(&bus), 2, "the older copy, then the log");
         assert_eq!(follower.poll(&bus), 0, "the older copy is read once");
-        // Two more lines, then the log moves before the next look.
+        // A move that failed part way: the copy emptied, the log whole.
+        std::fs::write(&log, lines(&["e2", "e3"])).unwrap();
+        std::fs::write(&older, "").unwrap();
+        assert_eq!(follower.poll(&bus), 1, "e3 alone, nothing read again");
+        // One more line, then the log moves before the next look.
         std::fs::write(&older, lines(&["e2", "e3", "e4"])).unwrap();
         std::fs::write(&log, lines(&["e5"])).unwrap();
-        assert_eq!(follower.poll(&bus), 3, "e3 and e4 from the copy, then e5");
+        assert_eq!(follower.poll(&bus), 2, "e4 from the copy, then e5");
         let ids: Vec<String> = bus
             .after(None)
             .into_iter()
@@ -486,6 +497,31 @@ mod tests {
             })
             .collect();
         assert_eq!(ids, ["e1", "e2", "e3", "e4", "e5"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A look waits while a writer holds the log, so the log can't move
+    /// between finding the copy and reading the log.
+    #[test]
+    fn the_follower_waits_while_a_writer_holds_the_log() {
+        let dir = std::env::temp_dir().join(format!("hatchling-api-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("schedules.activity");
+        let mut line = serde_json::to_string(&call("e1")).unwrap();
+        line.push('\n');
+        std::fs::write(&log, line).unwrap();
+        let held = File::open(&log).unwrap();
+        hatchling_sys::flock_exclusive(&held).unwrap();
+        let bus = Bus::starting_at(1);
+        let mut follower = Follower::new(log);
+        std::thread::scope(|scope| {
+            let looking = scope.spawn(|| follower.poll(&bus));
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(bus.after(None).is_empty(), "nothing read while it's held");
+            drop(held);
+            assert_eq!(looking.join().unwrap(), 1);
+        });
         let _ = std::fs::remove_dir_all(&dir);
     }
 

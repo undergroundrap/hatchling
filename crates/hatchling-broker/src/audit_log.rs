@@ -14,12 +14,16 @@
 //! `flock`, so no writer's line lands between the copy and the emptying.
 
 use std::fs::{File, OpenOptions};
-use std::io::{self, Read as _, Seek as _, SeekFrom, Write as _};
+use std::io::{self, Seek as _, SeekFrom, Write as _};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// How large a log grows before it moves to its older copy: 16 MiB.
 pub const MAX_BYTES: u64 = 16 << 20;
+
+/// Whether a log that couldn't move has said so: once, not at each line.
+static STUCK_SAID: AtomicBool = AtomicBool::new(false);
 
 /// The older copy of the log at `log`: its name with `.1` after it.
 #[must_use]
@@ -58,7 +62,9 @@ fn append_within(log: &Path, line: &str, max_bytes: u64) -> io::Result<()> {
         .saturating_add(1);
     if held > 0 && held.saturating_add(adding) > max_bytes {
         if let Err(error) = move_to_older(&mut file, log) {
-            tracing::warn!(%error, log = %log.display(), "an audit log couldn't move to its older copy: it grows until it can");
+            if !STUCK_SAID.swap(true, Ordering::Relaxed) {
+                tracing::warn!(%error, log = %log.display(), "an audit log couldn't move to its older copy: it grows until it can");
+            }
         }
     }
     let mut text = String::with_capacity(line.len().saturating_add(1));
@@ -68,20 +74,15 @@ fn append_within(log: &Path, line: &str, max_bytes: u64) -> io::Result<()> {
 }
 
 /// Copies what `file`, the log at `log`, holds over its older copy, then
-/// empties it.
+/// empties it. The copy is opened first, so a log that can't move costs
+/// no read of it, and the older copy is left as it was.
 fn move_to_older(file: &mut File, log: &Path) -> io::Result<()> {
-    let mut held = Vec::new();
+    let mut copy = hatchling_sys::open_to_replace(&older(log))?;
     file.seek(SeekFrom::Start(0))?;
-    file.read_to_end(&mut held)?;
-    let mut copy = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(older(log))?;
-    copy.write_all(&held)?;
+    io::copy(file, &mut copy)?;
     copy.sync_data()?;
-    file.set_len(0)
+    file.set_len(0)?;
+    file.sync_data()
 }
 
 #[cfg(test)]
@@ -210,7 +211,7 @@ mod tests {
                 let log = &log;
                 scope.spawn(move || {
                     for n in 0..500 {
-                        append_within(log, &format!("w{writer} {n:04}"), 400).unwrap();
+                        append_within(log, &format!("w{writer} {n:04}"), 6000).unwrap();
                     }
                 });
             }
@@ -224,11 +225,12 @@ mod tests {
         kept.sort();
         kept.dedup();
         assert_eq!(kept.len(), count, "no line twice");
-        // The older copy moved when it would pass 400 bytes, of 8-byte lines:
-        // forty times or so.
-        assert!(count >= 49, "{count} lines kept");
+        // The log moved twice, when it would pass 6000 bytes of 8-byte
+        // lines: what the copy holds is the second's, and nothing since is
+        // left out.
+        assert!(count >= 749, "{count} lines kept");
         assert!(
-            read(&log).len() <= 400 && read(&older(&log)).len() <= 400,
+            read(&log).len() <= 6000 && read(&older(&log)).len() <= 6000,
             "each within its bound"
         );
         // Every line from the oldest kept on is there: none lost to a move.
