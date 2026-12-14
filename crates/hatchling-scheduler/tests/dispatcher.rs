@@ -862,10 +862,11 @@ fn paused_nothing_starts_and_what_ran_is_still_delivered() {
 }
 
 /// Paused (WO-070), a follow-up a run asked for doesn't start when it's
-/// due: it waits, and starts once the pause is lifted, at its depth,
-/// flagged as late.
+/// due, nor later while the pause holds. (The owner's resume moves the
+/// store on first, and a one-shot that came due while paused is missed,
+/// not started: `pause_ops`' tests.)
 #[test]
-fn paused_a_followup_waits_and_starts_once_lifted() {
+fn paused_a_due_followup_doesnt_start() {
     let mut world = World::new();
     let grants = vec![send("local")];
     let parent = FollowupParent {
@@ -883,6 +884,7 @@ fn paused_a_followup_waits_and_starts_once_lifted() {
         now,
     )
     .unwrap();
+    assert_eq!(followup.depth, 1);
     world
         .store
         .schedules
@@ -898,12 +900,6 @@ fn paused_a_followup_waits_and_starts_once_lifted() {
         world.store.schedules.borrow().contains_key("sch-f"),
         "it waits"
     );
-    world.paused = Pause::Off;
-    assert_eq!(
-        world.tick("2026-09-21T12:06:00Z").launched,
-        [(String::from("sch-f"), true)]
-    );
-    assert_eq!(world.requests()[0].depth, 1);
 }
 
 /// Paused for the owner's being away (WO-070), only a schedule they

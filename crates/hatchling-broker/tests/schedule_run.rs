@@ -506,8 +506,10 @@ fn stopped(run: &mut impl Run, since: Instant) -> Result<String, String> {
     }
 }
 
-/// The owner's pause ends a scheduled run in its cell there and then, a
-/// follow-up's as well, kept as the pause's, and leaves nothing behind; a chat run they started
+/// The owner's pause ends a scheduled run in its cell there and then,
+/// kept as the pause's, and leaves nothing behind; the away pause ends a
+/// follow-up's run as its schedule's (the run board holds every run without
+/// the owner, whatever its depth); a chat run they started
 /// runs on. The away pause ends one too, but not the run of a schedule
 /// the owner marked to keep running, which their own pause then ends.
 /// Resumed, a run launched runs (WO-070).
