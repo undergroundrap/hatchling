@@ -389,10 +389,25 @@ class Owner:
 
 # Entries on disk already found growing, each with its open issue: still
 # measured and reported, not failed, until the fix lands and its entry goes.
-KNOWN = {
-    "disk schedules.activity": 1216,
-    "disk vault": 1217,
-}
+# The first run found the two audit trails (#1216, #1217), now bounded.
+KNOWN = {}
+
+# An audit trail is kept within a bound (#1216, #1217): the log, up to
+# 16 MiB, then one older copy of it, `<log>.1`. A log at the top of the
+# state folder is measured with its older copy, as one entry.
+AUDIT_LOG_BOUND = 16 << 20
+AUDIT_LOGS = ("schedules.activity",)
+
+
+def with_older_copies(values):
+    """`values` with each audit log's older copy added into the log's own
+    entry: a move from one to the other is no growth."""
+    joined = dict(values)
+    for log in AUDIT_LOGS:
+        older = joined.pop(f"disk {log}.1", None)
+        if older is not None:
+            joined[f"disk {log}"] = joined.get(f"disk {log}", 0) + older
+    return joined
 
 
 def rule_for(measure):
@@ -412,11 +427,19 @@ def rule_for(measure):
     if measure.endswith(" switches"):
         return Rule("count", floor=10000)
     if measure.startswith("disk "):
-        # What's on disk is exact, so the floor is small. The scheduler's
-        # store holds the Review queue, up to 256 proposals, more than a
-        # run makes: it may grow the whole run, within that cap.
-        allowed = 1 << 20 if measure == "disk schedules" else 0
-        return Rule("bytes", floor=128 << 10, allowed=allowed, known=KNOWN.get(measure))
+        # What's on disk is exact, so the floor is small. Three entries
+        # hold what a run doesn't fill, each with a cap: they may grow the
+        # whole run, within it. The scheduler's store holds the Review
+        # queue, up to 256 proposals. The activity log, 2.8 MiB per 1000
+        # operations in CI, and the vault's access log, 0.33 MiB with the
+        # vault's own few files, are kept within their bound (a log and
+        # its older copy).
+        allowed, most = {
+            "disk schedules": (1 << 20, None),
+            "disk schedules.activity": (4 << 20, 2 * AUDIT_LOG_BOUND),
+            "disk vault": (512 << 10, 2 * AUDIT_LOG_BOUND + (1 << 20)),
+        }.get(measure, (0, None))
+        return Rule("bytes", floor=128 << 10, most=most, allowed=allowed, known=KNOWN.get(measure))
     if measure == "prompt bytes":
         return Rule("bytes", floor=8 << 10)
     return Rule("count", floor=0)
@@ -431,7 +454,7 @@ def take(units, state_dir, owner):
     values = {}
     for name, group in units.items():
         values.update(of_unit(name, group))
-    values.update(on_disk(state_dir))
+    values.update(with_older_copies(on_disk(state_dir)))
     if owner.prompt is not None:
         values["prompt bytes"] = owner.prompt
     return values

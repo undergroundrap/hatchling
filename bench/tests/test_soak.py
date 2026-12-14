@@ -379,7 +379,33 @@ class Run(unittest.TestCase):
         rule = soak.rule_for("disk conversation")
         self.assertEqual((rule.floor, rule.allowed, rule.known), (128 << 10, 0, None))
         self.assertEqual(soak.rule_for("disk schedules").allowed, 1 << 20)
-        self.assertEqual(soak.rule_for("disk schedules.activity").known, 1216)
+        log = soak.rule_for("disk schedules.activity")
+        self.assertEqual((log.allowed, log.most, log.known), (4 << 20, 32 << 20, None))
+        self.assertEqual(soak.rule_for("disk vault").most, 33 << 20)
+        self.assertEqual(soak.KNOWN, {})
+
+    def test_an_audit_log_is_measured_with_its_older_copy(self):
+        moved = {"disk schedules.activity": 100, "disk schedules.activity.1": 16 << 20, "disk vault": 5}
+        self.assertEqual(soak.with_older_copies(moved), {"disk schedules.activity": (16 << 20) + 100, "disk vault": 5})
+        self.assertEqual(soak.with_older_copies({"disk vault": 5}), {"disk vault": 5})
+
+    def test_the_run_measures_the_activity_log_with_its_older_copy(self):
+        for name, size in (("schedules.activity", 300), ("schedules.activity.1", 700)):
+            with open(os.path.join(self.state, name), "w", encoding="utf-8") as file:
+                file.write("x" * size)
+        last = self.soak(PretendTrial(self.state))["samples"][-1][1]
+        self.assertEqual(last["disk schedules.activity"], 1000)
+        self.assertNotIn("disk schedules.activity.1", last)
+
+    def test_an_audit_log_past_its_bound_fails(self):
+        rules = {"disk schedules.activity": soak.rule_for("disk schedules.activity")}
+        # 2.5 MiB per 1000 operations, as in CI: within what it may grow.
+        held = [(n * 50, {"disk schedules.activity": n * 128 << 10}) for n in range(1, 41)]
+        self.assertEqual(soak.judge(held, rules), [])
+        # The same, from a log already near its bound, and past it.
+        past = [(ops, {"disk schedules.activity": (28 << 20) + value["disk schedules.activity"]}) for ops, value in held]
+        self.assertEqual(soak.judge(past, rules), [("disk schedules.activity",
+                                                    "33.0 MiB after 2000 operations, over its limit of 32.0 MiB")])
 
     def test_an_install_that_stops_answering_stops_the_run_and_says_where(self):
         # Ten messages a round: the 31st is round 4's first.
