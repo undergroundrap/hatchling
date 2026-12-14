@@ -48,7 +48,10 @@ impl Bench {
         let (peer, endpoint) = UnixStream::pair().unwrap();
         peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let task = std::thread::spawn(move || serve(&endpoint, &place).is_ok());
-        assert_eq!(read_frame(&peer).unwrap(), b"ready");
+        assert_eq!(
+            read_frame(&peer).unwrap(),
+            hatchling_core::room::readiness().as_bytes()
+        );
         Self {
             peer,
             task: Some(task),

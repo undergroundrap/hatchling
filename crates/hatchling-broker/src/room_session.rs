@@ -46,9 +46,9 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use hatchling_core::room::{
-    Ask, Captured, Edited, End, Ended, Found, JobId, Listed, NoEdit, NoList, NoPage, NoSearch,
-    NoTake, NoWrite, Page, RUNNING_MAX, Say, Stream, Took, Wrote, check_edit, check_list,
-    check_page, check_search, check_take, check_write,
+    Ask, Captured, Edited, End, Ended, Found, JobId, Known, Listed, NoEdit, NoList, NoPage,
+    NoSearch, NoTake, NoWrite, Page, READINESS_BYTES, RUNNING_MAX, Say, Stream, Took, Wrote,
+    check_edit, check_list, check_page, check_search, check_take, check_write,
 };
 
 use crate::room_disk::{InboxAnswer, InboxOp, RoomDiskOp, RoomDiskStatus};
@@ -94,7 +94,21 @@ const DISK_CLOSING: &str = "the Room was stopped: its disk is being closed";
 const UNOWNED: &str = "the Room session lost its owner";
 const UNSETTLED: &str = "the Room session kept ending; try again";
 const LEAVING: &str = "the spawner is leaving";
-const READY: &[u8] = b"ready";
+/// What each request asks the supervisor to do, as [`Asking::what`] says
+/// it: the words the Room's own are made of when its image is too old
+/// for one (#967).
+const WHATS: [&str; 8] = [
+    "start a command",
+    "stop a command",
+    "hand back a command's output",
+    "read a file",
+    "search files",
+    "change a file",
+    "hand over a file",
+    "hand over a folder",
+];
+/// How the owner updates a Room image that's older than the broker.
+const UPDATE: &str = "update it by installing Hatchling from a release";
 /// Said before why the last session is still there.
 const HELD: &str = "the last Room session isn't cleared yet: ";
 /// What the agent is told of a Room failure the Room has no words
@@ -604,12 +618,12 @@ impl Due {
     }
 }
 
-/// When a session started, when it last had something in hand, and
-/// whether its supervisor has said it is ready.
+/// When a session started, when it last had something in hand, and,
+/// once its supervisor has said it is ready, what it said it knows.
 struct Clock {
     started: Instant,
     used: Instant,
-    ready: bool,
+    ready: Option<Known>,
 }
 
 impl Clock {
@@ -618,7 +632,7 @@ impl Clock {
     /// is doing.
     fn due(&self, limits: &Limits, busy: bool) -> (Instant, Due) {
         let cap = (self.started + limits.cap, Due::Cap);
-        let waiting = if !self.ready {
+        let waiting = if self.ready.is_none() {
             (self.started + limits.ready, Due::Unready)
         } else if busy {
             cap
@@ -645,6 +659,23 @@ enum Asking {
     Take,
     /// The page of a folder the first connection waiting for one wants.
     List,
+}
+
+impl Asking {
+    /// What it asks the supervisor to do, as the owner would say it: one
+    /// of [`WHATS`].
+    const fn what(&self) -> &'static str {
+        match self {
+            Self::Start(_) => "start a command",
+            Self::Stop(_) => "stop a command",
+            Self::Piece(..) => "hand back a command's output",
+            Self::Page => "read a file",
+            Self::Search => "search files",
+            Self::Change => "change a file",
+            Self::Take => "hand over a file",
+            Self::List => "hand over a folder",
+        }
+    }
 }
 
 /// A job's end as the supervisor said it, while its kept output is
@@ -843,6 +874,22 @@ fn held(reason: &str) -> String {
     format!("{HELD}{reason}")
 }
 
+/// Why `what` wasn't asked of a supervisor that didn't name it when it
+/// was ready.
+fn too_old(what: &str) -> String {
+    format!("this Room image is older than the broker and can't {what}: {UPDATE}")
+}
+
+/// Why a session ended whose supervisor closed when asked to `what`,
+/// having named nothing it knows: every supervisor did, before
+/// supervisors named what they know, so its image is older than the
+/// broker.
+fn closed_on(what: &str) -> String {
+    format!(
+        "the Room supervisor closed when asked to {what}: its Room image is older than the broker, and may not know how; {UPDATE}"
+    )
+}
+
 /// `reason`, why the Room didn't do what was asked, as the agent is
 /// told it (#570): as it is when it's in the Room's own words, and
 /// otherwise [`UNSAID`], with `reason` in the broker's log.
@@ -950,6 +997,11 @@ fn words() -> &'static BTreeSet<String> {
         fixed
             .into_iter()
             .chain(unstarted)
+            .chain(
+                WHATS
+                    .into_iter()
+                    .flat_map(|what| [too_old(what), closed_on(what)]),
+            )
             .chain(supervisors_refusals())
             .map(|said| shape(&said))
             .collect()
@@ -1470,7 +1522,15 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Kept<D
     /// answering the last. One ask is with the supervisor at a time, so
     /// its socket has room for a whole one: a supervisor that can't take
     /// one isn't reading.
-    fn ask(&mut self, mut supervisor: &UnixStream, now: Instant) -> Result<(), String> {
+    ///
+    /// What the supervisor didn't name when it was ready isn't asked: its
+    /// caller hears why.
+    fn ask(
+        &mut self,
+        mut supervisor: &UnixStream,
+        known: &Known,
+        now: Instant,
+    ) -> Result<(), String> {
         while self.asked.is_none() {
             let Some(asking) = self.asks.pop_front() else {
                 return Ok(());
@@ -1559,6 +1619,10 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Kept<D
             let Some(ask) = ask else {
                 continue;
             };
+            if !known.knows(&ask) {
+                self.refuse_unknown(&asking)?;
+                continue;
+            }
             let payload = serde_json::to_vec(&ask).map_err(|error| error.to_string())?;
             let size = u32::try_from(payload.len()).map_err(|error| error.to_string())?;
             let mut frame = size.to_be_bytes().to_vec();
@@ -1569,6 +1633,54 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Kept<D
             }
         }
         Ok(())
+    }
+
+    /// Tells whoever asked for what the supervisor can't be asked that
+    /// its Room image is too old. A job's stop or output it can't be
+    /// asked for ends the session, and the job with it.
+    fn refuse_unknown(&mut self, asking: &Asking) -> Result<(), String> {
+        let why = too_old(asking.what());
+        match asking {
+            Asking::Start(job) => self.unstarted(job, &why),
+            Asking::Stop(_) | Asking::Piece(..) => return Err(why),
+            Asking::Page => self.read(Err(why)),
+            Asking::Search => self.sought(Err(why)),
+            Asking::Change => {
+                if let Some((reply, _)) = self.changing.take() {
+                    let _ = reply.send(Err(why));
+                }
+            }
+            Asking::Take => {
+                if let Some((reply, _)) = self.taking.take() {
+                    let _ = reply.send(Err(why));
+                }
+            }
+            Asking::List => {
+                if let Some((reply, _)) = self.listing.take() {
+                    let _ = reply.send(Err(why));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Why the session ends that `why` ended, its supervisor having said
+    /// it knows `known`. One that named nothing, and closed when asked for
+    /// what some image from before names didn't know, is of an image
+    /// older than the broker. Every image knew how to run a command.
+    fn why_closed(&self, known: &Known, why: String) -> String {
+        match &self.asked {
+            Some((
+                _,
+                asking @ (Asking::Page
+                | Asking::Search
+                | Asking::Change
+                | Asking::Take
+                | Asking::List),
+                _,
+            )) if why == CLOSED && *known == Known::Unnamed => closed_on(asking.what()),
+            _ => why,
+        }
     }
 
     /// The ask for the change the first connection still waiting for one
@@ -1702,7 +1814,7 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Kept<D
         let mut clock = Clock {
             started,
             used: started,
-            ready: false,
+            ready: None,
         };
         let mut heard = Vec::new();
         loop {
@@ -1710,11 +1822,11 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Kept<D
             let now = Instant::now();
             let busy = self.busy();
             self.expire(&clock, now)?;
-            if clock.ready {
+            if let Some(known) = &clock.ready {
                 for probe in self.probes.drain(..) {
                     let _ = probe.send(Ok(()));
                 }
-                self.ask(supervisor, now)?;
+                self.ask(supervisor, known, now)?;
             }
             let left = self.next(&clock).saturating_duration_since(now);
             let mut watched = vec![self.seat.wake.as_fd(), supervisor.as_fd(), launcher];
@@ -1755,18 +1867,19 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Kept<D
         heard: &mut Vec<u8>,
         clock: &mut Clock,
     ) -> Result<(), String> {
-        if !clock.ready {
-            listen(supervisor, heard, READY.len(), CLOSED_EARLY)?;
-            if let Some(body) = frame(heard, READY.len())? {
-                if body != READY {
-                    return Err(String::from(BAD_READY));
-                }
-                clock.ready = true;
-                clock.used = Instant::now();
-            }
-            return Ok(());
+        // What came after readiness in the same read is taken with it.
+        if let Some(known) = &clock.ready {
+            listen(supervisor, heard, hatchling_core::MAX_FRAME_BYTES, CLOSED)
+                .map_err(|why| self.why_closed(known, why))?;
+        } else {
+            listen(supervisor, heard, READINESS_BYTES, CLOSED_EARLY)?;
+            let Some(body) = frame(heard, READINESS_BYTES)? else {
+                return Ok(());
+            };
+            let known = Known::read(&body).ok_or_else(|| String::from(BAD_READY))?;
+            clock.ready = Some(known);
+            clock.used = Instant::now();
         }
-        listen(supervisor, heard, hatchling_core::MAX_FRAME_BYTES, CLOSED)?;
         while let Some(body) = frame(heard, hatchling_core::MAX_FRAME_BYTES)? {
             let said: Say = serde_json::from_slice(&body).map_err(|_| String::from(BAD_SAY))?;
             self.said(said, Instant::now())?;

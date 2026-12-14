@@ -147,7 +147,16 @@ as the dedicated `hatchling-room` account with empty supplementary groups,
 no new privileges, null stdio, and an empty environment. Only its own
 socket crosses exec.
 
-After the fixed readiness frame, the private spawner channel asks the
+The supervisor's readiness frame, at most 256 bytes, is `ready` and the name
+of each request it knows. The spawner asks it nothing else: a caller whose
+request it didn't name hears that the Room image is older than the broker,
+and the session goes on. An image from before readiness named requests says
+only `ready`, and one that then closes when asked something is said to be
+older than the broker, not just closed (WO-071). The names tell the spawner
+only what not to ask: a supervisor that names what it can't do is asked it,
+fails, and ends its session, as it would anyway.
+
+After readiness, the private spawner channel asks the
 supervisor one thing at a time, in typed frames whose unknown fields never
 decode: to start a job, to stop one, to hand over a kept piece of what
 an ended job wrote, to hand back a page of a file, to search its
