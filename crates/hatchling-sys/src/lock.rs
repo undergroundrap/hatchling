@@ -206,6 +206,19 @@ fn is_flock_on(lock: &str, file: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// Whether `free` comes true within two seconds. A test that spawns a
+    /// process, beside this one, forks a child holding a copy of every file
+    /// this one has open until it runs its program, and a lock is let go
+    /// only when the last copy closes.
+    fn soon(free: impl Fn() -> bool) -> bool {
+        (0..200).any(|_| {
+            free() || {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                false
+            }
+        })
+    }
+
     /// A file held alone keeps out every other holder; held shared, only
     /// one that would hold it alone.
     #[test]
@@ -224,12 +237,15 @@ mod tests {
         let shared = open();
         flock_shared(&shared).unwrap();
         assert!(
-            free(FlockOperation::NonBlockingLockShared),
+            soon(|| free(FlockOperation::NonBlockingLockShared)),
             "shared with readers"
         );
         assert!(!free(FlockOperation::NonBlockingLockExclusive), "not alone");
         drop(shared);
-        assert!(free(FlockOperation::NonBlockingLockExclusive), "let go");
+        assert!(
+            soon(|| free(FlockOperation::NonBlockingLockExclusive)),
+            "let go"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
