@@ -92,9 +92,10 @@ class Rates(unittest.TestCase):
         samples = [(100, {"cpu": 2.0, "memory": 5}), (300, {"cpu": 3.0, "memory": 6}), (400, {"cpu": 4.5, "memory": 7})]
         self.assertEqual(soak.rates(samples, ["cpu"]), [(300, {"cpu": 5.0, "memory": 6}), (400, {"cpu": 15.0, "memory": 7})])
 
-    def test_a_counter_that_fell_was_restarted_and_climbed_by_all_it_says(self):
-        samples = [(100, {"cpu": 9.0}), (200, {"cpu": 1.5})]
-        self.assertEqual(soak.rates(samples, ["cpu"]), [(200, {"cpu": 15.0})])
+    def test_a_counter_that_fell_is_left_out_of_that_round(self):
+        # Restarted, or a thread ended: what it climbed that round isn't known.
+        samples = [(100, {"cpu": 9.0, "memory": 1}), (200, {"cpu": 1.5, "memory": 2}), (300, {"cpu": 2.0})]
+        self.assertEqual(soak.rates(samples, ["cpu"]), [(200, {"memory": 2}), (300, {"cpu": 5.0})])
 
     def test_a_counter_missing_from_either_side_is_left_out(self):
         samples = [(100, {}), (200, {"cpu": 1.0}), (300, {"cpu": 2.0})]
@@ -115,9 +116,15 @@ def write(path, text):
 
 
 def pretend_process(proc, pid, threads, files, utime, stime, switches):
+    """A process whose first thread switched `switches` + 1 times, and each
+    other thread 3 times: its own status says only the first's."""
     base = os.path.join(proc, str(pid))
-    write(os.path.join(base, "status"), f"Name:\tx\nThreads:\t{threads}\nvoluntary_ctxt_switches:\t{switches}\n"
-                                        "nonvoluntary_ctxt_switches:\t1\n")
+    first = f"Name:\tx\nThreads:\t{threads}\nvoluntary_ctxt_switches:\t{switches}\nnonvoluntary_ctxt_switches:\t1\n"
+    write(os.path.join(base, "status"), first)
+    write(os.path.join(base, "task", str(pid), "status"), first)
+    for n in range(1, threads):
+        write(os.path.join(base, "task", f"{pid}{n}", "status"),
+              "Name:\tx\nvoluntary_ctxt_switches:\t2\nnonvoluntary_ctxt_switches:\t1\n")
     # A name with a space and a ")" in it, as a process may give itself.
     write(os.path.join(base, "stat"), f"{pid} (a (b) c) S 1 1 1 0 -1 4194560 1 0 0 0 {utime} {stime} 0 0 20 0\n")
     os.makedirs(os.path.join(base, "fd"))
@@ -144,10 +151,12 @@ class Sampler(unittest.TestCase):
         write(os.path.join(unit, "cgroup.procs"), "")
         pretend_process(self.proc, 10, threads=6, files=9, utime=3 * self.ticks, stime=self.ticks, switches=40)
         pretend_process(self.proc, 11, threads=1, files=4, utime=self.ticks, stime=0, switches=5)
-        # 12 ended between being listed and being read.
+        # 12 ended between being listed and being read, and one of 10's
+        # threads between its task being listed and read.
+        os.makedirs(os.path.join(self.proc, "10", "task", "1099"))
         self.assertEqual(soak.of_unit("broker", "/system.slice/hatchling.service", self.proc, self.cgroup), {
             "broker memory": 73400320, "broker processes": 2, "broker threads": 7, "broker open files": 13,
-            "broker cpu": 5.0, "broker switches": 47})
+            "broker cpu": 5.0, "broker switches": 41 + 5 * 3 + 6})
 
     def test_a_unit_not_running_has_no_memory_and_no_processes(self):
         self.assertEqual(soak.of_unit("host", "/system.slice/gone.service", self.proc, self.cgroup), {

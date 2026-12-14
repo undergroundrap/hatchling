@@ -106,15 +106,15 @@ def judge(samples, rules):
 def rates(samples, measures):
     """`samples` with each of `measures`, a counter that only climbs (CPU
     time, context switches), made what it climbed per 1000 operations in
-    that round. A counter that fell was restarted, and climbed by all it
-    now says. The first sample has no round before it, and is left out."""
+    that round. A counter that fell was restarted, or lost a thread that
+    ended, so what it climbed that round isn't known, and is left out. The
+    first sample has no round before it, and is left out."""
     made = []
     for (done, before), (ops, now) in zip(samples, samples[1:]):
         values = dict(now)
         for measure in measures:
-            if measure in now and measure in before and ops > done:
-                climbed = now[measure] - before[measure]
-                values[measure] = 1000 * (climbed if climbed >= 0 else now[measure]) / (ops - done)
+            if measure in now and measure in before and ops > done and now[measure] >= before[measure]:
+                values[measure] = 1000 * (now[measure] - before[measure]) / (ops - done)
             else:
                 values.pop(measure, None)
         made.append((ops, values))
@@ -151,18 +151,32 @@ def pids_under(top):
     return pids
 
 
+def status_of(path):
+    """The fields of the status file at `path`."""
+    with open(path, encoding="utf-8", errors="replace") as status:
+        return dict(line.split(":", 1) for line in status if ":" in line)
+
+
 def of_process(pid, proc=PROC):
     """A process's threads, open files, CPU seconds and context switches,
-    or None if it's gone."""
+    or None if it's gone. Its own status counts only its first thread's
+    switches, so each thread's are added up."""
     base = os.path.join(proc, str(pid))
     try:
-        with open(os.path.join(base, "status"), encoding="utf-8", errors="replace") as status:
-            fields = dict(line.split(":", 1) for line in status if ":" in line)
+        fields = status_of(os.path.join(base, "status"))
         with open(os.path.join(base, "stat"), encoding="utf-8", errors="replace") as stat:
             after_name = stat.read().rsplit(")", 1)[1].split()
         files = len(os.listdir(os.path.join(base, "fd")))
+        tasks = os.listdir(os.path.join(base, "task"))
     except (FileNotFoundError, ProcessLookupError, IndexError):
         return None
+    switches = 0
+    for task in tasks:
+        try:
+            each = status_of(os.path.join(base, "task", task, "status"))
+        except (FileNotFoundError, ProcessLookupError):
+            continue  # a thread that ended meanwhile
+        switches += int(each["voluntary_ctxt_switches"]) + int(each["nonvoluntary_ctxt_switches"])
     ticks = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
     # utime and stime are the stat file's 14th and 15th fields; the 3rd is
     # the first after the name.
@@ -170,7 +184,7 @@ def of_process(pid, proc=PROC):
         "threads": int(fields["Threads"]),
         "open files": files,
         "cpu": (int(after_name[11]) + int(after_name[12])) / ticks,
-        "switches": int(fields["voluntary_ctxt_switches"]) + int(fields["nonvoluntary_ctxt_switches"]),
+        "switches": switches,
     }
 
 
