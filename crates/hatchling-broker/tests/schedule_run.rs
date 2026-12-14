@@ -506,8 +506,8 @@ fn stopped(run: &mut impl Run, since: Instant) -> Result<String, String> {
     }
 }
 
-/// The owner's pause ends a scheduled run in its cell there and then,
-/// kept as the pause's, and leaves nothing behind; a chat run they started
+/// The owner's pause ends a scheduled run in its cell there and then, a
+/// follow-up's as well, kept as the pause's, and leaves nothing behind; a chat run they started
 /// runs on. The away pause ends one too, but not the run of a schedule
 /// the owner marked to keep running, which their own pause then ends.
 /// Resumed, a run launched runs (WO-070).
@@ -546,13 +546,30 @@ fn the_owners_pause_ends_a_scheduled_run_in_its_cell_and_not_a_chat_run() {
         let mut scheduled = launcher.launch(request(false, false)).unwrap();
         let mut chat = launcher.launch(request(true, false)).unwrap();
         let mut kept = launcher.launch(request(false, true)).unwrap();
+        let mut followup = launcher
+            .launch(RunRequest {
+                schedule_id: String::from("sch-followup"),
+                depth: 1,
+                ..request(false, false)
+            })
+            .unwrap();
         assert_eq!(scheduled.poll(), None, "it hangs until it's stopped");
+        assert_eq!(followup.poll(), None);
         let pause = |by| {
             hatchling_broker::pause_ops::pause(&config.scheduler, &key, now, by).unwrap();
             Instant::now()
         };
         let paused = pause(hatchling_core::ui::PausedBy::Away);
         let end = stopped(&mut scheduled, paused);
+        assert_eq!(
+            stopped(&mut followup, paused),
+            Err(String::from(
+                "You paused Hatchling, so it stopped this run."
+            )),
+            "a follow-up's run is stopped as its schedule's"
+        );
+        assert_eq!(followup.ending(), Some(hatchling_scheduler::Ending::Paused));
+        drop(followup);
         assert_eq!(kept.poll(), None, "the away pause spares it");
         assert_eq!(
             end,

@@ -95,7 +95,7 @@ WO-002 to WO-011 come from the pre-launch review of the trust boundary: see [Kno
 | [051](workorder-051-runs-bounded-by-what-matters.md) | A chat run bounded by time, tokens and context, with Stop | yes | CLOSED |
 | [052](workorder-052-the-agents-notes-on-earlier.md) | The agent's notes on earlier in the conversation | yes | QUEUED |
 | [053](workorder-053-the-run-record.md) | The run record: what a run did, kept by the broker, so Keep going carries on from it | yes | IN-PROGRESS |
-| [054](workorder-054-background-runs.md) | Background runs: seats that propose, code that applies, and a clock that wakes them | yes | IN-PROGRESS |
+| [054](workorder-054-background-runs.md) | Background runs: seats that propose, code that applies, and a clock that wakes them | yes | CLOSED |
 | [055](workorder-055-several-memories-one-card.md) | Several memories, one card | yes | CLOSED |
 | [056](workorder-056-context-panel-and-model-in-use.md) | The context panel, and the model in use | yes | CLOSED |
 | [057](workorder-057-automatic-memory.md) | Automatic memory, every memory traceable | yes | CLOSED |
@@ -111,7 +111,7 @@ WO-002 to WO-011 come from the pre-launch review of the trust boundary: see [Kno
 | [067](workorder-067-code-to-a-standard-by-default.md) | Code to a standard by default: lint, types, measured tests, a second review and a check before done | yes | QUEUED |
 | [068](workorder-068-corrections-and-forgetting.md) | Corrections and forgetting, at the owner's word | yes | CLOSED |
 | [069](workorder-069-memory-with-a-skill-enabled.md) | Memory kept at once with a skill enabled | yes | CLOSED |
-| [070](workorder-070-pause.md) | Pause: everything that runs without the owner, at once, and on its own when they've been away | yes | IN-PROGRESS |
+| [070](workorder-070-pause.md) | Pause: everything that runs without the owner, at once, and on its own when they've been away | yes | CLOSED |
 
 ## Candidates
 

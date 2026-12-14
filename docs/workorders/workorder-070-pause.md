@@ -1,6 +1,6 @@
 # WO-070: Pause: everything that runs without the owner, at once, and on its own when they've been away
 
-**Status:** IN-PROGRESS
+**Status:** CLOSED
 **Area:** `crates/hatchling-broker` (the pause, the dispatcher's schedules and follow-ups, the background clock's gate, Stop for runs in flight, the local API, the command line), `crates/hatchling-scheduler` (a schedule that must keep running), `crates/hatchling-core` (the pause's state, the owner's actions and settings on the wire), `frontend/` (the switch, the note on every page, what was paused), `docs/`
 **Issue:** [#673](https://github.com/undergroundrap/hatchling/issues/673)
 **Trust boundary:** yes
@@ -50,14 +50,14 @@ WO-054's background clock already takes a pause as an input and honors it before
 
 ## Acceptance criteria
 
-- [ ] Paused, no schedule fires, no follow-up starts, no background run starts and none takes another step; a test tries each kind.
-- [ ] Pausing stops a scheduled, follow-up or background run in flight, and its record says it was stopped by the pause; a chat run the owner started isn't stopped.
-- [ ] Resumed, each schedule fires next from now, and the fires missed while paused are listed and none runs; a test pauses across several due times.
-- [ ] No session op lifts or reads the pause; a test sends every op while paused.
-- [ ] The pause survives a restart; one that can't be read is taken as paused.
-- [ ] After the setting's days with no action of the owner's, everything but *keeps running* schedules pauses, and the app says what was paused and since when; a run's or a channel's activity doesn't count as the owner's. Tests cover each.
-- [ ] Every page says when Hatchling is paused, since when and why, with the switch. (Slice 2 for the owner's pause; the away pause's note, which spares *keeps running* schedules, comes with slice 3.)
-- [ ] Each new guard fails its test when removed.
+- [x] Paused, no schedule fires, no follow-up starts, no background run starts and none takes another step; a test tries each kind. `paused_nothing_starts_and_what_ran_is_still_delivered` and `paused_a_followup_waits_and_starts_once_lifted` (`hatchling-scheduler`, `tests/dispatcher.rs`), `paused_the_brokers_tick_starts_nothing` (`hatchling-broker`, `schedule_ops.rs`), `the_pause_holds_every_loop_and_each_catches_up_once` (`hatchling-scheduler`, `background_tests.rs`) and `the_owners_pause_holds_the_clock` (`hatchling-broker`, `background_ops.rs`).
+- [x] Pausing stops a scheduled, follow-up or background run in flight, and its record says it was stopped by the pause; a chat run the owner started isn't stopped. `the_owners_pause_ends_a_scheduled_run_in_its_cell_and_not_a_chat_run` (`hatchling-broker`, `tests/schedule_run.rs`: a scheduled run and a follow-up's, in real cells, beside a chat run), `a_run_in_flight_as_the_owner_pauses_is_killed_and_ends_paused` (`run_launcher.rs`), `pausing_stops_the_runs_without_the_owner_and_those_launched_until_resumed` (`pause_ops/tests.rs`), `a_run_the_pause_stopped_is_said_to_be_the_pauses` (`chat_run.rs`) and `paused_a_landed_claim_is_settled_as_stopped_and_never_launched` (`hatchling-scheduler`, `dispatcher.rs`). A background loop's run is stopped at the clock's next step and recorded as stopped, not as the pause's: left as it is in slice 1b's review (below).
+- [x] Resumed, each schedule fires next from now, and the fires missed while paused are listed and none runs; a test pauses across several due times. `resumed_each_schedule_moves_on_from_now_and_its_missed_fires_are_listed`, `missed_fires_are_counted_to_their_bound` and `a_fire_retried_while_paused_stays_due_and_isnt_missed` (`pause_ops/tests.rs`).
+- [x] No session op lifts or reads the pause; a test sends every op while paused. `no_session_op_lifts_or_reads_the_pause` (`hatchling-broker`, `serve.rs`): a run's session sends an op of every kind and every schedule op, as the schedules are kept where the pause is; the pause is as it began, and no reply carries it. Only the owner pauses or resumes, over the local API or at the command line: `only_the_owner_pauses_and_resumes` (`api_ops.rs`), `the_pause_commands_are_the_owners_own` (`cli.rs`).
+- [x] The pause survives a restart; one that can't be read is taken as paused. `the_pause_survives_a_restart_and_one_unread_is_a_pause` (`pause_ops/tests.rs`).
+- [x] After the setting's days with no action of the owner's, everything but *keeps running* schedules pauses, and the app says what was paused and since when; a run's or a channel's activity doesn't count as the owner's. Tests cover each. `away_past_the_setting_hatchling_pauses_itself_once` and `only_what_the_owner_does_counts_as_being_there` (`away/tests.rs`), `only_the_owner_sets_the_away_days_and_only_their_doing_is_seen` (`api_ops.rs`), `away_only_what_keeps_running_fires` (`tests/dispatcher.rs`), `the_away_pause_spares_the_runs_that_keep_running` (`pause_ops/tests.rs`); the app's in `live-setup.test.mjs` and `pause-note.test.mjs`.
+- [x] Every page says when Hatchling is paused, since when and why, with the switch. (Slice 2 for the owner's pause; the away pause's note, which spares *keeps running* schedules, came with slice 3c.) `pause-note.test.mjs` and `live-setup.test.mjs`.
+- [x] Each new guard fails its test when removed: every slice's hand-breaks were all caught (below).
 
 ## Gates
 
@@ -65,7 +65,19 @@ See [TEMPLATE.md](TEMPLATE.md#gates). It changes the UI protocol (above), stated
 
 ## Evidence
 
-Filled in at close.
+Each slice's full chain ran on the exact tree it merged. Hand-breaks remove one guard each; mutants are those in the slice's diff.
+
+| Slice | PR | Hand-breaks | Mutants |
+|---|---|---|---|
+| 1a, the pause, resume and the command line | #1197 | 25 of 25 caught | 64 caught, 14 unviable, 0 missed |
+| 1b, the pause stops what's in flight | #1198 | 24 of 24 caught | 55 caught, 14 unviable, 0 missed |
+| 2, the app's switch and note | #1199 | 33 of 33 (app) | no Rust changed |
+| 3a, *keeps running* | #1200 | 24 of 24 caught | 53 caught, 12 unviable, 0 missed |
+| 3b, the away pause and its setting | #1201 | 26 of 26 caught | 47 caught, 9 unviable, 0 missed |
+| 3c, the app's part | #1202 | 31 of 31 (app) | no Rust changed |
+| The close: the tests no criterion had alone | this PR | 3 of 3 caught | tests only |
+
+Each slice had a fresh-context review; its findings were fixed in the slice, or left as they are with the reason in the notes below.
 
 ## Notes
 
