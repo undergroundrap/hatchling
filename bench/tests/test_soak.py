@@ -177,7 +177,13 @@ class PretendApi:
     def new_conversation(self):
         self.trial.conversations += 1
 
+    def library(self):
+        return {"result": "library", "files": [{"id": f"f{n}"} for n in self.trial.library]}
+
     def ask(self, action):
+        if action["action"] == "remove_library_file":
+            self.trial.library.remove(int(action["id"][1:]))
+            return {"result": "library_file_removed", "id": action["id"]}
         op = action["op"]
         if op["op"] == "create":
             assert op["grants"] == [{"grant": "channel-send", "channel": "local"}] and op["channel"] == "local"
@@ -201,6 +207,7 @@ class PretendTrial:
         self.control = mock.Mock(state_dir=state_dir)
         self.leak, self.breaks_at = leak, breaks_at
         self.said, self.conversations, self.restarts, self.memories = 0, 0, 0, []
+        self.library = []
         self.told = ""
 
     def say(self, text, *moves):
@@ -215,6 +222,8 @@ class PretendTrial:
                 output = args["command"][-1].split("echo ")[1].split()[0] if name == "run" else "ok"
                 if name == "memory_propose":
                     self.memories.append(args["content"])
+                if name == "give_file":
+                    self.library.append(int(args["path"].split("-")[1].split(".")[0]))
                 came["calls"].append({"name": name, "status": "ok", "output": output})
         if self.leak and text.startswith("Soak chat"):
             with open(os.path.join(self.control.state_dir, "leak"), "a", encoding="utf-8") as file:
@@ -250,16 +259,18 @@ class Run(unittest.TestCase):
         self.assertEqual((record["stopped"], record["broken"]), (None, []))
         self.assertEqual(record["operations"], {"chat": 36, "go on": 36, "command": 24, "handover": 12,
                                                 "remember": 12, "schedule": 13, "cancel": 12, "forget": 2,
-                                                "restart": 1})
+                                                "tidy": 2, "restart": 1})
         self.assertEqual(len(record["samples"]), 13)
-        self.assertEqual(record["samples"][-1][0], 148)
+        self.assertEqual(record["samples"][-1][0], 150)
         # The every-minute schedule is still there; each other was cancelled.
         self.assertEqual(list(trial.api.schedules.values()), [soak.EVERY_MINUTE])
         # Each round numbers 11 things (one schedule before them all), and
         # the 10th round's forgetting leaves only the 11th's and 12th's facts.
         self.assertEqual((trial.conversations, trial.restarts), (36, 1))
         self.assertEqual(trial.memories, [f"Soak fact {n}: the owner's number {n} is theirs." for n in (121, 132)])
-        self.assertEqual(self.said, ["round 10 of 12: 124 operations, 0s"])
+        # The 10th round's tidying leaves only the 11th's and 12th's files.
+        self.assertEqual(trial.library, [120, 131])
+        self.assertEqual(self.said, ["round 10 of 12: 126 operations, 0s"])
         # What the model was sent is the latest new conversation's: the 12th
         # round's third, not the message after it.
         self.assertEqual(record["samples"][-1][1]["prompt bytes"],
@@ -270,6 +281,25 @@ class Run(unittest.TestCase):
         record = self.soak(PretendTrial(self.state, leak=True))
         self.assertEqual([measure for measure, _ in record["broken"]], ["disk leak"])
         self.assertIn("kept growing", record["broken"][0][1])
+
+    def test_growth_already_known_is_reported_under_its_issue_and_fails_nothing(self):
+        with mock.patch.dict(soak.KNOWN, {"disk leak": 7, "disk kept": 8}):
+            record = self.soak(PretendTrial(self.state, leak=True))
+        self.assertEqual(record["broken"], [])
+        [held, (leak, issue, why)] = record["known"]
+        self.assertEqual((leak, issue), ("disk leak", 7))
+        self.assertIn("kept growing", why)
+        self.assertEqual(held, ("disk kept", 8, None))
+        lines = soak.report(record)
+        self.assertIn(f"KNOWN #7 disk leak: {why}", lines)
+        self.assertIn("HELD #8 disk kept: it no longer grows, so its entry in KNOWN can go", lines)
+        self.assertEqual(lines[-1], "nothing else kept growing")
+
+    def test_the_rules_set_from_the_first_run_judge_disk_exactly(self):
+        rule = soak.rule_for("disk conversation")
+        self.assertEqual((rule.floor, rule.allowed, rule.known), (64 << 10, 0, None))
+        self.assertEqual(soak.rule_for("disk schedules").allowed, 1 << 20)
+        self.assertEqual(soak.rule_for("disk schedules.activity").known, 1216)
 
     def test_an_install_that_stops_answering_stops_the_run_and_says_where(self):
         # Ten messages a round: the 31st is round 4's first.
@@ -283,7 +313,7 @@ class Run(unittest.TestCase):
         trial = PretendTrial(self.state)
         trial.restart = mock.Mock(side_effect=soak.InstallError("the service didn't come back"))
         record = self.soak(trial)
-        self.assertEqual(record["stopped"], "after 123 operations, in round 10: the service didn't come back")
+        self.assertEqual(record["stopped"], "after 125 operations, in round 10: the service didn't come back")
         trial = PretendTrial(self.state)
         trial.api.ask = mock.Mock(side_effect=soak.ApiError("no answer to manage_schedule within 60s"))
         record = self.soak(trial)
@@ -321,6 +351,10 @@ class Report(unittest.TestCase):
         self.assertIn("  broker memory: 60.0 MiB", lines)
         self.assertEqual(lines[-1], "GREW broker memory: kept growing: x")
         self.assertNotIn("nothing kept growing", lines)
+
+    def test_bytes_under_a_mebibyte_are_said_in_kibibytes(self):
+        rule = soak.Rule("bytes", floor=0)
+        self.assertEqual([soak.said(rule, n) for n in (28260, MIB - 1, MIB)], ["27.6 KiB", "1024.0 KiB", "1.0 MiB"])
 
     def test_a_stopped_run_says_so(self):
         lines = soak.report(self.record(60 * MIB, 0.5, stopped="after 9 operations, in round 1: gone"))

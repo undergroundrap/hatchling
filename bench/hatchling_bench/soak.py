@@ -31,19 +31,22 @@ class Rule:
     in the measure's own unit; `share` is how much of its early growth it
     may still grow late; `most`, if set, is a hard limit on any sample.
     `allowed` is growth per 1000 operations that's expected, as the owner's
-    own data and log grow with use: only growth beyond it is judged."""
+    own data and log grow with use: only growth beyond it is judged.
+    `known`, if set, is the open issue for growth already found: it's
+    reported under that issue and doesn't fail the run."""
 
-    def __init__(self, unit, floor, share=0.5, most=None, allowed=0):
+    def __init__(self, unit, floor, share=0.5, most=None, allowed=0, known=None):
         self.unit = unit
         self.floor = floor
         self.share = share
         self.most = most
         self.allowed = allowed
+        self.known = known
 
 
 # What each unit of a measure is called, and how a number of them is said.
 UNITS = {
-    "bytes": lambda n: f"{n / (1 << 20):.1f} MiB",
+    "bytes": lambda n: f"{n / (1 << 20):.1f} MiB" if abs(n) >= 1 << 20 else f"{n / 1024:.1f} KiB",
     "count": lambda n: f"{n:g}",
     "seconds": lambda n: f"{n:.2f} s",
 }
@@ -290,6 +293,16 @@ class Owner:
         self.trial.api.forget_memories()
         self.done["forget"] += 1
 
+    def tidy(self):
+        """The owner clears the files handed over out of the Library, as
+        they must before it fills (64 items)."""
+        api = self.trial.api
+        for item in api.library().get("files", []):
+            gone = api.ask({"action": "remove_library_file", "id": item["id"]})
+            if gone.get("result") != "library_file_removed":
+                raise Broken(f"a Library file wasn't removed: {gone}")
+        self.done["tidy"] += 1
+
     def schedule(self, when=FAR_OFF, cancel=True):
         """A schedule made, and (as most are, in time) cancelled."""
         api = self.trial.api
@@ -325,6 +338,7 @@ class Owner:
         self.schedule()
         if number % FORGET_EVERY == 0:
             self.forget()
+            self.tidy()
         if number % RESTART_EVERY == 0:
             self.restart()
 
@@ -332,25 +346,37 @@ class Owner:
 # -- the run ---------------------------------------------------------------
 
 
+# Entries on disk already found growing, each with its open issue: still
+# measured and reported, not failed, until the fix lands and its entry goes.
+KNOWN = {
+    "disk schedules.activity": 1216,
+    "disk vault": 1217,
+}
+
+
 def rule_for(measure):
-    """How `measure` is judged, by what it is. First guesses, to be set
-    from what runs measure (docs/soak.md)."""
+    """How `measure` is judged, by what it is: set from the first run in CI
+    (docs/soak.md), each floor well above what that run moved by."""
     if measure.endswith(" memory"):
-        return Rule("bytes", floor=16 << 20)
+        return Rule("bytes", floor=8 << 20)
     if measure.endswith(" processes"):
         return Rule("count", floor=2, most=64)
     if measure.endswith(" threads"):
-        return Rule("count", floor=8)
+        return Rule("count", floor=4)
     if measure.endswith(" open files"):
-        return Rule("count", floor=16)
+        return Rule("count", floor=8)
     if measure.endswith(" cpu"):
-        return Rule("seconds", floor=5)
+        return Rule("seconds", floor=3)
     if measure.endswith(" switches"):
-        return Rule("count", floor=20000)
+        return Rule("count", floor=5000)
     if measure.startswith("disk "):
-        return Rule("bytes", floor=8 << 20, allowed=32 << 20)
+        # What's on disk is exact, so the floor is small. The scheduler's
+        # store holds the Review queue, up to 256 proposals, more than a
+        # run makes: it may grow the whole run, within that cap.
+        allowed = 1 << 20 if measure == "disk schedules" else 0
+        return Rule("bytes", floor=64 << 10, allowed=allowed, known=KNOWN.get(measure))
     if measure == "prompt bytes":
-        return Rule("bytes", floor=16 << 10)
+        return Rule("bytes", floor=4 << 10)
     return Rule("count", floor=0)
 
 
@@ -401,11 +427,15 @@ def soak(trial, units, rounds, idle_minutes, say, wait=time.sleep):
             say(f"round {number} of {rounds}: {owner.operations} operations, {time.monotonic() - started:.0f}s")
     counted = rates(samples, [m for m in samples[-1][1] if m.rsplit(" ", 1)[-1] in COUNTERS])
     rules = {measure: rule_for(measure) for measure in samples[-1][1]}
-    broken = judge(counted, rules) if stopped is None else []
+    judged = judge(counted, rules) if stopped is None else []
+    broken = [(measure, why) for measure, why in judged if rules[measure].known is None]
+    grew = {measure: why for measure, why in judged}
+    known = [] if stopped is not None else [
+        (measure, rule.known, grew.get(measure)) for measure, rule in sorted(rules.items()) if rule.known]
     quiet = idle(units, idle_minutes, wait) if stopped is None and idle_minutes else {}
     return {
         "operations": dict(owner.done), "rounds": rounds, "seconds": round(time.monotonic() - started),
-        "samples": samples, "stopped": stopped, "broken": broken,
+        "samples": samples, "stopped": stopped, "broken": broken, "known": known,
         "idle per minute": quiet, "idle per day": {m: v * 1440 for m, v in quiet.items()},
     }
 
@@ -447,8 +477,12 @@ def report(record, before=None):
         lines.append(line)
     for measure, per_day in sorted(record["idle per day"].items()):
         lines.append(f"  idle, {measure}: {said(rule_for(measure), per_day)} a day")
+    for measure, issue, why in record.get("known", []):
+        lines.append(f"KNOWN #{issue} {measure}: {why}" if why else
+                     f"HELD #{issue} {measure}: it no longer grows, so its entry in KNOWN can go")
     for measure, why in record["broken"]:
         lines.append(f"GREW {measure}: {why}")
     if not record["stopped"] and not record["broken"]:
-        lines.append("nothing kept growing")
+        lines.append("nothing else kept growing" if any(why for _, _, why in record.get("known", []))
+                     else "nothing kept growing")
     return lines

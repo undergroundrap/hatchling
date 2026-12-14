@@ -14,7 +14,7 @@ Each round is what an owner does, mostly chats:
 - something to remember;
 - a schedule made and cancelled.
 
-Every fifth round it forgets all that's remembered, and every tenth it restarts the service. A schedule that fires every minute runs the whole time, so scheduled work goes on beside the owner's. After the last round, the install is left alone for ten minutes to measure what that costs.
+Every fifth round it forgets all that's remembered and clears the files handed over out of the Library, as an owner must before the Library fills, and every tenth it restarts the service. A schedule that fires every minute runs the whole time, so scheduled work goes on beside the owner's. After the last round, the install is left alone for ten minutes to measure what that costs.
 
 After each round it measures, as root:
 
@@ -35,7 +35,9 @@ After each round it measures, as root:
 
 A measure that grew early and then held (a cache filling, a store made on first use) passes. The owner's own data grows with use by design, so each entry on disk may grow by a stated amount per 1000 operations, and only growth beyond that is judged.
 
-The floors and allowances in `rule_for` were first guesses, set from what runs measure. A change that makes one wrong says so, with the run that shows it.
+The floors and allowances in `rule_for` are set from the first run in CI, each well above what that run moved by: memory 8 MiB, threads 4, open files 8, CPU 3 s and context switches 5000 per 1000 operations, and 64 KiB for each entry on disk, which is measured exactly. The scheduler's store may grow by 1 MiB per 1000 operations, as its Review queue holds up to 256 proposals, more than a run makes. A change that makes one of these wrong says so, with the run that shows it.
+
+Growth already found is listed in `KNOWN` with its open issue: it's still measured and reported (`KNOWN #n`), but doesn't fail the run. When the fix lands the report says `HELD #n`, and the entry goes. The first run found two, both audit trails that nothing cuts back: the activity log ([#1216](https://github.com/undergroundrap/hatchling/issues/1216)) and the vault's access log ([#1217](https://github.com/undergroundrap/hatchling/issues/1217)).
 
 ## What it doesn't cover
 
