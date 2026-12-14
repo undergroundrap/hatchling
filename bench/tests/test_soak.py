@@ -399,6 +399,11 @@ class Run(unittest.TestCase):
         record = self.soak(trial)
         self.assertEqual(record["stopped"], "before the first round: no answer to manage_schedule within 60s")
         self.assertEqual((len(record["samples"]), trial.said), (1, 0))
+        # Or partway through a round.
+        trial = PretendTrial(self.state)
+        trial.api.forget_memories = mock.Mock(side_effect=soak.ApiError("no answer to forget_memories within 60s"))
+        record = self.soak(trial)
+        self.assertEqual(record["stopped"], "after 61 operations, in round 5: no answer to forget_memories within 60s")
 
     def test_idle_is_each_counter_a_minute_and_a_day(self):
         climbing = iter([{"broker cpu": 10.0, "broker switches": 500, "broker memory": 1},
