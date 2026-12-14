@@ -178,6 +178,7 @@ mod tests {
             "/srv/h/schedules",
             "/srv/h/schedules.runs",
             "/srv/h/schedules.activity",
+            "/srv/h/schedules.activity.1",
             "/dev/null",
         ] {
             assert!(written.contains(&PathBuf::from(path)), "{path}");

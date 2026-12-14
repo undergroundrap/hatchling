@@ -32,8 +32,6 @@
 //!   them all, each cell killed as the hit is recorded.
 
 use std::collections::BTreeMap;
-use std::io::Write as _;
-use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::PathBuf;
 use std::thread::Scope;
 use std::time::{Duration, Instant};
@@ -348,13 +346,7 @@ pub(crate) fn record(log: Option<&std::path::Path>, event: &ActivityEvent, what:
     };
     tracing::info!(target: "activity", event = %line, what, "activity");
     if let Some(log) = log {
-        let written = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .mode(0o600)
-            .open(log)
-            .and_then(|mut file| writeln!(file, "{line}"));
-        if let Err(error) = written {
+        if let Err(error) = crate::audit_log::append(log, &line) {
             tracing::warn!(%error, "cannot append to the activity log");
         }
     }

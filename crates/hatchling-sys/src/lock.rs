@@ -24,6 +24,28 @@ impl Drop for HeldLock {
     }
 }
 
+/// Holds `file`'s `flock` alone, waiting while another holds it: let go
+/// when the file is closed.
+///
+/// # Errors
+///
+/// The error `flock` gives.
+pub fn flock_exclusive(file: &std::fs::File) -> io::Result<()> {
+    rustix::fs::flock(file, FlockOperation::LockExclusive)
+        .map_err(|source| io::Error::from_raw_os_error(source.raw_os_error()))
+}
+
+/// Holds `file`'s `flock` with other readers, waiting while one holds it
+/// alone ([`flock_exclusive`]): let go when the file is closed.
+///
+/// # Errors
+///
+/// The error `flock` gives.
+pub fn flock_shared(file: &std::fs::File) -> io::Result<()> {
+    rustix::fs::flock(file, FlockOperation::LockShared)
+        .map_err(|source| io::Error::from_raw_os_error(source.raw_os_error()))
+}
+
 /// Takes the lock at `path` without waiting: `None` while another holds
 /// it.
 ///
@@ -183,6 +205,49 @@ fn is_flock_on(lock: &str, file: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whether `free` comes true within two seconds. A test that spawns a
+    /// process, beside this one, forks a child holding a copy of every file
+    /// this one has open until it runs its program, and a lock is let go
+    /// only when the last copy closes.
+    fn soon(free: impl Fn() -> bool) -> bool {
+        (0..200).any(|_| {
+            free() || {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                false
+            }
+        })
+    }
+
+    /// A file held alone keeps out every other holder; held shared, only
+    /// one that would hold it alone.
+    #[test]
+    fn a_file_is_held_alone_or_shared() {
+        let dir = std::env::temp_dir().join(format!("hatchling-flock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("log");
+        std::fs::write(&path, b"").unwrap();
+        let open = || std::fs::File::open(&path).unwrap();
+        let free = |operation| rustix::fs::flock(open(), operation).is_ok();
+        let alone = open();
+        flock_exclusive(&alone).unwrap();
+        assert!(!free(FlockOperation::NonBlockingLockShared), "held alone");
+        drop(alone);
+        let shared = open();
+        flock_shared(&shared).unwrap();
+        assert!(
+            soon(|| free(FlockOperation::NonBlockingLockShared)),
+            "shared with readers"
+        );
+        assert!(!free(FlockOperation::NonBlockingLockExclusive), "not alone");
+        drop(shared);
+        assert!(
+            soon(|| free(FlockOperation::NonBlockingLockExclusive)),
+            "let go"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_held_directory_is_in_use_until_let_go() {

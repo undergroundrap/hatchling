@@ -146,16 +146,24 @@ pub struct Follower {
     log: PathBuf,
     offset: u64,
     partial: Vec<u8>,
+    /// Whether the log's older copy ([`crate::audit_log::older`]) is
+    /// still to be read: once, first.
+    older_first: bool,
+    /// The older copy's length and time when last looked at: it changes
+    /// only when the log moves to it.
+    older_seen: Option<(u64, SystemTime)>,
 }
 
 impl Follower {
-    /// A follower of `log` from its start.
+    /// A follower of `log` from its start: its older copy, then the log.
     #[must_use]
     pub const fn new(log: PathBuf) -> Self {
         Self {
             log,
             offset: 0,
             partial: Vec::new(),
+            older_first: true,
+            older_seen: None,
         }
     }
 
@@ -169,29 +177,74 @@ impl Follower {
     /// complete line onto `bus`; returns how many events it pushed.
     ///
     /// A line still being written waits for its newline. A line that is
-    /// not an activity event is skipped, and logged. A log that shrank
-    /// was replaced, and is read again from its start.
+    /// not an activity event is skipped, and logged. When the log moved
+    /// to its older copy, the rest of what it held is read there, and the
+    /// log again from its start; a log that shrank otherwise was replaced,
+    /// and is read again from its start.
     pub fn poll(&mut self, bus: &Bus) -> usize {
-        let Ok(mut file) = File::open(&self.log) else {
+        let Ok(file) = File::open(&self.log) else {
             return 0;
         };
+        // Held as its writers hold it, so it can't move during the look.
+        if let Err(error) = hatchling_sys::flock_shared(&file) {
+            tracing::warn!(%error, log = %self.log.display(), "the activity log couldn't be held while read");
+        }
+        let older = crate::audit_log::older(&self.log);
+        let stamp = std::fs::metadata(&older)
+            .and_then(|meta| Ok((meta.len(), meta.modified()?)))
+            .ok();
         let length = file.metadata().map_or(0, |meta| meta.len());
+        let mut pushed = 0;
+        if std::mem::take(&mut self.older_first) {
+            pushed = self.read(&older, 0, bus).map_or(0, |(_, count)| count);
+            self.partial.clear();
+            self.older_seen = stamp;
+        } else if stamp.is_some() && stamp != self.older_seen {
+            self.older_seen = stamp;
+            // A move leaves the copy longer than the log, which starts
+            // again; one that failed part way leaves the log whole.
+            if let Some((copied, _)) = stamp.filter(|(copied, _)| length < *copied) {
+                // A copy shorter than what was read is a second move's:
+                // the first's rest is gone, and the copy is all unread.
+                let from = if copied < self.offset {
+                    tracing::warn!(log = %self.log.display(), "the activity log moved twice since it was read: what moved first is skipped");
+                    self.partial.clear();
+                    0
+                } else {
+                    self.offset
+                };
+                pushed = self.read(&older, from, bus).map_or(0, |(_, count)| count);
+                self.offset = 0;
+                self.partial.clear();
+            }
+        }
         if length < self.offset {
             self.offset = 0;
             self.partial.clear();
         }
-        let mut grown = Vec::new();
-        let read = file
-            .seek(SeekFrom::Start(self.offset))
-            .and_then(|_| file.read_to_end(&mut grown));
-        let Ok(count) = read else {
-            return 0;
+        let Some((read, count)) = self.read_file(file, self.offset, bus) else {
+            return pushed;
         };
-        self.offset = self
-            .offset
-            .saturating_add(u64::try_from(count).unwrap_or(u64::MAX));
+        self.offset = self.offset.saturating_add(read);
+        pushed.saturating_add(count)
+    }
+
+    /// [`Self::read_file`] of the file at `path`, if it opens.
+    fn read(&mut self, path: &Path, from: u64, bus: &Bus) -> Option<(u64, usize)> {
+        let file = File::open(path).ok()?;
+        self.read_file(file, from, bus)
+    }
+
+    /// Reads `file` from `from` to its end and pushes each line it
+    /// completes: how many bytes it read, and how many events it pushed.
+    fn read_file(&mut self, mut file: File, from: u64, bus: &Bus) -> Option<(u64, usize)> {
+        let mut grown = Vec::new();
+        let count = file
+            .seek(SeekFrom::Start(from))
+            .and_then(|_| file.read_to_end(&mut grown))
+            .ok()?;
         self.partial.extend_from_slice(&grown);
-        let mut pushed = 0;
+        let mut pushed = 0_usize;
         while let Some(end) = self.partial.iter().position(|byte| *byte == b'\n') {
             let line: Vec<u8> = self.partial.drain(..=end).collect();
             let text = line.strip_suffix(b"\n").unwrap_or(&line);
@@ -201,14 +254,14 @@ impl Follower {
             match serde_json::from_slice::<ActivityEvent>(text) {
                 Ok(event) => {
                     bus.push_activity(event);
-                    pushed += 1;
+                    pushed = pushed.saturating_add(1);
                 }
                 Err(error) => {
                     tracing::warn!(%error, log = %self.log.display(), "activity log line is not an activity event: skipped");
                 }
             }
         }
-        pushed
+        Some((u64::try_from(count).unwrap_or(u64::MAX), pushed))
     }
 
     /// Follows the log forever, looking every `poll`.
@@ -400,6 +453,99 @@ mod tests {
             1,
             "a shorter log is a new one, read from its start"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What moved to the log's older copy is read: all of it first, at
+    /// the start, and the rest of what the log held when it moves between
+    /// looks.
+    #[test]
+    fn the_follower_reads_what_moved_to_the_older_copy() {
+        let dir = std::env::temp_dir().join(format!("hatchling-api-older-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("schedules.activity");
+        let older = crate::audit_log::older(&log);
+        let lines = |ids: &[&str]| {
+            ids.iter()
+                .map(|id| {
+                    let mut line = serde_json::to_string(&call(id)).unwrap();
+                    line.push('\n');
+                    line
+                })
+                .collect::<String>()
+        };
+        // As on an install, the older copy is longer than the log.
+        std::fs::write(&older, lines(&["e0", "e1"])).unwrap();
+        std::fs::write(&log, lines(&["e2"])).unwrap();
+        let bus = Bus::starting_at(1);
+        let mut follower = Follower::new(log.clone());
+        assert_eq!(follower.poll(&bus), 3, "the older copy, then the log");
+        assert_eq!(follower.poll(&bus), 0, "the older copy is read once");
+        // A move that failed part way: the copy emptied, the log whole.
+        std::fs::write(&log, lines(&["e2", "e3"])).unwrap();
+        std::fs::write(&older, "").unwrap();
+        assert_eq!(follower.poll(&bus), 1, "e3 alone, nothing read again");
+        // One that copied it all and then couldn't empty the log.
+        std::fs::write(&older, lines(&["e2", "e3"])).unwrap();
+        assert_eq!(follower.poll(&bus), 0, "a copy as long as the log");
+        // One more line, then the log moves before the next look.
+        std::fs::write(&older, lines(&["e2", "e3", "e4"])).unwrap();
+        std::fs::write(&log, lines(&["e5"])).unwrap();
+        assert_eq!(follower.poll(&bus), 2, "e4 from the copy, then e5");
+        // Read to the end, then the log moves twice before the next look:
+        // the copy is the second move's, shorter than what was read.
+        std::fs::write(&log, lines(&["e5", "e6"])).unwrap();
+        assert_eq!(follower.poll(&bus), 1, "e6");
+        std::fs::write(&older, lines(&["e7"])).unwrap();
+        std::fs::write(&log, "").unwrap();
+        assert_eq!(follower.poll(&bus), 1, "e7, from the copy's start");
+        // Read to the end, then a move with nothing after: all read already.
+        std::fs::write(&log, lines(&["e8", "e9"])).unwrap();
+        assert_eq!(follower.poll(&bus), 2, "e8 and e9");
+        std::fs::write(&older, lines(&["e8", "e9"])).unwrap();
+        std::fs::write(&log, "").unwrap();
+        assert_eq!(follower.poll(&bus), 0, "nothing read again");
+        let ids: Vec<String> = bus
+            .after(None)
+            .into_iter()
+            .filter_map(|event| {
+                if let UiEventBody::Activity { event, .. } = event.body {
+                    Some(event.event_id)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(
+            ids,
+            ["e0", "e1", "e2", "e3", "e4", "e5", "e6", "e7", "e8", "e9"]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A look waits while a writer holds the log, so the log can't move
+    /// between finding the copy and reading the log.
+    #[test]
+    fn the_follower_waits_while_a_writer_holds_the_log() {
+        let dir = std::env::temp_dir().join(format!("hatchling-api-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("schedules.activity");
+        let mut line = serde_json::to_string(&call("e1")).unwrap();
+        line.push('\n');
+        std::fs::write(&log, line).unwrap();
+        let held = File::open(&log).unwrap();
+        hatchling_sys::flock_exclusive(&held).unwrap();
+        let bus = Bus::starting_at(1);
+        let mut follower = Follower::new(log);
+        std::thread::scope(|scope| {
+            let looking = scope.spawn(|| follower.poll(&bus));
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(bus.after(None).is_empty(), "nothing read while it's held");
+            drop(held);
+            assert_eq!(looking.join().unwrap(), 1);
+        });
         let _ = std::fs::remove_dir_all(&dir);
     }
 

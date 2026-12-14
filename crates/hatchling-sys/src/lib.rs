@@ -53,7 +53,7 @@ mod test_socket;
 pub mod tree;
 pub mod umask;
 
-pub use copy::{TreeEntry, TreeLimits, copy_tree, open_regular};
+pub use copy::{TreeEntry, TreeLimits, copy_tree, open_regular, open_to_replace};
 pub use error::Error;
 pub use fds::{
     PIPE_ATOMIC_BYTES, StdioKind, cloexec_fds_above_stderr, close_fds_above_stderr_except,
@@ -61,7 +61,9 @@ pub use fds::{
     stdio_kind, take_stdin, wait_readable, wait_readable_for, write_whole_to_pipe,
 };
 pub use idmap::IdMap;
-pub use lock::{HeldLock, claim_dir, flock_holders, hold_dir, in_use, try_lock};
+pub use lock::{
+    HeldLock, claim_dir, flock_exclusive, flock_holders, flock_shared, hold_dir, in_use, try_lock,
+};
 pub use locked_mount::{
     Space, is_mount_point, mount_locked_down, share_below, space, unmount_strict, unshare_below,
     verify_locked_down,

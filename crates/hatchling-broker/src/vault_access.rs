@@ -25,8 +25,6 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::io::Write as _;
-use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
 
 use hatchling_core::SecretName;
@@ -186,7 +184,8 @@ pub fn record_check(
 }
 
 /// Appends `access` to the log under `root`, as one write: another
-/// thread's line can't land inside it.
+/// thread's line can't land inside it. The log is kept within a bound,
+/// its older lines in its older copy ([`crate::audit_log`]).
 fn write(root: &Path, access: &Access) -> Result<(), Error> {
     if !root.is_dir() {
         tracing::warn!(
@@ -195,24 +194,17 @@ fn write(root: &Path, access: &Access) -> Result<(), Error> {
         );
         return Ok(());
     }
-    let mut line = serde_json::to_string(access).map_err(|e| Error::VaultAccessLog {
+    let line = serde_json::to_string(access).map_err(|e| Error::VaultAccessLog {
         reason: format!("cannot encode an access record: {e}"),
     })?;
-    line.push('\n');
     let path = root.join(ACCESS_LOG);
-    std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(&path)
-        .and_then(|mut file| file.write_all(line.as_bytes()))
-        .map_err(|e| Error::VaultAccessLog {
-            reason: format!("{}: {e}", path.display()),
-        })
+    crate::audit_log::append(&path, &line).map_err(|e| Error::VaultAccessLog {
+        reason: format!("{}: {e}", path.display()),
+    })
 }
 
-/// Every access the log under `root` holds, and how many lines did not
-/// parse. No log is no accesses.
+/// Every access the log under `root` holds, its older copy's first, and
+/// how many lines did not parse. No log is no accesses.
 ///
 /// # Errors
 ///
@@ -220,15 +212,27 @@ fn write(root: &Path, access: &Access) -> Result<(), Error> {
 /// read.
 pub fn read_log(root: &Path) -> Result<(Vec<Access>, usize), Error> {
     let path = root.join(ACCESS_LOG);
-    let text = match std::fs::read_to_string(&path) {
+    let unread = |at: &Path, error: std::io::Error| Error::VaultAccessLog {
+        reason: format!("{}: {error}", at.display()),
+    };
+    let log = match std::fs::File::open(&path) {
+        Ok(log) => Some(log),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(unread(&path, error)),
+    };
+    // Held as its writer holds it, so it can't move between the reads.
+    if let Some(log) = &log {
+        hatchling_sys::flock_shared(log).map_err(|error| unread(&path, error))?;
+    }
+    let older = crate::audit_log::older(&path);
+    let mut text = match std::fs::read_to_string(&older) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(error) => {
-            return Err(Error::VaultAccessLog {
-                reason: format!("{}: {error}", path.display()),
-            });
-        }
+        Err(error) => return Err(unread(&older, error)),
     };
+    if let Some(mut log) = log {
+        std::io::Read::read_to_string(&mut log, &mut text).map_err(|error| unread(&path, error))?;
+    }
     let mut accesses = Vec::new();
     let mut unreadable = 0;
     for line in text.lines().filter(|line| !line.trim().is_empty()) {
@@ -457,6 +461,90 @@ mod tests {
             uid: 1000,
             cell: String::from("cell-a"),
         }
+    }
+
+    /// Accesses that moved to the log's older copy are read, before the
+    /// log's own (#1217).
+    #[test]
+    fn the_older_copy_is_read_first() {
+        let dir = scratch("access-older");
+        let path = dir.0.join(ACCESS_LOG);
+        for name in ["moved", "newest"] {
+            record(
+                &dir.0,
+                session(),
+                "fetch",
+                vec![String::from(name)],
+                Outcome::Allowed,
+            )
+            .unwrap();
+            if name == "moved" {
+                std::fs::rename(&path, crate::audit_log::older(&path)).unwrap();
+            }
+        }
+        let (accesses, unreadable) = read_log(&dir.0).unwrap();
+        let names: Vec<&[String]> = accesses
+            .iter()
+            .map(|access| access.names.as_slice())
+            .collect();
+        assert_eq!(
+            (names, unreadable),
+            (
+                vec![
+                    ["moved".to_owned()].as_slice(),
+                    ["newest".to_owned()].as_slice()
+                ],
+                0
+            )
+        );
+    }
+
+    /// A log or older copy there but not openable is an error, not no
+    /// accesses.
+    #[test]
+    fn a_log_or_older_copy_that_cant_be_opened_is_an_error_not_none() {
+        let dir = scratch("access-unopened");
+        let path = dir.0.join(ACCESS_LOG);
+        let older = crate::audit_log::older(&path);
+        // A link to itself can't be opened, by root either.
+        std::os::unix::fs::symlink(&path, &path).unwrap();
+        assert!(read_log(&dir.0).is_err(), "the log");
+        std::fs::remove_file(&path).unwrap();
+        record(
+            &dir.0,
+            session(),
+            "fetch",
+            vec![String::from("t")],
+            Outcome::Allowed,
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(&older, &older).unwrap();
+        assert!(read_log(&dir.0).is_err(), "its older copy");
+    }
+
+    /// The log is read while held, as its writer holds it, so it can't
+    /// move between reading its older copy and itself.
+    #[test]
+    fn the_log_is_read_held() {
+        let dir = scratch("access-held");
+        let path = dir.0.join(ACCESS_LOG);
+        record(
+            &dir.0,
+            session(),
+            "fetch",
+            vec![String::from("t")],
+            Outcome::Allowed,
+        )
+        .unwrap();
+        let held = std::fs::File::open(&path).unwrap();
+        hatchling_sys::flock_exclusive(&held).unwrap();
+        std::thread::scope(|scope| {
+            let reading = scope.spawn(|| read_log(&dir.0).unwrap().0.len());
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            assert!(!reading.is_finished(), "it waits while the log is held");
+            drop(held);
+            assert_eq!(reading.join().unwrap(), 1);
+        });
     }
 
     #[test]
