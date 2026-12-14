@@ -7,12 +7,17 @@ operation, not per hour, and a slow machine judges the same as a fast one.
 
 A measure is sampled after each round of operations. The judge splits the
 samples into quarters by operation count and takes each quarter's median,
-so one noisy sample moves nothing. A measure that grew in the last
-quarter-to-quarter step by more than its floor, and by more than `share` of
-what it grew in the first, kept growing: it fails, naming itself and how
-much it grew. One that grew early and then held (a cache filling, a store
-made on first use) levels off, and passes. A measure with a `most` fails
-on any sample over it.
+so one noisy sample moves nothing. A measure that grew from the third
+quarter to the last by more than its floor, per 1000 operations, kept
+growing: it fails, naming itself and how much it grew. One that grew early
+and then held (a cache filling, a store made on first use) passes, however
+much it grew early, and a run of any length is held to the same floors. A
+measure with a `most` fails on any sample over it.
+
+The service is restarted only in the run's first third, so the half that's
+judged runs on without one: a restart empties what a service holds (its
+memory, processes, threads and open files), and restarts all through the
+run would hide what it gathers between them.
 """
 import collections
 import os
@@ -27,18 +32,17 @@ from .standin import answer, call
 
 
 class Rule:
-    """How one measure is judged. `floor` is growth too small to count,
-    in the measure's own unit; `share` is how much of its early growth it
-    may still grow late; `most`, if set, is a hard limit on any sample.
-    `allowed` is growth per 1000 operations that's expected, as the owner's
-    own data and log grow with use: only growth beyond it is judged.
-    `known`, if set, is the open issue for growth already found: it's
-    reported under that issue and doesn't fail the run."""
+    """How one measure is judged. `floor` is growth per 1000 operations
+    too small to count, in the measure's own unit; `most`, if set, is a
+    hard limit on any sample. `allowed` is growth per 1000 operations
+    that's expected, as the owner's own data and log grow with use: only
+    growth beyond it is judged. `known`, if set, is the open issue for
+    growth already found: it's reported under that issue and doesn't fail
+    the run."""
 
-    def __init__(self, unit, floor, share=0.5, most=None, allowed=0, known=None):
+    def __init__(self, unit, floor, most=None, allowed=0, known=None):
         self.unit = unit
         self.floor = floor
-        self.share = share
         self.most = most
         self.allowed = allowed
         self.known = known
@@ -93,13 +97,13 @@ def judge(samples, rules):
         if q is None:
             broken.append((measure, "too few samples to judge it"))
             continue
-        early, late = (q[b][1] - q[a][1] - rule.allowed * (q[b][0] - q[a][0]) / 1000 for a, b in ((0, 1), (2, 3)))
-        if late > rule.floor and late > rule.share * early:
-            per = 1000 * late / (q[3][0] - q[2][0])
-            beyond = f" beyond the {said(rule, rule.allowed)} per 1000 it may" if rule.allowed else ""
-            broken.append((measure, f"kept growing: {said(rule, late)} in the last quarter of the run "
-                                    f"({said(rule, per)} per 1000 operations{beyond}), against "
-                                    f"{said(rule, early)} in the first"))
+        late = q[3][1] - q[2][1]
+        per = 1000 * late / (q[3][0] - q[2][0]) - rule.allowed
+        if per > rule.floor:
+            beyond = f" beyond the {said(rule, rule.allowed)} it may" if rule.allowed else ""
+            broken.append((measure, f"kept growing: {said(rule, late)} in the last quarter of the run, "
+                                    f"{said(rule, per)} per 1000 operations{beyond}, over its floor of "
+                                    f"{said(rule, rule.floor)}"))
     return broken
 
 
@@ -158,17 +162,15 @@ def status_of(path):
 
 
 def of_process(pid, proc=PROC):
-    """A process's threads, open files, CPU seconds and context switches,
-    or None if it's gone. Its own status counts only its first thread's
-    switches, so each thread's are added up."""
+    """A process's threads, open files and context switches, or None if
+    it's gone. Its own status counts only its first thread's switches, so
+    each thread's are added up."""
     base = os.path.join(proc, str(pid))
     try:
         fields = status_of(os.path.join(base, "status"))
-        with open(os.path.join(base, "stat"), encoding="utf-8", errors="replace") as stat:
-            after_name = stat.read().rsplit(")", 1)[1].split()
         files = len(os.listdir(os.path.join(base, "fd")))
         tasks = os.listdir(os.path.join(base, "task"))
-    except (FileNotFoundError, ProcessLookupError, IndexError):
+    except (FileNotFoundError, ProcessLookupError):
         return None
     switches = 0
     for task in tasks:
@@ -177,58 +179,78 @@ def of_process(pid, proc=PROC):
         except (FileNotFoundError, ProcessLookupError):
             continue  # a thread that ended meanwhile
         switches += int(each["voluntary_ctxt_switches"]) + int(each["nonvoluntary_ctxt_switches"])
-    ticks = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
-    # utime and stime are the stat file's 14th and 15th fields; the 3rd is
-    # the first after the name.
-    return {
-        "threads": int(fields["Threads"]),
-        "open files": files,
-        "cpu": (int(after_name[11]) + int(after_name[12])) / ticks,
-        "switches": switches,
-    }
+    return {"threads": int(fields["Threads"]), "open files": files, "switches": switches}
+
+
+def keyed(path):
+    """The `name value` lines of the cgroup file at `path`, as numbers."""
+    with open(path, encoding="ascii") as listed:
+        return {name: int(value) for name, value in (line.split() for line in listed if line.strip())}
 
 
 def of_unit(name, group, proc=PROC, cgroup=CGROUP):
-    """`name`'s measures, from its cgroup `group` (a path under `cgroup`)."""
+    """`name`'s measures, from its cgroup `group` (a path under `cgroup`).
+    Its memory is what its processes hold themselves, not the kernel's cache
+    of the files they wrote, which is let go when memory is wanted. Its CPU
+    time is the group's own count, which keeps what processes that have
+    ended used (a command's, in its cell). A unit not running has neither."""
     top = os.path.join(cgroup, group.lstrip("/"))
     values = {}
     try:
-        with open(os.path.join(top, "memory.current"), encoding="ascii") as memory:
-            values[f"{name} memory"] = int(memory.read())
+        values[f"{name} memory"] = keyed(os.path.join(top, "memory.stat"))["anon"]
+        values[f"{name} cpu"] = keyed(os.path.join(top, "cpu.stat"))["usage_usec"] / 1e6
     except FileNotFoundError:
-        pass  # not running just now: the judge says it has too few samples
+        values.pop(f"{name} memory", None)
     processes = [made for made in map(lambda pid: of_process(pid, proc), pids_under(top)) if made]
     values[f"{name} processes"] = len(processes)
-    for measure in ("threads", "open files", "cpu", "switches"):
+    for measure in ("threads", "open files", "switches"):
         values[f"{name} {measure}"] = sum(made[measure] for made in processes)
     return values
 
 
+def in_use(mount):
+    """The bytes in use on the filesystem mounted at `mount`."""
+    held = os.statvfs(mount)
+    return (held.f_blocks - held.f_bfree) * held.f_frsize
+
+
 def on_disk(root):
     """The bytes each entry at the top of `root` holds on disk, not
-    counting a disk mounted under it or what a link points at."""
+    counting what a link points at. A disk mounted under an entry (the
+    agent's own) is counted apart, as what's in use on it: `disk <entry>
+    inside`."""
     values = {}
     for entry in sorted(os.listdir(root)):
         top = os.path.join(root, entry)
-        if os.path.ismount(top):
-            continue
-        held = os.lstat(top).st_blocks * 512
+        try:
+            if os.path.ismount(top):
+                values[f"disk {entry} inside"] = in_use(top)
+                continue
+            held = os.lstat(top).st_blocks * 512
+        except FileNotFoundError:
+            continue  # gone since it was listed
+        inside = 0
         if os.path.isdir(top) and not os.path.islink(top):
             for here, dirs, names in os.walk(top):
-                dirs[:] = [d for d in dirs if not os.path.ismount(os.path.join(here, d))]
+                mounted = [d for d in dirs if os.path.ismount(os.path.join(here, d))]
+                inside += sum(in_use(os.path.join(here, d)) for d in mounted)
+                dirs[:] = [d for d in dirs if d not in mounted]
                 for name in dirs + names:
                     try:
                         held += os.lstat(os.path.join(here, name)).st_blocks * 512
                     except FileNotFoundError:
                         continue  # gone since it was listed
         values[f"disk {entry}"] = held
+        if inside:
+            values[f"disk {entry} inside"] = inside
     return values
 
 
 # -- the owner -------------------------------------------------------------
 
-# How often, in rounds, the owner restarts the service, and forgets what's
-# remembered (as an owner clears out what they no longer need).
+# How often, in rounds, the owner restarts the service (in the run's first
+# third), and forgets what's remembered (as an owner clears out what they no
+# longer need).
 RESTART_EVERY = 10
 FORGET_EVERY = 5
 # Slots the commands write into, overwritten in turn: the agent's computer
@@ -286,7 +308,7 @@ class Owner:
     def handover(self):
         """A file the agent makes and hands over: kept in the Library."""
         n = self.next()
-        path = f"soak/report-{n}.txt"
+        path = f"soak/report-{n % SLOTS}.txt"
         self.trial.used(self.trial.say(
             f"Soak report {n}.",
             lambda seen: call(("write", {"path": path, "text": f"report {n}\n"})),
@@ -318,7 +340,7 @@ class Owner:
         self.done["tidy"] += 1
 
     def schedule(self, when=FAR_OFF, cancel=True):
-        """A schedule made, and (as most are, in time) cancelled."""
+        """A schedule made, and (as most are, in time) cancelled; its id."""
         api = self.trial.api
         # A subset of the session's own: the channel grants its welcome named.
         grants = [grant for grant in (api.welcome or {}).get("grants") or [] if grant.get("grant") == "channel-send"]
@@ -331,17 +353,22 @@ class Owner:
             raise Broken(f"a schedule wasn't made: {made}")
         self.done["schedule"] += 1
         if cancel:
-            gone = api.ask({"action": "manage_schedule", "op": {"op": "cancel", "id": made["id"]}}).get("outcome", {})
-            if gone.get("result") != "cancelled":
-                raise Broken(f"a schedule wasn't cancelled: {gone}")
-            self.done["cancel"] += 1
+            self.cancel(made["id"])
+        return made["id"]
+
+    def cancel(self, made):
+        gone = self.trial.api.ask({"action": "manage_schedule", "op": {"op": "cancel", "id": made}}).get("outcome", {})
+        if gone.get("result") != "cancelled":
+            raise Broken(f"a schedule wasn't cancelled: {gone}")
+        self.done["cancel"] += 1
 
     def restart(self):
         self.trial.restart()
         self.done["restart"] += 1
 
-    def round(self, number):
-        """One round: most of it chats, as most of an owner's use is."""
+    def round(self, number, rounds):
+        """One round of `rounds`: most of it chats, as most of an owner's
+        use is."""
         for _ in range(3):
             self.chat()
             self.go_on()
@@ -353,7 +380,7 @@ class Owner:
         if number % FORGET_EVERY == 0:
             self.forget()
             self.tidy()
-        if number % RESTART_EVERY == 0:
+        if number % RESTART_EVERY == 0 and number <= rounds // 3:
             self.restart()
 
 
@@ -369,29 +396,35 @@ KNOWN = {
 
 
 def rule_for(measure):
-    """How `measure` is judged, by what it is: set from the first run in CI
-    (docs/soak.md), each floor well above what that run moved by."""
+    """How `measure` is judged, by what it is: each floor per 1000
+    operations, set from runs in CI (docs/soak.md) well above what they
+    moved by."""
     if measure.endswith(" memory"):
         return Rule("bytes", floor=8 << 20)
     if measure.endswith(" processes"):
-        return Rule("count", floor=2, most=64)
+        return Rule("count", floor=4, most=64)
     if measure.endswith(" threads"):
-        return Rule("count", floor=4)
-    if measure.endswith(" open files"):
         return Rule("count", floor=8)
+    if measure.endswith(" open files"):
+        return Rule("count", floor=16)
     if measure.endswith(" cpu"):
-        return Rule("seconds", floor=3)
+        return Rule("seconds", floor=4)
     if measure.endswith(" switches"):
-        return Rule("count", floor=5000)
+        return Rule("count", floor=10000)
     if measure.startswith("disk "):
         # What's on disk is exact, so the floor is small. The scheduler's
         # store holds the Review queue, up to 256 proposals, more than a
         # run makes: it may grow the whole run, within that cap.
         allowed = 1 << 20 if measure == "disk schedules" else 0
-        return Rule("bytes", floor=64 << 10, allowed=allowed, known=KNOWN.get(measure))
+        return Rule("bytes", floor=128 << 10, allowed=allowed, known=KNOWN.get(measure))
     if measure == "prompt bytes":
-        return Rule("bytes", floor=4 << 10)
+        return Rule("bytes", floor=8 << 10)
     return Rule("count", floor=0)
+
+
+class Ended(Exception):
+    """The run was told to end before it was done (the time it's allowed
+    ran out)."""
 
 
 def take(units, state_dir, owner):
@@ -404,6 +437,18 @@ def take(units, state_dir, owner):
     return values
 
 
+def down(units, values):
+    """The units in `units` that weren't running when `values` was taken."""
+    return [name for name in units if f"{name} memory" not in values]
+
+
+def filled(samples):
+    """`samples` with each disk entry that wasn't there yet at a sample
+    counted as holding nothing then."""
+    entries = {measure for _, values in samples for measure in values if measure.startswith("disk ")}
+    return [(ops, {**{entry: 0 for entry in entries}, **values}) for ops, values in samples]
+
+
 def idle(units, minutes, wait=time.sleep):
     """What the install costs left alone: CPU seconds and context switches
     a minute, each unit's, over `minutes` with nothing asked."""
@@ -411,34 +456,47 @@ def idle(units, minutes, wait=time.sleep):
         values = {}
         for name, group in units.items():
             unit = of_unit(name, group)
-            values.update({m: unit[m] for m in (f"{name} cpu", f"{name} switches")})
+            values.update({m: unit[m] for m in (f"{name} cpu", f"{name} switches") if m in unit})
         return values
     before = counters()
     wait(60 * minutes)
     after = counters()
-    return {measure: max(0, after[measure] - before[measure]) / minutes for measure in before}
+    return {measure: max(0, after[measure] - before[measure]) / minutes for measure in before if measure in after}
 
 
 def soak(trial, units, rounds, idle_minutes, say, wait=time.sleep):
     """Plays `rounds` rounds of an owner's use, sampling after each, then
-    leaves the install idle; the run's record, with what the judge found."""
+    leaves the install idle; the run's record, with what the judge found.
+    The schedule that fires every minute beside the owner's use is
+    cancelled before the idle stretch, so that measures the install
+    alone."""
     owner = Owner(trial)
     stopped = None
     started = time.monotonic()
+    restarted = []
+    scheduled = None
     try:
-        owner.schedule(EVERY_MINUTE, cancel=False)
-    except (Broken, ApiError) as why:
+        scheduled = owner.schedule(EVERY_MINUTE, cancel=False)
+    except (Broken, ApiError, Ended) as why:
         stopped = f"before the first round: {why}"
     samples = [(owner.operations, take(units, trial.control.state_dir, owner))]
     for number in range(1, rounds + 1 if stopped is None else 1):
+        restarts = owner.done["restart"]
         try:
-            owner.round(number)
-        except (Broken, ApiError, InstallError) as why:
+            owner.round(number, rounds)
+            if owner.done["restart"] > restarts:
+                restarted.append(owner.operations)
+            samples.append((owner.operations, take(units, trial.control.state_dir, owner)))
+        except (Broken, ApiError, InstallError, Ended) as why:
             stopped = f"after {owner.operations} operations, in round {number}: {why}"
             break
-        samples.append((owner.operations, take(units, trial.control.state_dir, owner)))
+        gone = down(units, samples[-1][1])
+        if gone:
+            stopped = f"after {owner.operations} operations, in round {number}: {', '.join(gone)} wasn't running"
+            break
         if number % 10 == 0:
             say(f"round {number} of {rounds}: {owner.operations} operations, {time.monotonic() - started:.0f}s")
+    samples = filled(samples)
     counted = rates(samples, [m for m in samples[-1][1] if m.rsplit(" ", 1)[-1] in COUNTERS])
     rules = {measure: rule_for(measure) for measure in samples[-1][1]}
     judged = judge(counted, rules) if stopped is None else []
@@ -446,10 +504,16 @@ def soak(trial, units, rounds, idle_minutes, say, wait=time.sleep):
     grew = {measure: why for measure, why in judged}
     known = [] if stopped is not None else [
         (measure, rule.known, grew.get(measure)) for measure, rule in sorted(rules.items()) if rule.known]
-    quiet = idle(units, idle_minutes, wait) if stopped is None and idle_minutes else {}
+    quiet = {}
+    if stopped is None and idle_minutes:
+        try:
+            owner.cancel(scheduled)
+            quiet = idle(units, idle_minutes, wait)
+        except (Broken, ApiError, Ended) as why:
+            stopped = f"before the idle stretch: {why}"
     return {
         "operations": dict(owner.done), "rounds": rounds, "seconds": round(time.monotonic() - started),
-        "samples": samples, "stopped": stopped, "broken": broken, "known": known,
+        "samples": samples, "restarted": restarted, "stopped": stopped, "broken": broken, "known": known,
         "idle per minute": quiet, "idle per day": {m: v * 1440 for m, v in quiet.items()},
     }
 
@@ -460,7 +524,7 @@ def soak(trial, units, rounds, idle_minutes, say, wait=time.sleep):
 def settled(record, measure):
     """Where `measure` was over the run's last quarter (its median), as a
     later run compares: per 1000 operations for a counter."""
-    samples = record["samples"]
+    samples = filled(record["samples"])
     if measure.rsplit(" ", 1)[-1] in COUNTERS:
         samples = rates(samples, [measure])
     q = quarters(samples, measure)
@@ -475,6 +539,9 @@ def report(record, before=None):
              + ", ".join(f"{n} {kind}" for kind, n in sorted(record["operations"].items()))]
     if record["stopped"]:
         lines.append(f"STOPPED {record['stopped']}")
+    if record.get("restarted"):
+        lines.append(f"restarted {len(record['restarted'])} times, the last after {record['restarted'][-1]} "
+                     "operations")
     measures = sorted(record["samples"][-1][1]) if record["samples"] else []
     for measure in measures:
         now = settled(record, measure)

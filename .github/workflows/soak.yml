@@ -10,6 +10,11 @@ on:
     paths:
       - 'CHANGELOG.md'
       - 'bench/hatchling_bench/soak.py'
+      - 'bench/hatchling_bench/__main__.py'
+      - 'bench/hatchling_bench/api.py'
+      - 'bench/hatchling_bench/install.py'
+      - 'bench/hatchling_bench/promises.py'
+      - 'bench/hatchling_bench/standin.py'
       - '.github/workflows/soak.yml'
   workflow_dispatch:
     inputs:
@@ -86,9 +91,15 @@ jobs:
           ROUNDS: ${{ inputs.rounds || '150' }}
         run: |
           case "$ROUNDS" in ''|*[!0-9]*) echo "rounds must be a number: $ROUNDS" >&2; exit 1 ;; esac
-          # The last release's record, if one is kept, to compare with.
-          against=$(find ../docs/evidence/soak -name 'v*.json' 2>/dev/null | sort -V | tail -1)
-          sudo timeout 13200 python3 -m hatchling_bench soak --release "$RUNNER_TEMP/release" \
+          # The last release's record, if one is kept, to compare with: not
+          # this release's own, which its pull request adds, nor a
+          # pre-release's.
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' ../Cargo.toml | head -1)
+          against=$(find ../docs/evidence/soak -name 'v*.json' ! -name "v$version.json" ! -name 'v*-*.json' 2>/dev/null \
+            | sort -V | tail -1)
+          # Well inside the job's 240 minutes, builds included; told to stop,
+          # it writes what it has, marked as stopped.
+          sudo timeout 9000 python3 -m hatchling_bench soak --release "$RUNNER_TEMP/release" \
             --log "$RUNNER_TEMP/install.log" --out "$RUNNER_TEMP/soak.json" --rounds "$ROUNDS" \
             ${against:+--against "$against"}
 

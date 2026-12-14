@@ -36,6 +36,7 @@ machine: the harness installs Hatchling, and refuses where it is installed.
 import argparse
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -362,7 +363,16 @@ def cmd_promises(args):
     return 1 if broken else 0
 
 
+def end_the_soak(signum, frame):
+    """Asked to stop (`timeout`'s SIGTERM, or a cancelled job's SIGINT): the
+    round going on ends, and the record so far is written, marked as
+    stopped."""
+    raise soak.Ended("it was told to stop before it was done: the time allowed ran out")
+
+
 def cmd_soak(args):
+    for asked in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(asked, end_the_soak)
     before = None
     if args.against:
         with open(args.against, encoding="utf-8") as file:
@@ -529,7 +539,7 @@ def main(argv=None):
     soaked.add_argument("--release", required=True, help="a folder laid out as a release, to install from")
     soaked.add_argument("--log", required=True, help="where to write what the installer says")
     soaked.add_argument("--out", required=True, help="the soak's record, to keep and compare later runs with")
-    soaked.add_argument("--rounds", type=int, default=40, help="rounds of use; each is 12 or so operations")
+    soaked.add_argument("--rounds", type=int, default=150, help="rounds of use; each is 12 or so operations")
     soaked.add_argument("--idle", type=int, default=10, help="minutes left idle after, to measure what that costs")
     soaked.add_argument("--against", help="an earlier run's record, to say each measure's change from")
     soaked.add_argument("--port", type=int, default=18089)
