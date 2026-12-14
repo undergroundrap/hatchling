@@ -2362,7 +2362,7 @@ impl Drop for RunDirs {
         // the run's directory goes. Every tree in it is the broker's by now,
         // which is the one user it enters: the run took them back. Anything
         // left says a take-back failed, and the sweep doesn't own it.
-        match hatchling_sys::remove_dir_tree(&self.base) {
+        match hatchling_sys::remove_dir_tree(&self.base.join("break-first")) {
             Ok(hatchling_sys::Removed::Whole) => {}
             left => tracing::warn!(?left, base = ?self.base, "a harness run's directory stays"),
         }
