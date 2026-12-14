@@ -4748,3 +4748,77 @@ fn a_supervisor_that_named_nothing_and_closed_on_a_request_is_said_to_be_older()
         });
     }
 }
+
+/// Only a close on what some image from before names didn't know, by a
+/// supervisor that named nothing, is said to be of an older image: a
+/// close on a command, one with nothing asked, one by a supervisor that
+/// named what it knows, and a failed read are as they were.
+#[test]
+fn only_a_close_an_older_image_explains_is_said_to_be_one() {
+    let (_rig, mut kept) = new_rig(limits());
+    let unnamed = Known::Unnamed;
+    let named = Known::read(hatchling_core::room::readiness().as_bytes()).unwrap();
+    let failed = String::from("cannot read from the Room supervisor: gone");
+    assert_eq!(kept.why_closed(&unnamed, String::from(CLOSED)), CLOSED);
+    for (asking, why) in [
+        (Asking::Page, Some("read a file")),
+        (Asking::Search, Some("search files")),
+        (Asking::Change, Some("change a file")),
+        (Asking::Take, Some("hand over a file")),
+        (Asking::List, Some("hand over a folder")),
+        (Asking::Start(job("j")), None),
+        (Asking::Stop(job("j")), None),
+        (Asking::Piece(job("j"), Stream::Stdout, End::Head), None),
+    ] {
+        kept.asked = Some((String::from("n"), asking.clone(), Instant::now()));
+        let closed = kept.why_closed(&unnamed, String::from(CLOSED));
+        assert_eq!(
+            closed,
+            why.map_or_else(|| String::from(CLOSED), closed_on),
+            "{asking:?}"
+        );
+        assert_eq!(
+            kept.why_closed(&named, String::from(CLOSED)),
+            CLOSED,
+            "{asking:?}"
+        );
+        assert_eq!(
+            kept.why_closed(&unnamed, failed.clone()),
+            failed,
+            "{asking:?}"
+        );
+    }
+}
+
+/// Readiness of all its bytes is readiness.
+#[test]
+fn readiness_of_all_its_bytes_is_taken() {
+    let (rig, mut kept) = new_rig(limits());
+    std::thread::scope(|scope| {
+        let _closed = ClosedAtEnd(rig.room.try_clone().unwrap());
+        let held = scope.spawn(|| {
+            kept.keep(&rig.supervisor, rig.launcher.as_fd())
+                .unwrap_err()
+        });
+        let mut said = b"ready ".to_vec();
+        said.resize(READINESS_BYTES, b'x');
+        write_frame(&rig.room, &said).unwrap();
+        assert_eq!(wait(&ask_probe(&rig.door)), Ok(()));
+        drop(rig.door);
+        assert_eq!(held.join().unwrap(), UNOWNED);
+    });
+}
+
+/// What the owner and the model are told of an image too old for a
+/// request names the image, what it can't do, and how to update it.
+#[test]
+fn an_older_image_is_named_with_how_to_update_it() {
+    assert_eq!(
+        too_old("hand over a file"),
+        "this Room image is older than the broker and can't hand over a file: update it by installing Hatchling from a release"
+    );
+    assert_eq!(
+        closed_on("read a file"),
+        "the Room supervisor closed when asked to read a file: its Room image is older than the broker, and may not know how; update it by installing Hatchling from a release"
+    );
+}

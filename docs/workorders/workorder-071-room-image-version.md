@@ -52,7 +52,8 @@ Filled in at close.
 - Names, not a version number. Every request today predates this change, so a version would refuse nothing yet, and its refusal couldn't be tested. Names are tested now, and #967 proposed either.
 - Every release that shipped a Room image (v0.9.0 onward) knows every request there is today; the image in #967 was built between releases. So a bare `ready` loses nothing a release had.
 - Readiness comes from the supervisor, inside the Room, so it's read strictly: at most 256 bytes, `ready` and then names after single spaces. It only narrows what the broker asks. A supervisor that claims a request it can't serve fails on it, as an unnamed one would.
-- A broker older than this change reads the new readiness as invalid, as it reads anything but `ready`. That pairing, a newer image under an older broker, isn't one the installer makes: see the paths below.
+- A broker older than this change takes at most 5 bytes of readiness, so it ends every session with "oversized Room supervisor frame" under a newer image. The installer makes that pairing only when asked to install an older build of your own over a newer install: see the paths below.
+- A close is said to be of an older image only for a request some image from before names didn't know: a page, a search, a change, a file or a folder handed over. Every image knew how to run, stop and hand back a command, so a close on one of those is a crash, and is said as one.
 - The bare `ready` and the readiness frames that follow it in one read are taken together: a longer readiness frame can arrive with the next frame.
 
 ### The paths that can leave a Room image older than its broker
@@ -67,4 +68,5 @@ Filled in at close.
 | A build of your own, with no `SHA256SUMS` | kept as installed | the named error |
 | A folder whose `SHA256SUMS` lists no image | kept as installed | the named error |
 | aarch64 | none is installed | no Room image to mismatch |
+| An older build of your own over a newer install (`--allow-older`, no `SHA256SUMS`) | newer, kept as installed | not covered: every Room tool fails with "oversized Room supervisor frame"; install the release that matches |
 

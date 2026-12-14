@@ -1665,13 +1665,20 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Kept<D
     }
 
     /// Why the session ends that `why` ended, its supervisor having said
-    /// it knows `known`. One that named nothing and closed when asked
-    /// something is of an image older than the broker.
+    /// it knows `known`. One that named nothing, and closed when asked for
+    /// what some image from before names didn't know, is of an image
+    /// older than the broker. Every image knew how to run a command.
     fn why_closed(&self, known: &Known, why: String) -> String {
         match &self.asked {
-            Some((_, asking, _)) if why == CLOSED && *known == Known::Unnamed => {
-                closed_on(asking.what())
-            }
+            Some((
+                _,
+                asking @ (Asking::Page
+                | Asking::Search
+                | Asking::Change
+                | Asking::Take
+                | Asking::List),
+                _,
+            )) if why == CLOSED && *known == Known::Unnamed => closed_on(asking.what()),
             _ => why,
         }
     }
