@@ -383,7 +383,14 @@ mod tests {
             0,
         )
         .unwrap();
-        assert!(open_to_replace(&fifo).is_err());
+        assert!(open_to_replace(&fifo).is_err(), "no reader: not opened");
+        // With a reader it opens, and is refused as no regular file.
+        let _reader =
+            rustix::fs::open(&fifo, OFlags::RDONLY.union(OFlags::NONBLOCK), Mode::empty()).unwrap();
+        assert_eq!(
+            open_to_replace(&fifo).unwrap_err().to_string(),
+            "not a regular file"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

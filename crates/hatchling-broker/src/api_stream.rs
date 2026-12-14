@@ -471,11 +471,12 @@ mod tests {
                 })
                 .collect::<String>()
         };
-        std::fs::write(&older, lines(&["e1"])).unwrap();
+        // As on an install, the older copy is longer than the log.
+        std::fs::write(&older, lines(&["e0", "e1"])).unwrap();
         std::fs::write(&log, lines(&["e2"])).unwrap();
         let bus = Bus::starting_at(1);
         let mut follower = Follower::new(log.clone());
-        assert_eq!(follower.poll(&bus), 2, "the older copy, then the log");
+        assert_eq!(follower.poll(&bus), 3, "the older copy, then the log");
         assert_eq!(follower.poll(&bus), 0, "the older copy is read once");
         // A move that failed part way: the copy emptied, the log whole.
         std::fs::write(&log, lines(&["e2", "e3"])).unwrap();
@@ -496,7 +497,7 @@ mod tests {
                 }
             })
             .collect();
-        assert_eq!(ids, ["e1", "e2", "e3", "e4", "e5"]);
+        assert_eq!(ids, ["e0", "e1", "e2", "e3", "e4", "e5"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
