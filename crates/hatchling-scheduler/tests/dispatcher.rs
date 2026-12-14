@@ -861,6 +861,47 @@ fn paused_nothing_starts_and_what_ran_is_still_delivered() {
     );
 }
 
+/// Paused (WO-070), a follow-up a run asked for doesn't start when it's
+/// due, nor later while the pause holds. (The owner's resume moves the
+/// store on first, and a one-shot that came due while paused is missed,
+/// not started: `pause_ops`' tests.)
+#[test]
+fn paused_a_due_followup_doesnt_start() {
+    let mut world = World::new();
+    let grants = vec![send("local")];
+    let parent = FollowupParent {
+        grants: &grants,
+        channel: "local",
+        depth: 0,
+    };
+    let now = ts("2026-09-21T12:00:00Z");
+    let followup = validate_followup(
+        String::from("sch-f"),
+        &parent,
+        String::from("again"),
+        60,
+        grants.clone(),
+        now,
+    )
+    .unwrap();
+    assert_eq!(followup.depth, 1);
+    world
+        .store
+        .schedules
+        .borrow_mut()
+        .insert(followup.id.clone(), followup.clone());
+    world.paused = Pause::On;
+    let due = Timestamp::from_second(followup.next_due).unwrap();
+    let report = world.tick(&due.to_string());
+    assert!(report.launched.is_empty(), "{report:?}");
+    assert!(world.tick("2026-09-21T12:05:00Z").launched.is_empty());
+    assert!(world.requests().is_empty());
+    assert!(
+        world.store.schedules.borrow().contains_key("sch-f"),
+        "it waits"
+    );
+}
+
 /// Paused for the owner's being away (WO-070), only a schedule they
 /// marked to keep running fires, and its run is told so: no other
 /// schedule fires, and no hook starts, on an event or on that run's end.

@@ -4877,6 +4877,214 @@ mod gate_scope_tests {
         assert_eq!(limited.summary(), None);
         let _ = std::fs::remove_dir_all(&usage);
     }
+
+    /// Ends a session as its cell goes, when dropped: on a failed check too.
+    struct Hangup<'a>(&'a UnixStream);
+
+    impl Drop for Hangup<'_> {
+        fn drop(&mut self) {
+            let _ = self.0.shutdown(std::net::Shutdown::Both);
+        }
+    }
+
+    /// The kind of a session request, by its tag: every kind is named, so
+    /// a new one must be added to the test below.
+    const fn kind_of(request: &SessionRequest) -> &'static str {
+        match request {
+            SessionRequest::Vault(_) => "vault",
+            SessionRequest::Egress(_) => "egress",
+            SessionRequest::Channel(_) => "channel",
+            SessionRequest::Memory(_) => "memory",
+            SessionRequest::Skill(_) => "skill",
+            SessionRequest::Goals(_) => "goals",
+            SessionRequest::Query(_) => "query",
+            SessionRequest::Schedule(_) => "schedule",
+            SessionRequest::Hook(_) => "hook",
+            SessionRequest::Artifact(_) => "artifact",
+            SessionRequest::Space(_) => "space",
+            SessionRequest::Subagent(_) => "subagent",
+            SessionRequest::Web(_) => "web",
+            SessionRequest::Browser(_) => "browser",
+            SessionRequest::Suggest(_) => "suggest",
+            SessionRequest::Room(_) => "room",
+            SessionRequest::Chat(_) => "chat",
+        }
+    }
+
+    /// An op of every session kind, and every schedule and hook op, each
+    /// with whether it must write to the schedules' store. The hook is on
+    /// the schedule created first, named as it's sent.
+    fn every_op_while_paused() -> Vec<(SessionRequest, bool)> {
+        use serde_json::json;
+
+        let when = json!({"every": "cron", "expr": "0 8 * * *", "tz": "UTC"});
+        let local = json!([{"grant": "channel-send", "channel": "local"}]);
+        let requests: Vec<(SessionRequest, bool)> = [
+            (json!({"kind": "vault", "op": "fetch", "name": "api-key"}), false),
+            (json!({"kind": "egress", "op": "read"}), false),
+            (json!({"kind": "channel", "op": "accounts", "channel": "local"}), false),
+            (json!({"kind": "memory", "op": "recall", "scope": "user", "id": "m-1"}), false),
+            (json!({"kind": "skill", "op": "list"}), false),
+            (json!({"kind": "goals", "op": "tracking-append", "source": "run", "text": "t"}), false),
+            (json!({"kind": "query", "op": "goals", "status": "open", "updated_since_secs": null, "after": null}), false),
+            (json!({"kind": "schedule", "op": "create", "when": when, "task": "t", "grants": local, "channel": "local"}), true),
+            (json!({"kind": "schedule", "op": "create-feed", "when": when, "channel": "local", "feed": {"goals": "open", "lookback_hours": 24, "max_items": 5}}), true),
+            (json!({"kind": "schedule", "op": "cancel", "id": "sch-1"}), false),
+            (json!({"kind": "schedule", "op": "list", "after": null}), false),
+            (json!({"kind": "schedule", "op": "followup", "task": "t", "delay_secs": 60, "grants": local}), true),
+            (json!({"kind": "schedule", "op": "resolve", "id": "sch-1"}), false),
+            (json!({"kind": "schedule", "op": "retry", "id": "sch-1"}), false),
+            (json!({"kind": "schedule", "op": "keep-running", "id": "sch-1", "on": true}), false),
+            (json!({"kind": "schedule", "op": "list-parked"}), false),
+            (json!({"kind": "schedule", "op": "dismiss", "id": "sch-1"}), false),
+            (json!({"kind": "schedule", "op": "propose", "timing": "in an hour", "value": "v", "task": "t"}), false),
+            (json!({"kind": "hook", "op": "create", "source": {"source": "schedule-run-finished", "schedule_id": "(created)"}, "task": "t", "grants": local, "channel": "local"}), true),
+            (json!({"kind": "hook", "op": "cancel", "id": "hook-1"}), false),
+            (json!({"kind": "artifact", "op": "list-ideas"}), false),
+            (json!({"kind": "space", "op": "get", "space": "s", "ticket": "t", "key": "k"}), false),
+            (json!({"kind": "subagent", "op": "kill", "child": "child-1", "reason": "r"}), false),
+            (json!({"kind": "web", "op": "fetch", "url": "https://example.invalid/", "reason": "r"}), false),
+            (json!({"kind": "browser", "op": "read"}), false),
+            (json!({"kind": "suggest", "op": "suggest", "title": "t", "summary": "s", "why": "w", "area": "career", "needs": [], "from": {"goal": "g-1"}}), false),
+            (json!({"kind": "room", "op": "read", "path": "notes.txt"}), false),
+            (json!({"kind": "chat", "op": "more"}), false),
+        ]
+        .into_iter()
+        .map(|(request, writes)| (serde_json::from_value(request).unwrap(), writes))
+        .collect::<Vec<_>>();
+        let kinds: std::collections::BTreeSet<_> = requests
+            .iter()
+            .map(|(request, _)| kind_of(request))
+            .collect();
+        assert_eq!(kinds.len(), 17, "an op of every kind: {kinds:?}");
+        let schedule_ops = requests
+            .iter()
+            .filter(|(request, _)| matches!(request, SessionRequest::Schedule(_)))
+            .count();
+        assert_eq!(schedule_ops, 11, "every schedule op");
+        requests
+    }
+
+    /// What a reply's `field` says, as text: empty when it has none.
+    fn said<'v>(reply: &'v serde_json::Value, field: &str) -> &'v str {
+        reply
+            .get(field)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+    }
+
+    /// No session op lifts the owner's pause or says it (WO-070). With
+    /// Hatchling paused, a run's session sends an op of every kind, and
+    /// every schedule and hook op, as both are kept in the store the pause
+    /// is kept in. The writes reach it: a schedule, a feed, a follow-up and
+    /// a hook are created, then cancelled. The pause is as it began. No
+    /// reply carries when it began, as no session reply has a place for the
+    /// pause. The session is given the store's root, which a real run's
+    /// isn't, so that its ops reach the store.
+    #[test]
+    fn no_session_op_lifts_or_reads_the_pause() {
+        use hatchling_core::ScheduleGrant;
+        use hatchling_core::ui::PausedBy;
+        use serde_json::{Value, json};
+
+        let root =
+            std::env::temp_dir().join(format!("hatchling-serve-paused-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let mut config = chat_run_config(&root);
+        config.scheduler.root = root.join("schedules");
+        let send = ScheduleGrant::ChannelSend {
+            channel: String::from("local"),
+        };
+        config.scheduler.followup.as_mut().unwrap().grants = vec![send];
+        let key = MasterKey::generate().unwrap();
+        // A second no reply would carry by chance.
+        let since = 1_234_567_891;
+        let at = hatchling_scheduler::Timestamp::from_second(since).unwrap();
+        crate::pause_ops::pause(&config.scheduler, &key, at, PausedBy::Owner).unwrap();
+        let paused = crate::pause_ops::pause_here(&config.scheduler, &key);
+        assert!(paused.is_some());
+        let requests = every_op_while_paused();
+        let skills = Skills::default();
+        let (agent, broker) = UnixStream::pair().unwrap();
+        agent
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let creds = peer_credentials(&broker).unwrap();
+        let cell_id: CellId = "cell-paused".parse().unwrap();
+        let ask = |request: &SessionRequest| -> Value {
+            write_frame(&agent, &serde_json::to_vec(request).unwrap()).unwrap();
+            serde_json::from_slice(&read_frame(&agent).unwrap()).unwrap()
+        };
+        let replies = std::thread::scope(|scope| {
+            let served = scope.spawn(|| {
+                serve_session(
+                    &broker,
+                    &config,
+                    &key,
+                    &skills,
+                    &cell_id,
+                    false,
+                    creds,
+                    None,
+                    None,
+                    &HeldHit::default(),
+                    None,
+                    SkillReach::WithHarnesses,
+                )
+            });
+            // A failed check ends the session too, rather than leave it
+            // waiting on the cell for good.
+            let hangup = Hangup(&agent);
+            let mut replies = Vec::new();
+            let mut created: Vec<(&str, String)> = Vec::new();
+            for (request, writes) in &requests {
+                let reply =
+                    if let SessionRequest::Hook(hatchling_core::HookOp::Create { .. }) = request {
+                        // On the schedule created first: the one source a hook can name here.
+                        let mut named = serde_json::to_value(request).unwrap();
+                        *named.pointer_mut("/source/schedule_id").unwrap() =
+                            json!(created.first().unwrap().1);
+                        ask(&serde_json::from_value(named).unwrap())
+                    } else {
+                        ask(request)
+                    };
+                if *writes {
+                    assert_eq!(
+                        said(&reply, "result"),
+                        "created",
+                        "{request:?} wrote nothing: {reply}"
+                    );
+                    created.push((kind_of(request), said(&reply, "id").to_owned()));
+                }
+                replies.push(reply);
+            }
+            // Each one created is cancelled, by its kind's op, the hook first.
+            created.reverse();
+            for (kind, id) in created {
+                let cancel = json!({"kind": kind, "op": "cancel", "id": id});
+                let cancelled = ask(&serde_json::from_value(cancel).unwrap());
+                assert_eq!(said(&cancelled, "result"), "cancelled", "{id}: {cancelled}");
+                replies.push(cancelled);
+            }
+            drop(hangup);
+            let _ = served.join().unwrap();
+            replies
+        });
+        assert_eq!(replies.len(), requests.len() + 4, "every op answered");
+        assert_eq!(
+            crate::pause_ops::pause_here(&config.scheduler, &key),
+            paused,
+            "the pause is as it began"
+        );
+        for reply in &replies {
+            assert!(
+                !reply.to_string().contains(&since.to_string()),
+                "answered with the pause: {reply}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 # WO-054: Background runs: seats that propose, code that applies, and a clock that wakes them
 
-**Status:** IN-PROGRESS
+**Status:** CLOSED
 **Area:** `crates/hatchling-broker` (the background clock, the seat runner, the apply steps, the review queue), `crates/hatchling-core` (a seat's packet, handles, finish output and the queue's types), `crates/hatchling-agent` (the finish tool and a seat's read tools), `crates/hatchling-prompt` (each loop's kind, routing its waiting sections), `installer/windows` (keeping the distro up)
 **Issue:** [#718](https://github.com/undergroundrap/hatchling/issues/718)
 **Trust boundary:** yes
@@ -102,12 +102,12 @@ In order, each its own pull request with its gate. The loops themselves get thei
 ## Acceptance criteria
 
 - [x] No seat can write durable state. A test gives a seat every tool the agent has and shows the runner offers it only its reads and `finish`: `a_seat_is_offered_none_of_the_agents_tools` and `a_tool_a_seat_wasnt_given_runs_nothing` (`hatchling-agent`, `seat_tests.rs`) take every tool the agent's cell runs, this crate's and the research loop's, by the name its source gives it; the seat's cell has no grant but its model (WO-058's [seat launch](../evidence/wo058-seat-launch.md)).
-- [ ] Apply refuses an output that cites an id or a handle that doesn't resolve; each is a test. **Done** ([slice 3a](../evidence/wo054-seat-checks.md); the broker checks again in WO-058's [apply](../evidence/wo058-apply.md)). Refusing one that targets an owner's goal moved to the goals loop's work order (below).
+- [x] Apply refuses an output that cites an id or a handle that doesn't resolve; each is a test. **Done** ([slice 3a](../evidence/wo054-seat-checks.md); the broker checks again in WO-058's [apply](../evidence/wo058-apply.md)). Refusing one that targets an owner's goal moved to the goals loop's work order (below).
 - [x] A record changed between snapshot and apply is skipped and counted: `a_target_that_changed_since_the_snapshot_is_skipped_as_stale` (`hatchling-broker`, `memory_apply_tests.rs`), in WO-058's [apply](../evidence/wo058-apply.md).
-- [ ] A destructive memory change reaches the queue and is never applied without the owner's approval, under WO-058's rule: a correction of a memory the owner approved waits for them, and a removal can't be proposed. The queue's other kinds (replace, remove, identity, unresolved, guidance) moved to the work orders of the loops that make them (below).
+- [x] A destructive memory change reaches the queue and is never applied without the owner's approval, under WO-058's rule: a correction of a memory the owner approved waits for them (`a_correction_waits_naming_what_it_corrects_and_approved_retires_it` and `replacing_what_the_owner_approved_waits_for_them`, `hatchling-broker`'s `memory_keep_review_tests.rs`), and a removal can't be proposed (WO-058's criteria). The queue's other kinds (replace, remove, identity, unresolved, guidance) moved to the work orders of the loops that make them (below).
 - [x] A claim sourced only from outside content is never applied: `claims_are_split_by_where_they_came_from` (`hatchling-core`, `seat_tests.rs`), `a_check_applies_and_outside_only_is_dropped_last` and `a_message_shaped_like_a_paste_is_outside_content_to_the_loop` (`hatchling-broker`, `memory_loop_tests.rs`) prove the loop's judge drops it; apply writes nothing a dropped claim says (`memory_apply.rs`).
 - [x] The clock runs a missed loop once after a gap of many periods, and never while a chat run is active ([slice 1](../evidence/wo054-background-clock.md)).
-- [ ] The pause stops the next run and the next step. **The clock honors it** (`the_pause_holds_every_loop_and_each_catches_up_once`); the owner's pause is [WO-070](workorder-070-pause.md)'s, and this closes when it lands.
+- [x] The pause stops the next run and the next step. **The clock honors it** (`the_pause_holds_every_loop_and_each_catches_up_once`), and the owner's pause, [WO-070](workorder-070-pause.md)'s, now sets it: `the_owners_pause_holds_the_clock` (`hatchling-broker`, `background_ops.rs`).
 - [x] The app says when each loop last ran, when keep-running is off, and when Hatchling was stopped while a loop came due: the memory loop's last run on the Memory page (`the_report_says_what_the_last_run_did` in `hatchling-broker`'s `memory_loop_report_tests.rs`, and the app's in `live-memory.test.mjs`; WO-058's [app](../evidence/wo058-app.md)); keep-running and the stop note on the setup page ([slice 2b](../evidence/wo054-app-notes.md)). The stop note gives any stop, not only one while a loop came due.
 
 ## Gates
@@ -126,6 +126,7 @@ Each slice commits its evidence under `docs/evidence/`.
 - Slice 4, the review queue: [wo054-review-queue.md](../evidence/wo054-review-queue.md).
 - Slice 5, the first loop: WO-058, [the memory loop](workorder-058-memory-loop.md), closed, with its own evidence.
 - The record brought up to date (2026-12-12): the criteria above ticked against that evidence, and a seat tried against every tool the agent has.
+- Closed (2026-12-13) with WO-070: the owner's pause, and Hatchling's own while they're away, hold the clock (#1197 to #1202).
 
 ## Notes
 
