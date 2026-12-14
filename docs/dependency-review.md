@@ -12,7 +12,10 @@ Safe wrappers over Linux syscalls. Used by `hatchling-core` for
 `SO_PEERCRED` peer-credential reads without hand-rolled FFI, keeping
 the workspace-wide `unsafe_code = "deny"` intact. Features used: `net`,
 `process`. Also in dev-dependencies of `hatchling-agent` and
-`hatchling-broker` (tests read the real kernel uid; `process` only).
+`hatchling-broker` (tests read the real kernel uid; `process` only),
+and of `hatchling-egress` (`net` only: its tests hold a loopback port
+bound and not listening, then listen on it, to stand for a local model's
+server that starts late).
 `hatchling-sys` uses `fs`, `mount`, `process` and `thread`, and `net`
 for a harness cell's relay: the listener on the cell's own
 loopback, and the `SCM_RIGHTS` handoff of its fd to the broker;

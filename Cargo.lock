@@ -506,6 +506,7 @@ dependencies = [
  "hatchling-vault",
  "hmac",
  "ring",
+ "rustix",
  "rustls",
  "serde",
  "serde_json",

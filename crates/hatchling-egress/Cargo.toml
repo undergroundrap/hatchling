@@ -48,3 +48,6 @@ webpki-roots = "1"
 # each run, signed with ring (already rustls's backend), so no private key
 # is ever committed. Never in the broker.
 ring = "0.17"
+# Its tests hold a loopback port bound and not listening, then listen on
+# it, to stand for a local model's server that starts late (#539).
+rustix = { version = "0.38", features = ["net"] }

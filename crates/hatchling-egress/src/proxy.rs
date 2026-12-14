@@ -1354,7 +1354,9 @@ mod tests {
         // Nothing listens on either destination: an empty credential is
         // denied before any connection, where sending would have failed
         // upstream.
-        let dead = crate::local::tests::dead_addr().port();
+        // Held, as a forward to it waits for it to start (#539).
+        let (_held, dead) = crate::local::tests::held_dead();
+        let dead = dead.port();
         let lookups = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let proxy = local_proxy(
             &format!("internal:localhost:443,local:localhost:{dead}"),
