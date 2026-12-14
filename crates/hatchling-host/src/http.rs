@@ -3,9 +3,17 @@
 //!
 //! Every request comes from a page that can reach the loopback port, so:
 //!
-//! - **A head is bounded** ([`MAX_HEAD_BYTES`]) and must arrive within
-//!   the connection's read timeout.
+//! - **A head is bounded** ([`MAX_HEAD_BYTES`]) and must arrive whole by
+//!   a deadline: [`crate::HEAD_TIMEOUT`] on a new connection, and
+//!   [`crate::KEEP_ALIVE_IDLE`] on a kept one, however slowly it's sent.
 //! - **Only `GET`.**
+//! - **A connection is kept only for another plain `GET` from the app's
+//!   own pages** (#527): one that frames a body is answered and closed, as
+//!   a body the host doesn't read would be taken for the next request; and
+//!   one another site sent is closed, so no other site can hold the host's
+//!   connections open. A kept connection is closed
+//!   after [`crate::KEEP_ALIVE_IDLE`] idle, or
+//!   [`crate::MAX_REQUESTS_PER_CONNECTION`] requests.
 //! - **A file is named only by plain segments** (`[A-Za-z0-9._-]`, none
 //!   starting with a dot), so no `..`, no hidden file and no encoded
 //!   escape can name anything outside the UI's directory; and only a
@@ -78,6 +86,36 @@ impl Head {
             _ => return None,
         };
         self.websocket_key().map(|key| (channel, key))
+    }
+
+    /// Whether the connection may be kept for another request once this
+    /// one is answered (#527): a `GET` with no body, from the app's own
+    /// pages, that didn't ask to close.
+    ///
+    /// - A request that frames a body, by any `Content-Length` but `0` or
+    ///   by `Transfer-Encoding`, is answered and the connection closed: the
+    ///   host never reads a body, so one left on a kept connection would be
+    ///   read as the next request (request smuggling).
+    /// - Only a request the browser says came from this site, or from no
+    ///   page (`Sec-Fetch-Site: same-origin` or `none`), keeps it: any other
+    ///   site in the browser can send requests here, and a connection kept
+    ///   for each would hold the host's few connections from the app.
+    #[must_use]
+    pub fn keeps_alive(&self) -> bool {
+        let says = |name: &str, test: &dyn Fn(&str) -> bool| {
+            self.headers
+                .iter()
+                .any(|(key, value)| key == name && test(value))
+        };
+        let close = says("connection", &|value| {
+            value
+                .split(',')
+                .any(|token| token.trim().eq_ignore_ascii_case("close"))
+        });
+        let body =
+            says("content-length", &|value| value != "0") || says("transfer-encoding", &|_| true);
+        let own = matches!(self.header("sec-fetch-site"), Some("same-origin" | "none"));
+        self.method == "GET" && own && !close && !body
     }
 
     /// Whether this asks if the vault is locked.
@@ -217,14 +255,14 @@ pub fn content_type(file: &Path) -> &'static str {
 }
 
 /// Answers `head`, a request that isn't an upgrade, from `dir`: the file
-/// it names, or a bare status.
+/// it names, or a bare status; saying the connection is kept when `keep`.
 ///
 /// # Errors
 ///
 /// [`Error::Io`] when the answer can't be written.
-pub fn answer(writer: &mut impl Write, dir: &Path, head: &Head) -> Result<(), Error> {
+pub fn answer(writer: &mut impl Write, dir: &Path, head: &Head, keep: bool) -> Result<(), Error> {
     if head.method != "GET" {
-        return respond(writer, 405, "Method Not Allowed", "text/plain", b"");
+        return respond(writer, 405, "Method Not Allowed", "text/plain", b"", false);
     }
     let found = file_for(dir, &head.target).and_then(|file| {
         let regular = std::fs::symlink_metadata(&file).is_ok_and(|meta| meta.is_file());
@@ -234,23 +272,24 @@ pub fn answer(writer: &mut impl Write, dir: &Path, head: &Head) -> Result<(), Er
             .map(|bytes| (content_type(&file), bytes))
     });
     match found {
-        Some((kind, bytes)) => respond(writer, 200, "OK", kind, &bytes),
-        None => respond(writer, 404, "Not Found", "text/plain", b""),
+        Some((kind, bytes)) => respond(writer, 200, "OK", kind, &bytes, keep),
+        None => respond(writer, 404, "Not Found", "text/plain", b"", keep),
     }
 }
 
-/// Answers whether the vault is locked.
+/// Answers whether the vault is locked, saying the connection is kept
+/// when `keep`.
 ///
 /// # Errors
 ///
 /// [`Error::Io`] when the answer can't be written.
-pub fn locked(writer: &mut impl Write, locked: bool) -> Result<(), Error> {
+pub fn locked(writer: &mut impl Write, locked: bool, keep: bool) -> Result<(), Error> {
     let body = if locked {
         "{\"locked\":true}"
     } else {
         "{\"locked\":false}"
     };
-    respond(writer, 200, "OK", "application/json", body.as_bytes())
+    respond(writer, 200, "OK", "application/json", body.as_bytes(), keep)
 }
 
 /// Refuses a request not addressed to this host, or an upgrade not from
@@ -260,7 +299,7 @@ pub fn locked(writer: &mut impl Write, locked: bool) -> Result<(), Error> {
 ///
 /// [`Error::Io`] when the answer can't be written.
 pub fn forbid(writer: &mut impl Write) -> Result<(), Error> {
-    respond(writer, 403, "Forbidden", "text/plain", b"")
+    respond(writer, 403, "Forbidden", "text/plain", b"", false)
 }
 
 /// Accepts the WebSocket upgrade for the client's `key`.
@@ -280,17 +319,27 @@ pub fn accept_upgrade(writer: &mut impl Write, key: &str) -> Result<(), Error> {
     Ok(())
 }
 
-/// Writes a whole response and asks the browser to close.
+/// Writes a whole response, saying whether the connection is kept for
+/// another request (`keep`) or closed.
 fn respond(
     writer: &mut impl Write,
     status: u16,
     phrase: &str,
     kind: &str,
     body: &[u8],
+    keep: bool,
 ) -> Result<(), Error> {
+    let connection = if keep {
+        format!(
+            "keep-alive\r\nKeep-Alive: timeout={}",
+            crate::KEEP_ALIVE_IDLE.as_secs()
+        )
+    } else {
+        String::from("close")
+    };
     writer.write_all(
         format!(
-            "HTTP/1.1 {status} {phrase}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: frame-ancestors 'self'\r\nX-Frame-Options: SAMEORIGIN\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 {status} {phrase}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: frame-ancestors 'self'\r\nX-Frame-Options: SAMEORIGIN\r\nConnection: {connection}\r\n\r\n",
             body.len()
         )
         .as_bytes(),
@@ -316,7 +365,7 @@ mod tests {
         }
         for (state, body) in [(true, "{\"locked\":true}"), (false, "{\"locked\":false}")] {
             let mut out = Vec::new();
-            locked(&mut out, state).unwrap();
+            locked(&mut out, state, false).unwrap();
             let out = String::from_utf8(out).unwrap();
             assert!(out.starts_with("HTTP/1.1 200 OK"), "{out}");
             assert!(out.ends_with(body), "{out}");
@@ -459,7 +508,7 @@ mod tests {
         std::os::unix::fs::symlink("/etc/hostname", dir.join("linked.txt")).unwrap();
         let served = |text: &str| {
             let mut out = Vec::new();
-            answer(&mut out, &dir, &head(text).unwrap()).unwrap();
+            answer(&mut out, &dir, &head(text).unwrap(), false).unwrap();
             String::from_utf8(out).unwrap()
         };
         let index = served("GET / HTTP/1.1\r\n\r\n");
@@ -487,9 +536,65 @@ mod tests {
     }
 
     #[test]
+    fn a_connection_is_kept_only_after_a_get_with_no_body_from_its_own_pages() {
+        let kept = |extra: &str| {
+            head(&format!("GET / HTTP/1.1\r\nHost: h\r\n{extra}\r\n"))
+                .unwrap()
+                .keeps_alive()
+        };
+        for own in [
+            "Sec-Fetch-Site: same-origin\r\n",
+            "Sec-Fetch-Site: none\r\n",
+            "Sec-Fetch-Site: same-origin\r\nConnection: keep-alive\r\nContent-Length: 0\r\n",
+            "Sec-Fetch-Site: same-origin\r\nContent-Length:  0 \r\n",
+        ] {
+            assert!(kept(own), "{own:?}");
+        }
+        for closed in [
+            // Not from its own pages.
+            "",
+            "Sec-Fetch-Site: cross-site\r\n",
+            "Sec-Fetch-Site: same-site\r\n",
+            "Sec-Fetch-Site: same-origin\r\nSec-Fetch-Site: same-origin\r\n",
+            // Asked to close.
+            "Sec-Fetch-Site: same-origin\r\nConnection: close\r\n",
+            "Sec-Fetch-Site: same-origin\r\nConnection: keep-alive, Close\r\n",
+            // A body the host won't read would be the next request.
+            "Sec-Fetch-Site: same-origin\r\nContent-Length: 5\r\n",
+            "Sec-Fetch-Site: same-origin\r\nContent-Length: +0\r\n",
+            "Sec-Fetch-Site: same-origin\r\nContent-Length: 00\r\n",
+            "Sec-Fetch-Site: same-origin\r\nContent-Length:\r\n",
+            "Sec-Fetch-Site: same-origin\r\nCONTENT-LENGTH: 5\r\n",
+            "Sec-Fetch-Site: same-origin\r\nContent-Length: 0\r\nContent-Length: 5\r\n",
+            "Sec-Fetch-Site: same-origin\r\nTransfer-Encoding: chunked\r\n",
+            "Sec-Fetch-Site: same-origin\r\nTransfer-Encoding: identity\r\n",
+        ] {
+            assert!(!kept(closed), "{closed:?}");
+        }
+        for method in ["HEAD", "POST", "OPTIONS"] {
+            let other = head(&format!(
+                "{method} / HTTP/1.1\r\nSec-Fetch-Site: same-origin\r\nContent-Length: 0\r\n\r\n"
+            ))
+            .unwrap();
+            assert!(!other.keeps_alive(), "{method}");
+        }
+    }
+
+    #[test]
+    fn a_kept_response_says_so_and_how_long_it_waits() {
+        let mut out = Vec::new();
+        respond(&mut out, 200, "OK", "text/plain", b"ok", true).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert!(
+            out.ends_with("\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\n\r\nok"),
+            "{out}"
+        );
+    }
+
+    #[test]
     fn a_response_is_whole_and_says_to_close() {
         let mut out = Vec::new();
-        respond(&mut out, 418, "I'm a teapot", "text/plain", b"tea").unwrap();
+        respond(&mut out, 418, "I'm a teapot", "text/plain", b"tea", false).unwrap();
         assert_eq!(
             String::from_utf8(out).unwrap(),
             "HTTP/1.1 418 I'm a teapot\r\nContent-Type: text/plain\r\nContent-Length: 3\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: frame-ancestors 'self'\r\nX-Frame-Options: SAMEORIGIN\r\nConnection: close\r\n\r\ntea"
