@@ -1529,6 +1529,10 @@ fn check_supervisor_boundary(program: &Path, mode: u8) -> Result<(), Failed> {
     };
     let groups_before = group(Path::new(&delegation))?;
     if mode == 0 {
+        // One an earlier Room left is gone once this spawner starts its
+        // first: from here on, the mappings are as they were before it.
+        leave_an_image_mapping(&root, &digest)?;
+        assert_eq!(mapper_names()?.len(), before.len() + 1);
         check_supervisor_identity_refusals(&spawner.0, gid, &before)?;
         check_workspace_refusals(
             &spawner.0,
@@ -1569,6 +1573,15 @@ fn check_supervisor_boundary(program: &Path, mode: u8) -> Result<(), Failed> {
     assert_eq!(group(Path::new(&delegation))?, groups_before);
     spawner.0.room_disk(RoomDiskOp::Close)?;
     assert!(!place.mapped());
+    Ok(())
+}
+
+/// Maps the installed image and never closes it, as a spawner that ends
+/// under its Room does.
+fn leave_an_image_mapping(root: &str, digest: &str) -> Result<(), Failed> {
+    let images = std::fs::File::open("/usr/local/share/hatchling/room")?;
+    let image = hatchling_sys::room_image::PinnedRoomImage::pin(images.as_fd())?;
+    drop(image.activate(root, digest)?);
     Ok(())
 }
 
