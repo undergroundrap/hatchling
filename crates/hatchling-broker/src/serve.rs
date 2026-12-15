@@ -461,6 +461,8 @@ fn serve_agents(
         // The trust-roots watcher: rotation without a restart (see
         // `crate::trust_roots`). It returns at once when skills are off.
         scope.spawn(|| skills.watch(crate::trust_roots::TRUST_ROOTS_POLL));
+        // Memories past their time go when it's up, not only when read.
+        scope.spawn(|| crate::memory_expiry::purge_forever(&config.memory.root));
         if let Some(ingress) = ingress {
             scope.spawn(|| ingress.serve());
         }
