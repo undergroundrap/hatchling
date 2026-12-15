@@ -960,3 +960,63 @@ fn a_browser_cell_killed_mid_session_leaves_no_profile_on_the_host() {
     );
     parent.finish().unwrap();
 }
+
+/// A browser answers within its lifetime and takes no more commands past
+/// it, and the cell the broker then lets go ends whole: every process in
+/// its group, and the group (WO-072). A lifetime of seconds stands for its
+/// half hour. Letting go is what ends the cell: the lifetime only stops
+/// its commands, and a session lets go of a browser that won't answer.
+#[test]
+fn a_browser_past_its_lifetime_takes_no_command_and_ends_whole() {
+    let Some((browser, controller, group)) = prerequisites() else {
+        return;
+    };
+    let route = Route::with(
+        |_| Err(std::io::Error::from(std::io::ErrorKind::NotFound)),
+        |_| false,
+    );
+    // A group of its own, so the one cell in it is this test's.
+    let mut parent = hatchling_sys::cgroup::CellCgroup::create(
+        &group,
+        hatchling_sys::cgroup::CgroupLimits::default(),
+    )
+    .unwrap();
+    let lifetime = Duration::from_secs(10);
+    let launcher = BrowserLauncher::new(
+        common::spawner(),
+        settings(&browser, &controller),
+        CellIds::default(),
+        parent.path().to_path_buf(),
+        route,
+        lifetime,
+    );
+    let mut cell = launcher
+        .start("browser-lifetime", Sites::default(), None)
+        .unwrap();
+    let leaves = || {
+        std::fs::read_dir(parent.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+            .map(|entry| entry.path())
+            .collect::<Vec<PathBuf>>()
+    };
+    let running = leaves();
+    assert_eq!(running.len(), 1, "one cell's group: {running:?}");
+    let leaf = running.first().unwrap().clone();
+    // Within its lifetime, it answers.
+    let first = cell.command(&BrowserCommand::Snapshot);
+    assert!(first.is_ok(), "{first:?}");
+    // Its lifetime counts from the end of its start: waited out, and a
+    // second more.
+    std::thread::sleep(lifetime + Duration::from_secs(1));
+    let refused = cell.command(&BrowserCommand::Snapshot).unwrap_err();
+    assert!(refused.contains("past its lifetime"), "{refused}");
+    let again = cell.command(&BrowserCommand::Snapshot).unwrap_err();
+    assert!(again.contains("no more commands"), "{again}");
+    // The broker lets it go, as a session whose browser ended does.
+    drop(cell);
+    assert!(!leaf.exists(), "the cell's group outlived it");
+    assert_eq!(leaves(), Vec::<PathBuf>::new());
+    parent.finish().unwrap();
+}
