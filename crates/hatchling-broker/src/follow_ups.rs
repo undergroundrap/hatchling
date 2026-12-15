@@ -88,9 +88,16 @@ impl FollowUps {
     /// for, oldest first, taken off the queue. Nothing for a cell that
     /// isn't a chat run in flight.
     pub fn more(&mut self, cell: &str) -> Vec<String> {
-        let Some(flight) = self.flights.iter_mut().find(|flight| flight.cell == cell) else {
-            return Vec::new();
-        };
+        self.more_held(cell)
+            .map(|(more, _)| more)
+            .unwrap_or_default()
+    }
+
+    /// [`FollowUps::more`], with the hub it was taken from, held in hand
+    /// there until it's settled (#1193): none for a cell that isn't a chat
+    /// run in flight.
+    pub fn more_held(&mut self, cell: &str) -> Option<(Vec<String>, LocalHub)> {
+        let flight = self.flights.iter_mut().find(|flight| flight.cell == cell)?;
         let mut room = CHAT_MORE_BYTES;
         let mut now = Vec::new();
         loop {
@@ -106,7 +113,7 @@ impl FollowUps {
             now.push(message.text);
         }
         flight.given.extend(now.iter().cloned());
-        now
+        Some((now, flight.hub.clone()))
     }
 
     /// Whether `cell`'s run is the chat's in flight, and its own message
@@ -161,6 +168,15 @@ pub fn began(cell: &str, hub: &LocalHub, sent_in: u64) {
 #[must_use]
 pub fn more(cell: &str) -> Vec<String> {
     shared().more(cell)
+}
+
+/// [`FollowUps::more_held`], of the broker's own: what's given, and the
+/// hub it waits in until it's settled.
+#[must_use]
+pub fn more_held(cell: &str) -> (Vec<String>, Option<LocalHub>) {
+    shared()
+        .more_held(cell)
+        .map_or_else(|| (Vec::new(), None), |(more, hub)| (more, Some(hub)))
 }
 
 /// [`FollowUps::open_for`], of the broker's own.
@@ -293,6 +309,29 @@ mod tests {
         assert!(flights.more("cell-a").is_empty(), "the run has ended");
         assert_eq!(hub.queued(), 1, "it waits for a run of its own");
         assert!(flights.ended("cell-a").is_empty(), "handed over once");
+    }
+
+    /// What a run is given waits, in the hub it came with, until the
+    /// session that noted it settles it (#1193): only the chat run's own
+    /// cell is given any.
+    #[test]
+    fn what_a_run_is_given_waits_until_its_settled() {
+        let hub = hub();
+        began("cell-settle", &hub, 0);
+        send(&hub, "one");
+        send(&hub, "two");
+        let (none, other) = more_held("cell-settle-other");
+        assert!(none.is_empty() && other.is_none());
+        let (given, held) = more_held("cell-settle");
+        assert_eq!(given, ["one", "two"]);
+        assert_eq!(hub.waiting(), ["one", "two"], "given, not yet noted");
+        // Its run ended meanwhile: what it was given still settles where
+        // it waited.
+        let _ = ended("cell-settle");
+        let held = held.unwrap();
+        assert!(held.is(&hub));
+        held.settle(&given);
+        assert!(hub.waiting().is_empty());
     }
 
     /// Only the run the chat named is given anything: another cell gets

@@ -317,11 +317,16 @@ pub trait Keeps {
 
     /// Notes that the run `run` started at `at`, answering `said` (WO-044):
     /// a note left when the broker starts again is of a run that never
-    /// finished.
-    fn began(&self, _run: &str, _said: &str, _at: i64) {}
+    /// finished. Whether it was noted: nowhere to note it, it was.
+    fn began(&self, _run: &str, _said: &str, _at: i64) -> bool {
+        true
+    }
 
     /// Clears the note of the run `run`, which ended with the broker up.
     fn ended(&self, _run: &str) {}
+
+    /// Keeps what waits its turn now (#1193).
+    fn kept_waiting(&self) {}
 }
 
 /// Nowhere: the conversation lives in the broker's memory alone.
@@ -363,15 +368,19 @@ impl<K: Keeps> Keeps for Option<K> {
         self.as_ref().is_none_or(|keeps| keeps.describe(texts))
     }
 
-    fn began(&self, run: &str, said: &str, at: i64) {
-        if let Some(keeps) = self {
-            keeps.began(run, said, at);
-        }
+    fn began(&self, run: &str, said: &str, at: i64) -> bool {
+        self.as_ref().is_none_or(|keeps| keeps.began(run, said, at))
     }
 
     fn ended(&self, run: &str) {
         if let Some(keeps) = self {
             keeps.ended(run);
+        }
+    }
+
+    fn kept_waiting(&self) {
+        if let Some(keeps) = self {
+            keeps.kept_waiting();
         }
     }
 }
@@ -424,6 +433,9 @@ pub struct Chat<R, K = ()> {
     /// Where the owner's messages wait, when a run in flight may be given
     /// what they send while it works ([`crate::follow_ups`]).
     waiting: Option<LocalHub>,
+    /// The run started for the last message taken, if its note couldn't
+    /// be kept: the message still waits, so a stop shows it (#1193).
+    unnoted: Option<String>,
     /// The conversation in which the last run to answer the owner did
     /// so with steps to spare, until it is taken
     /// ([`Chat::take_answered`]).
@@ -496,6 +508,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
             endpoint: None,
             usage: None,
             waiting: None,
+            unnoted: None,
             answered: None,
             offer: None,
             carried: Vec::new(),
@@ -902,11 +915,40 @@ impl<R: Run, K: Keeps> Chat<R, K> {
         let Some((message, sent_in)) = next() else {
             return Step::Idle;
         };
-        if let Some(reached) = self.reached(now) {
-            tracing::info!(held = ?reached, "a message wasn't answered: the owner's usage limits hold it back");
-            return answer_with(delivery, &reached.told());
+        self.answer(message, sent_in, notes, launcher, delivery, now)
+    }
+
+    /// Answers the owner's `message`, sent in `sent_in`, taken off the
+    /// queue: by a run, unless their usage limits hold it back. Then it
+    /// no longer waits (#1193): it's answered, or its run's note has it.
+    /// One whose note couldn't be kept still waits, and a stop shows it.
+    fn answer<L, D>(
+        &mut self,
+        message: Message,
+        sent_in: u64,
+        notes: &dyn Notes,
+        launcher: &L,
+        delivery: &D,
+        now: Timestamp,
+    ) -> Step
+    where
+        L: Launcher<Run = R>,
+        D: Delivery,
+    {
+        let taken = [message.text.clone()];
+        let step = self.reached(now).map_or_else(
+            || self.start(message, sent_in, notes, launcher, delivery, now),
+            |reached| {
+                tracing::info!(held = ?reached, "a message wasn't answered: the owner's usage limits hold it back");
+                answer_with(delivery, &reached.told())
+            },
+        );
+        let unnoted = self.unnoted.take();
+        if let Some(hub) = self.waiting.as_ref().filter(|_| unnoted.is_none()) {
+            hub.settle(&taken);
         }
-        self.start(message, sent_in, notes, launcher, delivery, now)
+        self.keeps.kept_waiting();
+        step
     }
 
     /// Starts a run for the owner's `message`, sent in `sent_in`, given
@@ -994,9 +1036,9 @@ impl<R: Run, K: Keeps> Chat<R, K> {
                 if let (Some(hub), Some(cell)) = (&self.waiting, run.cell_id()) {
                     crate::follow_ups::began(&cell, hub, sent_in);
                 }
-                if let Some(cell) = run.cell_id() {
-                    self.keeps.began(&cell, &message.text, now.as_second());
-                }
+                self.unnoted = run
+                    .cell_id()
+                    .filter(|cell| !self.keeps.began(cell, &message.text, now.as_second()));
                 self.running = Some((run, message.text, sent_in, given));
                 Step::Started
             }
@@ -1214,6 +1256,9 @@ where
             offer.conversation,
         );
     }
+    // What waits is kept whenever it changed, however it did (#1193):
+    // sent through the ingress, or taken by a session's channel.
+    chat.keeps.kept_waiting();
     step
 }
 
@@ -1566,8 +1611,9 @@ mod tests {
             !self.5.get()
         }
 
-        fn began(&self, run: &str, said: &str, at: i64) {
+        fn began(&self, run: &str, said: &str, at: i64) -> bool {
             self.6.borrow_mut().push(format!("began {run} {said} {at}"));
+            true
         }
 
         fn ended(&self, run: &str) {
@@ -3172,6 +3218,160 @@ mod tests {
             Step::Started
         );
         assert!(!crate::conversation_taint::clean("run-wo057-resumed"));
+    }
+
+    /// A message the chat takes waits until its run's note has it, and is
+    /// then let go and what waits kept (#1193). What the owner sent since
+    /// still waits.
+    #[test]
+    fn a_message_taken_waits_until_its_runs_note_has_it() {
+        struct Seen<'h>(&'h LocalHub, RefCell<Vec<String>>);
+        impl Keeps for &Seen<'_> {
+            fn keep(
+                &self,
+                _sent_in: u64,
+                _kept: &Conversation,
+                _run: Option<&str>,
+                _record: Option<&RunRecord>,
+                _server: Option<&str>,
+            ) {
+            }
+
+            fn taint(&self, _sent_in: u64) {}
+
+            fn began(&self, _run: &str, said: &str, _at: i64) -> bool {
+                let waiting = self.0.waiting();
+                self.1
+                    .borrow_mut()
+                    .push(format!("began {said}: {waiting:?}"));
+                true
+            }
+
+            fn kept_waiting(&self) {
+                let waiting = self.0.waiting();
+                self.1.borrow_mut().push(format!("kept {waiting:?}"));
+            }
+        }
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let seen = Seen(&hub, RefCell::default());
+        let answers = Answers::default();
+        let now = Timestamp::now();
+        let mut chat = Chat::resuming(vec![send_local()], 0, Conversation::default(), Some(&seen))
+            .with_follow_ups(hub.clone());
+        let launches = OneAnswersIn(RefCell::new(Some(AnswersIn("run-waits-taken"))));
+        let _ = hub.inject(message("first"));
+        let _ = hub.inject(message("second"));
+        assert_eq!(
+            chat.step(|| hub.take_in_conversation(), 0, &launches, &answers, now),
+            Step::Started
+        );
+        assert_eq!(
+            *seen.1.borrow(),
+            [r#"began first: ["first", "second"]"#, r#"kept ["second"]"#]
+        );
+        assert_eq!(hub.waiting(), ["second"]);
+        // A step that took nothing keeps nothing.
+        chat.step(|| None, 0, &launches, &answers, now);
+        assert_eq!(seen.1.borrow().len(), 2);
+    }
+
+    /// Each turn keeps what waits, however it changed (#1193): sent
+    /// through the ingress while a run works, which no step takes.
+    #[test]
+    fn each_turn_keeps_what_waits_however_it_changed() {
+        struct Kept<'h>(&'h LocalHub, RefCell<Vec<Vec<String>>>);
+        impl Keeps for &Kept<'_> {
+            fn keep(
+                &self,
+                _sent_in: u64,
+                _kept: &Conversation,
+                _run: Option<&str>,
+                _record: Option<&RunRecord>,
+                _server: Option<&str>,
+            ) {
+            }
+
+            fn taint(&self, _sent_in: u64) {}
+
+            fn kept_waiting(&self) {
+                self.1.borrow_mut().push(self.0.waiting());
+            }
+        }
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let kept = Kept(&hub, RefCell::default());
+        let dir = crate::suggestions::tests::scratch("chat-turn-waiting");
+        let config = crate::suggestions::tests::config(&dir, None);
+        let launches = Launches::default();
+        launches.outcomes.borrow_mut().push(Ok(Scripted {
+            polls: 5,
+            outcome: Ok(String::from("done")),
+        }));
+        let answers = Answers::default();
+        let now = Timestamp::now();
+        let mut chat = Chat::resuming(vec![send_local()], 0, Conversation::default(), &kept)
+            .with_follow_ups(hub.clone());
+        let _ = hub.inject(message("first"));
+        assert_eq!(
+            chat_turn(&mut chat, &config, &hub, &launches, &answers, now),
+            Step::Started
+        );
+        let _ = hub.inject(message("second"));
+        assert_eq!(
+            chat_turn(&mut chat, &config, &hub, &launches, &answers, now),
+            Step::Running
+        );
+        assert_eq!(
+            kept.1.borrow().last().cloned(),
+            Some(vec![String::from("second")])
+        );
+    }
+
+    /// A message whose run's note couldn't be kept still waits: a stop
+    /// shows it, never loses it (#1193).
+    #[test]
+    fn a_message_whose_note_cant_be_kept_still_waits() {
+        struct Unnoted;
+        impl Keeps for &Unnoted {
+            fn keep(
+                &self,
+                _sent_in: u64,
+                _kept: &Conversation,
+                _run: Option<&str>,
+                _record: Option<&RunRecord>,
+                _server: Option<&str>,
+            ) {
+            }
+
+            fn taint(&self, _sent_in: u64) {}
+
+            fn began(&self, _run: &str, _said: &str, _at: i64) -> bool {
+                false
+            }
+        }
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let dir = crate::suggestions::tests::scratch("chat-turn-unnoted");
+        let config = crate::suggestions::tests::config(&dir, None);
+        let launches = Launches::default();
+        launches.outcomes.borrow_mut().push(Ok(Scripted {
+            polls: 5,
+            outcome: Ok(String::from("done")),
+        }));
+        let now = Timestamp::now();
+        let mut chat = Chat::resuming(vec![send_local()], 0, Conversation::default(), &Unnoted)
+            .with_follow_ups(hub.clone());
+        let _ = hub.inject(message("first"));
+        assert_eq!(
+            chat_turn(
+                &mut chat,
+                &config,
+                &hub,
+                &launches,
+                &Answers::default(),
+                now
+            ),
+            Step::Started
+        );
+        assert_eq!(hub.waiting(), ["first"]);
     }
 
     /// What the owner sends while a run works is that run's, once the chat
