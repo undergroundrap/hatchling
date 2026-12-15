@@ -3265,15 +3265,57 @@ mod tests {
         // A step that took nothing keeps nothing.
         chat.step(|| None, 0, &launches, &answers, now);
         assert_eq!(seen.1.borrow().len(), 2);
-        // Each turn keeps what waits, however it changed: sent through the
-        // ingress while the run works, which no step takes.
+    }
+
+    /// Each turn keeps what waits, however it changed (#1193): sent
+    /// through the ingress while a run works, which no step takes.
+    #[test]
+    fn each_turn_keeps_what_waits_however_it_changed() {
+        struct Kept<'h>(&'h LocalHub, RefCell<Vec<Vec<String>>>);
+        impl Keeps for &Kept<'_> {
+            fn keep(
+                &self,
+                _sent_in: u64,
+                _kept: &Conversation,
+                _run: Option<&str>,
+                _record: Option<&RunRecord>,
+                _server: Option<&str>,
+            ) {
+            }
+
+            fn taint(&self, _sent_in: u64) {}
+
+            fn kept_waiting(&self) {
+                self.1.borrow_mut().push(self.0.waiting());
+            }
+        }
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let kept = Kept(&hub, RefCell::default());
         let dir = crate::suggestions::tests::scratch("chat-turn-waiting");
         let config = crate::suggestions::tests::config(&dir, None);
-        let _ = hub.inject(message("third"));
-        let _ = chat_turn(&mut chat, &config, &hub, &launches, &answers, now);
-        let waiting = hub.waiting();
-        assert!(waiting.contains(&String::from("third")), "{waiting:?}");
-        assert_eq!(seen.1.borrow().last(), Some(&format!("kept {waiting:?}")));
+        let launches = Launches::default();
+        launches.outcomes.borrow_mut().push(Ok(Scripted {
+            polls: 5,
+            outcome: Ok(String::from("done")),
+        }));
+        let answers = Answers::default();
+        let now = Timestamp::now();
+        let mut chat = Chat::resuming(vec![send_local()], 0, Conversation::default(), &kept)
+            .with_follow_ups(hub.clone());
+        let _ = hub.inject(message("first"));
+        assert_eq!(
+            chat_turn(&mut chat, &config, &hub, &launches, &answers, now),
+            Step::Started
+        );
+        let _ = hub.inject(message("second"));
+        assert_eq!(
+            chat_turn(&mut chat, &config, &hub, &launches, &answers, now),
+            Step::Running
+        );
+        assert_eq!(
+            kept.1.borrow().last().cloned(),
+            Some(vec![String::from("second")])
+        );
     }
 
     /// What the owner sends while a run works is that run's, once the chat
