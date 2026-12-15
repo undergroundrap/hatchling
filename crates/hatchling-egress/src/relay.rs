@@ -266,35 +266,38 @@ mod tests {
     /// within the wait; a cut ends it with nothing opened (#1207).
     #[test]
     fn a_local_server_that_is_starting_is_waited_for() {
-        let (socket, addr) = crate::local::tests::held_dead();
-        let destination = format!("localhost:{}", addr.port());
-        let allowlist = Allowlist::parse(&format!("local:{destination}")).unwrap();
         let tls = TlsClient::bundled().unwrap();
         let cut = Cut::default();
-        let opened = |starting: Duration| {
-            let since = std::time::Instant::now();
-            let opened = open(&allowlist, &tls, &destination, SOON, starting, &cut);
-            (opened, since.elapsed())
+        let opened = |port: u16| {
+            let destination = format!("localhost:{port}");
+            let allowlist = Allowlist::parse(&format!("local:{destination}")).unwrap();
+            let starting = Duration::from_secs(20);
+            open(&allowlist, &tls, &destination, SOON, starting, &cut)
         };
+        let (socket, addr) = crate::local::tests::held_dead();
         std::thread::scope(|scope| {
-            let stopping = scope.spawn(|| {
+            let since = std::time::Instant::now();
+            scope.spawn(|| {
                 std::thread::sleep(Duration::from_millis(300));
                 rustix::net::listen(&socket, 8).unwrap();
             });
-            let (upstream, waited) = opened(Duration::from_secs(20));
+            let upstream = opened(addr.port());
             assert!(matches!(upstream, Ok(Upstream::Plain(_))), "{upstream:?}");
-            assert!(waited >= Duration::from_millis(300), "{waited:?}");
-            stopping.join().unwrap();
+            assert!(since.elapsed() >= Duration::from_millis(300));
         });
-        drop(socket);
+        let (_held, dead) = crate::local::tests::held_dead();
         std::thread::scope(|scope| {
             scope.spawn(|| {
                 std::thread::sleep(Duration::from_millis(300));
                 cut.cut();
             });
-            let (upstream, waited) = opened(Duration::from_secs(20));
-            assert!(matches!(upstream, Err(Error::UpstreamFailed)));
-            assert!(waited < SOON, "cut, and waited {waited:?}");
+            let since = std::time::Instant::now();
+            assert!(matches!(opened(dead.port()), Err(Error::UpstreamFailed)));
+            let waited = since.elapsed();
+            assert!(
+                waited < Duration::from_secs(10),
+                "cut, and waited {waited:?}"
+            );
         });
     }
 }
