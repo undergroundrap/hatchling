@@ -24,8 +24,9 @@
 //!   session waits on the answer, [`UNWAITED_DECIDE_SECS`] when nothing
 //!   does), and at most [`MAX_REQUESTS_PER_HOUR`] are made in an hour. An
 //!   identical pending proposal gets the request that's already waiting. A
-//!   task's waiting requests are withdrawn when its session ends
-//!   ([`Approvals::withdraw_task`]), so one that's gone holds no place.
+//!   task's waiting requests, and each yes it didn't use, are withdrawn when
+//!   its session ends ([`Approvals::let_go_task`]), so one that's gone holds
+//!   no place, and its yes isn't kept for a run that can't use it.
 //! - **A waiting request can grow, never quietly** (WO-055). Its task may
 //!   revise it ([`Approvals::revise`]) with a new action, such as one more
 //!   memory on the card: a new revision and digest, so a decision on what
@@ -1293,19 +1294,31 @@ mod tests {
         );
         assert_eq!(ledger.get(&unused.id).unwrap().state, State::Approved);
         let _ = ledger.take_closed();
+        let again = ledger.propose(proposal("again", "gone"), 4).unwrap();
         assert_eq!(
             ledger.let_go_task("gone", |_| false),
             0,
             "a run that outlives it stays"
         );
-        assert_eq!(ledger.let_go_task("gone", |_| true), 1);
+        assert_eq!(
+            ledger.let_go_task("gone", |_| true),
+            2,
+            "the yes and the waiting one"
+        );
         assert_eq!(ledger.get(&unused.id).unwrap().state, State::Withdrawn);
         assert_eq!(ledger.get(&waiting.id).unwrap().state, State::Withdrawn);
+        assert_eq!(ledger.get(&again.id).unwrap().state, State::Withdrawn);
         assert_eq!(ledger.get(&theirs.id).unwrap().state, State::Approved);
         assert!(ledger.claim(&unused.id).is_none(), "nothing can use it");
-        assert!(
-            ledger.take_closed().is_empty(),
-            "the owner already answered it"
+        let closed: Vec<String> = ledger
+            .take_closed()
+            .into_iter()
+            .map(|ended| ended.id)
+            .collect();
+        assert_eq!(
+            closed,
+            vec![again.id],
+            "the owner is told of the waiting one only"
         );
         let started = ledger.propose(proposal("started", "later"), 4).unwrap();
         assert_eq!(approve(&ledger, &started, 5), Ok(State::Approved));

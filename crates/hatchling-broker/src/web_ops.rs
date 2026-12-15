@@ -2291,7 +2291,9 @@ pub(crate) mod tests {
     /// before using it isn't carried to its continuation, a new session
     /// with a task of its own: that run asks again, and the stopped run's
     /// yes goes with its session. (A day or an always is a standing grant,
-    /// for every run by design.)
+    /// for every run by design.) The continuation's half holds as tasks are
+    /// one per session; the yes gone after the stopped session's end is
+    /// what `Approvals::let_go_task` adds.
     #[test]
     fn an_approval_stays_with_the_run_that_asked_and_a_continuation_asks_again() {
         let (mut config, scratch, master) = search_config("approval-not-carried", None);
