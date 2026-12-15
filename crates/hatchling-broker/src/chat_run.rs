@@ -317,8 +317,10 @@ pub trait Keeps {
 
     /// Notes that the run `run` started at `at`, answering `said` (WO-044):
     /// a note left when the broker starts again is of a run that never
-    /// finished.
-    fn began(&self, _run: &str, _said: &str, _at: i64) {}
+    /// finished. Whether it was noted: nowhere to note it, it was.
+    fn began(&self, _run: &str, _said: &str, _at: i64) -> bool {
+        true
+    }
 
     /// Clears the note of the run `run`, which ended with the broker up.
     fn ended(&self, _run: &str) {}
@@ -366,10 +368,8 @@ impl<K: Keeps> Keeps for Option<K> {
         self.as_ref().is_none_or(|keeps| keeps.describe(texts))
     }
 
-    fn began(&self, run: &str, said: &str, at: i64) {
-        if let Some(keeps) = self {
-            keeps.began(run, said, at);
-        }
+    fn began(&self, run: &str, said: &str, at: i64) -> bool {
+        self.as_ref().is_none_or(|keeps| keeps.began(run, said, at))
     }
 
     fn ended(&self, run: &str) {
@@ -433,6 +433,9 @@ pub struct Chat<R, K = ()> {
     /// Where the owner's messages wait, when a run in flight may be given
     /// what they send while it works ([`crate::follow_ups`]).
     waiting: Option<LocalHub>,
+    /// The run started for the last message taken, if its note couldn't
+    /// be kept: the message still waits, so a stop shows it (#1193).
+    unnoted: Option<String>,
     /// The conversation in which the last run to answer the owner did
     /// so with steps to spare, until it is taken
     /// ([`Chat::take_answered`]).
@@ -505,6 +508,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
             endpoint: None,
             usage: None,
             waiting: None,
+            unnoted: None,
             answered: None,
             offer: None,
             carried: Vec::new(),
@@ -917,6 +921,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
     /// Answers the owner's `message`, sent in `sent_in`, taken off the
     /// queue: by a run, unless their usage limits hold it back. Then it
     /// no longer waits (#1193): it's answered, or its run's note has it.
+    /// One whose note couldn't be kept still waits, and a stop shows it.
     fn answer<L, D>(
         &mut self,
         message: Message,
@@ -938,7 +943,8 @@ impl<R: Run, K: Keeps> Chat<R, K> {
                 answer_with(delivery, &reached.told())
             },
         );
-        if let Some(hub) = &self.waiting {
+        let unnoted = self.unnoted.take();
+        if let Some(hub) = self.waiting.as_ref().filter(|_| unnoted.is_none()) {
             hub.settle(&taken);
         }
         self.keeps.kept_waiting();
@@ -1030,9 +1036,9 @@ impl<R: Run, K: Keeps> Chat<R, K> {
                 if let (Some(hub), Some(cell)) = (&self.waiting, run.cell_id()) {
                     crate::follow_ups::began(&cell, hub, sent_in);
                 }
-                if let Some(cell) = run.cell_id() {
-                    self.keeps.began(&cell, &message.text, now.as_second());
-                }
+                self.unnoted = run
+                    .cell_id()
+                    .filter(|cell| !self.keeps.began(cell, &message.text, now.as_second()));
                 self.running = Some((run, message.text, sent_in, given));
                 Step::Started
             }
@@ -1605,8 +1611,9 @@ mod tests {
             !self.5.get()
         }
 
-        fn began(&self, run: &str, said: &str, at: i64) {
+        fn began(&self, run: &str, said: &str, at: i64) -> bool {
             self.6.borrow_mut().push(format!("began {run} {said} {at}"));
+            true
         }
 
         fn ended(&self, run: &str) {
@@ -3232,11 +3239,12 @@ mod tests {
 
             fn taint(&self, _sent_in: u64) {}
 
-            fn began(&self, _run: &str, said: &str, _at: i64) {
+            fn began(&self, _run: &str, said: &str, _at: i64) -> bool {
                 let waiting = self.0.waiting();
                 self.1
                     .borrow_mut()
                     .push(format!("began {said}: {waiting:?}"));
+                true
             }
 
             fn kept_waiting(&self) {
@@ -3316,6 +3324,54 @@ mod tests {
             kept.1.borrow().last().cloned(),
             Some(vec![String::from("second")])
         );
+    }
+
+    /// A message whose run's note couldn't be kept still waits: a stop
+    /// shows it, never loses it (#1193).
+    #[test]
+    fn a_message_whose_note_cant_be_kept_still_waits() {
+        struct Unnoted;
+        impl Keeps for &Unnoted {
+            fn keep(
+                &self,
+                _sent_in: u64,
+                _kept: &Conversation,
+                _run: Option<&str>,
+                _record: Option<&RunRecord>,
+                _server: Option<&str>,
+            ) {
+            }
+
+            fn taint(&self, _sent_in: u64) {}
+
+            fn began(&self, _run: &str, _said: &str, _at: i64) -> bool {
+                false
+            }
+        }
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let dir = crate::suggestions::tests::scratch("chat-turn-unnoted");
+        let config = crate::suggestions::tests::config(&dir, None);
+        let launches = Launches::default();
+        launches.outcomes.borrow_mut().push(Ok(Scripted {
+            polls: 5,
+            outcome: Ok(String::from("done")),
+        }));
+        let now = Timestamp::now();
+        let mut chat = Chat::resuming(vec![send_local()], 0, Conversation::default(), &Unnoted)
+            .with_follow_ups(hub.clone());
+        let _ = hub.inject(message("first"));
+        assert_eq!(
+            chat_turn(
+                &mut chat,
+                &config,
+                &hub,
+                &launches,
+                &Answers::default(),
+                now
+            ),
+            Step::Started
+        );
+        assert_eq!(hub.waiting(), ["first"]);
     }
 
     /// What the owner sends while a run works is that run's, once the chat

@@ -27,7 +27,9 @@
 //! [`Waited`] (#1193): when Hatchling is back they're shown as not
 //! answered, and nothing is run again by itself. A message is let go from
 //! there only once its run's note has it, so a stop between the two shows
-//! it twice, never not at all.
+//! it twice, never not at all; one whose note couldn't be kept isn't let
+//! go. Likewise at start, what waited is held before it's let go, so a
+//! stop between the two shows it twice at the next start.
 
 use hatchling_core::run_record::{Effect, JobState, MAX_TEXT_BYTES, RunRecord, WITHHELD};
 use hatchling_core::{ActivityEvent, SubagentEvent};
@@ -433,16 +435,16 @@ impl<'k> Noting<'k> {
 
     /// Notes `messages`, the owner's further messages the run was just
     /// given (#1191): they're shown with its message if it never finishes.
-    pub fn given(&mut self, messages: &[String]) {
-        if messages.is_empty() {
-            return;
-        }
-        if let Err(error) = self
-            .store
-            .update_in_flight(&self.run, |note| note.give(messages))
-        {
-            tracing::warn!(%error, "the owner's further messages can't be noted");
-        }
+    /// Whether they were noted.
+    pub fn given(&mut self, messages: &[String]) -> bool {
+        messages.is_empty()
+            || self
+                .store
+                .update_in_flight(&self.run, |note| note.give(messages))
+                .inspect_err(|error| {
+                    tracing::warn!(%error, "the owner's further messages can't be noted");
+                })
+                .is_ok()
     }
 
     /// Notes what `journal` holds now, checked with `holds`, if it changed

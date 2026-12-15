@@ -1305,11 +1305,10 @@ fn serve_session(
                     for message in &messages {
                         crate::conversation_taint::given(cell_id.as_str(), message);
                     }
-                    if let Some(noting) = &mut noting {
-                        noting.given(&messages);
-                    }
-                    // Noted, they no longer wait (#1193).
-                    if let Some(hub) = waited_in.filter(|_| !messages.is_empty()) {
+                    let noted = noting.as_mut().is_none_or(|noting| noting.given(&messages));
+                    // Noted, they no longer wait (#1193); not noted, a stop
+                    // shows them.
+                    if let Some(hub) = waited_in.filter(|_| noted && !messages.is_empty()) {
                         hub.settle(&messages);
                         if let Some(store) =
                             crate::conversation_store::ConversationStore::of(config, key)

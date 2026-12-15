@@ -186,9 +186,6 @@ const WAITING: &str = "waiting";
 /// next exchange is kept.
 const WAITED: &str = "waited";
 
-/// How an error about an entry removed as it couldn't be read ends.
-const REMOVED: &str = ": it was removed";
-
 /// Between two descriptions kept: a control character, which none holds
 /// ([`crate::conversation_taint::described`]).
 const BETWEEN: char = '\u{1e}';
@@ -1029,23 +1026,23 @@ impl<'k> ConversationStore<'k> {
 
     /// Keeps what waits in `hub` to be answered (#1193), in place of what
     /// was kept. Read here, so what's kept last is what waits last.
+    /// Whether it was kept: not if what waited before couldn't be held at
+    /// start, which is said once then, so the next start finds it still.
     ///
     /// # Errors
     ///
     /// Why it can't be kept.
-    pub fn keep_waiting(&self, hub: &LocalHub) -> Result<(), String> {
+    pub fn keep_waiting(&self, hub: &LocalHub) -> Result<bool, String> {
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
         if WAITING_HELD_FAILED
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .contains(&self.root.to_path_buf())
         {
-            return Err(String::from(
-                "what waited before Hatchling stopped couldn't be held, so nothing is kept in its place",
-            ));
+            return Ok(false);
         }
         let vault = self.vault()?;
-        Self::write_json(&vault, WAITING, &Waited::of(&hub.waiting()))
+        Self::write_json(&vault, WAITING, &Waited::of(&hub.waiting())).map(|()| true)
     }
 
     /// At start: what an earlier broker kept waiting is held, after what
@@ -1056,18 +1053,15 @@ impl<'k> ConversationStore<'k> {
     /// # Errors
     ///
     /// Why it can't be read or held, what waited left as it was, and
-    /// nothing kept in its place this start. What waited that doesn't
-    /// decode is removed, and the error says so.
+    /// nothing kept in its place this start.
     pub fn hold_waited(&self) -> Result<Option<Waited>, String> {
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
         let held = self.hold_waited_now();
-        if let Err(error) = &held {
-            if !error.ends_with(REMOVED) {
-                WAITING_HELD_FAILED
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .push(self.root.to_path_buf());
-            }
+        if held.is_err() {
+            WAITING_HELD_FAILED
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(self.root.to_path_buf());
         }
         held
     }
@@ -1092,7 +1086,8 @@ impl<'k> ConversationStore<'k> {
             }
             Some(Err(error)) => {
                 Self::remove_side(&vault, WAITING)?;
-                return Err(format!("{error}{REMOVED}"));
+                tracing::warn!(%error, "what waited when Hatchling stopped can't be read: it was removed");
+                held
             }
             None => held,
         };
@@ -1406,6 +1401,9 @@ pub struct SealedConversation<'k> {
     /// The hub's count of changes to what waits as it was last kept, plus
     /// one: none kept yet is zero (#1193).
     kept_at: std::sync::atomic::AtomicU64,
+    /// The same count as it was when it last couldn't be kept: that's
+    /// said once for each change, and tried again every turn.
+    unkept_at: std::sync::atomic::AtomicU64,
 }
 
 impl<'k> SealedConversation<'k> {
@@ -1416,6 +1414,7 @@ impl<'k> SealedConversation<'k> {
             store,
             hub,
             kept_at: std::sync::atomic::AtomicU64::new(0),
+            unkept_at: std::sync::atomic::AtomicU64::new(0),
         }
     }
 }
@@ -1451,10 +1450,11 @@ impl Keeps for SealedConversation<'_> {
             .is_ok()
     }
 
-    fn began(&self, run: &str, said: &str, at: i64) {
-        if let Err(error) = self.store.begin_in_flight(&Note::new(run, said, at)) {
-            tracing::warn!(%error, "a chat run's note can't be kept");
-        }
+    fn began(&self, run: &str, said: &str, at: i64) -> bool {
+        self.store
+            .begin_in_flight(&Note::new(run, said, at))
+            .inspect_err(|error| tracing::warn!(%error, "a chat run's note can't be kept"))
+            .is_ok()
     }
 
     fn kept_waiting(&self) {
@@ -1464,9 +1464,11 @@ impl Keeps for SealedConversation<'_> {
             return;
         }
         match self.store.keep_waiting(self.hub) {
-            Ok(()) => self.kept_at.store(changes, Ordering::Relaxed),
+            Ok(_) => self.kept_at.store(changes, Ordering::Relaxed),
             Err(error) => {
-                tracing::warn!(%error, "the messages waiting their turn can't be kept");
+                if self.unkept_at.swap(changes, Ordering::Relaxed) != changes {
+                    tracing::warn!(%error, "the messages waiting their turn can't be kept");
+                }
             }
         }
     }
@@ -1909,7 +1911,7 @@ mod tests {
             channel: hatchling_channel::ChannelId::local(),
             text: String::from("q2"),
         });
-        store.keep_waiting(&hub).unwrap();
+        assert_eq!(store.keep_waiting(&hub), Ok(true));
         let activity = config.scheduler.activity_log();
         let first = at_start(&store, &config);
         assert_eq!(first, &Resumed::Kept(kept));
@@ -2403,7 +2405,7 @@ mod tests {
             |said: &[&str]| -> Vec<String> { said.iter().map(|s| (*s).to_owned()).collect() };
         assert_eq!(store.hold_waited().unwrap(), None);
         inject("plainword-first");
-        store.keep_waiting(&hub).unwrap();
+        assert_eq!(store.keep_waiting(&hub), Ok(true));
         for file in std::fs::read_dir(&config.scheduler.conversation).unwrap() {
             let bytes = std::fs::read(file.unwrap().path()).unwrap();
             assert!(
@@ -2414,20 +2416,20 @@ mod tests {
         // Taken off the queue to answer, it's still kept until settled.
         assert!(hub.take_in_conversation().is_some());
         inject("second");
-        store.keep_waiting(&hub).unwrap();
+        assert_eq!(store.keep_waiting(&hub), Ok(true));
         let held = store.hold_waited().unwrap().unwrap();
         assert_eq!(held.said, words(&["plainword-first", "second"]));
         assert_eq!(store.waited().unwrap().as_ref(), Some(&held));
         // Held through another start, with what waited since after it.
         hub.settle(&words(&["plainword-first"]));
-        store.keep_waiting(&hub).unwrap();
+        assert_eq!(store.keep_waiting(&hub), Ok(true));
         let again = store.hold_waited().unwrap().unwrap();
         assert_eq!(again.said, words(&["plainword-first", "second", "second"]));
         assert_eq!(store.hold_waited().unwrap().as_ref(), Some(&again));
         // None waiting keeps none.
         assert!(hub.take_in_conversation().is_some());
         hub.settle(&words(&["second"]));
-        store.keep_waiting(&hub).unwrap();
+        assert_eq!(store.keep_waiting(&hub), Ok(true));
         assert_eq!(store.hold_waited().unwrap().as_ref(), Some(&again));
         let first = holding(&[exchange("q0", "a0")]);
         assert!(
@@ -2437,11 +2439,11 @@ mod tests {
         );
         assert_eq!(store.waited().unwrap(), None);
         assert_eq!(store.hold_waited().unwrap(), None);
-        store.keep_waiting(&hub).unwrap();
+        assert_eq!(store.keep_waiting(&hub), Ok(true));
         assert_eq!(store.hold_waited().unwrap(), None, "none waited");
         // A new conversation lets go of it too.
         inject("third");
-        store.keep_waiting(&hub).unwrap();
+        assert_eq!(store.keep_waiting(&hub), Ok(true));
         assert!(store.hold_waited().unwrap().is_some());
         store.start_new(|| {}).unwrap();
         assert_eq!(store.waited().unwrap(), None);
@@ -2490,12 +2492,24 @@ mod tests {
         let store = ConversationStore::of(&config, &key).unwrap();
         let vault = store.vault().unwrap();
         ConversationStore::write(&vault, WAITING, br#"{"said": "plainword"}"#.to_vec()).unwrap();
-        let error = store.hold_waited().unwrap_err();
+        let logged = crate::test_log::captured(|| {
+            assert_eq!(store.hold_waited().unwrap(), None);
+        });
         assert!(
-            error.contains("waiting") && !error.contains("plainword"),
-            "{error}"
+            logged.contains("can't be read: it was removed") && !logged.contains("plainword"),
+            "{logged}"
         );
         assert_eq!(store.hold_waited().unwrap(), None);
+        // What was held at an earlier start is still held, though what
+        // waited since can't be read.
+        ConversationStore::write(&vault, WAITING, br#"{"said": ["held"]}"#.to_vec()).unwrap();
+        assert!(store.hold_waited().unwrap().is_some());
+        ConversationStore::write(&vault, WAITING, b"{not json".to_vec()).unwrap();
+        assert_eq!(
+            store.hold_waited().unwrap().map(|waited| waited.said),
+            Some(vec![String::from("held")])
+        );
+        ConversationStore::write(&vault, WAITED, br#"{"said": []}"#.to_vec()).unwrap();
         // What was held at an earlier start that can't be read goes, and
         // what waited since is still held.
         ConversationStore::write(&vault, WAITED, b"{not json".to_vec()).unwrap();
@@ -2506,11 +2520,13 @@ mod tests {
         );
         // Either removed, nothing stops what waits from being kept.
         let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
-        store.keep_waiting(&hub).unwrap();
+        assert_eq!(store.keep_waiting(&hub), Ok(true));
     }
 
     /// What waited that couldn't be held at start isn't written over: it's
-    /// found still at the next.
+    /// found still at the next. That's said at start, not at each turn.
+    /// What can't be kept otherwise is said once for each change, and
+    /// tried again each turn.
     #[test]
     fn what_couldnt_be_held_isnt_written_over() {
         let (config, _scratch, key) = kept("waiting-unheld");
@@ -2521,14 +2537,21 @@ mod tests {
             channel: hatchling_channel::ChannelId::local(),
             text: String::from("earlier"),
         });
-        store.keep_waiting(&hub).unwrap();
+        assert_eq!(store.keep_waiting(&hub), Ok(true));
         // As a hold that failed leaves it: what waited is still there.
         WAITING_HELD_FAILED
             .lock()
             .unwrap()
             .push(config.scheduler.conversation.clone());
-        let error = store.keep_waiting(&LocalHub::new(hatchling_channel::OutputGate::disabled()));
-        assert!(error.is_err());
+        let empty = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        assert_eq!(store.keep_waiting(&empty), Ok(false));
+        let sealed = SealedConversation::new(ConversationStore::of(&config, &key).unwrap(), &hub);
+        let logged = crate::test_log::captured(|| {
+            for _ in 0..3 {
+                Keeps::kept_waiting(&sealed);
+            }
+        });
+        assert!(!logged.contains("can't be kept"), "{logged}");
         WAITING_HELD_FAILED
             .lock()
             .unwrap()
@@ -2537,6 +2560,44 @@ mod tests {
             store.hold_waited().unwrap().map(|waited| waited.said),
             Some(vec![String::from("earlier")])
         );
+        // A store that can't be opened: said once for each change.
+        let mut unopened = config.clone();
+        unopened.scheduler.conversation = config.scheduler.conversation.join("not-a-directory");
+        std::fs::write(&unopened.scheduler.conversation, b"").unwrap();
+        let sealed = SealedConversation::new(ConversationStore::of(&unopened, &key).unwrap(), &hub);
+        let said = || {
+            crate::test_log::captured(|| {
+                for _ in 0..3 {
+                    Keeps::kept_waiting(&sealed);
+                }
+            })
+            .matches("can't be kept")
+            .count()
+        };
+        assert_eq!(said(), 1);
+        assert_eq!(said(), 0, "said once");
+        let _ = hub.inject(hatchling_channel::Message {
+            sender: hatchling_channel::SenderId(String::from("api")),
+            channel: hatchling_channel::ChannelId::local(),
+            text: String::from("later"),
+        });
+        assert_eq!(said(), 1, "and again once it changed");
+        // A run's note that can't be kept is said not to be.
+        assert!(!Keeps::began(&sealed, "run-unnoted", "said", 0));
+        let kept = SealedConversation::new(ConversationStore::of(&config, &key).unwrap(), &hub);
+        assert!(Keeps::began(&kept, "run-noted", "said", 0));
+        // A session's further messages are told apart as noted or not.
+        let mut noting = crate::in_flight::Noting::new(
+            ConversationStore::of(&unopened, &key).unwrap(),
+            "run-unnoted",
+        );
+        assert!(!noting.given(&[String::from("further")]));
+        assert!(noting.given(&[]), "nothing to note");
+        let mut noting = crate::in_flight::Noting::new(
+            ConversationStore::of(&config, &key).unwrap(),
+            "run-noted",
+        );
+        assert!(noting.given(&[String::from("further")]));
     }
 
     /// What waited is shown under a notice that says so, after the message
