@@ -761,7 +761,13 @@ pub fn start(keeper: UnixStream) -> Result<(), Error> {
 /// A software failure, so the service manager starts it again.
 pub const ENDED_EXIT: i32 = 70;
 
-/// Whether the broker's spawner has ended (#1239).
+/// How long a spawner that still runs is watched before it's said to.
+///
+/// One that's killed closes its connections a moment before it reads as
+/// ended, so a run can fail of its end first (#1239).
+const LAST_MOMENTS: Duration = Duration::from_millis(250);
+
+/// Whether the broker's spawner has ended (#1239), as [`Spawner::ended`].
 ///
 /// No cell starts again until the broker does.
 #[must_use]
@@ -842,13 +848,16 @@ impl Spawner {
 
     /// Whether this spawner has ended (#1239), or is ending since it
     /// couldn't be reached: one a test plays never ends of itself.
+    ///
+    /// Asked once a run has failed: it takes [`LAST_MOMENTS`] to say one
+    /// still runs.
     #[must_use]
     pub fn ended(&self) -> bool {
         self.lost.load(Ordering::SeqCst)
             || self
                 .watch
                 .as_deref()
-                .is_some_and(hatchling_sys::ChildWatch::ended)
+                .is_some_and(|watch| watch.ended_within(LAST_MOMENTS))
     }
 
     /// Runs `then` once this spawner has ended (#1239).
@@ -3405,6 +3414,22 @@ pub(crate) mod tests {
             never.recv_timeout(Duration::from_millis(200)).is_err(),
             "a played spawner's end is never told"
         );
+    }
+
+    /// A spawner that runs is watched a moment before it's said to: one
+    /// being killed closes its connections before it reads as ended, and
+    /// the run that failed of it asks in between (#1239).
+    #[test]
+    fn a_spawner_that_runs_is_watched_a_moment_more() {
+        let mut running = Command::new("sh");
+        running
+            .args(["-c", "sleep 5"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let spawner = Spawner::start_with(running, None).unwrap();
+        let asked = Instant::now();
+        assert!(!spawner.ended(), "it runs");
+        assert!(asked.elapsed() >= LAST_MOMENTS, "{:?}", asked.elapsed());
     }
 
     /// A broker whose spawner ends ends too (#1239).

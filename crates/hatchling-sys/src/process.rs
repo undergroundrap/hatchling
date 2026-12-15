@@ -715,11 +715,11 @@ pub fn watch_child(child: u32) -> Result<ChildWatch, Error> {
 }
 
 impl ChildWatch {
-    /// Whether the child has ended, asked without waiting. One that can't
+    /// Whether the child has ended, or does within `limit`. One that can't
     /// be asked is taken as ended.
     #[must_use]
-    pub fn ended(&self) -> bool {
-        crate::fds::wait_readable_for(&[self.0.as_fd()], Duration::ZERO)
+    pub fn ended_within(&self, limit: Duration) -> bool {
+        crate::fds::wait_readable_for(&[self.0.as_fd()], limit)
             .map_or(true, |ready| ready.contains(&true))
     }
 
@@ -2746,7 +2746,7 @@ mod tests {
             .spawn()
             .unwrap();
         let watch = std::sync::Arc::new(watch_child(child.id()).unwrap());
-        assert!(!watch.ended(), "it runs");
+        assert!(!watch.ended_within(Duration::ZERO), "it runs");
         let started = Instant::now();
         let (told, ended) = std::sync::mpsc::channel();
         let waiting = std::sync::Arc::clone(&watch);
@@ -2761,9 +2761,12 @@ mod tests {
             started.elapsed() >= Duration::from_millis(200),
             "it waited for the child"
         );
-        assert!(watch.ended());
+        assert!(watch.ended_within(Duration::ZERO));
         child.wait().unwrap();
-        assert!(watch.ended(), "reaped, it's still ended");
+        assert!(
+            watch.ended_within(Duration::ZERO),
+            "reaped, it's still ended"
+        );
         assert!(watch_child(0).is_err(), "no pid");
     }
 

@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 mod common;
 
 use common::{TestDir, broker_config, guard_cell_available, mapped_agent_uid, test_dir};
-use hatchling_broker::chat_run::{Chat, Step};
+use hatchling_broker::chat_run::{CHAT_FAILED, Chat, Step};
 use hatchling_broker::conversation_store::{ConversationStore, SealedConversation};
 use hatchling_broker::schedule_ops::HubDelivery;
 use hatchling_broker::spawner::{ENDED_EXIT, Spawner};
@@ -25,34 +25,73 @@ use hatchling_channel::{ChannelId, Cleared, LocalHub, Message, OutputGate, Sende
 use hatchling_core::conversation::Conversation;
 use hatchling_core::run_record::{Effect, JobState};
 use hatchling_core::{PeerUid, ScheduleGrant, SubagentEvent};
+use hatchling_isolation::PROGRAM;
 use hatchling_scheduler::Timestamp;
 use hatchling_vault::MasterKey;
+
+/// A broker's socket, under its test's directory.
+const SOCKET: &str = "sock/broker.sock";
 
 /// How long anything here is waited for: far past what it takes.
 const BOUND: Duration = Duration::from_secs(30);
 
-/// The pid of a child of `parent` whose arguments `is` takes, if it has one.
-fn child_of(parent: u32, is: impl Fn(&[&[u8]]) -> bool) -> Option<u32> {
-    std::fs::read_dir("/proc")
-        .ok()?
+/// A process: its pid, its parent's, and its arguments.
+struct Process {
+    pid: u32,
+    parent: u32,
+    args: Vec<Vec<u8>>,
+}
+
+/// Every process there is, as `/proc` says. One that goes meanwhile isn't
+/// among them.
+fn processes() -> Vec<Process> {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    entries
         .flatten()
-        .find_map(|entry| {
-            let pid = entry.file_name().to_str()?.parse::<u32>().ok()?;
-            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        .filter_map(|entry| {
+            let pid = entry.file_name().to_str()?.parse().ok()?;
+            let stat = std::fs::read_to_string(entry.path().join("stat")).ok()?;
             // The parent is the second field after the name's closing paren.
-            let its = stat.rsplit_once(')')?.1.split_whitespace().nth(1)?;
-            if its != parent.to_string() {
-                return None;
-            }
-            let line = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
-            let args: Vec<&[u8]> = line.split(|byte| *byte == 0).collect();
-            is(&args).then_some(pid)
+            let after = stat.rsplit_once(')')?.1;
+            let line = std::fs::read(entry.path().join("cmdline")).ok()?;
+            Some(Process {
+                pid,
+                parent: after.split_whitespace().nth(1)?.parse().ok()?,
+                args: line.split(|byte| *byte == 0).map(<[u8]>::to_vec).collect(),
+            })
         })
+        .collect()
 }
 
 /// The pid of the spawner `broker` started, if it has one.
 fn spawner_of(broker: u32) -> Option<u32> {
-    child_of(broker, |args| args.get(1) == Some(&b"spawner".as_slice()))
+    processes()
+        .into_iter()
+        .find(|process| {
+            process.parent == broker
+                && process.args.get(1).map(Vec::as_slice) == Some(&b"spawner"[..])
+        })
+        .map(|process| process.pid)
+}
+
+/// Whether a cell started through `spawner` has its agent running: the
+/// cell's program, [`PROGRAM`], among what came of it.
+fn agent_runs_under(spawner: u32) -> bool {
+    let all = processes();
+    let mut family = vec![spawner];
+    let mut looked = 0;
+    while let Some(parent) = family.get(looked).copied() {
+        looked += 1;
+        for process in all.iter().filter(|process| process.parent == parent) {
+            if process.args.first().map(Vec::as_slice) == Some(PROGRAM.as_bytes()) {
+                return true;
+            }
+            family.push(process.pid);
+        }
+    }
+    false
 }
 
 /// Kills the process `pid`, as the kernel's OOM killer would.
@@ -78,11 +117,12 @@ fn until<T>(what: &str, mut found: impl FnMut() -> Option<T>) -> Result<T, Strin
     }
 }
 
-/// A broker's settings under `dir`.
+/// A broker's settings under `dir`, its socket in a folder of its own,
+/// [`SOCKET`]'s: a cell mounts that one, so nothing else may be in it.
 fn settings(dir: &TestDir, agent_uid: u32) -> Vec<(&'static str, String)> {
     let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
     vec![
-        ("HATCHLING_BROKER_SOCKET", path("broker.sock")),
+        ("HATCHLING_BROKER_SOCKET", path(SOCKET)),
         ("HATCHLING_AGENT_UID", agent_uid.to_string()),
         ("HATCHLING_LOG_LEVEL", String::from("error")),
         ("HATCHLING_VAULT_DIR", path("vault")),
@@ -120,11 +160,13 @@ impl Drop for Broker {
 fn a_broker_whose_spawner_is_killed_ends_too() -> Result<(), String> {
     let dir = test_dir("spawner-ends-broker");
     let tmp = dir.join("tmp");
-    std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
+    for made in [&tmp, &dir.join("sock")] {
+        std::fs::create_dir_all(made).map_err(|e| e.to_string())?;
+    }
     let log = dir.join("log");
     let out = std::fs::File::create(&log).map_err(|e| e.to_string())?;
     let child = Command::new(env!("CARGO_BIN_EXE_hatchling-broker"))
-        .envs(settings(&dir, rustix::process::getuid().as_raw()))
+        .envs(settings(&dir, mapped_agent_uid()))
         .env("TMPDIR", &tmp)
         .env_remove("HATCHLING_AGENT_BIN")
         .stdin(Stdio::null())
@@ -134,7 +176,7 @@ fn a_broker_whose_spawner_is_killed_ends_too() -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     let mut broker = Broker(child);
     let told = || std::fs::read_to_string(&log).unwrap_or_default();
-    let socket = dir.join("broker.sock");
+    let socket = dir.join(SOCKET);
     let spawner = until("the broker serving, with a spawner", || {
         UnixStream::connect(&socket).ok()?;
         spawner_of(broker.0.id())
@@ -160,9 +202,9 @@ fn a_run_cut_off_by_its_killed_spawner_is_a_receipt_at_the_next_start() -> Resul
         return Ok(());
     }
     let dir = test_dir("spawner-ends-run");
-    std::fs::create_dir_all(&*dir).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(dir.join("sock")).map_err(|e| e.to_string())?;
     let agent_bin = common::run_fixture_binary()?;
-    let mut config = broker_config(&dir.join("broker.sock"), mapped_agent_uid())?;
+    let mut config = broker_config(&dir.join(SOCKET), mapped_agent_uid())?;
     config.agent_uid = PeerUid::from_kernel(mapped_agent_uid());
     config.scheduler.root = dir.join("schedules");
     config.scheduler.conversation = dir.join("conversation");
@@ -210,7 +252,9 @@ fn a_run_cut_off_by_its_killed_spawner_is_a_receipt_at_the_next_start() -> Resul
         ));
         let mut step = || chat.step(|| message.take(), 0, &launcher, &delivery, Timestamp::now());
         assert_eq!(step(), Step::Started);
-        until("the run's helper", || child_of(spawner, |_| true))?;
+        until("the run's agent", || {
+            agent_runs_under(spawner).then_some(())
+        })?;
         assert_eq!(step(), Step::Running);
         let note = store()?.in_flight()?.ok_or("the run has no note")?;
         store()?.update_in_flight(&note.run, |noted| {
@@ -230,7 +274,7 @@ fn a_run_cut_off_by_its_killed_spawner_is_a_receipt_at_the_next_start() -> Resul
     })?;
     assert!(hatchling_broker::spawner::ended());
     let told = shown.lock().map_err(|e| e.to_string())?.clone();
-    assert_eq!(told.len(), 1, "the owner is told once: {told:?}");
+    assert_eq!(told, [CHAT_FAILED], "the owner is told once, and what");
 
     // As the start does, the broker back.
     let mut activity = Vec::new();

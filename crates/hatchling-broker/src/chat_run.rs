@@ -944,8 +944,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
     /// queue: by a run, unless their usage limits hold it back. Then it
     /// no longer waits (#1193): it's answered, or its run's note has it.
     /// One whose note couldn't be kept still waits, and a stop shows it,
-    /// as does one no run could be started for since the spawner had ended
-    /// (#1239).
+    /// as does one left with no run once the spawner had ended (#1239).
     fn answer<L, D>(
         &mut self,
         message: Message,
