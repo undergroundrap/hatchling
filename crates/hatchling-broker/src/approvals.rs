@@ -427,20 +427,41 @@ impl<A: Clone> Approvals<A> {
     /// (A run the worker makes, such as a build, outlives the session.) How
     /// many it took back.
     pub fn withdraw_task(&self, task: &str, ends_with_it: impl Fn(&A) -> bool) -> usize {
+        self.take_back(task, |state| state == State::Pending, ends_with_it)
+    }
+
+    /// [`Approvals::withdraw_task`], and each request of `task`'s the
+    /// owner approved that nothing claimed (WO-053): its session ended, so
+    /// nothing will. A yes belongs to the run that asked for it, and is
+    /// never carried to another. How many it took back.
+    pub fn let_go_task(&self, task: &str, ends_with_it: impl Fn(&A) -> bool) -> usize {
+        self.take_back(
+            task,
+            |state| matches!(state, State::Pending | State::Approved),
+            ends_with_it,
+        )
+    }
+
+    /// Takes back each request `task` has in a state `taken` whose run
+    /// `ends_with_it`. How many it took back.
+    fn take_back(
+        &self,
+        task: &str,
+        taken: impl Fn(State) -> bool,
+        ends_with_it: impl Fn(&A) -> bool,
+    ) -> usize {
         let mut ledger = self.ledger();
-        let waiting: Vec<String> = ledger
+        let ids: Vec<String> = ledger
             .requests
             .values()
             .filter(|request| {
-                request.state == State::Pending
-                    && request.task == task
-                    && ends_with_it(&request.run)
+                taken(request.state) && request.task == task && ends_with_it(&request.run)
             })
             .map(|request| request.id.clone())
             .collect();
-        let taken = waiting.iter().filter(|id| ledger.withdraw(id)).count();
+        let count = ids.iter().filter(|id| ledger.withdraw(id)).count();
         drop(ledger);
-        taken
+        count
     }
 
     /// Takes back every request approved and not yet claimed, of any task,
@@ -1251,6 +1272,46 @@ mod tests {
         assert_eq!(ledger.withdraw_task("nobody", |_| true), 0);
         // A run that outlives the session stays.
         assert_eq!(ledger.withdraw_task("gone", |_| false), 0);
+    }
+
+    /// WO-053: a session that ended lets go of what it had waiting and of
+    /// each yes it didn't use. The owner isn't told again of a yes they
+    /// gave. One that started, another task's, and a run that outlives the
+    /// session stay.
+    #[test]
+    fn a_task_that_ended_lets_go_of_the_yes_it_didnt_use() {
+        let ledger = Approvals::new();
+        let unused = ledger.propose(proposal("unused", "gone"), 0).unwrap();
+        assert_eq!(approve(&ledger, &unused, 1), Ok(State::Approved));
+        let waiting = ledger.propose(proposal("waiting", "gone"), 2).unwrap();
+        let theirs = ledger.propose(proposal("theirs", "stays"), 2).unwrap();
+        assert_eq!(approve(&ledger, &theirs, 3), Ok(State::Approved));
+        assert_eq!(
+            ledger.withdraw_task("gone", |_| true),
+            1,
+            "only the waiting one"
+        );
+        assert_eq!(ledger.get(&unused.id).unwrap().state, State::Approved);
+        let _ = ledger.take_closed();
+        assert_eq!(
+            ledger.let_go_task("gone", |_| false),
+            0,
+            "a run that outlives it stays"
+        );
+        assert_eq!(ledger.let_go_task("gone", |_| true), 1);
+        assert_eq!(ledger.get(&unused.id).unwrap().state, State::Withdrawn);
+        assert_eq!(ledger.get(&waiting.id).unwrap().state, State::Withdrawn);
+        assert_eq!(ledger.get(&theirs.id).unwrap().state, State::Approved);
+        assert!(ledger.claim(&unused.id).is_none(), "nothing can use it");
+        assert!(
+            ledger.take_closed().is_empty(),
+            "the owner already answered it"
+        );
+        let started = ledger.propose(proposal("started", "later"), 4).unwrap();
+        assert_eq!(approve(&ledger, &started, 5), Ok(State::Approved));
+        let (_, claim) = ledger.claim(&started.id).unwrap();
+        assert_eq!(ledger.let_go_task("later", |_| true), 0, "it started");
+        claim.succeeded();
     }
 
     #[test]
