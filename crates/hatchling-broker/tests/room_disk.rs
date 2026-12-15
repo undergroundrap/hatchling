@@ -40,11 +40,14 @@ const SIZE: u64 = 64 * 1024 * 1024;
 fn as_root(test: &str) -> Option<MutexGuard<'static, ()>> {
     static DISK_TESTS: Mutex<()> = Mutex::new(());
     if rustix::process::geteuid().is_root() {
-        return Some(
-            DISK_TESTS
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
+        let alone = DISK_TESTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Image mappings a failed test or an earlier run left: a spawner's
+        // first Room closes them, and each test compares what's mapped
+        // before and after.
+        let _ = hatchling_sys::room_image::close_left_mappers();
+        return Some(alone);
     }
     assert!(
         std::env::var("HATCHLING_REQUIRE_ROOM_DISK").as_deref() != Ok("1"),

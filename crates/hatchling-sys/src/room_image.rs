@@ -292,8 +292,11 @@ impl PendingRoomImageMapper {
 /// Says of each whether it went. One in use stays, as the kernel refuses
 /// to remove it.
 ///
-/// Call it as root, with no Room of this service's being started: a
-/// mapping that's made and not mounted yet isn't in use.
+/// Call it as root, with no Room being started: a mapping that's made and
+/// not mounted yet isn't in use. This service's own disk claim sees to
+/// that for its Rooms. Another install's on the same kernel, as two WSL
+/// distros have, could lose one it's just making: that Room's start fails,
+/// and the next makes another.
 ///
 /// # Errors
 ///
@@ -327,8 +330,13 @@ fn left_mappers(devices: &Path) -> io::Result<Vec<String>> {
             .and_then(|name| Ok((name, fs::read_to_string(about.join("uuid"))?)));
         let (name, uuid) = match read {
             Ok(read) => read,
-            // Gone since it was listed.
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            // Gone since it was listed, or as it was read.
+            Err(error)
+                if error.kind() == io::ErrorKind::NotFound
+                    || error.raw_os_error() == Some(libc::ENODEV) =>
+            {
+                continue;
+            }
             Err(error) => return Err(error),
         };
         let name = name.trim_end();
