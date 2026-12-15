@@ -113,7 +113,7 @@ WO-002 to WO-011 come from the pre-launch review of the trust boundary: see [Kno
 | [069](workorder-069-memory-with-a-skill-enabled.md) | Memory kept at once with a skill enabled | yes | CLOSED |
 | [070](workorder-070-pause.md) | Pause: everything that runs without the owner, at once, and on its own when they've been away | yes | CLOSED |
 | [071](workorder-071-room-image-version.md) | The Room image names the requests it knows, and one older than the broker is named | yes | CLOSED |
-| [072](workorder-072-compressed-soak.md) | A compressed soak: a month of use in an hour, watching what grows | no | IN-PROGRESS |
+| [072](workorder-072-compressed-soak.md) | A compressed soak: a month of use in an hour, watching what grows | no | CLOSED |
 
 ## Candidates
 
