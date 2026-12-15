@@ -620,10 +620,15 @@ fn within_policy(vendor: &Vendor, body: &[u8]) -> Result<(), &'static str> {
 /// One request: checked, then forwarded, or answered here. Whether it was
 /// forwarded.
 fn relay_one(client: &TcpStream, context: &Context) -> bool {
+    relay_one_within(client, context, IO_TIMEOUT)
+}
+
+/// [`relay_one`], each read and write on either side bounded by `io`.
+fn relay_one_within(client: &TcpStream, context: &Context, io: Duration) -> bool {
     let timed = client
         .set_nonblocking(false)
-        .and_then(|()| client.set_read_timeout(Some(IO_TIMEOUT)))
-        .and_then(|()| client.set_write_timeout(Some(IO_TIMEOUT)));
+        .and_then(|()| client.set_read_timeout(Some(io)))
+        .and_then(|()| client.set_write_timeout(Some(io)));
     if timed.is_err() {
         return false;
     }
@@ -677,12 +682,8 @@ fn relay_one(client: &TcpStream, context: &Context) -> bool {
         return false;
     }
     let head = upstream_head(&request, body.len(), vendor, &context.key);
-    let opened = hatchling_egress::relay::open(
-        &vendor.allowlist,
-        &vendor.tls,
-        &vendor.destination,
-        IO_TIMEOUT,
-    );
+    let opened =
+        hatchling_egress::relay::open(&vendor.allowlist, &vendor.tls, &vendor.destination, io);
     let Ok(mut upstream) = opened else {
         let _ = answer(client, 502, "the vendor could not be reached");
         return false;
@@ -1498,10 +1499,38 @@ pub(crate) mod tests {
         client.write_all(bytes).unwrap();
         client.shutdown(Shutdown::Write).unwrap();
         let forwarded = relay_one(&server, context);
+        assert_eq!(server.read_timeout().unwrap(), Some(IO_TIMEOUT));
         drop(server);
         let mut answer = String::new();
         client.read_to_string(&mut answer).unwrap();
         (forwarded, answer)
+    }
+
+    /// A client that sends nothing is given up on at its wait, and
+    /// nothing is forwarded (#1226). Milliseconds stand for its 5 minutes.
+    #[test]
+    fn a_quiet_client_is_given_up_on_at_its_wait() {
+        assert_eq!(IO_TIMEOUT, Duration::from_secs(300));
+        let context = context(vendor(Wire::Anthropic, 1));
+        let (client, server) = pair();
+        // Quiet for 3 s, then gone: a wait ignored fails, never hangs.
+        let quiet = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(3));
+            drop(client);
+        });
+        let started = Instant::now();
+        assert!(!relay_one_within(
+            &server,
+            &context,
+            Duration::from_millis(300)
+        ));
+        assert!(started.elapsed() >= Duration::from_millis(300));
+        assert!(started.elapsed() < Duration::from_secs(3), "at its wait");
+        assert_eq!(
+            server.read_timeout().unwrap(),
+            Some(Duration::from_millis(300))
+        );
+        quiet.join().unwrap();
     }
 
     #[test]

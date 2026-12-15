@@ -199,6 +199,16 @@ fn wait(
     allowed: u32,
     attempt: &mut dyn FnMut(&UnixStream) -> Result<MasterKey, Error>,
 ) -> Result<MasterKey, Error> {
+    wait_answering(listener, allowed, attempt, ANSWER_WAIT)
+}
+
+/// [`wait`], each question waiting `answer` for the operator's answer.
+fn wait_answering(
+    listener: &UnixListener,
+    allowed: u32,
+    attempt: &mut dyn FnMut(&UnixStream) -> Result<MasterKey, Error>,
+    answer: Duration,
+) -> Result<MasterKey, Error> {
     loop {
         let stream = match listener.accept() {
             Ok((stream, _)) => stream,
@@ -208,7 +218,7 @@ fn wait(
                 });
             }
         };
-        if !admitted(&stream, allowed) || stream.set_read_timeout(Some(ANSWER_WAIT)).is_err() {
+        if !admitted(&stream, allowed) || stream.set_read_timeout(Some(answer)).is_err() {
             continue;
         }
         match attempt(&stream) {
@@ -459,16 +469,13 @@ pub fn unlock_main(program: &str, vault: &VaultConfig) -> ExitCode {
         }
     }
     let path = socket_path(vault);
-    let Ok(stream) = UnixStream::connect(&path) else {
+    let Ok(stream) = reach(&path) else {
         let _ = writeln!(
             stderr,
             "{program} unlock: Hatchling isn't waiting to be unlocked: it's unlocked already, it isn't running (sudo systemctl start hatchling), or its vault opens without a key (sudo hatchling-broker doctor)"
         );
         return ExitCode::FAILURE;
     };
-    // The keeper asks for each step within its own wait; past this, it's
-    // gone quiet, and the command says so rather than hang.
-    let _ = stream.set_read_timeout(Some(OPERATOR_WAIT));
     let keys = crate::keeper::open_security_keys();
     let _ = writeln!(
         stderr,
@@ -600,6 +607,15 @@ pub(crate) fn operate(
             }
         }
     }
+}
+
+/// The keeper waiting at `path`, reached: it asks for each step within its
+/// own wait, so past [`OPERATOR_WAIT`] it's gone quiet, and the command
+/// says so rather than hang.
+fn reach(path: &Path) -> std::io::Result<UnixStream> {
+    let stream = UnixStream::connect(path)?;
+    let _ = stream.set_read_timeout(Some(OPERATOR_WAIT));
+    Ok(stream)
 }
 
 /// `text` as the frame that answers a question: in a buffer sized up

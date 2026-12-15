@@ -338,13 +338,18 @@ impl Authority {
     ///
     /// [`Error::Authority`] with its reason, or when it says nothing.
     fn started(&self) -> Result<(), Error> {
+        self.started_within(START_TIMEOUT)
+    }
+
+    /// [`Self::started`], waiting `wait` for its word.
+    fn started_within(&self, wait: Duration) -> Result<(), Error> {
         let failed = |reason: String| Error::Authority { reason };
         let control = self
             .control
             .lock()
             .map_err(|_| failed(String::from("its channel was poisoned")))?;
         control
-            .set_read_timeout(Some(START_TIMEOUT))
+            .set_read_timeout(Some(wait))
             .map_err(|e| failed(format!("cannot bound its start: {e}")))?;
         let said = read_frame(&control).map_err(|e| failed(format!("didn't start: {e}")))?;
         control
@@ -1661,6 +1666,37 @@ mod tests {
     use std::time::Instant;
 
     use super::*;
+
+    /// An authority that says nothing is given up on at its wait, as
+    /// not started; one that starts is waited on without a bound after
+    /// (#1226). Milliseconds stand for its minute.
+    #[test]
+    fn a_quiet_authority_is_given_up_on_at_its_wait() {
+        assert_eq!(START_TIMEOUT, Duration::from_secs(60));
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let authority = Authority::over(ours);
+        // Quiet for 3 s, then it starts: a wait ignored fails, never hangs.
+        let starting = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(3));
+            write_frame(&theirs, b"").unwrap();
+            theirs
+        });
+        let started = Instant::now();
+        let quiet = authority
+            .started_within(Duration::from_millis(300))
+            .unwrap_err();
+        assert!(quiet.to_string().contains("didn't start"), "{quiet}");
+        assert!(started.elapsed() >= Duration::from_millis(300));
+        assert!(started.elapsed() < Duration::from_secs(3), "at its wait");
+        let _theirs = starting.join().unwrap();
+        authority
+            .started_within(Duration::from_millis(300))
+            .unwrap();
+        assert_eq!(
+            authority.control.lock().unwrap().read_timeout().unwrap(),
+            None
+        );
+    }
 
     /// The broker waits for the authority's word: an empty frame is
     /// started, any other is why not, and an authority gone said nothing.

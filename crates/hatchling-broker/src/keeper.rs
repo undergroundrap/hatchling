@@ -225,6 +225,8 @@ pub struct Keeper {
     /// does. The egress authority's keeper has no child: the broker
     /// started it.
     _child: Option<Child>,
+    /// How long it waits for each answer, and for a check's.
+    waits: (Duration, Duration),
 }
 
 /// How long the broker waits for each of the keeper's answers once it
@@ -632,6 +634,7 @@ impl Keeper {
             stream: Mutex::new(stream),
             lost: AtomicBool::new(false),
             _child: None,
+            waits: (bound, CHECK_TIMEOUT),
         })
     }
 
@@ -793,9 +796,9 @@ impl Keeper {
                 }
                 let bound =
                     |timeout: Duration| stream.set_read_timeout(Some(timeout)).map_err(keeper_gone);
-                bound(CHECK_TIMEOUT)?;
+                bound(self.waits.1)?;
                 let reply = receive(stream)?;
-                bound(ANSWER_TIMEOUT)?;
+                bound(self.waits.0)?;
                 Ok(reply)
             }
             refused @ Reply::Refused { .. } => Ok(refused),
@@ -3336,6 +3339,55 @@ mod tests {
             drop(keeper);
             stand_in.join().unwrap();
         }
+    }
+
+    /// A check the keeper doesn't answer within its wait fails, and the
+    /// keeper is lost; one it answers puts each answer back on its own
+    /// wait (#1226). Milliseconds stand for its 2 minutes.
+    #[test]
+    fn a_check_the_keeper_doesnt_answer_in_time_fails() {
+        assert_eq!(CHECK_TIMEOUT, Duration::from_secs(120));
+        let (ours, _theirs) = UnixStream::pair().unwrap();
+        assert_eq!(
+            Keeper::over(ours).unwrap().waits,
+            (ANSWER_TIMEOUT, CHECK_TIMEOUT)
+        );
+        let keeper_answering = |check: Option<&'static str>| {
+            let (ours, theirs) = UnixStream::pair().unwrap();
+            theirs
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            let mut keeper = Keeper::bounded(ours, Duration::from_secs(10)).unwrap();
+            keeper.waits.1 = Duration::from_millis(300);
+            let stand_in = std::thread::spawn(move || {
+                read_frame(&theirs).unwrap();
+                write_frame(&theirs, br#"{"reply":"ready"}"#).unwrap();
+                read_frame(&theirs).unwrap();
+                if let Some(reply) = check {
+                    write_frame(&theirs, reply.as_bytes()).unwrap();
+                } else {
+                    std::thread::sleep(Duration::from_secs(5));
+                }
+            });
+            (keeper, stand_in)
+        };
+        let (keeper, stand_in) = keeper_answering(None);
+        let started = std::time::Instant::now();
+        assert!(keeper.contains(CheckFor::Web, None, b"text").is_err());
+        assert!(started.elapsed() >= Duration::from_millis(300));
+        assert!(started.elapsed() < Duration::from_secs(4), "at its wait");
+        assert!(keeper.exchange(|_| Ok(())).is_err(), "lost");
+        stand_in.join().unwrap();
+        let (keeper, stand_in) = keeper_answering(Some(r#"{"reply":"contains","found":false}"#));
+        assert!(!keeper.contains(CheckFor::Web, None, b"text").unwrap());
+        assert_eq!(
+            keeper
+                .exchange(|stream| Ok(stream.read_timeout()))
+                .unwrap()
+                .unwrap(),
+            Some(Duration::from_secs(10))
+        );
+        stand_in.join().unwrap();
     }
 
     /// A keeper that stops reading a text is lost, in time: the broker
