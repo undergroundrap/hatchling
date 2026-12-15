@@ -739,13 +739,12 @@ fn a_hung_harness_leaves_nothing_behind() -> Result<(), String> {
         "{out}\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    // The test's own deployment is the test's to remove; everything else
-    // a run makes there begins `hatchling-`.
+    // The case removes its own deployment as it returns, so whatever is
+    // left there, by any name, the run left.
     let left: Vec<String> = std::fs::read_dir(&*tmp)
         .map_err(|e| e.to_string())?
         .filter_map(Result::ok)
-        .filter_map(|entry| entry.file_name().into_string().ok())
-        .filter(|name| name.starts_with("hatchling-") && !name.starts_with("hatchling-cell-test-"))
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
         .collect();
     assert!(left.is_empty(), "a hung harness's run left {left:?}");
     common::cgroup_lifecycle_cases("harness", &[case])
