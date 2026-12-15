@@ -2586,6 +2586,15 @@ mod tests {
         assert!(!Keeps::began(&sealed, "run-unnoted", "said", 0));
         let kept = SealedConversation::new(ConversationStore::of(&config, &key).unwrap(), &hub);
         assert!(Keeps::began(&kept, "run-noted", "said", 0));
+        // What waited that can't be held at start: what's kept for that
+        // store is left as it is, and that's no error later.
+        let unopened_store = ConversationStore::of(&unopened, &key).unwrap();
+        assert!(unopened_store.hold_waited().is_err());
+        assert_eq!(unopened_store.keep_waiting(&hub), Ok(false));
+        WAITING_HELD_FAILED
+            .lock()
+            .unwrap()
+            .retain(|root| *root != unopened.scheduler.conversation);
         // A session's further messages are told apart as noted or not.
         let mut noting = crate::in_flight::Noting::new(
             ConversationStore::of(&unopened, &key).unwrap(),
