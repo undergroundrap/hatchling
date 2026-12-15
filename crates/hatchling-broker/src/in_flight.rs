@@ -22,6 +22,10 @@
 //!
 //! The note is sealed in the conversation store, under the vault's key. No
 //! session op reaches it.
+//!
+//! The owner's messages waiting their turn are kept beside it, as
+//! [`Waited`] (#1193): when Hatchling is back they're shown as not
+//! answered, and nothing is run again by itself.
 
 use hatchling_core::run_record::{Effect, JobState, MAX_TEXT_BYTES, RunRecord, WITHHELD};
 use hatchling_core::{ActivityEvent, SubagentEvent};
@@ -177,6 +181,100 @@ impl Interrupted {
             kind: SubagentEvent::RunInterrupted { lost: self.lost },
         }
     }
+}
+
+/// The owner's messages that waited their turn, kept while they wait and
+/// held once Hatchling is back (#1193).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Waited {
+    /// The messages kept, the oldest first, within [`MAX_SAID_BYTES`].
+    pub said: Vec<String>,
+    /// How many more waited, past what's kept.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub unkept: u32,
+}
+
+impl Waited {
+    /// `messages`, kept within [`MAX_SAID_BYTES`]: one past it is cut, and
+    /// those after it are counted.
+    #[must_use]
+    pub fn of(messages: &[String]) -> Self {
+        let mut left = MAX_SAID_BYTES;
+        let mut said = Vec::new();
+        for message in messages {
+            let mut kept = message.clone();
+            cut_written(&mut kept, left);
+            if kept.len() < message.len() && kept.is_empty() {
+                break;
+            }
+            left = left.saturating_sub(written(&kept));
+            said.push(kept);
+        }
+        let unkept = u32::try_from(messages.len().saturating_sub(said.len())).unwrap_or(u32::MAX);
+        Self { said, unkept }
+    }
+
+    /// `self`, then `later`, kept as [`Waited::of`] keeps them.
+    #[must_use]
+    pub fn then(self, later: Self) -> Self {
+        let unkept = self.unkept.saturating_add(later.unkept);
+        let mut both = Self::of(&[self.said, later.said].concat());
+        both.unkept = both.unkept.saturating_add(unkept);
+        both
+    }
+
+    /// How many waited, kept or not.
+    #[must_use]
+    pub fn count(&self) -> u64 {
+        u64::try_from(self.said.len())
+            .unwrap_or(u64::MAX)
+            .saturating_add(u64::from(self.unkept))
+    }
+}
+
+#[cfg(test)]
+mod waited_tests {
+    use super::{MAX_SAID_BYTES, Waited, written};
+
+    /// What waited is kept within its bound: one past it is cut, the rest
+    /// counted; held twice, both are, the later after.
+    #[test]
+    fn what_waited_is_kept_within_its_bound() {
+        let half = "x".repeat(MAX_SAID_BYTES / 2);
+        let three = [half.clone(), half.clone(), String::from("last")];
+        let waited = Waited::of(&three);
+        assert_eq!(waited.said.len(), 2);
+        assert_eq!(waited.said.first(), Some(&half));
+        assert!(
+            waited
+                .said
+                .get(1)
+                .is_some_and(|cut| cut.len() < half.len() && !cut.is_empty())
+        );
+        assert!(waited.said.iter().map(|said| written(said)).sum::<usize>() <= MAX_SAID_BYTES);
+        assert_eq!((waited.unkept, waited.count()), (1, 3));
+        let small = Waited::of(&[String::from("a"), String::new()]);
+        assert_eq!(
+            (small.said.len(), small.unkept),
+            (2, 0),
+            "an empty message is kept"
+        );
+        let both = Waited::of(&[String::from("a")]).then(Waited::of(&[String::from("b")]));
+        assert_eq!(both.said, ["a", "b"]);
+        let over = waited.then(Waited::of(&[String::from("b")]));
+        assert_eq!((over.said.len(), over.unkept), (2, 2));
+        assert_eq!(Waited::of(&[]).count(), 0);
+    }
+}
+
+/// Whether `count` is none, for a count left out when it is.
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes a reference"
+)]
+const fn is_zero(count: &u32) -> bool {
+    *count == 0
 }
 
 /// The bytes `text` takes as the note writes it, quotes and escapes and

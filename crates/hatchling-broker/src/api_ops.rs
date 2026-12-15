@@ -969,6 +969,13 @@ impl<'a> Ops<'a> {
         };
         match hub.inject(message) {
             IngressEvent::Queued => {
+                // Kept sealed while it waits (#1193): a stop before a run
+                // takes it shows it as not answered.
+                if let Some(store) = ConversationStore::of(self.config, self.key) {
+                    if let Err(error) = store.keep_waiting(hub) {
+                        tracing::warn!(%error, "a message waiting its turn can't be kept");
+                    }
+                }
                 self.bus.push(
                     Timestamp::now().to_string(),
                     UiEventBody::ChatMessage(ChatMessage {
@@ -4889,6 +4896,41 @@ mod tests {
         config.scheduler.conversation = dir.0.join("conversation");
         assert_eq!(start(&config, Some(&started)), (5, Some(started.clone())));
         assert_eq!(start(&config, Some(&waiting)), (6, None));
+    }
+
+    /// A message sent is kept sealed while it waits its turn (#1193): held
+    /// as what waited, were Hatchling to stop now.
+    #[test]
+    fn a_message_sent_is_kept_while_it_waits() {
+        let scratch = scratch("api-send-waits");
+        let mut config = owner_config(Some("/srv/hatchling/schedules"));
+        config.goals.grants = Vec::new();
+        config.scheduler.conversation = scratch.0.join("conversation");
+        let key = MasterKey::generate().unwrap();
+        let skills = Skills::load(&SkillConfig::disabled()).unwrap();
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let ops = Ops::new(
+            &config,
+            &key,
+            &skills,
+            Some(&hub),
+            Arc::new(Bus::starting_at(1)),
+        );
+        let mut replies = Replies::default();
+        let (accepted, _) = ops.handle(
+            &caller(&[local_send()]),
+            &send("sort my notes"),
+            &mut replies,
+        );
+        assert!(
+            matches!(accepted, UiActionResult::MessageAccepted { .. }),
+            "{accepted:?}"
+        );
+        let store = ConversationStore::of(&config, &key).unwrap();
+        assert_eq!(
+            store.hold_waited().unwrap().map(|waited| waited.said),
+            Some(vec![String::from("sort my notes")])
+        );
     }
 
     /// WO-026: with a store, what was kept is removed before the hub moves

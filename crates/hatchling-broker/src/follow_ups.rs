@@ -163,6 +163,19 @@ pub fn more(cell: &str) -> Vec<String> {
     shared().more(cell)
 }
 
+/// Lets go of `messages`, given to `cell`'s run and since noted (#1193):
+/// the hub they waited in, if `cell`'s is a chat run in flight.
+#[must_use]
+pub fn settle(cell: &str, messages: &[String]) -> Option<LocalHub> {
+    let hub = shared()
+        .flights
+        .iter()
+        .find(|flight| flight.cell == cell)
+        .map(|flight| flight.hub.clone())?;
+    hub.settle(messages);
+    Some(hub)
+}
+
 /// [`FollowUps::open_for`], of the broker's own.
 #[must_use]
 pub fn open_for(cell: &str) -> Option<bool> {
@@ -293,6 +306,24 @@ mod tests {
         assert!(flights.more("cell-a").is_empty(), "the run has ended");
         assert_eq!(hub.queued(), 1, "it waits for a run of its own");
         assert!(flights.ended("cell-a").is_empty(), "handed over once");
+    }
+
+    /// What a run is given waits until the session that noted it settles
+    /// it (#1193): only for the chat run's own cell.
+    #[test]
+    fn what_a_run_is_given_waits_until_its_settled() {
+        let hub = hub();
+        began("cell-settle", &hub, 0);
+        send(&hub, "one");
+        send(&hub, "two");
+        let given = more("cell-settle");
+        assert_eq!(given, ["one", "two"]);
+        assert_eq!(hub.waiting(), ["one", "two"], "given, not yet noted");
+        assert!(settle("cell-settle-other", &given).is_none());
+        assert_eq!(hub.waiting().len(), 2);
+        assert!(settle("cell-settle", &given).is_some_and(|held| held.is(&hub)));
+        assert!(hub.waiting().is_empty());
+        let _ = ended("cell-settle");
     }
 
     /// Only the run the chat named is given anything: another cell gets

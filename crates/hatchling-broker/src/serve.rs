@@ -1308,6 +1308,18 @@ fn serve_session(
                     if let Some(noting) = &mut noting {
                         noting.given(&messages);
                     }
+                    // Noted, they no longer wait (#1193).
+                    if let Some(hub) = crate::follow_ups::settle(cell_id.as_str(), &messages)
+                        .filter(|_| !messages.is_empty())
+                    {
+                        if let Some(store) =
+                            crate::conversation_store::ConversationStore::of(config, key)
+                        {
+                            if let Err(error) = store.keep_waiting(&hub) {
+                                tracing::warn!(%error, "the messages waiting their turn can't be kept");
+                            }
+                        }
+                    }
                     trail.joined(messages.len());
                     SessionResponse::Chat(hatchling_core::ChatResult::More { messages })
                 }
@@ -3194,6 +3206,69 @@ mod gate_scope_tests {
             let _ = std::fs::remove_dir_all(&root);
             assert_eq!(answers, [own, other], "{name}");
         }
+    }
+
+    /// What the chat's run is given is let go once its session has noted
+    /// it, and what still waits is kept: nothing (#1193).
+    #[test]
+    fn what_the_chats_run_is_given_no_longer_waits() {
+        let cell = "run-00000000000000000000000000001193";
+        let waiting = LocalHub::new(OutputGate::disabled());
+        let root = std::env::temp_dir().join(format!(
+            "hatchling-serve-more-settled-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let mut config = chat_run_config(&root);
+        config.scheduler.conversation = root.join("conversation");
+        let key = MasterKey::generate().unwrap();
+        let (agent, broker) = UnixStream::pair().unwrap();
+        agent
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let creds = peer_credentials(&broker).unwrap();
+        let cell_id: CellId = cell.parse().unwrap();
+        let skills = Skills::default();
+        crate::follow_ups::began(cell, &waiting, 0);
+        let _ = waiting.inject(Message {
+            sender: SenderId(String::from("owner")),
+            channel: ChannelId::local(),
+            text: String::from("and make it blue"),
+        });
+        let store = crate::conversation_store::ConversationStore::of(&config, &key).unwrap();
+        store.keep_waiting(&waiting).unwrap();
+        let given = std::thread::scope(|scope| {
+            let served = scope.spawn(|| {
+                serve_session(
+                    &broker,
+                    &config,
+                    &key,
+                    &skills,
+                    &cell_id,
+                    true,
+                    creds,
+                    None,
+                    None,
+                    &HeldHit::default(),
+                    None,
+                    SkillReach::WithHarnesses,
+                )
+            });
+            let given = ask_more(&agent);
+            drop(agent);
+            served.join().unwrap().unwrap();
+            given
+        });
+        let _ = crate::follow_ups::ended(cell);
+        let noted = store.in_flight().unwrap().map(|note| note.given);
+        let held = store.hold_waited().unwrap();
+        let _ = crate::run_record::take(cell);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(given, ["and make it blue"]);
+        assert_eq!(noted, Some(given));
+        assert!(waiting.waiting().is_empty());
+        assert_eq!(held, None, "nothing waits");
     }
 
     /// #794: a further message the owner pastes while the chat's run is in

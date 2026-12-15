@@ -20,6 +20,11 @@
 //! queued message carries the number it was sent in, so a message sent
 //! before the owner started a new conversation is never taken as part of
 //! it.
+//!
+//! The queue lives in memory, so the broker keeps a sealed copy of what
+//! waits (#1193): [`LocalHub::waiting`] says it. A message the chat takes
+//! is held in hand until the broker has noted it elsewhere and settles it
+//! ([`LocalHub::settle`]): a copy kept between the two still has it.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -88,6 +93,9 @@ pub struct SinkId(u64);
 struct HubState {
     /// Each queued message, with the conversation it was sent in.
     inbound: VecDeque<(Message, u64)>,
+    /// What was taken off the queue to answer and isn't yet settled, the
+    /// oldest first: still waiting, as far as a copy kept can tell.
+    in_hand: VecDeque<String>,
     conversation: u64,
     /// What the owner started the conversation for, when they said.
     started_for: Option<String>,
@@ -109,6 +117,17 @@ struct HubState {
     fallback: Option<Sink>,
     attached: u64,
     arrivals: usize,
+}
+
+impl HubState {
+    /// Holds `text`, taken off the queue, until it's settled. No more than
+    /// the queue holds are: past it the oldest goes, as one never settled.
+    fn hold(&mut self, text: &str) {
+        if self.in_hand.len() >= MAX_QUEUED_MESSAGES {
+            self.in_hand.pop_front();
+        }
+        self.in_hand.push_back(text.to_owned());
+    }
 }
 
 /// The hub's state and the gate every reply passes.
@@ -183,22 +202,29 @@ impl LocalHub {
         std::mem::take(&mut self.state().arrivals)
     }
 
-    /// Takes the oldest queued message, if any.
+    /// Takes the oldest queued message, if any, for good: a session's
+    /// local channel receives it.
     #[must_use]
     pub fn take(&self) -> Option<Message> {
-        self.take_in_conversation().map(|(msg, _)| msg)
+        self.state().inbound.pop_front().map(|(msg, _)| msg)
     }
 
     /// Takes the oldest queued message, if any, with the number of the
-    /// conversation it was sent in.
+    /// conversation it was sent in: held in hand until
+    /// [`settled`](Self::settle).
     #[must_use]
     pub fn take_in_conversation(&self) -> Option<(Message, u64)> {
-        self.state().inbound.pop_front()
+        let mut state = self.state();
+        let taken = state.inbound.pop_front()?;
+        state.hold(&taken.0.text);
+        drop(state);
+        Some(taken)
     }
 
     /// Takes the oldest queued message if `wanted` says so of it and of
-    /// the number of the conversation it was sent in. One that isn't
-    /// wanted stays where it is, first in the queue.
+    /// the number of the conversation it was sent in, held in hand as
+    /// [`take_in_conversation`](Self::take_in_conversation) holds it. One
+    /// that isn't wanted stays where it is, first in the queue.
     #[must_use]
     pub fn take_if(&self, wanted: impl FnOnce(&Message, u64) -> bool) -> Option<Message> {
         let mut state = self.state();
@@ -206,7 +232,40 @@ impl LocalHub {
         if !wanted(message, *sent_in) {
             return None;
         }
-        state.inbound.pop_front().map(|(message, _)| message)
+        let (message, _) = state.inbound.pop_front()?;
+        state.hold(&message.text);
+        drop(state);
+        Some(message)
+    }
+
+    /// Lets go of `texts`, taken off the queue and since noted elsewhere,
+    /// or answered: each the oldest held with its text. Text held twice
+    /// is the same either way.
+    pub fn settle(&self, texts: &[String]) {
+        let mut state = self.state();
+        for text in texts {
+            if let Some(at) = state.in_hand.iter().position(|held| held == text) {
+                state.in_hand.remove(at);
+            }
+        }
+    }
+
+    /// What waits to be answered, the oldest first: what's in hand, then
+    /// what's queued.
+    #[must_use]
+    pub fn waiting(&self) -> Vec<String> {
+        let state = self.state();
+        state
+            .in_hand
+            .iter()
+            .cloned()
+            .chain(
+                state
+                    .inbound
+                    .iter()
+                    .map(|(message, _)| message.text.clone()),
+            )
+            .collect()
     }
 
     /// The number of the conversation now: messages queued from here on
@@ -621,6 +680,74 @@ mod tests {
         assert_eq!(hub.inject(msg("now")), IngressEvent::Queued);
         assert_eq!(hub.take().map(|m| m.text), Some(String::from("now")));
         assert_eq!(hub.conversation(), 2);
+    }
+
+    /// What waits is what's queued and what was taken to answer and isn't
+    /// settled, the oldest first (#1193): a message taken for good, by a
+    /// session's channel, isn't held.
+    #[test]
+    fn what_waits_is_held_until_its_settled() {
+        let hub = LocalHub::new(OutputGate::disabled());
+        let texts = |words: &[&str]| {
+            words
+                .iter()
+                .map(|word| (*word).to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert!(hub.waiting().is_empty());
+        for said in ["one", "two", "one", "three", "four"] {
+            assert_eq!(hub.inject(msg(said)), IngressEvent::Queued);
+        }
+        assert_eq!(
+            hub.waiting(),
+            texts(&["one", "two", "one", "three", "four"])
+        );
+        assert_eq!(
+            hub.take_in_conversation().map(|(m, _)| m.text),
+            Some(String::from("one"))
+        );
+        assert_eq!(
+            hub.take_if(|_, _| true).map(|m| m.text),
+            Some(String::from("two"))
+        );
+        assert!(
+            hub.take_if(|_, _| false).is_none(),
+            "one not wanted isn't taken"
+        );
+        assert_eq!(
+            hub.waiting(),
+            texts(&["one", "two", "one", "three", "four"]),
+            "taken, not settled"
+        );
+        hub.settle(&texts(&["two", "absent"]));
+        assert_eq!(hub.waiting(), texts(&["one", "one", "three", "four"]));
+        assert_eq!(
+            hub.take_in_conversation().map(|(m, _)| m.text),
+            Some(String::from("one"))
+        );
+        hub.settle(&texts(&["one"]));
+        assert_eq!(
+            hub.waiting(),
+            texts(&["one", "three", "four"]),
+            "one held of two alike"
+        );
+        hub.settle(&texts(&["one", "one"]));
+        assert_eq!(hub.waiting(), texts(&["three", "four"]));
+        assert_eq!(hub.take().map(|m| m.text), Some(String::from("three")));
+        assert_eq!(hub.waiting(), texts(&["four"]), "taken for good");
+    }
+
+    /// No more are held in hand than the queue holds: the oldest goes.
+    #[test]
+    fn what_is_held_in_hand_is_bounded() {
+        let hub = LocalHub::new(OutputGate::disabled());
+        for at in 0..=MAX_QUEUED_MESSAGES {
+            assert_eq!(hub.inject(msg(&at.to_string())), IngressEvent::Queued);
+            assert!(hub.take_in_conversation().is_some());
+        }
+        let waiting = hub.waiting();
+        assert_eq!(waiting.len(), MAX_QUEUED_MESSAGES);
+        assert_eq!(waiting.first().map(String::as_str), Some("1"));
     }
 
     /// What a conversation was started for is kept with it, in memory,
