@@ -722,6 +722,10 @@ pub struct Spawner {
     /// Kept so the spawner isn't left a zombie; it leaves when the
     /// broker does.
     _child: Option<Child>,
+    /// The spawner this broker started, watched (#1239).
+    ///
+    /// None for one a test plays.
+    watch: Option<Arc<hatchling_sys::ChildWatch>>,
 }
 
 /// The broker's spawner, once started.
@@ -745,9 +749,48 @@ pub fn start(keeper: UnixStream) -> Result<(), Error> {
     let program = std::env::current_exe().map_err(|e| Error::Spawner {
         reason: format!("cannot locate the broker binary: {e}"),
     })?;
-    let spawner = Spawner::start_with(Command::new(program), Some(&keeper))?;
+    start_as(Command::new(program), Some(keeper))
+}
+
+/// [`start`], with the spawner `program`.
+///
+/// Started, made the broker's, and watched: the broker ends once it has
+/// (#1239).
+fn start_as(program: Command, keeper: Option<UnixStream>) -> Result<(), Error> {
+    let spawner = Spawner::start_with(program, keeper.as_ref())?;
     drop(keeper);
-    install(spawner)
+    install(spawner)?;
+    exit_when_it_ends();
+    Ok(())
+}
+
+/// The broker's exit status once its spawner has ended (#1239).
+///
+/// A software failure, so the service manager starts it again.
+pub const ENDED_EXIT: i32 = 70;
+
+/// Whether the broker's spawner has ended (#1239).
+///
+/// No cell starts again until the broker does.
+#[must_use]
+pub fn ended() -> bool {
+    spawner().is_some_and(Spawner::ended)
+}
+
+/// Ends the broker once its spawner has ended (#1239).
+///
+/// With [`ENDED_EXIT`], from a thread of its own: no cell could start
+/// again, and starting again brings the spawner back, and makes each run
+/// it cut off a receipt (WO-044).
+fn exit_when_it_ends() {
+    if let Some(spawner) = spawner() {
+        spawner.when_ended(|| {
+            tracing::error!(
+                "the spawner ended, so no cell can start: Hatchling is ending, to be started again"
+            );
+            hatchling_sys::exit_child(ENDED_EXIT)
+        });
+    }
 }
 
 /// Makes `spawner` the one this broker starts its cells through: once, as
@@ -794,11 +837,34 @@ impl Spawner {
             .spawn()
             .map_err(|e| failed(format!("cannot start: {e}")))?;
         drop(theirs);
+        let watch = hatchling_sys::watch_child(child.id())
+            .map_err(|e| failed(format!("cannot watch it: {e}")))?;
         Ok(Self {
             vaults: keeper.is_some(),
             _child: Some(child),
+            watch: Some(Arc::new(watch)),
             ..Self::over(ours)
         })
+    }
+
+    /// Whether this spawner has ended (#1239): never, for one a test plays.
+    #[must_use]
+    pub fn ended(&self) -> bool {
+        self.watch
+            .as_deref()
+            .is_some_and(hatchling_sys::ChildWatch::ended)
+    }
+
+    /// Runs `then` once this spawner has ended (#1239).
+    ///
+    /// From a thread of its own; never, for one a test plays.
+    pub fn when_ended(&self, then: impl FnOnce() + Send + 'static) {
+        if let Some(watch) = self.watch.clone() {
+            std::thread::spawn(move || {
+                watch.wait_ended();
+                then();
+            });
+        }
     }
 
     /// Whether it hands cells' vault channels to the keeper (WO-031): only
@@ -837,6 +903,7 @@ impl Spawner {
             vaults: false,
             lost: AtomicBool::new(false),
             _child: None,
+            watch: None,
         }
     }
 
@@ -3310,6 +3377,63 @@ pub(crate) mod tests {
             let (spawner, _asked) = answering(reply);
             assert!(spawner.room_inbox_remove("0001-a").is_err());
         }
+    }
+
+    /// A spawner that ends is seen to, and what waits on its end runs (#1239).
+    ///
+    /// One a test plays never ends.
+    #[test]
+    fn a_spawner_that_ends_is_seen_to() {
+        // `sleep spawner` refuses its argument: a spawner that ends at once.
+        let spawner = Spawner::start_with(Command::new("sleep"), None).unwrap();
+        let (told, ended) = std::sync::mpsc::channel();
+        spawner.when_ended(move || {
+            let _ = told.send(());
+        });
+        ended
+            .recv_timeout(Duration::from_secs(10))
+            .expect("its end is told");
+        assert!(spawner.ended());
+        let (control, _theirs) = UnixStream::pair().unwrap();
+        let played = Spawner::over(control);
+        assert!(!played.ended());
+        let (told, never) = std::sync::mpsc::channel();
+        played.when_ended(move || {
+            let _ = told.send(());
+        });
+        assert!(
+            never.recv_timeout(Duration::from_millis(200)).is_err(),
+            "a played spawner's end is never told"
+        );
+    }
+
+    /// A broker whose spawner ends ends too (#1239).
+    ///
+    /// With [`ENDED_EXIT`], so the service manager starts it again. In a
+    /// process of its own: this test's binary again, as the broker.
+    #[test]
+    fn the_broker_ends_once_its_spawner_has() {
+        const AS_BROKER: &str = "HATCHLING_TEST_SPAWNER_ENDS";
+        if std::env::var_os(AS_BROKER).is_some() {
+            // `sleep spawner` ends at once; past a bound, this broker
+            // didn't end with it.
+            start_as(Command::new("sleep"), None).unwrap();
+            std::thread::sleep(Duration::from_secs(30));
+            hatchling_sys::exit_child(1);
+        }
+        let started = Instant::now();
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "spawner::tests::the_broker_ends_once_its_spawner_has",
+                "--nocapture",
+            ])
+            .env(AS_BROKER, "1")
+            .stdout(Stdio::null())
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(ENDED_EXIT));
+        assert!(started.elapsed() < Duration::from_secs(20));
     }
 
     /// The Room's skills are asked as one request each, and answered as

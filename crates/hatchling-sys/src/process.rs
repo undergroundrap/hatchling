@@ -684,6 +684,67 @@ impl ParentWatch {
     }
 }
 
+/// A watch on a process this one started (#1239).
+///
+/// A pidfd on it, taken while it's this process's child, so a pid reused
+/// once it's gone can't pass for it. It reads as ended once the child
+/// has, reaped or not.
+#[derive(Debug)]
+pub struct ChildWatch(OwnedFd);
+
+/// Takes a watch on `child`, a process this one started and hasn't reaped.
+///
+/// # Errors
+///
+/// Returns [`Error::Process`] if `child` is no pid, or no pidfd can be
+/// opened on it.
+pub fn watch_child(child: u32) -> Result<ChildWatch, Error> {
+    let raw = i32::try_from(child)
+        .ok()
+        .and_then(Pid::from_raw)
+        .ok_or_else(|| Error::Process {
+            operation: "watch a child",
+            source: io::Error::new(io::ErrorKind::InvalidInput, "it isn't a pid"),
+        })?;
+    let pidfd =
+        rustix::process::pidfd_open(raw, PidfdFlags::empty()).map_err(|source| Error::Process {
+            operation: "pidfd_open",
+            source: io::Error::from_raw_os_error(source.raw_os_error()),
+        })?;
+    Ok(ChildWatch(pidfd))
+}
+
+impl ChildWatch {
+    /// Whether the child has ended, asked without waiting.
+    #[must_use]
+    pub fn ended(&self) -> bool {
+        self.ready(0)
+    }
+
+    /// Returns once the child has ended.
+    pub fn wait_ended(&self) {
+        while !self.ready(-1) {}
+    }
+
+    /// Whether the pidfd reads within `timeout` milliseconds.
+    ///
+    /// `-1` waits as long as it takes. One that can't be asked is taken as
+    /// ended: what waits on it goes on as though it had.
+    fn ready(&self, timeout: i32) -> bool {
+        let mut fds = [rustix::event::PollFd::new(
+            &self.0,
+            rustix::event::PollFlags::IN,
+        )];
+        loop {
+            match rustix::event::poll(&mut fds, timeout) {
+                Ok(0) => return false,
+                Err(rustix::io::Errno::INTR) => {}
+                _ => return true,
+            }
+        }
+    }
+}
+
 /// Arranges for the kernel to deliver `SIGKILL` to the caller when its
 /// parent thread dies, and verifies the parent is still alive via pidfd.
 ///
@@ -2688,6 +2749,36 @@ mod tests {
         assert!(!alive_by(|| false, || Ok(String::from("7 (a) S 1"))));
         assert!(alive_by(|| true, || Ok(String::from("7 (a) S 1"))));
         assert!(!alive_by(|| true, || Ok(String::from("7 (a) Z 1"))));
+    }
+
+    /// A watched child reads as running until it ends, and as ended once it
+    /// has, reaped or not (#1239).
+    #[test]
+    fn a_watched_child_is_seen_to_end() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("0.3")
+            .spawn()
+            .unwrap();
+        let watch = std::sync::Arc::new(watch_child(child.id()).unwrap());
+        assert!(!watch.ended(), "it runs");
+        let started = Instant::now();
+        let (told, ended) = std::sync::mpsc::channel();
+        let waiting = std::sync::Arc::clone(&watch);
+        std::thread::spawn(move || {
+            waiting.wait_ended();
+            let _ = told.send(());
+        });
+        ended
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the wait ends as the child does");
+        assert!(
+            started.elapsed() >= Duration::from_millis(200),
+            "it waited for the child"
+        );
+        assert!(watch.ended());
+        child.wait().unwrap();
+        assert!(watch.ended(), "reaped, it's still ended");
+        assert!(watch_child(0).is_err(), "no pid");
     }
 
     #[test]
