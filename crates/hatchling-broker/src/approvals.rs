@@ -39,7 +39,8 @@
 //!   requests to the owner ([`Approvals::take_closed`]): the owner is never
 //!   left looking at a request nothing can be decided on.
 //! - **A denial sticks.** Its fingerprint (the effect, without request ids,
-//!   timestamps or a rationale) is refused for the broker's life, however
+//!   timestamps or a rationale) is refused while the broker runs, the
+//!   newest [`MAX_DENIED`] of them, however
 //!   it's worded and from whichever cell, and the task it denied waits out
 //!   [`DENIAL_COOLDOWN_SECS`] before asking again. Other tasks don't: one
 //!   that's denied can't keep the owner's own from asking. A request made
@@ -74,6 +75,9 @@ pub const DENIAL_COOLDOWN_SECS: i64 = 10 * 60;
 /// Most decided requests kept, to answer a late decision with what
 /// became of them.
 pub const MAX_KEPT: usize = 256;
+/// Most denied effects remembered while the broker runs: past it, the
+/// oldest is forgotten, and asked about again.
+pub const MAX_DENIED: usize = 4096;
 /// Every request id starts with this.
 pub const REQUEST_PREFIX: &str = "approval-";
 
@@ -238,12 +242,55 @@ struct Ledger<A> {
     requests: BTreeMap<String, Request<A>>,
     /// Decided requests, oldest first, for pruning.
     decided: VecDeque<String>,
-    denied: BTreeSet<String>,
+    denied: Denied,
     /// Until when each task denied is paused.
     paused: BTreeMap<String, i64>,
     made: VecDeque<i64>,
     /// Requests that stopped waiting without a decision, not yet told.
     closed: Vec<Closed>,
+}
+
+/// The effects the owner denied, by digest, the newest [`MAX_DENIED`].
+#[derive(Debug)]
+struct Denied {
+    digests: BTreeSet<String>,
+    /// The same digests, oldest first, for forgetting.
+    order: VecDeque<String>,
+}
+
+impl Denied {
+    const fn new() -> Self {
+        Self {
+            digests: BTreeSet::new(),
+            order: VecDeque::new(),
+        }
+    }
+
+    fn contains(&self, digest: &str) -> bool {
+        self.digests.contains(digest)
+    }
+
+    /// Denies `digest`, forgetting the oldest past [`MAX_DENIED`].
+    fn insert(&mut self, digest: String) {
+        if self.digests.contains(&digest) {
+            return;
+        }
+        self.digests.insert(digest.clone());
+        self.order.push_back(digest);
+        // One bounded drain, never a loop on the length.
+        let over = self.order.len().saturating_sub(MAX_DENIED);
+        for oldest in self.order.drain(..over) {
+            self.digests.remove(&oldest);
+        }
+    }
+}
+
+impl Extend<String> for Denied {
+    fn extend<I: IntoIterator<Item = String>>(&mut self, digests: I) {
+        for digest in digests {
+            self.insert(digest);
+        }
+    }
 }
 
 impl<A: Clone> Default for Approvals<A> {
@@ -260,7 +307,7 @@ impl<A: Clone> Approvals<A> {
             inner: Mutex::new(Ledger {
                 requests: BTreeMap::new(),
                 decided: VecDeque::new(),
-                denied: BTreeSet::new(),
+                denied: Denied::new(),
                 paused: BTreeMap::new(),
                 made: VecDeque::new(),
                 closed: Vec::new(),
@@ -1379,6 +1426,45 @@ mod tests {
         assert!(forgot_first, "the oldest decided is forgotten");
         assert!(kept_second, "a pending one isn't decided");
         assert_eq!(approvals.get(&second.id).unwrap().state, State::Pending);
+    }
+
+    /// #1214: the denials kept while the broker runs are bounded. Past the
+    /// bound the oldest is forgotten, a recent one still holds, and one
+    /// denied twice is kept once.
+    #[test]
+    fn denials_are_kept_to_a_bound_and_the_oldest_go_first() {
+        let ledger: Approvals<String> = Approvals::new();
+        let effect = |n: usize| json!({ "effect": n });
+        for n in 0..MAX_DENIED {
+            ledger.deny(&effect(n));
+        }
+        ledger.deny(&effect(0));
+        assert_eq!(ledger.ledger().denied.order.len(), MAX_DENIED);
+        assert!(
+            ledger.refuses(&effect(0)),
+            "nothing is forgotten at the bound"
+        );
+        ledger.deny(&effect(MAX_DENIED));
+        let (kept, ordered) = {
+            let inner = ledger.ledger();
+            (inner.denied.digests.len(), inner.denied.order.len())
+        };
+        assert_eq!((kept, ordered), (MAX_DENIED, MAX_DENIED));
+        assert!(!ledger.refuses(&effect(0)), "the oldest is forgotten");
+        assert!(ledger.refuses(&effect(1)));
+        assert!(ledger.refuses(&effect(MAX_DENIED)), "the newest holds");
+        // A denied card's effect and each of its items count the same way:
+        // three, so three more of the oldest go.
+        let (late, parts) = card(&["x", "y"], "t");
+        let asked = ledger.propose_items(late, &parts, 0).unwrap();
+        ledger
+            .decide(&asked.id, asked.revision, &asked.digest, Decision::Deny, 1)
+            .unwrap();
+        for pushed in 1..=3 {
+            assert!(!ledger.refuses(&effect(pushed)), "{pushed} pushed out");
+        }
+        assert!(ledger.refuses(&effect(4)));
+        assert!(parts.iter().all(|part| ledger.refuses(part)));
     }
 
     #[test]
