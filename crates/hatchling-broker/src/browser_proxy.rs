@@ -225,6 +225,12 @@ impl Sites {
     /// one is more than [`END_SLACK`] earlier: the same grant read again is
     /// the same end, and one timer.
     pub fn grant_until(&self, destination: &str, end: End) {
+        self.grant_until_checking(destination, end, END_CHECK);
+    }
+
+    /// [`Sites::grant_until`], its timer looking at the broker's clock
+    /// every `check`.
+    fn grant_until_checking(&self, destination: &str, end: End, check: Duration) {
         let mut held = self.held();
         if held.sealed {
             return;
@@ -247,7 +253,7 @@ impl Sites {
             .spawn(move || {
                 while !end.come() {
                     let left = end.monotonic.saturating_duration_since(Instant::now());
-                    std::thread::sleep(left.min(END_CHECK));
+                    std::thread::sleep(left.min(check));
                 }
                 if let Some(held) = sites.upgrade() {
                     Self(held).ended(&site, end);
@@ -731,9 +737,14 @@ fn answer(client: &TcpStream, status: u16, reason: &str) -> std::io::Result<()> 
 /// stalls past [`IDLE_TIMEOUT`] or passes [`MAX_TUNNEL_BYTES`]: what went
 /// up and what came down.
 fn splice(client: &TcpStream, site: &TcpStream, early: &[u8]) -> (u64, u64) {
+    splice_idle(client, site, early, IDLE_TIMEOUT)
+}
+
+/// [`splice`], a tunnel ending once it stalls past `idle`.
+fn splice_idle(client: &TcpStream, site: &TcpStream, early: &[u8], idle: Duration) -> (u64, u64) {
     let ready = [client, site].into_iter().try_for_each(|stream| {
-        stream.set_read_timeout(Some(IDLE_TIMEOUT))?;
-        stream.set_write_timeout(Some(IDLE_TIMEOUT))
+        stream.set_read_timeout(Some(idle))?;
+        stream.set_write_timeout(Some(idle))
     });
     let opened = ready.and_then(|()| {
         let mut to_client = client;
@@ -1304,6 +1315,35 @@ mod tests {
         drop(tunnel);
     }
 
+    /// A site's end by the broker's clock is seen within a check of its
+    /// coming, though the monotonic one is an hour off, as after the host
+    /// slept: it's revoked and its tunnel closed (WO-072). A check of
+    /// milliseconds stands for its minute.
+    #[test]
+    fn a_sites_end_by_the_brokers_clock_is_seen_within_a_check() {
+        assert_eq!(END_CHECK, Duration::from_secs(60));
+        let sites = Sites::default();
+        let (client, _browser) = pair();
+        let (site, _far) = pair();
+        sites.grant_until_checking(
+            "slept.test:443",
+            End {
+                monotonic: Instant::now() + Duration::from_secs(3_600),
+                wall: wall_now() + 1,
+            },
+            Duration::from_millis(100),
+        );
+        let tunnel = sites.opened("slept.test:443", &client, &site);
+        assert!(tunnel.is_some());
+        let until = Instant::now() + Duration::from_secs(10);
+        while !sites.granted().is_empty() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(sites.granted().is_empty(), "revoked within a check");
+        assert_eq!(sites.revoke("slept.test:443"), 0, "its tunnel closed");
+        drop(tunnel);
+    }
+
     #[test]
     fn a_sites_end_is_kept_until_it_is_granted_again() {
         assert!(
@@ -1644,11 +1684,17 @@ mod tests {
         // The splice: the 200, the early bytes first, then both ways.
         let (browser, client) = pair();
         let (proxy_side, site) = pair();
+        let watched = [client.try_clone().unwrap(), proxy_side.try_clone().unwrap()];
         let splicing = std::thread::spawn(move || splice(&client, &proxy_side, b"hello"));
         let mut browser_reads = browser.try_clone().unwrap();
         let mut head = [0u8; 39];
         browser_reads.read_exact(&mut head).unwrap();
         assert_eq!(&head, b"HTTP/1.1 200 Connection Established\r\n\r\n");
+        // Either side stalled for its idle time ends it (WO-072).
+        for side in &watched {
+            assert_eq!(side.read_timeout().unwrap(), Some(IDLE_TIMEOUT));
+            assert_eq!(side.write_timeout().unwrap(), Some(IDLE_TIMEOUT));
+        }
         let mut site_rw = site.try_clone().unwrap();
         let mut early = [0u8; 5];
         site_rw.read_exact(&mut early).unwrap();
@@ -1675,6 +1721,26 @@ mod tests {
         let _ = writer.write_all(b"more!");
         assert_eq!(copying.join().unwrap(), 10);
         assert_eq!(drained(&reader), b"0123456789");
+    }
+
+    /// A tunnel with nothing passing either way ends once it has stalled
+    /// for its idle time, not before (WO-072). Milliseconds stand for its
+    /// five minutes.
+    #[test]
+    fn a_tunnel_with_nothing_passing_ends_at_its_idle_time() {
+        assert_eq!(IDLE_TIMEOUT, Duration::from_secs(300));
+        let (browser, client) = pair();
+        let (proxy_side, site) = pair();
+        let idle = Duration::from_millis(400);
+        let started = Instant::now();
+        let (sent, ended) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sent.send(splice_idle(&client, &proxy_side, b"", idle));
+        });
+        let passed = ended.recv_timeout(Duration::from_secs(20));
+        assert_eq!(passed, Ok((0, 0)), "ended, nothing passed");
+        assert!(started.elapsed() >= idle, "not before its idle time");
+        drop((browser, site));
     }
 
     #[test]

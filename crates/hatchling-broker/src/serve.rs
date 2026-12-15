@@ -3800,6 +3800,40 @@ mod gate_scope_tests {
         );
     }
 
+    /// A surrogate lives at most an hour, whatever the cell asks: longer
+    /// is asked for an hour, shorter as asked (#1226).
+    #[test]
+    fn a_surrogate_lives_at_most_an_hour() {
+        struct Asked(Mutex<Vec<u64>>);
+        impl EgressPath for Asked {
+            fn mint(&self, _: u32, _: &str, ttl_secs: u64) -> Result<String, Refusal> {
+                self.0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(ttl_secs);
+                Ok(String::from("s"))
+            }
+
+            fn forward_watched(
+                &self,
+                _: u32,
+                _: &EgressRequest,
+                _: &dyn Fn(u64),
+            ) -> Result<hatchling_egress::EgressResponse, Refusal> {
+                Err(Refusal::no_answer())
+            }
+        }
+        let asked = Asked(Mutex::default());
+        let cell_id: CellId = "cell-surrogate-life".parse().unwrap();
+        for ttl in [60, 3600, 3601, u64::MAX] {
+            assert!(matches!(
+                mint_for(&asked, &cell_id, 1000, "localhost:443", ttl),
+                EgressResult::Surrogate { .. }
+            ));
+        }
+        assert_eq!(*asked.0.lock().unwrap(), [60, 3600, 3600, 3600]);
+    }
+
     /// What a cell asked egress for, and why it was refused, are logged
     /// escaped: a newline in either forges no line of the broker's log,
     /// whatever became of the request (#571).
