@@ -202,6 +202,9 @@ pub fn run_serve(config: &Config) -> Result<(), Error> {
     // Still on one thread: the confinement holds the thread that asks
     // and those it starts after, so every thread is started after it.
     crate::confine::confine_broker(config, redaction.as_ref())?;
+    // A spawner that ends ends the broker, to be started again (#1239):
+    // watched from a thread of its own, so only now.
+    crate::spawner::exit_when_it_ends();
     // The agent's cell, now: the spawner makes it, and the threads that
     // watch and reap it are the broker's first.
     let agents = if let Some(listener) = &listener {

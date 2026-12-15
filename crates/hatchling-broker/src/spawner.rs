@@ -749,19 +749,9 @@ pub fn start(keeper: UnixStream) -> Result<(), Error> {
     let program = std::env::current_exe().map_err(|e| Error::Spawner {
         reason: format!("cannot locate the broker binary: {e}"),
     })?;
-    start_as(Command::new(program), Some(keeper))
-}
-
-/// [`start`], with the spawner `program`.
-///
-/// Started, made the broker's, and watched: the broker ends once it has
-/// (#1239).
-fn start_as(program: Command, keeper: Option<UnixStream>) -> Result<(), Error> {
-    let spawner = Spawner::start_with(program, keeper.as_ref())?;
+    let spawner = Spawner::start_with(Command::new(program), Some(&keeper))?;
     drop(keeper);
-    install(spawner)?;
-    exit_when_it_ends();
-    Ok(())
+    install(spawner)
 }
 
 /// The broker's exit status once its spawner has ended (#1239).
@@ -781,8 +771,9 @@ pub fn ended() -> bool {
 ///
 /// With [`ENDED_EXIT`], from a thread of its own: no cell could start
 /// again, and starting again brings the spawner back, and makes each run
-/// it cut off a receipt (WO-044).
-fn exit_when_it_ends() {
+/// it cut off a receipt (WO-044). Call it once the broker may start
+/// threads: after it has dropped to its own user and confined itself.
+pub fn exit_when_it_ends() {
     if let Some(spawner) = spawner() {
         spawner.when_ended(|| {
             tracing::error!(
@@ -3417,7 +3408,8 @@ pub(crate) mod tests {
         if std::env::var_os(AS_BROKER).is_some() {
             // `sleep spawner` ends at once; past a bound, this broker
             // didn't end with it.
-            start_as(Command::new("sleep"), None).unwrap();
+            install(Spawner::start_with(Command::new("sleep"), None).unwrap()).unwrap();
+            exit_when_it_ends();
             std::thread::sleep(Duration::from_secs(30));
             hatchling_sys::exit_child(1);
         }
