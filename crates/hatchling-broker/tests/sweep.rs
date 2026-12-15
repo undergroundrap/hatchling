@@ -329,9 +329,10 @@ fn the_next_start_sweeps_what_a_killed_broker_left_and_logs_each() {
         std::thread::sleep(Duration::from_millis(50));
     }
     // The run's directory is the killed broker's to remove, so it's left.
-    // Its staging may not be (#1219): the broker's death closes the run's
-    // connection before the kernel kills the helper, and a cell that ends
-    // on that lets the helper return and remove its own.
+    // Its staging may not be, whole or at all (#1219): the broker's death
+    // closes the run's connection before the helper's own watch on the
+    // broker ends it, and a cell that ends on that lets the helper return
+    // and remove its staging first.
     assert!(run_dir.exists(), "the killed broker's run is left");
     let said = said_by("start", &base, "");
     assert!(
