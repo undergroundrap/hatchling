@@ -2384,6 +2384,51 @@ mod tests {
         assert_eq!(given(3), Some(Vec::new()), "an answer settles the chain");
     }
 
+    /// WO-053: the run after the owner's Stop is given the stopped run's
+    /// record, the message it sent included, though the owner didn't press
+    /// Keep going: they said something else.
+    #[test]
+    fn the_run_after_a_stop_is_given_what_the_stopped_run_sent() {
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let mut chat: Chat<Spent> = Chat::new(vec![send_local()]).with_follow_ups(hub.clone());
+        let launches = SpentSeen::default();
+        let cell = "run-000000000000000000005053";
+        let mut sent = RunRecord::new(cell);
+        sent.note(
+            0,
+            hatchling_core::run_record::Effect::MessageSent {
+                channel: String::from("local"),
+                outcome: hatchling_core::run_record::Sent::Sent,
+                text: Some(String::from("the draft is in notes/")),
+            },
+        );
+        crate::run_record::publish(sent.clone(), |_| Some(false));
+        let stopped = Spent {
+            outcome: Err(String::from(YOU_STOPPED)),
+            ending: Some(hatchling_scheduler::Ending::OwnerStopped),
+            cell,
+        };
+        run_through(&mut chat, &launches, stopped, "write the draft", 0);
+        assert!(hub.keeps_going(), "stopped: the owner may keep going");
+        run_through(
+            &mut chat,
+            &launches,
+            spent(None, "run-000000000000000000005054"),
+            "do it in French instead",
+            0,
+        );
+        let given = launches
+            .requests
+            .borrow()
+            .get(1)
+            .map(|request| request.records.clone());
+        assert_eq!(
+            given,
+            Some(vec![sent]),
+            "what it sent, as the broker saw it"
+        );
+    }
+
     /// WO-053: the chain holds the last three runs that stopped, and a new
     /// conversation lets go of it.
     #[test]

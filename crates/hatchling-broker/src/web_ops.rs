@@ -184,11 +184,12 @@ pub struct WebSession {
 impl Drop for WebSession {
     /// A session that ended takes back the site visits and signed-in uses
     /// it had waiting for the owner: nothing is left to make them, and they
-    /// would hold places another session needs. A build it proposed stays:
-    /// the worker makes that.
+    /// would hold places another session needs. A yes to one it didn't use
+    /// goes too (WO-053): it was this run's, and no other run's task finds
+    /// it. A build it proposed stays: the worker makes that.
     fn drop(&mut self) {
         if let Some(board) = &self.board {
-            board.approvals().withdraw_task(&self.task, |run| {
+            board.approvals().let_go_task(&self.task, |run| {
                 matches!(
                     run,
                     crate::approval_board::Approved::Site(_)
@@ -2283,6 +2284,87 @@ pub(crate) mod tests {
             matches!(answer, WebResult::Page { .. }),
             "a yes after the revoke: {answer:?}"
         );
+    }
+
+    /// WO-053: an approval belongs to the run that asked for it. A yes,
+    /// once or for the session, that the owner gave a run that stopped
+    /// before using it isn't carried to its continuation, a new session
+    /// with a task of its own: that run asks again, and the stopped run's
+    /// yes goes with its session. (A day or an always is a standing grant,
+    /// for every run by design.) The continuation's half holds as tasks are
+    /// one per session; the yes gone after the stopped session's end is
+    /// what `Approvals::let_go_task` adds.
+    #[test]
+    fn an_approval_stays_with_the_run_that_asked_and_a_continuation_asks_again() {
+        let (mut config, scratch, master) = search_config("approval-not-carried", None);
+        config.web.grants = scratch.0.join("sites");
+        let (fetcher, asked) = scripted(vec![page("https://a.example/one", "1")]);
+        let mut stopped = unattended("run-stopped", &fetcher);
+        // It ends as a served session does, on the broker's board.
+        stopped.board = Some(board(&config));
+        let answer = handle_web_op(
+            &config,
+            &master,
+            &mut stopped,
+            &fetch("https://a.example/one"),
+        );
+        assert!(waiting(&answer, "https://a.example"), "{answer:?}");
+        owner_decides(
+            &config,
+            "run-stopped",
+            "https://a.example",
+            Decision::Approve,
+        );
+        let mut continuation = unattended("run-continuation", &fetcher);
+        // The continuation's read is the very one the yes was for: only the
+        // task differs.
+        let action = site_action(
+            "https://a.example",
+            "https://a.example/one",
+            continuation.before.shown().as_deref(),
+        );
+        let approved = |task: &str| {
+            board(&config)
+                .approvals()
+                .find(task, &action, State::Approved)
+                .is_some()
+        };
+        assert!(approved("run-stopped"));
+        drop(stopped);
+        assert!(
+            !approved("run-stopped"),
+            "the unused yes went with its session"
+        );
+        let answer = handle_web_op(
+            &config,
+            &master,
+            &mut continuation,
+            &fetch("https://a.example/one"),
+        );
+        assert!(
+            waiting(&answer, "https://a.example"),
+            "it asks again: {answer:?}"
+        );
+        assert!(board_has_pending(
+            &config,
+            "run-continuation",
+            "https://a.example"
+        ));
+        assert!(asked.lock().unwrap().is_empty(), "nothing read");
+        // The owner's yes to its own request is read.
+        owner_decides(
+            &config,
+            "run-continuation",
+            "https://a.example",
+            Decision::Approve,
+        );
+        let answer = handle_web_op(
+            &config,
+            &master,
+            &mut continuation,
+            &fetch("https://a.example/one"),
+        );
+        assert!(matches!(answer, WebResult::Page { .. }), "{answer:?}");
     }
 
     /// A day grant's end is said by the monotonic clock, from the broker's:
