@@ -157,7 +157,7 @@ When the agent proposes an action that needs your yes (building an idea into an 
 - **Asking is bounded:**
   - at most 5 requests wait, one per agent session (a batch card is one, and each item added to it counts against the hour);
   - at most 20 are made in an hour;
-  - a denied action is never asked again, however the agent words its reasons, and a denied batch refuses each item on it, alone or on another card. A memory's words are the memory, so one in other words is asked;
+  - a denied action isn't asked again, however the agent words its reasons, and a denied batch refuses each item on it, alone or on another card. A memory's words are the memory, so one in other words is asked. Hatchling keeps your newest 4,096 denied actions and skipped items until it restarts, and past those the oldest may be asked again. A memory you refused stays refused across restarts too, the newest 1,024;
   - after a denial, new requests wait 10 minutes.
 
   The agent is told why it couldn't ask (`approval-refused`).
