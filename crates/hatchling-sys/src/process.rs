@@ -1281,7 +1281,8 @@ fn reap_watching(program: &Child, owner: BorrowedFd<'_>, tick: i32) -> Option<i3
 ///
 /// For fork children that must not touch parent state (no `Drop`, no
 /// flushing, no TLS teardown): the only sound exit after a failed
-/// spawn step.
+/// spawn step. And for a process that must end whole, at once, from any
+/// of its threads, as one that's killed does.
 pub fn exit_child(code: i32) -> ! {
     // SAFETY: `_exit` terminates the process; it diverges.
     unsafe { libc::_exit(code) }

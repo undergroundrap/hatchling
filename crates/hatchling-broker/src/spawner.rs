@@ -28,7 +28,9 @@
 //! **Lifetimes.** A helper watches its parent and ends with it: the
 //! spawner, which ends when the broker does (its pair with the broker
 //! closes), so a broker that's gone, however it went, takes its helpers
-//! and their cells with it, as before.
+//! and their cells with it, as before. And the broker ends when its
+//! spawner does ([`exit_when_it_ends`], #1239): it can't start another,
+//! so the service manager starts both again.
 //!
 //! **The policy** is the spawner's own: the cell identity, the limits and
 //! the group parent it reads from its own configuration, never the
@@ -838,12 +840,15 @@ impl Spawner {
         })
     }
 
-    /// Whether this spawner has ended (#1239): never, for one a test plays.
+    /// Whether this spawner has ended (#1239), or is ending since it
+    /// couldn't be reached: one a test plays never ends of itself.
     #[must_use]
     pub fn ended(&self) -> bool {
-        self.watch
-            .as_deref()
-            .is_some_and(hatchling_sys::ChildWatch::ended)
+        self.lost.load(Ordering::SeqCst)
+            || self
+                .watch
+                .as_deref()
+                .is_some_and(hatchling_sys::ChildWatch::ended)
     }
 
     /// Runs `then` once this spawner has ended (#1239).
@@ -924,11 +929,15 @@ impl Spawner {
             });
         }
         let sent = hatchling_sys::net::send_fd(control.as_fd(), theirs.as_fd());
-        drop(control);
         if let Err(error) = sent {
             self.lost.store(true, Ordering::SeqCst);
+            // It may still run, but nothing reaches it again: closed, it
+            // ends as when the broker goes, and the broker ends with it,
+            // to be started again (#1239).
+            let _ = control.shutdown(std::net::Shutdown::Both);
             return Err(gone(error));
         }
+        drop(control);
         drop(theirs);
         Ok(ours)
     }
@@ -3432,6 +3441,27 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(status.code(), Some(ENDED_EXIT));
         assert!(started.elapsed() < Duration::from_secs(20));
+    }
+
+    /// A spawner that can't be reached is lost: it's told the broker is
+    /// gone, so it ends, and it counts as ended at once (#1239).
+    #[test]
+    fn a_spawner_that_cant_be_reached_is_ended() {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let spawner = Spawner::over(ours);
+        let _held = spawner.connect().unwrap();
+        assert!(!spawner.ended(), "it's reached");
+        // It takes no more connections, though its end is open: what it
+        // sends still goes.
+        theirs.shutdown(std::net::Shutdown::Read).unwrap();
+        let mut sends = &theirs;
+        std::io::Write::write_all(&mut sends, b"x").unwrap();
+        assert!(spawner.connect().is_err());
+        assert!(spawner.ended());
+        assert!(
+            std::io::Write::write_all(&mut sends, b"x").is_err(),
+            "the broker's end is closed, so the spawner ends"
+        );
     }
 
     /// The Room's skills are asked as one request each, and answered as

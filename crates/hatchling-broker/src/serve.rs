@@ -170,7 +170,9 @@ pub fn run_serve(config: &Config) -> Result<(), Error> {
     // connection of its own, and the broker's socket isn't bound at all,
     // so nothing else can open an agent session. Without it the broker
     // serves bare (tests, debugging), admitting agents on its socket by
-    // uid alone: bound now, while it may still make the socket.
+    // uid alone: bound now, while it may still make the socket. Bare or
+    // not, it ends with its spawner, so the agent's uid must be one the
+    // spawner may map (#1239).
     let cell_mode = std::env::var_os(env::HATCHLING_AGENT_BIN.name).is_some();
     let listener = if cell_mode {
         None
@@ -434,7 +436,8 @@ pub fn serve_forever(
 /// Its session is served on the cell's own connection
 /// ([`serve_cell_connection`]), and no socket admits any other. When
 /// the session ends the agent is gone, and the broker goes on serving
-/// everything else (scheduled runs, ingress, devices) until killed.
+/// everything else (scheduled runs, ingress, devices) until it's killed,
+/// or its spawner ends ([`crate::spawner::exit_when_it_ends`]).
 pub fn serve_cell_forever(
     cell: AgentCell,
     config: &Config,
