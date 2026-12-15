@@ -25,7 +25,9 @@
 //!
 //! The owner's messages waiting their turn are kept beside it, as
 //! [`Waited`] (#1193): when Hatchling is back they're shown as not
-//! answered, and nothing is run again by itself.
+//! answered, and nothing is run again by itself. A message is let go from
+//! there only once its run's note has it, so a stop between the two shows
+//! it twice, never not at all.
 
 use hatchling_core::run_record::{Effect, JobState, MAX_TEXT_BYTES, RunRecord, WITHHELD};
 use hatchling_core::{ActivityEvent, SubagentEvent};
@@ -66,6 +68,9 @@ pub struct Note {
     /// [`MAX_SAID_BYTES`] leaves.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub given: Vec<String>,
+    /// How many more it was given, past what's kept (#1193).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub ungiven: u32,
     /// Whether the owner started a new conversation while it ran: what it
     /// did isn't the new one's.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -81,6 +86,9 @@ pub struct Interrupted {
     /// The owner's further messages it was given.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub given: Vec<String>,
+    /// How many more it was given, past what's kept (#1193).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub ungiven: u32,
     /// When the message was sent.
     pub sent_at: i64,
     /// When Hatchling came back.
@@ -107,13 +115,14 @@ impl Note {
             record: RunRecord::new(run),
             starting: None,
             given: Vec::new(),
+            ungiven: 0,
             moved: false,
         }
     }
 
     /// Keeps `messages`, the owner's further messages the run was given,
     /// within what [`MAX_SAID_BYTES`] leaves: one past it is cut, and
-    /// those after it go.
+    /// those after it are counted.
     pub fn give(&mut self, messages: &[String]) {
         let mut left = MAX_SAID_BYTES.saturating_sub(
             std::iter::once(&self.said)
@@ -121,15 +130,19 @@ impl Note {
                 .map(|text| written(text))
                 .fold(0_usize, usize::saturating_add),
         );
+        let mut kept_all = 0_usize;
         for message in messages {
             let mut kept = message.clone();
             cut_written(&mut kept, left);
-            if kept.is_empty() {
+            if kept.is_empty() && !message.is_empty() {
                 break;
             }
             left = left.saturating_sub(written(&kept));
             self.given.push(kept);
+            kept_all = kept_all.saturating_add(1);
         }
+        let past = u32::try_from(messages.len().saturating_sub(kept_all)).unwrap_or(u32::MAX);
+        self.ungiven = self.ungiven.saturating_add(past);
     }
 
     /// What it says once Hatchling is back at `back_at`: a command still
@@ -157,6 +170,7 @@ impl Note {
         Interrupted {
             said: self.said,
             given: self.given,
+            ungiven: self.ungiven,
             sent_at: self.sent_at,
             back_at,
             record,
@@ -265,6 +279,50 @@ mod waited_tests {
         let over = waited.then(Waited::of(&[String::from("b")]));
         assert_eq!((over.said.len(), over.unkept), (2, 2));
         assert_eq!(Waited::of(&[]).count(), 0);
+    }
+
+    /// Further messages past the note's bound are counted, and said once
+    /// Hatchling is back (#1193): an empty one is kept.
+    #[test]
+    fn further_messages_past_the_bound_are_counted() {
+        use super::Note;
+        let half = "x".repeat(MAX_SAID_BYTES / 2);
+        let mut note = Note::new("run-x", "go", 1);
+        note.give(&[String::new(), half.clone(), half.clone(), half]);
+        assert_eq!((note.given.len(), note.ungiven), (3, 1));
+        note.give(&[String::from("more")]);
+        assert_eq!(note.ungiven, 2);
+        let interrupted = note.interrupted(5);
+        assert_eq!(interrupted.ungiven, 2);
+        let told = crate::conversation_store::not_answered(&interrupted);
+        assert!(
+            told.ends_with(" 2 more messages it was given couldn't be kept to show here."),
+            "{told}"
+        );
+        let one = crate::conversation_store::not_answered(&super::Interrupted {
+            ungiven: 1,
+            ..interrupted
+        });
+        assert!(
+            one.ends_with(" One more message it was given couldn't be kept to show here."),
+            "{one}"
+        );
+    }
+
+    /// A count of none is left out as it's kept, and any other kept, so
+    /// what's read back is what was kept.
+    #[test]
+    fn what_waited_reads_back_as_it_was_kept() {
+        let said = vec![String::from("a")];
+        for unkept in [0, 2] {
+            let waited = Waited {
+                said: said.clone(),
+                unkept,
+            };
+            let json = serde_json::to_string(&waited).unwrap();
+            assert_eq!(json.contains("unkept"), unkept > 0, "{json}");
+            assert_eq!(serde_json::from_str::<Waited>(&json).unwrap(), waited);
+        }
     }
 }
 

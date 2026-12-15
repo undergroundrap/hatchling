@@ -1301,7 +1301,7 @@ fn serve_session(
                 // Only the chat's run in flight is given anything: the
                 // chat named its cell, and any other gets none.
                 SessionRequest::Chat(hatchling_core::ChatOp::More {}) => {
-                    let messages = crate::follow_ups::more(cell_id.as_str());
+                    let (messages, waited_in) = crate::follow_ups::more_held(cell_id.as_str());
                     for message in &messages {
                         crate::conversation_taint::given(cell_id.as_str(), message);
                     }
@@ -1309,9 +1309,8 @@ fn serve_session(
                         noting.given(&messages);
                     }
                     // Noted, they no longer wait (#1193).
-                    if let Some(hub) = crate::follow_ups::settle(cell_id.as_str(), &messages)
-                        .filter(|_| !messages.is_empty())
-                    {
+                    if let Some(hub) = waited_in.filter(|_| !messages.is_empty()) {
+                        hub.settle(&messages);
                         if let Some(store) =
                             crate::conversation_store::ConversationStore::of(config, key)
                         {

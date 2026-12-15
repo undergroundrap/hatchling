@@ -1250,6 +1250,9 @@ where
             offer.conversation,
         );
     }
+    // What waits is kept whenever it changed, however it did (#1193):
+    // sent through the ingress, or taken by a session's channel.
+    chat.keeps.kept_waiting();
     step
 }
 
@@ -3245,7 +3248,7 @@ mod tests {
         let seen = Seen(&hub, RefCell::default());
         let answers = Answers::default();
         let now = Timestamp::now();
-        let mut chat = Chat::resuming(vec![send_local()], 0, Conversation::default(), &seen)
+        let mut chat = Chat::resuming(vec![send_local()], 0, Conversation::default(), Some(&seen))
             .with_follow_ups(hub.clone());
         let launches = OneAnswersIn(RefCell::new(Some(AnswersIn("run-waits-taken"))));
         let _ = hub.inject(message("first"));
@@ -3262,6 +3265,15 @@ mod tests {
         // A step that took nothing keeps nothing.
         chat.step(|| None, 0, &launches, &answers, now);
         assert_eq!(seen.1.borrow().len(), 2);
+        // Each turn keeps what waits, however it changed: sent through the
+        // ingress while the run works, which no step takes.
+        let dir = crate::suggestions::tests::scratch("chat-turn-waiting");
+        let config = crate::suggestions::tests::config(&dir, None);
+        let _ = hub.inject(message("third"));
+        let _ = chat_turn(&mut chat, &config, &hub, &launches, &answers, now);
+        let waiting = hub.waiting();
+        assert!(waiting.contains(&String::from("third")), "{waiting:?}");
+        assert_eq!(seen.1.borrow().last(), Some(&format!("kept {waiting:?}")));
     }
 
     /// What the owner sends while a run works is that run's, once the chat

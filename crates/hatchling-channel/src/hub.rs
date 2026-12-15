@@ -24,7 +24,10 @@
 //! The queue lives in memory, so the broker keeps a sealed copy of what
 //! waits (#1193): [`LocalHub::waiting`] says it. A message the chat takes
 //! is held in hand until the broker has noted it elsewhere and settles it
-//! ([`LocalHub::settle`]): a copy kept between the two still has it.
+//! ([`LocalHub::settle`]): a copy kept between the two still has it. Every
+//! change to what waits is counted ([`LocalHub::changes`]), so the broker
+//! keeps it however it changed: sent by the app or the ingress, taken,
+//! settled.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -96,6 +99,8 @@ struct HubState {
     /// What was taken off the queue to answer and isn't yet settled, the
     /// oldest first: still waiting, as far as a copy kept can tell.
     in_hand: VecDeque<String>,
+    /// How many times what waits has changed.
+    changes: u64,
     conversation: u64,
     /// What the owner started the conversation for, when they said.
     started_for: Option<String>,
@@ -125,6 +130,7 @@ impl HubState {
     fn hold(&mut self, text: &str) {
         if self.in_hand.len() >= MAX_QUEUED_MESSAGES {
             self.in_hand.pop_front();
+            self.changes = self.changes.wrapping_add(1);
         }
         self.in_hand.push_back(text.to_owned());
     }
@@ -190,6 +196,7 @@ impl LocalHub {
         let conversation = state.conversation;
         state.inbound.push_back((msg, conversation));
         state.arrivals = state.arrivals.saturating_add(1);
+        state.changes = state.changes.wrapping_add(1);
         IngressEvent::Queued
     }
 
@@ -206,7 +213,11 @@ impl LocalHub {
     /// local channel receives it.
     #[must_use]
     pub fn take(&self) -> Option<Message> {
-        self.state().inbound.pop_front().map(|(msg, _)| msg)
+        let mut state = self.state();
+        let (msg, _) = state.inbound.pop_front()?;
+        state.changes = state.changes.wrapping_add(1);
+        drop(state);
+        Some(msg)
     }
 
     /// Takes the oldest queued message, if any, with the number of the
@@ -246,8 +257,16 @@ impl LocalHub {
         for text in texts {
             if let Some(at) = state.in_hand.iter().position(|held| held == text) {
                 state.in_hand.remove(at);
+                state.changes = state.changes.wrapping_add(1);
             }
         }
+    }
+
+    /// How many times what waits has changed: a count that differs from
+    /// one read before says it has since.
+    #[must_use]
+    pub fn changes(&self) -> u64 {
+        self.state().changes
     }
 
     /// What waits to be answered, the oldest first: what's in hand, then
@@ -735,6 +754,35 @@ mod tests {
         assert_eq!(hub.waiting(), texts(&["three", "four"]));
         assert_eq!(hub.take().map(|m| m.text), Some(String::from("three")));
         assert_eq!(hub.waiting(), texts(&["four"]), "taken for good");
+    }
+
+    /// What waits changes as a message is sent, taken for good, or
+    /// settled, and as one held past the bound goes; not as one is taken
+    /// to answer, as it still waits, nor as nothing is settled.
+    #[test]
+    fn what_waits_is_counted_as_it_changes() {
+        let hub = LocalHub::new(OutputGate::disabled());
+        let at = |hub: &LocalHub| hub.changes();
+        let start = at(&hub);
+        assert_eq!(hub.inject(msg("one")), IngressEvent::Queued);
+        assert_eq!(hub.inject(msg("two")), IngressEvent::Queued);
+        let sent = at(&hub);
+        assert_eq!(sent.wrapping_sub(start), 2);
+        assert!(hub.take_in_conversation().is_some());
+        assert_eq!(at(&hub), sent, "taken to answer, it still waits");
+        hub.settle(&[String::from("absent")]);
+        assert_eq!(at(&hub), sent, "nothing settled");
+        hub.settle(&[String::from("one")]);
+        let settled = at(&hub);
+        assert_ne!(settled, sent);
+        assert!(hub.take().is_some());
+        assert_ne!(at(&hub), settled, "taken for good");
+        for n in 0..=MAX_QUEUED_MESSAGES {
+            assert_eq!(hub.inject(msg(&n.to_string())), IngressEvent::Queued);
+            let before = at(&hub);
+            assert!(hub.take_in_conversation().is_some());
+            assert_eq!(at(&hub) != before, n == MAX_QUEUED_MESSAGES, "{n}");
+        }
     }
 
     /// No more are held in hand than the queue holds: the oldest goes.
