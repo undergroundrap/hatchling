@@ -961,9 +961,11 @@ fn a_browser_cell_killed_mid_session_leaves_no_profile_on_the_host() {
     parent.finish().unwrap();
 }
 
-/// A browser past its lifetime takes no more commands, and the cell the
-/// broker then lets go ends whole: every process in its group, and the
-/// group (WO-072). A lifetime of seconds stands for its half hour.
+/// A browser answers within its lifetime and takes no more commands past
+/// it, and the cell the broker then lets go ends whole: every process in
+/// its group, and the group (WO-072). A lifetime of seconds stands for its
+/// half hour. Letting go is what ends the cell: the lifetime only stops
+/// its commands, and a session lets go of a browser that won't answer.
 #[test]
 fn a_browser_past_its_lifetime_takes_no_command_and_ends_whole() {
     let Some((browser, controller, group)) = prerequisites() else {
@@ -979,7 +981,7 @@ fn a_browser_past_its_lifetime_takes_no_command_and_ends_whole() {
         hatchling_sys::cgroup::CgroupLimits::default(),
     )
     .unwrap();
-    let lifetime = Duration::from_secs(5);
+    let lifetime = Duration::from_secs(10);
     let launcher = BrowserLauncher::new(
         common::spawner(),
         settings(&browser, &controller),
@@ -1002,6 +1004,9 @@ fn a_browser_past_its_lifetime_takes_no_command_and_ends_whole() {
     let running = leaves();
     assert_eq!(running.len(), 1, "one cell's group: {running:?}");
     let leaf = running.first().unwrap().clone();
+    // Within its lifetime, it answers.
+    let first = cell.command(&BrowserCommand::Snapshot);
+    assert!(first.is_ok(), "{first:?}");
     // Its lifetime counts from the end of its start: waited out, and a
     // second more.
     std::thread::sleep(lifetime + Duration::from_secs(1));
