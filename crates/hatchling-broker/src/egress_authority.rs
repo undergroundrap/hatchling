@@ -124,6 +124,12 @@ const PART_BYTES: usize = 60 * 1024;
 /// its grace.
 const MAX_RELAY: Duration = Duration::from_secs(2 * 3600);
 
+/// How long a relay asked to serve `seconds` serves: that, up to
+/// [`MAX_RELAY`].
+fn relay_time(seconds: u64) -> Duration {
+    Duration::from_secs(seconds).min(MAX_RELAY)
+}
+
 /// The longest a relay waits for the broker to say whether a counted call
 /// may go: past it, the call is refused (WO-066).
 const ASK_TIMEOUT: Duration = Duration::from_secs(10);
@@ -1393,7 +1399,7 @@ fn start_relay(
     let handoff = hatchling_sys::net::recv_fd(stream.as_fd()).map_err(gone)?;
     Ok(match std::mem::replace(relay, Relaying::None) {
         Relaying::Ready(ready) => {
-            let serving = Duration::from_secs(seconds).min(MAX_RELAY);
+            let serving = relay_time(seconds);
             let (answers, asked) = mpsc::channel();
             let meter = Arc::new(BrokerMeter {
                 writer: Arc::clone(writer),
@@ -3134,6 +3140,17 @@ mod tests {
         ));
         drop(authority);
         served.join().unwrap();
+    }
+
+    /// A relay serves what its run asks, up to two hours: a backstop
+    /// past any run's timeout and its grace (WO-072).
+    #[test]
+    fn a_relay_serves_what_it_asks_up_to_two_hours() {
+        assert_eq!(relay_time(0), Duration::ZERO);
+        assert_eq!(relay_time(600), Duration::from_secs(600));
+        assert_eq!(relay_time(7200), Duration::from_secs(7200));
+        assert_eq!(relay_time(7201), Duration::from_secs(7200));
+        assert_eq!(relay_time(u64::MAX), Duration::from_secs(7200));
     }
 
     /// While a relay serves, its connection is its: only the broker's
