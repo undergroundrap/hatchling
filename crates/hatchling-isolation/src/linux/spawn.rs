@@ -828,6 +828,14 @@ const fn should_exit_on_release(released: &Result<Option<u8>, hatchling_sys::Err
     !matches!(released, Ok(Some(b'D')))
 }
 
+/// Child side: waits at most `wait` for the parent's release byte, then
+/// closes its read end. False means the child must exit.
+fn released_within(parent_to_child: &mut ParentToChild, wait: Duration) -> bool {
+    let released = parent_to_child.read_byte_deadline(wait);
+    parent_to_child.close_read();
+    !should_exit_on_release(&released)
+}
+
 /// Child side: namespaces, mounts, pid namespace, seccomp, exec.
 ///
 /// Diverges; only returns to [`hatchling_sys::exit_child`] on failure,
@@ -915,9 +923,7 @@ fn child_main(
     // Bounded: the parent writes the id maps and the release byte
     // promptly; a dead parent must not wedge the child here forever.
     // Any non-`b'D` outcome (timeout included) exits fail-closed.
-    let released = parent_to_child.read_byte_deadline(RELEASE_TIMEOUT);
-    parent_to_child.close_read();
-    if should_exit_on_release(&released) {
+    if !released_within(&mut parent_to_child, RELEASE_TIMEOUT) {
         hatchling_sys::exit_child(1);
     }
     // A cell on the owner's subordinate ids started with the owner's
@@ -1802,6 +1808,54 @@ pub(super) mod tests {
             // errors at once.
             let _ = waitpid(Some(pid), WaitOptions::empty());
         }
+    }
+
+    /// WO-072: a cell child that never says it's ready is given up on at
+    /// the ready wait, killed and reaped, and the cell fails closed. Here a
+    /// real child holds the pipe open and says nothing.
+    #[test]
+    fn a_child_that_never_says_its_ready_is_killed_at_its_wait() {
+        assert_eq!(READY_TIMEOUT, Duration::from_secs(60));
+        let (mut c2p, mut p2c) = handshake_pipes().unwrap();
+        // Forked after the pipes: it holds their ends, as a cell child does.
+        let child = fork_sleeper();
+        let pid = child.pid().get();
+        let started = std::time::Instant::now();
+        let err = within_watchdog("parent_after_fork", move || {
+            parent_after_fork(
+                child,
+                &Maps {
+                    writer: MapWriter::Broker,
+                    uid: IdMap::new(65534, 1).unwrap(),
+                    gid: IdMap::new(65534, 1).unwrap(),
+                },
+                &mut c2p,
+                &mut p2c,
+                Duration::from_millis(300),
+                None,
+            )
+        })
+        .expect_err("a quiet child must fail");
+        assert!(
+            matches!(err, Error::Spawn { ref reason } if reason.starts_with("cannot read cell child ready byte")),
+            "{err:?}"
+        );
+        assert!(started.elapsed() >= Duration::from_millis(300));
+        assert!(started.elapsed() < SHORT_DEADLINE, "at its wait");
+        assert_reaped(pid);
+    }
+
+    /// WO-072: a cell child its parent never releases gives up at the
+    /// release wait and exits, rather than wait on a dead parent for ever.
+    #[test]
+    fn a_child_never_released_gives_up_at_its_wait() {
+        assert_eq!(RELEASE_TIMEOUT, Duration::from_secs(60));
+        assert_eq!(RELAY_TIMEOUT, Duration::from_secs(60));
+        let (_c2p, mut p2c) = handshake_pipes().unwrap();
+        let started = std::time::Instant::now();
+        assert!(!released_within(&mut p2c, Duration::from_millis(300)));
+        assert!(started.elapsed() >= Duration::from_millis(300));
+        assert!(started.elapsed() < SHORT_DEADLINE, "at its wait");
     }
 
     #[test]

@@ -694,6 +694,15 @@ pub fn subagent_report(outcome: Result<LoopResult, Error>) -> Result<String, Err
 mod tests {
     use super::*;
 
+    /// WO-072: the model's surrogate is asked for an hour, which the broker
+    /// clamps to at most an hour, and an expired one is refused: the
+    /// broker's `a_surrogate_lives_at_most_an_hour`, and the egress's
+    /// `expired_surrogate_rejected`.
+    #[test]
+    fn the_models_surrogate_is_asked_for_an_hour() {
+        assert_eq!(MODEL_SURROGATE_TTL_SECS, 3600);
+    }
+
     #[test]
     fn a_seats_packet_is_read_from_its_three_strings_each_by_its_name() {
         use hatchling_core::seat::{Origin, Packet, PacketRecord};

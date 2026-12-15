@@ -428,8 +428,13 @@ impl Connection {
     ///
     /// Returns [`Error::Authority`] when its answers can't be bounded.
     pub fn over(stream: UnixStream) -> Result<Self, Error> {
+        Self::over_within(stream, ANSWER_TIMEOUT)
+    }
+
+    /// [`Connection::over`], each answer waited for at most `wait`.
+    fn over_within(stream: UnixStream, wait: Duration) -> Result<Self, Error> {
         stream
-            .set_read_timeout(Some(ANSWER_TIMEOUT))
+            .set_read_timeout(Some(wait))
             .map_err(|e| Error::Authority {
                 reason: format!("cannot bound its answers: {e}"),
             })?;
@@ -2598,6 +2603,39 @@ mod tests {
         let lost = authority.connect().unwrap_err().to_string();
         assert!(lost.contains("lost"), "{lost}");
         assert_eq!(authority.search("q"), Err(String::from(UNAVAILABLE)));
+    }
+
+    /// WO-072: the broker waits for each of the authority's answers past
+    /// the longest upstream read the authority makes, and no longer: a
+    /// quiet authority is given up on at its wait. 330 s is the
+    /// authority's own upstream read, 300 s, and half a minute.
+    #[test]
+    fn a_quiet_authoritys_answer_is_given_up_on_at_its_wait() {
+        assert_eq!(ANSWER_TIMEOUT, Duration::from_secs(330));
+        let (ours, _theirs) = UnixStream::pair().unwrap();
+        let connection = Connection::over(ours).unwrap();
+        assert_eq!(
+            connection.stream.read_timeout().unwrap(),
+            Some(ANSWER_TIMEOUT)
+        );
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        // Quiet until the test is done, or 10 s at most: a wait ignored
+        // fails, never hangs.
+        let (done, quiet_until) = mpsc::channel::<()>();
+        let quiet = std::thread::spawn(move || {
+            let _ = quiet_until.recv_timeout(Duration::from_secs(10));
+            drop(theirs);
+        });
+        let connection = Connection::over_within(ours, Duration::from_millis(300)).unwrap();
+        let started = Instant::now();
+        assert_eq!(connection.search("q"), Err(String::from(UNAVAILABLE)));
+        let waited = started.elapsed();
+        drop(done);
+        quiet.join().unwrap();
+        // A socket's receive timeout counts in the kernel's ticks, and can
+        // end up to one tick early.
+        assert!(waited >= Duration::from_millis(250), "{waited:?}");
+        assert!(waited < Duration::from_secs(2), "at its wait: {waited:?}");
     }
 
     /// A search's answer is checked: a bad url isn't trusted, and anything
