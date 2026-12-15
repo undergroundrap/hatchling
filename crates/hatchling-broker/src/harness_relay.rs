@@ -1499,6 +1499,7 @@ pub(crate) mod tests {
         client.write_all(bytes).unwrap();
         client.shutdown(Shutdown::Write).unwrap();
         let forwarded = relay_one(&server, context);
+        assert_eq!(server.read_timeout().unwrap(), Some(IO_TIMEOUT));
         drop(server);
         let mut answer = String::new();
         client.read_to_string(&mut answer).unwrap();
@@ -1512,6 +1513,11 @@ pub(crate) mod tests {
         assert_eq!(IO_TIMEOUT, Duration::from_secs(300));
         let context = context(vendor(Wire::Anthropic, 1));
         let (client, server) = pair();
+        // Quiet for 3 s, then gone: a wait ignored fails, never hangs.
+        let quiet = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(3));
+            drop(client);
+        });
         let started = Instant::now();
         assert!(!relay_one_within(
             &server,
@@ -1519,12 +1525,12 @@ pub(crate) mod tests {
             Duration::from_millis(300)
         ));
         assert!(started.elapsed() >= Duration::from_millis(300));
-        assert!(started.elapsed() < Duration::from_secs(10), "at its wait");
+        assert!(started.elapsed() < Duration::from_secs(3), "at its wait");
         assert_eq!(
             server.read_timeout().unwrap(),
             Some(Duration::from_millis(300))
         );
-        drop(client);
+        quiet.join().unwrap();
     }
 
     #[test]

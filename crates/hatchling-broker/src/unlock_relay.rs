@@ -614,7 +614,7 @@ pub(crate) fn operate(
 /// says so rather than hang.
 fn reach(path: &Path) -> std::io::Result<UnixStream> {
     let stream = UnixStream::connect(path)?;
-    stream.set_read_timeout(Some(OPERATOR_WAIT))?;
+    let _ = stream.set_read_timeout(Some(OPERATOR_WAIT));
     Ok(stream)
 }
 

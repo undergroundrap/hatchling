@@ -1675,14 +1675,20 @@ mod tests {
         assert_eq!(START_TIMEOUT, Duration::from_secs(60));
         let (ours, theirs) = UnixStream::pair().unwrap();
         let authority = Authority::over(ours);
+        // Quiet for 3 s, then it starts: a wait ignored fails, never hangs.
+        let starting = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(3));
+            write_frame(&theirs, b"").unwrap();
+            theirs
+        });
         let started = Instant::now();
         let quiet = authority
             .started_within(Duration::from_millis(300))
             .unwrap_err();
         assert!(quiet.to_string().contains("didn't start"), "{quiet}");
         assert!(started.elapsed() >= Duration::from_millis(300));
-        assert!(started.elapsed() < Duration::from_secs(10), "at its wait");
-        write_frame(&theirs, b"").unwrap();
+        assert!(started.elapsed() < Duration::from_secs(3), "at its wait");
+        let _theirs = starting.join().unwrap();
         authority
             .started_within(Duration::from_millis(300))
             .unwrap();

@@ -801,18 +801,22 @@ mod tests {
         assert_eq!(REPLY_TIMEOUT, Duration::from_secs(90));
         let (ours, theirs) = UnixStream::pair().unwrap();
         replies_within(&ours, Duration::from_millis(300)).unwrap();
-        assert_eq!(
-            ours.write_timeout().unwrap(),
-            Some(Duration::from_millis(300))
-        );
+        for bound in [ours.read_timeout(), ours.write_timeout()] {
+            assert_eq!(bound.unwrap(), Some(Duration::from_millis(300)));
+        }
+        // Quiet for 3 s, then gone: a wait ignored fails, never hangs.
+        let quiet = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(3));
+            drop(theirs);
+        });
         let mut commands = Commands::new(ours, Instant::now() + Duration::from_secs(60));
         let started = Instant::now();
         let failed = commands.send(&BrowserCommand::Snapshot).unwrap_err();
         assert!(failed.starts_with("no answer from the browser"), "{failed}");
         assert!(started.elapsed() >= Duration::from_millis(300));
-        assert!(started.elapsed() < Duration::from_secs(10), "at its wait");
+        assert!(started.elapsed() < Duration::from_secs(3), "at its wait");
         assert!(commands.send(&BrowserCommand::Snapshot).is_err());
-        drop(theirs);
+        quiet.join().unwrap();
     }
 
     #[test]

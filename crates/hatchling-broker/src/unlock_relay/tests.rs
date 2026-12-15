@@ -158,7 +158,13 @@ fn a_try_that_fails_is_told_why_and_the_next_one_unlocks() {
     let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o600);
     let me = hatchling_sys::euid();
-    let waiting = std::thread::spawn(move || wait(&listener, me, &mut code_try("123456")));
+    let waiting = std::thread::spawn(move || {
+        let mut tried = code_try("123456");
+        wait(&listener, me, &mut |stream| {
+            assert_eq!(stream.read_timeout().unwrap(), Some(ANSWER_WAIT));
+            tried(stream)
+        })
+    });
 
     let wrong = operator(UnixStream::connect(&path).unwrap(), vec!["000000"]);
     let (result, heard) = wrong.join().unwrap();
@@ -191,14 +197,15 @@ fn a_quiet_side_of_an_unlock_is_given_up_on_at_its_wait() {
             Duration::from_millis(300),
         )
     });
+    let started = std::time::Instant::now();
     let quiet = reach(&path).unwrap();
     assert_eq!(quiet.read_timeout().unwrap(), Some(OPERATOR_WAIT));
     quiet
         .set_read_timeout(Some(Duration::from_secs(10)))
         .unwrap();
-    let started = std::time::Instant::now();
     let told: ToOperator = serde_json::from_slice(&read_frame(&quiet).unwrap()).unwrap();
     assert!(matches!(told, ToOperator::Failed { .. }), "{told:?}");
+    assert!(started.elapsed() >= Duration::from_millis(300));
     assert!(started.elapsed() < Duration::from_secs(8), "at its wait");
     let right = operator(reach(&path).unwrap(), vec!["123456"]);
     assert_eq!(right.join().unwrap().0, Ok(()));

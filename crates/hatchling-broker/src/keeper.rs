@@ -3347,12 +3347,17 @@ mod tests {
     #[test]
     fn a_check_the_keeper_doesnt_answer_in_time_fails() {
         assert_eq!(CHECK_TIMEOUT, Duration::from_secs(120));
+        let (ours, _theirs) = UnixStream::pair().unwrap();
+        assert_eq!(
+            Keeper::over(ours).unwrap().waits,
+            (ANSWER_TIMEOUT, CHECK_TIMEOUT)
+        );
         let keeper_answering = |check: Option<&'static str>| {
             let (ours, theirs) = UnixStream::pair().unwrap();
             theirs
                 .set_read_timeout(Some(Duration::from_secs(10)))
                 .unwrap();
-            let mut keeper = Keeper::bounded(ours, Duration::from_secs(5)).unwrap();
+            let mut keeper = Keeper::bounded(ours, Duration::from_secs(10)).unwrap();
             keeper.waits.1 = Duration::from_millis(300);
             let stand_in = std::thread::spawn(move || {
                 read_frame(&theirs).unwrap();
@@ -3361,7 +3366,7 @@ mod tests {
                 if let Some(reply) = check {
                     write_frame(&theirs, reply.as_bytes()).unwrap();
                 } else {
-                    std::thread::sleep(Duration::from_secs(2));
+                    std::thread::sleep(Duration::from_secs(5));
                 }
             });
             (keeper, stand_in)
@@ -3370,7 +3375,7 @@ mod tests {
         let started = std::time::Instant::now();
         assert!(keeper.contains(CheckFor::Web, None, b"text").is_err());
         assert!(started.elapsed() >= Duration::from_millis(300));
-        assert!(started.elapsed() < Duration::from_secs(2), "at its wait");
+        assert!(started.elapsed() < Duration::from_secs(4), "at its wait");
         assert!(keeper.exchange(|_| Ok(())).is_err(), "lost");
         stand_in.join().unwrap();
         let (keeper, stand_in) = keeper_answering(Some(r#"{"reply":"contains","found":false}"#));
@@ -3380,7 +3385,7 @@ mod tests {
                 .exchange(|stream| Ok(stream.read_timeout()))
                 .unwrap()
                 .unwrap(),
-            Some(Duration::from_secs(5))
+            Some(Duration::from_secs(10))
         );
         stand_in.join().unwrap();
     }
