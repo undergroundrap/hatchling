@@ -171,6 +171,54 @@ fn a_try_that_fails_is_told_why_and_the_next_one_unlocks() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A try whose operator says nothing is given up on at its wait, told
+/// so, and the next one unlocks; the operator's side waits past the
+/// keeper's own wait for its next word, then says it stopped answering
+/// (#1226). Milliseconds stand for their minutes.
+#[test]
+fn a_quiet_side_of_an_unlock_is_given_up_on_at_its_wait() {
+    assert_eq!(ANSWER_WAIT, Duration::from_secs(300));
+    assert_eq!(OPERATOR_WAIT, Duration::from_secs(600));
+    let dir = scratch("quiet");
+    let path = dir.join("unlock.sock");
+    let listener = listen(&path).unwrap();
+    let me = hatchling_sys::euid();
+    let waiting = std::thread::spawn(move || {
+        wait_answering(
+            &listener,
+            me,
+            &mut code_try("123456"),
+            Duration::from_millis(300),
+        )
+    });
+    let quiet = reach(&path).unwrap();
+    assert_eq!(quiet.read_timeout().unwrap(), Some(OPERATOR_WAIT));
+    quiet
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let started = std::time::Instant::now();
+    let told: ToOperator = serde_json::from_slice(&read_frame(&quiet).unwrap()).unwrap();
+    assert!(matches!(told, ToOperator::Failed { .. }), "{told:?}");
+    assert!(started.elapsed() < Duration::from_secs(8), "at its wait");
+    let right = operator(reach(&path).unwrap(), vec!["123456"]);
+    assert_eq!(right.join().unwrap().0, Ok(()));
+    assert!(waiting.join().unwrap().is_ok(), "the keeper carries on");
+    // The operator's side, its keeper quiet past its wait.
+    let (_keeper, operator_end) = pair();
+    operator_end
+        .set_read_timeout(Some(Duration::from_millis(300)))
+        .unwrap();
+    let said = operate(&operator_end, &[], &mut |_, _| {
+        Ok(Zeroizing::new(String::new()))
+    });
+    assert!(
+        said.as_ref()
+            .is_err_and(|why| why.starts_with("Hatchling stopped answering")),
+        "{said:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_socket_left_by_an_earlier_start_is_replaced_and_only_its_being_there_shows() {
     let dir = scratch("stale");

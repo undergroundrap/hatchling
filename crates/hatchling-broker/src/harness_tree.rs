@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
 
-use hatchling_isolation::{CellIdentity, IsolationBackend as _, Supervised as _};
+use hatchling_isolation::{CellIdentity, IsolationBackend as _, Supervised};
 
 /// The broker's argv\[1\] for the helper.
 pub const HARNESS_TREE_SUBCOMMAND: &str = "harness-tree";
@@ -175,7 +175,19 @@ pub(crate) fn change_trees(
             .is_ok();
     let _ = stdin.write_all(if mapped { b"g" } else { b"n" });
     drop(stdin);
-    let exit = child.wait_deadline(HELPER_TIMEOUT);
+    helper_ended(&child, stderr, mapped, HELPER_TIMEOUT)
+}
+
+/// How the tree helper `child` ended, waited for at most `wait`: its maps
+/// written or not (`mapped`), and what it said on `stderr`. One still
+/// running at `wait` is killed, and didn't finish.
+fn helper_ended(
+    child: &impl Supervised,
+    stderr: impl std::io::Read,
+    mapped: bool,
+    wait: Duration,
+) -> Result<(), String> {
+    let exit = child.wait_deadline(wait);
     let mut said = String::new();
     let _ = stderr.take(4096).read_to_string(&mut said);
     match exit {
@@ -219,6 +231,54 @@ mod tests {
         ] {
             assert!(parse_args(&refused).is_err(), "{refused:?}");
         }
+    }
+
+    /// A tree helper still running at its wait is killed and didn't
+    /// finish; one that ends says how (#1226). Milliseconds stand for its
+    /// 2 minutes.
+    #[test]
+    fn a_helper_still_running_at_its_wait_didnt_finish() {
+        assert_eq!(HELPER_TIMEOUT, Duration::from_secs(120));
+        let helper = |script: &str| {
+            let mut child = Command::new("/bin/sh")
+                .args(["-c", script])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let stderr = child.stderr.take().unwrap();
+            let child = hatchling_isolation::platform().supervise(child).unwrap();
+            (child, stderr)
+        };
+        let (child, stderr) = helper("exec sleep 15");
+        let started = std::time::Instant::now();
+        let ended = helper_ended(&child, stderr, true, Duration::from_millis(300)).unwrap_err();
+        assert!(
+            ended.starts_with("the tree helper didn't finish"),
+            "{ended}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "killed at its wait"
+        );
+        let (child, stderr) = helper("echo walked badly >&2; exit 3");
+        assert_eq!(
+            helper_ended(&child, stderr, true, Duration::from_secs(10)),
+            Err(String::from(
+                "the tree helper exited with status 3: walked badly"
+            ))
+        );
+        let (child, stderr) = helper("exit 0");
+        assert!(
+            helper_ended(&child, stderr, false, Duration::from_secs(10))
+                .is_err_and(|why| why.starts_with("the tree helper's maps couldn't be written"))
+        );
+        let (child, stderr) = helper("exit 0");
+        assert_eq!(
+            helper_ended(&child, stderr, true, Duration::from_secs(10)),
+            Ok(())
+        );
     }
 
     #[test]

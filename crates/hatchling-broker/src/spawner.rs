@@ -840,6 +840,16 @@ impl Spawner {
         }
     }
 
+    /// [`Self::connect`], each answer on it waited for at most `wait`:
+    /// past it, the spawner is taken to be stuck.
+    fn connect_within(&self, wait: Duration) -> Result<UnixStream, String> {
+        let stream = self.connect().map_err(|error| error.to_string())?;
+        stream
+            .set_read_timeout(Some(wait))
+            .map_err(|error| format!("cannot bound the spawner's answer: {error}"))?;
+        Ok(stream)
+    }
+
     /// A new connection to the spawner, served on a thread of its own.
     ///
     /// # Errors
@@ -959,10 +969,7 @@ impl Spawner {
     ///
     /// Why it wasn't written.
     pub(crate) fn deliver(&self, name: &str, bytes: &[u8]) -> Result<(), String> {
-        let stream = self.connect().map_err(|error| error.to_string())?;
-        stream
-            .set_read_timeout(Some(TREES_TIMEOUT))
-            .map_err(|error| format!("cannot bound the spawner's answer: {error}"))?;
+        let stream = self.connect_within(TREES_TIMEOUT)?;
         if bytes.len() > MAX_DELIVERY_BYTES {
             return Err(too_large());
         }
@@ -1005,10 +1012,7 @@ impl Spawner {
         if bytes.len() > INBOX_FILE_BYTES {
             return Err(inbox_too_large());
         }
-        let stream = self.connect().map_err(|error| error.to_string())?;
-        stream
-            .set_read_timeout(Some(ROOM_DISK_TIMEOUT))
-            .map_err(|error| format!("cannot bound the spawner's answer: {error}"))?;
+        let stream = self.connect_within(ROOM_DISK_TIMEOUT)?;
         let request = Request::RoomInboxPut {
             stem: stem.to_owned(),
             size: bytes.len(),
@@ -1096,10 +1100,7 @@ impl Spawner {
         digest: &str,
         files: &[(String, Vec<u8>)],
     ) -> Result<(), String> {
-        let stream = self.connect().map_err(|error| error.to_string())?;
-        stream
-            .set_read_timeout(Some(ROOM_DISK_TIMEOUT))
-            .map_err(|error| format!("cannot bound the spawner's answer: {error}"))?;
+        let stream = self.connect_within(ROOM_DISK_TIMEOUT)?;
         let request = Request::RoomSkills {
             op: SkillsRequest::Put {
                 name: name.to_owned(),
@@ -1173,10 +1174,7 @@ impl Spawner {
 
     /// Sends `request` about the Room's inbox, and takes its answer.
     fn room_inbox_ask(&self, request: &Request) -> Result<Reply, String> {
-        let stream = self.connect().map_err(|error| error.to_string())?;
-        stream
-            .set_read_timeout(Some(ROOM_DISK_TIMEOUT))
-            .map_err(|error| format!("cannot bound the spawner's answer: {error}"))?;
+        let stream = self.connect_within(ROOM_DISK_TIMEOUT)?;
         send(&stream, request).map_err(|error| error.to_string())?;
         receive(&stream).map_err(|error| error.to_string())
     }
@@ -1192,10 +1190,7 @@ impl Spawner {
         &self,
         op: crate::room_disk::RoomDiskOp,
     ) -> Result<Option<crate::room_disk::RoomDiskStatus>, String> {
-        let stream = self.connect().map_err(|error| error.to_string())?;
-        stream
-            .set_read_timeout(Some(ROOM_DISK_TIMEOUT))
-            .map_err(|error| format!("cannot bound the spawner's answer: {error}"))?;
+        let stream = self.connect_within(ROOM_DISK_TIMEOUT)?;
         send(&stream, &Request::RoomDisk { op }).map_err(|error| error.to_string())?;
         match receive(&stream).map_err(|error| error.to_string())? {
             Reply::Done => Ok(None),
@@ -1615,10 +1610,7 @@ impl Spawner {
         dirs: &[&Path],
         cell: CellIdentity,
     ) -> Result<(), String> {
-        let stream = self.connect().map_err(|error| error.to_string())?;
-        stream
-            .set_read_timeout(Some(TREES_TIMEOUT))
-            .map_err(|error| format!("cannot bound the spawner's answer: {error}"))?;
+        let stream = self.connect_within(TREES_TIMEOUT)?;
         let request = Request::Trees {
             give: op == TreeOp::Give,
             dirs: dirs.iter().map(|dir| dir.to_path_buf()).collect(),
@@ -3219,6 +3211,27 @@ pub(crate) mod tests {
             spawner.room_inbox_put("notes", &file),
             Err(format!("session {generation} put notes {}", file.len()))
         );
+    }
+
+    /// A spawner that doesn't answer about trees or the room disk within
+    /// its wait is given up on (#1226). Milliseconds stand for its minutes.
+    #[test]
+    fn a_spawner_that_doesnt_answer_in_time_is_given_up_on() {
+        assert_eq!(TREES_TIMEOUT, Duration::from_secs(150));
+        assert_eq!(ROOM_DISK_TIMEOUT, Duration::from_secs(1500));
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let quiet = std::thread::spawn(move || {
+            let stream = UnixStream::from(hatchling_sys::net::recv_fd(theirs.as_fd()).unwrap());
+            std::thread::sleep(Duration::from_secs(3));
+            drop(stream);
+        });
+        let spawner = Spawner::over(ours);
+        let stream = spawner.connect_within(Duration::from_millis(300)).unwrap();
+        let started = Instant::now();
+        assert!(receive(&stream).is_err());
+        assert!(started.elapsed() >= Duration::from_millis(300));
+        assert!(started.elapsed() < Duration::from_secs(3), "at its wait");
+        quiet.join().unwrap();
     }
 
     /// A file sent whole for the inbox and never answered is said not to

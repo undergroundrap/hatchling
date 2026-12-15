@@ -181,10 +181,7 @@ impl BrowserLauncher {
                 Ok(listener) => listener,
                 Err(reason) => return Err(helper.failed(&reason)),
             };
-        if let Err(error) = connection
-            .set_read_timeout(Some(REPLY_TIMEOUT))
-            .and_then(|()| connection.set_write_timeout(Some(REPLY_TIMEOUT)))
-        {
+        if let Err(error) = replies_within(&connection, REPLY_TIMEOUT) {
             return Err(helper.failed(&format!("the browser cell's connection: {error}")));
         }
         let deadline = Instant::now() + self.lifetime;
@@ -291,6 +288,13 @@ impl Commands {
         self.broken = exchanged.is_err();
         exchanged
     }
+}
+
+/// Bounds each command on `connection`, and its reply, by `wait`: a cell
+/// that doesn't answer in it is taken to be stuck.
+fn replies_within(connection: &UnixStream, wait: Duration) -> std::io::Result<()> {
+    connection.set_read_timeout(Some(wait))?;
+    connection.set_write_timeout(Some(wait))
 }
 
 /// `command` sent on `connection`, and the reply read back.
@@ -788,6 +792,27 @@ mod tests {
             snapshot: hatchling_core::browser::PageSnapshot::default(),
         })
         .unwrap()
+    }
+
+    /// A cell that doesn't reply within its wait fails the command, and
+    /// takes no more (#1226). Milliseconds stand for its 90 seconds.
+    #[test]
+    fn a_cell_that_doesnt_reply_in_time_ends_the_commands() {
+        assert_eq!(REPLY_TIMEOUT, Duration::from_secs(90));
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        replies_within(&ours, Duration::from_millis(300)).unwrap();
+        assert_eq!(
+            ours.write_timeout().unwrap(),
+            Some(Duration::from_millis(300))
+        );
+        let mut commands = Commands::new(ours, Instant::now() + Duration::from_secs(60));
+        let started = Instant::now();
+        let failed = commands.send(&BrowserCommand::Snapshot).unwrap_err();
+        assert!(failed.starts_with("no answer from the browser"), "{failed}");
+        assert!(started.elapsed() >= Duration::from_millis(300));
+        assert!(started.elapsed() < Duration::from_secs(10), "at its wait");
+        assert!(commands.send(&BrowserCommand::Snapshot).is_err());
+        drop(theirs);
     }
 
     #[test]
