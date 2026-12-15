@@ -98,12 +98,41 @@ pub fn send_fd(socket: BorrowedFd<'_>, fd: BorrowedFd<'_>) -> Result<(), Error> 
     }
     sendmsg(
         socket,
-        &[IoSlice::new(b"F")],
+        &[IoSlice::new(&[FD_BYTE])],
         &mut control,
         SendFlags::NOSIGNAL,
     )
     .map(|_| ())
     .map_err(|errno| net_error("send fd", errno.into()))
+}
+
+/// The byte each fd is sent with. Never a frame's first: that's the top of
+/// its length, and 0.
+const FD_BYTE: u8 = b'F';
+
+/// What [`next_fd`] got.
+#[derive(Debug)]
+pub enum Handed {
+    /// An fd.
+    Fd(OwnedFd),
+    /// An fd was sent and didn't arrive, as when this process may open no
+    /// more. What's sent after it still does.
+    Lost,
+    /// The other end has gone, the socket failed, or what came isn't an
+    /// fd's: nothing more is to be taken.
+    Gone,
+}
+
+/// The next fd sent by [`send_fd`] on `socket`, close-on-exec: for one
+/// that takes fds until the sender goes, and so mustn't mistake an fd
+/// that was lost for the sender's end.
+#[must_use]
+pub fn next_fd(socket: BorrowedFd<'_>) -> Handed {
+    match receive(socket) {
+        Ok((_, Some(fd))) => Handed::Fd(fd),
+        Ok((Some(FD_BYTE), None)) => Handed::Lost,
+        Ok((_, None)) | Err(_) => Handed::Gone,
+    }
 }
 
 /// Receives one fd sent by [`send_fd`] on `socket`, close-on-exec.
@@ -112,6 +141,18 @@ pub fn send_fd(socket: BorrowedFd<'_>, fd: BorrowedFd<'_>) -> Result<(), Error> 
 ///
 /// Returns [`Error::Net`] if the receive fails or carries no fd.
 pub fn recv_fd(socket: BorrowedFd<'_>) -> Result<OwnedFd, Error> {
+    match receive(socket)? {
+        (_, Some(fd)) => Ok(fd),
+        (_, None) => Err(net_error(
+            "receive fd",
+            std::io::Error::other("no fd was sent"),
+        )),
+    }
+}
+
+/// The next byte on `socket`, none at its end, and the fd that came with
+/// it, if one did.
+fn receive(socket: BorrowedFd<'_>) -> Result<(Option<u8>, Option<OwnedFd>), Error> {
     let mut byte = [0u8; 1];
     let mut space = [0u8; rustix::cmsg_space!(ScmRights(1))];
     let mut control = RecvAncillaryBuffer::new(&mut space);
@@ -127,13 +168,7 @@ pub fn recv_fd(socket: BorrowedFd<'_>) -> Result<OwnedFd, Error> {
         RecvAncillaryMessage::ScmCredentials(_) | _ => None,
     });
     let fd = fds.next().and_then(|mut fds| fds.next());
-    match (received.bytes, fd) {
-        (1, Some(fd)) => Ok(fd),
-        _ => Err(net_error(
-            "receive fd",
-            std::io::Error::other("no fd was sent"),
-        )),
-    }
+    Ok(((received.bytes == 1).then_some(byte[0]), fd))
 }
 
 /// Whether `fd` is a listening socket: what [`recv_fd`]'s caller checks
@@ -427,10 +462,51 @@ mod tests {
                 ..
             })
         ));
+        // One waiting for the next knows the two apart.
+        ours.write_all(b"F").unwrap();
+        send_fd(ours.as_fd(), theirs.as_fd()).unwrap();
+        assert!(matches!(next_fd(theirs.as_fd()), Handed::Lost));
+        assert!(matches!(next_fd(theirs.as_fd()), Handed::Fd(_)));
+        // A byte that isn't an fd's: the two are out of step.
+        ours.write_all(&[0]).unwrap();
+        assert!(matches!(next_fd(theirs.as_fd()), Handed::Gone));
         // Shut down, not dropped: another test's fork can hold a dropped
         // end open, and the receive would wait for it.
         ours.shutdown(std::net::Shutdown::Write).unwrap();
         assert!(recv_fd(theirs.as_fd()).is_err());
+        assert!(matches!(next_fd(theirs.as_fd()), Handed::Gone));
+    }
+
+    /// What a process that may open no more files gets of an fd sent to it:
+    /// one lost, and the sender still there.
+    #[test]
+    fn an_fd_there_is_no_room_for_is_lost() {
+        use crate::process::{ForkResult, child_exit_code, exit_child, fork};
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        send_fd(ours.as_fd(), ours.as_fd()).unwrap();
+        let child = match fork().expect("fork") {
+            ForkResult::Parent { child } => child,
+            ForkResult::Child => {
+                let none = rustix::process::Rlimit {
+                    current: Some(0),
+                    maximum: Some(0),
+                };
+                if rustix::process::setrlimit(rustix::process::Resource::Nofile, none).is_err() {
+                    exit_child(2);
+                }
+                let lost =
+                    std::panic::catch_unwind(|| matches!(next_fd(theirs.as_fd()), Handed::Lost));
+                exit_child(match lost {
+                    Ok(true) => 0,
+                    Ok(false) => 1,
+                    Err(_) => 3,
+                });
+            }
+        };
+        let status = child
+            .wait_deadline(std::time::Duration::from_secs(10))
+            .unwrap();
+        assert_eq!(child_exit_code(status), 0);
     }
 
     #[test]

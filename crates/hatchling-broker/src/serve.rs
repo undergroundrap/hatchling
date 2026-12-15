@@ -204,11 +204,12 @@ pub fn run_serve(config: &Config) -> Result<(), Error> {
     // Still on one thread: the confinement holds the thread that asks
     // and those it starts after, so every thread is started after it.
     crate::confine::confine_broker(config, redaction.as_ref())?;
-    // A spawner that ends ends the broker, to be started again (#1239):
-    // watched from a thread of its own, so only now.
-    crate::spawner::exit_when_it_ends();
-    // The agent's cell, now: the spawner makes it, and the threads that
-    // watch and reap it are the broker's first.
+    // The keeper, the authority or the spawner ending ends the broker, to
+    // be started again (#1239, #1240): each is watched from a thread of
+    // its own, so only now.
+    crate::own_processes::exit_when_one_ends();
+    // The agent's cell, now that the broker may start threads: the spawner
+    // makes it, and threads of the broker's watch and reap it.
     let agents = if let Some(listener) = &listener {
         Agents::Listener(listener)
     } else {
@@ -437,7 +438,7 @@ pub fn serve_forever(
 /// ([`serve_cell_connection`]), and no socket admits any other. When
 /// the session ends the agent is gone, and the broker goes on serving
 /// everything else (scheduled runs, ingress, devices) until it's killed,
-/// or its spawner ends ([`crate::spawner::exit_when_it_ends`]).
+/// or a process it can't do without ends ([`crate::own_processes`]).
 pub fn serve_cell_forever(
     cell: AgentCell,
     config: &Config,

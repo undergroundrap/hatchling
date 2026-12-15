@@ -17,7 +17,8 @@
 //! A session's egress is one connection for the session's life; a search
 //! is one connection for one search. So nothing waits on another's
 //! request, and a connection's state (a session's surrogate key) is gone
-//! when its end closes.
+//! when its end closes. The broker ends if the authority does
+//! ([`crate::own_processes`]).
 //!
 //! **A run's end** (#657). A run's session holds its link for the run's
 //! [`hatchling_egress::Cut`]: when the run ends (its owner's Stop, a hit,
@@ -266,6 +267,8 @@ pub struct Authority {
     /// Kept so the authority isn't left a zombie; it leaves when the
     /// broker does.
     _child: Option<Child>,
+    /// Tells when the authority ends (#1240); none, for one a test plays.
+    watch: Option<Arc<hatchling_sys::ChildWatch>>,
 }
 
 /// The broker's authority, once started.
@@ -322,9 +325,12 @@ impl Authority {
             .env(KEEPER_FD, keeper.as_raw_fd().to_string())
             .spawn()
             .map_err(|e| failed(format!("cannot start: {e}")))?;
+        let watch = hatchling_sys::watch_child(child.id())
+            .map_err(|e| failed(format!("cannot watch it: {e}")))?;
         drop(theirs);
         let authority = Self {
             _child: Some(child),
+            watch: Some(Arc::new(watch)),
             ..Self::over(ours)
         };
         authority.started()?;
@@ -370,7 +376,13 @@ impl Authority {
             control: Mutex::new(control),
             lost: AtomicBool::new(false),
             _child: None,
+            watch: None,
         }
+    }
+
+    /// What tells when this authority ends; none, for one a test plays.
+    pub(crate) const fn watch(&self) -> Option<&Arc<hatchling_sys::ChildWatch>> {
+        self.watch.as_ref()
     }
 
     /// A new connection to the authority, served on a thread of its own.
@@ -389,11 +401,15 @@ impl Authority {
             });
         }
         let sent = hatchling_sys::net::send_fd(control.as_fd(), theirs.as_fd());
-        drop(control);
-        if let Err(error) = sent {
+        if sent.is_err() {
             self.lost.store(true, Ordering::SeqCst);
-            return Err(gone(error));
+            // It may still run, but nothing reaches it again: closed, it
+            // ends as when the broker goes, and the broker ends with it,
+            // to be started again (#1240).
+            let _ = control.shutdown(std::net::Shutdown::Both);
         }
+        drop(control);
+        sent.map_err(gone)?;
         drop(theirs);
         Connection::over(ours)
     }
@@ -1190,15 +1206,12 @@ struct Shared {
 /// Serves each connection the broker hands over on `broker`, on a thread
 /// of its own, until the broker goes.
 fn serve(broker: &UnixStream, shared: &Arc<Shared>) {
-    while let Ok(fd) = hatchling_sys::net::recv_fd(broker.as_fd()) {
-        let shared = Arc::clone(shared);
-        std::thread::spawn(move || {
-            let stream = UnixStream::from(fd);
-            if let Err(error) = serve_connection(&stream, &shared) {
-                tracing::warn!(%error, "a connection from the broker ended");
-            }
-        });
-    }
+    let shared = Arc::clone(shared);
+    crate::own_processes::serve_each(broker, move |stream| {
+        if let Err(error) = serve_connection(&stream, &shared) {
+            tracing::warn!(%error, "a connection from the broker ended");
+        }
+    });
 }
 
 /// Answers one connection until the broker closes it.
@@ -2603,6 +2616,25 @@ mod tests {
         let lost = authority.connect().unwrap_err().to_string();
         assert!(lost.contains("lost"), "{lost}");
         assert_eq!(authority.search("q"), Err(String::from(UNAVAILABLE)));
+    }
+
+    /// An authority that runs but can't be handed a connection is told the
+    /// broker is gone, so it ends, and the broker with it (#1240).
+    #[test]
+    fn an_authority_that_cant_be_reached_is_ended() {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let authority = Authority::over(ours);
+        let _held = authority.connect().unwrap();
+        // It takes no more connections, though its end is open: what it
+        // sends still goes.
+        theirs.shutdown(std::net::Shutdown::Read).unwrap();
+        let mut sends = &theirs;
+        std::io::Write::write_all(&mut sends, b"x").unwrap();
+        assert!(authority.connect().is_err());
+        assert!(
+            std::io::Write::write_all(&mut sends, b"x").is_err(),
+            "the broker's end is closed, so the authority ends"
+        );
     }
 
     /// WO-072: the broker waits for each of the authority's answers past
