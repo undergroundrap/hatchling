@@ -233,8 +233,12 @@ fn e2e_real_broker_happy_path() {
     );
 }
 
-/// The real broker answers a wrong agent uid with a silent close; the
-/// agent fails closed on the resulting EOF.
+/// A real broker set for an agent uid it can't map serves no one: its
+/// spawner refuses that uid, so no cell could ever start, and the broker
+/// ends with it, to be started again (#1239). The agent pointed at it
+/// fails closed. A peer with the wrong uid is refused at the handshake in
+/// `cell_boundary`'s `mismatched_agent_uid_is_rejected_before_handshake`
+/// and each session's own wrong-uid test.
 #[test]
 fn e2e_real_broker_wrong_agent_uid_fails_closed() {
     let broker_bin = broker_binary();
@@ -254,19 +258,24 @@ fn e2e_real_broker_wrong_agent_uid_fails_closed() {
     let real_uid = real_uid.to_string();
 
     let mut broker = spawn_broker(&broker_env(&socket, &wrong_uid, "error")).unwrap();
-    wait_for_listener(&socket);
+    let ended = wait_for_exit(&mut broker).unwrap();
+    let told = format!(
+        "{}{}",
+        String::from_utf8_lossy(&ended.stdout),
+        String::from_utf8_lossy(&ended.stderr)
+    );
+    assert_eq!(ended.status.code(), Some(70), "{told}");
+    assert!(told.contains("can only map its own uid"), "{told}");
+    assert!(told.contains("the spawner ended"), "{told}");
 
-    // The agent side is configured correctly; the broker rejects it.
+    // The agent side is configured correctly; no broker serves it.
     let mut agent = spawn_agent(&agent_env(&socket, &real_uid, "error")).unwrap();
     let output = wait_for_exit(&mut agent).unwrap();
-    stop_broker(&mut broker);
     let _ = std::fs::remove_file(&socket);
-
-    assert!(!output.status.success());
-    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("broker handshake I/O failed"),
-        "unexpected stderr: {stderr}"
+        !output.status.success(),
+        "the agent was served: {}",
+        String::from_utf8_lossy(&output.stdout)
     );
 }
 
