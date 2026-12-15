@@ -454,6 +454,10 @@ mod tests {
     #[test]
     fn a_byte_without_an_fd_or_an_end_of_stream_is_no_fd() {
         let (mut ours, theirs) = UnixStream::pair().unwrap();
+        // A handover that never comes fails the test, not hangs it.
+        theirs
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
         ours.write_all(b"F").unwrap();
         assert!(matches!(
             recv_fd(theirs.as_fd()),
@@ -483,6 +487,10 @@ mod tests {
     fn an_fd_there_is_no_room_for_is_lost() {
         use crate::process::{ForkResult, child_exit_code, exit_child, fork};
         let (ours, theirs) = UnixStream::pair().unwrap();
+        // A handover that never comes fails the test, not hangs it.
+        theirs
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
         send_fd(ours.as_fd(), ours.as_fd()).unwrap();
         let child = match fork().expect("fork") {
             ForkResult::Parent { child } => child,
