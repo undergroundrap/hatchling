@@ -29,8 +29,8 @@
 //! spawner, which ends when the broker does (its pair with the broker
 //! closes), so a broker that's gone, however it went, takes its helpers
 //! and their cells with it, as before. And the broker ends when its
-//! spawner does ([`exit_when_it_ends`], #1239): it can't start another,
-//! so the service manager starts both again.
+//! spawner does ([`crate::own_processes`], #1239): it can't start
+//! another, so the service manager starts both again.
 //!
 //! **The policy** is the spawner's own: the cell identity, the limits and
 //! the group parent it reads from its own configuration, never the
@@ -756,11 +756,6 @@ pub fn start(keeper: UnixStream) -> Result<(), Error> {
     install(spawner)
 }
 
-/// The broker's exit status once its spawner has ended (#1239).
-///
-/// A software failure, so the service manager starts it again.
-pub const ENDED_EXIT: i32 = 70;
-
 /// How long a spawner that still runs is watched before it's said to.
 ///
 /// One that's killed closes its connections a moment before it reads as
@@ -773,23 +768,6 @@ const LAST_MOMENTS: Duration = Duration::from_millis(250);
 #[must_use]
 pub fn ended() -> bool {
     spawner().is_some_and(Spawner::ended)
-}
-
-/// Ends the broker once its spawner has ended (#1239).
-///
-/// With [`ENDED_EXIT`], from a thread of its own: no cell could start
-/// again, and starting again brings the spawner back, and makes each run
-/// it cut off a receipt (WO-044). Call it once the broker may start
-/// threads: after it has dropped to its own user and confined itself.
-pub fn exit_when_it_ends() {
-    if let Some(spawner) = spawner() {
-        spawner.when_ended(|| {
-            tracing::error!(
-                "the spawner ended, so no cell can start: Hatchling is ending, to be started again"
-            );
-            hatchling_sys::exit_child(ENDED_EXIT)
-        });
-    }
 }
 
 /// Makes `spawner` the one this broker starts its cells through: once, as
@@ -860,16 +838,10 @@ impl Spawner {
                 .is_some_and(|watch| watch.ended_within(LAST_MOMENTS))
     }
 
-    /// Runs `then` once this spawner has ended (#1239).
-    ///
-    /// From a thread of its own; never, for one a test plays.
-    pub fn when_ended(&self, then: impl FnOnce() + Send + 'static) {
-        if let Some(watch) = self.watch.clone() {
-            std::thread::spawn(move || {
-                watch.wait_ended();
-                then();
-            });
-        }
+    /// What tells when this spawner ends; none, for one a test plays.
+    #[must_use]
+    pub const fn watch(&self) -> Option<&Arc<hatchling_sys::ChildWatch>> {
+        self.watch.as_ref()
     }
 
     /// Whether it hands cells' vault channels to the keeper (WO-031): only
@@ -2052,19 +2024,19 @@ fn serve_with(
     keeper: Option<&Keeper>,
     sessions: &Arc<Sessions>,
 ) {
-    while let Ok(fd) = hatchling_sys::net::recv_fd(broker.as_fd()) {
-        let held = Arc::clone(held);
-        let keeper = keeper.map(Arc::clone);
-        let sessions = Arc::clone(sessions);
-        std::thread::spawn(move || {
-            let stream = UnixStream::from(fd);
-            let (program, policy) = &*held;
-            let served = serve_connection(&stream, program, policy, keeper.as_ref(), &sessions);
-            if let Err(error) = served {
-                tracing::warn!(%error, "a connection from the broker ended");
-            }
-        });
-    }
+    let serving = (
+        Arc::clone(held),
+        keeper.map(Arc::clone),
+        Arc::clone(sessions),
+    );
+    crate::own_processes::serve_each(broker, move |stream| {
+        let (held, keeper, sessions) = &serving;
+        let (program, policy) = &**held;
+        let served = serve_connection(&stream, program, policy, keeper.as_ref(), sessions);
+        if let Err(error) = served {
+            tracing::warn!(%error, "a connection from the broker ended");
+        }
+    });
     // The broker has gone, however it went: the Room ends, no other
     // starts, and the room disk goes closed.
     sessions.shut("the Room was stopped: the broker has gone");
@@ -3166,6 +3138,7 @@ pub(crate) mod tests {
     use std::io::Read as _;
 
     use super::*;
+    use crate::own_processes::{ENDED_EXIT, exit_when_one_ends, when_ended};
 
     /// A spawner, over a pair, writing deliveries into `workspace` for
     /// this process's own user, and the broker's end.
@@ -3396,7 +3369,7 @@ pub(crate) mod tests {
         // `sleep spawner` refuses its argument: a spawner that ends at once.
         let spawner = Spawner::start_with(Command::new("sleep"), None).unwrap();
         let (told, ended) = std::sync::mpsc::channel();
-        spawner.when_ended(move || {
+        when_ended(spawner.watch(), move || {
             let _ = told.send(());
         });
         ended
@@ -3407,7 +3380,7 @@ pub(crate) mod tests {
         let played = Spawner::over(control);
         assert!(!played.ended());
         let (told, never) = std::sync::mpsc::channel();
-        played.when_ended(move || {
+        when_ended(played.watch(), move || {
             let _ = told.send(());
         });
         assert!(
@@ -3449,7 +3422,7 @@ pub(crate) mod tests {
                 assert!(Instant::now() < deadline, "its end is never seen");
                 std::thread::sleep(Duration::from_millis(5));
             }
-            exit_when_it_ends();
+            exit_when_one_ends();
             std::thread::sleep(Duration::from_secs(30));
             hatchling_sys::exit_child(1);
         }

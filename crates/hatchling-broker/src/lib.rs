@@ -147,6 +147,7 @@ pub mod models_cli;
 pub mod offered_prices;
 pub mod operator;
 pub mod output_gate;
+pub mod own_processes;
 pub mod owner;
 pub mod pause_cli;
 pub mod warnings;

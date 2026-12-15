@@ -1,7 +1,8 @@
-//! What becomes of the broker, and of the run in flight, when the real
-//! spawner is killed (#1239, WO-044): the broker ends, to be started
-//! again, and the start makes the run a receipt. A test binary of its own,
-//! since a process has one spawner, and this one's is killed.
+//! What becomes of the broker when a process it can't do without is killed
+//! (#1239, #1240): it ends, to be started again. And of the run in flight
+//! when the real spawner is (WO-044): the start makes it a receipt. A test
+//! binary of its own, since a process has one spawner, and this one's is
+//! killed.
 
 use std::os::unix::net::UnixStream;
 use std::process::{Child, Command, Stdio};
@@ -18,8 +19,11 @@ mod common;
 use common::{TestDir, broker_config, guard_cell_available, mapped_agent_uid, test_dir};
 use hatchling_broker::chat_run::{CHAT_FAILED, Chat, Step};
 use hatchling_broker::conversation_store::{ConversationStore, SealedConversation};
+use hatchling_broker::egress_authority::EGRESS_AUTHORITY_SUBCOMMAND;
+use hatchling_broker::keeper::VAULT_KEEPER_SUBCOMMAND;
+use hatchling_broker::own_processes::ENDED_EXIT;
 use hatchling_broker::schedule_ops::HubDelivery;
-use hatchling_broker::spawner::{ENDED_EXIT, Spawner};
+use hatchling_broker::spawner::{SPAWNER_SUBCOMMAND, Spawner};
 use hatchling_broker::{CellLauncher, RunEnv};
 use hatchling_channel::{ChannelId, Cleared, LocalHub, Message, OutputGate, SenderId};
 use hatchling_core::conversation::Conversation;
@@ -65,13 +69,13 @@ fn processes() -> Vec<Process> {
         .collect()
 }
 
-/// The pid of the spawner `broker` started, if it has one.
-fn spawner_of(broker: u32) -> Option<u32> {
+/// The pid of the process `broker` started as `subcommand`, if it has one.
+fn child_of(broker: u32, subcommand: &str) -> Option<u32> {
     processes()
         .into_iter()
         .find(|process| {
             process.parent == broker
-                && process.args.get(1).map(Vec::as_slice) == Some(&b"spawner"[..])
+                && process.args.get(1).map(Vec::as_slice) == Some(subcommand.as_bytes())
         })
         .map(|process| process.pid)
 }
@@ -153,12 +157,26 @@ impl Drop for Broker {
     }
 }
 
-/// The real broker, serving, ends once its spawner is killed, with the
-/// status that has the service manager start it again, and says why. One
-/// that didn't watch it would serve on, with no way to start a cell.
+/// The real broker, serving, ends once its spawner, its vault keeper or its
+/// egress authority is killed, with the status that has the service
+/// manager start it again, and says which. One that didn't watch them
+/// would serve on without it.
 #[test]
-fn a_broker_whose_spawner_is_killed_ends_too() -> Result<(), String> {
-    let dir = test_dir("spawner-ends-broker");
+fn a_broker_whose_own_process_is_killed_ends_too() -> Result<(), String> {
+    for (subcommand, why) in [
+        (SPAWNER_SUBCOMMAND, "the spawner ended"),
+        (VAULT_KEEPER_SUBCOMMAND, "the vault keeper ended"),
+        (EGRESS_AUTHORITY_SUBCOMMAND, "the egress authority ended"),
+    ] {
+        ends_with(subcommand, why).map_err(|e| format!("{subcommand}: {e}"))?;
+    }
+    Ok(())
+}
+
+/// Starts the real broker and kills its process `subcommand`: the broker
+/// ends with [`ENDED_EXIT`], and its log says `why`.
+fn ends_with(subcommand: &str, why: &str) -> Result<(), String> {
+    let dir = test_dir(&format!("{subcommand}-ends"));
     let tmp = dir.join("tmp");
     for made in [&tmp, &dir.join("sock")] {
         std::fs::create_dir_all(made).map_err(|e| e.to_string())?;
@@ -177,16 +195,17 @@ fn a_broker_whose_spawner_is_killed_ends_too() -> Result<(), String> {
     let mut broker = Broker(child);
     let told = || std::fs::read_to_string(&log).unwrap_or_default();
     let socket = dir.join(SOCKET);
-    let spawner = until("the broker serving, with a spawner", || {
+    let killed = until("the broker serving, with the process", || {
         UnixStream::connect(&socket).ok()?;
-        spawner_of(broker.0.id())
+        child_of(broker.0.id(), subcommand)
     })
     .map_err(|e| format!("{e}: {}", told()))?;
-    kill(spawner)?;
+    kill(killed)?;
     let status = until("the broker's end", || broker.0.try_wait().ok().flatten())
         .map_err(|e| format!("{e}: {}", told()))?;
-    assert_eq!(status.code(), Some(ENDED_EXIT), "{}", told());
-    assert!(told().contains("the spawner ended"), "{}", told());
+    if status.code() != Some(ENDED_EXIT) || !told().contains(why) {
+        return Err(format!("{status}: {}", told()));
+    }
     Ok(())
 }
 
@@ -219,7 +238,7 @@ fn a_run_cut_off_by_its_killed_spawner_is_a_receipt_at_the_next_start() -> Resul
     let started = Spawner::start_with(program, None).map_err(|e| e.to_string())?;
     hatchling_broker::spawner::install(started).map_err(|e| e.to_string())?;
     // This process's only spawner: the other test's is its broker's child.
-    let spawner = spawner_of(std::process::id()).ok_or("no spawner")?;
+    let spawner = child_of(std::process::id(), SPAWNER_SUBCOMMAND).ok_or("no spawner")?;
 
     let key = MasterKey::generate().map_err(|e| e.to_string())?;
     let store = || ConversationStore::of(&config, &key).ok_or("no conversation store");

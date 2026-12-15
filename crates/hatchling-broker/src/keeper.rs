@@ -9,7 +9,8 @@
 //! stays its own for a keyring's prompts. It loads the master key, unwraps
 //! every sealed store's key, and hands the broker the keys of the
 //! broker's own stores: every one but the secrets and the sign-ins. Then
-//! it drops the master key and answers the broker until the broker goes:
+//! it drops the master key and answers the broker until the broker goes
+//! (and the broker ends if the keeper does: [`crate::own_processes`]):
 //!
 //! - **a read for a purpose the asker's channel may read**, when every name
 //!   is one the configuration gives that purpose: for the broker, a channel
@@ -81,12 +82,14 @@ use hatchling_core::ui::VaultProtection;
 use hatchling_core::{
     CellId, MAX_FRAME_BYTES, SecretName, SessionRequest, SessionResponse, VaultOp, VaultResult,
 };
+use hatchling_sys::net::{Handed, next_fd};
 use hatchling_vault::{MasterKey, RoomImageId, RoomRootKey, Secret, Store, StoreKeys};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::browser_credentials::{Credentials, SignInAnswer, SignInRequest};
 use crate::held_check::CheckFor;
+use crate::own_processes::start_thread;
 use crate::secrets::{Secrets, recorded_vault_op};
 use crate::vault_access::{Caller, Outcome};
 use crate::vault_keyring::KeyringConfig;
@@ -225,6 +228,8 @@ pub struct Keeper {
     /// does. The egress authority's keeper has no child: the broker
     /// started it.
     _child: Option<Child>,
+    /// Tells when the keeper ends (#1240); none, as `_child`.
+    watch: Option<Arc<hatchling_sys::ChildWatch>>,
     /// How long it waits for each answer, and for a check's.
     waits: (Duration, Duration),
 }
@@ -568,6 +573,8 @@ impl Keeper {
             .env(SPAWNER_FD, for_spawner.as_raw_fd().to_string())
             .spawn()
             .map_err(|e| failed(format!("cannot start: {e}")))?;
+        let watch = hatchling_sys::watch_child(child.id())
+            .map_err(|e| failed(format!("cannot watch it: {e}")))?;
         drop(theirs);
         drop(for_authority);
         drop(for_spawner);
@@ -606,6 +613,7 @@ impl Keeper {
         };
         let keeper = Self {
             _child: Some(child),
+            watch: Some(Arc::new(watch)),
             ..Self::over(ours)?
         };
         Ok((keeper, keys, authoritys, spawners))
@@ -634,8 +642,14 @@ impl Keeper {
             stream: Mutex::new(stream),
             lost: AtomicBool::new(false),
             _child: None,
+            watch: None,
             waits: (bound, CHECK_TIMEOUT),
         })
+    }
+
+    /// What tells when this keeper ends; none, for one it didn't start.
+    pub(crate) const fn watch(&self) -> Option<&Arc<hatchling_sys::ChildWatch>> {
+        self.watch.as_ref()
     }
 
     /// The broker's own read of `names`, for `purpose`, answered by the
@@ -1431,9 +1445,22 @@ fn take_cells(spawner: &UnixStream, kept: &Arc<Mutex<Kept>>) -> Result<(), Error
         let named: FromSpawner = serde_json::from_slice(&frame).map_err(|e| Error::Keeper {
             reason: format!("a frame from the spawner that doesn't parse: {e}"),
         })?;
-        let handed = hatchling_sys::net::recv_fd(spawner.as_fd()).map_err(|e| Error::Keeper {
-            reason: format!("what the spawner named wasn't handed over: {e}"),
-        })?;
+        let handed = match next_fd(spawner.as_fd()) {
+            Handed::Fd(fd) => fd,
+            Handed::Lost => {
+                let what = match &named {
+                    FromSpawner::Cell(cell) => &cell.cell,
+                    FromSpawner::RoomKey(asked) => &asked.image,
+                };
+                tracing::error!(%what, "a channel or a pipe was lost as it was handed over");
+                continue;
+            }
+            Handed::Gone => {
+                return Err(Error::Keeper {
+                    reason: String::from("what the spawner named wasn't handed over"),
+                });
+            }
+        };
         let named = match named {
             FromSpawner::Cell(named) => named,
             FromSpawner::RoomKey(asked) => {
@@ -1449,12 +1476,15 @@ fn take_cells(spawner: &UnixStream, kept: &Arc<Mutex<Kept>>) -> Result<(), Error
             continue;
         }
         let kept = Arc::clone(kept);
-        std::thread::spawn(move || {
+        let started = start_thread(move || {
             if let Err(error) = serve_cell(&channel, &kept, &named) {
                 // Escaped: what ended it may quote what the cell sent.
                 tracing::warn!(cell = %named.cell, ?error, "a cell's vault channel ended");
             }
         });
+        if let Err(error) = started {
+            tracing::error!(%error, "no thread for a cell's vault channel: it's closed");
+        }
     }
     Ok(())
 }
@@ -1546,17 +1576,22 @@ fn hold_browser(
         },
     );
     drop(guard);
-    let kept = Arc::clone(kept);
-    let cell = cell.to_owned();
-    std::thread::spawn(move || {
+    let let_go = |kept: &Mutex<Kept>, cell: &str| {
+        if let Ok(mut guard) = kept.lock() {
+            guard.browsers.remove(cell);
+        }
+    };
+    let (held, held_cell) = (Arc::clone(kept), cell.to_owned());
+    start_thread(move || {
         use std::io::Read as _;
         // Until the cell ends the channel, or sends anything at all.
         let _ = (&watched).read(&mut [0u8; 1]);
-        if let Ok(mut guard) = kept.lock() {
-            guard.browsers.remove(&cell);
-        }
-    });
-    Ok(())
+        let_go(&held, &held_cell);
+    })
+    .map_err(|error| {
+        let_go(kept, cell);
+        failed("watch it", error)
+    })
 }
 
 /// Answers a cell on its own channel: vault ops alone, each a session
@@ -1972,9 +2007,13 @@ fn decide_fill(
         tracing::error!(%error, "a fill not recorded: nothing is sent");
         return refuse("the fill couldn't be recorded");
     }
-    let nonce = crate::approval::random_hex("fill-").map_err(|error| Error::Keeper {
-        reason: format!("cannot name a fill: {error}"),
-    })?;
+    let nonce = match crate::approval::random_hex("fill-") {
+        Ok(nonce) => nonce,
+        Err(error) => {
+            tracing::error!(%error, "a fill not named: nothing is sent");
+            return refuse("the fill couldn't be named");
+        }
+    };
     let header = serde_json::to_vec(&hatchling_core::browser::SignInFill {
         nonce: nonce.clone(),
         origin: kept_for.origin,
@@ -3229,6 +3268,26 @@ mod tests {
         );
     }
 
+    /// Every sign-in there may be, each as long as it may be, is listed in
+    /// one frame: an answer too long for one would end the keeper, and the
+    /// broker with it (#1240).
+    #[test]
+    fn a_full_list_of_sign_ins_fits_one_frame() {
+        use crate::browser_credentials::{Credential, MAX_CREDENTIALS, MAX_LABEL_CHARS};
+        let longest = Credential {
+            id: "c".repeat(64),
+            profile_id: "p".repeat(64),
+            origin: format!("https://{}:65535", "h".repeat(253)),
+            label: "\u{1f600}".repeat(MAX_LABEL_CHARS),
+            created_at: i64::MAX,
+        };
+        assert!(hatchling_core::fits_one_frame(&Reply::SignIn {
+            answer: SignInAnswer::Listed {
+                sign_ins: vec![longest; MAX_CREDENTIALS],
+            },
+        }));
+    }
+
     /// A keeper that answers a read out of step is lost: the broker sends
     /// it nothing more, and every request after fails at once.
     #[test]
@@ -3673,6 +3732,50 @@ mod tests {
         let (accesses, unreadable) = crate::vault_access::read_log(root).unwrap();
         assert_eq!(unreadable, 0, "the access log has a line that doesn't read");
         accesses
+    }
+
+    /// A cell's channel lost as it was handed over, or with no thread to be
+    /// had for it, fails alone: it's closed, a browser's isn't held, and
+    /// the next cell's is served.
+    #[test]
+    fn a_cells_channel_that_cant_be_served_fails_alone() {
+        let dir = crate::api_auth::tests::scratch("keeper-no-thread");
+        let kept = room_kept(&dir.0.join("vault"), &MasterKey::generate().unwrap());
+        let (spawners, keepers) = UnixStream::pair().unwrap();
+        let name = |cell: &str, profile: Option<&str>| {
+            let named = CellChannel {
+                cell: cell.to_owned(),
+                uid: 7,
+                grants: Vec::new(),
+                profile: profile.map(str::to_owned),
+            };
+            write_frame(&spawners, &serde_json::to_vec(&named).unwrap()).unwrap();
+        };
+        let hand = |cell: &str, profile: Option<&str>| {
+            let (ours, theirs) = UnixStream::pair().unwrap();
+            ours.set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            name(cell, profile);
+            hatchling_sys::net::send_fd(spawners.as_fd(), theirs.as_fd()).unwrap();
+            ours
+        };
+        name("run-1", None);
+        std::io::Write::write_all(&mut &spawners, b"F").unwrap();
+        let cell = hand("run-2", None);
+        let browser = hand("browser-1", Some("profile-1"));
+        let served = hand("run-3", None);
+        spawners.shutdown(std::net::Shutdown::Write).unwrap();
+        crate::own_processes::tests::refuse_threads(2);
+        take_cells(&keepers, &kept).unwrap();
+        assert!(read_frame_or_eof(&cell).unwrap().is_none(), "closed");
+        assert!(read_frame_or_eof(&browser).unwrap().is_none(), "closed");
+        assert!(kept.lock().unwrap().browsers.is_empty(), "not held");
+        let store = SessionRequest::Vault(VaultOp::Store {
+            name: String::from("token"),
+            secret_b64: hatchling_core::SecretB64::encode(b"t"),
+        });
+        write_frame(&served, &serde_json::to_vec(&store).unwrap()).unwrap();
+        assert!(read_frame_or_eof(&served).unwrap().is_some(), "answered");
     }
 
     /// The spawner asks for a room disk's key on its own channel: the key,
