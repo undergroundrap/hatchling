@@ -11,9 +11,10 @@
 //!
 //! A vault a security key protects comes back locked, as after any
 //! restart. So a process ends only when it must: a connection it can't
-//! take or give a thread fails alone ([`serve_each`]). And a keeper that
-//! runs but is asked nothing more, since an answer didn't come in time or
-//! in step, doesn't end the broker.
+//! take or give a thread fails alone ([`serve_each`]), and so does a
+//! request the keeper answers late. Only once a keeper has answered
+//! nothing for minutes does the one asking it, the broker or the
+//! authority, end itself ([`end_to_be_started_again`]).
 
 use std::io;
 use std::os::fd::AsFd as _;
@@ -66,9 +67,16 @@ pub fn when_ended(watch: Option<&Arc<ChildWatch>>, then: impl FnOnce() + Send + 
     }
 }
 
+/// Ends this process at once, for the service to start everything again:
+/// the broker, or one of its own, which the broker ends with.
+pub(crate) fn end_to_be_started_again() {
+    hatchling_sys::exit_child(ENDED_EXIT)
+}
+
 /// Serves each connection handed over on `control` with `serve`, on a
-/// thread of its own, until the other end goes: how the authority and the
-/// spawner take the broker's.
+/// thread of its own, until the other end goes: how the keeper, the
+/// authority and the spawner take the broker's, and the keeper the
+/// authority's.
 ///
 /// A connection lost as it was handed over, or that there's no thread for,
 /// is closed, so what it was for fails, alone.
@@ -78,14 +86,14 @@ pub(crate) fn serve_each(control: &UnixStream, serve: impl Fn(UnixStream) + Send
         let stream = match next_fd(control.as_fd()) {
             Handed::Fd(fd) => UnixStream::from(fd),
             Handed::Lost => {
-                tracing::error!("a connection from the broker was lost as it was handed over");
+                tracing::error!("a connection was lost as it was handed over");
                 continue;
             }
             Handed::Gone => return,
         };
         let serve = Arc::clone(&serve);
         if let Err(error) = start_thread(move || serve(stream)) {
-            tracing::error!(%error, "no thread for a connection from the broker: it's closed");
+            tracing::error!(%error, "no thread for a connection: it's closed");
         }
     }
 }
@@ -123,6 +131,23 @@ pub(crate) mod tests {
     /// system with no more to give.
     pub(crate) fn refuse_threads(count: u32) {
         REFUSE.set(count);
+    }
+
+    /// Runs the test `name` again in a process of its own, for what ends
+    /// the process: its exit code. None in that process, which then does
+    /// it.
+    pub(crate) fn in_its_own_process(name: &str) -> Option<i32> {
+        const THERE: &str = "TEST_IN_ITS_OWN_PROCESS";
+        if std::env::var_os(THERE).is_some() {
+            return None;
+        }
+        let mut again = std::process::Command::new(std::env::current_exe().unwrap());
+        let ended = again
+            .args([name, "--exact"])
+            .env(THERE, "1")
+            .output()
+            .unwrap();
+        Some(ended.status.code().unwrap())
     }
 
     /// What [`start_thread`] asks first.
