@@ -3870,24 +3870,24 @@ mod tests {
             .set_read_timeout(Some(Duration::from_secs(10)))
             .unwrap();
         let keeper = Keeper::bounded(ours, Duration::from_millis(100)).unwrap();
+        let (gave_up, waiting) = std::sync::mpsc::channel();
         let stand_in = std::thread::spawn(move || {
             let theirs = taken(&theirs);
             read_frame(&theirs).unwrap();
             write_frame(&theirs, br#"{"reply":"ready"}"#).unwrap();
-            // Reads nothing more, until the broker gives up.
-            let mut held = [0_u8; 1];
-            let _ = rustix::net::recv(
-                &theirs,
-                &mut held,
-                rustix::net::RecvFlags::PEEK | rustix::net::RecvFlags::TRUNC,
-            );
-            std::thread::sleep(Duration::from_secs(2));
+            // Reads nothing more, and stays: only the broker's own bound can
+            // end the write.
+            let in_time = waiting.recv_timeout(Duration::from_secs(20)).is_ok();
+            drop(theirs);
+            in_time
         });
         // Past anything a socket buffers.
         let answered = keeper.contains(CheckFor::Harness, None, &vec![b'.'; 8 * 1024 * 1024]);
         let told = format!("{answered:?}");
         assert!(told.contains("cannot be reached"), "{told}");
-        stand_in.join().unwrap();
+        // Too late for a stand-in that has left already.
+        let _ = gave_up.send(());
+        assert!(stand_in.join().unwrap(), "held until the keeper left");
     }
 
     /// What the channel can put in a check's line is a word of a fixed set
