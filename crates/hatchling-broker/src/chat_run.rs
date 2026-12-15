@@ -410,6 +410,11 @@ pub struct Chat<R, K = ()> {
     kept: Conversation,
     /// Where each exchange is kept beyond memory.
     keeps: K,
+    /// Whether the broker's spawner has ended (#1239).
+    ///
+    /// A run that failed then keeps its note, for the receipt the broker
+    /// makes as it starts again.
+    spawner_ended: fn() -> bool,
     /// The operator's model name, for telling the person why a run failed.
     model: Option<String>,
     /// Where the owner's choice of model is kept, when it is: named over
@@ -501,6 +506,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
             told: Told::of(&kept),
             kept,
             keeps,
+            spawner_ended: crate::spawner::ended,
             model: None,
             choice: None,
             others: Vec::new(),
@@ -732,6 +738,21 @@ impl<R: Run, K: Keeps> Chat<R, K> {
         }
     }
 
+    /// Clears the note of the run in `cell`, which failed, unless the
+    /// spawner had ended (#1239).
+    ///
+    /// Then it was cut off, as by a stop: the broker ends too, and its
+    /// note is made a receipt as it starts again.
+    fn failed_note(&self, cell: Option<&str>) {
+        if (self.spawner_ended)() {
+            tracing::warn!(
+                "a chat run ended with the spawner: its note is kept for when Hatchling starts again"
+            );
+        } else {
+            self.ended_note(cell);
+        }
+    }
+
     /// Gives the next run in the conversation open at start `record`, of a
     /// run that never finished, Hatchling stopped as it answered (WO-044):
     /// the owner isn't offered to keep it going, as the next run wasn't
@@ -827,7 +848,8 @@ impl<R: Run, K: Keeps> Chat<R, K> {
                 return Step::Idle;
             };
             // It ended with the broker up: once what it did is kept, its
-            // note goes, however it ended.
+            // note goes, however it ended, unless the spawner's end cut it
+            // off (#1239).
             let ended_cell = cell.clone();
             // The broker's record of the run, as its session left it
             // (WO-053): kept with its answer, and carried to the next run
@@ -873,7 +895,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
                         .is_some_and(crate::machine::took_quiet_model);
                     let told = failed_with(ending, model.as_deref(), reached.as_ref(), quiet);
                     let step = answer_with(delivery, &told);
-                    self.ended_note(ended_cell.as_deref());
+                    self.failed_note(ended_cell.as_deref());
                     return step;
                 }
             };
@@ -921,7 +943,8 @@ impl<R: Run, K: Keeps> Chat<R, K> {
     /// Answers the owner's `message`, sent in `sent_in`, taken off the
     /// queue: by a run, unless their usage limits hold it back. Then it
     /// no longer waits (#1193): it's answered, or its run's note has it.
-    /// One whose note couldn't be kept still waits, and a stop shows it.
+    /// One whose note couldn't be kept still waits, and a stop shows it,
+    /// as does one left with no run once the spawner had ended (#1239).
     fn answer<L, D>(
         &mut self,
         message: Message,
@@ -944,7 +967,12 @@ impl<R: Run, K: Keeps> Chat<R, K> {
             },
         );
         let unnoted = self.unnoted.take();
-        if let Some(hub) = self.waiting.as_ref().filter(|_| unnoted.is_none()) {
+        let cut_off = self.running.is_none() && (self.spawner_ended)();
+        if let Some(hub) = self
+            .waiting
+            .as_ref()
+            .filter(|_| unnoted.is_none() && !cut_off)
+        {
             hub.settle(&taken);
         }
         self.keeps.kept_waiting();
@@ -1684,6 +1712,54 @@ mod tests {
             Some("ended run-scripted after 1 kept")
         );
         assert_eq!(recorded.6.borrow().len(), 4);
+    }
+
+    /// A run that fails as the spawner has ended keeps its note (#1239).
+    ///
+    /// It's for the receipt made as the broker starts again; one that
+    /// answers has its note cleared all the same.
+    #[test]
+    fn a_run_cut_off_by_the_spawner_ending_keeps_its_note() {
+        let launches = Launches::default();
+        let answers = Answers::default();
+        let recorded = Recorded::default();
+        let mut chat = Chat::resuming(
+            vec![send_local()],
+            2,
+            Conversation::default(),
+            Some(&recorded),
+        );
+        let the_brokers: fn() -> bool = crate::spawner::ended;
+        assert!(
+            std::ptr::fn_addr_eq(chat.spawner_ended, the_brokers),
+            "the chat asks after the broker's spawner"
+        );
+        chat.spawner_ended = || true;
+        let now = Timestamp::now();
+        launches.outcomes.borrow_mut().push(Ok(Scripted {
+            polls: 0,
+            outcome: Err(String::from("its helper went with the spawner")),
+        }));
+        assert_eq!(
+            chat.step(|| Some((message("q1"), 2)), 2, &launches, &answers, now),
+            Step::Started
+        );
+        let _ = chat.step(|| None, 2, &launches, &answers, now);
+        let began = format!("began run-scripted q1 {}", now.as_second());
+        assert_eq!(*recorded.6.borrow(), std::slice::from_ref(&began));
+        launches.outcomes.borrow_mut().push(Ok(answering("a2")));
+        assert_eq!(
+            chat.step(|| Some((message("q2"), 2)), 2, &launches, &answers, now),
+            Step::Started
+        );
+        assert_eq!(
+            chat.step(|| None, 2, &launches, &answers, now),
+            Step::Answered
+        );
+        assert_eq!(
+            recorded.6.borrow().last().map(String::as_str),
+            Some("ended run-scripted after 1 kept")
+        );
     }
 
     fn exchanged(user: &str, assistant: &str) -> ChatExchange {
@@ -3417,6 +3493,35 @@ mod tests {
             Step::Started
         );
         assert_eq!(hub.waiting(), ["first"]);
+    }
+
+    /// A message no run could be started for, since the spawner had ended,
+    /// still waits, for the start to show (#1239). One whose run couldn't
+    /// start otherwise was answered, and is let go.
+    #[test]
+    fn a_message_the_spawners_end_left_unstarted_still_waits() {
+        for ended in [true, false] {
+            let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+            let launches = Launches::default();
+            launches
+                .outcomes
+                .borrow_mut()
+                .push(Err(String::from("the spawner can't be reached")));
+            let mut chat = Chat::new(vec![send_local()]).with_follow_ups(hub.clone());
+            chat.spawner_ended = if ended { || true } else { || false };
+            let _ = hub.inject(message("first"));
+            assert_eq!(
+                chat.step(
+                    || hub.take_in_conversation(),
+                    0,
+                    &launches,
+                    &Answers::default(),
+                    Timestamp::now()
+                ),
+                Step::Answered
+            );
+            assert_eq!(hub.waiting().len(), usize::from(ended), "{ended}");
+        }
     }
 
     /// What the owner sends while a run works is that run's, once the chat

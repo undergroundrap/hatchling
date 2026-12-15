@@ -8,7 +8,8 @@
 //! once that changes ([`Noting::noted`]), each string checked against the
 //! vault first. A note that can't be written is logged, and the run goes
 //! on. The note is cleared once the run's exchange is kept, and as the
-//! run ends with the broker still up. A note whose run's exchange was kept
+//! run ends with the broker still up, unless the spawner's end cut it off:
+//! the broker ends then too (#1239). A note whose run's exchange was kept
 //! is of a run that was answered, and the start drops it.
 //!
 //! A note the broker finds at start is of a run that never finished. It's

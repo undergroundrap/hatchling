@@ -684,6 +684,52 @@ impl ParentWatch {
     }
 }
 
+/// A watch on a process this one started (#1239).
+///
+/// A pidfd on it, taken while it's this process's child, so a pid reused
+/// once it's gone can't pass for it. It reads as ended once the child
+/// has, reaped or not.
+#[derive(Debug)]
+pub struct ChildWatch(OwnedFd);
+
+/// Takes a watch on `child`, a process this one started and hasn't reaped.
+///
+/// # Errors
+///
+/// Returns [`Error::Process`] if `child` is no pid, or no pidfd can be
+/// opened on it.
+pub fn watch_child(child: u32) -> Result<ChildWatch, Error> {
+    let raw = i32::try_from(child)
+        .ok()
+        .and_then(Pid::from_raw)
+        .ok_or_else(|| Error::Process {
+            operation: "watch a child",
+            source: io::Error::new(io::ErrorKind::InvalidInput, "it isn't a pid"),
+        })?;
+    let pidfd =
+        rustix::process::pidfd_open(raw, PidfdFlags::empty()).map_err(|source| Error::Process {
+            operation: "pidfd_open",
+            source: io::Error::from_raw_os_error(source.raw_os_error()),
+        })?;
+    Ok(ChildWatch(pidfd))
+}
+
+impl ChildWatch {
+    /// Whether the child has ended, or does within `limit`. One that can't
+    /// be asked is taken as ended.
+    #[must_use]
+    pub fn ended_within(&self, limit: Duration) -> bool {
+        crate::fds::wait_readable_for(&[self.0.as_fd()], limit)
+            .map_or(true, |ready| ready.contains(&true))
+    }
+
+    /// Returns once the child has ended, or can't be asked: what waits on
+    /// it goes on as though it had.
+    pub fn wait_ended(&self) {
+        let _ = crate::fds::wait_readable(&[self.0.as_fd()]);
+    }
+}
+
 /// Arranges for the kernel to deliver `SIGKILL` to the caller when its
 /// parent thread dies, and verifies the parent is still alive via pidfd.
 ///
@@ -1235,7 +1281,8 @@ fn reap_watching(program: &Child, owner: BorrowedFd<'_>, tick: i32) -> Option<i3
 ///
 /// For fork children that must not touch parent state (no `Drop`, no
 /// flushing, no TLS teardown): the only sound exit after a failed
-/// spawn step.
+/// spawn step. And for a process that must end whole, at once, from any
+/// of its threads, as one that's killed does.
 pub fn exit_child(code: i32) -> ! {
     // SAFETY: `_exit` terminates the process; it diverges.
     unsafe { libc::_exit(code) }
@@ -2688,6 +2735,39 @@ mod tests {
         assert!(!alive_by(|| false, || Ok(String::from("7 (a) S 1"))));
         assert!(alive_by(|| true, || Ok(String::from("7 (a) S 1"))));
         assert!(!alive_by(|| true, || Ok(String::from("7 (a) Z 1"))));
+    }
+
+    /// A watched child reads as running until it ends, and as ended once it
+    /// has, reaped or not (#1239).
+    #[test]
+    fn a_watched_child_is_seen_to_end() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("0.3")
+            .spawn()
+            .unwrap();
+        let watch = std::sync::Arc::new(watch_child(child.id()).unwrap());
+        assert!(!watch.ended_within(Duration::ZERO), "it runs");
+        let started = Instant::now();
+        let (told, ended) = std::sync::mpsc::channel();
+        let waiting = std::sync::Arc::clone(&watch);
+        std::thread::spawn(move || {
+            waiting.wait_ended();
+            let _ = told.send(());
+        });
+        ended
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the wait ends as the child does");
+        assert!(
+            started.elapsed() >= Duration::from_millis(200),
+            "it waited for the child"
+        );
+        assert!(watch.ended_within(Duration::ZERO));
+        child.wait().unwrap();
+        assert!(
+            watch.ended_within(Duration::ZERO),
+            "reaped, it's still ended"
+        );
+        assert!(watch_child(0).is_err(), "no pid");
     }
 
     #[test]
