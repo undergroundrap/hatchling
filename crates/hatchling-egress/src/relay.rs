@@ -22,7 +22,7 @@ use rustls::StreamOwned;
 use rustls::client::ClientConnection;
 use rustls::pki_types::ServerName;
 
-use crate::{Allowlist, Error, TlsClient};
+use crate::{Allowlist, Cut, Error, TlsClient};
 
 /// A connection to a vendor, open for one request and its answer.
 #[derive(Debug)]
@@ -77,6 +77,11 @@ impl Write for Upstream {
 /// HTTPS destination or a local endpoint; each read and write is bounded
 /// by `io_timeout`.
 ///
+/// A local endpoint that takes no connection yet, as a model's server that
+/// is starting doesn't, is waited for, up to `starting`: nothing has been
+/// sent, so trying again is safe. `cut` ends the wait, and opens nothing
+/// more.
+///
 /// # Errors
 ///
 /// [`Error::DestinationDenied`] for a destination the allowlist does not
@@ -89,6 +94,8 @@ pub fn open(
     tls: &TlsClient,
     destination: &str,
     io_timeout: Duration,
+    starting: Duration,
+    cut: &Cut,
 ) -> Result<Upstream, Error> {
     if !allowlist.allows(destination) || allowlist.is_public(destination) {
         return Err(Error::DestinationDenied);
@@ -100,7 +107,7 @@ pub fn open(
         Ok(tcp)
     };
     if let Some(local) = allowlist.local(destination) {
-        return crate::local::connect(local.addrs(), &crate::Cut::default())
+        return crate::local::connect_starting(local.addrs(), cut, starting)
             .and_then(timed)
             .map(Upstream::Plain);
     }
@@ -112,7 +119,7 @@ pub fn open(
         .map(|(host, _)| host)
         .ok_or(Error::InvalidSurrogate)?;
     let name = ServerName::try_from(host.to_owned()).map_err(|_| Error::InvalidSurrogate)?;
-    let tcp = crate::https::connect(pinned, &crate::Cut::default()).and_then(timed)?;
+    let tcp = crate::https::connect(pinned, cut).and_then(timed)?;
     let connection = tls.connection(name)?;
     Ok(Upstream::Tls(Box::new(StreamOwned::new(connection, tcp))))
 }
@@ -154,6 +161,8 @@ mod tests {
             &TlsClient::bundled().unwrap(),
             &destination,
             SOON,
+            Duration::ZERO,
+            &Cut::default(),
         )
         .unwrap();
         assert!(matches!(upstream, Upstream::Plain(_)));
@@ -174,7 +183,15 @@ mod tests {
         let destination = format!("localhost:{}", addr.port());
         let allowlist = Allowlist::parse(&format!("internal:{destination}")).unwrap();
         let tls = TlsClient::with_operator_bundle(vendor.ca_pem.as_bytes()).unwrap();
-        let mut upstream = open(&allowlist, &tls, &destination, SOON).unwrap();
+        let mut upstream = open(
+            &allowlist,
+            &tls,
+            &destination,
+            SOON,
+            Duration::ZERO,
+            &Cut::default(),
+        )
+        .unwrap();
         assert!(matches!(upstream, Upstream::Tls(_)));
         let answer = ask(&mut upstream, b"POST /v1/messages HTTP/1.1\r\n\r\n");
         assert!(
@@ -193,7 +210,15 @@ mod tests {
         let destination = format!("localhost:{}", addr.port());
         let allowlist = Allowlist::parse(&format!("internal:{destination}")).unwrap();
         let tls = TlsClient::with_operator_bundle(stranger.ca_pem.as_bytes()).unwrap();
-        let mut upstream = open(&allowlist, &tls, &destination, SOON).unwrap();
+        let mut upstream = open(
+            &allowlist,
+            &tls,
+            &destination,
+            SOON,
+            Duration::ZERO,
+            &Cut::default(),
+        )
+        .unwrap();
         assert!(
             upstream
                 .write_all(b"GET / HTTP/1.1\r\n\r\n")
@@ -217,7 +242,14 @@ mod tests {
         .unwrap();
         for (allowlist, destination) in [(&public, "docs.example:443"), (&public, "localhost:1")] {
             assert!(matches!(
-                open(allowlist, &tls, destination, SOON),
+                open(
+                    allowlist,
+                    &tls,
+                    destination,
+                    SOON,
+                    Duration::ZERO,
+                    &Cut::default()
+                ),
                 Err(Error::DestinationDenied)
             ));
         }
@@ -225,8 +257,44 @@ mod tests {
         drop(listener);
         let local = Allowlist::parse(&format!("local:{listed}")).unwrap();
         assert!(matches!(
-            open(&local, &tls, &listed, SOON),
+            open(&local, &tls, &listed, SOON, Duration::ZERO, &Cut::default()),
             Err(Error::UpstreamFailed)
         ));
+    }
+
+    /// A local server that starts listening after the first try is reached,
+    /// within the wait; a cut ends it with nothing opened (#1207).
+    #[test]
+    fn a_local_server_that_is_starting_is_waited_for() {
+        let (socket, addr) = crate::local::tests::held_dead();
+        let destination = format!("localhost:{}", addr.port());
+        let allowlist = Allowlist::parse(&format!("local:{destination}")).unwrap();
+        let tls = TlsClient::bundled().unwrap();
+        let cut = Cut::default();
+        let opened = |starting: Duration| {
+            let since = std::time::Instant::now();
+            let opened = open(&allowlist, &tls, &destination, SOON, starting, &cut);
+            (opened, since.elapsed())
+        };
+        std::thread::scope(|scope| {
+            let stopping = scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(300));
+                rustix::net::listen(&socket, 8).unwrap();
+            });
+            let (upstream, waited) = opened(Duration::from_secs(20));
+            assert!(matches!(upstream, Ok(Upstream::Plain(_))), "{upstream:?}");
+            assert!(waited >= Duration::from_millis(300), "{waited:?}");
+            stopping.join().unwrap();
+        });
+        drop(socket);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(300));
+                cut.cut();
+            });
+            let (upstream, waited) = opened(Duration::from_secs(20));
+            assert!(matches!(upstream, Err(Error::UpstreamFailed)));
+            assert!(waited < SOON, "cut, and waited {waited:?}");
+        });
     }
 }
