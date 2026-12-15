@@ -715,33 +715,18 @@ pub fn watch_child(child: u32) -> Result<ChildWatch, Error> {
 }
 
 impl ChildWatch {
-    /// Whether the child has ended, asked without waiting.
+    /// Whether the child has ended, asked without waiting. One that can't
+    /// be asked is taken as ended.
     #[must_use]
     pub fn ended(&self) -> bool {
-        self.ready(0)
+        crate::fds::wait_readable_for(&[self.0.as_fd()], Duration::ZERO)
+            .map_or(true, |ready| ready.contains(&true))
     }
 
-    /// Returns once the child has ended.
+    /// Returns once the child has ended, or can't be asked: what waits on
+    /// it goes on as though it had.
     pub fn wait_ended(&self) {
-        while !self.ready(-1) {}
-    }
-
-    /// Whether the pidfd reads within `timeout` milliseconds.
-    ///
-    /// `-1` waits as long as it takes. One that can't be asked is taken as
-    /// ended: what waits on it goes on as though it had.
-    fn ready(&self, timeout: i32) -> bool {
-        let mut fds = [rustix::event::PollFd::new(
-            &self.0,
-            rustix::event::PollFlags::IN,
-        )];
-        loop {
-            match rustix::event::poll(&mut fds, timeout) {
-                Ok(0) => return false,
-                Err(rustix::io::Errno::INTR) => {}
-                _ => return true,
-            }
-        }
+        let _ = crate::fds::wait_readable(&[self.0.as_fd()]);
     }
 }
 

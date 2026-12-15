@@ -3408,7 +3408,13 @@ pub(crate) mod tests {
         if std::env::var_os(AS_BROKER).is_some() {
             // `sleep spawner` ends at once; past a bound, this broker
             // didn't end with it.
+            assert!(!ended(), "no spawner yet");
             install(Spawner::start_with(Command::new("sleep"), None).unwrap()).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !ended() {
+                assert!(Instant::now() < deadline, "its end is never seen");
+                std::thread::sleep(Duration::from_millis(5));
+            }
             exit_when_it_ends();
             std::thread::sleep(Duration::from_secs(30));
             hatchling_sys::exit_child(1);
