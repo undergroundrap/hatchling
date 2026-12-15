@@ -2002,6 +2002,15 @@ mod tests {
     use super::*;
     use crate::web_ops::tests::{owner_decides, web_config};
 
+    /// WO-072: a browser lives at most half an hour, the value the broker
+    /// gives its launcher. That a browser past its lifetime takes no
+    /// command and ends whole is tested with a short one
+    /// (`tests/browser_cell.rs`).
+    #[test]
+    fn a_browser_lives_half_an_hour() {
+        assert_eq!(BROWSER_LIFETIME, Duration::from_secs(1800));
+    }
+
     /// What the fake browsers saw: each start's cell id, every command,
     /// and how many were finished.
     #[derive(Debug, Default)]

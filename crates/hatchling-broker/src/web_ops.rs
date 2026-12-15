@@ -1473,6 +1473,7 @@ pub(crate) mod tests {
     /// for its two minutes.
     #[test]
     fn a_wait_for_the_owner_ends_at_its_time() {
+        assert_eq!(WAIT_FOR_OWNER, Duration::from_secs(120));
         let site = "https://a.example";
         let board = board(&web_config("waits"));
         let open = board
