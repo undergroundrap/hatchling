@@ -1196,7 +1196,9 @@ const FINISHING: Duration = Duration::from_secs(5);
 /// starts nothing again while the keeper still runs.
 fn finish<T>(kept: &Mutex<T>, limit: Duration) {
     let began = Instant::now();
-    while matches!(kept.try_lock(), Err(TryLockError::WouldBlock)) && began.elapsed() < limit {
+    while matches!(kept.try_lock(), Err(TryLockError::WouldBlock))
+        && !limit.saturating_sub(began.elapsed()).is_zero()
+    {
         std::thread::sleep(Duration::from_millis(20));
     }
 }
@@ -1403,13 +1405,14 @@ impl<T, E: Fn()> Drop for Broken<'_, T, E> {
 /// out late (#1242). An asker sends nothing more until it's answered.
 fn given_up_on(stream: &UnixStream, role: Role) -> bool {
     let waiting = hatchling_sys::net::unix_stream_quiet(stream.as_fd()).unwrap_or(false);
-    if !waiting {
-        tracing::warn!(
-            ?role,
-            "a request to the vault keeper was given up on before its turn: not done"
-        );
+    if waiting {
+        return false;
     }
-    !waiting
+    tracing::warn!(
+        ?role,
+        "a request to the vault keeper was given up on before its turn: not done"
+    );
+    true
 }
 
 /// Answers `role` on one connection, `stream`, until it's closed. The
@@ -3599,7 +3602,21 @@ mod tests {
             });
             not_answering(behind.recv_timeout(Duration::from_secs(10)).unwrap());
         });
+        // Failed once: the next waits its turn, and goes through if the one
+        // before it does.
+        std::thread::scope(|scope| {
+            let keeper = &keeper;
+            holding(false, &|| {
+                let done = done.clone();
+                scope.spawn(move || done.send(keeper.exchange(|_| Ok(()))).unwrap());
+                std::thread::sleep(Duration::from_millis(500));
+            });
+            let next = behind.recv_timeout(Duration::from_secs(10)).unwrap();
+            assert!(next.is_ok(), "{next:?}");
+        });
         // Failed twice: the one that tries is alone, and the rest don't wait.
+        let once: Result<(), Error> = keeper.exchange(|_| Err(keeper_gone("late")));
+        assert!(once.is_err());
         let again: Result<(), Error> = keeper.exchange(|_| Err(keeper_gone("late")));
         assert!(again.is_err());
         holding(false, &|| not_answering(keeper.exchange(|_| Ok(()))));
