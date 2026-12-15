@@ -187,7 +187,7 @@ impl BrowserLauncher {
         {
             return Err(helper.failed(&format!("the browser cell's connection: {error}")));
         }
-        let deadline = Instant::now() + self.lifetime.saturating_mul(1000);
+        let deadline = Instant::now() + self.lifetime;
         let proxy = BrowserProxy::start(listener, cell_id, self.route.clone(), sites, deadline);
         Ok(BrowserCell {
             commands: Commands::new(connection, deadline),
