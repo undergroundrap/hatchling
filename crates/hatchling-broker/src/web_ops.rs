@@ -1497,11 +1497,11 @@ pub(crate) mod tests {
                     .unwrap();
             });
             assert_eq!(
-                decided(&board, &open.id, site, Duration::from_secs(60)),
+                decided(&board, &open.id, site, Duration::from_secs(10)),
                 Ok(())
             );
         });
-        assert!(started.elapsed() < Duration::from_secs(30), "at once");
+        assert!(started.elapsed() < Duration::from_secs(5), "at once");
     }
 
     /// A wait ends with the owner's yes, their no, a lapse, or a request

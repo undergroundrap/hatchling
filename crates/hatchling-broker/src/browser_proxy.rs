@@ -1323,13 +1323,13 @@ mod tests {
     fn a_sites_end_by_the_brokers_clock_is_seen_within_a_check() {
         assert_eq!(END_CHECK, Duration::from_secs(60));
         let sites = Sites::default();
-        let (client, _browser) = pair();
+        let (client, browser) = pair();
         let (site, _far) = pair();
         sites.grant_until_checking(
             "slept.test:443",
             End {
                 monotonic: Instant::now() + Duration::from_secs(3_600),
-                wall: wall_now() + 1,
+                wall: wall_now() + 2,
             },
             Duration::from_millis(100),
         );
@@ -1340,7 +1340,9 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
         }
         assert!(sites.granted().is_empty(), "revoked within a check");
-        assert_eq!(sites.revoke("slept.test:443"), 0, "its tunnel closed");
+        assert_eq!(sites.revoke("slept.test:443"), 0, "its tunnel let go");
+        let mut rest = [0u8; 1];
+        assert_eq!((&browser).read(&mut rest).unwrap(), 0, "its tunnel closed");
         drop(tunnel);
     }
 
