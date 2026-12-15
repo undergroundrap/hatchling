@@ -3774,7 +3774,7 @@ mod tests {
             "Work-hunter2",
             "jar-secret-value",
             "page-set-secret",
-            "481516",
+            "481516-g",
         ];
         let mut told = Vec::new();
         let logged = crate::test_log::captured(|| {
@@ -3812,7 +3812,7 @@ mod tests {
                 board.give_code(
                     &id,
                     &latest_code(&bus),
-                    &Concealed::new(String::from("481516"))
+                    &Concealed::new(String::from("481516-g"))
                 ),
                 Ok(())
             );
@@ -4020,10 +4020,10 @@ mod tests {
         assert!(fills(&fake).is_empty());
         // Given: typed into the field asked for, on the origin asked for, hidden.
         assert_eq!(
-            board.give_code(&id, &asked, &Concealed::new(String::from("481516"))),
+            board.give_code(&id, &asked, &Concealed::new(String::from("481516-g"))),
             Ok(())
         );
-        showing(&fake, "https://a.example/verify", "Code 481516 accepted");
+        showing(&fake, "https://a.example/verify", "Code 481516-g accepted");
         let answer = as_owner_allows(
             &config,
             &keys,
@@ -4033,7 +4033,7 @@ mod tests {
         );
         let told = format!("{answer:?}");
         assert!(
-            !told.contains("481516") && told.contains("[hidden]"),
+            !told.contains("481516-g") && told.contains("[hidden]"),
             "what the agent is told"
         );
         assert!(
@@ -4045,7 +4045,7 @@ mod tests {
             [(
                 3,
                 SignInField::Code,
-                String::from("481516"),
+                String::from("481516-g"),
                 String::from("https://a.example")
             )],
             "the field asked for, not the one named later"
