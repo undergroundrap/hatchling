@@ -978,10 +978,7 @@ fn child_main(
                 fail(&mut child_to_parent, reason);
             }
             child_to_parent.close_read();
-            agent.wait_deadline(MAX_CELL_RUNTIME).map_or_else(
-                |_| hatchling_sys::exit_child(124),
-                |status| hatchling_sys::exit_child(hatchling_sys::child_exit_code(status)),
-            )
+            hatchling_sys::exit_child(reaped(&agent, MAX_CELL_RUNTIME))
         }
         Ok(ForkResult::Child) => {
             drop(broker_pidfd);
@@ -1269,6 +1266,14 @@ fn drop_inherited_groups(
     clear: impl FnOnce() -> Result<(), hatchling_sys::Error>,
 ) -> Result<(), hatchling_sys::Error> {
     if euid == 0 { clear() } else { Ok(()) }
+}
+
+/// What the cell's reaper exits with: `agent`'s code, or 124 if it was
+/// still running at `runtime` and was killed (mirroring GNU timeout).
+fn reaped(agent: &Child, runtime: Duration) -> i32 {
+    agent
+        .wait_deadline(runtime)
+        .map_or(124, hatchling_sys::child_exit_code)
 }
 
 #[cfg(test)]
@@ -2012,6 +2017,37 @@ pub(super) mod tests {
     #[test]
     fn cell_wait_deadline_is_runtime_plus_grace() {
         assert_eq!(CELL_WAIT_DEADLINE, Duration::from_secs(3630));
+    }
+
+    /// The reaper's end: an agent that's still running at its runtime is
+    /// killed and reaped, and the cell exits 124; one that ended in time
+    /// gives its own code (#1226). Milliseconds stand for its hour.
+    #[test]
+    fn an_agent_past_its_runtime_is_killed_and_the_cell_exits_124() {
+        assert_eq!(MAX_CELL_RUNTIME, Duration::from_secs(3600));
+        let agent = |code: Option<i32>| match hatchling_sys::fork().unwrap() {
+            ForkResult::Parent { child } => child,
+            ForkResult::Child => {
+                if code.is_none() {
+                    std::thread::sleep(Duration::from_secs(15));
+                }
+                hatchling_sys::exit_child(code.unwrap_or(0))
+            }
+        };
+        let running = agent(None);
+        let pid = running.pid().get();
+        let started = std::time::Instant::now();
+        assert_eq!(reaped(&running, Duration::from_millis(300)), 124);
+        assert!(started.elapsed() >= Duration::from_millis(300));
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "killed, not waited out"
+        );
+        assert!(
+            !PathBuf::from(format!("/proc/{pid}")).exists(),
+            "killed and reaped"
+        );
+        assert_eq!(reaped(&agent(Some(7)), Duration::from_secs(10)), 7);
     }
 
     /// Fork a dummy child and wrap it in a [`LinuxCell`] — no cell

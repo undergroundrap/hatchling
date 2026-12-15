@@ -1467,6 +1467,43 @@ pub(crate) mod tests {
         }
     }
 
+    /// A request the owner hasn't answered is waited for as long as the
+    /// wait, not less, and then the run is told it's still waiting; a yes
+    /// that comes in the wait ends it at once (WO-072). Milliseconds stand
+    /// for its two minutes.
+    #[test]
+    fn a_wait_for_the_owner_ends_at_its_time() {
+        let site = "https://a.example";
+        let board = board(&web_config("waits"));
+        let open = board
+            .propose_site(&asking(site, "https://a.example/"), "t", 0)
+            .unwrap();
+        let wait = Duration::from_millis(400);
+        let started = Instant::now();
+        assert_eq!(
+            decided(&board, &open.id, site, wait),
+            Err(WebResult::Waiting {
+                site: site.to_owned(),
+                request: open.id.clone(),
+            })
+        );
+        assert!(started.elapsed() >= wait, "not before its time");
+        let started = Instant::now();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(200));
+                board
+                    .decide(&open.id, 1, &open.digest, Decision::Approve, 1)
+                    .unwrap();
+            });
+            assert_eq!(
+                decided(&board, &open.id, site, Duration::from_secs(10)),
+                Ok(())
+            );
+        });
+        assert!(started.elapsed() < Duration::from_secs(5), "at once");
+    }
+
     /// A wait ends with the owner's yes, their no, a lapse, or a request
     /// that is no longer open.
     #[test]
