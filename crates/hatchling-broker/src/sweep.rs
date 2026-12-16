@@ -9,10 +9,11 @@
 //!
 //! The broker removes them when a cell or run ends; one killed mid-run
 //! leaves them behind. So before it serves, a broker sweeps its own
-//! leftovers: staging directories whose broker is gone, and every run
-//! directory no live run holds. It sweeps again every [`SWEEP_EVERY`] while
-//! it serves, since an always-on broker may not start again for months
-//! (#1213). `hatchling-broker clean` does the same on demand, and refuses
+//! leftovers: staging directories whose broker is gone, and every scheduled
+//! run's directory no live run holds. Once it serves it sweeps harnesses'
+//! too, whose cells choose how much they hold: the start never waits on
+//! that. It sweeps again every [`SWEEP_EVERY`] while it serves, since an
+//! always-on broker may not start again for months (#1213). `hatchling-broker clean` does the same on demand, and refuses
 //! while a broker serves. What only a cell's user can remove, it may have to
 //! leave, and says so: the serving broker's sweep takes that.
 //!
@@ -161,13 +162,25 @@ impl Leftover {
     pub fn path(&self) -> PathBuf {
         self.root.join(&self.name)
     }
+
+    /// Whether it's a harness's run directory.
+    fn is_harness(&self) -> bool {
+        self.name.to_str().is_some_and(is_harness)
+    }
 }
 
 /// Every entry of `root` that `disposable` names, a directory itself
-/// owned by this user. No root, or one that can't be read, has none.
+/// owned by this user. No root has none, nor one that can't be read, which
+/// is logged.
 fn entries(root: &Path, disposable: impl Fn(&str) -> bool) -> Vec<Leftover> {
-    let Ok(read) = std::fs::read_dir(root) else {
-        return Vec::new();
+    let read = match std::fs::read_dir(root) {
+        Ok(read) => read,
+        Err(error) => {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                tracing::warn!(root = %root.display(), %error, "can't look for leftovers");
+            }
+            return Vec::new();
+        }
     };
     let euid = hatchling_sys::euid();
     let mut found: Vec<Leftover> = read
@@ -341,7 +354,7 @@ fn remove(found: &[Leftover], kept: &[PathBuf]) -> Vec<String> {
             lines.push(format!("left {shown}: in use"));
             continue;
         };
-        let went = if leftover.name.to_str().is_some_and(is_harness) {
+        let went = if leftover.is_harness() {
             remove_harness(&path, kept).map(|()| Removed::Whole)
         } else {
             hatchling_sys::remove_tree(&leftover.root, &leftover.name, &keep)
@@ -380,23 +393,38 @@ fn remove(found: &[Leftover], kept: &[PathBuf]) -> Vec<String> {
 
 /// The startup sweep: a serving broker, holding its lock, removes the
 /// leftovers of earlier brokers; what became of each, as it logged them.
-/// A failure is logged, never fatal.
+///
+/// A failure is logged, never fatal. Harnesses' wait for
+/// [`sweep_forever`]: a cell chose how much is in them, and the broker
+/// doesn't serve until this is done.
 #[must_use]
 pub fn sweep_at_start(config: &Config, redaction: Option<&RedactionConfig>) -> Vec<String> {
-    sweep_in(config, redaction, &std::env::temp_dir())
-}
-
-/// Sweeps every [`SWEEP_EVERY`], for as long as the broker serves: what
-/// [`sweep_at_start`] does, without a restart. On a thread of its own, so a
-/// long removal never holds up the owner's schedules.
-pub fn sweep_forever(config: &Config, redaction: Option<&RedactionConfig>) -> ! {
-    loop {
-        std::thread::sleep(SWEEP_EVERY);
-        let _swept = sweep_in(config, redaction, &std::env::temp_dir());
-    }
+    start_in(config, redaction, &std::env::temp_dir())
 }
 
 /// [`sweep_at_start`], with staging directories in `staging_root`.
+fn start_in(
+    config: &Config,
+    redaction: Option<&RedactionConfig>,
+    staging_root: &Path,
+) -> Vec<String> {
+    let mut found = leftovers(staging_root, run_root(config).as_deref());
+    found.retain(|leftover| !leftover.is_harness());
+    remove(&found, &kept(config, redaction))
+}
+
+/// Sweeps everything left behind, at once and then every [`SWEEP_EVERY`],
+/// for as long as the broker serves. On a thread of its own, so a long
+/// removal never holds up the owner's schedules.
+pub fn sweep_forever(config: &Config, redaction: Option<&RedactionConfig>) -> ! {
+    loop {
+        let _swept = sweep_in(config, redaction, &std::env::temp_dir());
+        std::thread::sleep(SWEEP_EVERY);
+    }
+}
+
+/// One of [`sweep_forever`]'s sweeps, with staging directories in
+/// `staging_root`.
 fn sweep_in(
     config: &Config,
     redaction: Option<&RedactionConfig>,
@@ -757,6 +785,11 @@ mod tests {
         let mut keeping = config_in(&dir.0);
         keeping.memory.root = harness("e5").join("work/memory");
         make(&harness("e5")).unwrap();
+        // The start leaves harnesses' to the sweep that holds nothing up.
+        let started = start_in(&keeping, None, &tmp);
+        assert_eq!(started.last().unwrap(), "1 of 1 leftover(s) removed");
+        assert!(harness("a1").exists() && !runs.join(run("b2")).exists());
+        make(&runs.join(run("b2"))).unwrap();
         let report = sweep_in(&keeping, None, &tmp);
         assert!(
             !harness("a1").exists() && !runs.join(run("b2")).exists(),
@@ -778,6 +811,31 @@ mod tests {
         assert_eq!(report.last().unwrap(), "3 of 3 leftover(s) removed");
         assert_eq!(std::fs::read_dir(&tmp).unwrap().count(), 0);
         assert_eq!(SWEEP_EVERY, Duration::from_secs(3600));
+    }
+
+    /// A run's directory can't be claimed between being made and being
+    /// held: a sweep that looks then waits, and finds it held.
+    #[test]
+    fn a_sweep_waits_for_a_run_directory_being_made() {
+        let dir = scratch("sweep-making");
+        let path = dir.0.join("made");
+        let (say, hear) = std::sync::mpsc::channel();
+        let looked = path.clone();
+        let mut looking = None;
+        let held = made_and_held(&path, |made| {
+            std::fs::create_dir(made)?;
+            looking = Some(std::thread::spawn(move || {
+                let _ = say.send(claimed(&looked).is_some());
+            }));
+            // Long enough for one that didn't wait to answer.
+            assert!(hear.recv_timeout(Duration::from_millis(300)).is_err());
+            Ok::<(), std::io::Error>(())
+        })
+        .unwrap();
+        looking.unwrap().join().unwrap();
+        assert_eq!(hear.recv(), Ok(false), "held by the time it looked");
+        drop(held);
+        assert!(claimed(&path).is_some());
     }
 
     #[test]

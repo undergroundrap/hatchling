@@ -272,7 +272,13 @@ pub(crate) fn valid_args(args: &[String]) -> bool {
         | ["secret", "add", _]
         | ["secret", "add", _, _]
         | ["secret", "add", "--for", _, "--replace" | "--if-missing"]
-        | [HARNESS_TREE_SUBCOMMAND, "give" | "reclaim" | "empty", _, ..] => true,
+        | [
+            HARNESS_TREE_SUBCOMMAND,
+            "give" | "reclaim" | "empty",
+            _,
+            _,
+            ..,
+        ] => true,
         [
             VAULT_KEEPER_SUBCOMMAND
             | EGRESS_AUTHORITY_SUBCOMMAND
