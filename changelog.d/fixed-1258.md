@@ -1,0 +1,1 @@
+- **A run is given its task with its other settings** ([#1258](https://github.com/undergroundrap/hatchling/pull/1258)), not as an argument of the agent's program. `hatchling-agent run "<task>"` typed by hand works as before. [Your security](docs/your-security.md) now says what other accounts on the machine can see.
