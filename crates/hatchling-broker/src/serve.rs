@@ -5109,7 +5109,7 @@ mod gate_scope_tests {
     /// An op of every session kind, and every schedule and hook op, each
     /// with whether it must write to the schedules' store. The hook is on
     /// the schedule created first, named as it's sent.
-    fn every_op_while_paused() -> Vec<(SessionRequest, bool)> {
+    pub(super) fn every_op_while_paused() -> Vec<(SessionRequest, bool)> {
         use serde_json::json;
 
         let when = json!({"every": "cron", "expr": "0 8 * * *", "tz": "UTC"});
@@ -5506,6 +5506,131 @@ mod run_record_tests {
         hit.pause();
         hold_if_over(&config, &key, &hit, &run);
         assert_eq!(state(), Some(OccurrenceState::Stopped { started: false }));
+    }
+
+    /// No session op writes the journal (WO-053): an op of every kind, sent
+    /// by a run, leaves in its record the effect it had and nothing else.
+    /// Here none of them does anything, so what's left is at most that the
+    /// broker refused that op's own tool, or asked the owner about it.
+    #[test]
+    fn no_session_op_writes_the_runs_record() {
+        let dir = crate::api_auth::tests::scratch("every-op-record");
+        let config = chat_run_config(&dir.0);
+        let key = MasterKey::generate().unwrap();
+        let hub = LocalHub::new(OutputGate::disabled());
+        let run = "run-000000000000000000000099";
+        let hit = HeldHit::default();
+        let effects = || -> Vec<Effect> {
+            hit.journal(|| crate::run_record::Shared::new("another", None))
+                .with(|journal| journal.so_far())
+                .record
+                .entries
+                .into_iter()
+                .map(|entry| entry.effect)
+                .collect()
+        };
+        let mut left = Vec::new();
+        with_session((&config, &key, &hub), run, &hit, |agent| {
+            for (request, _) in super::gate_scope_tests::every_op_while_paused() {
+                let tool = crate::run_trail::tool_of(&request);
+                write_frame(agent, &serde_json::to_vec(&request).unwrap()).unwrap();
+                let _ = read_frame(agent).unwrap();
+                let now = effects();
+                let added = now
+                    .strip_prefix(left.as_slice())
+                    .expect("what was noted stays");
+                let own = tool.is_some_and(|tool| {
+                    added == [Effect::Refused { tool }] || added == [Effect::ApprovalAsked { tool }]
+                });
+                assert!(added.is_empty() || own, "{request:?} left {added:?}");
+                left = now;
+            }
+        });
+        assert!(
+            !left.is_empty(),
+            "some were refused, so the record was kept"
+        );
+        let record = crate::run_record::take(run).expect("the run left its record");
+        let kept: Vec<Effect> = record
+            .entries
+            .into_iter()
+            .map(|entry| entry.effect)
+            .collect();
+        assert_eq!(kept, left, "and it's the record the chat is given");
+    }
+
+    /// A vault secret in a file's path is never kept (WO-053): the note of
+    /// the run in flight and the record its session leaves hold the mark in
+    /// its place, and neither it nor the path is on disk in the clear.
+    #[test]
+    fn a_vault_secret_in_a_path_is_never_kept() {
+        let dir = crate::api_auth::tests::scratch("secret-in-path");
+        let config = chat_run_config(&dir.0);
+        let key = MasterKey::generate().unwrap();
+        let secret = "held-token-value-9432";
+        SealedVault::open(&config.vault.root, &key)
+            .unwrap()
+            .store(
+                &"a-held-token".parse().unwrap(),
+                &Secret::new(secret.as_bytes().to_vec()).unwrap(),
+            )
+            .unwrap();
+        let hub = LocalHub::new(OutputGate::disabled());
+        let run = "run-00000000000000000000009a";
+        let hit = HeldHit::default();
+        let wrote = |path: &str| Effect::RoomWrote {
+            path: path.to_owned(),
+            bytes: 1,
+            replaced: false,
+        };
+        let effects = |record: hatchling_core::run_record::RunRecord| -> Vec<Effect> {
+            record
+                .entries
+                .into_iter()
+                .map(|entry| entry.effect)
+                .collect()
+        };
+        let mut noted = Vec::new();
+        with_session((&config, &key, &hub), run, &hit, |agent| {
+            let journal = hit.journal(|| crate::run_record::Shared::new("another", None));
+            for path in ["notes/plain.md", "notes/held-token-value-9432.md"] {
+                let response = SessionResponse::Room(hatchling_core::RoomResult::Wrote {
+                    path: path.to_owned(),
+                    bytes: 1,
+                    replaced: false,
+                });
+                journal.with(|journal| {
+                    let asked = crate::run_record::Asked::Other;
+                    journal.note(asked, Some(ToolUse::Room), &response, 1);
+                });
+            }
+            // The next thing it does brings the note up to date.
+            assert_eq!(ask(agent, send("unasked")), ChannelResult::Denied);
+            noted = crate::conversation_store::ConversationStore::of(&config, &key)
+                .unwrap()
+                .in_flight()
+                .unwrap()
+                .map(|note| effects(note.record))
+                .expect("a note of the run in flight");
+            for file in std::fs::read_dir(&config.scheduler.conversation).unwrap() {
+                let bytes = std::fs::read(file.unwrap().path()).unwrap();
+                for clear in [secret, "notes/plain.md"] {
+                    assert!(
+                        !bytes
+                            .windows(clear.len())
+                            .any(|part| part == clear.as_bytes()),
+                        "the note is on disk in the clear"
+                    );
+                }
+            }
+        });
+        let refused = Effect::Refused {
+            tool: ToolUse::MessageSend,
+        };
+        let expected = [wrote("notes/plain.md"), wrote(WITHHELD), refused];
+        assert_eq!(noted, expected);
+        let record = crate::run_record::take(run).expect("the run left its record");
+        assert_eq!(effects(record), expected);
     }
 
     /// What a subagent does is in its parent's record, and in the note of

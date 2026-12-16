@@ -2600,6 +2600,41 @@ mod tests {
         assert_eq!(given(3), Some(Vec::new()), "an answer settles the chain");
     }
 
+    /// WO-053: the run Keep going starts is given the conversation, the
+    /// record of the run it continues and the fixed task. Everything else is
+    /// as the run before it was given.
+    #[test]
+    fn keep_going_gives_the_conversation_the_record_and_the_task_alone() {
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let mut chat: Chat<Spent> = Chat::new(vec![send_local()]).with_follow_ups(hub);
+        let launches = SpentSeen::default();
+        let first = left("run-0000000000000000000000e1", "first.md");
+        let stopped = Spent {
+            outcome: Ok(String::from("I got as far as the first file.")),
+            ending: Some(ran_out()),
+            cell: "run-0000000000000000000000e1",
+        };
+        run_through(&mut chat, &launches, stopped, "make it", 0);
+        let next = spent(None, "run-0000000000000000000000e2");
+        run_through(&mut chat, &launches, next, KEEP_GOING_TEXT, 0);
+        let requests = launches.requests.into_inner();
+        let [asked, continued] = requests.as_slice() else {
+            unreachable!("two runs: {requests:?}");
+        };
+        let expected = RunRequest {
+            task: String::from("Keep going."),
+            due: continued.due,
+            history: vec![hatchling_core::conversation::ChatExchange {
+                user: String::from("make it"),
+                assistant: String::from("I got as far as the first file."),
+            }],
+            records: vec![first],
+            ..asked.clone()
+        };
+        assert_eq!(*continued, expected);
+        assert_eq!(asked.earlier, Vec::<String>::new());
+    }
+
     /// WO-053: a press of Keep going whose run couldn't start may be made
     /// again, with or without records to carry; another message changes
     /// nothing.
