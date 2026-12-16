@@ -1276,6 +1276,19 @@ fn given_after_restart(
         .map(|interrupted| &interrupted.record)
 }
 
+/// The conversation the chat goes on with: the one `kept` before the broker
+/// started, unless the owner has opened another since. The first a broker
+/// has `open` is numbered 0.
+fn goes_on_with<'a>(open: u64, kept: impl FnOnce() -> Option<&'a Resumed>) -> Conversation {
+    if open != 0 {
+        return Conversation::default();
+    }
+    match kept() {
+        Some(Resumed::Kept(kept)) => kept.clone(),
+        Some(Resumed::Unreadable) | None => Conversation::default(),
+    }
+}
+
 /// The chat loop: forever, with the real launcher and the hub's own
 /// delivery, resting [`CHAT_POLL`] whenever there is nothing to do.
 pub fn chat_forever<'scope, 'env>(
@@ -1292,14 +1305,10 @@ pub fn chat_forever<'scope, 'env>(
     // Read before what's kept is: one started since isn't given it. What was
     // kept at the start may have been read already, before a new one.
     let open = hub.conversation();
-    let kept = match store
-        .as_ref()
-        .filter(|_| open == 0)
-        .map(|store| conversation_store::at_start(store, config))
-    {
-        Some(Resumed::Kept(kept)) => kept.clone(),
-        Some(Resumed::Unreadable) | None => Conversation::default(),
-    };
+    let kept = goes_on_with(open, || {
+        let store = store.as_ref()?;
+        Some(conversation_store::at_start(store, config))
+    });
     let tainted = conversation_store::resumes_tainted(store.as_ref());
     // The skill descriptions the broker held before it stopped (WO-069):
     // unreadable, none is, and every run told of a skill is tainted.
@@ -2779,6 +2788,22 @@ mod tests {
         assert_eq!(last_given(), [], "none, since one held a secret");
     }
 
+    /// The chat goes on with what was kept before the broker started, and
+    /// never once the owner has opened another conversation.
+    #[test]
+    fn the_chat_goes_on_with_what_was_kept_unless_another_was_opened() {
+        let kept = Resumed::Kept(Conversation {
+            earlier: vec![String::from("the third step")],
+            ..Conversation::default()
+        });
+        let goes_on = |open| goes_on_with(open, || Some(&kept)).earlier;
+        assert_eq!(goes_on(0), ["the third step"]);
+        assert!(goes_on(1).is_empty());
+        for nothing in [None, Some(&Resumed::Unreadable)] {
+            assert!(goes_on_with(0, || nothing).earlier.is_empty());
+        }
+    }
+
     /// WO-053: a run Hatchling's stop ended is given where it came in what's
     /// carried, and one carried already says what that stop ended too.
     #[test]
@@ -2804,6 +2829,17 @@ mod tests {
         let pair = [one.clone(), two.clone()];
         assert_eq!(given(&pair, false), [cut.clone(), one, two]);
         assert_eq!(given(&[], false), std::slice::from_ref(&cut));
+        // One that held a secret leaves nothing carried, even from a stop
+        // before.
+        let mut secret = cut.clone();
+        secret.withhold(|_| true);
+        let mut chat: Chat<Spent> = Chat::new(vec![send_local()])
+            .carrying(conversation_store::Carried::of(pair.to_vec(), false));
+        chat.after_interrupted(&secret, false);
+        assert_eq!(
+            (chat.carried.as_slice(), chat.withheld),
+            ([].as_slice(), true)
+        );
         // Carried as its session left it, with what its note alone has.
         let job = |job: &str, state: JobState| Effect::RoomJob {
             job: job.to_owned(),
