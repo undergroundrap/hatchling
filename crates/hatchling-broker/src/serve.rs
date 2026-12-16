@@ -5600,6 +5600,8 @@ mod run_record_tests {
         };
         let mut noted = Vec::new();
         with_session((&config, &key, &hub), run, &hit, |agent| {
+            // Answered once, the session has opened its record.
+            assert_eq!(ask(agent, send("unasked")), ChannelResult::Denied);
             let journal = hit.journal(|| crate::run_record::Shared::new("another", None));
             for path in ["notes/plain.md", "notes/held-token-value-9432.md"] {
                 let response = SessionResponse::Room(hatchling_core::RoomResult::Wrote {
@@ -5632,10 +5634,15 @@ mod run_record_tests {
                 }
             }
         });
-        let refused = Effect::Refused {
+        let refused = || Effect::Refused {
             tool: ToolUse::MessageSend,
         };
-        let expected = [wrote("notes/plain.md"), wrote(WITHHELD), refused];
+        let expected = [
+            refused(),
+            wrote("notes/plain.md"),
+            wrote(WITHHELD),
+            refused(),
+        ];
         assert_eq!(noted, expected);
         let record = crate::run_record::take(run).expect("the run left its record");
         assert_eq!(effects(record), expected);

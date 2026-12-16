@@ -198,7 +198,7 @@ fn a_refusal_or_another_answer_is_an_error() {
             reason: ActionRefusal::Unavailable,
         },
     );
-    assert!(said.unwrap_err().contains("nothing changed"));
+    assert!(said.unwrap_err().contains("don't count on one"));
     let (_, said) = run_with(
         Command::Paused,
         UiActionResult::Refused {

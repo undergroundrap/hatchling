@@ -2603,7 +2603,7 @@ pub(crate) mod tests {
         store
             .update_in_flight(&run(2), |note| note.sent_at = 9)
             .unwrap();
-        let mut other = Note::new(&run(2), "", 0);
+        let mut other = Note::unplaced(&run(2));
         other.sent_at = 9;
         assert_eq!(store.in_flight().unwrap().as_ref(), Some(&other));
         store.begin_in_flight(&note, || false).unwrap();
@@ -3070,6 +3070,8 @@ pub(crate) mod tests {
         let (config, _scratch, key) = kept("in-flight-unmarked");
         let store = ConversationStore::of(&config, &key).unwrap();
         let mut started = 0;
+        // The first use of the store makes its directory.
+        store.start_new(|| {}).unwrap();
         for entry in [INTERRUPTED, WAITED, IN_FLIGHT] {
             // A directory there is neither read nor removed.
             let at = config.scheduler.conversation.join(entry);
