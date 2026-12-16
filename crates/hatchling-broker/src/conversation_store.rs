@@ -1333,7 +1333,7 @@ impl<'k> ConversationStore<'k> {
 
     /// A new conversation: what a run that never finished left is the old
     /// one's, and so is what a run still going did. Its note is marked so,
-    /// to be shown and given to no run, or removed if it can't be.
+    /// to be shown and given to no run, or removed if it can't be read.
     ///
     /// # Errors
     ///
@@ -1341,16 +1341,17 @@ impl<'k> ConversationStore<'k> {
     fn moved_on(vault: &SealedVault<'_>) -> Result<(), String> {
         Self::remove_side(vault, INTERRUPTED)?;
         Self::remove_side(vault, WAITED)?;
-        let marked = Self::read_whole::<Note>(vault, IN_FLIGHT).and_then(|note| {
-            note.map_or(Ok(()), |mut note| {
+        match Self::read_json::<Note>(vault, IN_FLIGHT) {
+            Ok(None) => Ok(()),
+            Ok(Some(Ok(mut note))) => {
                 note.moved = true;
                 Self::write_json(vault, IN_FLIGHT, &note)
-            })
-        });
-        marked.or_else(|error| {
-            tracing::warn!(%error, "a chat run's note can't be marked as the old conversation's: it's removed");
-            Self::remove_side(vault, IN_FLIGHT)
-        })
+            }
+            Ok(Some(Err(error))) | Err(error) => {
+                tracing::warn!(%error, "a chat run's note can't be read, to be marked as the old conversation's: it's removed");
+                Self::remove_side(vault, IN_FLIGHT)
+            }
+        }
     }
 
     /// The conversation kept, or, when it can't be read, a new one: the
@@ -3049,16 +3050,26 @@ pub(crate) mod tests {
         assert!(!held.moved, "the chat placed it");
     }
 
-    /// A run's note that can't be marked as the old conversation's goes, so
-    /// it never reaches the new one.
+    /// A run's note that can't be read goes with its conversation. While
+    /// anything a run left can't be removed, no new conversation starts: it
+    /// would be given it.
     #[test]
-    fn a_note_that_cant_be_read_goes_with_its_conversation() {
+    fn a_new_conversation_waits_until_what_a_run_left_is_gone() {
         let (config, _scratch, key) = kept("in-flight-unmarked");
         let store = ConversationStore::of(&config, &key).unwrap();
-        plant(&config, &key, "in-flight", b"not a note");
+        let mut started = 0;
+        for entry in [INTERRUPTED, WAITED, IN_FLIGHT] {
+            // A directory there is neither read nor removed.
+            let at = config.scheduler.conversation.join(entry);
+            std::fs::create_dir(&at).unwrap();
+            assert!(store.start_new(|| started += 1).is_err(), "{entry}");
+            std::fs::remove_dir(&at).unwrap();
+        }
+        assert_eq!(started, 0);
+        plant(&config, &key, IN_FLIGHT, b"not a note");
         assert!(store.in_flight().is_err());
-        store.start_new(|| {}).unwrap();
-        assert_eq!(store.in_flight().unwrap(), None);
+        store.start_new(|| started += 1).unwrap();
+        assert_eq!((store.in_flight().unwrap(), started), (None, 1));
     }
 
     /// A conversation goes on as having read from outside when what a run

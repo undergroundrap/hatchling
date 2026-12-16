@@ -639,8 +639,9 @@ impl RunRecord {
 }
 
 /// The bytes `entry` takes as JSON, each `<`, full width too, as the six of
-/// the escape a run is given it as: past any bound when it can't be
-/// encoded, so it isn't kept.
+/// the escape a run is given it as. A fence's own tag in it, made inert,
+/// takes up to 12 more. Past any bound when it can't be encoded, so it
+/// isn't kept.
 fn entry_bytes(entry: &Entry) -> usize {
     serde_json::to_string(entry).map_or(usize::MAX, |text| {
         let plain = text.matches('<').count().saturating_mul(5);
