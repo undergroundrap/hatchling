@@ -71,7 +71,8 @@ const HINT_AFTER: u32 = 30;
 /// How many wrong tries before a step stops.
 const TRIES: u32 = 3;
 
-/// How a secret answer is asked: nothing shown as it's typed.
+/// How a secret answer is asked: never shown, only that something was
+/// typed.
 pub type Secret<'a> = &'a mut dyn FnMut(&str) -> Result<Zeroizing<String>, Error>;
 
 /// All a setup reaches outside the keyring.
@@ -96,6 +97,8 @@ pub struct Setup<'a> {
     pub wsl: bool,
     /// How many touches a key has left to give in this registering.
     pub touches: &'a Cell<u32>,
+    /// Why a key got no PIN when it asked for one: its owner stopped.
+    pub no_pin: &'a RefCell<Option<Error>>,
 }
 
 impl Setup<'_> {
@@ -264,6 +267,7 @@ pub fn run_change_pin(
         wait: &mut wait,
         wsl: false,
         touches: &touches,
+        no_pin: &RefCell::new(None),
     })
 }
 
@@ -602,6 +606,7 @@ fn register(
     }
     setup.say(TWO_TOUCHES);
     setup.touches.set(2);
+    setup.no_pin.take();
     let (done, model) = {
         let mut keys = setup.devices.every_key();
         let key = keys
@@ -610,6 +615,10 @@ fn register(
         (keyring.enroll_key(enrollment, &mut **key), key.model())
     };
     setup.touches.set(0);
+    // Stopping at the PIN stops the setup: it isn't a key to try again.
+    if let (Err(_), Some(stopped)) = (&done, setup.no_pin.take()) {
+        return Err(Refused::Stop(stopped));
+    }
     match done {
         Ok(()) => {}
         Err(hatchling_vault::Error::MissingHmacSecret) => {
@@ -1170,10 +1179,20 @@ fn around<T>(
     }
 }
 
-/// The PIN typed at a prompt: none, for an empty answer or one that
-/// couldn't be read.
-fn typed_pin(answer: Result<Zeroizing<String>, Error>) -> Option<Zeroizing<String>> {
-    answer.ok().filter(|pin| !pin.is_empty())
+/// The PIN typed at a prompt. There's none for Enter alone, which the
+/// prompt says stops, for Ctrl-C, or for what can't be read: `no_pin` is
+/// why.
+fn typed_pin(
+    answer: Result<Zeroizing<String>, Error>,
+    no_pin: &RefCell<Option<Error>>,
+) -> Option<Zeroizing<String>> {
+    let refused = match answer {
+        Ok(pin) if !pin.is_empty() => return Some(pin),
+        Ok(_) => ring::stopped(),
+        Err(refused) => refused,
+    };
+    no_pin.replace(Some(refused));
+    None
 }
 
 /// Whether the guided `action` is the one for a key that's gone; the
@@ -1203,8 +1222,10 @@ pub(crate) fn run_setup(
         let mut secret = |prompt: &str| ring::terminal_answer(prompt, true);
         let touches = Rc::new(Cell::new(0));
         let counted = Rc::clone(&touches);
+        let no_pin = Rc::new(RefCell::new(None));
+        let why = Rc::clone(&no_pin);
         let mut devices = ring::platform_keys_noticing(
-            Box::new(|| typed_pin(ring::terminal_answer(ring::PIN_PROMPT, true))),
+            Box::new(move || typed_pin(ring::terminal_answer(ring::PIN_PROMPT, true), &why)),
             Box::new(move |touch| {
                 let _ = writeln!(std::io::stderr(), "{}", touch_line(touch, &counted));
             }),
@@ -1227,6 +1248,7 @@ pub(crate) fn run_setup(
             wait: &mut wait,
             wsl,
             touches: &touches,
+            no_pin: &no_pin,
         });
         // Let go of the keys: each stays locked while it's held, and the
         // unlock below needs them.

@@ -529,7 +529,7 @@ fn remind() {
 
 /// An answer to `prompt` in this terminal; a secret one isn't shown.
 fn terminal_answer(prompt: &str, secret: bool) -> Result<Zeroizing<String>, String> {
-    crate::vault_keyring::terminal_answer(prompt, secret).map_err(|e| e.to_string())
+    crate::vault_keyring::terminal_answer(prompt, secret).map_err(|refused| plainly(&refused))
 }
 
 /// How long to watch a service that's just been unlocked: one that can't

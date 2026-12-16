@@ -31,6 +31,7 @@ use hatchling_vault::{
 use zeroize::Zeroizing;
 
 use crate::environment as env;
+use crate::hidden_input::{self, Mark};
 use crate::{Error, VaultConfig};
 
 /// The keyring settings.
@@ -998,14 +999,32 @@ pub(crate) const fn touch_said(touch: hatchling_fido2::ctaphid::Touch) -> &'stat
 struct Console<R, W> {
     input: R,
     output: W,
-    /// Whether `input` is this process's stdin, so a secret answer is
-    /// read with the terminal's echo off.
+    /// Whether `input` is this process's stdin, so a secret answer typed
+    /// at a terminal is read a key at a time, and not shown.
     stdin: bool,
 }
 
 /// The most a secret answer is read to, in bytes: a CTAP2 PIN is at most
 /// 63. Its buffer is sized for it up front.
 const MAX_SECRET_ANSWER: usize = 256;
+
+/// What shows once any of a secret answer is typed: the same for one
+/// character as for twenty, as a short PIN's length narrows it a lot (#1155).
+const ARRIVED: &str = "(typed, not shown)";
+
+/// The longest PIN a security key takes, in bytes: CTAP2's limit.
+const LONGEST_PIN: usize = 63;
+
+/// Why an answer longer than that isn't sent to the key, which would count
+/// it as a wrong try.
+const TOO_LONG_A_PIN: &str = "that's longer than any key's PIN, so the key wasn't asked";
+
+/// What's said after Enter alone.
+const NOTHING_TYPED: &str = "Nothing was typed.";
+
+/// What's said once a PIN is on its way to the key, which can take a
+/// moment to answer.
+const CHECKING_PIN: &str = "Checking your PIN with the key...";
 
 impl Console<std::io::StdinLock<'static>, std::io::Stderr> {
     /// The terminal.
@@ -1024,15 +1043,23 @@ impl<R: BufRead, W: Write> Console<R, W> {
         ask(prompt, &mut self.input, &mut self.output)
     }
 
-    /// One secret answer to `prompt`: not shown as it's typed (on the
-    /// terminal), and read into memory wiped when it's dropped. The read
-    /// is bounded to a buffer sized up front, so no copy is left behind
-    /// by a string that grew. Stdin's own buffer isn't this code's to wipe:
-    /// the line stays there until the next read overwrites it.
+    /// One secret answer to `prompt`: at a terminal, only that something
+    /// was typed is shown; and it's read into memory wiped when it's
+    /// dropped. The read is bounded to a buffer sized up front, so no copy
+    /// is left behind by a string that grew. Stdin's own buffer isn't this
+    /// code's to wipe: the line stays there until the next read overwrites
+    /// it.
     fn ask_secret(&mut self, prompt: &str) -> Result<Zeroizing<String>, Error> {
+        // Held first, so nothing typed as the prompt appears is echoed.
+        let keys = self
+            .stdin
+            .then(hatchling_sys::KeyByKey::on_stdin)
+            .filter(hatchling_sys::KeyByKey::held);
         let _ = write!(self.output, "{prompt} ");
         let _ = self.output.flush();
-        let _echo = self.stdin.then(hatchling_sys::EchoOff::on_stdin);
+        if keys.is_some() {
+            return self.typed_secret(prompt);
+        }
         let mut answer = Zeroizing::new(String::with_capacity(MAX_SECRET_ANSWER));
         let bound = u64::try_from(MAX_SECRET_ANSWER).unwrap_or(0);
         (&mut self.input)
@@ -1046,10 +1073,53 @@ impl<R: BufRead, W: Write> Console<R, W> {
         }
         Ok(answer)
     }
+
+    /// The secret answer typed at `prompt` on a terminal read a key at a
+    /// time: that something is there shows as it arrives, so one paste is
+    /// enough, and what comes next is said after Enter. Ctrl-C stops. The
+    /// mark has a line of its own: one split over two rows of the window
+    /// couldn't be taken back.
+    fn typed_secret(&mut self, prompt: &str) -> Result<Zeroizing<String>, Error> {
+        let _ = write!(self.output, "\n> ");
+        let _ = self.output.flush();
+        let typed = hidden_input::line(
+            &mut self.input,
+            &mut self.output,
+            MAX_SECRET_ANSWER,
+            Mark::Once(ARRIVED),
+        );
+        let _ = writeln!(self.output);
+        let mut typed = typed
+            .map_err(|source| Error::Vault {
+                source: hatchling_vault::Error::Io { source },
+            })?
+            .ok_or_else(|| Error::Usage {
+                reason: String::from("stopped"),
+            })?;
+        let answer = String::from_utf8(std::mem::take(&mut *typed))
+            .map(Zeroizing::new)
+            .map_err(|refused| {
+                drop(Zeroizing::new(refused.into_bytes()));
+                Error::Usage {
+                    reason: String::from("what was typed isn't text"),
+                }
+            })?;
+        if answer.is_empty() {
+            let _ = writeln!(self.output, "{NOTHING_TYPED}");
+        } else if prompt == PIN_PROMPT {
+            if answer.len() > LONGEST_PIN {
+                return Err(Error::Usage {
+                    reason: String::from(TOO_LONG_A_PIN),
+                });
+            }
+            let _ = writeln!(self.output, "{CHECKING_PIN}");
+        }
+        Ok(answer)
+    }
 }
 
 /// How a key's PIN is asked for.
-pub(crate) const PIN_PROMPT: &str = "Type your key's PIN, then press Enter. Nothing shows as you type, and it goes only to the key. (Enter alone stops.)";
+pub(crate) const PIN_PROMPT: &str = "Type your key's PIN, then press Enter. It isn't shown, only that something was typed, and it goes only to the key. (Enter alone stops.)";
 
 /// An answer to `prompt` at this terminal (stdin, the prompt on stderr);
 /// a `secret` one isn't shown as it's typed.
@@ -1070,17 +1140,19 @@ pub(crate) fn terminal_answer(prompt: &str, secret: bool) -> Result<Zeroizing<St
     }
 }
 
-/// A PIN prompt on `console`: an empty answer is no PIN.
+/// A PIN prompt on `console`: an empty answer is no PIN, and neither is
+/// one that can't be, which says why.
 fn pin_prompt<R: BufRead + 'static, W: Write + 'static>(
     console: &Rc<RefCell<Console<R, W>>>,
 ) -> PinPrompt {
     let console = Rc::clone(console);
     Box::new(move || {
-        console
-            .borrow_mut()
-            .ask_secret(PIN_PROMPT)
-            .ok()
-            .filter(|pin| !pin.is_empty())
+        let mut asked = console.borrow_mut();
+        let answer = asked.ask_secret(PIN_PROMPT);
+        if let Err(Error::Usage { reason }) = &answer {
+            let _ = writeln!(asked.output, "{reason}");
+        }
+        answer.ok().filter(|pin| !pin.is_empty())
     })
 }
 
@@ -1093,7 +1165,7 @@ fn no_key_to_add(why: &str) -> String {
 
 /// How a change to the keys is authorized when no key can be reached: a
 /// backup code.
-const AUTHORIZE_CODE_PROMPT: &str = "No security key can be reached. To authorize, plug one in and run this again, or type a backup code (it is used up, and nothing shows as you type), or nothing to stop:";
+const AUTHORIZE_CODE_PROMPT: &str = "No security key can be reached. To authorize, plug one in and run this again, or type a backup code (it is used up, and isn't shown as you type), or nothing to stop:";
 
 /// What stops a guided flow without a change.
 pub(crate) fn stopped() -> Error {
@@ -1128,10 +1200,10 @@ const OPEN_NOT_ATTACHED: &str = "No security key is attached to WSL. A key plugg
 
 /// What it asks once the owner in WSL says they have no key with them.
 const OPEN_BACKUP_CODE: &str =
-    "Then type a backup code (it is used up, and nothing shows as you type), or nothing to stop:";
+    "Then type a backup code (it is used up, and isn't shown as you type), or nothing to stop:";
 
 /// What it says when the keys plugged in aren't registered here.
-const OPEN_NOT_REGISTERED: &str = "That security key isn't registered with this vault. Plug in one that is and run this again, or type a backup code (it is used up, and nothing shows as you type), or nothing to stop:";
+const OPEN_NOT_REGISTERED: &str = "That security key isn't registered with this vault. Plug in one that is and run this again, or type a backup code (it is used up, and isn't shown as you type), or nothing to stop:";
 
 /// Opens a hardware-key vault at a start: with the first key plugged in
 /// that's registered here, with nothing asked but what the key itself asks
@@ -1166,7 +1238,7 @@ pub(crate) fn opening(
     } else {
         // A key that's there and can't be reached is said as it is.
         ask(&format!(
-            "{why}. Run this again when that's fixed, or type a backup code (it is used up, and nothing shows as you type), or nothing to stop:"
+            "{why}. Run this again when that's fixed, or type a backup code (it is used up, and isn't shown as you type), or nothing to stop:"
         ))?
     };
     match code.trim() {
@@ -1893,9 +1965,12 @@ fn warning_text(warning: Warning) -> String {
     reason = "the guided setup's tests reuse these fixtures"
 )]
 pub(crate) mod tests {
-    use std::os::unix::fs::PermissionsExt as _;
+    use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 
     use hatchling_vault::{SealedVault, Secret, SecretName};
+    use rustix::fs::{OFlags, fcntl_setfl};
+    use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+    use rustix::termios::{LocalModes, tcgetattr};
 
     use super::*;
 
@@ -4553,6 +4628,154 @@ pub(crate) mod tests {
             cut.capacity() <= MAX_SECRET_ANSWER,
             "and the buffer never grew"
         );
+    }
+
+    /// A console on `typed`, with no terminal of its own.
+    const fn typed_at(typed: &[u8]) -> Console<&[u8], Vec<u8>> {
+        Console {
+            input: typed,
+            output: Vec::new(),
+            stdin: false,
+        }
+    }
+
+    /// What's said around a secret typed at a terminal: one mark whatever
+    /// its length, then what's next, and never what was typed (#1155).
+    #[test]
+    fn a_typed_secret_shows_that_it_arrived_and_what_comes_next() {
+        let ask = |typed: &[u8], prompt: &str| {
+            let mut console = typed_at(typed);
+            let answer = console
+                .typed_secret(prompt)
+                .map(|answer| answer.as_str().to_owned());
+            (answer, String::from_utf8(console.output).unwrap())
+        };
+        for pin in ["1", "135790", &"7".repeat(63)] {
+            let (answer, shown) = ask(format!("{pin}\r").as_bytes(), PIN_PROMPT);
+            assert_eq!(answer.unwrap(), pin);
+            assert_eq!(shown, format!("\n> {ARRIVED}\n{CHECKING_PIN}\n"));
+        }
+        // A code isn't the key's to check, and a new PIN isn't one yet.
+        let (answer, shown) = ask(b"ABCD-EFGH\r", AUTHORIZE_CODE_PROMPT);
+        assert_eq!(answer.unwrap(), "ABCD-EFGH");
+        assert_eq!(shown, format!("\n> {ARRIVED}\n"));
+        let (answer, shown) = ask(b"\r", PIN_PROMPT);
+        assert_eq!(answer.unwrap(), "");
+        assert_eq!(shown, format!("\n> \n{NOTHING_TYPED}\n"));
+        let (answer, shown) = ask(b"135\x03", PIN_PROMPT);
+        assert!(answer.unwrap_err().to_string().contains("stopped"));
+        assert_eq!(shown, format!("\n> {ARRIVED}\n"));
+        let (answer, _) = ask(b"13\xff\r", PIN_PROMPT);
+        let refused = answer.unwrap_err().to_string();
+        assert!(refused.contains("isn't text"), "{refused}");
+        let long = "7".repeat(MAX_SECRET_ANSWER + 10) + "\r";
+        let kept = ask(long.as_bytes(), AUTHORIZE_CODE_PROMPT).0.unwrap();
+        assert_eq!(kept.len(), MAX_SECRET_ANSWER, "no more than its buffer");
+        // What can't be a PIN costs no try: the key never sees it.
+        for long in [format!("{}\r", "7".repeat(64)), long] {
+            let (answer, shown) = ask(long.as_bytes(), PIN_PROMPT);
+            assert!(answer.unwrap_err().to_string().contains(TOO_LONG_A_PIN));
+            assert_eq!(
+                shown,
+                format!("\n> {ARRIVED}\n"),
+                "and isn't said to be checked"
+            );
+        }
+    }
+
+    /// At a real terminal: the PIN is read as it's pasted, nothing of it
+    /// is echoed, and the terminal is as it was after Enter and after
+    /// Ctrl-C, which ends the prompt and not the process under it.
+    #[test]
+    fn a_pin_asked_for_at_a_terminal_leaves_it_as_it_was() {
+        const ASKED: &str = "HATCHLING_TEST_ASKED_AT_A_TERMINAL";
+        if std::env::var_os(ASKED).is_some() {
+            // The process that asks: its stdin is the test's terminal.
+            let said = terminal_answer(PIN_PROMPT, true).map_or_else(
+                |refused| format!("{refused:?}"),
+                |pin| pin.as_str().to_owned(),
+            );
+            let mut out = std::io::stdout();
+            writeln!(out, "answered: {said}").unwrap();
+            return;
+        }
+        for (typed, answer, shown) in [
+            (
+                &b"135790\r"[..],
+                "135790",
+                format!("{ARRIVED}\n{CHECKING_PIN}\n"),
+            ),
+            (
+                b"135\x03",
+                r#"Usage { reason: "stopped" }"#,
+                format!("{ARRIVED}\n"),
+            ),
+            (
+                b"13\xff\r",
+                r#"Usage { reason: "what was typed isn't text" }"#,
+                format!("{ARRIVED}\n"),
+            ),
+            (b"\r", "", format!("\n{NOTHING_TYPED}\n")),
+        ] {
+            let main = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
+            grantpt(&main).unwrap();
+            unlockpt(&main).unwrap();
+            let name = ptsname(&main, Vec::new()).unwrap();
+            let terminal = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .custom_flags(i32::try_from(OFlags::NOCTTY.bits()).unwrap())
+                .open(name.to_str().unwrap())
+                .unwrap();
+            let modes = || tcgetattr(&terminal).unwrap().local_modes;
+            let before = modes();
+            let mut asking = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "vault_keyring::tests::a_pin_asked_for_at_a_terminal_leaves_it_as_it_was",
+                    "--exact",
+                    "--nocapture",
+                ])
+                .env(ASKED, "1")
+                .stdin(terminal.try_clone().unwrap())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let held = eventually(|| !modes().contains(LocalModes::ICANON));
+            let mut main = std::fs::File::from(main);
+            main.write_all(typed).unwrap();
+            let ended = eventually(|| asking.try_wait().unwrap().is_some());
+            let _ = asking.kill();
+            let output = asking.wait_with_output().unwrap();
+            let said = String::from_utf8(output.stdout).unwrap();
+            assert!(held && ended, "held {held}, ended {ended}: {said}");
+            let answered = said
+                .lines()
+                .find_map(|line| line.split_once("answered: "))
+                .map(|(_, answered)| answered);
+            assert_eq!(answered, Some(answer), "{typed:?}");
+            let asked = String::from_utf8(output.stderr).unwrap();
+            assert_eq!(asked, format!("{PIN_PROMPT} \n> {shown}"), "{typed:?}");
+            assert_eq!(modes(), before, "{typed:?}: the terminal is as it was");
+            // All that's left to read is what the terminal echoed: without
+            // waiting for more, as another test's child may hold it open.
+            fcntl_setfl(&main, OFlags::RDWR | OFlags::NONBLOCK).unwrap();
+            let mut echoed = Vec::new();
+            let _ = main.read_to_end(&mut echoed);
+            assert_eq!(echoed, b"", "{typed:?}");
+        }
+    }
+
+    /// Whether `happened` comes true within 30 seconds.
+    fn eventually(mut happened: impl FnMut() -> bool) -> bool {
+        let began = std::time::Instant::now();
+        while began.elapsed() < std::time::Duration::from_secs(30) {
+            if happened() {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        false
     }
 
     #[test]

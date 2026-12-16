@@ -88,7 +88,7 @@ pub use process::{
 };
 pub use seccomp::{PreparedFilter, SeccompProfile, SockFilter};
 pub use sync_pipe::{ChildToParent, ParentToChild, handshake_pipes};
-pub use terminal::{EchoOff, KeyByKey};
+pub use terminal::KeyByKey;
 pub use tree::{
     DirId, MAX_CHOWN_ENTRIES, MAX_DEPTH, Removed, chown_tree, chown_tree_beneath, remove_dir_tree,
     remove_dir_tree_of, remove_tree,

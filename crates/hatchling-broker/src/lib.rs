@@ -114,6 +114,11 @@ pub mod harness_relay;
 pub mod harness_tree;
 pub mod held_check;
 pub mod held_keys;
+#[allow(
+    clippy::redundant_pub_crate,
+    reason = "`secret add` and the key prompts share the reader"
+)]
+mod hidden_input;
 pub mod pause_ops;
 pub use harness::{Harness, HarnessKind, Harnesses};
 pub mod in_flight;
