@@ -570,7 +570,19 @@ impl RunRecord {
         }
     }
 
-    /// The bytes its entries take, as JSON.
+    /// The string numbered `text` of the entry numbered `entry`, as
+    /// [`Effect::texts`] orders them, withheld, if it's kept.
+    pub fn withhold_text(&mut self, entry: usize, text: usize) {
+        let kept = self
+            .entries
+            .get_mut(entry)
+            .and_then(|entry| entry.effect.strings().into_iter().nth(text));
+        if let Some((kept, _)) = kept {
+            WITHHELD.clone_into(kept);
+        }
+    }
+
+    /// The bytes its entries take, as JSON in the fence it's given in.
     #[must_use]
     pub fn bytes(&self) -> usize {
         self.entries
@@ -626,15 +638,34 @@ impl RunRecord {
     }
 }
 
-/// The bytes `entry` takes, as JSON: past any bound when it can't be
-/// encoded, so it isn't kept.
+/// The bytes `entry` takes as JSON, each `<`, full width too, as the six of
+/// the escape a run is given it as. A fence's own tag in it, made inert,
+/// takes up to 12 more. Past any bound when it can't be encoded, so it
+/// isn't kept.
 fn entry_bytes(entry: &Entry) -> usize {
-    serde_json::to_vec(entry).map_or(usize::MAX, |bytes| bytes.len())
+    serde_json::to_string(entry).map_or(usize::MAX, |text| {
+        let plain = text.matches('<').count().saturating_mul(5);
+        let wide = text.matches('\u{ff1c}').count().saturating_mul(3);
+        text.len().saturating_add(plain).saturating_add(wide)
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A record's bytes are those a run is given it as, where each `<` is an
+    /// escape: one full of them takes no more than its share.
+    #[test]
+    fn a_records_bytes_count_the_escapes_its_fence_makes() {
+        let bytes = |text: &str| {
+            let mut record = RunRecord::new("run-1");
+            record.note(0, sent(text));
+            record.bytes()
+        };
+        assert_eq!(bytes("<a<"), bytes("aaa") + 2 * 5);
+        assert_eq!(bytes("\u{ff1c}"), bytes("a") + 5);
+    }
 
     fn sent(text: &str) -> Effect {
         Effect::MessageSent {
@@ -668,6 +699,22 @@ mod tests {
                 None
             }
         })
+    }
+
+    /// One string of one entry is withheld by its place, and nothing else
+    /// is. A place the record doesn't hold changes nothing.
+    #[test]
+    fn one_string_is_withheld_by_its_place() {
+        let mut record = RunRecord::new("run-1");
+        record.note(1, wrote("a.txt"));
+        record.note(2, sent("hello"));
+        record.withhold_text(0, 1);
+        record.withhold_text(2, 0);
+        assert!(!record.withheld());
+        record.withhold_text(1, 1);
+        assert_eq!(record.texts(), format!("a.txt\nlocal\n{WITHHELD}"));
+        record.withhold_text(0, 0);
+        assert_eq!(record.texts(), format!("{WITHHELD}\nlocal\n{WITHHELD}"));
     }
 
     /// A command is noted once, as it's started, and then settled in

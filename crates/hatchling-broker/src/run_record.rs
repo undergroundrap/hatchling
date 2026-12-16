@@ -18,10 +18,13 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use hatchling_core::MAX_SECRET_BYTES;
 use hatchling_core::messages::{
     ChannelOp, ChannelResult, RoomOp, RoomResult, SessionRequest, SessionResponse,
 };
-use hatchling_core::run_record::{Did, Effect, JobState, RunRecord, Sent, Spend, Tally};
+use hatchling_core::run_record::{
+    Did, Effect, JobState, MAX_NAME_BYTES, MAX_TEXT_BYTES, RunRecord, Sent, Spend, Tally,
+};
 use hatchling_core::subagent::ToolUse;
 
 use crate::run_trail::{Ending, ending_of};
@@ -275,12 +278,53 @@ fn room_effect(result: &RoomResult) -> Option<Effect> {
     None
 }
 
+/// A string of a kept effect, longer than the record may keep: which entry's,
+/// which of its strings, and as it was, for the check against the vault.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Uncut {
+    entry: usize,
+    text: usize,
+    was: String,
+}
+
+/// The most of a string kept for its check: what the record keeps, and
+/// room past it for the longest secret there is, in any form the check
+/// finds, the largest of which is hex.
+const MAX_CHECKED: usize = MAX_TEXT_BYTES + 2 * MAX_SECRET_BYTES;
+
+/// What of `effect`, to be the entry numbered `entry`, is longer than the
+/// record may keep. A command's isn't here: its words are kept as asked.
+fn uncut(entry: usize, effect: &Effect) -> Vec<Uncut> {
+    if matches!(effect, Effect::RoomJob { .. }) {
+        return Vec::new();
+    }
+    effect
+        .texts()
+        .into_iter()
+        .enumerate()
+        .filter(|(_, was)| was.len() > MAX_NAME_BYTES)
+        .map(|(text, was)| {
+            let end = (0..=was.len().min(MAX_CHECKED))
+                .rev()
+                .find(|end| was.is_char_boundary(*end))
+                .unwrap_or(0);
+            Uncut {
+                entry,
+                text,
+                was: was.get(..end).unwrap_or_default().to_owned(),
+            }
+        })
+        .collect()
+}
+
 /// A session's journal: the record of its run, as it's served.
 #[derive(Debug)]
 pub struct Journal {
     record: RunRecord,
     /// Each kept command's words as asked, by its name.
     words: BTreeMap<String, Vec<String>>,
+    /// Each kept string the record may have cut, as it was.
+    uncut: Vec<Uncut>,
     /// What its subagents spent, once each ends.
     subagents: Spend,
     /// What it did, counted whatever the record's bounds.
@@ -290,13 +334,14 @@ pub struct Journal {
 /// A run's record as its session ended, with what checking it needs.
 ///
 /// That's what the record doesn't keep: each command's words as they were
-/// asked, unquoted and uncut, so a secret quoting or cutting changed is
-/// found.
+/// asked, unquoted and uncut, and each other string it cut, so a secret
+/// quoting or cutting changed is found.
 #[derive(Debug)]
 pub struct Finished {
     /// The record.
     pub record: RunRecord,
     words: BTreeMap<String, Vec<String>>,
+    uncut: Vec<Uncut>,
 }
 
 impl From<RunRecord> for Finished {
@@ -304,6 +349,7 @@ impl From<RunRecord> for Finished {
         Self {
             record,
             words: BTreeMap::new(),
+            uncut: Vec::new(),
         }
     }
 }
@@ -315,6 +361,7 @@ impl Journal {
         Self {
             record: RunRecord::new(run),
             words: BTreeMap::new(),
+            uncut: Vec::new(),
             subagents: Spend::default(),
             tally: Tally::default(),
         }
@@ -331,8 +378,19 @@ impl Journal {
         at: i64,
     ) {
         for effect in effects(asked, tool, response) {
-            self.tally.note(&effect);
-            self.record.note_subagents(at, effect);
+            self.keep(effect, |record, effect| record.note_subagents(at, effect));
+        }
+    }
+
+    /// Counts `effect` and has `note` keep it, with what of it was cut if
+    /// the record had room for it.
+    fn keep(&mut self, effect: Effect, note: impl FnOnce(&mut RunRecord, Effect)) {
+        self.tally.note(&effect);
+        let entry = self.record.entries.len();
+        let cut = uncut(entry, &effect);
+        note(&mut self.record, effect);
+        if self.record.entries.len() > entry {
+            self.uncut.extend(cut);
         }
     }
 
@@ -354,8 +412,7 @@ impl Journal {
         // was noted of it as it started.
         if let (Asked::Other, SessionResponse::Room(result)) = (&asked, response) {
             if let Some((job, state)) = job_state(result) {
-                self.tally.settle(job, &state);
-                self.record.settle(job, state);
+                self.settle(job, state);
             }
         }
         let words =
@@ -366,8 +423,7 @@ impl Journal {
             };
         let before = self.record.entries.len();
         for effect in effects(asked, tool, response) {
-            self.tally.note(&effect);
-            self.record.note(at, effect);
+            self.keep(effect, |record, effect| record.note(at, effect));
         }
         // Kept only for a command the record keeps.
         if let Some((job, words)) = words {
@@ -375,6 +431,15 @@ impl Journal {
                 self.words.insert(job, words);
             }
         }
+    }
+
+    /// Notes that the command `job` is now `state`, if it was noted.
+    fn settle(&mut self, job: &str, state: JobState) {
+        self.tally.settle(job, &state);
+        self.record.settle(job, state);
+        // Its last entries may have been let go to make room.
+        let kept = self.record.entries.len();
+        self.uncut.retain(|cut| cut.entry < kept);
     }
 
     /// What the run did, counted.
@@ -390,6 +455,7 @@ impl Journal {
         Finished {
             record: self.record.clone(),
             words: self.words.clone(),
+            uncut: self.uncut.clone(),
         }
     }
 
@@ -459,26 +525,37 @@ impl Shared {
 /// `record`, each string `holds` says holds a secret, or can't say,
 /// replaced by the withheld mark. The whole record is checked once first;
 /// only when that finds one, or can't say, is each string checked, so that
-/// it alone is withheld. A command is checked by its words as asked, too.
+/// it alone is withheld. A command is checked by its words as asked, too,
+/// and a string that was cut as it was before.
 pub(crate) fn checked(
     finished: impl Into<Finished>,
     mut holds: impl FnMut(&str) -> Option<bool>,
 ) -> RunRecord {
-    let Finished { mut record, words } = finished.into();
+    let Finished {
+        mut record,
+        words,
+        uncut,
+    } = finished.into();
     let asked: Vec<(String, String)> = words
         .into_iter()
         .map(|(job, words)| (job, words.join(" ")))
         .collect();
     let mut texts = record.texts();
-    for (_, words) in &asked {
+    let whole = asked.iter().map(|(_, words)| words);
+    for text in whole.chain(uncut.iter().map(|cut| &cut.was)) {
         texts.push('\n');
-        texts.push_str(words);
+        texts.push_str(text);
     }
     if !texts.is_empty() && holds(&texts) != Some(false) {
         record.withhold(|text| holds(text) != Some(false));
         for (job, words) in &asked {
             if holds(words) != Some(false) {
                 record.withhold_command(job);
+            }
+        }
+        for cut in &uncut {
+            if holds(&cut.was) != Some(false) {
+                record.withhold_text(cut.entry, cut.text);
             }
         }
     }
@@ -956,6 +1033,82 @@ mod tests {
             })
             .collect();
         assert_eq!(commands, [WITHHELD, WITHHELD, WITHHELD, "make"]);
+    }
+
+    /// A secret that a cut would split is found: in a message or a path, a
+    /// run's own or its subagent's, the string is withheld whole, never
+    /// kept up to the cut. One as long with no secret is kept, cut.
+    #[test]
+    fn a_secret_across_the_cut_is_withheld() {
+        let secret = "sk-split-in-two";
+        let split = |max: usize| format!("{}{secret}", "x".repeat(max - 5));
+        let (text, path) = (split(MAX_TEXT_BYTES), split(MAX_NAME_BYTES));
+        let plain = "y".repeat(MAX_TEXT_BYTES + 5);
+        let sent = SessionResponse::Channel(ChannelResult::Sent);
+        let wrote = room(RoomResult::Wrote {
+            path: path.clone(),
+            bytes: 1,
+            replaced: false,
+        });
+        let mut journal = Journal::new(RUN);
+        journal.note(asked(&send(&plain, None)), None, &sent, 1);
+        journal.note(asked(&send(&text, None)), None, &sent, 1);
+        journal.note(Asked::Other, None, &wrote, 1);
+        journal.note_subagents(asked(&send(&text, None)), None, &sent, 1);
+        let record = checked(journal.finish(Spend::default()), |text| {
+            Some(text.contains(secret))
+        });
+        let kept: Vec<&str> = record
+            .entries
+            .iter()
+            .filter_map(|entry| entry.effect.texts().last().copied())
+            .collect();
+        let cut = "y".repeat(MAX_TEXT_BYTES);
+        assert_eq!(kept, [cut.as_str(), WITHHELD, WITHHELD, WITHHELD]);
+        // Past the record's bounds nothing is kept to check.
+        for _ in 0..=hatchling_core::run_record::MAX_ENTRIES {
+            journal.note(Asked::Other, None, &wrote, 1);
+        }
+        assert!(journal.uncut.len() <= hatchling_core::run_record::MAX_ENTRIES);
+    }
+
+    /// An entry let go as a command settles takes what's checked of it with
+    /// it: the next one, in its place, isn't withheld for it.
+    #[test]
+    fn what_a_settle_lets_go_withholds_nothing_after_it() {
+        let secret = "sk-split-in-two";
+        let wrote = |path: String| {
+            room(RoomResult::Wrote {
+                path,
+                bytes: 1,
+                replaced: false,
+            })
+        };
+        let mut journal = Journal::new(RUN);
+        journal.record.entries = vec![hatchling_core::run_record::Entry {
+            at: 1,
+            effect: Effect::RoomJob {
+                job: String::from("j1-1"),
+                command: String::from("make"),
+                state: JobState::Running,
+            },
+            subagent: false,
+        }];
+        while journal.record.more.is_empty() {
+            journal.note(Asked::Other, None, &wrote("p".repeat(MAX_NAME_BYTES)), 1);
+        }
+        // The last of it makes way for one whose path the cut splits.
+        journal.record.entries.pop();
+        let split = format!("{}{secret}", "x".repeat(MAX_NAME_BYTES - 5));
+        let at = journal.record.entries.len();
+        journal.note(Asked::Other, None, &wrote(split), 1);
+        assert!(journal.uncut.iter().any(|cut| cut.entry == at));
+        let lost = JobState::Lost {
+            why: "w".repeat(MAX_NAME_BYTES),
+        };
+        journal.settle("j1-1", lost);
+        assert!(journal.record.entries.len() <= at, "it was let go");
+        assert!(journal.uncut.iter().all(|cut| cut.entry < at));
     }
 
     #[test]

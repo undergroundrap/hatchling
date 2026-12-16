@@ -5787,7 +5787,7 @@ mod run_record_tests {
                 state: hatchling_core::run_record::JobState::Running,
             },
         );
-        store.begin_in_flight(&note).unwrap();
+        store.begin_in_flight(&note, || false).unwrap();
         assert!(store.hold_interrupted(50, |_| {}).unwrap().is_some());
         let lost = format!(
             "jold-1 ran in an earlier reply, and was lost: {}. What it wrote to /workspace then is there, and may be half done",
