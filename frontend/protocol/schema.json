@@ -411,6 +411,10 @@
                 "null"
               ]
             },
+            "did": {
+              "$ref": "#/$defs/Did",
+              "description": "What it did outside itself, counted from the broker's record of\nit (v49, WO-053), its subagents' part with it: never which file\nor command. Left out when it did none of it."
+            },
             "event": {
               "const": "run_summary",
               "type": "string"
@@ -3567,6 +3571,47 @@
           "type": "object"
         }
       ]
+    },
+    "Did": {
+      "additionalProperties": false,
+      "description": "What a run did outside itself, counted from its record: how many, never\nwhich, so it may be said where the record may not.",
+      "properties": {
+        "commands": {
+          "description": "Commands it ran in the Room.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "commands_failed": {
+          "description": "Of those, the ones known to have failed: they ended with an exit\ncode other than 0, by a signal or past their time, or were lost.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "files": {
+          "description": "Files it wrote or edited in the Room, each once. One a command wrote\nisn't known: the command is counted.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "handed_over": {
+          "description": "Files and folders it handed to the owner's Library.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "more": {
+          "description": "Whether it did more than its record kept, so that `files` and\n`commands_failed` are at least what's said.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "files",
+        "commands",
+        "commands_failed",
+        "handed_over"
+      ],
+      "type": "object"
     },
     "EgressDecision": {
       "description": "One egress decision: never the request's path, headers or body, nor\nthe answer.",
@@ -19478,7 +19523,7 @@
       "frontend_newer": "frontend v{frontend} needs broker ≥ v{frontend}; broker is v{backend} — restart the broker to update"
     },
     "session_protocol": 45,
-    "ui_schema_version": 48
+    "ui_schema_version": 49
   },
   "x-roots": {
     "ActivityEvent": {

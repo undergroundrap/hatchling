@@ -291,6 +291,9 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                             "null"
                         ]
                     },
+                    "did": {
+                        "$ref": "#/$defs/Did"
+                    },
                     "event": {
                         "const": "run_summary",
                         "type": "string"
@@ -1636,6 +1639,37 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                 "type": "string"
             }
         ]
+    },
+    "Did": {
+        "additionalProperties": false,
+        "properties": {
+            "commands": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "commands_failed": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "files": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "handed_over": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "more": {
+                "type": "boolean"
+            }
+        },
+        "required": [
+            "files",
+            "commands",
+            "commands_failed",
+            "handed_over"
+        ],
+        "type": "object"
     },
     "FeedPost": {
         "properties": {

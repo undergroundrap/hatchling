@@ -26,7 +26,7 @@
 // recorded them as it answered, so they say what the run really did, whatever
 // its answer says.
 import type { ActionIcon, ActivityLane, ActivityRow, ActivityThread, RunningActivityStep, Verdict } from '../../protocol/models.js';
-import type { ActivityEvent, ApiRequest, ChatMessage, ChildFailure, ChildVerdict, FileInEnded, FileOutEnded, HarnessOutcome, ToolRefusal, ToolTally, ToolUse } from './protocol/generated.js';
+import type { ActivityEvent, ApiRequest, ChatMessage, ChildFailure, ChildVerdict, Did, FileInEnded, FileOutEnded, HarnessOutcome, ToolRefusal, ToolTally, ToolUse } from './protocol/generated.js';
 import { isLibraryName } from '../../session/inbox.js';
 import { between, clockTime, count, quoted } from './text.js';
 interface Ending {
@@ -224,14 +224,6 @@ const COMPACT = new Intl.NumberFormat('en', { notation: 'compact', maximumFracti
 export function endings(tally: ToolTally): string {
     const parts = [[tally.done, 'done'], [tally.asked, 'asked you'], [tally.refused, 'refused'], [tally.failed, 'failed']] as const;
     return parts.filter(([value]) => value > 0).map(([value, what]) => `${value} ${what}`).join(' · ');
-}
-/** What a run did outside itself, as the broker's record counts it (WO-053). */
-export interface Did {
-    readonly files: number;
-    readonly commands: number;
-    readonly commands_failed: number;
-    readonly handed_over: number;
-    readonly more?: boolean;
 }
 /**
  * What an answer's line says its run did, from the broker's record alone, so
