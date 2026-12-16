@@ -1176,9 +1176,10 @@ pub fn vault_keeper_main() -> ExitCode {
     if let Some(spawner) = spawner {
         let shared = Arc::clone(&state);
         std::thread::spawn(move || {
-            if let Err(error) = take_cells(&spawner, &shared) {
-                tracing::error!(%error, "the spawner's channel ended");
-            }
+            take_cells_or_end(&spawner, &shared, || {
+                finish(&shared, FINISHING);
+                hatchling_sys::exit_child(BROKEN_EXIT)
+            });
         });
     }
     // The keeper leaves when the broker does, the other channels with it.
@@ -1588,6 +1589,16 @@ const ROOM_KEY_ACTION: &str = "room-key";
 /// How long a fill may take to be written to a browser cell's channel: a
 /// cell that doesn't read it fails the fill, and doesn't hold the keeper.
 const FILL_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// [`take_cells`], until the spawner goes; or `end`s the keeper when its
+/// channel fails first: no new cell would have the vault. The broker ends
+/// with the keeper, and the service starts both again.
+fn take_cells_or_end(spawner: &UnixStream, kept: &Arc<Mutex<Kept>>, end: impl FnOnce()) {
+    if let Err(error) = take_cells(spawner, kept) {
+        tracing::error!(%error, "the spawner's channel failed: the vault keeper ends");
+        end();
+    }
+}
 
 /// Takes each cell's channel the spawner hands over, named first, and
 /// answers it on a thread of its own, until the spawner goes; and answers

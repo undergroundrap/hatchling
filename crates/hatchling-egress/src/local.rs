@@ -214,9 +214,23 @@ fn try_connect(pinned: &[SocketAddr], cut: &crate::Cut) -> Result<TcpStream> {
         // the address the proxy meant to reach.
         let peer = stream.peer_addr().map_err(|_| Error::UpstreamFailed)?;
         verify_peer(&peer, pinned)?;
+        if reached_itself(&stream) {
+            continue;
+        }
         return Ok(stream);
     }
     Err(Error::UpstreamFailed)
+}
+
+/// Whether `stream` is connected to itself. With nothing listening on a port
+/// in the kernel's own range, a connection to it can be given that same port
+/// to come from, and reach its own end: no server, and the port is then
+/// taken from the one that's starting.
+fn reached_itself(stream: &TcpStream) -> bool {
+    matches!(
+        (stream.local_addr(), stream.peer_addr()),
+        (Ok(ours), Ok(theirs)) if ours == theirs
+    )
 }
 
 /// A connection's peer must be loopback, and one of the addresses the
@@ -660,6 +674,24 @@ pub(crate) mod tests {
             &|_| {},
             Duration::ZERO,
         )
+    }
+
+    /// A connection that reached its own end isn't a server's: one is made
+    /// by a socket bound to a port and connected to it.
+    #[test]
+    fn a_connection_to_itself_is_told_from_a_servers() {
+        use rustix::net::{AddressFamily, SocketType, bind_v4, connect_v4, getsockname, socket};
+        let alone = socket(AddressFamily::INET, SocketType::STREAM, None).unwrap();
+        let any = std::net::SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, 0);
+        bind_v4(&alone, &any).unwrap();
+        let rustix::net::SocketAddrAny::V4(own) = getsockname(&alone).unwrap() else {
+            unreachable!("an IPv4 socket's address is IPv4");
+        };
+        connect_v4(&alone, &own).unwrap();
+        assert!(reached_itself(&TcpStream::from(alone)));
+        let server = TcpListener::bind(any).unwrap();
+        let stream = TcpStream::connect(server.local_addr().unwrap()).unwrap();
+        assert!(!reached_itself(&stream));
     }
 
     /// A forward cut while the upstream thinks ends at once, and the

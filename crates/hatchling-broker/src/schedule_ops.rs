@@ -458,8 +458,9 @@ impl<'k> SealedScheduleStore<'k> {
         let index: Vec<String> = read_json(&vault, INDEX)?.unwrap_or_default();
         let mut held = Vec::new();
         for id in &index {
-            let mut stored: Schedule =
-                read_json(&vault, &entry_name(id))?.ok_or_else(|| missing(id))?;
+            let Some(mut stored) = whole(&vault, id)? else {
+                continue;
+            };
             if stored.asked_by.as_deref() != Some(run)
                 || stored.ledger.occurrence.is_some()
                 || stored.ledger.exhausted
@@ -535,8 +536,9 @@ impl SealedScheduleStore<'_> {
         let index: Vec<String> = read_json(&vault, INDEX)?.unwrap_or_default();
         let mut missed = Vec::new();
         for id in &index {
-            let mut stored: Schedule =
-                read_json(&vault, &entry_name(id))?.ok_or_else(|| missing(id))?;
+            let Some(mut stored) = whole(&vault, id)? else {
+                continue;
+            };
             let Some(due) = stored.due().filter(|due| *due <= now) else {
                 continue;
             };
@@ -665,6 +667,62 @@ fn missing(id: &str) -> Error {
     }
 }
 
+/// The record of `id`, which the index names. None, said in the log, when
+/// it's missing or damaged: it can't fire, and it holds back neither the
+/// other schedules nor the pause.
+fn whole(vault: &SealedVault<'_>, id: &str) -> Result<Option<Schedule>, Error> {
+    let read =
+        read_json(vault, &entry_name(id)).and_then(|stored| stored.ok_or_else(|| missing(id)));
+    match read {
+        Ok(stored) => Ok(Some(stored)),
+        Err(error) if damaged(&error) => {
+            tracing::error!(schedule = %id, %error, "a schedule's record can't be read: it's passed over, and won't run");
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Whether `error`, reading one record, is that record's own: missing, or
+/// not as it was written. Any other may be every record's.
+const fn damaged(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::ScheduleStore { .. }
+            | Error::Vault {
+                source: hatchling_vault::Error::Malformed { .. }
+                    | hatchling_vault::Error::DecryptFailed { .. }
+            }
+    )
+}
+
+/// Holds, for the owner, what each of `runs`, just stopped, had asked to do
+/// later ([`SealedScheduleStore::hold_asked_by`]): now, not once its run is
+/// next looked at, as a restart between would let it go. One that can't be
+/// held now is tried again as its run ends.
+pub(crate) fn hold_asked_by_each(
+    scheduler: &crate::SchedulerConfig,
+    key: &dyn OpensStores,
+    runs: &[String],
+) {
+    if !scheduler.enabled() {
+        return;
+    }
+    let store = SealedScheduleStore::new(&scheduler.root, key);
+    for run in runs {
+        match store.hold_asked_by(run) {
+            Ok(held) => {
+                for followup in held {
+                    tracing::warn!(%run, %followup, "a stopped run's follow-up is held for the owner");
+                }
+            }
+            Err(error) => {
+                tracing::error!(%run, %error, "a stopped run's follow-ups not held yet: tried again as it ends");
+            }
+        }
+    }
+}
+
 impl Store for SealedScheduleStore<'_> {
     type Error = Error;
 
@@ -674,7 +732,7 @@ impl Store for SealedScheduleStore<'_> {
         let index: Vec<String> = read_json(&vault, INDEX)?.unwrap_or_default();
         index
             .iter()
-            .map(|id| read_json(&vault, &entry_name(id))?.ok_or_else(|| missing(id)))
+            .filter_map(|id| whole(&vault, id).transpose())
             .collect()
     }
 
@@ -784,8 +842,9 @@ impl Store for SealedScheduleStore<'_> {
         let index: Vec<String> = read_json(&vault, INDEX)?.unwrap_or_default();
         let mut held = Vec::new();
         for id in &index {
-            let mut stored: Schedule =
-                read_json(&vault, &entry_name(id))?.ok_or_else(|| missing(id))?;
+            let Some(mut stored) = whole(&vault, id)? else {
+                continue;
+            };
             let Some(fire) = stored.ledger.occurrence.as_mut() else {
                 continue;
             };

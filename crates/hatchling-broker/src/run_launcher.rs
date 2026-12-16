@@ -715,6 +715,16 @@ impl PauseBoard {
             .iter()
             .any(|(held, away)| held == root && !(*away && spared))
     }
+
+    /// The cell and hit of each run in flight of the store at `root`, but
+    /// for those spared, when it's the `away` pause.
+    fn runs_of(&self, root: &Path, away: bool) -> Vec<(String, HeldHit)> {
+        self.runs
+            .iter()
+            .filter(|(held, _, _, spared)| held == root && !(away && *spared))
+            .map(|(_, cell, hit, _)| (cell.clone(), hit.clone()))
+            .collect()
+    }
 }
 
 fn pausable() -> MutexGuard<'static, PauseBoard> {
@@ -758,9 +768,9 @@ impl Drop for Pausable {
 /// The owner of the store at `root` paused (WO-070), or Hatchling did
 /// for their being `away`: each of its runs in flight is stopped, its
 /// whole tree, there and then, as is each launched until [`resume_runs`],
-/// but for those the away pause spares. How many were stopped.
-pub(crate) fn pause_runs(root: &Path, away: bool) -> usize {
-    let hits: Vec<HeldHit> = {
+/// but for those the away pause spares. The cells stopped.
+pub(crate) fn pause_runs(root: &Path, away: bool) -> Vec<String> {
+    let runs = {
         let mut board = pausable();
         match board.paused.iter_mut().find(|(held, _)| held == root) {
             Some((_, was)) => *was = away,
@@ -770,15 +780,27 @@ pub(crate) fn pause_runs(root: &Path, away: bool) -> usize {
             Some((_, count)) => *count = count.saturating_add(1),
             None => board.pauses.push((root.to_path_buf(), 1)),
         }
-        board
-            .runs
-            .iter()
-            .filter(|(held, _, _, spared)| held == root && !(away && *spared))
-            .map(|(_, _, hit, _)| hit.clone())
-            .collect()
+        board.runs_of(root, away)
     };
-    hits.iter().for_each(HeldHit::pause);
-    hits.len()
+    end_paused(runs)
+}
+
+/// The owner of the store at `root` paused and it couldn't be kept: each of
+/// its runs in flight is stopped all the same, and none launched from now
+/// is. The cells stopped.
+pub(crate) fn stop_runs(root: &Path) -> Vec<String> {
+    let runs = pausable().runs_of(root, false);
+    end_paused(runs)
+}
+
+/// Ends each of `runs` as its owner's pause does: their cells.
+fn end_paused(runs: Vec<(String, HeldHit)>) -> Vec<String> {
+    runs.into_iter()
+        .map(|(cell, hit)| {
+            hit.pause();
+            cell
+        })
+        .collect()
 }
 
 /// How many times the owner of the store at `root` has paused since this
@@ -3153,12 +3175,16 @@ exec sleep 30
         let _twin = Pausable::new(&second, "kept", &twin, false);
         drop(Pausable::new(&second, "gone", &HeldHit::default(), false));
         assert_eq!(pauses_of(&second), 0);
-        assert_eq!(pause_runs(&second, false), 1, "the other store's own run");
+        assert_eq!(
+            pause_runs(&second, false),
+            ["kept"],
+            "the other store's own run"
+        );
         assert_eq!((pauses_of(&first), pauses_of(&second)), (0, 1));
         assert!(twin.paused() && !kept.over());
         assert_eq!(
             pause_runs(&first, false),
-            1,
+            ["kept"],
             "a run dropped leaves the other"
         );
         assert!(kept.paused() && !dropped.over());
@@ -3204,7 +3230,7 @@ exec sleep 30
         run.pausable = Some(Pausable::new(&root, "paused-run", &run.hit, false));
         assert_eq!(run.poll(), None, "not paused: it runs on");
         let started = Instant::now();
-        assert_eq!(pause_runs(&root, false), 1);
+        assert_eq!(pause_runs(&root, false), ["paused-run"]);
         assert_eq!(
             run.poll(),
             Some(Err(String::from(crate::chat_run::YOU_PAUSED)))
@@ -3216,7 +3242,10 @@ exec sleep 30
         assert_eq!(run.ending(), Some(hatchling_scheduler::Ending::Paused));
         assert!(!dir.exists());
         drop(run);
-        assert_eq!(pause_runs(&root, false), 0, "its place went with it");
+        assert!(
+            pause_runs(&root, false).is_empty(),
+            "its place went with it"
+        );
         resume_runs(&root);
     }
 

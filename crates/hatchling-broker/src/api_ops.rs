@@ -1094,15 +1094,16 @@ impl Ops<'_> {
             return refused(ActionRefusal::Unavailable);
         };
         let chat_id = chat_id.to_owned();
-        if crate::follow_ups::stop(hub) {
-            tracing::info!("the owner stopped the chat's run");
-            (UiActionResult::RunStopped { chat_id }, ApiOutcome::Served)
-        } else {
-            (
+        let stopped = crate::follow_ups::stop(hub);
+        if stopped.is_empty() {
+            return (
                 UiActionResult::NothingToStop { chat_id },
                 ApiOutcome::Served,
-            )
+            );
         }
+        tracing::info!("the owner stopped the chat's run");
+        crate::schedule_ops::hold_asked_by_each(&self.config.scheduler, self.key, &stopped);
+        (UiActionResult::RunStopped { chat_id }, ApiOutcome::Served)
     }
 
     /// Starts a new conversation on the local channel (WO-026): the next
