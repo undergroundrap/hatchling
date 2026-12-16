@@ -113,15 +113,15 @@ The record is new information given to a run, and new content kept at rest. Both
 - [ ] Keep going is refused for an answer that didn't end at a limit or a Stop, for any answer but the conversation's last, and from anything but the owner's API connection. A test tries each.
 - [ ] An approval the stopped run was granted isn't usable by its continuation. A test grants one, stops the run and has the continuation try it.
 - [ ] The run after a Stop is given the stopped run's record, without Keep going. A test stops a run that sent a message, and reads what the next run was given.
-- [ ] Continue on its own is off by default, never runs more than the owner's N (at most 5), shows each in the chat, and stops at Stop. Tests cover each, and a run with nobody there never continues.
+- [ ] *Moved to [#1250](https://github.com/undergroundrap/hatchling/issues/1250):* Continue on its own is off by default, never runs more than the owner's N (at most 5), shows each in the chat, and stops at Stop. Tests cover each, and a run with nobody there never continues.
 - [ ] What it did, under an answer, counts what the journal holds and no more. A test has a model claim 30 files and write 29, and reads the line.
-- [ ] The plan is bounded, gate-scanned, shown to the owner and given to a continuation under its own header, in the agent's role. Tests cover each.
+- [ ] *Moved to [#784](https://github.com/undergroundrap/hatchling/issues/784):* The plan is bounded, gate-scanned, shown to the owner and given to a continuation under its own header, in the agent's role. Tests cover each.
 - [ ] A subagent's effects are in its parent's record, marked as the child's. A test spawns one that writes a file.
 - [ ] A record keeps its run's last tool result, bounded and fenced, and a continuation is given it in the agent's role. A test stops a run after a failing command and reads what the continuation was given.
 - [ ] A record names each Room job still running and each approval still unanswered when its run ended, and a continuation is told of them. Tests leave one of each. **The Room's part is done** in [WO-044](workorder-044-the-rooms-work-outlives-a-restart.md)'s slice 1a: each command, with how it came out or that it was still running. Approvals still unanswered aren't yet.
 - [ ] The continuation's task tells it to check the record against its computer. A test reads the task.
 - [ ] A continuation is refused a message identical to one its chain already sent on that channel, and it goes once the owner approves. A test sends one, continues, sends it again.
-- [ ] The record tool returns the run's record and its chain's as the broker holds them, fenced, and no op writes through it. A test sends a message, calls the tool, and finds the send.
+- [ ] *Moved to [#1251](https://github.com/undergroundrap/hatchling/issues/1251):* The record tool returns the run's record and its chain's as the broker holds them, fenced, and no op writes through it. A test sends a message, calls the tool, and finds the send.
 - [ ] The record reaches the model fenced, in the agent's role. A test reads the request sent. An injected line in a file name or a plan step coming back as an instruction is measured by WO-045's behaviour battery.
 - [ ] Each new guard fails its test when removed.
 
@@ -151,6 +151,12 @@ Filled in at close.
 - **Why approvals don't carry over:** an approval answers one request from one run. A continuation is a new run with the same task, and the owner was asked about the old one's request, not this one's. Asking again costs a click. Carrying it over would let a run inherit a yes it never asked for.
 - **Why no model judges "says" against "did":** a judge is a model reading the answer, and a planted answer could talk it round. The broker's count is a fact, the answer is a claim, and the owner sees both side by side.
 - **Amended 2026-11-26, by the maintainer's decision:** the last result, what's still open, checking the record against the disk, no message sent twice, and a tool to look the record up. Each comes from where a continuing agent most often goes wrong: resuming mid-debug without the error it stopped on, starting again what's still running, trusting its own account over the files, and repeating a send. The broker refuses a repeated send whatever the model does; the tool lets a model that checks find out first.
+- **Amended 2026-12-15, by the maintainer's decision:** three parts move out of this work order, their designs as written here, so that v0.13 ships what a person drives:
+  - continuing on its own, to [#1250](https://github.com/undergroundrap/hatchling/issues/1250);
+  - the tool that looks the record up, to [#1251](https://github.com/undergroundrap/hatchling/issues/1251);
+  - the plan, to [#784](https://github.com/undergroundrap/hatchling/issues/784).
+
+  Their criteria above go with them.
 - **One record serves later work:**
   - #664's waiting run resumes from it;
   - #666 counts repeats from it;
