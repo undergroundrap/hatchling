@@ -418,18 +418,13 @@ fn what_a_run_wrote_goes_nowhere_when_the_vault_goes_during_it() -> Result<(), S
     Ok(())
 }
 
-/// WO-014, part 2b: a harness on the owner's subordinate ids. Its work
-/// tree and scratch go to the cell's ids through the tree helper, and
-/// come back after: the same edits come back as the same patch, and the
-/// run's directories are gone. Skips where no cell can run on subordinate
-/// ids (an owner with root, `no_new_privs`, no range), unless
-/// `HATCHLING_REQUIRE_SUBID=1`.
-#[test]
-fn a_harness_on_subordinate_ids_edits_its_slice_the_same_way() -> Result<(), String> {
+/// Whether a cell can run on the owner's subordinate ids here.
+///
+/// # Errors
+///
+/// It can't, and `HATCHLING_REQUIRE_SUBID=1` says it must.
+fn subordinate_cells() -> Result<bool, String> {
     use hatchling_isolation::IsolationBackend as _;
-    if !guard_cell_available()? {
-        return Ok(());
-    }
     let required = std::env::var("HATCHLING_REQUIRE_SUBID").is_ok_and(|v| v == "1");
     let new_privs = std::fs::read_to_string("/proc/self/status").is_ok_and(|status| {
         status
@@ -446,6 +441,23 @@ fn a_harness_on_subordinate_ids_edits_its_slice_the_same_way() -> Result<(), Str
                 "HATCHLING_REQUIRE_SUBID=1, but no subordinate cell here",
             ));
         }
+        return Ok(false);
+    }
+    Ok(true)
+}
+
+/// WO-014, part 2b: a harness on the owner's subordinate ids. Its work
+/// tree and scratch go to the cell's ids through the tree helper, and
+/// come back after: the same edits come back as the same patch, and the
+/// run's directories are gone. Skips where no cell can run on subordinate
+/// ids (an owner with root, `no_new_privs`, no range), unless
+/// `HATCHLING_REQUIRE_SUBID=1`.
+#[test]
+fn a_harness_on_subordinate_ids_edits_its_slice_the_same_way() -> Result<(), String> {
+    if !guard_cell_available()? {
+        return Ok(());
+    }
+    if !subordinate_cells()? {
         return Ok(());
     }
     let deployment = Deployment::new("harness-subordinate")?;
@@ -712,6 +724,72 @@ fn a_hung_harness_is_stopped_at_its_timeout() -> Result<(), String> {
     );
     Ok(())
 }
+
+/// However deep a harness nests directories, its run's own go with it
+/// (#1213): as deep as the broker reads back, and past that, where it
+/// refuses to read them. On the owner's subordinate ids too, where they
+/// can be used. Each is in a process of its own, with a temp dir of its
+/// own.
+#[test]
+fn a_nested_work_tree_leaves_nothing_behind() -> Result<(), String> {
+    if !guard_cell_available()? {
+        return Ok(());
+    }
+    if let Ok(case) = std::env::var(NESTS) {
+        let deployment = Deployment::new("harness-nested")?;
+        let (ids, levels) = case.split_once(' ').ok_or("no case")?;
+        let skills = if ids == "subordinate" {
+            deployment.skills_on_subordinate_ids("20")?
+        } else {
+            deployment.skills("20")?
+        };
+        let task = format!("Go.\nSTUB nest {levels}");
+        let report = invoke(&skills, "claude-code@1", &brief(&task, &["src/lib.rs"]))?;
+        let expected = if levels == "63" { "done" } else { "failed" };
+        assert_eq!(field(&report, "/outcome"), expected, "{report}");
+        return Ok(());
+    }
+    let mut cases = vec!["own 63", "own 70", "own 200"];
+    if subordinate_cells()? {
+        cases.extend(["subordinate 63", "subordinate 70", "subordinate 200"]);
+    }
+    let mut left = Vec::new();
+    for case in cases {
+        let tmp = test_dir("harness-nested-tmp");
+        let _ = std::fs::remove_dir_all(&*tmp);
+        std::fs::create_dir_all(&*tmp).map_err(|e| e.to_string())?;
+        let output =
+            std::process::Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
+                .args([
+                    "--exact",
+                    "a_nested_work_tree_leaves_nothing_behind",
+                    "--nocapture",
+                ])
+                .env(NESTS, case)
+                .env("TMPDIR", &*tmp)
+                .env("HATCHLING_REQUIRE_CELL", "1")
+                .output()
+                .map_err(|e| e.to_string())?;
+        let out = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && out.contains("1 passed"),
+            "{case}: {out}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        // The case removes its own deployment as it returns.
+        let entries = std::fs::read_dir(&*tmp).map_err(|e| e.to_string())?;
+        left.extend(
+            entries
+                .filter_map(Result::ok)
+                .map(|entry| format!("{case}: {}", entry.file_name().to_string_lossy())),
+        );
+    }
+    assert!(left.is_empty(), "a nested run left {left:?}");
+    Ok(())
+}
+
+/// In a child: whose ids its cell is on, and how deep it nests.
+const NESTS: &str = "HATCHLING_HARNESS_TEST_NESTS";
 
 /// Nothing a hung harness's run made outlives its stop (WO-072): no
 /// directory the broker made for it in the temp dir, and, with a cgroup
