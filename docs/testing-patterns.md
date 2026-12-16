@@ -132,6 +132,7 @@ Run one, from `fuzz/`:
 
 ```bash
 cargo install cargo-fuzz --version 0.13.2 --locked
+python3 lock.py
 cargo fuzz run --fuzz-dir . egress_policy corpus/egress_policy seeds/egress_policy -- \
   -max_total_time=3600 -timeout=10 -rss_limit_mb=2048
 ```
@@ -142,10 +143,12 @@ code: kept between CI runs on main, never committed. Now and then, shrink
 it to what still adds coverage (`cargo fuzz cmin`), since a run's 60
 seconds include reading it.
 
-CI copies the workspace's `Cargo.lock` into `fuzz/` before building, so the
-targets fuzz the versions Hatchling ships. Locally, do the same. The
-helpers the targets share (`fuzz/src/lib.rs`) have unit tests: `cargo test
---lib` in `fuzz/`.
+`lock.py` writes `fuzz/Cargo.lock` from the workspace's `Cargo.lock`, so the
+targets fuzz the versions Hatchling ships, and from `fuzz/added.lock`, which
+pins what only fuzzing needs. It stops if Cargo would take anything neither
+one names, and prints the entry to review and add, or if `added.lock` names
+what it no longer should. Run it again when the workspace's lockfile changes. The helpers the targets share
+(`fuzz/src/lib.rs`) have unit tests: `cargo test --lib` in `fuzz/`.
 
 To add a target: write `fuzz/fuzz_targets/<name>.rs`, add its `[[bin]]` to
 `fuzz/Cargo.toml`, put a few inputs in `seeds/<name>/`, and add it to the

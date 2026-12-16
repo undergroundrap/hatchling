@@ -62,7 +62,7 @@ Each item is ticked only where the evidence below proves it.
 
 ## Known gaps, said where they were found
 
-- A killed spawner leaves the image mapping, two loop devices and an empty cgroup behind; nothing sweeps them at the next start (#417; [wo-034-room-session.md](../evidence/wo-034-room-session.md)).
+- A killed spawner leaves an empty cgroup behind, and nothing sweeps it at the next start. The image mapping and two loop devices it also left are closed before the next start's first Room since #1237 (#417; [wo-034-room-session.md](../evidence/wo-034-room-session.md)).
 - Python's process pools need `/dev/shm`, which the Room doesn't have.
 - The image is x86_64 only, and only Windows Setup installs it.
 - A process that calls `setsid` outlives its job until the session ends (#418, #425).

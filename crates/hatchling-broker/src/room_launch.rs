@@ -10,7 +10,7 @@ use std::os::unix::fs::MetadataExt as _;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, Once, PoisonError};
 use std::time::{Duration, Instant};
 
 use hatchling_core::framing::{read_frame, write_frame};
@@ -41,6 +41,8 @@ const SPAWNER_ENDED: &str = "the Room was stopped: its spawner ended";
 const OWNERLESS_GRACE: Duration = Duration::from_secs(2);
 
 static PENDING: Mutex<Option<Pending>> = Mutex::new(None);
+/// Done once, before this spawner's first Room.
+static LEFT: Once = Once::new();
 
 enum Pending {
     Activation(PendingRoomImageMapper),
@@ -153,6 +155,25 @@ pub(crate) fn retry_pending() -> Result<(), String> {
     reconcile(&mut PENDING.lock().unwrap_or_else(PoisonError::into_inner))
 }
 
+/// Closes the image mappings left by Rooms that an earlier stop of the
+/// service cut off (#1237). One that stays is only logged: it holds
+/// nothing of the owner's, and is no reason to refuse a Room.
+fn close_left() {
+    match hatchling_sys::room_image::close_left_mappers() {
+        Ok(left) => {
+            for (name, closed) in left {
+                match closed {
+                    Ok(()) => tracing::info!(name, "closed an image mapping an earlier Room left"),
+                    Err(error) => {
+                        tracing::warn!(name, %error, "an image mapping an earlier Room left stays");
+                    }
+                }
+            }
+        }
+        Err(error) => tracing::warn!(%error, "can't look for image mappings earlier Rooms left"),
+    }
+}
+
 fn remember(error: RoomImageActivationError, pending: &mut Option<Pending>) -> String {
     let reason = error.to_string();
     if let RoomImageActivationError::StartupCleanup {
@@ -200,6 +221,7 @@ pub(super) fn check_installed(
         }
         let mut pending = PENDING.lock().unwrap_or_else(PoisonError::into_inner);
         reconcile(&mut pending)?;
+        LEFT.call_once(close_left);
         let (root, digest) = read_admission(Path::new(RECORD))?;
         let image_dir = Path::new(IMAGE_DIR);
         hatchling_sys::trusted_dir_chain(image_dir, &[0]).map_err(|error| error.to_string())?;

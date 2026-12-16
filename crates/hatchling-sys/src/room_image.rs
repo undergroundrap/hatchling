@@ -23,6 +23,8 @@ const TREE: &str = "room-system-x86_64.verity";
 const TOOL: &str = "/usr/sbin/veritysetup";
 const DEADLINE: Duration = Duration::from_secs(30);
 const BLOCK_SIZE: i64 = 4096;
+/// What each Room's mapping is called, before its random part.
+const NAME: &str = "hatchling-room-verity-";
 
 /// The installer-owned image and hash tree, pinned before verification.
 #[derive(Debug)]
@@ -75,7 +77,7 @@ impl PinnedRoomImage {
         verify_image_digest(File::from(self.image.try_clone()?), image_sha256)?;
         let mut nonce = [0_u8; 16];
         File::open("/dev/urandom")?.read_exact(&mut nonce)?;
-        let name = format!("hatchling-room-verity-{:032x}", u128::from_be_bytes(nonce));
+        let name = format!("{NAME}{:032x}", u128::from_be_bytes(nonce));
         let mut mapper = Mapper {
             device: Path::new("/dev/mapper").join(&name),
             name,
@@ -283,6 +285,76 @@ impl PendingRoomImageMapper {
             mapper: self,
         }
     }
+}
+
+/// Closes the mappings earlier Rooms left, with the loop devices under them.
+///
+/// A service that stops under a running Room ends before it can close them.
+/// This says of each whether it went. One in use stays, as the kernel
+/// refuses to remove it.
+///
+/// Call it as root, with no Room being started: a mapping that's made and
+/// not mounted yet isn't in use. This service's own disk claim sees to
+/// that for its Rooms. Another install's on the same kernel, as two WSL
+/// distros have, could lose one it's just making: that Room's start fails,
+/// and the next makes another.
+///
+/// # Errors
+///
+/// Fails if the kernel's devices can't be read.
+pub fn close_left_mappers() -> io::Result<Vec<(String, io::Result<()>)>> {
+    let left = left_mappers(Path::new("/sys/block"))?;
+    Ok(left
+        .into_iter()
+        .map(|name| {
+            let mut mapper = Mapper {
+                device: Path::new("/dev/mapper").join(&name),
+                name,
+                tool: None,
+            };
+            let closed = mapper.close();
+            (mapper.name, closed)
+        })
+        .collect())
+}
+
+/// The mappings in `devices` that have a Room's name and are dm-verity's.
+fn left_mappers(devices: &Path) -> io::Result<Vec<String>> {
+    let mut left = Vec::new();
+    for entry in fs::read_dir(devices)? {
+        let entry = entry?;
+        if !entry.file_name().as_encoded_bytes().starts_with(b"dm-") {
+            continue;
+        }
+        let about = entry.path().join("dm");
+        let read = fs::read_to_string(about.join("name"))
+            .and_then(|name| Ok((name, fs::read_to_string(about.join("uuid"))?)));
+        let (name, uuid) = match read {
+            Ok(read) => read,
+            // Gone since it was listed, or as it was read.
+            Err(error)
+                if error.kind() == io::ErrorKind::NotFound
+                    || error.raw_os_error() == Some(libc::ENODEV) =>
+            {
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        let name = name.trim_end();
+        if is_room_name(name) && uuid.starts_with("CRYPT-VERITY-") {
+            left.push(name.to_owned());
+        }
+    }
+    Ok(left)
+}
+
+fn is_room_name(name: &str) -> bool {
+    name.strip_prefix(NAME).is_some_and(|nonce| {
+        nonce.len() == 32
+            && nonce
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
 }
 
 #[derive(Debug)]
@@ -689,6 +761,35 @@ mod tests {
         );
         fs::create_dir_all(devices.0.join("dm-3/dm/name")).unwrap();
         assert!(find_mapper(&devices.0, "absent").is_err());
+    }
+
+    #[test]
+    fn only_a_rooms_own_verity_mapping_is_taken_as_left() {
+        let path =
+            std::env::temp_dir().join(format!("hatchling-verity-left-{}", std::process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+        let devices = TestDevices(path);
+        let device = |kernel: &str, name: &str, uuid: &str| {
+            let about = devices.0.join(kernel).join("dm");
+            fs::create_dir_all(&about).unwrap();
+            fs::write(about.join("name"), format!("{name}\n")).unwrap();
+            fs::write(about.join("uuid"), format!("{uuid}\n")).unwrap();
+        };
+        let nonce = "0123456789abcdef0123456789abcdef";
+        let room = format!("hatchling-room-verity-{nonce}");
+        let verity = format!("CRYPT-VERITY-{room}");
+        device("dm-0", &room, &verity);
+        device("dm-1", &room, "CRYPT-LUKS2-of-another-kind");
+        device("dm-2", &format!("other-{nonce}"), &verity);
+        device("dm-3", &format!("{room}0"), &verity);
+        device("dm-4", &room.to_uppercase(), &verity);
+        device("dm-5", &room.replace('f', "F"), &verity);
+        device("dm-6", &room.replace('f', "g"), &verity);
+        device("loop7", &room, &verity);
+        fs::create_dir_all(devices.0.join("dm-8/dm")).unwrap();
+        assert_eq!(left_mappers(&devices.0).unwrap(), [room]);
+        fs::create_dir_all(devices.0.join("dm-9/dm/name")).unwrap();
+        assert!(left_mappers(&devices.0).is_err());
     }
 
     #[test]

@@ -12,9 +12,8 @@ license = "AGPL-3.0-or-later"
 [package.metadata]
 cargo-fuzz = true
 
-# CI builds it with the workspace's own Cargo.lock copied in, so the
-# targets fuzz the versions Hatchling ships; only what fuzzing adds is
-# resolved anew, and libfuzzer-sys is pinned.
+# Its Cargo.lock is written by lock.py: the workspace's own, so the targets
+# fuzz the versions Hatchling ships, with what fuzzing adds (added.lock).
 [dependencies]
 base64 = "0.22"
 libfuzzer-sys = "=0.4.13"

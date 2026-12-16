@@ -409,26 +409,16 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends cryptsetup-bin
-      - name: Compare, mount and exercise the verity image
-        run: |
-          bash scripts/room-image.sh compare builds/room-build-a builds/room-build-b
-          sudo unshare --mount --net --propagation private bash scripts/room-image-probe.sh builds/room-build-a
-      - name: Check offline Room publication from the Setup manifest
-        run: sudo bash scripts/room-installer-proof.sh builds/room-build-a
       - name: Install Rust
         # dtolnay/rust-toolchain, master as of 2026-09-12
         uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master, 2026-09-12
         with:
           toolchain: 1.98.1
-      # The image's own programs at everyday work under the Room's syscall
-      # profile, started as the Room's launcher starts them. A change to the
-      # image or to the profile that ends one of them fails here.
-      - name: Run the image's programs under the Room's profile
-        run: |
-          proof=$(cargo test -q --locked -p hatchling-sys --test room_image_tools --no-run --message-format=json \
-            | grep -o '"executable":"[^"]*room_image_tools[^"]*"' | tail -1 | cut -d'"' -f4)
-          test -x "$proof"
-          sudo bash scripts/room-image-tools-proof.sh builds/room-build-a "$proof"
+      # The same script check.sh runs locally (#1212): compare the builds,
+      # mount and exercise the image, publish it offline from the Setup
+      # manifest, and run its programs under the Room's profile.
+      - name: Prove the image
+        run: bash scripts/room-image-proof.sh builds/room-build-a builds/room-build-b
       - name: Upload the verified release candidate
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
