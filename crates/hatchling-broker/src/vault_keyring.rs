@@ -4612,7 +4612,7 @@ pub(crate) mod tests {
     }
 
     /// A console on `typed`, with no terminal of its own.
-    fn typed_at(typed: &[u8]) -> Console<&[u8], Vec<u8>> {
+    const fn typed_at(typed: &[u8]) -> Console<&[u8], Vec<u8>> {
         Console {
             input: typed,
             output: Vec::new(),
@@ -4664,7 +4664,8 @@ pub(crate) mod tests {
             // The process that asks: its stdin is the test's terminal.
             let said = terminal_answer(PIN_PROMPT, true)
                 .map_or_else(|refused| refused.to_string(), |pin| pin.as_str().to_owned());
-            writeln!(std::io::stdout(), "answered: {said}").unwrap();
+            let mut out = std::io::stdout();
+            writeln!(out, "answered: {said}").unwrap();
             return;
         }
         for (typed, answer, shown) in [

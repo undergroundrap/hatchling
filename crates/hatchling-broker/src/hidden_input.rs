@@ -45,7 +45,7 @@ const fn starts(byte: u8) -> bool {
 }
 
 impl Line {
-    const fn is_empty(&self) -> bool {
+    fn is_empty(&self) -> bool {
         self.bytes.is_empty() && self.past == 0
     }
 
