@@ -37,13 +37,14 @@ Every sealed store (the vault, schedules, artifacts, spaces, the conversation, t
 
 ## Disposable
 
-The broker makes these as it runs and removes each when its cell or run ends. A broker killed mid-run (`kill -9`, a crash, a power cut) leaves them behind, and its next start removes them, logging each path. `hatchling-broker clean` does the same on demand, and `clean --dry-run` lists them without removing anything. Neither touches your data: no symlink is followed, no mount is entered, and every directory set above is kept whole, even one set inside a disposable directory.
+The broker makes these as it runs and removes each when its cell or run ends. A broker killed mid-run (`kill -9`, a crash, a power cut) leaves them behind. Its next start removes them, and so does a sweep every hour while it runs, logging each path. `hatchling-broker clean` does the same on demand while the broker is stopped, and `clean --dry-run` lists them without removing anything. `clean` may have to leave what only a cell's user can remove, and says so; the running broker's sweep takes that. None of these touches your data: no symlink is followed, no mount is entered, and every directory set above is kept whole, even one set inside a disposable directory.
 
 | Where | What is there |
 | --- | --- |
 | `$TMPDIR/hatchling-staging-<pid>-<random>/` | A cell's staging: its root filesystem while it runs. `<pid>` is the broker's; one whose broker is still running is never swept. |
 | `<scheduler dir>.runs/run-<token>/` | A scheduled run's directory, with its cell's staging inside. |
-| `$TMPDIR/hatchling-harness-*`, `$TMPDIR/hatchling-skill-run-*`, `$TMPDIR/hatchling-skill-code-*` | A coding harness's or a skill's run directory. Removed when the run ends; not swept yet. |
+| `$TMPDIR/hatchling-harness-<random>/` | A coding harness's run directory. Removed when the run ends. One whose run is still going is never swept. |
+| `$TMPDIR/hatchling-skill-run-*`, `$TMPDIR/hatchling-skill-code-*` | A skill's run directory. Removed when the run ends; not swept yet. |
 | `HATCHLING_BROKER_SOCKET`, `HATCHLING_API_SOCKET`, `HATCHLING_UI_SOCKET`, `HATCHLING_OPERATOR_SOCKET`, `HATCHLING_CHANNEL_INGRESS`, `HATCHLING_DEVICE_SOCKET` | The broker's sockets, made at each start. A stale one is replaced. |
 | `<socket>.token` | The UI or operator socket's token, minted at each start. |
 | `<broker socket>.lock` | The serving lock: a broker holds it for its life, so a second broker or `clean` refuses while it serves. |

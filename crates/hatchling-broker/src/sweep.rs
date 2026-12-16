@@ -1,21 +1,28 @@
 //! The broker's leftovers, and their safe removal (WO-012).
 //!
-//! Two kinds of files are disposable:
+//! Three kinds of directories are disposable:
 //!
 //! - a cell's staging directory, `$TMPDIR/hatchling-staging-<pid>-<random>/`,
 //!   named for the broker process that made it;
-//! - a scheduled run's directory, `<scheduler dir>.runs/run-<token>/`.
+//! - a scheduled run's directory, `<scheduler dir>.runs/run-<token>/`;
+//! - a coding harness's run directory, `$TMPDIR/hatchling-harness-<token>/`.
 //!
 //! The broker removes them when a cell or run ends; one killed mid-run
 //! leaves them behind. So before it serves, a broker sweeps its own
-//! leftovers: staging directories whose broker is gone, and every run
-//! directory (none is live before it serves). `hatchling-broker clean`
-//! does the same on demand, and refuses while a broker serves.
+//! leftovers: staging directories whose broker is gone, and every scheduled
+//! run's directory no live run holds. Once it serves it sweeps harnesses'
+//! too, whose cells choose how much they hold: the start never waits on
+//! that. It sweeps again every [`SWEEP_EVERY`] while it serves, since an
+//! always-on broker may not start again for months (#1213). `hatchling-broker clean` does the same on demand, and refuses
+//! while a broker serves. What only a cell's user can remove, it may have to
+//! leave, and says so: the serving broker's sweep takes that.
 //!
 //! Never your data. Only entries named as above, owned by this user, are
 //! swept, each through `hatchling_sys::remove_tree`: no symlink is
 //! followed, no mount is entered, and every configured state directory
-//! is kept whole, wherever it is.
+//! is kept whole, wherever it is. A harness's run directory goes through
+//! [`crate::harness_dirs::remove`], which holds to the same, and is left
+//! alone if a state directory is in it.
 //!
 //! A serving broker holds a lock beside its socket (`<socket>.lock`) for
 //! its life; the kernel lets it go however the broker ends.
@@ -23,10 +30,14 @@
 use std::ffi::OsString;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
 
 use hatchling_sys::{DirId, HeldLock, Removed};
 
+use crate::cell::CellConfig;
 use crate::environment as env;
+use crate::harness_dirs::CellUser;
 use crate::output_gate::RedactionConfig;
 use crate::{Config, Error};
 
@@ -41,6 +52,20 @@ const RUN_PREFIX: &str = "run-";
 
 /// The random part of a run directory's name.
 const RUN_RANDOM_LEN: usize = 24;
+
+/// The random part of a harness's run directory's name.
+const HARNESS_RANDOM_LEN: usize = 64;
+
+/// How often a serving broker sweeps. What a run leaves is removed as it
+/// ends, so this is for what that missed.
+pub const SWEEP_EVERY: Duration = Duration::from_secs(3600);
+
+/// Held while a run's directory is made and held, and while the sweep
+/// looks for a holder: between the two, a new run's isn't held yet, and
+/// looking takes the hold for a moment. It covers this process: a second
+/// broker sharing this one's temp directory could still claim a new run's in
+/// that moment, and that run is then refused.
+static MAKING: Mutex<()> = Mutex::new(());
 
 /// Whether `text` is `len` lower-case hex digits.
 fn lower_hex(text: &str, len: usize) -> bool {
@@ -63,6 +88,37 @@ fn staging_pid(name: &str) -> Option<i32> {
 fn is_run(name: &str) -> bool {
     name.strip_prefix(RUN_PREFIX)
         .is_some_and(|random| lower_hex(random, RUN_RANDOM_LEN))
+}
+
+/// Whether `name` is a harness's run directory's.
+fn is_harness(name: &str) -> bool {
+    name.strip_prefix(crate::harness_dirs::PREFIX)
+        .is_some_and(|random| lower_hex(random, HARNESS_RANDOM_LEN))
+}
+
+/// Makes a run's directory at `path` with `make`, held for as long as the
+/// result is: no sweep takes it for a leftover, even before it's held.
+///
+/// # Errors
+///
+/// `make`'s error, or why it can't be held.
+pub(crate) fn made_and_held<E: std::fmt::Display>(
+    path: &Path,
+    make: impl FnOnce(&Path) -> Result<(), E>,
+) -> Result<HeldLock, String> {
+    let _making = MAKING.lock().unwrap_or_else(PoisonError::into_inner);
+    make(path).map_err(|err| format!("cannot make the run directory: {err}"))?;
+    hatchling_sys::hold_dir(path).map_err(|err| {
+        let _ = std::fs::remove_dir(path);
+        format!("cannot hold the run directory: {err}")
+    })
+}
+
+/// The directory at `path`, claimed for its removal, unless a process
+/// holds it.
+fn claimed(path: &Path) -> Option<HeldLock> {
+    let _making = MAKING.lock().unwrap_or_else(PoisonError::into_inner);
+    hatchling_sys::claim_dir(path)
 }
 
 /// The lock a serving broker holds, beside its socket.
@@ -106,13 +162,32 @@ impl Leftover {
     pub fn path(&self) -> PathBuf {
         self.root.join(&self.name)
     }
+
+    /// Whether it's a harness's run directory.
+    fn is_harness(&self) -> bool {
+        self.name.to_str().is_some_and(is_harness)
+    }
+}
+
+/// What to log when `root` couldn't be listed: nothing when it isn't there,
+/// which leaves nothing to sweep.
+fn unread(root: &Path, error: &std::io::Error) -> Option<String> {
+    (error.kind() != std::io::ErrorKind::NotFound)
+        .then(|| format!("can't look for leftovers in {}: {error}", root.display()))
 }
 
 /// Every entry of `root` that `disposable` names, a directory itself
-/// owned by this user. No root, or one that can't be read, has none.
+/// owned by this user. No root has none, nor one that can't be read, which
+/// is logged.
 fn entries(root: &Path, disposable: impl Fn(&str) -> bool) -> Vec<Leftover> {
-    let Ok(read) = std::fs::read_dir(root) else {
-        return Vec::new();
+    let read = match std::fs::read_dir(root) {
+        Ok(read) => read,
+        Err(error) => {
+            if let Some(why) = unread(root, &error) {
+                tracing::warn!("{why}");
+            }
+            return Vec::new();
+        }
     };
     let euid = hatchling_sys::euid();
     let mut found: Vec<Leftover> = read
@@ -148,8 +223,8 @@ fn only_cells(path: &Path) -> bool {
 }
 
 /// The leftovers in `staging_root` (staging directories whose broker is
-/// gone, never this process's own) and in `run_root` (every run
-/// directory), in that order.
+/// gone, never this process's own, then harnesses' run directories) and in
+/// `run_root` (every run directory), in that order.
 ///
 /// A staging directory is one by its name, its broker's pid gone, its
 /// contents (cells' staging only), and no process holding it: each of
@@ -165,11 +240,10 @@ pub fn leftovers(staging_root: &Path, run_root: Option<&Path>) -> Vec<Leftover> 
         let path = leftover.path();
         only_cells(&path) && !hatchling_sys::in_use(&path)
     });
-    if let Some(run_root) = run_root {
-        let mut runs = entries(run_root, is_run);
-        runs.retain(|leftover| !hatchling_sys::in_use(&leftover.path()));
-        found.extend(runs);
-    }
+    let mut runs = entries(staging_root, is_harness);
+    runs.extend(run_root.map_or_else(Vec::new, |root| entries(root, is_run)));
+    runs.retain(|leftover| claimed(&leftover.path()).is_some());
+    found.extend(runs);
     found
 }
 
@@ -243,22 +317,57 @@ fn run_root(config: &Config) -> Option<PathBuf> {
         .then(|| config.scheduler.run_root())
 }
 
-/// Removes `found`, keeping every directory in `keep`; what became of
+/// The user a harness's cell writes as, on this install's configuration,
+/// for what one left that the broker can't remove itself. `None` if cells
+/// can't run here.
+fn harness_user() -> Option<CellUser> {
+    let cell = CellConfig::skill("harness").ok()?;
+    Some(CellUser {
+        identity: cell.identity(),
+        program: std::env::current_exe().ok()?,
+    })
+}
+
+/// Removes the harness's run directory at `path`, claimed by the caller,
+/// unless one of `kept` is in it.
+///
+/// # Errors
+///
+/// Why it, or some of it, stays.
+fn remove_harness(path: &Path, kept: &[PathBuf]) -> Result<(), String> {
+    let real = std::fs::canonicalize(path).map_err(|error| error.to_string())?;
+    let inside = |dir: &PathBuf| {
+        std::fs::canonicalize(dir)
+            .map_or_else(|_| dir.starts_with(path), |dir| dir.starts_with(&real))
+    };
+    if kept.iter().any(inside) {
+        return Err(String::from("a state directory is in it"));
+    }
+    crate::harness_dirs::remove(path, harness_user)
+}
+
+/// Removes `found`, keeping every directory in `kept`; what became of
 /// each, as lines, with a count last. Each is logged.
-fn remove(found: &[Leftover], keep: &[PathBuf]) -> Vec<String> {
-    let keep: Vec<DirId> = keep.iter().filter_map(|dir| DirId::of(dir)).collect();
+fn remove(found: &[Leftover], kept: &[PathBuf]) -> Vec<String> {
+    let keep: Vec<DirId> = kept.iter().filter_map(|dir| DirId::of(dir)).collect();
     let mut lines = Vec::with_capacity(found.len() + 1);
     let mut removed = 0;
     for leftover in found {
         let path = leftover.path();
         let shown = path.display();
         // Claimed for the whole removal: no process takes it meanwhile.
-        let Some(_claim) = hatchling_sys::claim_dir(&path) else {
+        let Some(_claim) = claimed(&path) else {
             tracing::warn!(path = %shown, "left a leftover: it is in use");
             lines.push(format!("left {shown}: in use"));
             continue;
         };
-        match hatchling_sys::remove_tree(&leftover.root, &leftover.name, &keep) {
+        let went = if leftover.is_harness() {
+            remove_harness(&path, kept).map(|()| Removed::Whole)
+        } else {
+            hatchling_sys::remove_tree(&leftover.root, &leftover.name, &keep)
+                .map_err(|error| error.to_string())
+        };
+        match went {
             Ok(Removed::Whole) => {
                 removed += 1;
                 tracing::info!(path = %shown, "removed a leftover");
@@ -291,13 +400,55 @@ fn remove(found: &[Leftover], keep: &[PathBuf]) -> Vec<String> {
 
 /// The startup sweep: a serving broker, holding its lock, removes the
 /// leftovers of earlier brokers; what became of each, as it logged them.
-/// A failure is logged, never fatal.
+///
+/// A failure is logged, never fatal. Harnesses' wait for
+/// [`sweep_forever`]: a cell chose how much is in them, and the broker
+/// doesn't serve until this is done.
 #[must_use]
 pub fn sweep_at_start(config: &Config, redaction: Option<&RedactionConfig>) -> Vec<String> {
-    sweep_in(config, redaction, &std::env::temp_dir())
+    start_in(config, redaction, &std::env::temp_dir())
+}
+
+/// What to log of `count` harness directories of root's, from a broker that
+/// stayed root: as `root`, this one is about to become a user that can't
+/// remove them.
+fn left_to_root(count: usize, root: bool) -> Option<String> {
+    (root && count > 0).then(|| {
+        format!(
+            "left {count} of root's harness directories: stop the broker and run \
+             `hatchling-broker clean` as root"
+        )
+    })
 }
 
 /// [`sweep_at_start`], with staging directories in `staging_root`.
+fn start_in(
+    config: &Config,
+    redaction: Option<&RedactionConfig>,
+    staging_root: &Path,
+) -> Vec<String> {
+    let (harnesses, found): (Vec<_>, Vec<_>) = leftovers(staging_root, run_root(config).as_deref())
+        .into_iter()
+        .partition(Leftover::is_harness);
+    let root = matches!(crate::broker_user::broker_user(), Ok(Some(_)));
+    if let Some(why) = left_to_root(harnesses.len(), root) {
+        tracing::warn!("{why}");
+    }
+    remove(&found, &kept(config, redaction))
+}
+
+/// Sweeps everything left behind, at once and then every [`SWEEP_EVERY`],
+/// for as long as the broker serves. On a thread of its own, so a long
+/// removal never holds up the owner's schedules.
+pub fn sweep_forever(config: &Config, redaction: Option<&RedactionConfig>) -> ! {
+    loop {
+        let _swept = sweep_in(config, redaction, &std::env::temp_dir());
+        std::thread::sleep(SWEEP_EVERY);
+    }
+}
+
+/// One of [`sweep_forever`]'s sweeps, with staging directories in
+/// `staging_root`.
 fn sweep_in(
     config: &Config,
     redaction: Option<&RedactionConfig>,
@@ -377,7 +528,6 @@ pub fn run_clean(config: &Config, args: &[String]) -> Result<(), Error> {
 mod tests {
     use std::os::unix::fs::symlink;
     use std::process::Command;
-    use std::time::Duration;
 
     use super::*;
     use crate::api_auth::tests::{owner_config, scratch};
@@ -486,6 +636,23 @@ mod tests {
     }
 
     #[test]
+    fn the_log_says_what_a_sweep_could_not_reach() {
+        let root = Path::new("/somewhere");
+        let absent = std::io::Error::from(std::io::ErrorKind::NotFound);
+        assert_eq!(unread(root, &absent), None);
+        let shut = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        let why = unread(root, &shut).unwrap();
+        assert!(why.contains("leftovers in /somewhere: "), "{why}");
+        // Root's harness directories: named only where there are some, and
+        // only by a broker that is about to stop being root.
+        assert_eq!(left_to_root(0, true), None);
+        assert_eq!(left_to_root(2, false), None);
+        let left = left_to_root(2, true).unwrap();
+        assert!(left.contains("left 2 of root's"), "{left}");
+        assert!(left.contains("`hatchling-broker clean` as root"), "{left}");
+    }
+
+    #[test]
     fn runs_are_swept_only_where_scheduling_is_on() {
         let dir = scratch("sweep-root");
         let config = config_in(&dir.0);
@@ -512,6 +679,16 @@ mod tests {
             assert_eq!(staging_pid(&name), None, "{name}");
         }
         assert!(is_run(&run("b2")));
+        let token = hex("b2", HARNESS_RANDOM_LEN);
+        let named = format!("hatchling-harness-{token}");
+        assert!(is_harness(&named));
+        for name in [
+            format!("hatchling-harness-{token}0"),
+            format!("hatchling-harness-{}", token.to_ascii_uppercase()),
+            format!("hatchling-harnes-{token}"),
+        ] {
+            assert!(!is_harness(&name), "{name}");
+        }
         for name in [
             format!("run-{}", hex("b2", 22)),
             format!("run-{}0", hex("b2", 24)),
@@ -544,6 +721,27 @@ mod tests {
         let live = i32::try_from(sleeper.id()).unwrap();
         let own = i32::try_from(std::process::id()).unwrap();
         let dead = dead_pid();
+        // A harness's run directory, held by its run or not, and one that
+        // only looks like it.
+        let harness = |pair: &str| {
+            let name = format!("hatchling-harness-{}", hex(pair, HARNESS_RANDOM_LEN));
+            std::fs::create_dir(tmp.join(&name)).unwrap();
+            tmp.join(name)
+        };
+        let (left, working) = (harness("a1"), harness("b2"));
+        let at_work = hatchling_sys::hold_dir(&working).unwrap();
+        std::fs::create_dir(tmp.join("hatchling-harness-mine")).unwrap();
+        assert_eq!(
+            leftovers(&tmp, None)
+                .iter()
+                .map(Leftover::path)
+                .collect::<Vec<_>>(),
+            std::slice::from_ref(&left)
+        );
+        drop(at_work);
+        assert_eq!(leftovers(&tmp, None).len(), 2, "its run ended, it is one");
+        std::fs::remove_dir(left).unwrap();
+        std::fs::remove_dir(working).unwrap();
         for pid in [dead, live, own] {
             std::fs::create_dir(tmp.join(staging(pid, "a1"))).unwrap();
         }
@@ -591,6 +789,94 @@ mod tests {
         assert!(!only_cells(&dir.0.join("missing")));
         drop(holding);
         assert_eq!(leftovers(&tmp, None).len(), 3, "let go, it is");
+    }
+
+    /// #1213: what a killed run left goes on a sweep with no restart, a
+    /// harness's nested tree included, and a live run's stays. One a state
+    /// directory is in is left whole, and that's said.
+    #[test]
+    fn a_sweep_while_serving_takes_the_dead_and_leaves_the_living() {
+        let dir = scratch("sweep-serving");
+        let config = config_in(&dir.0);
+        let (tmp, runs) = (dir.0.join("tmp"), config.scheduler.run_root());
+        let harness = |pair: &str| {
+            tmp.join(format!(
+                "hatchling-harness-{}",
+                hex(pair, HARNESS_RANDOM_LEN)
+            ))
+        };
+        // Only a harness's cell writes in its run's directory, as deep as it
+        // likes.
+        let make = |path: &Path| {
+            let levels = if path.starts_with(&tmp) {
+                hatchling_sys::MAX_DEPTH
+            } else {
+                1
+            };
+            std::fs::create_dir_all((0..levels).fold(path.join("work"), |at, _| at.join("d")))
+        };
+        make(&harness("a1")).unwrap();
+        make(&runs.join(run("b2"))).unwrap();
+        let living = [harness("c3"), runs.join(run("d4"))];
+        let held: Vec<HeldLock> = living
+            .iter()
+            .map(|path| made_and_held(path, make).unwrap())
+            .collect();
+        assert!(made_and_held(&harness("a1"), |path| std::fs::create_dir(path)).is_err());
+        let mut keeping = config_in(&dir.0);
+        keeping.memory.root = harness("e5").join("work/memory");
+        make(&harness("e5")).unwrap();
+        // The start leaves harnesses' to the sweep that holds nothing up.
+        let started = start_in(&keeping, None, &tmp);
+        assert_eq!(started.last().unwrap(), "1 of 1 leftover(s) removed");
+        assert!(harness("a1").exists() && !runs.join(run("b2")).exists());
+        make(&runs.join(run("b2"))).unwrap();
+        let report = sweep_in(&keeping, None, &tmp);
+        assert!(
+            !harness("a1").exists() && !runs.join(run("b2")).exists(),
+            "{report:?}"
+        );
+        assert!(
+            living.iter().all(|path| path.join("work/d").exists()),
+            "{report:?}"
+        );
+        assert!(harness("e5").join("work/d").exists());
+        assert!(
+            report
+                .iter()
+                .any(|line| line.contains("a state directory is in it")),
+            "{report:?}"
+        );
+        drop(held);
+        let report = sweep_in(&config, None, &tmp);
+        assert_eq!(report.last().unwrap(), "3 of 3 leftover(s) removed");
+        assert_eq!(std::fs::read_dir(&tmp).unwrap().count(), 0);
+        assert_eq!(SWEEP_EVERY, Duration::from_secs(3600));
+    }
+
+    /// A run's directory can't be claimed between being made and being
+    /// held: a sweep that looks then waits, and finds it held.
+    #[test]
+    fn a_sweep_waits_for_a_run_directory_being_made() {
+        let dir = scratch("sweep-making");
+        let path = dir.0.join("made");
+        let (say, hear) = std::sync::mpsc::channel();
+        let looked = path.clone();
+        let mut looking = None;
+        let held = made_and_held(&path, |made| {
+            std::fs::create_dir(made)?;
+            looking = Some(std::thread::spawn(move || {
+                let _ = say.send(claimed(&looked).is_some());
+            }));
+            // Long enough for one that didn't wait to answer.
+            assert!(hear.recv_timeout(Duration::from_millis(300)).is_err());
+            Ok::<(), std::io::Error>(())
+        })
+        .unwrap();
+        looking.unwrap().join().unwrap();
+        assert_eq!(hear.recv(), Ok(false), "held by the time it looked");
+        drop(held);
+        assert!(claimed(&path).is_some());
     }
 
     #[test]
@@ -806,5 +1092,18 @@ mod tests {
         if std::env::var_os("HATCHLING_HARNESS_ROOTS").is_none() {
             assert_eq!(super::kept(&config, None), state);
         }
+    }
+
+    /// The user a swept harness's cell wrote as is the one its cells run
+    /// as now, with this program's own tree helper to act as it.
+    #[test]
+    fn a_swept_harness_is_removed_as_its_cells_user() {
+        let Ok(cell) = CellConfig::skill("harness") else {
+            assert!(harness_user().is_none(), "no cell can run here");
+            return;
+        };
+        let user = harness_user().unwrap();
+        assert_eq!(user.identity.principal, cell.identity().principal);
+        assert_eq!(user.program, std::env::current_exe().unwrap());
     }
 }

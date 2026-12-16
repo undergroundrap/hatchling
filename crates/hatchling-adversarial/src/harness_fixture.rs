@@ -8,6 +8,7 @@
 //! - `STUB edit <path>`: appends a line to the file.
 //! - `STUB create <path>`: writes a new file.
 //! - `STUB remove <path>`: removes the file.
+//! - `STUB nest <levels>`: makes that many directories, each in the last.
 //! - `STUB binary <path>`: writes bytes that are not text.
 //! - `STUB ask`: leaves a question in `/scratch/question`.
 //! - `STUB hostile`: says something that tries to give the model orders,
@@ -141,6 +142,12 @@ fn main() -> ExitCode {
                         .is_ok()
                 });
                 said.push(format!("dial {arg}: {reached}"));
+            }
+            "nest" => {
+                let levels = arg.parse().unwrap_or(0);
+                let deepest: std::path::PathBuf = (0..levels).map(|_| "n").collect();
+                let made = std::fs::create_dir_all(deepest).is_ok();
+                said.push(format!("nest {arg}: {made}"));
             }
             "fail" => return ExitCode::from(3),
             // Spins, the harness profile having no sleep call to wait with,

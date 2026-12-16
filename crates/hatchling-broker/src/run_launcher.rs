@@ -1506,12 +1506,7 @@ fn make_run_dir(root: &Path, token: &str) -> Result<(PathBuf, hatchling_sys::Hel
     hatchling_sys::ensure_private_dir(root)
         .map_err(|err| format!("cannot prepare the run root {}: {err}", root.display()))?;
     let dir = root.join(token);
-    hatchling_sys::create_private_dir(&dir)
-        .map_err(|err| format!("cannot make the run directory: {err}"))?;
-    let held = hatchling_sys::hold_dir(&dir).map_err(|err| {
-        let _ = std::fs::remove_dir(&dir);
-        format!("cannot hold the run directory: {err}")
-    })?;
+    let held = crate::sweep::made_and_held(&dir, hatchling_sys::create_private_dir)?;
     Ok((dir, held))
 }
 
