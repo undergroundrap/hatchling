@@ -52,7 +52,8 @@
 //! prevented without giving the broker the secrets, so it's made visible:
 //! each is one line, who, what for, in which cell's run, when, how many
 //! bytes and what came of it, and repeated slightly different submissions
-//! stand out there (`hatchling-broker vault-audit log`). No line holds a
+//! stand out there (`hatchling-broker vault-audit log`), by their number
+//! past the first few in a minute ([`crate::vault_access`]). No line holds a
 //! value or a name. What it was for is one of a fixed set
 //! ([`crate::held_check::CheckFor`]), and a cell's id is held to what a
 //! [`CellId`] may be: nothing else the channel carries reaches a line.

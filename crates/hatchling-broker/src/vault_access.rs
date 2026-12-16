@@ -15,6 +15,10 @@
 //! was one, when, how many bytes, and what came of it ([`record_check`]).
 //! It's what shows repeated guesses at a secret, and whose they were.
 //!
+//! The log keeps its newest lines, so nobody may fill it: past
+//! [`EACH_OF_A_KIND`] accesses alike in a minute, only their total is
+//! written, as it doubles. A check that finds a secret always has its line.
+//!
 //! The log never creates the vault root. A denial before the vault exists
 //! is traced instead, so a denied op still touches no file.
 //!
@@ -26,6 +30,8 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use hatchling_core::SecretName;
 use serde::{Deserialize, Serialize};
@@ -112,6 +118,93 @@ pub struct Access {
     /// itself, so it has none here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<String>,
+    /// How many alike there were by this one, within a minute: from here on
+    /// only the total has a line, each time it doubles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alike: Option<u64>,
+}
+
+/// How many accesses of one kind in a minute have a line each.
+pub const EACH_OF_A_KIND: u64 = 64;
+
+/// How long accesses alike are counted together.
+const ALIKE_WITHIN: Duration = Duration::from_secs(60);
+
+/// The most kinds counted at once. One past that has a line each time.
+const MAX_KINDS: usize = 4096;
+
+/// What this process wrote lately, by kind.
+static LATELY: Mutex<Lately> = Mutex::new(Lately(BTreeMap::new()));
+
+/// Accesses of one kind: since when they're counted, and how many.
+#[derive(Debug, Clone, Copy)]
+struct Alike {
+    since: Instant,
+    count: u64,
+}
+
+/// Accesses counted by kind.
+#[derive(Debug, Default)]
+struct Lately(BTreeMap<String, Alike>);
+
+/// Whether an access has a line of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Line {
+    /// It has.
+    Own,
+    /// It has, and says it's this many alike.
+    Total(u64),
+    /// It hasn't: the line before said there may be more.
+    Skipped,
+}
+
+impl Lately {
+    /// Counts one more access of `kind`, at `now`.
+    fn count(&mut self, kind: &str, now: Instant) -> Line {
+        let over = |alike: &Alike| now.duration_since(alike.since) >= ALIKE_WITHIN;
+        if !self.0.contains_key(kind) && self.0.len() >= MAX_KINDS {
+            self.0.retain(|_, alike| !over(alike));
+            if self.0.len() >= MAX_KINDS {
+                return Line::Own;
+            }
+        }
+        let alike = self.0.entry(kind.to_owned()).or_insert(Alike {
+            since: now,
+            count: 0,
+        });
+        if over(alike) {
+            *alike = Alike {
+                since: now,
+                count: 0,
+            };
+        }
+        alike.count = alike.count.saturating_add(1);
+        if alike.count < EACH_OF_A_KIND {
+            Line::Own
+        } else if alike.count.is_power_of_two() {
+            Line::Total(alike.count)
+        } else {
+            Line::Skipped
+        }
+    }
+}
+
+/// What accesses like `access`, in the log under `root`, have in common:
+/// everything but when, and how large a check's text was. The names of one
+/// that gave nothing are whatever was asked for, so they don't tell kinds
+/// apart. None for a check that found a secret: each of those has its line.
+fn kind(root: &Path, access: &Access) -> Option<String> {
+    if access.found == Some(true) {
+        return None;
+    }
+    let names = match access.outcome {
+        Outcome::Denied | Outcome::Failed | Outcome::NotFound => &[],
+        Outcome::Allowed => access.names.as_slice(),
+    };
+    Some(format!(
+        "{root:?} {:?} {:?} {names:?} {:?} {:?} {:?}",
+        access.caller, access.action, access.outcome, access.found, access.run
+    ))
 }
 
 /// The action a check of a text is recorded as.
@@ -140,7 +233,7 @@ pub fn record(
 ) -> Result<(), Error> {
     write(
         root,
-        &Access {
+        Access {
             at: now(),
             caller,
             action: action.to_owned(),
@@ -149,6 +242,7 @@ pub fn record(
             size: None,
             found: None,
             run: None,
+            alike: None,
         },
     )
 }
@@ -170,7 +264,7 @@ pub fn record_check(
 ) -> Result<(), Error> {
     write(
         root,
-        &Access {
+        Access {
             at: now(),
             caller,
             action: CHECK_ACTION.to_owned(),
@@ -179,14 +273,26 @@ pub fn record_check(
             size: Some(size),
             found,
             run: cell.map(|cell| cell.as_str().to_owned()),
+            alike: None,
         },
     )
 }
 
 /// Appends `access` to the log under `root`, as one write: another
 /// thread's line can't land inside it. The log is kept within a bound,
-/// its older lines in its older copy ([`crate::audit_log`]).
-fn write(root: &Path, access: &Access) -> Result<(), Error> {
+/// its older lines in its older copy ([`crate::audit_log`]), and one of
+/// many alike may have no line of its own ([`Lately`]).
+fn write(root: &Path, access: Access) -> Result<(), Error> {
+    write_counting(root, access, &LATELY, Instant::now())
+}
+
+/// [`write`], counted in `lately` as of `now`.
+fn write_counting(
+    root: &Path,
+    mut access: Access,
+    lately: &Mutex<Lately>,
+    now: Instant,
+) -> Result<(), Error> {
     if !root.is_dir() {
         tracing::warn!(
             ?access,
@@ -194,6 +300,26 @@ fn write(root: &Path, access: &Access) -> Result<(), Error> {
         );
         return Ok(());
     }
+    let counts = || lately.lock().unwrap_or_else(PoisonError::into_inner);
+    let counted = kind(root, &access);
+    if let Some(alike) = &counted {
+        match counts().count(alike, now) {
+            Line::Own => {}
+            Line::Total(count) => access.alike = Some(count),
+            Line::Skipped => return Ok(()),
+        }
+    }
+    let written = append(root, &access);
+    // One that couldn't be written counts for nothing: the next is tried
+    // too, so nothing goes ahead on lines that aren't there.
+    if let (Err(_), Some(alike)) = (&written, &counted) {
+        counts().0.remove(alike);
+    }
+    written
+}
+
+/// Appends `access` to the log under `root`.
+fn append(root: &Path, access: &Access) -> Result<(), Error> {
     let line = serde_json::to_string(access).map_err(|e| Error::VaultAccessLog {
         reason: format!("cannot encode an access record: {e}"),
     })?;
@@ -341,6 +467,12 @@ fn describe(access: &Access) -> String {
     }
     if let Some(run) = &access.run {
         let _ = write!(said, ", run of {run}");
+    }
+    if let Some(alike) = access.alike {
+        let _ = write!(
+            said,
+            ", {alike} alike within a minute: past {EACH_OF_A_KIND}, only their total has a line"
+        );
     }
     said
 }
@@ -648,6 +780,126 @@ mod tests {
         assert!(now() > 1_700_000_000);
     }
 
+    /// An access by `cell`, refused, of `name`.
+    fn refused(cell: &str, name: &str) -> Access {
+        Access {
+            at: 1,
+            caller: Caller::Session {
+                uid: 7,
+                cell: cell.to_owned(),
+            },
+            action: String::from("store"),
+            names: vec![name.to_owned()],
+            outcome: Outcome::Denied,
+            size: None,
+            found: None,
+            run: None,
+            alike: None,
+        }
+    }
+
+    /// Nobody can push what came before out of the log by asking for the
+    /// same thing over and over, whatever names they ask for: past the
+    /// first few in a minute only the total has a line, as it doubles.
+    /// Another's accesses have their own, and so do the same one's later.
+    #[test]
+    fn many_accesses_alike_have_a_line_for_their_total() {
+        let dir = scratch("access-alike");
+        let lately = Mutex::new(Lately::default());
+        let start = Instant::now();
+        let write = |access: Access, now| write_counting(&dir.0, access, &lately, now).unwrap();
+        for n in 0..1000 {
+            write(refused("cell-a", &format!("name-{n}")), start);
+        }
+        write(refused("cell-b", "name"), start);
+        let (lines, _) = read_log(&dir.0).unwrap();
+        let totals: Vec<u64> = lines.iter().filter_map(|line| line.alike).collect();
+        assert_eq!(totals, [64, 128, 256, 512]);
+        assert_eq!(
+            lines.len(),
+            63 + totals.len() + 1,
+            "the other's has its own"
+        );
+        let later = start.checked_add(ALIKE_WITHIN).unwrap();
+        write(refused("cell-a", "name"), later);
+        let (again, _) = read_log(&dir.0).unwrap();
+        assert_eq!(
+            again.len(),
+            lines.len() + 1,
+            "a minute later it has its own"
+        );
+        assert_eq!(again.last().unwrap().alike, None);
+    }
+
+    /// A check that found a secret always has its line, however many there
+    /// were: it's what shows a guess that was right.
+    #[test]
+    fn every_check_that_found_a_secret_has_its_line() {
+        let dir = scratch("access-found");
+        let lately = Mutex::new(Lately::default());
+        let now = Instant::now();
+        let check = |found| Access {
+            action: CHECK_ACTION.to_owned(),
+            names: Vec::new(),
+            outcome: Outcome::Allowed,
+            found: Some(found),
+            ..refused("cell-a", "")
+        };
+        for _ in 0..200 {
+            write_counting(&dir.0, check(true), &lately, now).unwrap();
+            write_counting(&dir.0, check(false), &lately, now).unwrap();
+        }
+        let (lines, _) = read_log(&dir.0).unwrap();
+        let of = |found| {
+            lines
+                .iter()
+                .filter(|line| line.found == Some(found))
+                .count()
+        };
+        assert_eq!((of(true), of(false)), (200, 65));
+    }
+
+    /// Reads of different secrets are different kinds: each has its line.
+    /// A read that can't be recorded fails, however many came before it.
+    #[test]
+    fn reads_of_different_secrets_are_told_apart_and_none_goes_unwritten() {
+        let dir = scratch("access-apart");
+        let lately = Mutex::new(Lately::default());
+        let now = Instant::now();
+        let read = |name: &str| Access {
+            outcome: Outcome::Allowed,
+            ..refused("cell-a", name)
+        };
+        for n in 0..100 {
+            write_counting(&dir.0, read(&format!("name-{n}")), &lately, now).unwrap();
+        }
+        assert_eq!(read_log(&dir.0).unwrap().0.len(), 100);
+        let path = dir.0.join(ACCESS_LOG);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        for _ in 0..200 {
+            assert!(write_counting(&dir.0, read("name"), &lately, now).is_err());
+        }
+    }
+
+    /// The kinds counted are bounded: past that an access has its line, and
+    /// those a minute old make room.
+    #[test]
+    fn the_kinds_counted_are_bounded() {
+        let mut lately = Lately::default();
+        let start = Instant::now();
+        for n in 0..MAX_KINDS {
+            assert_eq!(lately.count(&n.to_string(), start), Line::Own);
+        }
+        for _ in 0..200 {
+            assert_eq!(lately.count("one more", start), Line::Own);
+        }
+        assert_eq!(lately.0.len(), MAX_KINDS);
+        let later = start.checked_add(ALIKE_WITHIN).unwrap();
+        assert_eq!(lately.count("one more", later), Line::Own);
+        assert_eq!(lately.0.len(), 1);
+    }
+
     #[test]
     fn only_secret_names_are_listed_as_stored() {
         let dir = scratch("access-stored");
@@ -813,6 +1065,7 @@ mod tests {
             size: None,
             found: None,
             run: None,
+            alike: None,
         };
         assert_eq!(
             describe(&by_spawner),
@@ -842,6 +1095,7 @@ mod tests {
             size: None,
             found: None,
             run: None,
+            alike: None,
         };
         let accesses = [
             access("a", Outcome::Denied),
@@ -894,6 +1148,7 @@ mod tests {
                 purpose: String::from("typed-check"),
             },
             run: Some(String::from("run-1")),
+            alike: None,
             ..check(Some(false))
         };
         assert_eq!(

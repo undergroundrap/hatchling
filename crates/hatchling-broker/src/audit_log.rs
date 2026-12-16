@@ -15,7 +15,7 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Seek as _, SeekFrom, Write as _};
-use std::os::unix::fs::OpenOptionsExt as _;
+use std::os::unix::fs::{FileExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -58,6 +58,7 @@ fn append_within(log: &Path, line: &str, max_bytes: u64, said: &AtomicBool) -> i
     // Let go when the file is closed, at the end.
     hatchling_sys::flock_exclusive(&file)?;
     let held = file.metadata()?.len();
+    let torn = ends_torn(&file, held);
     let adding = u64::try_from(line.len())
         .unwrap_or(u64::MAX)
         .saturating_add(1);
@@ -68,10 +69,22 @@ fn append_within(log: &Path, line: &str, max_bytes: u64, said: &AtomicBool) -> i
             }
         }
     }
-    let mut text = String::with_capacity(line.len().saturating_add(1));
+    let mut text = String::with_capacity(line.len().saturating_add(2));
+    if torn {
+        text.push('\n');
+    }
     text.push_str(line);
     text.push('\n');
     file.write_all(text.as_bytes())
+}
+
+/// Whether `file`, `held` bytes long, ends part way through a line: its
+/// writer was stopped, or the disk was full. The next line starts afresh,
+/// so it's read whole and only the torn one is lost.
+fn ends_torn(file: &File, held: u64) -> bool {
+    let mut last = [b'\n'];
+    held.checked_sub(1)
+        .is_some_and(|at| file.read_exact_at(&mut last, at).is_ok() && last != [b'\n'])
 }
 
 /// Copies what `file`, the log at `log`, holds over its older copy, then
@@ -155,6 +168,20 @@ mod tests {
             std::fs::metadata(path).unwrap().permissions().mode() & 0o777
         };
         assert_eq!((mode(&log), mode(&older(&log))), (0o600, 0o600));
+    }
+
+    /// A line cut short by a crash or a full disk doesn't take the next one
+    /// with it.
+    #[test]
+    fn a_line_after_a_torn_one_is_read_whole() {
+        let dir = Dir::new("torn");
+        let log = dir.0.join("log");
+        append(&log, "whole").unwrap();
+        assert_eq!(read(&log), "whole\n");
+        std::fs::write(&log, "whole\n{\"cut\":").unwrap();
+        append(&log, "next").unwrap();
+        append(&log, "last").unwrap();
+        assert_eq!(read(&log), "whole\n{\"cut\":\nnext\nlast\n");
     }
 
     /// One line longer than the bound is still kept, alone.
