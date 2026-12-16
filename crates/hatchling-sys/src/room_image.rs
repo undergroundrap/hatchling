@@ -287,10 +287,11 @@ impl PendingRoomImageMapper {
     }
 }
 
-/// Closes the mappings earlier Rooms left, with the loop devices under
-/// them: a service that stops under a running Room ends before it can.
-/// Says of each whether it went. One in use stays, as the kernel refuses
-/// to remove it.
+/// Closes the mappings earlier Rooms left, with the loop devices under them.
+///
+/// A service that stops under a running Room ends before it can close them.
+/// This says of each whether it went. One in use stays, as the kernel
+/// refuses to remove it.
 ///
 /// Call it as root, with no Room being started: a mapping that's made and
 /// not mounted yet isn't in use. This service's own disk claim sees to

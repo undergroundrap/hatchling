@@ -1556,26 +1556,32 @@ fn check_supervisor_boundary(program: &Path, mode: u8) -> Result<(), Failed> {
         };
         assert!(why.contains("out of turn"), "{why}");
     } else {
-        let started = std::time::Instant::now();
-        let reason = spawner
-            .0
-            .check_room_mount()
-            .err()
-            .ok_or("Room accepted a supervisor that did not exit")?;
-        let elapsed = started.elapsed();
-        assert!(
-            elapsed >= Duration::from_secs(25) && elapsed < Duration::from_secs(50),
-            "mode {mode} took {elapsed:?}: {reason}"
-        );
-        assert!(
-            reason.contains("deadline") || reason.contains("timed out"),
-            "mode {mode}: {reason}"
-        );
+        check_refused_at_the_deadline(&spawner.0, mode)?;
     }
     assert_eq!(mapper_names()?, before);
     assert_eq!(group(Path::new(&delegation))?, groups_before);
     spawner.0.room_disk(RoomDiskOp::Close)?;
     assert!(!place.mapped());
+    Ok(())
+}
+
+/// A supervisor that says nothing, or never exits, is refused once its
+/// time is up, and not before.
+fn check_refused_at_the_deadline(spawner: &Spawner, mode: u8) -> Result<(), Failed> {
+    let started = std::time::Instant::now();
+    let reason = spawner
+        .check_room_mount()
+        .err()
+        .ok_or("Room accepted a supervisor that did not exit")?;
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed >= Duration::from_secs(25) && elapsed < Duration::from_secs(50),
+        "mode {mode} took {elapsed:?}: {reason}"
+    );
+    assert!(
+        reason.contains("deadline") || reason.contains("timed out"),
+        "mode {mode}: {reason}"
+    );
     Ok(())
 }
 
