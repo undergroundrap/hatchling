@@ -3,9 +3,9 @@
 //!
 //! It's read a key at a time from a terminal held by
 //! [`hatchling_sys::KeyByKey`], which echoes nothing and puts the terminal
-//! back when it's dropped. Ctrl-C comes as a key, so nothing ends the
-//! process while the terminal is held. What's shown for what's typed is
-//! the caller's to choose ([`Mark`]).
+//! back when it's dropped. Ctrl-C comes as a key, not a signal, so it
+//! can't end the process with the terminal still held. What's shown for
+//! what's typed is the caller's to choose ([`Mark`]).
 
 use std::io::{BufRead, Read as _, Write};
 
@@ -16,6 +16,7 @@ const CTRL_C: u8 = 0x03;
 const CTRL_D: u8 = 0x04;
 const BACKSPACE: u8 = 0x08;
 const CTRL_U: u8 = 0x15;
+const CTRL_W: u8 = 0x17;
 const ESCAPE: u8 = 0x1b;
 const DELETE: u8 = 0x7f;
 
@@ -97,11 +98,35 @@ impl Line {
     }
 }
 
+/// How far into an escape sequence (an arrow key) the keys are: CSI
+/// (`ESC [`) or SS3 (`ESC O`), up to its final byte.
+#[derive(Clone, Copy)]
+enum Sequence {
+    No,
+    Begun,
+    Inside,
+}
+
+impl Sequence {
+    /// Whether `byte` belongs to a sequence, and isn't a key of its own. A
+    /// control key never does, so a stray Esc can't swallow Enter or Ctrl-C.
+    const fn takes(&mut self, byte: u8) -> bool {
+        let (now, taken) = match (*self, byte) {
+            (_, ESCAPE) => (Self::Begun, true),
+            (Self::Begun, b'[' | b'O') | (Self::Inside, 0x20..=0x3f) => (Self::Inside, true),
+            (Self::Inside, 0x40..=0x7e) => (Self::No, true),
+            _ => (Self::No, false),
+        };
+        *self = now;
+        taken
+    }
+}
+
 /// The line typed at `input`, a key at a time, its `mark` shown on `shown`
 /// as it arrives, so a paste is seen to land; none when it's cancelled.
 ///
 /// Enter (or a pasted line break) ends it; Backspace takes back the last
-/// character and Ctrl-U all of them; Ctrl-C, or Ctrl-D with nothing typed,
+/// character, Ctrl-U or Ctrl-W all of them; Ctrl-C, or Ctrl-D with nothing typed,
 /// cancels. An escape sequence (an arrow key) and any other control key
 /// are passed over. Read into a buffer sized up front and wiped after:
 /// past `room` bytes, characters are counted, not kept.
@@ -121,22 +146,16 @@ pub(crate) fn line(
         past: 0,
         mark,
     };
-    let mut keys = input.bytes();
-    let mut next = || keys.next().transpose();
-    while let Some(byte) = next()? {
-        match byte {
+    let mut sequence = Sequence::No;
+    for byte in input.bytes() {
+        match byte? {
+            part if sequence.takes(part) => {}
             b'\r' | b'\n' => break,
             CTRL_C => return Ok(None),
             CTRL_D if typed.is_empty() => return Ok(None),
             CTRL_D => break,
             BACKSPACE | DELETE => typed.take_back(shown),
-            CTRL_U => typed.take_all_back(shown),
-            ESCAPE => {
-                // CSI (`ESC [`) or SS3 (`ESC O`), up to its final byte.
-                if matches!(next()?, Some(b'[' | b'O')) {
-                    while next()?.is_some_and(|part| !(0x40..=0x7e).contains(&part)) {}
-                }
-            }
+            CTRL_U | CTRL_W => typed.take_all_back(shown),
             control if control < 0x20 => {}
             character => typed.add(character, shown),
         }
@@ -215,6 +234,7 @@ mod tests {
             "nothing left to take back"
         );
         assert_eq!(on_screen(b"135790\x15"), "");
+        assert_eq!(on_screen(b"135790\x17"), "");
         assert_eq!(on_screen(b"135790\x15135790"), WORDS);
         let (typed, _) = type_in(b"135790\x15246\r", 64, Mark::Once(WORDS));
         assert_eq!(typed.unwrap(), b"246");
@@ -253,6 +273,30 @@ mod tests {
         }
         let (typed, _) = type_in(b"135790\x04", 64, Mark::Once(WORDS));
         assert_eq!(typed.unwrap(), b"135790", "Ctrl-D ends what's typed");
+    }
+
+    /// An arrow key and a terminal's marks around a paste are passed over,
+    /// and nothing else is: a stray Esc takes no digit of a PIN, and Enter
+    /// and Ctrl-C work after one.
+    #[test]
+    fn an_escape_sequence_takes_only_its_own_keys() {
+        for (keys, typed) in [
+            (&b"1\x1b[A2\r"[..], Some(&b"12"[..])),
+            (b"1\x1bOB2\r", Some(b"12")),
+            (b"1\x1b[1;5C2\r", Some(b"12")),
+            (b"\x1b[200~135790\x1b[201~\r", Some(b"135790")),
+            (b"\x1b135790\r", Some(b"135790")),
+            (b"1\x1b\r2", Some(b"1")),
+            (b"1\x1b[\r2", Some(b"1")),
+            (b"1\x1b[12\x15\r", Some(b"")),
+            (b"12\x1b[\x7f3\r", Some(b"13")),
+            (b"1\x1b\x03", None),
+            (b"1\x1b[\x03", None),
+            (b"1\x1bO\x03", None),
+        ] {
+            let found = type_in(keys, 64, Mark::Once(WORDS)).0;
+            assert_eq!(found.as_deref(), typed, "{keys:?}");
+        }
     }
 
     #[test]

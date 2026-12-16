@@ -1012,6 +1012,13 @@ const MAX_SECRET_ANSWER: usize = 256;
 /// character as for twenty, as a short PIN's length narrows it a lot (#1155).
 const ARRIVED: &str = "(typed, not shown)";
 
+/// The longest PIN a security key takes, in bytes: CTAP2's limit.
+const LONGEST_PIN: usize = 63;
+
+/// Why an answer longer than that isn't sent to the key, which would count
+/// it as a wrong try.
+const TOO_LONG_A_PIN: &str = "that's longer than any key's PIN, so the key wasn't asked";
+
 /// What's said after Enter alone.
 const NOTHING_TYPED: &str = "Nothing was typed.";
 
@@ -1043,12 +1050,13 @@ impl<R: BufRead, W: Write> Console<R, W> {
     /// code's to wipe: the line stays there until the next read overwrites
     /// it.
     fn ask_secret(&mut self, prompt: &str) -> Result<Zeroizing<String>, Error> {
-        let _ = write!(self.output, "{prompt} ");
-        let _ = self.output.flush();
+        // Held first, so nothing typed as the prompt appears is echoed.
         let keys = self
             .stdin
             .then(hatchling_sys::KeyByKey::on_stdin)
             .filter(hatchling_sys::KeyByKey::held);
+        let _ = write!(self.output, "{prompt} ");
+        let _ = self.output.flush();
         if keys.is_some() {
             return self.typed_secret(prompt);
         }
@@ -1068,8 +1076,12 @@ impl<R: BufRead, W: Write> Console<R, W> {
 
     /// The secret answer typed at `prompt` on a terminal read a key at a
     /// time: that something is there shows as it arrives, so one paste is
-    /// enough, and what comes next is said after Enter. Ctrl-C stops.
+    /// enough, and what comes next is said after Enter. Ctrl-C stops. The
+    /// mark has a line of its own: one split over two rows of the window
+    /// couldn't be taken back.
     fn typed_secret(&mut self, prompt: &str) -> Result<Zeroizing<String>, Error> {
+        let _ = write!(self.output, "\n> ");
+        let _ = self.output.flush();
         let typed = hidden_input::line(
             &mut self.input,
             &mut self.output,
@@ -1095,6 +1107,11 @@ impl<R: BufRead, W: Write> Console<R, W> {
         if answer.is_empty() {
             let _ = writeln!(self.output, "{NOTHING_TYPED}");
         } else if prompt == PIN_PROMPT {
+            if answer.len() > LONGEST_PIN {
+                return Err(Error::Usage {
+                    reason: String::from(TOO_LONG_A_PIN),
+                });
+            }
             let _ = writeln!(self.output, "{CHECKING_PIN}");
         }
         Ok(answer)
@@ -1123,17 +1140,19 @@ pub(crate) fn terminal_answer(prompt: &str, secret: bool) -> Result<Zeroizing<St
     }
 }
 
-/// A PIN prompt on `console`: an empty answer is no PIN.
+/// A PIN prompt on `console`: an empty answer is no PIN, and neither is
+/// one that can't be, which says why.
 fn pin_prompt<R: BufRead + 'static, W: Write + 'static>(
     console: &Rc<RefCell<Console<R, W>>>,
 ) -> PinPrompt {
     let console = Rc::clone(console);
     Box::new(move || {
-        console
-            .borrow_mut()
-            .ask_secret(PIN_PROMPT)
-            .ok()
-            .filter(|pin| !pin.is_empty())
+        let mut asked = console.borrow_mut();
+        let answer = asked.ask_secret(PIN_PROMPT);
+        if let Err(Error::Usage { reason }) = &answer {
+            let _ = writeln!(asked.output, "{reason}");
+        }
+        answer.ok().filter(|pin| !pin.is_empty())
     })
 }
 
@@ -1949,7 +1968,7 @@ pub(crate) mod tests {
     use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 
     use hatchling_vault::{SealedVault, Secret, SecretName};
-    use rustix::fs::OFlags;
+    use rustix::fs::{OFlags, fcntl_setfl};
     use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
     use rustix::termios::{LocalModes, tcgetattr};
 
@@ -4634,24 +4653,34 @@ pub(crate) mod tests {
         for pin in ["1", "135790", &"7".repeat(63)] {
             let (answer, shown) = ask(format!("{pin}\r").as_bytes(), PIN_PROMPT);
             assert_eq!(answer.unwrap(), pin);
-            assert_eq!(shown, format!("{ARRIVED}\n{CHECKING_PIN}\n"));
+            assert_eq!(shown, format!("\n> {ARRIVED}\n{CHECKING_PIN}\n"));
         }
         // A code isn't the key's to check, and a new PIN isn't one yet.
         let (answer, shown) = ask(b"ABCD-EFGH\r", AUTHORIZE_CODE_PROMPT);
         assert_eq!(answer.unwrap(), "ABCD-EFGH");
-        assert_eq!(shown, format!("{ARRIVED}\n"));
+        assert_eq!(shown, format!("\n> {ARRIVED}\n"));
         let (answer, shown) = ask(b"\r", PIN_PROMPT);
         assert_eq!(answer.unwrap(), "");
-        assert_eq!(shown, format!("\n{NOTHING_TYPED}\n"));
+        assert_eq!(shown, format!("\n> \n{NOTHING_TYPED}\n"));
         let (answer, shown) = ask(b"135\x03", PIN_PROMPT);
         assert!(answer.unwrap_err().to_string().contains("stopped"));
-        assert_eq!(shown, format!("{ARRIVED}\n"));
+        assert_eq!(shown, format!("\n> {ARRIVED}\n"));
         let (answer, _) = ask(b"13\xff\r", PIN_PROMPT);
         let refused = answer.unwrap_err().to_string();
         assert!(refused.contains("isn't text"), "{refused}");
         let long = "7".repeat(MAX_SECRET_ANSWER + 10) + "\r";
-        let kept = ask(long.as_bytes(), PIN_PROMPT).0.unwrap();
+        let kept = ask(long.as_bytes(), AUTHORIZE_CODE_PROMPT).0.unwrap();
         assert_eq!(kept.len(), MAX_SECRET_ANSWER, "no more than its buffer");
+        // What can't be a PIN costs no try: the key never sees it.
+        for long in [format!("{}\r", "7".repeat(64)), long] {
+            let (answer, shown) = ask(long.as_bytes(), PIN_PROMPT);
+            assert!(answer.unwrap_err().to_string().contains(TOO_LONG_A_PIN));
+            assert_eq!(
+                shown,
+                format!("\n> {ARRIVED}\n"),
+                "and isn't said to be checked"
+            );
+        }
     }
 
     /// At a real terminal: the PIN is read as it's pasted, nothing of it
@@ -4662,8 +4691,10 @@ pub(crate) mod tests {
         const ASKED: &str = "HATCHLING_TEST_ASKED_AT_A_TERMINAL";
         if std::env::var_os(ASKED).is_some() {
             // The process that asks: its stdin is the test's terminal.
-            let said = terminal_answer(PIN_PROMPT, true)
-                .map_or_else(|refused| refused.to_string(), |pin| pin.as_str().to_owned());
+            let said = terminal_answer(PIN_PROMPT, true).map_or_else(
+                |refused| format!("{refused:?}"),
+                |pin| pin.as_str().to_owned(),
+            );
             let mut out = std::io::stdout();
             writeln!(out, "answered: {said}").unwrap();
             return;
@@ -4674,7 +4705,16 @@ pub(crate) mod tests {
                 "135790",
                 format!("{ARRIVED}\n{CHECKING_PIN}\n"),
             ),
-            (b"135\x03", "stopped", format!("{ARRIVED}\n")),
+            (
+                b"135\x03",
+                r#"Usage { reason: "stopped" }"#,
+                format!("{ARRIVED}\n"),
+            ),
+            (
+                b"13\xff\r",
+                r#"Usage { reason: "what was typed isn't text" }"#,
+                format!("{ARRIVED}\n"),
+            ),
             (b"\r", "", format!("\n{NOTHING_TYPED}\n")),
         ] {
             let main = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
@@ -4709,17 +4749,17 @@ pub(crate) mod tests {
             let output = asking.wait_with_output().unwrap();
             let said = String::from_utf8(output.stdout).unwrap();
             assert!(held && ended, "held {held}, ended {ended}: {said}");
-            let line = said
+            let answered = said
                 .lines()
-                .find(|line| line.contains("answered: "))
-                .unwrap();
-            assert!(line.ends_with(answer), "{typed:?}: {line}");
+                .find_map(|line| line.split_once("answered: "))
+                .map(|(_, answered)| answered);
+            assert_eq!(answered, Some(answer), "{typed:?}");
             let asked = String::from_utf8(output.stderr).unwrap();
-            assert_eq!(asked, format!("{PIN_PROMPT} {shown}"), "{typed:?}");
+            assert_eq!(asked, format!("{PIN_PROMPT} \n> {shown}"), "{typed:?}");
             assert_eq!(modes(), before, "{typed:?}: the terminal is as it was");
-            // With its last user gone, what the terminal echoed is all
-            // that's left to read, and then it ends.
-            drop(terminal);
+            // All that's left to read is what the terminal echoed: without
+            // waiting for more, as another test's child may hold it open.
+            fcntl_setfl(&main, OFlags::RDWR | OFlags::NONBLOCK).unwrap();
             let mut echoed = Vec::new();
             let _ = main.read_to_end(&mut echoed);
             assert_eq!(echoed, b"", "{typed:?}");

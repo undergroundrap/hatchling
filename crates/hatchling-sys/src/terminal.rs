@@ -14,9 +14,10 @@ use rustix::termios::{
 /// Each key reaches the reader as it's pressed, a pasted key all at once:
 /// no line editing, and Ctrl-C and Ctrl-Z as keys, not signals. So the
 /// reader shows what it chooses for each (a mark for a character of a
-/// secret), handles Backspace, Ctrl-U and Ctrl-C itself, and the terminal
-/// is always put back, since nothing ends the process meanwhile. On
-/// anything that isn't a terminal nothing changes.
+/// secret), handles Backspace, Ctrl-U and Ctrl-C itself, and no key can
+/// end the process with the terminal still held. A signal sent by another
+/// program can: `stty sane` puts the terminal right after one. On anything
+/// that isn't a terminal nothing changes.
 #[must_use = "the terminal comes back as soon as this is dropped"]
 pub struct KeyByKey<'fd> {
     fd: BorrowedFd<'fd>,

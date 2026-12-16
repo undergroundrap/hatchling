@@ -389,7 +389,7 @@ mod tests {
                 "{keys:?}: {typed:?}"
             );
         }
-        let (typed, shown) = type_in(b"\x1b[Aa\x1bOBb\x1b[1;5Cc\x1bxd\t\x01e\r");
+        let (typed, shown) = type_in(b"\x1b[Aa\x1bOBb\x1b[1;5Cc\x1bd\t\x01e\r");
         assert_eq!(typed.unwrap(), b"abcde");
         assert_eq!(shown, b"*****");
         assert!(

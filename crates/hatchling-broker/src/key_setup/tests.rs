@@ -11,6 +11,9 @@ use crate::vault_keyring::tests::{Scratch, adopted, reads_the_secret, secrets};
 struct Bench {
     keys: Vec<VirtualAuthenticator>,
     plugged: Rc<RefCell<Vec<usize>>>,
+    /// Whether the owner stops at a key's PIN prompt.
+    stops_at_the_pin: bool,
+    no_pin: Rc<RefCell<Option<Error>>>,
 }
 
 impl Bench {
@@ -18,6 +21,8 @@ impl Bench {
         Self {
             keys,
             plugged: Rc::new(RefCell::new(plugged.to_vec())),
+            stops_at_the_pin: false,
+            no_pin: Rc::default(),
         }
     }
 
@@ -43,6 +48,9 @@ impl Devices for Bench {
 
     fn every_key(&mut self) -> Vec<&mut dyn Authenticator> {
         let plugged = self.plugged.borrow().clone();
+        if self.stops_at_the_pin {
+            self.no_pin.replace(Some(stopped_with("stopped")));
+        }
         self.keys
             .iter_mut()
             .enumerate()
@@ -156,6 +164,7 @@ fn run_doing(
     let mut asked = Vec::new();
     let reads = said.clone();
     let hands = Rc::clone(&bench.plugged);
+    let no_pin = Rc::clone(&bench.no_pin);
     let mut ask = |prompt: &str| {
         asked.push(prompt.to_owned());
         let answer = answers.pop_front().unwrap_or_default();
@@ -196,6 +205,7 @@ fn run_doing(
         wait: &mut wait,
         wsl: false,
         touches: &Cell::new(0),
+        no_pin: &no_pin,
     });
     Run { done, asked, said }
 }
@@ -890,6 +900,7 @@ fn changing(name: &str, bench: &mut Bench, pins: &[&str]) -> (Result<(), Error>,
         wait: &mut wait,
         wsl: false,
         touches: &Cell::new(0),
+        no_pin: &RefCell::new(None),
     });
     (done, said)
 }
@@ -1491,18 +1502,55 @@ fn the_real_enrollment_stopped_at_its_first_step_changes_nothing() {
     assert_eq!((stand.stops.get(), stand.starts.get()), (1, 1));
 }
 
+/// Ctrl-C at a key's PIN ends the setup there, and so the service comes
+/// back; a PIN that's only wrong is asked for again, even when an earlier
+/// question was stopped at (#1155).
+#[test]
+fn stopping_at_the_pin_stops_the_setup() {
+    let going = |stops: bool| {
+        let mut key = VirtualAuthenticator::with_pin("246810");
+        key.set_typed(None);
+        let mut bench = Bench::of(vec![key], &[0]);
+        bench.stops_at_the_pin = stops;
+        bench.no_pin.replace(Some(stopped_with("an older one")));
+        let name = if stops { "pin-stopped" } else { "pin-wrong" };
+        let (_scratch, vault, config) = vault(name);
+        let run = run_with(&vault, &config, &mut bench, &["", "", "", "", ""], &[]);
+        let reason = match &run.done {
+            Err(Error::Usage { reason }) => reason.clone(),
+            other => format!("{other:?}"),
+        };
+        let again = run
+            .asked
+            .iter()
+            .filter(|prompt| prompt.contains("try again"))
+            .count();
+        (reason, again)
+    };
+    assert_eq!(going(true), (String::from("stopped"), 0));
+    let (reason, again) = going(false);
+    assert!(again > 0, "{reason}");
+    assert!(!reason.contains("an older one"), "{reason}");
+}
+
 /// At the terminal, an empty answer to the PIN prompt is no PIN, as one
-/// that can't be read is; and of the two guided actions, only `lost-key`
-/// is the guide for a key that's gone.
+/// that can't be read is, and each leaves why; and of the two guided
+/// actions, only `lost-key` is the guide for a key that's gone.
 #[test]
 fn the_terminals_pin_and_guide_are_read_as_given() {
-    let typed = |text: &str| typed_pin(Ok(Zeroizing::new(text.to_owned())));
+    let no_pin = RefCell::new(None);
+    let why = || no_pin.take().map(|why: Error| why.to_string());
+    let typed = |text: &str| typed_pin(Ok(Zeroizing::new(text.to_owned())), &no_pin);
     assert_eq!(
         typed("246810").as_deref().map(String::as_str),
         Some("246810")
     );
+    assert_eq!(why(), None);
     assert_eq!(typed(""), None);
-    assert_eq!(typed_pin(Err(stopped_with("no terminal"))), None);
+    assert!(why().unwrap().contains("nothing was changed"));
+    let unread = Err(stopped_with("no terminal"));
+    assert_eq!(typed_pin(unread, &no_pin), None);
+    assert!(why().unwrap().contains("no terminal"));
     assert!(is_lost_key(Some("lost-key")));
     assert!(!is_lost_key(Some("setup")));
     assert!(!is_lost_key(None));
