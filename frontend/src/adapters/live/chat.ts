@@ -36,7 +36,15 @@ function message(entry: ChatMessage, at: string): Message {
             return { ...base, kind: 'notice', role: 'agent', text: entry.text, evidenceId: null };
     }
 }
-/** What the chat asks under an answer whose run stopped at a limit (#878): steps, room, time or tokens. */
+/** What the chat asks first under the last answer, when its run stopped at a limit (#531): steps, room, time or tokens. */
+export const GOING_ASK = 'The agent stopped before it finished. Have it carry on from where it stopped?';
+/** The one choice it offers. */
+export const GOING = 'Keep going';
+/** How the offer to carry on is named, after the answer it is under. */
+const GOING_SUFFIX = ':going';
+/** What the chat asks after that one. */
+export const OR_KEEP_ASK = 'Or keep what you asked for later, on your Ideas page?';
+/** What the chat asks under an earlier answer whose run stopped at a limit (#878). */
 export const KEEP_ASK = 'The agent stopped before it finished. Keep what you asked for later, on your Ideas page?';
 /** The one choice it offers. */
 export const KEEP = 'Keep for later';
@@ -67,6 +75,10 @@ export class ChatBook {
     readonly #trails = new Map<string, Trail>();
     /** The run behind each answer in the owner's own chat that ran out of steps, by the answer's id. */
     readonly #unfinished = new Map<string, string>();
+    /** The last thing said by the owner or the agent in the owner's own chat: only that answer can be carried on from. */
+    #lastSaid = '';
+    /** The answers the owner had the agent carry on from. */
+    readonly #going = new Set<string>();
     /** The runs whose unfinished asks the owner kept. */
     readonly #kept = new Set<string>();
     /** The memory each of Hatchling's notices says it kept automatically, by the notice's id: the broker's word. */
@@ -77,6 +89,8 @@ export class ChatBook {
     apply(entry: ChatMessage, at: string): void {
         this.#updated.set(appChat(entry.chat_id), at);
         this.#messages.set(entry.message_id, message(entry, at));
+        if (entry.author !== 'system' && entry.chat_id === BROKER_MAIN_CHAT)
+            this.#lastSaid = entry.message_id;
         if (entry.author === 'system' && typeof entry.remembered === 'string')
             this.#remembered.set(entry.message_id, entry.remembered);
         if (entry.author === 'agent' && typeof entry.run === 'string') {
@@ -93,6 +107,25 @@ export class ChatBook {
     /** The runs whose answers the chat shows. */
     runsShown(): ReadonlySet<string> {
         return new Set(this.#runs.values());
+    }
+    /** The answer an offer to carry on is under, by the offer's id; none for any other message, or once it's taken or past. */
+    continuable(id: string): string | undefined {
+        const answer = id.endsWith(GOING_SUFFIX) ? id.slice(0, -GOING_SUFFIX.length) : undefined;
+        return answer !== undefined && this.#mayGoOn(answer) && !this.#going.has(answer) ? answer : undefined;
+    }
+    /** The owner has the agent carry on from `answer`, or, when that wasn't taken, hasn't. */
+    going(answer: string, taken: boolean): void {
+        if (taken)
+            this.#going.add(answer);
+        else
+            this.#going.delete(answer);
+    }
+    /** There's nothing to carry on from now, as after a new conversation: the offer goes. */
+    settled(): void {
+        this.#lastSaid = '';
+    }
+    #mayGoOn(answer: string): boolean {
+        return answer === this.#lastSaid && this.#unfinished.has(answer);
     }
     /** The run an offer to keep is for, by the offer's id; none for any other message. */
     keepable(id: string): string | undefined {
@@ -174,7 +207,8 @@ export class ChatBook {
     /**
      * Fresh message records, in the order each was first seen; an answer whose
      * run's record has come is followed by the line saying what the run used,
-     * and one whose run ran out of steps by the offer to keep what was asked.
+     * and one whose run ran out of steps by the offer to carry on, while it's
+     * the last, and the offer to keep what was asked.
      */
     messages(): Message[] {
         return [...this.#messages.values()].flatMap(entry => {
@@ -183,9 +217,13 @@ export class ChatBook {
             const shown: Message[] = [{ ...entry }];
             if (trail !== undefined)
                 shown.push({ id: `${entry.id}:trail`, chatId: entry.chatId, time: entry.time, source: null, reaction: null, kind: 'notice', role: 'agent', text: trail.line, evidenceId: trail.threadId });
+            const going = this.#going.has(entry.id);
+            const mayGoOn = going || this.#mayGoOn(entry.id);
+            if (mayGoOn)
+                shown.push({ id: `${entry.id}${GOING_SUFFIX}`, chatId: entry.chatId, time: entry.time, source: null, reaction: null, kind: 'choice', role: 'agent', text: GOING_ASK, options: [GOING], selected: going ? GOING : null });
             const unfinished = this.#unfinished.get(entry.id);
             if (unfinished !== undefined)
-                shown.push({ id: `${entry.id}${KEEP_SUFFIX}`, chatId: entry.chatId, time: entry.time, source: null, reaction: null, kind: 'choice', role: 'agent', text: KEEP_ASK, options: [KEEP], selected: this.#kept.has(unfinished) ? KEEP : null });
+                shown.push({ id: `${entry.id}${KEEP_SUFFIX}`, chatId: entry.chatId, time: entry.time, source: null, reaction: null, kind: 'choice', role: 'agent', text: mayGoOn ? OR_KEEP_ASK : KEEP_ASK, options: [KEEP], selected: this.#kept.has(unfinished) ? KEEP : null });
             const remembered = this.#remembered.get(entry.id);
             if (remembered !== undefined)
                 shown.push({ id: `${entry.id}${FORGET_SUFFIX}`, chatId: entry.chatId, time: entry.time, source: null, reaction: null, kind: 'choice', role: 'agent', text: FORGET_ASK, options: [FORGET], selected: this.#forgotten.has(remembered) ? FORGET : null });
