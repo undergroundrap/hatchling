@@ -4629,7 +4629,8 @@ mod tests {
     /// going to be pressed again (WO-053).
     #[test]
     fn a_press_of_keep_going_not_taken_may_be_made_again() {
-        let config = owner_config(Some("/srv/hatchling/schedules"));
+        let mut config = owner_config(Some("/srv/hatchling/schedules"));
+        config.goals.grants = Vec::new();
         let key = MasterKey::generate().unwrap();
         let skills = Skills::load(&SkillConfig::disabled()).unwrap();
         let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
