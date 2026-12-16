@@ -148,6 +148,9 @@ fn an_away_pause_and_an_unread_one_are_said() {
             "Hatchling is paused, since 2026-11-26 11:31: you'd been away. Schedules you marked to keep running still run."
         )
     );
+    let said = describe(Some(away), "UTC");
+    assert_eq!(said.get(1).map(String::as_str), Some(HOLDS_AWAY));
+    assert!(HOLDS_AWAY.starts_with("No other schedule fires"));
     let unread = PauseView {
         since: None,
         by: PausedBy::Unreadable,
@@ -195,7 +198,7 @@ fn a_refusal_or_another_answer_is_an_error() {
             reason: ActionRefusal::Unavailable,
         },
     );
-    assert!(said.unwrap_err().contains("nothing changed"));
+    assert!(said.unwrap_err().contains("don't count on one"));
     let (_, said) = run_with(
         Command::Paused,
         UiActionResult::Refused {

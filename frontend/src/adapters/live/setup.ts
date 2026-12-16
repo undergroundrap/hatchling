@@ -12,7 +12,7 @@ const PAUSE_REFUSED: Readonly<Record<'pause' | 'resume', Readonly<Record<ActionR
         not_connected: 'Not connected to Hatchling, so it wasn’t asked.',
         bad_request: 'Hatchling didn’t understand the request: this app and Hatchling may be different versions.',
         not_granted: 'Only you can pause Hatchling, from your own app or its command line.',
-        unavailable: 'Hatchling couldn’t pause: scheduling may be off, or its pause couldn’t be written. Its log says why: `journalctl -u hatchling`.',
+        unavailable: 'Hatchling couldn’t pause: scheduling may be off, or its pause couldn’t be written. Any scheduled work that was running is stopped. Its log says why: `journalctl -u hatchling`.',
         too_big: 'Hatchling’s answer was too long to send.',
     },
     resume: {

@@ -315,10 +315,11 @@ pub trait Keeps {
         true
     }
 
-    /// Notes that the run `run` started at `at`, answering `said` (WO-044):
-    /// a note left when the broker starts again is of a run that never
+    /// Notes that the run `run` started at `at`, answering `said`, sent in
+    /// the conversation `sent_in` (WO-044), which the owner may have left
+    /// since: a note left when the broker starts again is of a run that never
     /// finished. Whether it was noted: nowhere to note it, it was.
-    fn began(&self, _run: &str, _said: &str, _at: i64) -> bool {
+    fn began(&self, _sent_in: u64, _run: &str, _said: &str, _at: i64) -> bool {
         true
     }
 
@@ -382,8 +383,9 @@ impl<K: Keeps> Keeps for Option<K> {
         self.as_ref().is_none_or(|keeps| keeps.describe(texts))
     }
 
-    fn began(&self, run: &str, said: &str, at: i64) -> bool {
-        self.as_ref().is_none_or(|keeps| keeps.began(run, said, at))
+    fn began(&self, sent_in: u64, run: &str, said: &str, at: i64) -> bool {
+        self.as_ref()
+            .is_none_or(|keeps| keeps.began(sent_in, run, said, at))
     }
 
     fn ended(&self, run: &str) {
@@ -1151,9 +1153,11 @@ impl<R: Run, K: Keeps> Chat<R, K> {
                 if let (Some(hub), Some(cell)) = (&self.waiting, run.cell_id()) {
                     crate::follow_ups::began(&cell, hub, sent_in);
                 }
-                self.unnoted = run
-                    .cell_id()
-                    .filter(|cell| !self.keeps.began(cell, &message.text, now.as_second()));
+                self.unnoted = run.cell_id().filter(|cell| {
+                    !self
+                        .keeps
+                        .began(sent_in, cell, &message.text, now.as_second())
+                });
                 self.running = Some((run, message.text, sent_in, given));
                 Step::Started
             }
@@ -1770,7 +1774,7 @@ mod tests {
             !self.5.get()
         }
 
-        fn began(&self, run: &str, said: &str, at: i64) -> bool {
+        fn began(&self, _sent_in: u64, run: &str, said: &str, at: i64) -> bool {
             self.6.borrow_mut().push(format!("began {run} {said} {at}"));
             true
         }
@@ -2594,6 +2598,41 @@ mod tests {
             0,
         );
         assert_eq!(given(3), Some(Vec::new()), "an answer settles the chain");
+    }
+
+    /// WO-053: the run Keep going starts is given the conversation, the
+    /// record of the run it continues and the fixed task. Everything else is
+    /// as the run before it was given.
+    #[test]
+    fn keep_going_gives_the_conversation_the_record_and_the_task_alone() {
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let mut chat: Chat<Spent> = Chat::new(vec![send_local()]).with_follow_ups(hub);
+        let launches = SpentSeen::default();
+        let first = left("run-0000000000000000000000e1", "first.md");
+        let stopped = Spent {
+            outcome: Ok(String::from("I got as far as the first file.")),
+            ending: Some(ran_out()),
+            cell: "run-0000000000000000000000e1",
+        };
+        run_through(&mut chat, &launches, stopped, "make it", 0);
+        let next = spent(None, "run-0000000000000000000000e2");
+        run_through(&mut chat, &launches, next, KEEP_GOING_TEXT, 0);
+        let requests = launches.requests.into_inner();
+        let [asked, continued] = requests.as_slice() else {
+            unreachable!("two runs: {requests:?}");
+        };
+        let expected = RunRequest {
+            task: String::from("Keep going."),
+            due: continued.due,
+            history: vec![ChatExchange {
+                user: String::from("make it"),
+                assistant: String::from("I got as far as the first file."),
+            }],
+            records: vec![first],
+            ..asked.clone()
+        };
+        assert_eq!(*continued, expected);
+        assert_eq!(asked.earlier, Vec::<String>::new());
     }
 
     /// WO-053: a press of Keep going whose run couldn't start may be made
@@ -3834,7 +3873,7 @@ mod tests {
 
             fn taint(&self, _sent_in: u64) {}
 
-            fn began(&self, _run: &str, said: &str, _at: i64) -> bool {
+            fn began(&self, _sent_in: u64, _run: &str, said: &str, _at: i64) -> bool {
                 let waiting = self.0.waiting();
                 self.1
                     .borrow_mut()
@@ -3943,7 +3982,7 @@ mod tests {
 
             fn taint(&self, _sent_in: u64) {}
 
-            fn began(&self, _run: &str, _said: &str, _at: i64) -> bool {
+            fn began(&self, _sent_in: u64, _run: &str, _said: &str, _at: i64) -> bool {
                 false
             }
         }

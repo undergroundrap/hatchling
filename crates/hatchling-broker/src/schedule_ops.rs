@@ -446,7 +446,8 @@ impl<'k> SealedScheduleStore<'k> {
     /// token) that hasn't fired yet: its one fire is recorded
     /// [`OccurrenceState::Stopped`], so it runs only when the owner retries
     /// it, and goes if they resolve it. One whose fire is out already is
-    /// left to it. Returns those held.
+    /// left to it, and so is one the owner has retried since it was held:
+    /// it's theirs. Returns those held.
     ///
     /// # Errors
     ///
@@ -458,11 +459,13 @@ impl<'k> SealedScheduleStore<'k> {
         let index: Vec<String> = read_json(&vault, INDEX)?.unwrap_or_default();
         let mut held = Vec::new();
         for id in &index {
-            let mut stored: Schedule =
-                read_json(&vault, &entry_name(id))?.ok_or_else(|| missing(id))?;
+            let Some(mut stored) = whole(&vault, id)? else {
+                continue;
+            };
             if stored.asked_by.as_deref() != Some(run)
                 || stored.ledger.occurrence.is_some()
                 || stored.ledger.exhausted
+                || stored.ledger.retried
             {
                 continue;
             }
@@ -535,8 +538,9 @@ impl SealedScheduleStore<'_> {
         let index: Vec<String> = read_json(&vault, INDEX)?.unwrap_or_default();
         let mut missed = Vec::new();
         for id in &index {
-            let mut stored: Schedule =
-                read_json(&vault, &entry_name(id))?.ok_or_else(|| missing(id))?;
+            let Some(mut stored) = whole(&vault, id)? else {
+                continue;
+            };
             let Some(due) = stored.due().filter(|due| *due <= now) else {
                 continue;
             };
@@ -665,6 +669,65 @@ fn missing(id: &str) -> Error {
     }
 }
 
+/// The record of `id`, which the index names, for a hold or a resume. None,
+/// said in the log, when it's missing or damaged: the rest are held, or
+/// moved on, all the same. It can't fire, as a store with one in it doesn't
+/// load ([`missing`]).
+fn whole(vault: &SealedVault<'_>, id: &str) -> Result<Option<Schedule>, Error> {
+    let read =
+        read_json(vault, &entry_name(id)).and_then(|stored| stored.ok_or_else(|| missing(id)));
+    match read {
+        Ok(stored) => Ok(Some(stored)),
+        Err(error) if damaged(&error) => {
+            tracing::error!(schedule = %id, %error, "a schedule's record can't be read: the others are held or moved on without it");
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Whether `error`, reading one record, is that record's own: missing, or
+/// not as it was written. Any other may be every record's.
+const fn damaged(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::ScheduleStore { .. }
+            | Error::Vault {
+                source: hatchling_vault::Error::NotSealed { .. }
+                    | hatchling_vault::Error::Malformed { .. }
+                    | hatchling_vault::Error::DecryptFailed { .. }
+                    | hatchling_vault::Error::TooLarge { .. }
+            }
+    )
+}
+
+/// Holds, for the owner, what each of `runs`, just stopped, had asked to do
+/// later ([`SealedScheduleStore::hold_asked_by`]): now, not once its run is
+/// next looked at, as a restart between would let it go. One that can't be
+/// held now is tried again as its run ends.
+pub(crate) fn hold_asked_by_each(
+    scheduler: &crate::SchedulerConfig,
+    key: &dyn OpensStores,
+    runs: &[String],
+) {
+    if !scheduler.enabled() {
+        return;
+    }
+    let store = SealedScheduleStore::new(&scheduler.root, key);
+    for run in runs {
+        match store.hold_asked_by(run) {
+            Ok(held) => {
+                for followup in held {
+                    tracing::warn!(%run, %followup, "a stopped run's follow-up is held for the owner");
+                }
+            }
+            Err(error) => {
+                tracing::error!(%run, %error, "a stopped run's follow-ups not held yet: tried again as it ends");
+            }
+        }
+    }
+}
+
 impl Store for SealedScheduleStore<'_> {
     type Error = Error;
 
@@ -784,8 +847,9 @@ impl Store for SealedScheduleStore<'_> {
         let index: Vec<String> = read_json(&vault, INDEX)?.unwrap_or_default();
         let mut held = Vec::new();
         for id in &index {
-            let mut stored: Schedule =
-                read_json(&vault, &entry_name(id))?.ok_or_else(|| missing(id))?;
+            let Some(mut stored) = whole(&vault, id)? else {
+                continue;
+            };
             let Some(fire) = stored.ledger.occurrence.as_mut() else {
                 continue;
             };
@@ -2636,6 +2700,62 @@ mod tests {
         (config, dir, master)
     }
 
+    /// A schedule whose record is missing or damaged keeps neither a hold
+    /// nor a resume from the others, and is said. The store still doesn't
+    /// load with one in it (WO-025), so none of them quietly stops existing.
+    #[test]
+    fn a_damaged_record_holds_nothing_else_back() {
+        let (config, _dir, master) = claimed_then_died("damaged");
+        let scheduler = &config.scheduler;
+        let store = SealedScheduleStore::new(&scheduler.root, &master);
+        let like = store.load().unwrap().into_iter().next().unwrap();
+        let spoiled = [
+            "sch-words",
+            "sch-plain",
+            "sch-cut",
+            "sch-changed",
+            "sch-gone",
+        ];
+        for id in spoiled {
+            let mut schedule = like.clone();
+            schedule.id = id.to_owned();
+            schedule.asked_by = Some(String::from("run-damaged"));
+            assert!(store.insert(&schedule).unwrap());
+        }
+        let vault = store.vault().unwrap();
+        write_json(&vault, &entry_name("sch-words"), &"not a schedule").unwrap();
+        let file = |id: &str| scheduler.root.join(entry_name(id));
+        std::fs::write(file("sch-plain"), "never sealed").unwrap();
+        let whole = std::fs::read(file("sch-cut")).unwrap();
+        std::fs::write(file("sch-cut"), whole.get(..12).unwrap()).unwrap();
+        let mut changed = std::fs::read(file("sch-changed")).unwrap();
+        *changed.last_mut().unwrap() ^= 1;
+        std::fs::write(file("sch-changed"), changed).unwrap();
+        std::fs::remove_file(file("sch-gone")).unwrap();
+
+        assert!(store.load().is_err());
+        let logged = crate::test_log::captured(|| {
+            assert_eq!(store.hold_in_flight().unwrap(), ["sch-a", "sch-b"]);
+        });
+        for id in spoiled {
+            assert!(logged.contains(id), "{id} isn't said: {logged}");
+        }
+        assert!(store.hold_asked_by("run-damaged").unwrap().is_empty());
+        // One the disk can't read may be any of them: that's an error.
+        std::fs::create_dir(file("sch-gone")).unwrap();
+        assert!(store.hold_asked_by("run-damaged").is_err());
+        std::fs::remove_dir(file("sch-gone")).unwrap();
+        let at = |second| Timestamp::from_second(second).unwrap();
+        let by = hatchling_core::ui::PausedBy::Owner;
+        crate::pause_ops::pause(scheduler, &master, at(1_790_010_000), by).unwrap();
+        crate::pause_ops::resume(scheduler, &master, at(1_790_020_000)).unwrap();
+        assert!(!crate::pause_ops::held(scheduler, &master), "resumed");
+        // Under another key nothing can be read: that's the store's.
+        let other = MasterKey::generate().unwrap();
+        let unread = SealedScheduleStore::new(&scheduler.root, &other);
+        assert!(unread.hold_asked_by("run-damaged").is_err());
+    }
+
     /// Paused (WO-070), the broker's own tick, against its sealed store,
     /// starts nothing: a due schedule isn't launched, and stays due.
     /// Lifted after it was due, it's moved on, not run; due again, it runs.
@@ -2960,6 +3080,10 @@ mod tests {
             fire("sch-a").map(|fire| fire.state),
             Some(OccurrenceState::Stopped { started: true })
         ));
+        // Once the owner has retried it, the run's end doesn't hold it again.
+        assert!(store.retry(&held, asked_at).unwrap());
+        assert!(store.hold_asked_by(&run).unwrap().is_empty());
+        assert!(fire(&held).is_none(), "it's theirs");
     }
 
     #[test]

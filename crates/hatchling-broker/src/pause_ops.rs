@@ -118,12 +118,15 @@ pub fn holds(scheduler: &SchedulerConfig, key: &dyn OpensStores) -> Holds {
 /// Once it's written, each run in flight that runs without the owner is
 /// stopped, its whole tree, as is each launched until the pause is lifted:
 /// a run the owner started in the chat isn't, nor, while it's the away
-/// pause, one of a schedule the owner marked to keep running.
+/// pause, one of a schedule the owner marked to keep running. What each
+/// stopped run had asked to do later is held for the owner.
 ///
 /// # Errors
 ///
 /// Returns [`Error`] when the broker has no schedule store, or the pause
-/// can't be written.
+/// can't be written whole: then a pause may be on or not, as [`pause_here`] says,
+/// and when it's the owner who paused, each run in flight that runs without
+/// them is stopped all the same.
 pub fn pause(
     scheduler: &SchedulerConfig,
     key: &dyn OpensStores,
@@ -134,6 +137,29 @@ pub fn pause(
         return Err(no_store());
     }
     let _serial = UPDATE.lock().unwrap_or_else(PoisonError::into_inner);
+    let kept = keep(scheduler, key, now, by);
+    let stopped = match &kept {
+        Ok(pause) => crate::run_launcher::pause_runs(&scheduler.root, pause.by == PausedBy::Away),
+        Err(_) if by == PausedBy::Owner => crate::run_launcher::stop_runs(&scheduler.root),
+        Err(_) => Vec::new(),
+    };
+    crate::schedule_ops::hold_asked_by_each(scheduler, key, &stopped);
+    let pause = kept?;
+    tracing::info!(
+        stopped = stopped.len(),
+        "paused: the runs in flight without the owner are stopped"
+    );
+    Ok(pause.view())
+}
+
+/// Writes the pause at `now`, `by` whom, as [`pause`] says: the pause as it
+/// then stands.
+fn keep(
+    scheduler: &SchedulerConfig,
+    key: &dyn OpensStores,
+    now: Timestamp,
+    by: PausedBy,
+) -> Result<Pause, Error> {
     let vault = vault(&scheduler.root, key)?;
     let since = u64::try_from(now.as_second()).unwrap_or(0);
     // One that can't be read held everything back: it's written afresh as
@@ -160,12 +186,7 @@ pub fn pause(
             paused: Some(pause),
         },
     )?;
-    let stopped = crate::run_launcher::pause_runs(&scheduler.root, pause.by == PausedBy::Away);
-    tracing::info!(
-        stopped,
-        "paused: the runs in flight without the owner are stopped"
-    );
-    Ok(pause.view())
+    Ok(pause)
 }
 
 /// Lifts the pause at `now`, and what the schedules missed.

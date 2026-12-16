@@ -182,22 +182,36 @@ impl Follower {
     /// log again from its start; a log that shrank otherwise was replaced,
     /// and is read again from its start.
     pub fn poll(&mut self, bus: &Bus) -> usize {
-        let Ok(file) = File::open(&self.log) else {
+        let Some(Gained { older, log }) = self.look() else {
             return 0;
         };
+        // Read once the log is let go: its writers wait for it, and the
+        // owner's requests are among them.
+        let before = older.map_or(0, |older| {
+            let pushed = self.push(&older, bus);
+            // A line the older copy left unfinished isn't the log's.
+            self.partial.clear();
+            pushed
+        });
+        before.saturating_add(self.push(&log, bus))
+    }
+
+    /// What the log, and its older copy, gained since the last look, the
+    /// log held only meanwhile. None when there's no log.
+    fn look(&mut self) -> Option<Gained> {
+        let mut file = File::open(&self.log).ok()?;
         // Held as its writers hold it, so it can't move during the look.
         if let Err(error) = hatchling_sys::flock_shared(&file) {
             tracing::warn!(%error, log = %self.log.display(), "the activity log couldn't be held while read");
         }
-        let older = crate::audit_log::older(&self.log);
-        let stamp = std::fs::metadata(&older)
+        let copy = crate::audit_log::older(&self.log);
+        let stamp = std::fs::metadata(&copy)
             .and_then(|meta| Ok((meta.len(), meta.modified()?)))
             .ok();
         let length = file.metadata().map_or(0, |meta| meta.len());
-        let mut pushed = 0;
+        let mut older = None;
         if std::mem::take(&mut self.older_first) {
-            pushed = self.read(&older, 0, bus).map_or(0, |(_, count)| count);
-            self.partial.clear();
+            older = read_from(&copy, 0);
             self.older_seen = stamp;
         } else if stamp.is_some() && stamp != self.older_seen {
             self.older_seen = stamp;
@@ -213,45 +227,37 @@ impl Follower {
                 } else {
                     self.offset
                 };
-                pushed = self.read(&older, from, bus).map_or(0, |(_, count)| count);
+                older = Some(read_from(&copy, from).unwrap_or_default());
                 self.offset = 0;
-                self.partial.clear();
             }
         }
         if length < self.offset {
             self.offset = 0;
             self.partial.clear();
         }
-        let Some((read, count)) = self.read_file(file, self.offset, bus) else {
-            return pushed;
-        };
-        self.offset = self.offset.saturating_add(read);
-        pushed.saturating_add(count)
+        let log = rest_of(&mut file, self.offset).unwrap_or_default();
+        self.offset = self
+            .offset
+            .saturating_add(u64::try_from(log.len()).unwrap_or(u64::MAX));
+        Some(Gained { older, log })
     }
 
-    /// [`Self::read_file`] of the file at `path`, if it opens.
-    fn read(&mut self, path: &Path, from: u64, bus: &Bus) -> Option<(u64, usize)> {
-        let file = File::open(path).ok()?;
-        self.read_file(file, from, bus)
-    }
-
-    /// Reads `file` from `from` to its end and pushes each line it
-    /// completes: how many bytes it read, and how many events it pushed.
-    fn read_file(&mut self, mut file: File, from: u64, bus: &Bus) -> Option<(u64, usize)> {
-        let mut grown = Vec::new();
-        let count = file
-            .seek(SeekFrom::Start(from))
-            .and_then(|_| file.read_to_end(&mut grown))
-            .ok()?;
-        self.partial.extend_from_slice(&grown);
+    /// Pushes each line `gained` completes onto `bus`, and keeps the one it
+    /// doesn't: how many events it pushed.
+    fn push(&mut self, gained: &[u8], bus: &Bus) -> usize {
+        self.partial.extend_from_slice(gained);
+        let text = std::mem::take(&mut self.partial);
+        let whole = text
+            .iter()
+            .rposition(|byte| *byte == b'\n')
+            .map_or(0, |end| end.saturating_add(1));
+        let (lines, rest) = text.split_at(whole);
         let mut pushed = 0_usize;
-        while let Some(end) = self.partial.iter().position(|byte| *byte == b'\n') {
-            let line: Vec<u8> = self.partial.drain(..=end).collect();
-            let text = line.strip_suffix(b"\n").unwrap_or(&line);
-            if text.is_empty() {
+        for line in lines.split(|byte| *byte == b'\n') {
+            if line.is_empty() {
                 continue;
             }
-            match serde_json::from_slice::<ActivityEvent>(text) {
+            match serde_json::from_slice::<ActivityEvent>(line) {
                 Ok(event) => {
                     bus.push_activity(event);
                     pushed = pushed.saturating_add(1);
@@ -261,7 +267,8 @@ impl Follower {
                 }
             }
         }
-        Some((u64::try_from(count).unwrap_or(u64::MAX), pushed))
+        self.partial = rest.to_vec();
+        pushed
     }
 
     /// Follows the log forever, looking every `poll`.
@@ -271,6 +278,28 @@ impl Follower {
             std::thread::sleep(poll);
         }
     }
+}
+
+/// What a look found the activity log gained.
+#[derive(Debug)]
+struct Gained {
+    /// In its older copy, when there's anything of it still to be read.
+    older: Option<Vec<u8>>,
+    /// In the log.
+    log: Vec<u8>,
+}
+
+/// The file at `path` from `from` to its end, if it can be read.
+fn read_from(path: &Path, from: u64) -> Option<Vec<u8>> {
+    rest_of(&mut File::open(path).ok()?, from)
+}
+
+/// `file` from `from` to its end, if it can be read.
+fn rest_of(file: &mut File, from: u64) -> Option<Vec<u8>> {
+    let mut rest = Vec::new();
+    file.seek(SeekFrom::Start(from)).ok()?;
+    file.read_to_end(&mut rest).ok()?;
+    Some(rest)
 }
 
 #[cfg(test)]
@@ -546,6 +575,26 @@ mod tests {
             drop(held);
             assert_eq!(looking.join().unwrap(), 1);
         });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The log is let go before its lines are read into events: its
+    /// writers, the owner's requests among them, don't wait for that.
+    #[test]
+    fn the_log_is_let_go_before_its_lines_are_read() {
+        let dir = std::env::temp_dir().join(format!("hatchling-let-go-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("log");
+        std::fs::write(&log, "one\n").unwrap();
+        let mut follower = Follower::new(log.clone());
+        let gained = follower.look().unwrap();
+        let (told, hears) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = told.send(crate::audit_log::append(&log, "two"));
+        });
+        let wrote = hears.recv_timeout(Duration::from_secs(10));
+        assert!(wrote.unwrap().is_ok(), "a writer still waits for the log");
+        assert_eq!(gained.log, b"one\n");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

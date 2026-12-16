@@ -308,6 +308,31 @@ fn a_name_holding_a_secret_is_never_shown_or_kept() {
     assert_eq!(install.library().standing().unwrap(), (1, true));
 }
 
+/// A long name is checked as it was, not only as the Library would keep it:
+/// a secret the cut splits is found.
+#[test]
+fn a_secret_across_a_names_cut_is_found() {
+    let secret = "sk-split-in-two";
+    let install = install("withheld-cut-name");
+    let room = Room::with(Ok(b"plain".to_vec()));
+    let long = format!("{}{secret}", "x".repeat(55));
+    let name = name_of(&long).unwrap();
+    assert!(name.contains("sk-") && !name.contains(secret), "{name}");
+    let mut handing = install.handing(Some(&install.cell), chat, clear(&name));
+    handing.checks = Box::new(Says {
+        name: long.clone().into_bytes(),
+        for_name: Ok(true),
+        for_file: Ok(false),
+    });
+    assert_eq!(
+        handing.hand(&room, &long),
+        RoomResult::NotHandedOver {
+            reason: String::from(WITHHELD)
+        }
+    );
+    assert_eq!(install.crossings(), [(None, 5, FileOutEnded::Withheld)]);
+}
+
 #[test]
 fn a_file_that_couldnt_be_checked_is_never_told_as_a_secret() {
     for (for_name, for_file) in [

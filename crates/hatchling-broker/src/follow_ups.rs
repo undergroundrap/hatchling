@@ -186,17 +186,13 @@ pub fn open_for(cell: &str) -> Option<bool> {
 }
 
 /// Stops the chat's runs in flight, the chat whose messages wait in `hub`:
-/// each one's whole tree, there and then (WO-051). Whether one was running
-/// to stop.
+/// each one's whole tree, there and then (WO-051). The cells stopped: none
+/// when none was running.
 #[must_use]
-pub fn stop(hub: &LocalHub) -> bool {
-    let cells = shared().cells_of(hub);
-    // Each one stopped, not just up to the first.
-    let stopped = cells
-        .iter()
-        .filter(|cell| crate::run_launcher::stop_chat_run(cell))
-        .count();
-    stopped > 0
+pub fn stop(hub: &LocalHub) -> Vec<String> {
+    let mut cells = shared().cells_of(hub);
+    cells.retain(|cell| crate::run_launcher::stop_chat_run(cell));
+    cells
 }
 
 /// Whether a run is in flight for the chat whose messages wait in `hub`:

@@ -84,7 +84,7 @@ The record is new information given to a run, and new content kept at rest. Both
   - the conversation, as any chat run is;
   - the records of the runs it continues (that run, and the ones it continued, up to 3);
   - a fixed task saying the owner asked it to keep going.
-  - in that task, an instruction to check the record's claims against its computer before building on them: the files it says were written are there and as described, a job it says is running still is.
+  - with the records, an instruction to check their claims against its computer before building on them: the files it says were written are there and as described, a job it says is running still is.
 
   Built with the button under an answer that stopped at a limit. A run the owner stopped, or one that failed, has no answer to put it under: the next message's run is given its record either way. In a conversation that carries no records, for a secret one held, Keep going goes on from what was said alone.
 
@@ -107,25 +107,25 @@ The record is new information given to a run, and new content kept at rest. Both
 
 ## Acceptance criteria
 
-- [ ] Each effect in the table is in its run's record, recorded by the broker as it happened. A test makes each one in a real session and reads the record.
-- [ ] No session op writes the journal. A test sends every op and finds the journal unchanged by any but the effect it makes.
-- [ ] A secret in a path or a message is never kept: a test plants a vault secret in each and finds only its redaction, sealed.
-- [ ] The record is sealed in the conversation store, survives a restart and goes with New conversation. Store tests cover each, and a stopped write.
-- [ ] Past its bounds, a record keeps its first entries and the count of the rest by kind. A test overflows one.
-- [ ] Keep going starts a run given the conversation, the record of the run it continues and the fixed task, and nothing else new. A test reads the run's input.
-- [ ] Keep going is refused for an answer that didn't end at a limit or a Stop, for any answer but the conversation's last, and from anything but the owner's API connection. A test tries each.
-- [ ] An approval the stopped run was granted isn't usable by its continuation. A test grants one, stops the run and has the continuation try it.
-- [ ] The run after a Stop is given the stopped run's record, without Keep going. A test stops a run that sent a message, and reads what the next run was given.
+- [ ] Each effect in the table is in its run's record, recorded by the broker as it happened. A test makes each one in a real session and reads the record. **Each effect is recorded.** *Moved to [#1261](https://github.com/undergroundrap/hatchling/issues/1261):* a message's recipient, a Library item's digest, what an approval was asked for, and which grant a refusal was for.
+- [x] No session op writes the journal. A test sends every op and finds the journal unchanged by any but the effect it makes.
+- [x] A secret in a path or a message is never kept: a test plants a vault secret in each and finds only its redaction, sealed.
+- [x] The record is sealed in the conversation store, survives a restart and goes with New conversation. Store tests cover each, and a stopped write.
+- [x] Past its bounds, a record keeps its first entries and the count of the rest by kind. A test overflows one.
+- [x] Keep going starts a run given the conversation, the record of the run it continues and the fixed task, and nothing else new. A test reads the run's input.
+- [x] Keep going is refused for an answer that didn't end at a limit or a Stop, for any answer but the conversation's last, and from anything but the owner's API connection. A test tries each.
+- [x] An approval the stopped run was granted isn't usable by its continuation. A test grants one, stops the run and has the continuation try it.
+- [x] The run after a Stop is given the stopped run's record, without Keep going. A test stops a run that sent a message, and reads what the next run was given.
 - [ ] *Moved to [#1250](https://github.com/undergroundrap/hatchling/issues/1250):* Continue on its own is off by default, never runs more than the owner's N (at most 5), shows each in the chat, and stops at Stop. Tests cover each, and a run with nobody there never continues.
-- [ ] What it did, under an answer, counts what the journal holds and no more. A test has a model claim 30 files and write 29, and reads the line.
+- [x] What it did, under an answer, counts what the journal holds and no more. A test has a model claim 30 files and write 29, and reads the line.
 - [ ] *Moved to [#784](https://github.com/undergroundrap/hatchling/issues/784):* The plan is bounded, gate-scanned, shown to the owner and given to a continuation under its own header, in the agent's role. Tests cover each.
-- [ ] A subagent's effects are in its parent's record, marked as the child's. A test serves a subagent's session beside its parent's and reads the record: a subagent has no computer (WO-044), so it can't write a file.
-- [ ] A record keeps its run's last tool result, bounded and fenced, and a continuation is given it in the agent's role. A test stops a run after a failing command and reads what the continuation was given.
-- [ ] A record names each Room job still running and each approval still unanswered when its run ended, and a continuation is told of them. Tests leave one of each. **The Room's part is done** in [WO-044](workorder-044-the-rooms-work-outlives-a-restart.md)'s slice 1a: each command, with how it came out or that it was still running. Approvals still unanswered aren't yet.
-- [ ] The continuation's task tells it to check the record against its computer. A test reads the task.
+- [x] A subagent's effects are in its parent's record, marked as the child's. A test serves a subagent's session beside its parent's and reads the record: a subagent has no computer (WO-044), so it can't write a file.
+- [ ] *Moved to [#1261](https://github.com/undergroundrap/hatchling/issues/1261):* A record keeps its run's last tool result, bounded and fenced, and a continuation is given it in the agent's role. A test stops a run after a failing command and reads what the continuation was given.
+- [ ] A record names each Room job still running and each approval still unanswered when its run ended, and a continuation is told of them. Tests leave one of each. **The Room's part is done** in [WO-044](workorder-044-the-rooms-work-outlives-a-restart.md)'s slice 1a: each command, with how it came out or that it was still running. *Moved to [#1261](https://github.com/undergroundrap/hatchling/issues/1261):* approvals still unanswered.
+- [x] The continuation is told to check the record against its computer: in the record's own envelope, which every continuation is given, whatever its task. A test reads the envelope.
 - [ ] *Moved to [#606](https://github.com/undergroundrap/hatchling/issues/606):* A continuation is refused a message identical to one its chain already sent on that channel, and it goes once the owner approves. A test sends one, continues, sends it again.
 - [ ] *Moved to [#1251](https://github.com/undergroundrap/hatchling/issues/1251):* The record tool returns the run's record and its chain's as the broker holds them, fenced, and no op writes through it. A test sends a message, calls the tool, and finds the send.
-- [ ] The record reaches the model fenced, in the agent's role. A test reads the request sent. An injected line in a file name or a plan step coming back as an instruction is measured by WO-045's behaviour battery.
+- [x] The record reaches the model fenced, in the agent's role. A test reads the request sent. An injected line in a file name or a plan step coming back as an instruction is measured by WO-045's behaviour battery.
 - [ ] Each new guard fails its test when removed.
 
 ## Gates

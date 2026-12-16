@@ -465,7 +465,10 @@ fn the_owners_stop_ends_a_chat_run_in_its_cell_at_once() {
         let mut background = launcher.launch(request(false)).unwrap();
         let cell = background.cell_id().unwrap();
         hatchling_broker::follow_ups::began(&cell, &hub, 0);
-        assert!(!hatchling_broker::follow_ups::stop(&hub), "nothing to stop");
+        assert!(
+            hatchling_broker::follow_ups::stop(&hub).is_empty(),
+            "nothing to stop"
+        );
         assert_eq!(background.poll(), None, "it runs on");
         let _ = hatchling_broker::follow_ups::ended(&cell);
         drop(background);
@@ -474,7 +477,7 @@ fn the_owners_stop_ends_a_chat_run_in_its_cell_at_once() {
         hatchling_broker::follow_ups::began(&cell, &hub, 0);
         assert_eq!(chat.poll(), None, "it hangs until it's stopped");
         let stopped = Instant::now();
-        assert!(hatchling_broker::follow_ups::stop(&hub));
+        assert_eq!(hatchling_broker::follow_ups::stop(&hub), [cell.as_str()]);
         let end = loop {
             if let Some(end) = chat.poll() {
                 break end;
