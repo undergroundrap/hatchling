@@ -86,7 +86,10 @@ impl TreeOp {
             Self::Reclaim => broker,
             Self::Empty => {
                 let owners = [broker.0, cell.0];
-                return emptied(hatchling_sys::empty_tree_beneath(base, tree, &owners));
+                let limit = hatchling_sys::EMPTY_LIMIT;
+                return emptied(hatchling_sys::empty_tree_beneath(
+                    base, tree, &owners, limit,
+                ));
             }
         };
         hatchling_sys::chown_tree_beneath(base, tree, uid, gid)
@@ -103,7 +106,9 @@ impl TreeOp {
 pub(crate) fn emptied(done: Result<Removed, hatchling_sys::Error>) -> Result<(), String> {
     match done {
         Ok(Removed::Whole) => Ok(()),
-        Ok(Removed::Partly) => Err(String::from("some of it couldn't be removed")),
+        Ok(Removed::Partly) => Err(String::from(
+            "some of it is left: it couldn't be removed, or not in the time it gets",
+        )),
         Err(error) => Err(error.to_string()),
     }
 }
@@ -409,7 +414,11 @@ mod tests {
     fn a_tree_left_in_part_was_not_emptied() {
         assert_eq!(emptied(Ok(Removed::Whole)), Ok(()));
         assert!(emptied(Ok(Removed::Partly)).is_err());
-        let missing = hatchling_sys::empty_tree(Path::new("/nonexistent/tree"), &[0]);
+        let missing = hatchling_sys::empty_tree(
+            Path::new("/nonexistent/tree"),
+            &[0],
+            hatchling_sys::EMPTY_LIMIT,
+        );
         assert!(emptied(missing).is_err());
     }
 

@@ -409,7 +409,16 @@ fn start_in(
     staging_root: &Path,
 ) -> Vec<String> {
     let mut found = leftovers(staging_root, run_root(config).as_deref());
+    let all = found.len();
     found.retain(|leftover| !leftover.is_harness());
+    // Root's own, from a broker that stayed root, are out of reach of the
+    // user this one is about to become.
+    if all > found.len() && matches!(crate::broker_user::broker_user(), Ok(Some(_))) {
+        tracing::warn!(
+            count = all - found.len(),
+            "left root's harness directories: stop the broker and run `hatchling-broker clean` as root"
+        );
+    }
     remove(&found, &kept(config, redaction))
 }
 

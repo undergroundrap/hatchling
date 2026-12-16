@@ -10,7 +10,9 @@
 //! A live run holds its directory ([`hatchling_sys::hold_dir`]), so the
 //! sweep ([`crate::sweep`]) tells one left behind from one in use.
 
+use std::cell::LazyCell;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use hatchling_isolation::{CellIdentity, Mapping};
 
@@ -18,6 +20,10 @@ use crate::harness_tree::{TreeOp, change_trees, emptied};
 
 /// What a run directory's name starts with.
 pub(crate) const PREFIX: &str = "hatchling-harness-";
+
+/// How long the removal of a run's directory may go on starting on its
+/// trees: what's left then is the next sweep's.
+const REMOVE_LIMIT: Duration = Duration::from_secs(60);
 
 /// The user a run's cell writes as, and the broker's binary, whose tree
 /// helper can act as it where no spawner runs.
@@ -85,24 +91,51 @@ pub(crate) fn change(
 ///
 /// Why some of it stays.
 pub(crate) fn remove(base: &Path, user: impl FnOnce() -> Option<CellUser>) -> Result<(), String> {
+    remove_within(base, user, REMOVE_LIMIT)
+}
+
+/// [`remove`], starting on no tree after `limit`.
+///
+/// Each of the run's trees is walked on its own, its nesting lifted to its
+/// own top, so there are as many as the broker made, whatever a cell did.
+fn remove_within(
+    base: &Path,
+    user: impl FnOnce() -> Option<CellUser>,
+    limit: Duration,
+) -> Result<(), String> {
+    let started = Instant::now();
     let own = [hatchling_sys::euid()];
-    if let Err(why) = emptied(hatchling_sys::empty_tree(base, &own)) {
-        let cells = user().ok_or(why)?;
-        // Each tree is tried, whatever became of the one before.
-        let mut stuck = None;
-        for tree in directories_in(base)? {
-            // Empty now, and perhaps still the cell's, whose directories
-            // the walk below leaves. They are in the broker's own, so it
-            // can remove them whoever's they are; one that isn't empty
-            // stays, and is said.
-            let gone = change(&cells, base, &[&tree], TreeOp::Empty).and_then(|()| {
-                std::fs::remove_dir(&tree)
-                    .map_err(|error| format!("cannot remove {}: {error}", tree.display()))
-            });
-            stuck = stuck.or_else(|| gone.err());
-        }
-        emptied(hatchling_sys::empty_tree(base, &own)).map_err(|left| stuck.unwrap_or(left))?;
+    let itself = std::fs::symlink_metadata(base).map_err(|error| error.to_string())?;
+    if !itself.is_dir() {
+        return Err(String::from("it isn't a directory itself"));
     }
+    let cells = LazyCell::new(user);
+    // Each tree is tried, whatever became of the one before.
+    let mut stuck: Option<String> = None;
+    for tree in directories_in(base)? {
+        let left = limit.saturating_sub(started.elapsed());
+        let gone = if left.is_zero() {
+            Err(String::from("out of time: the next sweep goes on with it"))
+        } else {
+            emptied(hatchling_sys::empty_tree(&tree, &own, left))
+                .or_else(|why| {
+                    let cell = cells.as_ref().ok_or(why)?;
+                    change(cell, base, &[&tree], TreeOp::Empty)
+                })
+                // Empty now, and perhaps still the cell's. It is in the
+                // broker's own, so the broker can remove it.
+                .and_then(|()| {
+                    std::fs::remove_dir(&tree)
+                        .map_err(|error| format!("cannot remove {}: {error}", tree.display()))
+                })
+        };
+        stuck = stuck.or_else(|| gone.err());
+    }
+    if let Some(why) = stuck {
+        return Err(why);
+    }
+    // What the broker put beside them.
+    emptied(hatchling_sys::empty_tree(base, &own, limit))?;
     std::fs::remove_dir(base).map_err(|error| error.to_string())
 }
 
@@ -202,10 +235,19 @@ mod tests {
         assert!(!base.exists());
         assert_eq!(std::fs::read(outside.join("kept")).unwrap(), b"kept");
         assert!(remove(&base, || None).is_err(), "there's none to remove");
+        // Out of time, no tree is started on: it's left for the next sweep.
+        std::fs::create_dir_all(base.join("work")).unwrap();
+        std::fs::write(base.join("work/a"), b"a").unwrap();
+        let late = remove_within(&base, || None, Duration::ZERO).unwrap_err();
+        assert!(late.contains("out of time"), "{late}");
+        assert!(base.join("work/a").exists());
+        assert_eq!(REMOVE_LIMIT, Duration::from_secs(60));
+        assert_eq!(remove(&base, || None), Ok(()));
         // Through a link, nothing goes.
+        std::fs::create_dir(outside.join("empty")).unwrap();
         std::os::unix::fs::symlink(&outside, &base).unwrap();
         assert!(remove(&base, || Some(direct(hatchling_sys::euid()))).is_err());
-        assert!(outside.join("kept").exists());
+        assert!(outside.join("kept").exists() && outside.join("empty").exists());
     }
 
     /// What its cell still owns goes as the cell's user; with none to act

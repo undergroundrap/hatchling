@@ -387,9 +387,15 @@ fn clean_lists_then_removes_a_dead_brokers_leftovers_and_nothing_else() {
 }
 
 /// The broker's own binary, serving: what a harness's killed run left goes
-/// with nobody asking, once it serves (#1213).
+/// with nobody asking, once it serves (#1213). Not as root: that broker
+/// becomes its own user, with the same thread, and this would test its
+/// users and their files.
 #[test]
 fn a_serving_broker_sweeps_on_its_own() {
+    if hatchling_sys::euid() == 0 {
+        say("skipping a_serving_broker_sweeps_on_its_own: run without root");
+        return;
+    }
     let base = base("serves");
     let vault = base.join("vault");
     std::fs::create_dir(&vault).unwrap();
