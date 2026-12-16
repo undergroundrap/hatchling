@@ -92,6 +92,13 @@ pub(crate) fn remove(base: &Path, user: impl FnOnce() -> Option<CellUser>) -> Re
         let trees = directories_in(base)?;
         let trees: Vec<&Path> = trees.iter().map(PathBuf::as_path).collect();
         change(&cells, &trees, TreeOp::Empty)?;
+        // Empty now, and perhaps still the cell's, whose directories the
+        // walk below leaves. They are in the broker's own, so it can remove
+        // them whoever's they are; one that isn't empty stays, and is said.
+        for tree in &trees {
+            std::fs::remove_dir(tree)
+                .map_err(|error| format!("cannot remove {}: {error}", tree.display()))?;
+        }
         emptied(hatchling_sys::empty_tree(base, &own))?;
     }
     std::fs::remove_dir(base).map_err(|error| error.to_string())

@@ -34,6 +34,9 @@ use crate::Error;
 /// How deep [`remove_tree`] goes; anything below is kept.
 pub const MAX_DEPTH: usize = 64;
 
+/// How many names [`empty_tree`] holds at a time, for each level.
+const LIFT_NAMES: usize = 1024;
+
 /// How many entries [`chown_tree`] changes before it gives up: a tree a
 /// cell grew can't hold the walk for ever.
 pub const MAX_CHOWN_ENTRIES: u64 = 1 << 20;
@@ -355,16 +358,27 @@ struct Lift<'a> {
 impl Lift<'_> {
     /// Removes everything in `dir` that it may; whether all of it is gone,
     /// from here or moved to the top. `above` is as for [`empty`].
+    ///
+    /// At most [`LIFT_NAMES`] names are held at a time, however many a cell
+    /// made: each round reads the directory again, until one removes
+    /// nothing.
     fn empty(&mut self, dir: &OwnedFd, above: &[DirId]) -> bool {
-        let Ok(names) = names_in(dir) else {
-            return false;
-        };
-        // Every entry is tried, whatever came before it.
-        let mut whole = true;
-        for name in &names {
-            whole &= self.remove(dir, name, above);
+        loop {
+            let Ok(names) = names_in(dir, LIFT_NAMES) else {
+                return false;
+            };
+            // Every entry is tried, whatever came before it.
+            let gone = names
+                .iter()
+                .filter(|name| self.remove(dir, name, above))
+                .count();
+            if gone == names.len() && gone < LIFT_NAMES {
+                return true;
+            }
+            if gone == 0 {
+                return false;
+            }
         }
-        whole
     }
 
     /// Removes `name` in `dir`, as [`Self::empty`] does its contents.
@@ -420,14 +434,18 @@ impl Lift<'_> {
     }
 }
 
-/// The names in the directory open at `dir`, but itself and its parent.
-fn names_in(dir: &OwnedFd) -> Result<Vec<CString>, rustix::io::Errno> {
+/// The names in the directory open at `dir`, but itself and its parent: at
+/// most `max` of them.
+fn names_in(dir: &OwnedFd, max: usize) -> Result<Vec<CString>, rustix::io::Errno> {
     let mut names = Vec::new();
     for entry in rustix::fs::Dir::read_from(dir)? {
         let entry = entry?;
         let name = entry.file_name();
         if name != c"." && name != c".." {
             names.push(name.to_owned());
+        }
+        if names.len() >= max {
+            break;
         }
     }
     Ok(names)
@@ -684,7 +702,7 @@ fn strip_set_ids(dir: &OwnedFd, name: &CStr, seen: Look) -> Result<(), Error> {
 /// whether all of it is gone. `above` is every directory the walk is in,
 /// from the root down to `dir`.
 fn empty(dir: &OwnedFd, walk: Walk<'_>, above: &[DirId]) -> bool {
-    let Ok(names) = names_in(dir) else {
+    let Ok(names) = names_in(dir, usize::MAX) else {
         return false;
     };
     // Every entry is tried, whatever came before it.
@@ -1057,6 +1075,9 @@ mod tests {
             at = rustix::fs::openat(&at, c"d", DIR_FLAGS, Mode::empty()).unwrap();
         }
         drop(at);
+        for file in 0..=LIFT_NAMES * 2 {
+            std::fs::write(tree.join(format!("f{file}")), b"").unwrap();
+        }
         std::fs::set_permissions(&tree, std::fs::Permissions::from_mode(0o500)).unwrap();
         let me = crate::euid();
         let beneath = empty_tree_beneath(&root, Path::new("tree/../tree"), &[me]);

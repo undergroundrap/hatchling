@@ -727,45 +727,59 @@ fn a_hung_harness_is_stopped_at_its_timeout() -> Result<(), String> {
 
 /// However deep a harness nests directories, its run's own go with it
 /// (#1213): as deep as the broker reads back, and past that, where it
-/// refuses to read them. On the owner's subordinate ids too, where they
-/// can be used. Each is in a process of its own, with a temp dir of its
-/// own.
+/// refuses to read them.
 #[test]
 fn a_nested_work_tree_leaves_nothing_behind() -> Result<(), String> {
     if !guard_cell_available()? {
         return Ok(());
     }
-    if let Ok(case) = std::env::var(NESTS) {
+    nested_runs_leave_nothing("a_nested_work_tree_leaves_nothing_behind", |deployment| {
+        deployment.skills("20")
+    })
+}
+
+/// The same on the owner's subordinate ids, where what the cell made isn't
+/// the broker's: when it can't be taken back, the tree helper removes it.
+/// Skips as [`subordinate_cells`] says.
+#[test]
+fn a_nested_work_tree_on_subordinate_ids_leaves_nothing_behind() -> Result<(), String> {
+    if !guard_cell_available()? || !subordinate_cells()? {
+        return Ok(());
+    }
+    nested_runs_leave_nothing(
+        "a_nested_work_tree_on_subordinate_ids_leaves_nothing_behind",
+        |deployment| deployment.skills_on_subordinate_ids("20"),
+    )
+}
+
+/// Runs harnesses that nest to each of several depths, on the `skills` of
+/// a deployment, and checks their temp directory after. Each run is in a
+/// process of its own, the test `test` again, with a temp dir of its own.
+fn nested_runs_leave_nothing(
+    test: &str,
+    skills: impl Fn(&Deployment) -> Result<Skills, String>,
+) -> Result<(), String> {
+    if let Ok(levels) = std::env::var(NESTS) {
         let deployment = Deployment::new("harness-nested")?;
-        let (ids, levels) = case.split_once(' ').ok_or("no case")?;
-        let skills = if ids == "subordinate" {
-            deployment.skills_on_subordinate_ids("20")?
-        } else {
-            deployment.skills("20")?
-        };
         let task = format!("Go.\nSTUB nest {levels}");
-        let report = invoke(&skills, "claude-code@1", &brief(&task, &["src/lib.rs"]))?;
+        let report = invoke(
+            &skills(&deployment)?,
+            "claude-code@1",
+            &brief(&task, &["src/lib.rs"]),
+        )?;
         let expected = if levels == "63" { "done" } else { "failed" };
         assert_eq!(field(&report, "/outcome"), expected, "{report}");
         return Ok(());
     }
-    let mut cases = vec!["own 63", "own 70", "own 200"];
-    if subordinate_cells()? {
-        cases.extend(["subordinate 63", "subordinate 70", "subordinate 200"]);
-    }
     let mut left = Vec::new();
-    for case in cases {
+    for levels in ["63", "70", "200"] {
         let tmp = test_dir("harness-nested-tmp");
         let _ = std::fs::remove_dir_all(&*tmp);
         std::fs::create_dir_all(&*tmp).map_err(|e| e.to_string())?;
         let output =
             std::process::Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
-                .args([
-                    "--exact",
-                    "a_nested_work_tree_leaves_nothing_behind",
-                    "--nocapture",
-                ])
-                .env(NESTS, case)
+                .args(["--exact", test, "--nocapture"])
+                .env(NESTS, levels)
                 .env("TMPDIR", &*tmp)
                 .env("HATCHLING_REQUIRE_CELL", "1")
                 .output()
@@ -773,7 +787,7 @@ fn a_nested_work_tree_leaves_nothing_behind() -> Result<(), String> {
         let out = String::from_utf8_lossy(&output.stdout);
         assert!(
             output.status.success() && out.contains("1 passed"),
-            "{case}: {out}\n{}",
+            "{levels}: {out}\n{}",
             String::from_utf8_lossy(&output.stderr)
         );
         // The case removes its own deployment as it returns.
@@ -781,14 +795,14 @@ fn a_nested_work_tree_leaves_nothing_behind() -> Result<(), String> {
         left.extend(
             entries
                 .filter_map(Result::ok)
-                .map(|entry| format!("{case}: {}", entry.file_name().to_string_lossy())),
+                .map(|entry| format!("{levels}: {}", entry.file_name().to_string_lossy())),
         );
     }
-    assert!(left.is_empty(), "a nested run left {left:?}");
+    assert!(left.is_empty(), "nested runs left {left:?}");
     Ok(())
 }
 
-/// In a child: whose ids its cell is on, and how deep it nests.
+/// In a child: how deep its harness nests.
 const NESTS: &str = "HATCHLING_HARNESS_TEST_NESTS";
 
 /// Nothing a hung harness's run made outlives its stop (WO-072): no

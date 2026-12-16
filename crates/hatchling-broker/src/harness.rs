@@ -3105,10 +3105,6 @@ mod tests {
         }
     }
 
-    fn owner(path: &Path) -> u32 {
-        std::fs::symlink_metadata(path).unwrap().uid()
-    }
-
     fn mode(path: &Path) -> u32 {
         std::fs::symlink_metadata(path)
             .unwrap()

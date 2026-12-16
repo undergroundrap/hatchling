@@ -13,7 +13,8 @@
 //! directory no live run holds. It sweeps again every [`SWEEP_EVERY`] while
 //! it serves, since an always-on broker may not start again for months
 //! (#1213). `hatchling-broker clean` does the same on demand, and refuses
-//! while a broker serves.
+//! while a broker serves. What only a cell's user can remove, it may have to
+//! leave, and says so: the serving broker's sweep takes that.
 //!
 //! Never your data. Only entries named as above, owned by this user, are
 //! swept, each through `hatchling_sys::remove_tree`: no symlink is
@@ -60,7 +61,9 @@ pub const SWEEP_EVERY: Duration = Duration::from_secs(3600);
 
 /// Held while a run's directory is made and held, and while the sweep
 /// looks for a holder: between the two, a new run's isn't held yet, and
-/// looking takes the hold for a moment.
+/// looking takes the hold for a moment. It covers this process: a second
+/// broker sharing this one's temp directory could still claim a new run's in
+/// that moment, and that run is then refused.
 static MAKING: Mutex<()> = Mutex::new(());
 
 /// Whether `text` is `len` lower-case hex digits.

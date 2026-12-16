@@ -334,6 +334,10 @@ mod tests {
     fn give_is_the_cells_and_reclaim_the_brokers() {
         for op in [TreeOp::Give, TreeOp::Reclaim, TreeOp::Empty] {
             assert_eq!(TreeOp::parse(op.name()), Some(op));
+            // The broker starts itself with it, so its own command line
+            // must take it.
+            let given = args(&[HARNESS_TREE_SUBCOMMAND, op.name(), "/tmp/tree"]);
+            assert!(crate::cli::valid_args(&given), "{op:?}");
         }
         assert_eq!(TreeOp::parse("chown"), None);
     }

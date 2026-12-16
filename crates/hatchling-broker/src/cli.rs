@@ -220,7 +220,7 @@ fn owners_client(program: &str, args: &[String]) -> Option<ExitCode> {
 }
 
 /// Rejects unknown top-level arguments before reading any configuration.
-fn valid_args(args: &[String]) -> bool {
+pub(crate) fn valid_args(args: &[String]) -> bool {
     let values: Vec<&str> = args.iter().map(String::as_str).collect();
     match values.as_slice() {
         []
@@ -272,7 +272,7 @@ fn valid_args(args: &[String]) -> bool {
         | ["secret", "add", _]
         | ["secret", "add", _, _]
         | ["secret", "add", "--for", _, "--replace" | "--if-missing"]
-        | [HARNESS_TREE_SUBCOMMAND, "give" | "reclaim", _, ..] => true,
+        | [HARNESS_TREE_SUBCOMMAND, "give" | "reclaim" | "empty", _, ..] => true,
         [
             VAULT_KEEPER_SUBCOMMAND
             | EGRESS_AUTHORITY_SUBCOMMAND

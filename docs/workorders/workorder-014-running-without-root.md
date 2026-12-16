@@ -68,7 +68,7 @@ Each was gated in the disposable sandbox (WSL2, uid 2001, gid 2501, subordinate 
   - *Fresh Ubuntu:* CI's "without root" job, on `ubuntu-24.04` with `apparmor_restrict_unprivileged_userns` at 1, runs the README's section as the runner user (`readme_quickstart.py --rootless`). The README's own setup installs the map helpers, adds the range and loads the broker's AppArmor profile. The stand-in's answer arrives, and the app answers in Chromium.
   - *WSL2:* the section's commands ran as the sandbox's unprivileged user. The broker had no `HATCHLING_AGENT_UID` and took 200000; `first-run.py` got the answer. The `sudo` steps' effects were already in place (the sandbox's range and helpers), and WSL2's kernel has no AppArmor restriction, so that block is skipped there as written.
 
-Left for later, outside the criteria: a run's tree that the cell kept busy past its take-back stays in the broker's temp directory, owned by the cell's ids, and the startup sweep can't remove it as the broker. Sweeping such leftovers through the tree helper is a candidate in the queue.
+Left for later, outside the criteria: a run's tree that the cell kept busy past its take-back stays in the broker's temp directory, owned by the cell's ids, and the startup sweep can't remove it as the broker. Sweeping such leftovers through the tree helper is a candidate in the queue. (Done since, in #1213.)
 
 ## Notes
 
