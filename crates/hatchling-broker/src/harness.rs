@@ -5758,4 +5758,29 @@ mod tests {
         let fitted = asking.fitted();
         assert_eq!((fitted.harness_said.question, fitted.omitted), (None, 0));
     }
+
+    /// Trees that can't be given to the cell, or taken back from it, fail
+    /// the run rather than being taken as done; and the cell's user is
+    /// known from the first, for the removal.
+    #[test]
+    fn trees_that_cant_change_hands_are_an_error() {
+        let mut dirs = RunDirs::create().unwrap();
+        assert!(dirs.take_back().is_ok(), "nothing was given");
+        std::fs::remove_dir(&dirs.scratch).unwrap();
+        let user = CellUser {
+            identity: hatchling_isolation::CellIdentity {
+                principal: hatchling_sys::euid(),
+                group: hatchling_sys::egid(),
+                count: 1,
+                mapping: hatchling_isolation::Mapping::Direct,
+            },
+            program: PathBuf::from("/nonexistent/hatchling-broker"),
+        };
+        assert!(dirs.give(user).is_err());
+        assert!(dirs.user.is_some());
+        assert!(dirs.take_back().is_err());
+        let base = dirs.base.clone();
+        drop(dirs);
+        assert!(!base.exists(), "removed all the same");
+    }
 }
