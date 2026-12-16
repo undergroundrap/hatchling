@@ -114,6 +114,7 @@ pub mod harness_relay;
 pub mod harness_tree;
 pub mod held_check;
 pub mod held_keys;
+mod hidden_input;
 pub mod pause_ops;
 pub use harness::{Harness, HarnessKind, Harnesses};
 pub mod in_flight;

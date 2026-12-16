@@ -22,6 +22,7 @@ use std::path::Path;
 use hatchling_vault::{MAX_SECRET_BYTES, MasterKey, SealedVault, Secret, SecretName};
 use zeroize::Zeroizing;
 
+use crate::hidden_input::{self, Mark};
 use crate::{Config, Error};
 
 /// How `secret` is used.
@@ -187,75 +188,14 @@ pub(crate) fn read_secret(prompt: &str) -> Result<Secret, Error> {
     finish(read?, &mut said)
 }
 
-/// The control keys the prompt answers.
-const CTRL_C: u8 = 0x03;
-const CTRL_D: u8 = 0x04;
-const BACKSPACE: u8 = 0x08;
-const CTRL_U: u8 = 0x15;
-const ESCAPE: u8 = 0x1b;
-const DELETE: u8 = 0x7f;
-
-/// What's typed at the prompt, a key at a time, a mark `*` shown on
-/// `shown` for each character as it arrives, so a paste is seen to land.
-///
-/// Enter (or a pasted line break) ends it; Backspace takes back the last
-/// character and Ctrl-U all of them; Ctrl-C, or Ctrl-D with nothing typed,
-/// cancels. An escape sequence (an arrow key) and any other control key
-/// are passed over. Read into a buffer sized up front and wiped after:
-/// past the longest secret, characters are counted, not kept.
-fn typed(input: &mut impl Read, shown: &mut impl Write) -> Result<Zeroizing<Vec<u8>>, Error> {
+/// The secret typed at the prompt, a mark `*` shown on `shown` for each
+/// character: past the longest secret, characters are counted, not kept,
+/// and one too many is enough to refuse it.
+fn typed(input: &mut impl BufRead, shown: &mut impl Write) -> Result<Zeroizing<Vec<u8>>, Error> {
     let room = MAX_SECRET_BYTES.saturating_add(1);
-    let mut bytes = Zeroizing::new(Vec::with_capacity(room));
-    let mut key = [0u8; 1];
-    let mut next = |input: &mut dyn Read| -> Result<Option<u8>, Error> {
-        match input.read(&mut key) {
-            Ok(0) => Ok(None),
-            Ok(_) => Ok(key.first().copied()),
-            Err(err) => Err(refused(format!("cannot read the secret: {err}"))),
-        }
-    };
-    let cancelled = || refused("cancelled: nothing was stored");
-    loop {
-        let Some(byte) = next(input)? else {
-            break;
-        };
-        match byte {
-            b'\r' | b'\n' => break,
-            CTRL_C => return Err(cancelled()),
-            CTRL_D if bytes.is_empty() => return Err(cancelled()),
-            CTRL_D => break,
-            BACKSPACE | DELETE => {
-                if bytes.pop().is_some() {
-                    let _ = shown.write_all(b"\x08 \x08");
-                }
-            }
-            CTRL_U => {
-                for _ in 0..bytes.len() {
-                    let _ = shown.write_all(b"\x08 \x08");
-                }
-                bytes.clear();
-            }
-            ESCAPE => {
-                // CSI (`ESC [`) or SS3 (`ESC O`), up to its final byte.
-                if matches!(next(input)?, Some(b'[' | b'O')) {
-                    while let Some(part) = next(input)? {
-                        if (0x40..=0x7e).contains(&part) {
-                            break;
-                        }
-                    }
-                }
-            }
-            control if control < 0x20 => {}
-            character => {
-                if bytes.len() < room {
-                    bytes.push(character);
-                }
-                let _ = shown.write_all(b"*");
-            }
-        }
-        let _ = shown.flush();
-    }
-    Ok(bytes)
+    hidden_input::line(input, shown, room, Mark::Each)
+        .map_err(|err| refused(format!("cannot read the secret: {err}")))?
+        .ok_or_else(|| refused("cancelled: nothing was stored"))
 }
 
 /// A secret from a pipe, `input`: all of it, its trailing line breaks

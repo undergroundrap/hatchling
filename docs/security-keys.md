@@ -24,7 +24,7 @@ Any other key is untested, not unsupported. Try it: setup changes nothing until 
 
 ## Set it up
 
-In a terminal you opened yourself (your key's PIN is typed there, and goes only to the key):
+In a terminal you opened yourself (your key's PIN is typed there, and goes only to the key; it isn't shown, only a note that something was typed, so you can tell a paste arrived):
 
 ```bash
 sudo hatchling-broker vault-keyring setup
