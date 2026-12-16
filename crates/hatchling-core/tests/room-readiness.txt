@@ -1,0 +1,1 @@
+ready start stop piece page search write edit take list

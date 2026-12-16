@@ -11,7 +11,15 @@ if [ "${HATCHLING_ROOT_PASS:-}" = 1 ]; then
     exec bash scripts/root-pass.sh
 fi
 
-for tool in cargo-nextest cargo-deny; do
+# The Room image proof (#1212): CI's "reproducible room image and kernel
+# proof" job. It needs sudo, the network and the image's build tools, and
+# says which one is missing; see scripts/room-image-proof.sh.
+if [ "${HATCHLING_ROOM_IMAGE:-}" = 1 ]; then
+    echo "==> the Room image proof"
+    exec bash scripts/room-image-proof.sh
+fi
+
+for tool in cargo-nextest cargo-deny python3; do
     if ! command -v "$tool" >/dev/null 2>&1; then
         echo "error: $tool is not installed: see CONTRIBUTING.md, Setting up."
         exit 1
@@ -39,6 +47,11 @@ cargo nextest run --workspace --locked
 echo "==> cargo test --doc"
 # nextest doesn't run doc tests.
 cargo test --workspace --locked --doc
+
+echo "==> the Room image probe's readiness check"
+# The probe runs only where a Room image is built, so what it accepts from
+# a supervisor is held here to what this build's supervisor says (#1211).
+python3 scripts/test_room_image_startup.py
 
 echo "==> hatchling-dev seed-check"
 # Binary-only audit: pins Python<->Rust hash-scheme equivalence on a

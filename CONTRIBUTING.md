@@ -106,7 +106,38 @@ so, and the pass lists each one at the end with its reason.
 
 On WSL2, run it in a distribution you keep for testing, not the one you
 work in: it adds system users and runs tests as root. Its kernel needs
-no AppArmor change.
+no AppArmor change. WSL2's distributions share one kernel, so stop any
+Hatchling that runs in another one first: the room disk's tests and the
+Room image proof below open and close devices it can see.
+
+### The Room image proof
+
+CI's "reproducible room image and kernel proof" job builds the Room's
+system image twice and proves it (`scripts/room-image-proof.sh`):
+- the two builds are the same bytes;
+- the image mounts, its supervisor starts and says it's ready, and a
+  changed image is refused;
+- an installer publishes it offline;
+- its programs do everyday work under the Room's syscall profile.
+
+Nothing in the gate builds that image, so run the proof, and the root
+pass, before you push a change to any of these:
+- the Room's supervisor (`crates/hatchling-room`), or what it says to the
+  broker (`crates/hatchling-core/src/room.rs`);
+- how a Room is started or admitted (`room_launch.rs`), or what it mounts;
+- its image (`scripts/room-image*`), or its syscall profile.
+
+```bash
+sudo apt-get install mmdebstrap debian-archive-keyring squashfs-tools cryptsetup-bin binutils
+HATCHLING_ROOM_IMAGE=1 bash scripts/check.sh
+```
+
+It names whatever it needs and can't find before it starts. It uses `sudo`
+and the network, and several GB under `/var/tmp` until it ends. Both
+builds are made on your machine, so a difference only another machine
+would make still shows in CI alone. The image's tools are the versions
+Ubuntu 26.04 has; with others the bytes can differ from CI's, but the two
+builds still have to match each other.
 
 ## Backend (Rust)
 
