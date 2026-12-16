@@ -240,6 +240,16 @@ mod tests {
         values.iter().map(|&value| value.to_owned()).collect()
     }
 
+    /// What can't be done to a tree is said, whichever it is.
+    #[test]
+    fn an_operation_that_cant_be_done_is_an_error() {
+        let dir = crate::api_auth::tests::scratch("tree-op-missing");
+        let missing = dir.0.join("missing");
+        for op in [TreeOp::Give, TreeOp::Reclaim, TreeOp::Empty] {
+            assert!(op.apply(&missing).is_err(), "{op:?}");
+        }
+    }
+
     #[test]
     fn the_helper_takes_an_operation_and_absolute_directories() {
         assert_eq!(

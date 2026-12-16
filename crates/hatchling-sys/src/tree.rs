@@ -51,6 +51,15 @@ const DIR_FLAGS: OFlags = OFlags::RDONLY
 /// target), with no permission needed on it.
 const PATH_FLAGS: OFlags = OFlags::PATH.union(OFlags::NOFOLLOW).union(OFlags::CLOEXEC);
 
+/// [`PATH_FLAGS`], for what must be a directory.
+const PATH_DIR_FLAGS: OFlags = PATH_FLAGS.union(OFlags::DIRECTORY);
+
+/// How a path beneath a base is resolved: never out of it, nor through a
+/// link.
+const BENEATH: ResolveFlags = ResolveFlags::BENEATH
+    .union(ResolveFlags::NO_SYMLINKS)
+    .union(ResolveFlags::NO_MAGICLINKS);
+
 /// A directory's identity: its device and inode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DirId {
@@ -278,8 +287,8 @@ pub fn remove_dir_tree_of(path: &Path, owner: u32) -> Result<Removed, Error> {
 /// [`Error::Removal`] if `path` isn't a directory itself, or isn't one of
 /// `owners`'.
 pub fn empty_tree(path: &Path, owners: &[u32]) -> Result<Removed, Error> {
-    let top = rustix::fs::open(path, PATH_FLAGS | OFlags::DIRECTORY, Mode::empty())
-        .map_err(failed("open the tree"))?;
+    let top =
+        rustix::fs::open(path, PATH_DIR_FLAGS, Mode::empty()).map_err(failed("open the tree"))?;
     empty_open_tree(&top, owners)
 }
 
@@ -291,16 +300,10 @@ pub fn empty_tree(path: &Path, owners: &[u32]) -> Result<Removed, Error> {
 /// As [`empty_tree`], and [`Error::Removal`] if `base` can't be opened, or
 /// `rel` isn't a directory beneath it reached without a link.
 pub fn empty_tree_beneath(base: &Path, rel: &Path, owners: &[u32]) -> Result<Removed, Error> {
-    let base = rustix::fs::open(base, PATH_FLAGS | OFlags::DIRECTORY, Mode::empty())
-        .map_err(failed("open the base"))?;
-    let top = rustix::fs::openat2(
-        &base,
-        rel,
-        PATH_FLAGS | OFlags::DIRECTORY,
-        Mode::empty(),
-        ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS,
-    )
-    .map_err(failed("open the tree beneath its base"))?;
+    let base =
+        rustix::fs::open(base, PATH_DIR_FLAGS, Mode::empty()).map_err(failed("open the base"))?;
+    let top = rustix::fs::openat2(&base, rel, PATH_DIR_FLAGS, Mode::empty(), BENEATH)
+        .map_err(failed("open the tree beneath its base"))?;
     empty_open_tree(&top, owners)
 }
 
@@ -313,7 +316,7 @@ fn empty_open_tree(root: &OwnedFd, owners: &[u32]) -> Result<Removed, Error> {
             source: io::Error::new(io::ErrorKind::PermissionDenied, "it isn't those users'"),
         });
     }
-    let parent = rustix::fs::openat(root, c"..", PATH_FLAGS | OFlags::DIRECTORY, Mode::empty())
+    let parent = rustix::fs::openat(root, c"..", PATH_DIR_FLAGS, Mode::empty())
         .map_err(failed("open the tree's parent"))?;
     let base = look(&parent, c"").map_err(failed("look at the tree's parent"))?;
     let top = passable(root, found).map_err(failed("open the tree"))?;
@@ -393,8 +396,7 @@ impl Lift<'_> {
         {
             return false;
         }
-        let flags = PATH_FLAGS | OFlags::DIRECTORY;
-        let Ok(found) = rustix::fs::openat(dir, name, flags, Mode::empty()) else {
+        let Ok(found) = rustix::fs::openat(dir, name, PATH_DIR_FLAGS, Mode::empty()) else {
             return false;
         };
         if look(&found, c"").map(|opened| opened.id) != Ok(seen.id) {
@@ -507,23 +509,17 @@ pub fn chown_tree(path: &Path, uid: u32, gid: u32) -> Result<u64, Error> {
 /// As [`chown_tree`], and [`Error::Ownership`] if `base` can't be opened,
 /// or `rel` isn't a directory beneath it reached without a link.
 pub fn chown_tree_beneath(base: &Path, rel: &Path, uid: u32, gid: u32) -> Result<u64, Error> {
-    let base = rustix::fs::open(base, PATH_FLAGS | OFlags::DIRECTORY, Mode::empty())
-        .map_err(changing("open the base"))?;
-    let root = rustix::fs::openat2(
-        &base,
-        rel,
-        PATH_FLAGS | OFlags::DIRECTORY,
-        Mode::empty(),
-        ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS,
-    )
-    .map_err(changing("open the tree beneath its base"))?;
+    let base =
+        rustix::fs::open(base, PATH_DIR_FLAGS, Mode::empty()).map_err(changing("open the base"))?;
+    let root = rustix::fs::openat2(&base, rel, PATH_DIR_FLAGS, Mode::empty(), BENEATH)
+        .map_err(changing("open the tree beneath its base"))?;
     chown_open_tree(&root, uid, gid, Budget::of(MAX_CHOWN_ENTRIES))
 }
 
 /// [`chown_tree`], changing at most `budget`'s entries.
 fn chown_tree_within(path: &Path, uid: u32, gid: u32, budget: Budget) -> Result<u64, Error> {
-    let root = rustix::fs::open(path, PATH_FLAGS | OFlags::DIRECTORY, Mode::empty())
-        .map_err(changing("open the tree"))?;
+    let root =
+        rustix::fs::open(path, PATH_DIR_FLAGS, Mode::empty()).map_err(changing("open the tree"))?;
     chown_open_tree(&root, uid, gid, budget)
 }
 
@@ -547,7 +543,7 @@ fn chown_open_tree(root: &OwnedFd, uid: u32, gid: u32, mut budget: Budget) -> Re
 ///
 /// [`Error::Ownership`] if the parent can't be looked at.
 fn start_above(root: &OwnedFd, top: Look) -> Result<Vec<DirId>, Error> {
-    let parent = rustix::fs::openat(root, c"..", PATH_FLAGS | OFlags::DIRECTORY, Mode::empty())
+    let parent = rustix::fs::openat(root, c"..", PATH_DIR_FLAGS, Mode::empty())
         .map_err(changing("open the tree's parent"))?;
     let base = look(&parent, c"").map_err(changing("look at the tree's parent"))?;
     Ok(vec![base.id, top.id])
@@ -659,13 +655,8 @@ fn chown_entries(
         if above.len() > MAX_DEPTH {
             return Err(refused("change the tree", "it is too deep"));
         }
-        let sub = rustix::fs::openat(
-            dir,
-            name.as_c_str(),
-            PATH_FLAGS | OFlags::DIRECTORY,
-            Mode::empty(),
-        )
-        .map_err(changing("open a directory"))?;
+        let sub = rustix::fs::openat(dir, name.as_c_str(), PATH_DIR_FLAGS, Mode::empty())
+            .map_err(changing("open a directory"))?;
         if look(&sub, c"").map(|opened| opened.id) != Ok(seen.id) {
             return Err(refused(
                 "change the tree",
@@ -769,12 +760,7 @@ mod tests {
         }
         assert!(chown_tree_beneath(&base.join("absent"), Path::new("run"), uid, gid).is_err());
         // What was opened is what is changed, wherever its path now leads.
-        let opened = rustix::fs::open(
-            base.join("run"),
-            PATH_FLAGS | OFlags::DIRECTORY,
-            Mode::empty(),
-        )
-        .unwrap();
+        let opened = rustix::fs::open(base.join("run"), PATH_DIR_FLAGS, Mode::empty()).unwrap();
         std::fs::rename(base.join("run"), base.join("moved")).unwrap();
         assert_eq!(
             chown_open_tree(&opened, uid, gid, Budget::of(MAX_CHOWN_ENTRIES)).unwrap(),
@@ -1075,9 +1061,7 @@ mod tests {
             at = rustix::fs::openat(&at, c"d", DIR_FLAGS, Mode::empty()).unwrap();
         }
         drop(at);
-        for file in 0..=LIFT_NAMES * 2 {
-            std::fs::write(tree.join(format!("f{file}")), b"").unwrap();
-        }
+        std::fs::write(tree.join("file"), b"").unwrap();
         std::fs::set_permissions(&tree, std::fs::Permissions::from_mode(0o500)).unwrap();
         let me = crate::euid();
         symlink(&tree, root.join("to-tree")).unwrap();
@@ -1085,11 +1069,24 @@ mod tests {
             let beneath = empty_tree_beneath(&root, Path::new(refused), &[me]);
             assert!(beneath.is_err(), "{refused}");
         }
-        assert!(tree.join("f0").exists());
+        assert!(tree.join("file").exists());
         let emptied = empty_tree_beneath(&root, Path::new("tree"), &[me]).unwrap();
         assert_eq!(emptied, Removed::Whole);
         assert_eq!(std::fs::read_dir(&tree).unwrap().count(), 0);
         assert!(intact(&outside));
+    }
+
+    /// More names than are held at a time all go, in the one pass a tree
+    /// that isn't deep gets.
+    #[test]
+    fn a_tree_of_many_names_is_emptied_whole() {
+        let dir = scratch("emptied-wide");
+        let root = dir.0.join("root");
+        for file in 0..=LIFT_NAMES * 2 {
+            std::fs::write(root.join(format!("f{file}")), b"").unwrap();
+        }
+        assert_eq!(empty_tree(&root, &[crate::euid()]).unwrap(), Removed::Whole);
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
     }
 
     /// A tree of no named owner's is refused whole, and a link to one is
@@ -1160,6 +1157,21 @@ mod tests {
                 }
                 if !intact(&outside) || tree.join("file").exists() {
                     exit_child(3);
+                }
+                // Emptied, all but the mount goes, however many names.
+                for file in 0..=LIFT_NAMES {
+                    if std::fs::write(tree.join(format!("f{file}")), b"").is_err() {
+                        exit_child(99);
+                    }
+                }
+                if !matches!(empty_tree(&tree, &[crate::euid()]), Ok(Removed::Partly)) {
+                    exit_child(5);
+                }
+                if !intact(&outside)
+                    || !bound.join("inner").exists()
+                    || !std::fs::read_dir(&tree).is_ok_and(|left| left.count() == 1)
+                {
+                    exit_child(6);
                 }
                 let top = root.join("mounted");
                 if std::fs::create_dir(&top).is_err() || bind(&outside, &top) != 0 {

@@ -733,9 +733,11 @@ fn a_nested_work_tree_leaves_nothing_behind() -> Result<(), String> {
     if !guard_cell_available()? {
         return Ok(());
     }
-    nested_runs_leave_nothing("a_nested_work_tree_leaves_nothing_behind", |deployment| {
-        deployment.skills("20")
-    })
+    nested_runs_leave_nothing(
+        "a_nested_work_tree_leaves_nothing_behind",
+        "harness-nested-own",
+        |deployment| deployment.skills("20"),
+    )
 }
 
 /// The same on the owner's subordinate ids, where what the cell made isn't
@@ -748,15 +750,18 @@ fn a_nested_work_tree_on_subordinate_ids_leaves_nothing_behind() -> Result<(), S
     }
     nested_runs_leave_nothing(
         "a_nested_work_tree_on_subordinate_ids_leaves_nothing_behind",
+        "harness-nested-sub",
         |deployment| deployment.skills_on_subordinate_ids("20"),
     )
 }
 
 /// Runs harnesses that nest to each of several depths, on the `skills` of
 /// a deployment, and checks their temp directory after. Each run is in a
-/// process of its own, the test `test` again, with a temp dir of its own.
+/// process of its own, the test `test` again, with a temp dir of its own,
+/// named `tmp`: tests side by side in one process don't share one.
 fn nested_runs_leave_nothing(
     test: &str,
+    tmp: &str,
     skills: impl Fn(&Deployment) -> Result<Skills, String>,
 ) -> Result<(), String> {
     if let Ok(levels) = std::env::var(NESTS) {
@@ -773,7 +778,7 @@ fn nested_runs_leave_nothing(
     }
     let mut left = Vec::new();
     for levels in ["63", "70", "200"] {
-        let tmp = test_dir("harness-nested-tmp");
+        let tmp = test_dir(tmp);
         let _ = std::fs::remove_dir_all(&*tmp);
         std::fs::create_dir_all(&*tmp).map_err(|e| e.to_string())?;
         let output =

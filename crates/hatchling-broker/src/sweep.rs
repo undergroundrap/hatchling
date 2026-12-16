@@ -994,4 +994,17 @@ mod tests {
             assert_eq!(super::kept(&config, None), state);
         }
     }
+
+    /// The user a swept harness's cell wrote as is the one its cells run
+    /// as now, with this program's own tree helper to act as it.
+    #[test]
+    fn a_swept_harness_is_removed_as_its_cells_user() {
+        let Ok(cell) = CellConfig::skill("harness") else {
+            assert!(harness_user().is_none(), "no cell can run here");
+            return;
+        };
+        let user = harness_user().unwrap();
+        assert_eq!(user.identity.principal, cell.identity().principal);
+        assert_eq!(user.program, std::env::current_exe().unwrap());
+    }
 }
