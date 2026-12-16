@@ -959,6 +959,91 @@ test('an answer that ran out of steps offers to keep what was asked; the owner\'
     assert.equal(messages()[2].selected, 'Keep for later');
     assert.deepEqual(adapter.getSnapshot().ideas.map(idea => [idea.id, idea.title]), [['idea-k', 'Pick up where a chat stopped']]);
 });
+test('the last answer, when it ran out of steps, offers to keep going first; one press sends one message', async () => {
+    const { transport, adapter } = connected();
+    const goings = () => transport.sent.filter(frame => frame.type === 'action' && frame.action.action === 'keep_going');
+    const said = (seq, id, author, extra = {}) => sampleEvent(seq, seq, { kind: 'chat_message', chat_id: 'local', message_id: id, author, text: id, ...extra });
+    const offers = () => adapter.getSnapshot().messages.filter(item => item.kind === 'choice').map(item => [item.id, item.options, item.selected]);
+    const press = (id, option = 'Keep going') => adapter.execute({ type: 'message.choose', id, option });
+    const reply = result => answer(transport, goings().at(-1).request_id, result);
+    const stopped = { run: 'run-a', out_of_steps: true };
+    replay(transport, [
+        said(1, 'm-1', 'user'),
+        said(2, 'm-2', 'agent', stopped),
+        // Hatchling's own word after it doesn't end the offer.
+        said(3, 'm-3', 'system'),
+    ]);
+    assert.deepEqual(offers(), [['m-2:going', ['Keep going'], null], ['m-2:keep', ['Keep for later'], null]], 'keep going comes first');
+    assert.deepEqual(adapter.getSnapshot().messages.filter(item => item.kind === 'choice').map(item => item.text), [
+        'The agent stopped before it finished. Have it carry on from where it stopped?',
+        'Or keep what you asked for later, on your Ideas page?',
+    ]);
+    // What isn't the offer asks nothing.
+    for (const [id, option] of [['m-2:going', 'Something else'], ['m-1:going', 'Keep going'], ['m-3:going', 'Keep going'], ['m-2', 'Keep going'], ['m-2:keep', 'Keep going']])
+        assert.match((await press(id, option)).message, /cannot do this from the app yet/, id);
+    assert.equal(goings().length, 0);
+    // Not taken, for each reason: it's said, and the offer stands.
+    for (const [reason, words] of [['not_connected', /not connected/], ['bad_request', /no such conversation/], ['unavailable', /right now/], ['not_granted', /may not/]]) {
+        const pressed = press('m-2:going');
+        reply({ result: 'refused', reason });
+        const told = await pressed;
+        assert.equal(told.ok, false);
+        assert.match(told.message, words);
+        assert.deepEqual(offers()[0], ['m-2:going', ['Keep going'], null], reason);
+    }
+    let pressed = press('m-2:going');
+    reply({ result: 'run_stopped', chat_id: 'local' });
+    assert.match((await pressed).message, /something else/);
+    // Pressed twice, it's sent once, and shows the choice made at once.
+    const before = goings().length;
+    pressed = press('m-2:going');
+    assert.deepEqual(offers()[0], ['m-2:going', ['Keep going'], 'Keep going']);
+    assert.equal((await press('m-2:going')).ok, false);
+    assert.equal(goings().length, before + 1);
+    assert.deepEqual(goings().at(-1).action, { action: 'keep_going', chat_id: 'local' });
+    reply({ result: 'message_accepted', message_id: 'm-4' });
+    assert.deepEqual(await pressed, { ok: true, message: 'Asked the agent to keep going.' });
+    // The choice stays shown where it was made; only the new last answer offers it.
+    transport.deliver(said(4, 'm-4', 'user'));
+    transport.deliver(said(5, 'm-5', 'agent', { run: 'run-b', out_of_steps: true }));
+    assert.deepEqual(offers(), [
+        ['m-2:going', ['Keep going'], 'Keep going'], ['m-2:keep', ['Keep for later'], null],
+        ['m-5:going', ['Keep going'], null], ['m-5:keep', ['Keep for later'], null],
+    ]);
+    // The owner says something else instead: that answer is past.
+    transport.deliver(said(6, 'm-6', 'user'));
+    assert.deepEqual(offers().at(-1), ['m-5:keep', ['Keep for later'], null]);
+    assert.equal(adapter.getSnapshot().messages.find(item => item.id === 'm-5:keep').text, 'The agent stopped before it finished. Keep what you asked for later, on your Ideas page?');
+    assert.match((await press('m-5:going')).message, /cannot do this from the app yet/);
+});
+test('an offer to keep going ends when there is nothing to carry on from, and stays taken when the answer is lost', async () => {
+    const started = () => {
+        const { transport, adapter } = connected();
+        replay(transport, [sampleEvent(1, 1, { kind: 'chat_message', chat_id: 'local', message_id: 'm-1', author: 'agent', text: 'This far.', run: 'run-a', out_of_steps: true })]);
+        const going = () => adapter.getSnapshot().messages.find(item => item.id === 'm-1:going');
+        return { transport, adapter, going, press: () => adapter.execute({ type: 'message.choose', id: 'm-1:going', option: 'Keep going' }) };
+    };
+    const asked = started();
+    const pressed = asked.press();
+    answer(asked.transport, asked.transport.last().request_id, { result: 'nothing_to_continue', chat_id: 'local' });
+    assert.deepEqual(await pressed, { ok: false, message: 'There’s nothing to carry on from now. Say what you want next.' });
+    assert.equal(asked.going(), undefined);
+    const fresh = started();
+    const starting = fresh.adapter.conversations.start('main');
+    await flush();
+    answer(fresh.transport, fresh.transport.sent.filter(frame => frame.action?.action === 'new_conversation').at(-1).request_id, { result: 'conversation_started', chat_id: 'local' });
+    await starting;
+    assert.equal(fresh.going(), undefined, 'a new conversation carries on from nothing');
+    const lost = started();
+    const unanswered = lost.press();
+    lost.transport.drop();
+    assert.equal((await unanswered).ok, false);
+    assert.equal(lost.going().selected, 'Keep going', 'it may have been sent');
+    const offline = started();
+    offline.transport.drop();
+    assert.equal((await offline.press()).ok, false);
+    assert.equal(offline.going().selected, null, 'nothing was sent');
+});
 test('Hatchling\'s notice of a memory it kept automatically offers to forget it, by the id the broker gave; the owner\'s press forgets it', async () => {
     const { transport, adapter } = connected();
     const forgets = () => transport.sent.filter(frame => frame.type === 'action' && frame.action.action === 'manage_memory' && frame.action.op.op === 'forget');
