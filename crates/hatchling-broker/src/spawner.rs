@@ -5298,6 +5298,7 @@ sleep 30 </dev/null >/dev/null 2>&1 &
             .unwrap();
         let process = SpawnedProcess::watching(ours, 7).unwrap();
         assert_eq!(process.outcome().unwrap(), None);
+        assert!(!process.has_ended().unwrap(), "it runs");
         assert_eq!(
             process.ended_within(Duration::from_millis(10)).unwrap(),
             None
@@ -5306,11 +5307,13 @@ sleep 30 </dev/null >/dev/null 2>&1 &
         let exit = process.ended_within(Duration::from_secs(10)).unwrap();
         assert_eq!(exit.map(|exit| exit.code), Some(3));
         assert_eq!(process.try_wait().unwrap().map(|exit| exit.code), Some(3));
+        assert!(process.has_ended().unwrap(), "and is known to have ended");
         let (ours, theirs) = UnixStream::pair().unwrap();
         let gone_first = SpawnedProcess::watching(ours, 8).unwrap();
         drop(theirs);
         assert!(gone_first.ended_within(Duration::from_secs(10)).is_err());
         assert!(gone_first.outcome().is_err());
+        assert!(gone_first.has_ended().is_err(), "not known either way");
         assert!(wait_error("why").to_string().contains("why"));
         // A wait past its deadline asks the spawner for a kill.
         let (ours, theirs) = UnixStream::pair().unwrap();

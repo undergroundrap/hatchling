@@ -608,10 +608,10 @@ impl<R: Run> Dispatcher<R> {
         // Paused, no fire, settled claim or hook starts a run (WO-070): the
         // owner's resume moves each schedule on from then.
         if services.paused == Pause::On {
-            if !finished.is_empty() {
+            for source in &finished {
                 tracing::info!(
-                    runs = finished.len(),
-                    "runs ended while paused: no hook on their ending starts, then or later"
+                    ?source,
+                    "a run ended while paused: no hook on its ending starts, then or later"
                 );
             }
             self.settle_paused(services, &mut report);

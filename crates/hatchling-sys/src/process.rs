@@ -234,6 +234,12 @@ const REAP_GRACE: Duration = Duration::from_secs(5);
 /// unkillable child, and it never blocks unboundedly.
 const DROP_REAP_GRACE: Duration = Duration::from_secs(1);
 
+/// How [`Child::has_exited`] asks: at once, and leaving the child's status
+/// for whoever waits on it.
+const EXITED_LEFT_TO_REAP: WaitidOptions = WaitidOptions::EXITED
+    .union(WaitidOptions::NOHANG)
+    .union(WaitidOptions::NOWAIT);
+
 impl Child {
     /// Whether this handle has already reaped its child.
     pub(crate) fn is_reaped(&self) -> bool {
@@ -407,10 +413,7 @@ impl Child {
     /// Returns [`Error::Process`] if `waitid` fails.
     pub fn has_exited(&self) -> Result<bool, Error> {
         loop {
-            match rustix::process::waitid(
-                WaitId::PidFd(self.pidfd.as_fd()),
-                WaitidOptions::EXITED | WaitidOptions::NOHANG | WaitidOptions::NOWAIT,
-            ) {
+            match rustix::process::waitid(WaitId::PidFd(self.pidfd.as_fd()), EXITED_LEFT_TO_REAP) {
                 Ok(status) => return Ok(status.is_some()),
                 Err(rustix::io::Errno::CHILD) => return Ok(true),
                 Err(rustix::io::Errno::INTR) => {}
