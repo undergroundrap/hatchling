@@ -611,7 +611,8 @@ mod tests {
         }
         assert!(is_run(&run("b2")));
         let token = hex("b2", HARNESS_RANDOM_LEN);
-        assert!(is_harness(&format!("hatchling-harness-{token}")));
+        let named = format!("hatchling-harness-{token}");
+        assert!(is_harness(&named));
         for name in [
             format!("hatchling-harness-{token}0"),
             format!("hatchling-harness-{}", token.to_ascii_uppercase()),
@@ -670,9 +671,8 @@ mod tests {
         );
         drop(at_work);
         assert_eq!(leftovers(&tmp, None).len(), 2, "its run ended, it is one");
-        for gone in [left, working] {
-            std::fs::remove_dir(gone).unwrap();
-        }
+        std::fs::remove_dir(left).unwrap();
+        std::fs::remove_dir(working).unwrap();
         for pid in [dead, live, own] {
             std::fs::create_dir(tmp.join(staging(pid, "a1"))).unwrap();
         }
