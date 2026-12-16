@@ -1,7 +1,8 @@
 //! The broker's audit trails, kept within a bound.
 //!
 //! The activity log and the vault's access log are appended a line at a
-//! time, and kept for whoever looks into what happened, so they aren't
+//! time (a line of the access log that counts is written over in place,
+//! [`rewrite`]), and kept for whoever looks into what happened, so they aren't
 //! cut to their newest lines. Once a log would pass [`MAX_BYTES`], what it
 //! holds moves to its older copy ([`older`]), replacing the copy before,
 //! and the log starts again. Between them they keep at least the newest

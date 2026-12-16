@@ -134,6 +134,17 @@ impl Access {
     fn latest(&self) -> u64 {
         self.last.unwrap_or(self.at)
     }
+
+    /// When the last access of the names it gives is known to have been.
+    /// Where nothing was given, the others on its line may have asked for
+    /// other names.
+    fn of_its_names(&self) -> u64 {
+        if self.outcome == Outcome::Allowed {
+            self.latest()
+        } else {
+            self.at
+        }
+    }
 }
 
 /// How many accesses of one kind in an hour have a line each. The rest of
@@ -402,6 +413,10 @@ pub fn read_log(root: &Path) -> Result<(Vec<Access>, usize), Error> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(error) => return Err(unread(&older, error)),
     };
+    // Its last line was cut short: what the log begins with isn't its rest.
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
     if let Some(mut log) = log {
         std::io::Read::read_to_string(&mut log, &mut text).map_err(|error| unread(&path, error))?;
     }
@@ -481,7 +496,7 @@ fn last_access(accesses: &[Access]) -> BTreeMap<&str, &Access> {
     for access in accesses {
         for name in &access.names {
             let known = last.entry(name.as_str()).or_insert(access);
-            if known.latest() <= access.latest() {
+            if known.of_its_names() <= access.of_its_names() {
                 *known = access;
             }
         }
@@ -521,7 +536,12 @@ fn describe(access: &Access) -> String {
         if more > 0 {
             let _ = write!(
                 said,
-                ", and {more} more like it up to {}",
+                ", and {more} more like it{} up to {}",
+                if access.outcome == Outcome::Allowed {
+                    ""
+                } else {
+                    ", whatever the name,"
+                },
                 when(access.latest())
             );
         }
@@ -584,13 +604,16 @@ pub fn report(config: &Config) -> Result<String, Error> {
     Ok(lines.join("\n"))
 }
 
-/// The last `count` accesses, oldest first.
+/// The last `count` lines, the least recent first: one that stands for many
+/// accesses is as recent as the last of them.
 ///
 /// # Errors
 ///
 /// As [`read_log`].
 pub fn recent(config: &Config, count: usize) -> Result<String, Error> {
-    let (accesses, unreadable) = read_log(&config.vault.root)?;
+    let (mut accesses, unreadable) = read_log(&config.vault.root)?;
+    // A line that stands for many is as recent as the last of them.
+    accesses.sort_by_key(Access::latest);
     let skip = accesses.len().saturating_sub(count);
     let mut lines: Vec<String> = accesses
         .iter()
@@ -879,7 +902,9 @@ mod tests {
         assert_eq!((shared.at, shared.latest()), (10 + 64, 6000));
         let said = describe(shared);
         assert!(
-            said.ends_with("store denied, and 935 more like it up to 1970-01-01T01:40:00Z"),
+            said.ends_with(
+                "store denied, and 935 more like it, whatever the name, up to 1970-01-01T01:40:00Z"
+            ),
             "{said}"
         );
         assert_eq!(lines.last().unwrap().alike, None, "another's has its own");
@@ -973,6 +998,56 @@ mod tests {
             std::fs::rename(&aside, &path).unwrap();
             assert_eq!(stands_for(&read_log(&dir.0).unwrap().0), counted);
         }
+    }
+
+    /// A line cut short before the log moved is lost alone: the first line
+    /// after it reads.
+    #[test]
+    fn a_line_cut_short_before_the_log_moved_is_lost_alone() {
+        let dir = scratch("access-torn-moved");
+        let path = dir.0.join(ACCESS_LOG);
+        std::fs::write(crate::audit_log::older(&path), "{\"at\":1,\"cal").unwrap();
+        let lately = Mutex::new(Lately::default());
+        write_counting(&dir.0, &refused("cell-a", "n", 5), &lately, Instant::now()).unwrap();
+        let (lines, unreadable) = read_log(&dir.0).unwrap();
+        assert_eq!((lines.len(), unreadable), (1, 1));
+    }
+
+    /// Two processes counting the same kind in one log each keep their own
+    /// line, and neither writes over the other's.
+    #[test]
+    fn two_that_count_in_one_log_keep_their_own_lines() {
+        let dir = scratch("access-two");
+        let now = Instant::now();
+        let both = [Mutex::new(Lately::default()), Mutex::new(Lately::default())];
+        for _ in 0..100 {
+            for lately in &both {
+                write_counting(&dir.0, &refused("cell-a", "n", 1), lately, now).unwrap();
+            }
+        }
+        let (lines, unreadable) = read_log(&dir.0).unwrap();
+        assert_eq!((lines.len(), unreadable), (2 * 65, 0));
+        assert_eq!(stands_for(&lines), 200);
+    }
+
+    /// The last lines are the last by when, so a line still counting is
+    /// among them however many began after it.
+    #[test]
+    fn a_line_still_counting_is_among_the_last() {
+        let dir = scratch("access-recent");
+        let mut config = crate::api_auth::tests::owner_config(None);
+        config.vault.root.clone_from(&dir.0);
+        let lately = Mutex::new(Lately::default());
+        let write = |cell: &str, at| {
+            write_counting(&dir.0, &refused(cell, "n", at), &lately, Instant::now()).unwrap();
+        };
+        for at in 1..=65 {
+            write("cell-a", at);
+        }
+        write("cell-b", 100);
+        write("cell-a", 200);
+        let last = recent(&config, 1).unwrap();
+        assert!(last.contains("cell-a") && last.contains("1 more"), "{last}");
     }
 
     /// Once the log has moved, with the line that counted in its older copy,
@@ -1261,8 +1336,17 @@ mod tests {
             at: 7,
             ..access("a", Outcome::Denied)
         };
-        let both = [shared, older];
+        assert!(describe(&shared).contains(", and 2 more like it up to "));
+        let both = [shared.clone(), older.clone()];
         assert_eq!(last_access(&both).get("a").map(|line| line.at), Some(5));
+        // Refused, the others may have asked for any name: they don't say
+        // when this one was last asked for.
+        let refused = Access {
+            outcome: Outcome::Denied,
+            ..shared
+        };
+        let both = [older, refused];
+        assert_eq!(last_access(&both).get("a").map(|line| line.at), Some(7));
         assert!(describe(&accesses[1]).ends_with("read not found"));
         assert!(describe(&accesses[2]).ends_with("read failed"));
         let by_authority = Access {
