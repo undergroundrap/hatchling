@@ -2075,7 +2075,9 @@ pub(crate) mod tests {
         });
         assert_eq!(store.keep_waiting(&hub), Ok(true));
         let activity = config.scheduler.activity_log();
+        assert!(!stopped_now(), "no stop has been read yet");
         let first = at_start(&store, &config);
+        assert!(stopped_now(), "the stop just read ended that run");
         assert_eq!(first, &Resumed::Kept(kept));
         assert_eq!(
             interrupted_at_start().map(|interrupted| interrupted.said.as_str()),

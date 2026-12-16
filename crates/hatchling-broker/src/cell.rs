@@ -2925,6 +2925,7 @@ mod run_cell_tests {
                 ("HATCHLING_RUN_MISSED", String::from("0")),
                 ("HATCHLING_RUN_DUE", String::from("1790000000")),
                 ("HATCHLING_RUN_DEPTH", String::from("0")),
+                ("HATCHLING_RUN_TASK", String::from("check the build")),
                 ("HATCHLING_MODEL_MAX_STEPS", String::from("4")),
                 ("HATCHLING_RUN_SUBAGENT", String::from("1")),
             ]
