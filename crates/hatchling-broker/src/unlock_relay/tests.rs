@@ -620,3 +620,43 @@ fn a_refused_peer_never_reaches_the_unlock() {
     assert!(heard.is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `unlock` asks in its own terminal, and answers the keeper with what was
+/// typed there; a try that was stopped is said in plain words. A process of
+/// its own asks, since it's that process's stdin that's read.
+#[test]
+fn what_the_keeper_asks_is_answered_from_this_terminal() {
+    const ASKED: &str = "HATCHLING_TEST_UNLOCK_ASKED";
+    if let Some(secret) = std::env::var_os(ASKED) {
+        let answer = terminal_answer("Your code?", secret == "secret");
+        let said = answer.map_or_else(|refused| refused, |typed| typed.as_str().to_owned());
+        let mut out = std::io::stdout();
+        writeln!(out, "answered: {said}").unwrap();
+        return;
+    }
+    for (secret, typed, answered) in [
+        ("shown", &b"482913\n"[..], "answered: 482913"),
+        ("secret", b"correct horse\n", "answered: correct horse"),
+        ("shown", b"\xff\n", "stream did not contain valid UTF-8"),
+    ] {
+        let mut asking = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "unlock_relay::tests::what_the_keeper_asks_is_answered_from_this_terminal",
+                "--exact",
+                "--nocapture",
+            ])
+            .env(ASKED, secret)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        // Dropped once written: past the answer there's nothing to wait for.
+        asking.stdin.take().unwrap().write_all(typed).unwrap();
+        let output = asking.wait_with_output().unwrap();
+        let said = String::from_utf8(output.stdout).unwrap();
+        assert!(said.contains(answered), "{typed:?}: {said}");
+        let asked = String::from_utf8(output.stderr).unwrap();
+        assert!(asked.contains("Your code?"), "{asked}");
+    }
+}
