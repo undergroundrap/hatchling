@@ -163,9 +163,10 @@ fn forward_waiting(
     )
 }
 
-/// [`connect`], tried again for up to `wait` while no pinned address takes
-/// the connection: a local model's server that is starting (#539). A cut
-/// ends the wait, and a peer that isn't pinned isn't asked again.
+/// Connects to the first pinned address that answers, tried again for up to
+/// `wait` while none takes the connection: a local model's server that is
+/// starting (#539). A cut ends the wait, and a peer that isn't pinned isn't
+/// asked again.
 pub(crate) fn connect_starting(
     pinned: &[SocketAddr],
     cut: &crate::Cut,
@@ -201,15 +202,6 @@ fn settled(reached: &Result<TcpStream>, cut: &crate::Cut) -> bool {
 /// Connects to the first pinned address that answers, then verifies
 /// the connection's actual peer before handing it back. A cut, before any
 /// address or between them, opens nothing more (#684).
-pub(crate) fn connect(pinned: &[SocketAddr], cut: &crate::Cut) -> Result<TcpStream> {
-    let reached = try_connect(pinned, cut);
-    if matches!(reached, Err(Error::UpstreamFailed)) {
-        tracing::warn!("local model endpoint unreachable");
-    }
-    reached
-}
-
-/// [`connect`], unsaid: no word in the log when nothing answers.
 fn try_connect(pinned: &[SocketAddr], cut: &crate::Cut) -> Result<TcpStream> {
     for addr in pinned {
         if cut.is_cut() {

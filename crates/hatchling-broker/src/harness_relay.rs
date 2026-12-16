@@ -296,6 +296,11 @@ struct Context {
     meter: Arc<dyn Meter>,
     /// Set once the run has ended: no call goes after it.
     stop: AtomicBool,
+    /// Ends a call's wait to connect, with the run.
+    opening: hatchling_egress::Cut,
+    /// How long a call waits for a model server on this machine that's
+    /// still starting (#1207).
+    starting: Duration,
     /// The upstream and client connections of the calls in flight, by
     /// number, so the run's end can cut them.
     upstreams: Mutex<BTreeMap<u64, [TcpStream; 2]>>,
@@ -337,6 +342,8 @@ impl Context {
             tapped: AtomicUsize::new(0),
             meter,
             stop: AtomicBool::new(false),
+            opening: hatchling_egress::Cut::default(),
+            starting: hatchling_egress::local::STARTING,
             upstreams: Mutex::new(BTreeMap::new()),
             next: AtomicU64::new(0),
         }
@@ -372,14 +379,15 @@ impl Context {
         })
     }
 
-    /// Ends the run: no call goes after it, and those in flight are cut,
-    /// upstream and client.
+    /// Ends the run: no call goes after it, those waiting to connect stop
+    /// waiting, and those in flight are cut, upstream and client.
     fn end(&self) {
         let upstreams = self
             .upstreams
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         self.stop.store(true, Ordering::SeqCst);
+        self.opening.cut();
         for socket in upstreams.values().flatten() {
             let _ = socket.shutdown(Shutdown::Both);
         }
@@ -682,8 +690,14 @@ fn relay_one_within(client: &TcpStream, context: &Context, io: Duration) -> bool
         return false;
     }
     let head = upstream_head(&request, body.len(), vendor, &context.key);
-    let opened =
-        hatchling_egress::relay::open(&vendor.allowlist, &vendor.tls, &vendor.destination, io);
+    let opened = hatchling_egress::relay::open(
+        &vendor.allowlist,
+        &vendor.tls,
+        &vendor.destination,
+        io,
+        context.starting,
+        &context.opening,
+    );
     let Ok(mut upstream) = opened else {
         let _ = answer(client, 502, "the vendor could not be reached");
         return false;
@@ -2323,13 +2337,30 @@ pub(crate) mod tests {
     #[test]
     fn a_vendor_that_cannot_be_reached_is_a_bad_gateway() {
         let closed = crate::test_port::RefusingPort::new();
-        let context = context(vendor(Wire::OpenAi, closed.addr().port()));
-        let (forwarded, answer) = relay_once(
-            &context,
-            b"GET /v1/models HTTP/1.1\r\nAuthorization: Bearer sk-ant-hatchling-cell\r\n\r\n",
-        );
+        let mut context = context(vendor(Wire::OpenAi, closed.addr().port()));
+        assert_eq!(context.starting, Duration::from_secs(30));
+        context.starting = Duration::ZERO;
+        let asked =
+            b"GET /v1/models HTTP/1.1\r\nAuthorization: Bearer sk-ant-hatchling-cell\r\n\r\n";
+        let (forwarded, answer) = relay_once(&context, asked);
         assert!(!forwarded);
         assert!(answer.starts_with("HTTP/1.1 502 "), "{answer}");
+        // Waited for, as a server that's starting is, until the run ends
+        // (#1207).
+        context.starting = Duration::from_secs(30);
+        let since = Instant::now();
+        let (forwarded, answer) = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_secs(1));
+                context.end();
+            });
+            relay_once(&context, asked)
+        });
+        let waited = since.elapsed();
+        assert!(!forwarded);
+        assert!(answer.starts_with("HTTP/1.1 502 "), "{answer}");
+        assert!(waited >= Duration::from_secs(1), "not waited: {waited:?}");
+        assert!(waited < Duration::from_secs(20), "past its run: {waited:?}");
     }
 
     /// A relay started on a fresh handoff socket, and the cell's side.
@@ -2672,7 +2703,8 @@ pub(crate) mod tests {
         // Let go, and then the vendor can't be reached: its estimate is let
         // go all the same, and nothing is kept.
         let unreached = Arc::new(Counting::default());
-        let gone = metered(vendor(Wire::Anthropic, 1), unreached.clone());
+        let mut gone = metered(vendor(Wire::Anthropic, 1), unreached.clone());
+        gone.starting = Duration::ZERO;
         let (forwarded, answer) = relay_once(&gone, MESSAGE);
         assert!(
             !forwarded && answer.starts_with("HTTP/1.1 502 "),
