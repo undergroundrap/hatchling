@@ -10,7 +10,9 @@
 //! A live run holds its directory ([`hatchling_sys::hold_dir`]), so the
 //! sweep ([`crate::sweep`]) tells one left behind from one in use.
 
+use std::cell::LazyCell;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use hatchling_isolation::{CellIdentity, Mapping};
 
@@ -18,6 +20,10 @@ use crate::harness_tree::{TreeOp, change_trees, emptied};
 
 /// What a run directory's name starts with.
 pub(crate) const PREFIX: &str = "hatchling-harness-";
+
+/// How long the removal of a run's directory may go on starting on its
+/// trees: what's left then is the next sweep's.
+const REMOVE_LIMIT: Duration = Duration::from_secs(60);
 
 /// The user a run's cell writes as, and the broker's binary, whose tree
 /// helper can act as it where no spawner runs.
@@ -27,53 +33,52 @@ pub(crate) struct CellUser {
     pub(crate) program: PathBuf,
 }
 
-/// Does `op` to the trees `dirs` of a run whose cell writes as `user`.
+/// Does `op` to the trees `dirs` in `base`, the directory of a run whose
+/// cell writes as `user`.
 ///
 /// Through the spawner when one runs (WO-017), held to its policy, so a
 /// broker that isn't root can read, and remove, what the cell left.
 /// Without one, the broker does the same itself on the cell's own ids, as
 /// root if it is: it could read them anyway, but what it removes after the
-/// run must be its own. On the owner's subordinate ids it goes through the
-/// tree helper ([`change_trees`]): the broker can neither give a file away
-/// nor touch what the cell left.
+/// run must be its own. A root broker's cell runs as an unprivileged uid,
+/// which must own a tree to write in it; an unprivileged broker's runs as
+/// the broker's own, so handing it over changes nothing. The group stays
+/// the broker's: the owner bits are the only ones set. On the owner's
+/// subordinate ids it goes through the tree helper ([`change_trees`]): the
+/// broker can neither give a file away nor touch what the cell left.
+///
+/// Each tree is opened beneath `base`, through no link ([`TreeOp::apply`]).
 ///
 /// # Errors
 ///
 /// Why they weren't all changed.
-pub(crate) fn change(user: &CellUser, dirs: &[&Path], op: TreeOp) -> Result<(), String> {
+pub(crate) fn change(
+    user: &CellUser,
+    base: &Path,
+    dirs: &[&Path],
+    op: TreeOp,
+) -> Result<(), String> {
     if let Some(spawner) = crate::spawner::spawner() {
         return spawner.trees(op, dirs, user.identity);
     }
+    let trees = dirs
+        .iter()
+        .map(|dir| {
+            dir.strip_prefix(base)
+                .map_err(|_| format!("{} isn't in {}", dir.display(), base.display()))
+        })
+        .collect::<Result<Vec<&Path>, String>>()?;
     if user.identity.mapping == Mapping::Subordinate {
-        return change_trees(&user.program, op, dirs, user.identity);
+        return change_trees(&user.program, op, base, &trees, user.identity);
     }
-    let own = hatchling_sys::euid();
-    for dir in dirs {
-        match op {
-            TreeOp::Give => hand_over(dir, user.identity.principal)?,
-            TreeOp::Reclaim => hand_over(dir, own)?,
-            TreeOp::Empty => {
-                let owners = [own, user.identity.principal];
-                emptied(hatchling_sys::empty_tree(dir, &owners))
-                    .map_err(|why| format!("cannot empty {}: {why}", dir.display()))?;
-            }
-        }
+    let group = hatchling_sys::egid();
+    let own = (hatchling_sys::euid(), group);
+    let cell = (user.identity.principal, group);
+    for tree in trees {
+        op.apply(base, tree, own, cell)
+            .map_err(|why| format!("cannot {} {}: {why}", op.name(), tree.display()))?;
     }
     Ok(())
-}
-
-/// Gives the tree at `top` to `uid`: the cell's map base before a run, the
-/// broker's own after it. A root broker's cell runs as an unprivileged
-/// uid, which must own it to write; an unprivileged broker's cell runs as
-/// the broker's own uid, so handing it over changes nothing. The group
-/// stays the broker's: the owner bits are the only ones set.
-///
-/// Through [`hatchling_sys::chown_tree`]: a cell has written here, so each
-/// directory is changed through a handle, and nothing is followed.
-fn hand_over(top: &Path, uid: u32) -> Result<(), String> {
-    hatchling_sys::chown_tree(top, uid, hatchling_sys::egid())
-        .map(|_| ())
-        .map_err(|err| format!("cannot hand {} over: {err}", top.display()))
 }
 
 /// Removes the run directory at `base`, the broker's, with everything in
@@ -86,21 +91,50 @@ fn hand_over(top: &Path, uid: u32) -> Result<(), String> {
 ///
 /// Why some of it stays.
 pub(crate) fn remove(base: &Path, user: impl FnOnce() -> Option<CellUser>) -> Result<(), String> {
+    remove_within(base, user, REMOVE_LIMIT)
+}
+
+/// [`remove`], starting on no tree after `limit`.
+///
+/// Each of the run's trees is walked on its own, its nesting lifted to its
+/// own top, so there are as many as the broker made, whatever a cell did.
+fn remove_within(
+    base: &Path,
+    user: impl FnOnce() -> Option<CellUser>,
+    limit: Duration,
+) -> Result<(), String> {
+    let started = Instant::now();
     let own = [hatchling_sys::euid()];
-    if let Err(why) = emptied(hatchling_sys::empty_tree(base, &own)) {
-        let cells = user().ok_or(why)?;
-        let trees = directories_in(base)?;
-        let trees: Vec<&Path> = trees.iter().map(PathBuf::as_path).collect();
-        change(&cells, &trees, TreeOp::Empty)?;
-        // Empty now, and perhaps still the cell's, whose directories the
-        // walk below leaves. They are in the broker's own, so it can remove
-        // them whoever's they are; one that isn't empty stays, and is said.
-        for tree in &trees {
-            std::fs::remove_dir(tree)
-                .map_err(|error| format!("cannot remove {}: {error}", tree.display()))?;
-        }
-        emptied(hatchling_sys::empty_tree(base, &own))?;
+    let itself = std::fs::symlink_metadata(base).map_err(|error| error.to_string())?;
+    if !itself.is_dir() {
+        return Err(String::from("it isn't a directory itself"));
     }
+    let cells = LazyCell::new(user);
+    // Each tree is tried, whatever became of the one before.
+    let mut stuck: Option<String> = None;
+    for tree in directories_in(base)? {
+        let left = limit.saturating_sub(started.elapsed());
+        let gone = if left.is_zero() {
+            Err(String::from("out of time: the next sweep goes on with it"))
+        } else {
+            emptied(hatchling_sys::empty_tree(&tree, &own, left))
+                .or_else(|why| {
+                    let cell = cells.as_ref().ok_or(why)?;
+                    change(cell, base, &[&tree], TreeOp::Empty)
+                })
+                // Empty now, and perhaps still the cell's. It is in the
+                // broker's own, so the broker can remove it.
+                .and_then(|()| {
+                    std::fs::remove_dir(&tree).map_err(|error| format!("cannot remove it: {error}"))
+                })
+        };
+        stuck = stuck.or_else(|| gone.err().map(|why| format!("{}: {why}", tree.display())));
+    }
+    if let Some(why) = stuck {
+        return Err(why);
+    }
+    // What the broker put beside them.
+    emptied(hatchling_sys::empty_tree(base, &own, limit))?;
     std::fs::remove_dir(base).map_err(|error| error.to_string())
 }
 
@@ -148,29 +182,34 @@ mod tests {
         std::fs::write(tree.join("src/a"), b"a").unwrap();
         let everything = [tree.clone(), tree.join("src"), tree.join("src/a")];
         let me = hatchling_sys::euid();
-        change(&direct(me), &[&tree], TreeOp::Give).unwrap();
+        change(&direct(me), &dir.0, &[&tree], TreeOp::Give).unwrap();
         if me == 0 {
-            change(&direct(65534), &[&tree], TreeOp::Give).unwrap();
+            change(&direct(65534), &dir.0, &[&tree], TreeOp::Give).unwrap();
             assert!(
                 everything.iter().all(|path| owner(path) == 65534),
                 "every path, nested ones too"
             );
         } else {
-            let refused = change(&direct(0), &[&tree], TreeOp::Give).unwrap_err();
-            assert!(refused.starts_with("cannot hand "), "{refused}");
+            let refused = change(&direct(0), &dir.0, &[&tree], TreeOp::Give).unwrap_err();
+            assert!(refused.starts_with("cannot give "), "{refused}");
         }
-        change(&direct(65534), &[&tree], TreeOp::Reclaim).unwrap();
+        change(&direct(65534), &dir.0, &[&tree], TreeOp::Reclaim).unwrap();
         assert!(everything.iter().all(|path| owner(path) == me));
         // On subordinate ids, everything goes through the helper: with no
         // helper binary, nothing moves and nothing goes.
         let mut subordinate = direct(me);
         subordinate.identity.mapping = Mapping::Subordinate;
         for op in [TreeOp::Give, TreeOp::Reclaim, TreeOp::Empty] {
-            assert!(change(&subordinate, &[&tree], op).is_err(), "{op:?}");
+            assert!(
+                change(&subordinate, &dir.0, &[&tree], op).is_err(),
+                "{op:?}"
+            );
         }
         assert!(tree.join("src/a").exists());
-        change(&direct(me), &[&tree], TreeOp::Empty).unwrap();
+        change(&direct(me), &dir.0, &[&tree], TreeOp::Empty).unwrap();
         assert!(tree.exists() && !tree.join("src").exists());
+        let outside = change(&direct(me), &tree, &[&dir.0], TreeOp::Empty);
+        assert!(outside.unwrap_err().contains("isn't in"), "not the run's");
     }
 
     /// A run's directory goes however deep its cell nested, and a link out
@@ -195,10 +234,20 @@ mod tests {
         assert!(!base.exists());
         assert_eq!(std::fs::read(outside.join("kept")).unwrap(), b"kept");
         assert!(remove(&base, || None).is_err(), "there's none to remove");
+        // Out of time, no tree is started on: it's left for the next sweep.
+        std::fs::create_dir_all(base.join("work")).unwrap();
+        std::fs::write(base.join("work/a"), b"a").unwrap();
+        let late = remove_within(&base, || None, Duration::ZERO).unwrap_err();
+        assert!(late.contains("out of time"), "{late}");
+        assert!(late.contains("run/work"), "which one: {late}");
+        assert!(base.join("work/a").exists());
+        assert_eq!(REMOVE_LIMIT, Duration::from_secs(60));
+        assert_eq!(remove(&base, || None), Ok(()));
         // Through a link, nothing goes.
+        std::fs::create_dir(outside.join("empty")).unwrap();
         std::os::unix::fs::symlink(&outside, &base).unwrap();
         assert!(remove(&base, || Some(direct(hatchling_sys::euid()))).is_err());
-        assert!(outside.join("kept").exists());
+        assert!(outside.join("kept").exists() && outside.join("empty").exists());
     }
 
     /// What its cell still owns goes as the cell's user; with none to act
@@ -216,11 +265,22 @@ mod tests {
         if hatchling_sys::euid() != 0 {
             return;
         }
-        change(&direct(65534), &[&base.join("work")], TreeOp::Give).unwrap();
+        let given = |uid: u32, tree: &str| {
+            change(&direct(uid), &base, &[&base.join(tree)], TreeOp::Give).unwrap();
+        };
+        given(65534, "work");
         assert!(remove(&base, || None).is_err());
         assert!(base.join("work/src/a").exists());
         assert!(remove(&base, || Some(direct(65533))).is_err(), "not theirs");
-        remove(&base, || Some(direct(65534))).unwrap();
+        // One that can't be emptied doesn't keep the others, and it's the
+        // one said.
+        std::fs::create_dir(base.join("another")).unwrap();
+        std::fs::write(base.join("another/b"), b"b").unwrap();
+        given(65533, "another");
+        let why = remove(&base, || Some(direct(65534))).unwrap_err();
+        assert!(why.contains("another"), "{why}");
+        assert!(!base.join("work").exists() && base.join("another/b").exists());
+        remove(&base, || Some(direct(65533))).unwrap();
         assert!(!base.exists());
     }
 }

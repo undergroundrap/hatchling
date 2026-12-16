@@ -2374,7 +2374,7 @@ impl RunDirs {
         // Known before any of it changes: removal may need it whatever
         // becomes of this.
         let user = self.user.insert(user);
-        crate::harness_dirs::change(user, &[&self.work, &self.scratch], TreeOp::Give)
+        crate::harness_dirs::change(user, &self.base, &[&self.work, &self.scratch], TreeOp::Give)
     }
 
     /// Takes back what [`Self::give`] gave, to be read. The cell is gone.
@@ -2384,7 +2384,12 @@ impl RunDirs {
     /// As [`crate::harness_dirs::change`].
     fn take_back(&self) -> Result<(), String> {
         self.user.as_ref().map_or(Ok(()), |user| {
-            crate::harness_dirs::change(user, &[&self.work, &self.scratch], TreeOp::Reclaim)
+            crate::harness_dirs::change(
+                user,
+                &self.base,
+                &[&self.work, &self.scratch],
+                TreeOp::Reclaim,
+            )
         })
     }
 }

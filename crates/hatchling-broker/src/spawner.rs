@@ -245,7 +245,7 @@ impl Paths {
     /// the broker's harness run directories: plain, and in a directory
     /// named as one, owned by the broker and writable by no one else.
     /// What may be under it is checked as the tree is opened
-    /// ([`hatchling_sys::chown_tree_beneath`]).
+    /// ([`TreeOp::apply`]).
     fn harness_tree(&self, path: &Path) -> Result<PathBuf, String> {
         use std::os::unix::fs::MetadataExt as _;
         let refused = || format!("{} isn't a harness's tree", path.display());
@@ -2798,24 +2798,10 @@ fn own_trees(
     cell: (u32, u32),
 ) -> Result<(), String> {
     let trees = trees_for(policy, dirs, cell, Mapping::Direct)?;
-    let temp = &policy.paths.temp;
-    let give = |beneath: &Path, (uid, gid): (u32, u32)| {
-        hatchling_sys::chown_tree_beneath(temp, beneath, uid, gid)
-            .map(|_| ())
-            .map_err(|error| error.to_string())
-    };
+    let broker = (policy.paths.owner, policy.paths.group);
     for (dir, beneath) in dirs.iter().zip(&trees) {
-        match op {
-            TreeOp::Give => give(beneath, cell),
-            TreeOp::Reclaim => give(beneath, (policy.paths.owner, policy.paths.group)),
-            TreeOp::Empty => {
-                let owners = [policy.paths.owner, cell.0];
-                crate::harness_tree::emptied(hatchling_sys::empty_tree_beneath(
-                    temp, beneath, &owners,
-                ))
-            }
-        }
-        .map_err(|error| format!("{} {}: {error}", op.name(), dir.display()))?;
+        op.apply(&policy.paths.temp, beneath, broker, cell)
+            .map_err(|error| format!("{} {}: {error}", op.name(), dir.display()))?;
     }
     Ok(())
 }
@@ -2825,7 +2811,8 @@ fn own_trees(
 /// held to the policy as [`own_trees`] is (#690). A broker that asked for
 /// the subordinate path, on a spawner configured for direct ids, is
 /// refused; so are any ids but the configured cell's, and any directory
-/// but a harness's tree.
+/// but a harness's tree. The helper opens each beneath the broker's temp
+/// directory too, without following a link.
 ///
 /// # Errors
 ///
@@ -2838,12 +2825,14 @@ fn subordinate_trees(
     cell: (u32, u32),
 ) -> Result<(), String> {
     let trees = trees_for(policy, dirs, cell, Mapping::Subordinate)?;
-    let trees: Vec<PathBuf> = trees
-        .iter()
-        .map(|beneath| policy.paths.temp.join(beneath))
-        .collect();
     let trees: Vec<&Path> = trees.iter().map(PathBuf::as_path).collect();
-    crate::harness_tree::change_trees(program, op, &trees, policy.skill.identity)
+    crate::harness_tree::change_trees(
+        program,
+        op,
+        &policy.paths.temp,
+        &trees,
+        policy.skill.identity,
+    )
 }
 
 /// The trees `dirs` a request may change for the cell `cell`, its ids
@@ -4702,11 +4691,13 @@ sleep 30 </dev/null >/dev/null 2>&1 &
             // A link on the way is refused when the tree is opened.
             // A relative link, which stays beneath the temp directory.
             std::os::unix::fs::symlink("work", base.join("linked")).unwrap();
-            let linked = own_trees(&policy, TreeOp::Give, &[base.join("linked/sub")], cell);
-            assert!(
-                linked.unwrap_err().contains("give"),
-                "opened through a link"
-            );
+            for op in [TreeOp::Give, TreeOp::Reclaim, TreeOp::Empty] {
+                let linked = own_trees(&policy, op, &[base.join("linked/sub")], cell);
+                assert!(linked.unwrap_err().contains(op.name()), "through a link");
+            }
+            assert!(work.join("sub/file").exists());
+            own_trees(&policy, TreeOp::Empty, std::slice::from_ref(&work), cell).unwrap();
+            assert!(work.exists() && !work.join("sub").exists());
         }
         let other = own_trees(
             &policy,

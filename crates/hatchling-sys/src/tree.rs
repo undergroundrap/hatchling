@@ -26,6 +26,7 @@ use std::ffi::{CStr, CString, OsStr};
 use std::io;
 use std::os::fd::{AsFd, AsRawFd as _, OwnedFd};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, ResolveFlags, StatxFlags};
 
@@ -34,8 +35,10 @@ use crate::Error;
 /// How deep [`remove_tree`] goes; anything below is kept.
 pub const MAX_DEPTH: usize = 64;
 
-/// How many names [`empty_tree`] holds at a time, for each level.
-const LIFT_NAMES: usize = 1024;
+/// How long to let [`empty_tree`] work on a tree a cell wrote. It chose how
+/// much is in it, so a walk ends whatever it left; the next goes on from
+/// there.
+pub const EMPTY_LIMIT: Duration = Duration::from_secs(40);
 
 /// How many entries [`chown_tree`] changes before it gives up: a tree a
 /// cell grew can't hold the walk for ever.
@@ -279,17 +282,18 @@ pub fn remove_dir_tree_of(path: &Path, owner: u32) -> Result<Removed, Error> {
 /// are entered, made passable first. One deeper than [`MAX_DEPTH`] is
 /// moved to the top and removed from there, so no handle or stack grows
 /// with the nesting. It follows no link, leaves mounts and other users'
-/// directories whole, and only names go: a file's other names stay. The
-/// cell must be gone.
+/// directories whole, and only names go: a file's other names stay. After
+/// `limit` it stops, what's left staying for another walk, but never before
+/// it has dealt with something. The cell must be gone.
 ///
 /// # Errors
 ///
-/// [`Error::Removal`] if `path` isn't a directory itself, or isn't one of
-/// `owners`'.
-pub fn empty_tree(path: &Path, owners: &[u32]) -> Result<Removed, Error> {
+/// [`Error::Removal`] if `path` isn't a directory itself, is a mount of its
+/// own, or isn't one of `owners`'.
+pub fn empty_tree(path: &Path, owners: &[u32], limit: Duration) -> Result<Removed, Error> {
     let top =
         rustix::fs::open(path, PATH_DIR_FLAGS, Mode::empty()).map_err(failed("open the tree"))?;
-    empty_open_tree(&top, owners)
+    empty_open_tree(&top, owners, limit)
 }
 
 /// [`empty_tree`] for the directory `rel`, a relative path beneath `base`,
@@ -299,16 +303,22 @@ pub fn empty_tree(path: &Path, owners: &[u32]) -> Result<Removed, Error> {
 ///
 /// As [`empty_tree`], and [`Error::Removal`] if `base` can't be opened, or
 /// `rel` isn't a directory beneath it reached without a link.
-pub fn empty_tree_beneath(base: &Path, rel: &Path, owners: &[u32]) -> Result<Removed, Error> {
+pub fn empty_tree_beneath(
+    base: &Path,
+    rel: &Path,
+    owners: &[u32],
+    limit: Duration,
+) -> Result<Removed, Error> {
     let base =
         rustix::fs::open(base, PATH_DIR_FLAGS, Mode::empty()).map_err(failed("open the base"))?;
     let top = rustix::fs::openat2(&base, rel, PATH_DIR_FLAGS, Mode::empty(), BENEATH)
         .map_err(failed("open the tree beneath its base"))?;
-    empty_open_tree(&top, owners)
+    empty_open_tree(&top, owners, limit)
 }
 
-/// [`empty_tree`] for the tree whose top `root` is open.
-fn empty_open_tree(root: &OwnedFd, owners: &[u32]) -> Result<Removed, Error> {
+/// [`empty_tree`] for the tree whose top `root` is open, for at most
+/// `limit`.
+fn empty_open_tree(root: &OwnedFd, owners: &[u32], limit: Duration) -> Result<Removed, Error> {
     let found = look(root, c"").map_err(failed("look at the tree"))?;
     if !owners.contains(&found.uid) {
         return Err(Error::Removal {
@@ -319,15 +329,24 @@ fn empty_open_tree(root: &OwnedFd, owners: &[u32]) -> Result<Removed, Error> {
     let parent = rustix::fs::openat(root, c"..", PATH_DIR_FLAGS, Mode::empty())
         .map_err(failed("open the tree's parent"))?;
     let base = look(&parent, c"").map_err(failed("look at the tree's parent"))?;
+    if found.mount != base.mount {
+        return Err(Error::Removal {
+            operation: "enter the tree",
+            source: io::Error::new(io::ErrorKind::CrossesDevices, "it is a mount of its own"),
+        });
+    }
     let top = passable(root, found).map_err(failed("open the tree"))?;
     let mut lift = Lift {
         top: &top,
         owners,
         mount: found.mount,
         moved: 0,
+        started: Instant::now(),
+        limit,
     };
     // A pass moves up what it couldn't reach, for the next to remove. One
-    // that moves nothing has done all that can be.
+    // that moves nothing has done all that can be, and one out of time
+    // leaves the rest, what it moved at least.
     loop {
         let before = lift.moved;
         let whole = lift.empty(&top, &[base.id, found.id]);
@@ -337,6 +356,9 @@ fn empty_open_tree(root: &OwnedFd, owners: &[u32]) -> Result<Removed, Error> {
             } else {
                 Removed::Partly
             });
+        }
+        if lift.late() {
+            return Ok(Removed::Partly);
         }
     }
 }
@@ -350,38 +372,48 @@ fn passable(dir: &OwnedFd, seen: Look) -> Result<OwnedFd, rustix::io::Errno> {
 }
 
 /// An [`empty_tree`] walk: the tree's top, whose directories it enters, its
-/// mount, and how many directories it has moved to the top.
+/// mount, how many directories it has moved to the top, and how long it has.
 struct Lift<'a> {
     top: &'a OwnedFd,
     owners: &'a [u32],
     mount: u64,
     moved: u64,
+    started: Instant,
+    limit: Duration,
 }
 
 impl Lift<'_> {
+    /// Whether its time is up.
+    fn late(&self) -> bool {
+        self.started.elapsed() >= self.limit
+    }
+
     /// Removes everything in `dir` that it may; whether all of it is gone,
     /// from here or moved to the top. `above` is as for [`empty`].
     ///
-    /// At most [`LIFT_NAMES`] names are held at a time, however many a cell
-    /// made: each round reads the directory again, until one removes
-    /// nothing.
+    /// The directory is read once, from its start to its end, as each name
+    /// is dealt with: no list grows with how many a cell made, and what
+    /// can't go is looked at once, not again for each batch that can.
     fn empty(&mut self, dir: &OwnedFd, above: &[DirId]) -> bool {
-        loop {
-            let Ok(names) = names_in(dir, LIFT_NAMES) else {
+        let Ok(entries) = rustix::fs::Dir::read_from(dir) else {
+            return false;
+        };
+        let mut whole = true;
+        for found in entries {
+            let Ok(entry) = found else {
                 return false;
             };
-            // Every entry is tried, whatever came before it.
-            let gone = names
-                .iter()
-                .filter(|name| self.remove(dir, name, above))
-                .count();
-            if gone == names.len() && gone < LIFT_NAMES {
-                return true;
-            }
-            if gone == 0 {
-                return false;
+            let name = entry.file_name();
+            if name != c"." && name != c".." {
+                // Every entry is tried, whatever came before it, and one
+                // before the time is looked at: each walk gets on.
+                whole &= self.remove(dir, name, above);
+                if self.late() {
+                    return false;
+                }
             }
         }
+        whole
     }
 
     /// Removes `name` in `dir`, as [`Self::empty`] does its contents.
@@ -436,18 +468,14 @@ impl Lift<'_> {
     }
 }
 
-/// The names in the directory open at `dir`, but itself and its parent: at
-/// most `max` of them.
-fn names_in(dir: &OwnedFd, max: usize) -> Result<Vec<CString>, rustix::io::Errno> {
+/// The names in the directory open at `dir`, but itself and its parent.
+fn names_in(dir: &OwnedFd) -> Result<Vec<CString>, rustix::io::Errno> {
     let mut names = Vec::new();
     for entry in rustix::fs::Dir::read_from(dir)? {
         let entry = entry?;
         let name = entry.file_name();
         if name != c"." && name != c".." {
             names.push(name.to_owned());
-        }
-        if names.len() >= max {
-            break;
         }
     }
     Ok(names)
@@ -693,7 +721,7 @@ fn strip_set_ids(dir: &OwnedFd, name: &CStr, seen: Look) -> Result<(), Error> {
 /// whether all of it is gone. `above` is every directory the walk is in,
 /// from the root down to `dir`.
 fn empty(dir: &OwnedFd, walk: Walk<'_>, above: &[DirId]) -> bool {
-    let Ok(names) = names_in(dir, usize::MAX) else {
+    let Ok(names) = names_in(dir) else {
         return false;
     };
     // Every entry is tried, whatever came before it.
@@ -1066,27 +1094,55 @@ mod tests {
         let me = crate::euid();
         symlink(&tree, root.join("to-tree")).unwrap();
         for refused in ["../root/tree", "../outside", "to-tree", "missing"] {
-            let beneath = empty_tree_beneath(&root, Path::new(refused), &[me]);
+            let beneath = empty_tree_beneath(&root, Path::new(refused), &[me], EMPTY_LIMIT);
             assert!(beneath.is_err(), "{refused}");
         }
         assert!(tree.join("file").exists());
-        let emptied = empty_tree_beneath(&root, Path::new("tree"), &[me]).unwrap();
+        let emptied = empty_tree_beneath(&root, Path::new("tree"), &[me], EMPTY_LIMIT).unwrap();
         assert_eq!(emptied, Removed::Whole);
         assert_eq!(std::fs::read_dir(&tree).unwrap().count(), 0);
         assert!(intact(&outside));
     }
 
-    /// More names than are held at a time all go, in the one pass a tree
-    /// that isn't deep gets.
+    /// However many names a directory has, they all go, in the one pass a
+    /// tree that isn't deep gets.
     #[test]
     fn a_tree_of_many_names_is_emptied_whole() {
         let dir = scratch("emptied-wide");
         let root = dir.0.join("root");
-        for file in 0..=LIFT_NAMES * 2 {
+        for file in 0..3000 {
             std::fs::write(root.join(format!("f{file}")), b"").unwrap();
         }
-        assert_eq!(empty_tree(&root, &[crate::euid()]).unwrap(), Removed::Whole);
+        assert_eq!(
+            empty_tree(&root, &[crate::euid()], EMPTY_LIMIT).unwrap(),
+            Removed::Whole
+        );
         assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+    }
+
+    /// A walk out of time stops, having dealt with something, and says the
+    /// tree isn't empty, what it moved to the top included; another goes on
+    /// from there.
+    #[test]
+    fn a_walk_out_of_time_stops_and_another_goes_on() {
+        assert_eq!(EMPTY_LIMIT, Duration::from_secs(40));
+        let dir = scratch("emptied-late");
+        let root = dir.0.join("root");
+        let me = [crate::euid()];
+        let left = || std::fs::read_dir(&root).unwrap().count();
+        for file in ["a", "b", "c"] {
+            std::fs::write(root.join(file), b"").unwrap();
+        }
+        let stopped = empty_tree(&root, &me, Duration::ZERO).unwrap();
+        assert_eq!((stopped, left()), (Removed::Partly, 2));
+        let done = empty_tree(&root, &me, EMPTY_LIMIT).unwrap();
+        assert_eq!((done, left()), (Removed::Whole, 0));
+        // One pass of a chain too deep for it, and no more.
+        std::fs::create_dir_all(deeper_than_the_walk(&deeper_than_the_walk(&root))).unwrap();
+        let stopped = empty_tree(&root, &me, Duration::ZERO).unwrap();
+        assert_eq!((stopped, left()), (Removed::Partly, 2));
+        let done = empty_tree(&root, &me, EMPTY_LIMIT).unwrap();
+        assert_eq!((done, left()), (Removed::Whole, 0));
     }
 
     /// A tree of no named owner's is refused whole, and a link to one is
@@ -1097,13 +1153,40 @@ mod tests {
         let root = dir.0.join("root");
         std::fs::write(root.join("file"), b"f").unwrap();
         let me = crate::euid();
-        assert!(empty_tree(&root, &[me.wrapping_add(1)]).is_err());
-        assert!(empty_tree(&root, &[]).is_err());
+        assert!(empty_tree(&root, &[me.wrapping_add(1)], EMPTY_LIMIT).is_err());
+        assert!(empty_tree(&root, &[], EMPTY_LIMIT).is_err());
         symlink(&root, dir.0.join("link")).unwrap();
-        assert!(empty_tree(&dir.0.join("link"), &[me]).is_err());
+        assert!(empty_tree(&dir.0.join("link"), &[me], EMPTY_LIMIT).is_err());
         assert!(root.join("file").exists());
-        assert_eq!(empty_tree(&root, &[7, me]).unwrap(), Removed::Whole);
+        assert_eq!(
+            empty_tree(&root, &[7, me], EMPTY_LIMIT).unwrap(),
+            Removed::Whole
+        );
         assert!(root.exists() && !root.join("file").exists());
+    }
+
+    /// Makes `target` and mounts `source` on it, in a test's child with a
+    /// mount namespace of its own; the child ends, 99, if it can't.
+    fn bind_made(source: &Path, target: &Path) {
+        let c_path = |path: &Path| CString::new(path.as_os_str().as_encoded_bytes());
+        let made = std::fs::create_dir(target).is_ok();
+        let (true, Ok(from), Ok(to)) = (made, c_path(source), c_path(target)) else {
+            crate::process::exit_child(99)
+        };
+        // SAFETY: a bind mount in this child's own mount namespace, from
+        // two valid C strings.
+        let done = unsafe {
+            libc::mount(
+                from.as_ptr(),
+                to.as_ptr(),
+                std::ptr::null(),
+                libc::MS_BIND,
+                std::ptr::null(),
+            )
+        };
+        if done != 0 {
+            crate::process::exit_child(99);
+        }
     }
 
     #[test]
@@ -1124,31 +1207,7 @@ mod tests {
                 let tree = root.join("tree");
                 plant(&tree, &outside);
                 let bound = tree.join("a").join("bound");
-                if std::fs::create_dir(&bound).is_err() {
-                    exit_child(99);
-                }
-                let bind = |source: &Path, target: &Path| {
-                    let (Ok(source), Ok(target)) = (
-                        CString::new(source.as_os_str().as_encoded_bytes()),
-                        CString::new(target.as_os_str().as_encoded_bytes()),
-                    ) else {
-                        exit_child(99)
-                    };
-                    // SAFETY: a bind mount in this child's own mount
-                    // namespace, from two valid C strings.
-                    unsafe {
-                        libc::mount(
-                            source.as_ptr(),
-                            target.as_ptr(),
-                            std::ptr::null(),
-                            libc::MS_BIND,
-                            std::ptr::null(),
-                        )
-                    }
-                };
-                if bind(&outside.join("dir"), &bound) != 0 {
-                    exit_child(99);
-                }
+                bind_made(&outside.join("dir"), &bound);
                 if !matches!(
                     remove_tree(&root, OsStr::new("tree"), &[]),
                     Ok(Removed::Partly)
@@ -1158,25 +1217,31 @@ mod tests {
                 if !intact(&outside) || tree.join("file").exists() {
                     exit_child(3);
                 }
-                // Emptied, all but the mount goes, however many names.
-                for file in 0..=LIFT_NAMES {
+                // Emptied, all but the mounts goes, however many names, and
+                // whichever is read first: one was made before the files,
+                // and one after.
+                for file in 0..3000 {
                     if std::fs::write(tree.join(format!("f{file}")), b"").is_err() {
                         exit_child(99);
                     }
                 }
-                if !matches!(empty_tree(&tree, &[crate::euid()]), Ok(Removed::Partly)) {
+                let after = tree.join("after");
+                bind_made(&outside.join("dir"), &after);
+                if !matches!(
+                    empty_tree(&tree, &[crate::euid()], EMPTY_LIMIT),
+                    Ok(Removed::Partly)
+                ) {
                     exit_child(5);
                 }
                 if !intact(&outside)
                     || !bound.join("inner").exists()
-                    || !std::fs::read_dir(&tree).is_ok_and(|left| left.count() == 1)
+                    || !after.join("inner").exists()
+                    || !std::fs::read_dir(&tree).is_ok_and(|left| left.count() == 2)
                 {
                     exit_child(6);
                 }
                 let top = root.join("mounted");
-                if std::fs::create_dir(&top).is_err() || bind(&outside, &top) != 0 {
-                    exit_child(99);
-                }
+                bind_made(&outside, &top);
                 if !matches!(
                     remove_tree(&root, OsStr::new("mounted"), &[]),
                     Err(Error::Removal {
@@ -1186,6 +1251,14 @@ mod tests {
                 ) || !intact(&outside)
                 {
                     exit_child(4);
+                }
+                // Nor is a mount emptied when it's the tree itself.
+                let me = [crate::euid()];
+                if empty_tree(&top, &me, EMPTY_LIMIT).is_ok()
+                    || empty_tree_beneath(&root, Path::new("mounted"), &me, EMPTY_LIMIT).is_ok()
+                    || !intact(&outside)
+                {
+                    exit_child(7);
                 }
                 exit_child(0);
             }

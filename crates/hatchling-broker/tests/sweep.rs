@@ -1,7 +1,7 @@
 //! The sweep as the broker runs it (WO-012): a broker killed mid-run
 //! leaves its run's directory, with the run's cell staging in it, and the
 //! next start sweeps them and logs each; `hatchling-broker clean` does the
-//! same on demand.
+//! same on demand, and a broker that serves sweeps on its own.
 //!
 //! Every sweep here runs in a child process, this test binary again, with
 //! a `TMPDIR` of its own: a sweep lists its `TMPDIR`, and under mutation a
@@ -22,6 +22,7 @@
 mod common;
 
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -383,4 +384,52 @@ fn clean_lists_then_removes_a_dead_brokers_leftovers_and_nothing_else() {
     assert!(tmp.join("someone-elses").exists());
     sleeper.kill().unwrap();
     sleeper.wait().unwrap();
+}
+
+/// The broker's own binary, serving: what a harness's killed run left goes
+/// with nobody asking, once it serves (#1213). Not as root: that broker
+/// becomes its own user, with the same thread, and this would test its
+/// users and their files.
+#[test]
+fn a_serving_broker_sweeps_on_its_own() {
+    if hatchling_sys::euid() == 0 {
+        say("skipping a_serving_broker_sweeps_on_its_own: run without root");
+        return;
+    }
+    let base = base("serves");
+    let vault = base.join("vault");
+    std::fs::create_dir(&vault).unwrap();
+    std::fs::set_permissions(&vault, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let broker = |args: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_hatchling-broker"));
+        command
+            .args(args)
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", &*base)
+            .env("TMPDIR", base.join("tmp"))
+            .env("HATCHLING_BROKER_SOCKET", base.join("broker.sock"))
+            .env("HATCHLING_AGENT_UID", mapped_agent_uid().to_string())
+            .env("HATCHLING_VAULT_DIR", &vault)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        command
+    };
+    let migrated = broker(&["migrate-vault"]).output().unwrap();
+    assert!(migrated.status.success(), "{migrated:?}");
+    let left = base
+        .join("tmp")
+        .join(format!("hatchling-harness-{}", "a1".repeat(32)));
+    std::fs::create_dir_all(left.join("work/src")).unwrap();
+    std::fs::write(left.join("work/src/lib.rs"), b"pub fn a() {}").unwrap();
+    let mut serving = broker(&[]).spawn().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while left.exists() && Instant::now() < deadline && serving.try_wait().unwrap().is_none() {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let _ = serving.kill();
+    let ended = serving.wait_with_output().unwrap();
+    let said = String::from_utf8_lossy(&ended.stderr);
+    assert!(!left.exists(), "still there: {said}");
 }
