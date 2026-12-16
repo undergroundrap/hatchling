@@ -15,8 +15,10 @@
 //! helper enters a user namespace of its own and says so; the broker writes
 //! its two-identity maps through `newuidmap` and `newgidmap`; the helper
 //! becomes its namespace's root and gives each tree to its 1 (`give`) or
-//! its 0 (`reclaim`), through [`hatchling_sys::chown_tree`]. The cell never
-//! runs in the helper's namespace.
+//! its 0 (`reclaim`), through [`hatchling_sys::chown_tree`]. A tree that
+//! can't be taken back is emptied instead (`empty`), through
+//! [`hatchling_sys::empty_tree`]. The cell never runs in the helper's
+//! namespace.
 
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -24,6 +26,7 @@ use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
 
 use hatchling_isolation::{CellIdentity, IsolationBackend as _, Supervised};
+use hatchling_sys::Removed;
 
 /// The broker's argv\[1\] for the helper.
 pub const HARNESS_TREE_SUBCOMMAND: &str = "harness-tree";
@@ -32,12 +35,16 @@ pub const HARNESS_TREE_SUBCOMMAND: &str = "harness-tree";
 pub(crate) const HELPER_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// What the helper does with its trees.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum TreeOp {
     /// Gives them to the cell: its namespace's 1.
     Give,
     /// Takes them back for the broker: its namespace's 0.
     Reclaim,
+    /// Removes everything in them, both users', for trees that couldn't be
+    /// taken back.
+    Empty,
 }
 
 impl TreeOp {
@@ -46,6 +53,7 @@ impl TreeOp {
         match self {
             Self::Give => "give",
             Self::Reclaim => "reclaim",
+            Self::Empty => "empty",
         }
     }
 
@@ -54,16 +62,37 @@ impl TreeOp {
         match name {
             "give" => Some(Self::Give),
             "reclaim" => Some(Self::Reclaim),
+            "empty" => Some(Self::Empty),
             _ => None,
         }
     }
 
-    /// The uid and gid, in the helper's namespace, the trees go to.
-    const fn ids(self) -> (u32, u32) {
+    /// Does it to the tree at `dir`, in the helper's namespace: the broker
+    /// is its 0 and the cell its 1.
+    ///
+    /// # Errors
+    ///
+    /// Why it isn't all done.
+    fn apply(self, dir: &Path) -> Result<(), String> {
         match self {
-            Self::Give => (1, 1),
-            Self::Reclaim => (0, 0),
+            Self::Give => hatchling_sys::chown_tree(dir, 1, 1).map(|_| ()),
+            Self::Reclaim => hatchling_sys::chown_tree(dir, 0, 0).map(|_| ()),
+            Self::Empty => return emptied(hatchling_sys::empty_tree(dir, &[0, 1])),
         }
+        .map_err(|error| error.to_string())
+    }
+}
+
+/// Whether a tree was emptied whole.
+///
+/// # Errors
+///
+/// Why it wasn't.
+pub(crate) fn emptied(done: Result<Removed, hatchling_sys::Error>) -> Result<(), String> {
+    match done {
+        Ok(Removed::Whole) => Ok(()),
+        Ok(Removed::Partly) => Err(String::from("some of it couldn't be removed")),
+        Err(error) => Err(error.to_string()),
     }
 }
 
@@ -74,9 +103,9 @@ impl TreeOp {
 ///
 /// Why it isn't one.
 fn parse_args(args: &[String]) -> Result<(TreeOp, Vec<PathBuf>), String> {
-    let (op, dirs) = args
-        .split_first()
-        .ok_or_else(|| String::from("harness-tree takes give or reclaim, then directories"))?;
+    let (op, dirs) = args.split_first().ok_or_else(|| {
+        String::from("harness-tree takes give, reclaim or empty, then directories")
+    })?;
     let op = TreeOp::parse(op).ok_or_else(|| format!("harness-tree can't {op:?}"))?;
     if dirs.is_empty() {
         return Err(String::from("harness-tree takes at least one directory"));
@@ -88,7 +117,7 @@ fn parse_args(args: &[String]) -> Result<(TreeOp, Vec<PathBuf>), String> {
     Ok((op, dirs))
 }
 
-/// The helper: `hatchling-broker harness-tree give|reclaim <dir>...`.
+/// The helper: `hatchling-broker harness-tree give|reclaim|empty <dir>...`.
 #[must_use]
 pub fn harness_tree_main(args: &[String]) -> ExitCode {
     match helper(args) {
@@ -117,9 +146,8 @@ fn helper(args: &[String]) -> Result<(), String> {
         return Err(String::from("the broker didn't write the maps"));
     }
     hatchling_sys::become_cell_user().map_err(|e| format!("become the namespace's root: {e}"))?;
-    let (uid, gid) = op.ids();
     for dir in &dirs {
-        hatchling_sys::chown_tree(dir, uid, gid)
+        op.apply(dir)
             .map_err(|e| format!("{} {}: {e}", op.name(), dir.display()))?;
     }
     Ok(())
@@ -302,12 +330,24 @@ mod tests {
         );
     }
 
+    /// Only a tree with nothing left in it was emptied: the broker says so
+    /// and the spawner answers so.
+    #[test]
+    fn a_tree_left_in_part_was_not_emptied() {
+        assert_eq!(emptied(Ok(Removed::Whole)), Ok(()));
+        assert!(emptied(Ok(Removed::Partly)).is_err());
+        let missing = hatchling_sys::empty_tree(Path::new("/nonexistent/tree"), &[0]);
+        assert!(emptied(missing).is_err());
+    }
+
     #[test]
     fn give_is_the_cells_and_reclaim_the_brokers() {
-        assert_eq!(TreeOp::Give.ids(), (1, 1));
-        assert_eq!(TreeOp::Reclaim.ids(), (0, 0));
-        for op in [TreeOp::Give, TreeOp::Reclaim] {
+        for op in [TreeOp::Give, TreeOp::Reclaim, TreeOp::Empty] {
             assert_eq!(TreeOp::parse(op.name()), Some(op));
+            // The broker starts itself with it, so its own command line
+            // must take it.
+            let given = args(&[HARNESS_TREE_SUBCOMMAND, op.name(), "/tmp/tree"]);
+            assert!(crate::cli::valid_args(&given), "{op:?}");
         }
         assert_eq!(TreeOp::parse("chown"), None);
     }

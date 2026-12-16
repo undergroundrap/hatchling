@@ -34,6 +34,9 @@ use crate::Error;
 /// How deep [`remove_tree`] goes; anything below is kept.
 pub const MAX_DEPTH: usize = 64;
 
+/// How many names [`empty_tree`] holds at a time, for each level.
+const LIFT_NAMES: usize = 1024;
+
 /// How many entries [`chown_tree`] changes before it gives up: a tree a
 /// cell grew can't hold the walk for ever.
 pub const MAX_CHOWN_ENTRIES: u64 = 1 << 20;
@@ -257,6 +260,195 @@ pub fn remove_dir_tree_of(path: &Path, owner: u32) -> Result<Removed, Error> {
         });
     };
     remove_tree_of(root, name, &[], owner)
+}
+
+/// Empties the directory at `path` of everything a cell left in it, however
+/// deep; whether it is empty after. The directory itself stays.
+///
+/// For a tree whose walks a cell's nesting or ownership stopped
+/// ([`chown_tree`], [`remove_tree`]): the directories of any of `owners`
+/// are entered, made passable first. One deeper than [`MAX_DEPTH`] is
+/// moved to the top and removed from there, so no handle or stack grows
+/// with the nesting. It follows no link, leaves mounts and other users'
+/// directories whole, and only names go: a file's other names stay. The
+/// cell must be gone.
+///
+/// # Errors
+///
+/// [`Error::Removal`] if `path` isn't a directory itself, or isn't one of
+/// `owners`'.
+pub fn empty_tree(path: &Path, owners: &[u32]) -> Result<Removed, Error> {
+    let top = rustix::fs::open(path, PATH_FLAGS | OFlags::DIRECTORY, Mode::empty())
+        .map_err(failed("open the tree"))?;
+    empty_open_tree(&top, owners)
+}
+
+/// [`empty_tree`] for the directory `rel`, a relative path beneath `base`,
+/// opened as [`chown_tree_beneath`] opens it.
+///
+/// # Errors
+///
+/// As [`empty_tree`], and [`Error::Removal`] if `base` can't be opened, or
+/// `rel` isn't a directory beneath it reached without a link.
+pub fn empty_tree_beneath(base: &Path, rel: &Path, owners: &[u32]) -> Result<Removed, Error> {
+    let base = rustix::fs::open(base, PATH_FLAGS | OFlags::DIRECTORY, Mode::empty())
+        .map_err(failed("open the base"))?;
+    let top = rustix::fs::openat2(
+        &base,
+        rel,
+        PATH_FLAGS | OFlags::DIRECTORY,
+        Mode::empty(),
+        ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS,
+    )
+    .map_err(failed("open the tree beneath its base"))?;
+    empty_open_tree(&top, owners)
+}
+
+/// [`empty_tree`] for the tree whose top `root` is open.
+fn empty_open_tree(root: &OwnedFd, owners: &[u32]) -> Result<Removed, Error> {
+    let found = look(root, c"").map_err(failed("look at the tree"))?;
+    if !owners.contains(&found.uid) {
+        return Err(Error::Removal {
+            operation: "enter the tree",
+            source: io::Error::new(io::ErrorKind::PermissionDenied, "it isn't those users'"),
+        });
+    }
+    let parent = rustix::fs::openat(root, c"..", PATH_FLAGS | OFlags::DIRECTORY, Mode::empty())
+        .map_err(failed("open the tree's parent"))?;
+    let base = look(&parent, c"").map_err(failed("look at the tree's parent"))?;
+    let top = passable(root, found).map_err(failed("open the tree"))?;
+    let mut lift = Lift {
+        top: &top,
+        owners,
+        mount: found.mount,
+        moved: 0,
+    };
+    // A pass moves up what it couldn't reach, for the next to remove. One
+    // that moves nothing has done all that can be.
+    loop {
+        let before = lift.moved;
+        let whole = lift.empty(&top, &[base.id, found.id]);
+        if lift.moved == before {
+            return Ok(if whole {
+                Removed::Whole
+            } else {
+                Removed::Partly
+            });
+        }
+    }
+}
+
+/// The directory open at `dir`, which was `seen`, open to be read, its
+/// owner's read, write and search bits set first: a cell may have left it
+/// without them.
+fn passable(dir: &OwnedFd, seen: Look) -> Result<OwnedFd, rustix::io::Errno> {
+    chmod_handle(dir, seen.mode | 0o700)?;
+    rustix::fs::openat(dir, c".", DIR_FLAGS, Mode::empty())
+}
+
+/// An [`empty_tree`] walk: the tree's top, whose directories it enters, its
+/// mount, and how many directories it has moved to the top.
+struct Lift<'a> {
+    top: &'a OwnedFd,
+    owners: &'a [u32],
+    mount: u64,
+    moved: u64,
+}
+
+impl Lift<'_> {
+    /// Removes everything in `dir` that it may; whether all of it is gone,
+    /// from here or moved to the top. `above` is as for [`empty`].
+    ///
+    /// At most [`LIFT_NAMES`] names are held at a time, however many a cell
+    /// made: each round reads the directory again, until one removes
+    /// nothing.
+    fn empty(&mut self, dir: &OwnedFd, above: &[DirId]) -> bool {
+        loop {
+            let Ok(names) = names_in(dir, LIFT_NAMES) else {
+                return false;
+            };
+            // Every entry is tried, whatever came before it.
+            let gone = names
+                .iter()
+                .filter(|name| self.remove(dir, name, above))
+                .count();
+            if gone == names.len() && gone < LIFT_NAMES {
+                return true;
+            }
+            if gone == 0 {
+                return false;
+            }
+        }
+    }
+
+    /// Removes `name` in `dir`, as [`Self::empty`] does its contents.
+    fn remove(&mut self, dir: &OwnedFd, name: &CStr, above: &[DirId]) -> bool {
+        let Ok(seen) = look(dir, name) else {
+            return false;
+        };
+        if !seen.directory {
+            return rustix::fs::unlinkat(dir, name, AtFlags::empty()).is_ok();
+        }
+        if above.contains(&seen.id) || seen.mount != self.mount || !self.owners.contains(&seen.uid)
+        {
+            return false;
+        }
+        let flags = PATH_FLAGS | OFlags::DIRECTORY;
+        let Ok(found) = rustix::fs::openat(dir, name, flags, Mode::empty()) else {
+            return false;
+        };
+        if look(&found, c"").map(|opened| opened.id) != Ok(seen.id) {
+            return false;
+        }
+        let Ok(sub) = passable(&found, seen) else {
+            return false;
+        };
+        drop(found);
+        if above.len() >= MAX_DEPTH {
+            return self.raise(dir, name);
+        }
+        let deeper: Vec<DirId> = above.iter().copied().chain([seen.id]).collect();
+        let whole = self.empty(&sub, &deeper);
+        whole && rustix::fs::unlinkat(dir, name, AtFlags::REMOVEDIR).is_ok()
+    }
+
+    /// Moves the directory `name` in `dir` to the tree's top, by a name
+    /// nothing there has; whether it did.
+    fn raise(&mut self, dir: &OwnedFd, name: &CStr) -> bool {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_nanos());
+        let Ok(lifted) = CString::new(format!(".lifted-{now}-{}", self.moved)) else {
+            return false;
+        };
+        let moved = rustix::fs::renameat_with(
+            dir,
+            name,
+            self.top,
+            lifted.as_c_str(),
+            rustix::fs::RenameFlags::NOREPLACE,
+        )
+        .is_ok();
+        self.moved += u64::from(moved);
+        moved
+    }
+}
+
+/// The names in the directory open at `dir`, but itself and its parent: at
+/// most `max` of them.
+fn names_in(dir: &OwnedFd, max: usize) -> Result<Vec<CString>, rustix::io::Errno> {
+    let mut names = Vec::new();
+    for entry in rustix::fs::Dir::read_from(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name != c"." && name != c".." {
+            names.push(name.to_owned());
+        }
+        if names.len() >= max {
+            break;
+        }
+    }
+    Ok(names)
 }
 
 /// An [`Error::Ownership`] for `operation`, from a rustix error.
@@ -510,19 +702,9 @@ fn strip_set_ids(dir: &OwnedFd, name: &CStr, seen: Look) -> Result<(), Error> {
 /// whether all of it is gone. `above` is every directory the walk is in,
 /// from the root down to `dir`.
 fn empty(dir: &OwnedFd, walk: Walk<'_>, above: &[DirId]) -> bool {
-    let Ok(entries) = rustix::fs::Dir::read_from(dir) else {
+    let Ok(names) = names_in(dir, usize::MAX) else {
         return false;
     };
-    let mut names = Vec::new();
-    for entry in entries {
-        let Ok(entry) = entry else {
-            return false;
-        };
-        let name = entry.file_name();
-        if name != c"." && name != c".." {
-            names.push(name.to_owned());
-        }
-    }
     // Every entry is tried, whatever came before it.
     let mut whole = true;
     for name in &names {
@@ -867,6 +1049,64 @@ mod tests {
             remove_tree(&shallow, OsStr::new("tree"), &[]).unwrap(),
             Removed::Whole
         );
+    }
+
+    /// Everything a cell left goes, however deep, whatever it did to its
+    /// directories' permissions; a link's target and the top itself stay.
+    #[test]
+    fn a_tree_is_emptied_however_deep_it_goes() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = scratch("emptied");
+        let (root, outside) = (dir.0.join("root"), dir.0.join("outside"));
+        // Three passes' worth, made as a cell makes it: from inside, so no
+        // path is too long.
+        let tree = root.join("tree");
+        std::fs::create_dir(&tree).unwrap();
+        let mut at = rustix::fs::open(&tree, DIR_FLAGS, Mode::empty()).unwrap();
+        for level in 0..MAX_DEPTH * 2 + 9 {
+            for name in [c"d", c"beside"] {
+                rustix::fs::mkdirat(&at, name, Mode::from_raw_mode(0o700)).unwrap();
+            }
+            rustix::fs::symlinkat(&outside, &at, c"link").unwrap();
+            if level == 3 {
+                let shut = Mode::from_raw_mode(0);
+                rustix::fs::chmodat(&at, c"beside", shut, AtFlags::empty()).unwrap();
+            }
+            at = rustix::fs::openat(&at, c"d", DIR_FLAGS, Mode::empty()).unwrap();
+        }
+        drop(at);
+        for file in 0..=LIFT_NAMES * 2 {
+            std::fs::write(tree.join(format!("f{file}")), b"").unwrap();
+        }
+        std::fs::set_permissions(&tree, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let me = crate::euid();
+        symlink(&tree, root.join("to-tree")).unwrap();
+        for refused in ["../root/tree", "../outside", "to-tree", "missing"] {
+            let beneath = empty_tree_beneath(&root, Path::new(refused), &[me]);
+            assert!(beneath.is_err(), "{refused}");
+        }
+        assert!(tree.join("f0").exists());
+        let emptied = empty_tree_beneath(&root, Path::new("tree"), &[me]).unwrap();
+        assert_eq!(emptied, Removed::Whole);
+        assert_eq!(std::fs::read_dir(&tree).unwrap().count(), 0);
+        assert!(intact(&outside));
+    }
+
+    /// A tree of no named owner's is refused whole, and a link to one is
+    /// never emptied through.
+    #[test]
+    fn only_a_named_owners_tree_is_emptied() {
+        let dir = scratch("not-theirs");
+        let root = dir.0.join("root");
+        std::fs::write(root.join("file"), b"f").unwrap();
+        let me = crate::euid();
+        assert!(empty_tree(&root, &[me.wrapping_add(1)]).is_err());
+        assert!(empty_tree(&root, &[]).is_err());
+        symlink(&root, dir.0.join("link")).unwrap();
+        assert!(empty_tree(&dir.0.join("link"), &[me]).is_err());
+        assert!(root.join("file").exists());
+        assert_eq!(empty_tree(&root, &[7, me]).unwrap(), Removed::Whole);
+        assert!(root.exists() && !root.join("file").exists());
     }
 
     #[test]

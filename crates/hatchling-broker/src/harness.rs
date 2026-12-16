@@ -96,9 +96,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::cell::{CellIds, HarnessDirs, HarnessNetwork};
 use crate::environment as env;
+use crate::harness_dirs::CellUser;
 use crate::harness_manifest::Manifest;
 use crate::harness_relay::{RELAY_PORT, Relay, RunRelay, Vendor, Wire};
-use crate::harness_tree::{TreeOp, change_trees};
+use crate::harness_tree::TreeOp;
 use crate::skill_cell::VerifiedCode;
 use crate::skill_run::{SkillRunError, SkillRuntime, run_cell};
 use crate::{CellConfig, Config, Error};
@@ -1398,7 +1399,7 @@ impl Harnesses {
             Ok(code) => code,
             Err(reason) => return report.refused_for(BINARY_REFUSED, &reason),
         };
-        let scratch = match RunDirs::create() {
+        let mut scratch = match RunDirs::create() {
             Ok(dirs) => dirs,
             Err(reason) => return report.failed(&reason),
         };
@@ -1448,7 +1449,10 @@ impl Harnesses {
             Ok(cell) => cell,
             Err(error) => return report.failed(&error.to_string()),
         };
-        if let Err(reason) = trees(runtime, &cell, &scratch, TreeOp::Give) {
+        if let Err(reason) = scratch.give(CellUser {
+            identity: cell.identity(),
+            program: runtime.spawner().to_path_buf(),
+        }) {
             return report.failed(&reason);
         }
         let relay =
@@ -1483,7 +1487,7 @@ impl Harnesses {
         }
         // The cell is gone by now: its helper was waited for, or killed,
         // and its output closed.
-        if let Err(reason) = trees(runtime, &cell, &scratch, TreeOp::Reclaim) {
+        if let Err(reason) = scratch.take_back() {
             tracing::error!(%reason, "cannot take a harness's trees back");
             return report.failed(&format!("cannot take the work tree back: {reason}"));
         }
@@ -2320,6 +2324,10 @@ struct RunDirs {
     work: PathBuf,
     pristine: PathBuf,
     scratch: PathBuf,
+    /// The cell's user, from when the trees are given to it.
+    user: Option<CellUser>,
+    /// Held while the run lives: the sweep leaves it.
+    _held: hatchling_sys::HeldLock,
 }
 
 impl RunDirs {
@@ -2328,7 +2336,7 @@ impl RunDirs {
     fn create() -> Result<Self, String> {
         // A name no one can guess, made exclusively below: another local
         // user can't pre-create it to block the run.
-        let name = crate::approval::random_hex("hatchling-harness-")
+        let name = crate::approval::random_hex(crate::harness_dirs::PREFIX)
             .map_err(|err| format!("cannot name the run directory: {err}"))?;
         let base = std::env::temp_dir().join(name);
         // Searchable by all, listed and written by the broker alone: a
@@ -2336,15 +2344,16 @@ impl RunDirs {
         // where the broker's user, once it isn't root (WO-017), isn't
         // mapped, so only these bits let it through. The name is random.
         // What is in it stays owner-only.
-        std::fs::DirBuilder::new()
-            .mode(0o711)
-            .create(&base)
-            .map_err(|err| format!("cannot create the run directory: {err}"))?;
+        let held = crate::sweep::made_and_held(&base, |path| {
+            std::fs::DirBuilder::new().mode(0o711).create(path)
+        })?;
         let dirs = Self {
             work: base.join("work"),
             pristine: base.join("pristine"),
             scratch: base.join("scratch"),
             base,
+            user: None,
+            _held: held,
         };
         for dir in [&dirs.work, &dirs.pristine, &dirs.scratch] {
             std::fs::DirBuilder::new()
@@ -2354,17 +2363,39 @@ impl RunDirs {
         }
         Ok(dirs)
     }
+
+    /// Gives the work tree and scratch directory to the run's cell, which
+    /// writes as `user`.
+    ///
+    /// # Errors
+    ///
+    /// As [`crate::harness_dirs::change`].
+    fn give(&mut self, user: CellUser) -> Result<(), String> {
+        // Known before any of it changes: removal may need it whatever
+        // becomes of this.
+        let user = self.user.insert(user);
+        crate::harness_dirs::change(user, &[&self.work, &self.scratch], TreeOp::Give)
+    }
+
+    /// Takes back what [`Self::give`] gave, to be read. The cell is gone.
+    ///
+    /// # Errors
+    ///
+    /// As [`crate::harness_dirs::change`].
+    fn take_back(&self) -> Result<(), String> {
+        self.user.as_ref().map_or(Ok(()), |user| {
+            crate::harness_dirs::change(user, &[&self.work, &self.scratch], TreeOp::Reclaim)
+        })
+    }
 }
 
 impl Drop for RunDirs {
     fn drop(&mut self) {
-        // Through `remove_tree`: a cell wrote in here, and nothing outside
-        // the run's directory goes. Every tree in it is the broker's by now,
-        // which is the one user it enters: the run took them back. Anything
-        // left says a take-back failed, and the sweep doesn't own it.
-        match hatchling_sys::remove_dir_tree(&self.base) {
-            Ok(hatchling_sys::Removed::Whole) => {}
-            left => tracing::warn!(?left, base = ?self.base, "a harness run's directory stays"),
+        // A cell wrote in here: nothing outside the run's directory goes,
+        // and what it nested or still owns doesn't stop the rest. Anything
+        // left is the sweep's, once this lets go of it.
+        if let Err(why) = crate::harness_dirs::remove(&self.base, || self.user.take()) {
+            tracing::warn!(%why, base = ?self.base, "a harness run's directory stays");
         }
     }
 }
@@ -2454,54 +2485,6 @@ fn harness_cell(
         network,
     });
     Ok(cell)
-}
-
-/// Moves a harness run's work tree and scratch directory between the
-/// broker and `cell`: `Give` before the run, `Reclaim` after it.
-///
-/// Through the spawner when one runs (WO-017): on the cell's own ids it
-/// gives them and takes them back by chown, held to its policy, so a
-/// broker that isn't root reads what the cell left. Without one, a root
-/// broker does the same itself ([`hand_over`]): it could read them anyway,
-/// but what it removes after the run must be its own ([`RunDirs`]). On the
-/// owner's subordinate ids both go through the tree helper
-/// ([`change_trees`]), since the broker can neither give a file away nor
-/// read, or remove, what the cell left.
-///
-/// # Errors
-///
-/// Why they couldn't be moved.
-fn trees(
-    runtime: &SkillRuntime,
-    cell: &CellConfig,
-    dirs: &RunDirs,
-    op: TreeOp,
-) -> Result<(), String> {
-    let changed = [dirs.work.as_path(), dirs.scratch.as_path()];
-    if let Some(spawner) = crate::spawner::spawner() {
-        return spawner.trees(op, &changed, cell.identity());
-    }
-    match (cell.ids, op) {
-        (CellIds::Own, TreeOp::Give) => hand_over(dirs, cell.uid_base),
-        (CellIds::Own, TreeOp::Reclaim) => hand_over(dirs, hatchling_sys::euid()),
-        (CellIds::Subordinate, _) => change_trees(runtime.spawner(), op, &changed, cell.identity()),
-    }
-}
-
-/// Gives the work tree and scratch directory to `uid`: the cell's map base
-/// before a run, the broker's own after it. A root broker's cell runs as an
-/// unprivileged uid, which must own them to write; an unprivileged broker's
-/// cell runs as the broker's own uid, so handing them over changes nothing.
-/// The group stays the broker's: the owner bits are the only ones set.
-///
-/// Through [`hatchling_sys::chown_tree`]: a cell has written here, so each
-/// directory is changed through a handle, and nothing is followed.
-fn hand_over(dirs: &RunDirs, uid: u32) -> Result<(), String> {
-    for top in [&dirs.work, &dirs.scratch] {
-        hatchling_sys::chown_tree(top, uid, hatchling_sys::egid())
-            .map_err(|err| format!("cannot hand {} over: {err}", top.display()))?;
-    }
-    Ok(())
 }
 
 /// What the harness finally said: a JSON object's `result` (Claude
@@ -2980,7 +2963,7 @@ impl Report {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
-    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+    use std::os::unix::fs::PermissionsExt as _;
 
     use hatchling_core::{LogLevel, PeerUid};
     use serde_json::{Value, json};
@@ -3120,10 +3103,6 @@ mod tests {
             capability: capability.parse().unwrap(),
             input: String::from(input),
         }
-    }
-
-    fn owner(path: &Path) -> u32 {
-        std::fs::symlink_metadata(path).unwrap().uid()
     }
 
     fn mode(path: &Path) -> u32 {
@@ -5239,59 +5218,11 @@ mod tests {
         assert!(cell.is_harness_cell());
     }
 
+    /// A run's directories go whole, however deep its cell nested them, and
+    /// are held until they do. A cell's link out of the tree is removed,
+    /// never followed.
     #[test]
-    fn a_runs_trees_move_by_chown_or_through_the_helper() {
-        let dirs = RunDirs::create().unwrap();
-        let mut cell = CellConfig::skill("harness").unwrap();
-        cell.ids = CellIds::Own;
-        let runtime = SkillRuntime::new(PathBuf::from("/nonexistent/hatchling-broker"));
-        // A root broker takes nothing back: it reads anything.
-        assert_eq!(trees(&runtime, &cell, &dirs, TreeOp::Reclaim), Ok(()));
-        // On subordinate ids, both ways go through the helper: with no
-        // helper binary, nothing moves.
-        cell.ids = CellIds::Subordinate;
-        for op in [TreeOp::Give, TreeOp::Reclaim] {
-            assert!(trees(&runtime, &cell, &dirs, op).is_err(), "{op:?}");
-        }
-    }
-
-    #[test]
-    fn the_run_trees_are_handed_to_the_cells_uid() {
-        let dirs = RunDirs::create().unwrap();
-        write_new(&dirs.work.join("src/a"), b"a").unwrap();
-        write_new(&dirs.scratch.join("b"), b"b").unwrap();
-        let everything = [
-            dirs.work.clone(),
-            dirs.work.join("src"),
-            dirs.work.join("src/a"),
-            dirs.scratch.clone(),
-            dirs.scratch.join("b"),
-        ];
-        let me = hatchling_sys::euid();
-        hand_over(&dirs, me).unwrap();
-        assert!(everything.iter().all(|path| owner(path) == me));
-        if me == 0 {
-            hand_over(&dirs, 65534).unwrap();
-            assert!(
-                everything.iter().all(|path| owner(path) == 65534),
-                "every path, nested ones too"
-            );
-            assert_eq!(
-                owner(&dirs.pristine),
-                0,
-                "the pristine copy stays the broker's"
-            );
-        } else {
-            let refused = hand_over(&dirs, 0).unwrap_err();
-            assert!(refused.starts_with("cannot hand "), "{refused}");
-        }
-    }
-
-    /// A run's directories go through the guarded walk, which keeps what's
-    /// past its depth: a plain recursive delete wouldn't. A cell's link out
-    /// of the tree is removed, never followed.
-    #[test]
-    fn a_runs_directories_go_through_the_guarded_walk() {
+    fn a_runs_directories_go_whole_and_are_held_until_then() {
         let outside = Scratch::new("run-dirs-outside");
         outside.write("kept", b"kept");
         let dirs = RunDirs::create().unwrap();
@@ -5301,12 +5232,12 @@ mod tests {
         let deep: PathBuf =
             (0..=hatchling_sys::MAX_DEPTH).fold(dirs.work.join("deep"), |path, _| path.join("d"));
         std::fs::create_dir_all(&deep).unwrap();
+        assert!(
+            hatchling_sys::in_use(&base),
+            "the sweep leaves a live run's"
+        );
         drop(dirs);
-        let left = base.exists();
-        let linked = base.join("work/link").exists();
-        let _ = std::fs::remove_dir_all(&base);
-        assert!(left, "the walk keeps what's too deep, and what's above it");
-        assert!(!linked, "a link went with the rest");
+        assert!(!base.exists(), "nothing is too deep to go");
         assert_eq!(std::fs::read(outside.join("kept")).unwrap(), b"kept");
 
         let dirs = RunDirs::create().unwrap();
