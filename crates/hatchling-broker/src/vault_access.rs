@@ -932,6 +932,11 @@ mod tests {
         let allowed = |purpose| kind(root, &by(purpose, Outcome::Allowed));
         assert_eq!(denied("one"), denied("two"));
         assert_ne!(allowed("one"), allowed("two"));
+        let another = Access {
+            names: vec![String::from("another")],
+            ..by("one", Outcome::Allowed)
+        };
+        assert_ne!(kind(root, &another), allowed("one"), "by name");
         let authority = Access {
             caller: Caller::Authority {
                 purpose: String::from("one"),

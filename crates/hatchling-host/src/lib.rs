@@ -1204,9 +1204,14 @@ mod tests {
     }
 
     /// Nor does one that reads a little at a time: the whole answer has one
-    /// deadline, not each write.
+    /// deadline, not each write. It reads fast enough that no one write is
+    /// late, and the whole file would take it several times as long.
     #[test]
     fn a_browser_that_reads_its_file_slowly_is_let_go() {
+        let waits = Waits {
+            write: Duration::from_secs(2),
+            ..IMPATIENT
+        };
         let large = "x".repeat(32 << 20);
         let (dir, settings) = serving("slow-file", &[("index.html", &large)]);
         let listener = bind(0).unwrap();
@@ -1224,12 +1229,12 @@ mod tests {
                 while !done.load(Ordering::SeqCst)
                     && (&reading).read(&mut chunk).is_ok_and(|read| read > 0)
                 {
-                    std::thread::sleep(Duration::from_millis(50));
+                    std::thread::sleep(Duration::from_millis(25));
                 }
             });
             let ended = lets_go(&browser, || {
                 let (stream, _) = listener.accept().unwrap();
-                let served = serve_connection(stream, &settings, IMPATIENT, &AtomicUsize::new(1));
+                let served = serve_connection(stream, &settings, waits, &AtomicUsize::new(1));
                 assert!(served.is_err(), "its answer was never read whole");
             });
             done.store(true, Ordering::SeqCst);
