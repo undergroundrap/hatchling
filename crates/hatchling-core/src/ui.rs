@@ -3434,7 +3434,7 @@ mod tests {
             &json!({"result": "away", "after": {"days": 14}}),
         );
         assert_eq!(MAX_AWAY_DAYS, 365);
-        assert_eq!(UI_SCHEMA_VERSION, 48);
+        assert_eq!(UI_SCHEMA_VERSION, 49);
     }
 
     /// The owner's pause, its actions and answers, and the setup's
@@ -3701,7 +3701,7 @@ mod tests {
                 &expected,
             );
         }
-        assert_eq!(UI_SCHEMA_VERSION, 48);
+        assert_eq!(UI_SCHEMA_VERSION, 49);
     }
 
     /// A batch card's items on the wire (WO-055, v15): each memory's fields
