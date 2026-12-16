@@ -5477,8 +5477,8 @@ mod run_record_tests {
         let hub = LocalHub::new(OutputGate::disabled());
         let _ = hub.attach(Box::new(|_: &Cleared| Ok(())));
         let (run, helper) = (
-            "run-0000000000000000000000d1",
-            "run-0000000000000000000000d2",
+            "run-000000000000000000000095",
+            "run-000000000000000000000096",
         );
         let refused = Effect::Refused {
             tool: ToolUse::MessageSend,
@@ -5555,8 +5555,8 @@ mod run_record_tests {
         let key = MasterKey::generate().unwrap();
         let hub = LocalHub::new(OutputGate::disabled());
         let (run, helper) = (
-            "run-0000000000000000000000e1",
-            "run-0000000000000000000000e2",
+            "run-000000000000000000000097",
+            "run-000000000000000000000098",
         );
         let hit = HeldHit::default();
         let served = |result, by_helper: bool| {

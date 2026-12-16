@@ -2671,8 +2671,8 @@ mod tests {
         let given = |at: usize| launches.requests.borrow().get(at).unwrap().records.clone();
         let keeps = KeptCarry::default();
         let mut chat = resumed(&keeps);
-        let first = left("run-0000000000000000000000d1", "first.md");
-        let ran = spent(Some(ran_out()), "run-0000000000000000000000d1");
+        let first = left("run-000000000000000000000091", "first.md");
+        let ran = spent(Some(ran_out()), "run-000000000000000000000091");
         run_through(&mut chat, &launches, ran, "make it", 0);
         assert_eq!(*keeps.0.borrow(), [(vec![first.clone()], false)]);
         // Hatchling starts again.
@@ -2683,10 +2683,10 @@ mod tests {
         let mut chat = resumed(&keeps).carrying(carried(std::slice::from_ref(&first), false));
         assert!(hub.keeps_going(), "the owner may still keep going");
         // One it cut off: given once.
-        let cut = left("run-0000000000000000000000d2", "cut.md");
+        let cut = left("run-000000000000000000000092", "cut.md");
         chat.after_interrupted(&cut, true);
         chat.after_interrupted(&cut, true);
-        let done = spent(None, "run-0000000000000000000000d3");
+        let done = spent(None, "run-000000000000000000000093");
         run_through(&mut chat, &launches, done, KEEP_GOING_TEXT, 0);
         assert_eq!(given(1), [first.clone(), cut], "each once, oldest first");
         assert_eq!(
@@ -2698,7 +2698,7 @@ mod tests {
         let mut chat = resumed(&keeps).carrying(carried(std::slice::from_ref(&first), true));
         assert!(!hub.keeps_going());
         chat.after_interrupted(&first, true);
-        let last = spent(None, "run-0000000000000000000000d4");
+        let last = spent(None, "run-000000000000000000000094");
         run_through(&mut chat, &launches, last, KEEP_GOING_TEXT, 0);
         assert_eq!(given(2), Vec::new());
     }
@@ -3149,8 +3149,9 @@ mod tests {
             Step::Answered
         );
         assert_eq!(chat.take_offer(), None);
-        // Each answer was said to have run out of steps, or not, as it ended.
-        assert_eq!(*shown.spent.borrow(), [true, false, true]);
+        // Each answer was said to have run out of steps, or not, as it ended:
+        // never one whose conversation was left, with nothing to offer.
+        assert_eq!(*shown.spent.borrow(), [true, false, false]);
         assert_eq!(*replaced.spent.borrow(), [true]);
     }
 
