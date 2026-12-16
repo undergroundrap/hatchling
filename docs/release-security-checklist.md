@@ -165,3 +165,5 @@ The Room's image ships third-party code `cargo deny` never sees: Debian's packag
 The trust boundary's [known limitations](arch/trust-boundary.md#known-limitations) match what this release still lets through: a closed one is removed, and anything new this checklist found and didn't fix is added, with its work order.
 
 [Your security](your-security.md) stays true with them: each sentence checked against the code, each condition in its sentence, and a limit of any weight on the page at the same size as the claims. The app shows that page word for word, and a test holds them together.
+
+[What Hatchling promises](claims.md) too: run each of its checks on a real install of the release, and change the page where one comes out otherwise.

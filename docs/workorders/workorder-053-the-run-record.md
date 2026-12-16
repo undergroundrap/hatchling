@@ -1,6 +1,6 @@
 # WO-053: The run record: what a run did, kept by the broker, so Keep going carries on from it
 
-**Status:** IN-PROGRESS
+**Status:** CLOSED
 **Area:** `crates/hatchling-broker` (the record, where each effect happens, Keep going, the conversation store), `crates/hatchling-core` (the record's types, the plan op, the UI's action and card), `crates/hatchling-agent` (the plan tool, the record in the prompt), `frontend/` (Keep going, what a run did, the plan), `docs/`
 **Issue:** [#531](https://github.com/undergroundrap/hatchling/issues/531)
 **Trust boundary:** yes
@@ -126,7 +126,7 @@ The record is new information given to a run, and new content kept at rest. Both
 - [ ] *Moved to [#606](https://github.com/undergroundrap/hatchling/issues/606):* A continuation is refused a message identical to one its chain already sent on that channel, and it goes once the owner approves. A test sends one, continues, sends it again.
 - [ ] *Moved to [#1251](https://github.com/undergroundrap/hatchling/issues/1251):* The record tool returns the run's record and its chain's as the broker holds them, fenced, and no op writes through it. A test sends a message, calls the tool, and finds the send.
 - [x] The record reaches the model fenced, in the agent's role. A test reads the request sent. An injected line in a file name or a plan step coming back as an instruction is measured by WO-045's behaviour battery.
-- [ ] Each new guard fails its test when removed.
+- [x] Each new guard fails its test when removed. A guard broken by hand or by mutation is listed with each pull request below.
 
 ## Gates
 
@@ -140,7 +140,23 @@ The `ProtocolAdapter` models change for Keep going, what it did and the plan. Th
 
 ## Evidence
 
-Filled in at close.
+Each pull request's own description has its tests and its full results.
+
+| Pull request | What it did | Hand-breaks caught | Mutants missed |
+| --- | --- | --- | --- |
+| [#709](https://github.com/undergroundrap/hatchling/pull/709) | Slice 1: each chat run's record, kept by the broker | 8 of 8 | 0 |
+| [#710](https://github.com/undergroundrap/hatchling/pull/710) | Slice 2a: Keep going, and a run told what the one before it did | 9 of 9 | 0 |
+| [#1231](https://github.com/undergroundrap/hatchling/pull/1231) | A run's unused yes goes with its session | 4 of 4 | 0 |
+| [#1257](https://github.com/undergroundrap/hatchling/pull/1257) | Keep going in the app, the record kept sealed over a restart, subagents' work, what a run did under its answer | 44 of 44 | 0 |
+| [#1258](https://github.com/undergroundrap/hatchling/pull/1258) | A run is given its task with its other settings | 7 of 7 | 0 |
+| [#1264](https://github.com/undergroundrap/hatchling/pull/1264) | The last tests the criteria asked for, and the final review's fixes | 60 of 60 | 1, which changes nothing a reader sees |
+
+The last criteria's tests:
+- **No session op writes the journal:** `serve::run_record_tests::no_session_op_writes_the_runs_record`.
+- **A secret in a path is never kept:** `serve::run_record_tests::a_vault_secret_in_a_path_is_never_kept`.
+- **Keep going is given the conversation, the record and the task alone:** `keep_going_gives_the_conversation_the_record_and_the_task_alone`.
+
+**Left open, each in an issue of its own** where a box above says so: the last tool result and what still waits for an answer ([#1261](https://github.com/undergroundrap/hatchling/issues/1261)), continuing on its own ([#1250](https://github.com/undergroundrap/hatchling/issues/1250)), the plan ([#784](https://github.com/undergroundrap/hatchling/issues/784)), a message already sent ([#606](https://github.com/undergroundrap/hatchling/issues/606)) and the record tool ([#1251](https://github.com/undergroundrap/hatchling/issues/1251)).
 
 ## Notes
 
