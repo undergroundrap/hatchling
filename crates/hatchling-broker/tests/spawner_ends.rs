@@ -80,6 +80,10 @@ fn child_of(broker: u32, subcommand: &str) -> Option<u32> {
         .map(|process| process.pid)
 }
 
+/// What the owner said: the run hangs on its first word, and the rest is
+/// found anywhere in an argument, inside a spec or after a flag too.
+const SAID: &str = "hang only-mine-to-read";
+
 /// The arguments of every process that came of `spawner`, once a cell
 /// started through it has its agent running: the cell's program,
 /// [`PROGRAM`], among them.
@@ -267,7 +271,7 @@ fn a_run_cut_off_by_its_killed_spawner_is_a_receipt_at_the_next_start() -> Resul
             Message {
                 sender: SenderId(String::from("api")),
                 channel: ChannelId::local(),
-                text: String::from("hang"),
+                text: String::from(SAID),
             },
             0,
         ));
@@ -275,7 +279,11 @@ fn a_run_cut_off_by_its_killed_spawner_is_a_receipt_at_the_next_start() -> Resul
         assert_eq!(step(), Step::Started);
         let args = until("the run's agent", || agent_runs_under(spawner))?;
         // Any account on the machine can read these, as `ps` does.
-        let shown = args.iter().flatten().any(|arg| arg.starts_with(b"hang"));
+        let words = b"only-mine-to-read";
+        let shown = args
+            .iter()
+            .flatten()
+            .any(|arg| arg.windows(words.len()).any(|part| part == words));
         assert!(!shown, "the owner's message is in a process's arguments");
         assert_eq!(step(), Step::Running);
         let note = store()?.in_flight()?.ok_or("the run has no note")?;
@@ -303,7 +311,7 @@ fn a_run_cut_off_by_its_killed_spawner_is_a_receipt_at_the_next_start() -> Resul
     let receipt = store()?
         .hold_interrupted(50, |made| activity.push(made.activity()))?
         .ok_or("the run left no receipt")?;
-    assert_eq!((receipt.said.as_str(), receipt.lost), ("hang", 1));
+    assert_eq!((receipt.said.as_str(), receipt.lost), (SAID, 1));
     assert_eq!(
         store()?.job_states()?.get("j1-1"),
         Some(&JobState::Lost {
