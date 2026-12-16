@@ -11,21 +11,24 @@ use std::net::{Shutdown, TcpStream};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use hatchling_core::framing::{read_frame_or_eof, write_frame};
 
-use crate::Error;
 use crate::websocket::{self, Frame};
+use crate::{By, Error};
 
 /// Carries `browser`'s messages to a new connection to `ui_socket`, and
-/// its answers back, until either side ends.
+/// its answers back, until either side ends. Each message the browser is
+/// sent has `write` to be read in: past it the browser is let go, so one
+/// that stops reading can't hold the connection.
 ///
 /// # Errors
 ///
 /// [`Error::Io`] when the broker can't be reached or the browser's side
 /// fails, [`Error::Frame`] for a frame the host refuses, and
 /// [`Error::Broker`] when a message can't be framed to the broker.
-pub fn bridge(browser: TcpStream, ui_socket: &Path) -> Result<(), Error> {
+pub fn bridge(browser: TcpStream, ui_socket: &Path, write: Duration) -> Result<(), Error> {
     let broker = UnixStream::connect(ui_socket)?;
     let to_browser = Mutex::new(browser.try_clone()?);
     let from_broker = broker.try_clone()?;
@@ -33,15 +36,16 @@ pub fn bridge(browser: TcpStream, ui_socket: &Path) -> Result<(), Error> {
     std::thread::scope(|scope| {
         scope.spawn(|| {
             while let Ok(Some(message)) = read_frame_or_eof(&from_broker) {
-                if websocket::write_text(&mut *lock(&to_browser), &message).is_err() {
+                let out = lock(&to_browser);
+                if websocket::write_text(&mut By::deadline(&out, write), &message).is_err() {
                     break;
                 }
             }
-            let mut out = lock(&to_browser);
-            let _ = websocket::write_close(&mut *out);
+            let out = lock(&to_browser);
+            let _ = websocket::write_close(&mut By::deadline(&out, write));
             let _ = out.shutdown(Shutdown::Both);
         });
-        let carried = carry(&mut from_browser, &broker, &to_browser);
+        let carried = carry(&mut from_browser, &broker, &to_browser, write);
         // The broker's side ends with the browser's, which ends the
         // thread above.
         let _ = broker.shutdown(Shutdown::Both);
@@ -54,11 +58,15 @@ fn carry(
     from_browser: &mut TcpStream,
     broker: &UnixStream,
     to_browser: &Mutex<TcpStream>,
+    write: Duration,
 ) -> Result<(), Error> {
     loop {
         match websocket::read_frame(from_browser)? {
             Frame::Text(message) => write_frame(broker, &message)?,
-            Frame::Ping(payload) => websocket::write_pong(&mut *lock(to_browser), &payload)?,
+            Frame::Ping(payload) => {
+                let out = lock(to_browser);
+                websocket::write_pong(&mut By::deadline(&out, write), &payload)?;
+            }
             Frame::Pong => {}
             Frame::Close => return Ok(()),
         }
@@ -100,7 +108,7 @@ mod tests {
         let writer = Mutex::new(ours.try_clone().unwrap());
         assert!(lock(&writer).peer_addr().is_ok());
         let mut reader = ours;
-        assert!(carry(&mut reader, &broker, &writer).is_ok());
+        assert!(carry(&mut reader, &broker, &writer, crate::WRITE_TIMEOUT).is_ok());
         assert_eq!(
             hatchling_core::framing::read_frame(&broker_peer).unwrap(),
             b"hi"
@@ -111,7 +119,7 @@ mod tests {
         // A frame the host refuses ends the carry with its reason.
         browser.write_all(&[0x82, 0x80, 0, 0, 0, 0]).unwrap();
         assert!(matches!(
-            carry(&mut reader, &broker, &writer),
+            carry(&mut reader, &broker, &writer, crate::WRITE_TIMEOUT),
             Err(Error::Frame(_))
         ));
     }
