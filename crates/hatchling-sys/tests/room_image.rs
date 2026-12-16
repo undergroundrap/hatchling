@@ -7,7 +7,9 @@ use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use hatchling_sys::room_image::{PinnedRoomImage, RoomImageActivationError, RoomImageMapper};
+use hatchling_sys::room_image::{
+    PinnedRoomImage, RoomImageActivationError, RoomImageMapper, close_left_mappers,
+};
 use rustix::mount::{MountFlags, mount};
 
 const IMAGE: &str = "room-system-x86_64.squashfs";
@@ -239,6 +241,8 @@ fn room_image_admission_pins_verifies_and_releases_the_real_image() {
     let (root, salt) = fixture(&scratch.0);
     let directory = File::open(&scratch.0).unwrap();
     let pinned = || PinnedRoomImage::pin(directory.as_fd());
+    // Any an earlier run left, so that what changes is this test's.
+    close_left_mappers().unwrap();
     let before = mapper_names();
     let wrong_root = if root.starts_with('0') {
         "1".repeat(64)
@@ -263,6 +267,7 @@ fn room_image_admission_pins_verifies_and_releases_the_real_image() {
     assert!(pinned().is_err());
     fs::set_permissions(&image, fs::Permissions::from_mode(0o644)).unwrap();
     let originals = pinned().unwrap();
+    let left = pinned().unwrap();
     let original_image = scratch.0.join("original-image");
     let original_tree = scratch.0.join("original-tree");
     fs::rename(&image, &original_image).unwrap();
@@ -292,11 +297,43 @@ fn room_image_admission_pins_verifies_and_releases_the_real_image() {
     assert_eq!(mapper_names(), before);
     corrupt(&tree);
 
+    // A Room whose service ended before it could close this, its files
+    // replaced since, as an update does.
+    drop(left.activate(&root, &salt).unwrap());
     mount_and_retry_cleanup(
         originals.activate(&root, &salt).unwrap(),
         &scratch.0,
         &before,
     );
+}
+
+/// The loop devices over this fixture's files.
+#[expect(clippy::unwrap_used, reason = "a kernel fixture requires sysfs")]
+fn loops(fixture: &Path) -> usize {
+    let prefix = format!("{}/", fixture.display());
+    fs::read_dir("/sys/block")
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter_map(|entry| fs::read_to_string(entry.path().join("loop/backing_file")).ok())
+        .filter(|backing| backing.starts_with(&prefix))
+        .count()
+}
+
+/// With one mapping left unused and `mounted` in use, closing what was
+/// left takes the first, with its loop devices, and not the second.
+#[expect(clippy::unwrap_used, reason = "a kernel fixture requires sysfs")]
+fn only_the_unused_is_closed(mounted: &str, fixture: &Path) {
+    assert_eq!(loops(fixture), 4);
+    let told = close_left_mappers().unwrap();
+    let went = |closed: bool| told.iter().filter(move |(_, told)| told.is_ok() == closed);
+    assert!(went(true).count() >= 1, "{told:?}");
+    assert!(went(true).all(|(name, _)| name != mounted), "{told:?}");
+    assert!(went(false).any(|(name, _)| name == mounted), "{told:?}");
+    let began = std::time::Instant::now();
+    while loops(fixture) != 2 {
+        assert!(began.elapsed().as_secs() < 10, "its loop devices stayed");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
 }
 
 #[expect(
@@ -327,6 +364,7 @@ fn mount_and_retry_cleanup(mut mapper: RoomImageMapper, fixture: &Path, before: 
         mapper.close().is_err(),
         "a mounted image was reported closed"
     );
+    only_the_unused_is_closed(&name.to_string_lossy(), fixture);
     assert_eq!(mapper_names().len(), before.len() + 1);
     let setup_error = mount(
         mapper.device(),

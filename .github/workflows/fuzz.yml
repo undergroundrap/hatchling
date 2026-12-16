@@ -59,16 +59,20 @@ jobs:
       - name: Install cargo-fuzz
         run: cargo install cargo-fuzz --version 0.13.2 --locked
 
-      # The versions Hatchling ships: the workspace's lockfile, which the
-      # fuzz workspace keeps; only what fuzzing adds is resolved anew.
-      - name: Use the workspace's lockfile
-        run: cp Cargo.lock fuzz/Cargo.lock
+      # The versions Hatchling ships, from the workspace's lockfile, and
+      # what fuzzing adds, pinned in fuzz/added.lock. Anything else stops
+      # the job here, before it's built (#1181).
+      - name: Pin the fuzz workspace's dependencies
+        run: python3 fuzz/lock.py
 
-      # The helpers the targets share have tests of their own; run once.
-      - name: Test the targets' helpers
+      # lock.py and the helpers the targets share have tests of their own;
+      # run once.
+      - name: Test the lockfile script and the targets' helpers
         if: matrix.target == 'egress_policy'
         working-directory: fuzz
-        run: cargo test --lib
+        run: |
+          python3 test_lock.py
+          cargo test --locked --lib
 
       # What each target found reaching new code, kept from main's runs so
       # each run starts where the last left off. Only main saves it: a pull

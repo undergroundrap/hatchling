@@ -20,9 +20,9 @@ server that starts late).
 for a harness cell's relay: the listener on the cell's own
 loopback, and the `SCM_RIGHTS` handoff of its fd to the broker;
 `event`, to poll a pidfd so a helper ends with its broker (WO-012); and
-`termios`, to hold a terminal's echo off while a security key's PIN
-is typed (`EchoOff`); its test opens a pseudo-terminal (`pty`, a
-dev-dependency only). `hatchling-vault` uses `process` (the owner
+`termios`, to read a terminal a key at a time, nothing echoed, while a
+secret such as a security key's PIN is typed (`KeyByKey`); its test, and
+the broker's, open a pseudo-terminal (`pty`, a dev-dependency only). `hatchling-vault` uses `process` (the owner
 checks' uid) and `fs`, for the keyring's edit lock: a no-follow open and
 `flock` (WO-011). `hatchling-fido2` uses `event` and `fs`: `poll` and
 `flock` on a key's `hidraw` node. `hatchling-browser`, the browser cell's controller, uses `pipe` (the DevTools pipe it hands Chromium), `fs` (made non-blocking) and `event` (polled with a deadline, so no wait on the browser is unbounded). `hatchling-room`, the supervisor inside the Room, uses `process` (a job's process group killed, its first process watched through a pidfd), `fs` and `event` (the spawner's socket and every job's pipes and processes polled at once).
@@ -622,6 +622,16 @@ own. It brings nothing new: it was already in the tree, through `curve25519-dale
 (for `ed25519-dalek`) and `digest` 0.10 (for `hmac`);
 `hatchling-vault` now takes it directly. `hatchling-broker` takes it too: a harness relay checks each request's surrogate key with
 `ConstantTimeEq`.
+
+## The fuzz workspace
+
+`fuzz/` is a workspace of its own, built by the `fuzz` workflow and by anyone who runs a target, and never part of a release. `cargo deny` doesn't see it, so what it adds to the versions Hatchling ships is listed here and pinned, checksums included, in `fuzz/added.lock` ([#1181](https://github.com/undergroundrap/hatchling/issues/1181)); `fuzz/lock.py` stops the job if Cargo would take anything else.
+
+- **`libfuzzer-sys`** (0.4.13, MIT or Apache-2.0, and NCSA for LLVM's part): the Rust side of LLVM's libFuzzer, from the rust-fuzz project that also makes `cargo-fuzz`. Its build script compiles the copy of libFuzzer's C++ it carries with the machine's own compiler, and downloads nothing.
+- **`arbitrary`** (1.5.0, MIT or Apache-2.0): `libfuzzer-sys` needs it. It turns a fuzzer's bytes into typed values. The same project's, with no build script.
+- **`jobserver`** (0.1.35, MIT or Apache-2.0): `libfuzzer-sys` builds with `cc`'s `parallel` feature, which needs it to share Cargo's build slots. The Rust project's own.
+
+What holds them: the workflow's token can only read the repository. What the workflow saves is the corpus cache, from a passing run on main, which only later fuzz runs read, and a failing run's inputs, kept 14 days for whoever looks into it. The targets are built with the pinned nightly in `fuzz/rust-toolchain.toml`.
 
 ## The Room's image
 

@@ -54,7 +54,10 @@
 //! - `idea`: capture an idea through the session.
 //! - `fetch:<url>`: ask to read the page at `url`.
 //! - `open:<url>`: ask to open the page at `url` in the session's browser.
-//! - `hang`: spin forever (the cell's seccomp profile has no `nanosleep`).
+//! - `hang`: write the report so far, then spin forever (the cell's seccomp
+//!   profile has no `nanosleep`).
+//! - `hang:<probe>`: as `hang`, running `probe` between the two, unreported:
+//!   what it leaves at the broker says the report has been written.
 //!
 //! Two tasks replace the report entirely:
 //!
@@ -383,9 +386,13 @@ fn main() -> ExitCode {
         &env("HATCHLING_CELL_ID"),
     );
     for probe in task.split_whitespace() {
-        if probe == "hang" {
+        let hangs = probe.strip_prefix("hang:");
+        if probe == "hang" || hangs.is_some() {
             let _ = writeln!(out, "{}", lines.join("\n"));
             let _ = out.flush();
+            if let Some(after) = hangs {
+                let _ = run_probe(session.as_ref(), after);
+            }
             loop {
                 std::hint::spin_loop();
             }
