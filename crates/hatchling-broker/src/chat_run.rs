@@ -2420,8 +2420,8 @@ mod tests {
     }
 
     /// Runs `run` to its end for the owner's `text`, in `conversation`.
-    fn run_through(
-        chat: &mut Chat<Spent>,
+    fn run_through<K: Keeps>(
+        chat: &mut Chat<Spent, K>,
         launches: &SpentSeen,
         run: Spent,
         text: &str,
@@ -2511,7 +2511,11 @@ mod tests {
     /// What a chat's keep was given to carry, the last it was told, as
     /// [`SealedConversation`] keeps it.
     #[derive(Clone, Default)]
-    struct KeptCarry(std::rc::Rc<RefCell<Vec<(Vec<RunRecord>, bool)>>>);
+    struct KeptCarry(std::rc::Rc<RefCell<Vec<Carry>>>);
+
+    /// The records a chat's keep was told to carry, and whether none is
+    /// from then on.
+    type Carry = (Vec<RunRecord>, bool);
 
     impl Keeps for KeptCarry {
         fn keep(
