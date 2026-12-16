@@ -4726,15 +4726,21 @@ sleep 30 </dev/null >/dev/null 2>&1 &
     /// asks for. The subordinate path is refused on a spawner configured
     /// for direct ids, and on any spawner for ids that aren't the
     /// configured cell's or for a directory that isn't a harness's tree.
-    /// Nothing is started for a refused request.
+    /// Nothing is started for a refused request, whatever it would do.
     #[test]
     fn a_trees_request_is_held_to_the_policy_whichever_path_it_asks_for() {
+        for op in [TreeOp::Give, TreeOp::Reclaim, TreeOp::Empty] {
+            held_to_the_policy(op);
+        }
+    }
+
+    fn held_to_the_policy(op: TreeOp) {
         let mut subordinate = policy();
         subordinate.skill.identity.mapping = Mapping::Subordinate;
         let ask = |policy: &Policy, direct: bool, dirs: Vec<String>, ids: (u32, u32)| {
             let (broker, theirs) = UnixStream::pair().unwrap();
             let request = serde_json::json!({
-                "request": "trees", "give": true, "dirs": dirs,
+                "request": "trees", "op": op, "dirs": dirs,
                 "principal": ids.0, "group": ids.1, "direct": direct,
             });
             write_frame(&broker, &serde_json::to_vec(&request).unwrap()).unwrap();
