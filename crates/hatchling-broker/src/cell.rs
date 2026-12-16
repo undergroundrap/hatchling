@@ -681,32 +681,7 @@ impl ScheduledRun {
         if self.subagent {
             env.push(("HATCHLING_RUN_SUBAGENT", String::from("1")));
         }
-        if self.chat {
-            env.push(("HATCHLING_RUN_CHAT", String::from("1")));
-            // Typed, and bounded by the chat that recorded it. Strings
-            // always encode, so nothing is ever dropped here.
-            if !self.history.is_empty() {
-                if let Ok(history) = serde_json::to_string(&self.history) {
-                    env.push(("HATCHLING_RUN_HISTORY", history));
-                }
-            }
-            if !self.earlier.is_empty() {
-                if let Ok(earlier) = serde_json::to_string(&self.earlier) {
-                    env.push(("HATCHLING_RUN_EARLIER", earlier));
-                }
-            }
-            if !self.records.is_empty() {
-                if let Ok(records) = serde_json::to_string(&self.records) {
-                    env.push(("HATCHLING_RUN_RECORD", records));
-                }
-            }
-            if !self.builders.is_empty() {
-                env.push((
-                    "HATCHLING_RUN_BUILDERS",
-                    hatchling_core::builders::format(&self.builders),
-                ));
-            }
-        }
+        env.extend(self.chat_env());
         if let Some(tools) = &self.tools {
             env.push((
                 "HATCHLING_RUN_TOOLS",
@@ -744,6 +719,39 @@ impl ScheduledRun {
         // seat fails for want of them: its launcher checks it first.
         if let Some(seat) = self.seat.as_ref().and_then(|seat| seat.env().ok()) {
             env.extend(seat);
+        }
+        env
+    }
+
+    /// The variables only a chat's run has: none for any other.
+    fn chat_env(&self) -> Vec<(&'static str, String)> {
+        if !self.chat {
+            return Vec::new();
+        }
+        let mut env = Vec::new();
+        env.push(("HATCHLING_RUN_CHAT", String::from("1")));
+        // Typed, and bounded by the chat that recorded it. Strings
+        // always encode, so nothing is ever dropped here.
+        if !self.history.is_empty() {
+            if let Ok(history) = serde_json::to_string(&self.history) {
+                env.push(("HATCHLING_RUN_HISTORY", history));
+            }
+        }
+        if !self.earlier.is_empty() {
+            if let Ok(earlier) = serde_json::to_string(&self.earlier) {
+                env.push(("HATCHLING_RUN_EARLIER", earlier));
+            }
+        }
+        if !self.records.is_empty() {
+            if let Ok(records) = serde_json::to_string(&self.records) {
+                env.push(("HATCHLING_RUN_RECORD", records));
+            }
+        }
+        if !self.builders.is_empty() {
+            env.push((
+                "HATCHLING_RUN_BUILDERS",
+                hatchling_core::builders::format(&self.builders),
+            ));
         }
         env
     }
