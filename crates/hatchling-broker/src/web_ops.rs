@@ -462,7 +462,7 @@ fn bounded_search(
 /// is checked the same way (`browser_ops`). One that holds a secret ends
 /// `web`'s run ([`HeldHit`]); one that can't be checked is only refused.
 ///
-/// One check for each thing sent. Each is a line in the vault's access log.
+/// One check for each thing sent. Each is in the vault's access log.
 pub(crate) fn held_secret_in(
     config: &Config,
     keys: &dyn OpensStores,
