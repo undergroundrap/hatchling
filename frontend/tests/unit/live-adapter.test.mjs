@@ -1114,6 +1114,20 @@ test('an answer from a run is followed by what the run used, opening its record;
     assert.equal(later[5].text, 'Used no tools: this answer came from the model alone. Written with thinking off.');
     transport.deliver(off(11, 'run-a', [goals], 0));
     assert.equal(adapter.getSnapshot().messages[2].text, 'Used: Read your goals', 'none turned off, nothing said');
+    // WO-053: what the run did outside itself, from the broker's record: the answer may claim 30 files, the line says 29.
+    const did = (seq, counts) => sampleEvent(seq, seq, { kind: 'activity', state: 'success', event: { event: 'run_summary', event_id: `s-${seq}:summary`, run_id: `s-${seq}`, ts: sampleTime(seq), cell_id: 'run-a', chat: true, tools: [goals], model_calls: 3, model_calls_refused: 0, peak_input_tokens: 5000, output_tokens: 40, context_window: 16384, did: { files: 0, commands: 0, commands_failed: 0, handed_over: 0, ...counts } } });
+    const cases = [
+        [{ files: 29, commands: 2, commands_failed: 1, handed_over: 1 }, 'Did: wrote 29 files and ran 2 commands (1 failed) in its computer · gave you 1 item. Used: Read your goals'],
+        [{ files: 1 }, 'Did: wrote 1 file in its computer. Used: Read your goals'],
+        [{ commands: 1 }, 'Did: ran 1 command in its computer. Used: Read your goals'],
+        [{ handed_over: 2 }, 'Did: gave you 2 items. Used: Read your goals'],
+        [{ files: 64, commands: 80, commands_failed: 3, more: true }, 'Did: wrote at least 64 files and ran 80 commands (at least 3 failed) in its computer. Used: Read your goals'],
+        [{}, 'Used: Read your goals'],
+    ];
+    cases.forEach(([counts, line], at) => {
+        transport.deliver(did(12 + at, counts));
+        assert.equal(adapter.getSnapshot().messages[2].text, line);
+    });
     // How full the context got on the main chat's last answer, against the declared window.
     assert.deepEqual(adapter.usage.context('main'), { tokens: 5000, window: 16384, onCpu: null, memoryLow: false, model: null, parts: null });
 });

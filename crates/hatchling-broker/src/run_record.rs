@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use hatchling_core::messages::{
     ChannelOp, ChannelResult, RoomOp, RoomResult, SessionRequest, SessionResponse,
 };
-use hatchling_core::run_record::{Effect, JobState, RunRecord, Sent, Spend};
+use hatchling_core::run_record::{Did, Effect, JobState, RunRecord, Sent, Spend};
 use hatchling_core::subagent::ToolUse;
 
 use crate::run_trail::{Ending, ending_of};
@@ -369,6 +369,12 @@ impl Journal {
                 self.words.insert(job, words);
             }
         }
+    }
+
+    /// What the record holds, counted.
+    #[must_use]
+    pub fn did(&self) -> Did {
+        self.record.did()
     }
 
     /// The record so far, with what checking it needs: what a run in

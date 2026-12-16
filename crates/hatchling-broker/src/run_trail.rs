@@ -90,6 +90,8 @@ pub struct Trail {
     /// Model calls that went with thinking turned off after one went
     /// with it on (#876).
     thinking_off: u32,
+    /// What it did outside itself, counted from its record (WO-053).
+    did: hatchling_core::run_record::Did,
     peak_input_tokens: u64,
     /// What filled the largest call's prompt, split by the broker (WO-056).
     peak_parts: Option<hatchling_core::subagent::ContextParts>,
@@ -149,6 +151,7 @@ impl Trail {
             model_calls_refused: 0,
             thought: false,
             thinking_off: 0,
+            did: hatchling_core::run_record::Did::default(),
             peak_input_tokens: 0,
             peak_parts: None,
             chat_id: None,
@@ -666,6 +669,12 @@ impl Trail {
         self.output_tokens = self.output_tokens.saturating_add(output.unwrap_or(0));
     }
 
+    /// What the session did outside itself, as its record counts it: said
+    /// in its summary.
+    pub const fn did(&mut self, did: hatchling_core::run_record::Did) {
+        self.did = did;
+    }
+
     /// The summary, if the session did anything to summarize.
     #[must_use]
     pub fn summary(&self) -> Option<SubagentEvent> {
@@ -681,6 +690,7 @@ impl Trail {
                 peak_input_tokens: self.peak_input_tokens,
                 output_tokens: self.output_tokens,
                 thinking_off: self.thinking_off,
+                did: self.did,
                 context_window: self.context_window,
                 model_on_cpu: self.model_on_cpu,
                 memory_low: self.memory_low,
@@ -1867,6 +1877,7 @@ mod tests {
                 peak_input_tokens: 5400,
                 output_tokens: 320,
                 thinking_off: 0,
+                did: hatchling_core::run_record::Did::default(),
                 context_window: None,
                 model_on_cpu: None,
                 memory_low: false,
@@ -2083,6 +2094,7 @@ mod tests {
                 peak_input_tokens: 40,
                 output_tokens: 2,
                 thinking_off: 0,
+                did: hatchling_core::run_record::Did::default(),
                 context_window: None,
                 model_on_cpu: None,
                 memory_low: false,
@@ -2163,6 +2175,7 @@ mod tests {
             failed.summary(),
             Some(SubagentEvent::RunSummary {
                 thinking_off: 0,
+                did: hatchling_core::run_record::Did::default(),
                 ..
             })
         ));

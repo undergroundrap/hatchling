@@ -10,7 +10,7 @@
 //! The broker writes it; no session op does. Its strings came from the
 //! cell, so a reader takes them as data, never as instructions.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -107,6 +107,29 @@ pub enum JobState {
         /// Why, cut to [`MAX_NAME_BYTES`].
         why: String,
     },
+}
+
+impl JobState {
+    /// Whether it's known to have failed: it ended with an exit code other
+    /// than 0, by a signal or past its time, or was lost. One whose stop
+    /// was asked for didn't fail, and one still running, or not answered
+    /// for, isn't known to have.
+    #[must_use]
+    pub const fn failed(&self) -> bool {
+        match self {
+            Self::Running | Self::Unknown => false,
+            Self::Lost { .. } => true,
+            Self::Ended {
+                exit,
+                signal,
+                stopped,
+            } => match stopped {
+                Some(RoomStopped::Limit) => true,
+                Some(RoomStopped::Asked) => false,
+                None => signal.is_some() || !matches!(exit, Some(0)),
+            },
+        }
+    }
 }
 
 /// One effect a run had outside itself.
@@ -323,6 +346,36 @@ pub struct Spend {
     pub output_tokens: u64,
 }
 
+/// What a run did outside itself, counted from its record: how many, never
+/// which, so it may be said where the record may not.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Did {
+    /// Files it wrote or edited in the Room, each once. One a command wrote
+    /// isn't known: the command is counted.
+    pub files: u32,
+    /// Commands it ran in the Room.
+    pub commands: u32,
+    /// Of those, the ones known to have failed: they ended with an exit
+    /// code other than 0, by a signal or past their time, or were lost.
+    pub commands_failed: u32,
+    /// Files and folders it handed to the owner's Library.
+    pub handed_over: u32,
+    /// Whether it did more than its record kept, so that `files` and
+    /// `commands_failed` are at least what's said.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub more: bool,
+}
+
+impl Did {
+    /// Whether it's nothing at all.
+    #[must_use]
+    pub fn is_none(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// A run's record: its effects, in order, and its spend.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -432,6 +485,45 @@ impl RunRecord {
                 }
             }
         }
+    }
+
+    /// What it holds, counted.
+    #[must_use]
+    pub fn did(&self) -> Did {
+        let past = |kind: &str| self.more.get(kind).copied().unwrap_or(0);
+        let mut files = BTreeSet::new();
+        let (files_past, commands_past) = (
+            past("room_wrote").saturating_add(past("room_edited")),
+            past("room_job"),
+        );
+        let mut did = Did {
+            commands: commands_past,
+            handed_over: past("library_item").saturating_add(past("library_folder")),
+            more: files_past > 0 || commands_past > 0,
+            ..Did::default()
+        };
+        for entry in &self.entries {
+            match &entry.effect {
+                Effect::RoomWrote { path, .. } | Effect::RoomEdited { path, .. } => {
+                    files.insert(path.as_str());
+                }
+                Effect::RoomJob { state, .. } => {
+                    did.commands = did.commands.saturating_add(1);
+                    did.commands_failed = did
+                        .commands_failed
+                        .saturating_add(u32::from(state.failed()));
+                }
+                Effect::LibraryItem { .. } | Effect::LibraryFolder { .. } => {
+                    did.handed_over = did.handed_over.saturating_add(1);
+                }
+                Effect::MessageSent { .. }
+                | Effect::ApprovalAsked { .. }
+                | Effect::ApprovalUsed { .. }
+                | Effect::Refused { .. } => {}
+            }
+        }
+        did.files = u32::try_from(files.len()).unwrap_or(u32::MAX);
+        did
     }
 
     /// The bytes its entries take, as JSON.
@@ -768,6 +860,134 @@ mod tests {
         let mut counted = RunRecord::new("run-abc");
         counted.more.insert(String::from("refused"), 1);
         assert!(!counted.is_empty());
+    }
+
+    /// A command failed when it ended other than well, ran past its time or
+    /// was lost; not while it runs, nor when its stop was asked for.
+    #[test]
+    fn a_command_is_known_to_have_failed_or_not() {
+        let ended = |exit, signal, stopped| JobState::Ended {
+            exit,
+            signal,
+            stopped,
+        };
+        for (state, failed) in [
+            (JobState::Running, false),
+            (JobState::Unknown, false),
+            (
+                JobState::Lost {
+                    why: String::from("gone"),
+                },
+                true,
+            ),
+            (ended(Some(0), None, None), false),
+            (ended(Some(1), None, None), true),
+            (ended(None, Some(11), None), true),
+            (ended(None, None, None), true),
+            (ended(None, Some(9), Some(RoomStopped::Asked)), false),
+            (ended(None, Some(9), Some(RoomStopped::Limit)), true),
+        ] {
+            assert_eq!(state.failed(), failed, "{state:?}");
+        }
+    }
+
+    /// What a run did is counted from its record and nothing else: a file
+    /// once however often it's written, every command and handover, and
+    /// the commands that failed. Past the record's bounds, commands and
+    /// handovers are still counted, and what can't be is said to be at
+    /// least that.
+    #[test]
+    fn what_a_run_did_is_counted() {
+        let mut record = RunRecord::new("run-abc");
+        assert!(record.did().is_none());
+        record.note(0, sent("hello"));
+        record.note(
+            0,
+            Effect::Refused {
+                tool: ToolUse::Vault,
+            },
+        );
+        assert!(record.did().is_none(), "none of these is counted");
+        for n in 0..29 {
+            record.note(1, wrote(&format!("notes/{n}.md")));
+        }
+        record.note(2, wrote("notes/0.md"));
+        record.note(
+            2,
+            Effect::RoomEdited {
+                path: String::from("notes/1.md"),
+                bytes: 1,
+                replaced: 1,
+            },
+        );
+        record.note(3, job("j1-1", "make"));
+        record.note_subagents(3, job("j1-2", "make test"));
+        record.settle(
+            "j1-2",
+            JobState::Ended {
+                exit: Some(2),
+                signal: None,
+                stopped: None,
+            },
+        );
+        record.note(
+            4,
+            Effect::LibraryItem {
+                name: String::from("a.md"),
+                bytes: 1,
+            },
+        );
+        record.note(
+            4,
+            Effect::LibraryFolder {
+                name: String::from("b"),
+                files: 7,
+                bytes: 1,
+            },
+        );
+        let did = Did {
+            files: 29,
+            commands: 2,
+            commands_failed: 1,
+            handed_over: 2,
+            more: false,
+        };
+        assert_eq!(record.did(), did);
+        for (kind, past) in [
+            ("library_item", 1),
+            ("library_folder", 2),
+            ("message_sent", 9),
+        ] {
+            record.more.insert(String::from(kind), past);
+        }
+        assert_eq!(
+            record.did(),
+            Did {
+                handed_over: 5,
+                ..did
+            }
+        );
+        record.more.insert(String::from("room_job"), 4);
+        let more = Did {
+            commands: 6,
+            handed_over: 5,
+            more: true,
+            ..did
+        };
+        assert_eq!(record.did(), more);
+        record.more.remove("room_job");
+        for kind in ["room_wrote", "room_edited"] {
+            record.more.insert(String::from(kind), 1);
+            assert_eq!(
+                record.did(),
+                Did {
+                    commands: 2,
+                    ..more
+                },
+                "{kind}"
+            );
+            record.more.remove(kind);
+        }
     }
 
     /// A subagent's effect is kept beside the run's own, in the order they

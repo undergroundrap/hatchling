@@ -1383,6 +1383,11 @@ fn serve_session(
     // A run's record, for the chat to keep with the exchange it answered:
     // checked against the vault first, and a string that can't be checked
     // is withheld. A subagent's is in its parent's, with what it spent.
+    // Counted, it's in the session's summary too, for the owner to read
+    // beside what the agent says it did.
+    if !subagent {
+        trail.did(journal.with(|journal| journal.did()));
+    }
     if subagent {
         journal.with(|journal| journal.subagent_spent(trail.spend()));
     } else if run_cell.is_some() && crate::library::is_reply(cell_id.as_str()) {
@@ -3729,6 +3734,7 @@ mod gate_scope_tests {
                     peak_input_tokens: 11,
                     output_tokens: 3,
                     thinking_off: 0,
+                    did: hatchling_core::run_record::Did::default(),
                     context_window: None,
                     model_on_cpu: None,
                     memory_low: false,
@@ -5529,6 +5535,91 @@ mod run_record_tests {
                 (false, refused)
             ]
         );
+    }
+
+    /// A run's summary counts what its record holds, its subagents' part
+    /// with it, and nothing the agent says: one that claims 30 files and
+    /// wrote 29 did 29 (WO-053). A subagent's own summary says nothing of
+    /// it, so it's counted once.
+    #[test]
+    fn a_runs_summary_counts_what_it_did_not_what_it_says() {
+        let dir = crate::api_auth::tests::scratch("what-it-did");
+        let mut parent = crate::api_auth::tests::owner_config(None);
+        parent.vault.root = dir.0.join("vault");
+        parent.web.credentials = dir.0.join("sign-ins");
+        parent.scheduler.followup = Some(crate::FollowupScope {
+            root: dir.0.join("schedules"),
+            run: String::from("run-more"),
+            grants: Vec::new(),
+            channel: String::from("local"),
+            depth: 0,
+            ask: String::new(),
+        });
+        let mut child = parent.clone();
+        child.scheduler.subagent_depth = 1;
+        let key = MasterKey::generate().unwrap();
+        let hub = LocalHub::new(OutputGate::disabled());
+        let (run, helper) = (
+            "run-0000000000000000000000e1",
+            "run-0000000000000000000000e2",
+        );
+        let hit = HeldHit::default();
+        let served = |result, by_helper: bool| {
+            let journal = hit.journal(|| crate::run_record::Shared::new("another", None));
+            let response = SessionResponse::Room(result);
+            journal.with(|journal| {
+                let (asked, tool) = (crate::run_record::Asked::Other, Some(ToolUse::Room));
+                if by_helper {
+                    journal.note_subagents(asked, tool, &response, 1);
+                } else {
+                    journal.note(asked, tool, &response, 1);
+                }
+            });
+        };
+        with_session((&parent, &key, &hub), run, &hit, |agent| {
+            let _ = ask(agent, send("I wrote all 30 files."));
+            for n in 0..29 {
+                served(
+                    hatchling_core::RoomResult::Wrote {
+                        path: format!("notes/{n}.md"),
+                        bytes: 1,
+                        replaced: false,
+                    },
+                    false,
+                );
+            }
+            with_session((&child, &key, &hub), helper, &hit, |agent| {
+                let _ = ask(agent, send("I wrote them too."));
+                served(
+                    hatchling_core::RoomResult::HandedOver {
+                        name: String::from("a.md"),
+                        bytes: 1,
+                    },
+                    true,
+                );
+            });
+        });
+        let _ = crate::run_record::take(run);
+        let log = crate::run_trail::activity_log(&parent).unwrap();
+        let said: Vec<_> = std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<hatchling_core::ActivityEvent>(line).unwrap())
+            .filter_map(|event| {
+                let hatchling_core::SubagentEvent::RunSummary { cell_id, did, .. } = event.kind
+                else {
+                    return None;
+                };
+                Some((cell_id, did))
+            })
+            .collect();
+        let none = hatchling_core::run_record::Did::default();
+        let did = hatchling_core::run_record::Did {
+            files: 29,
+            handed_over: 1,
+            ..none
+        };
+        assert_eq!(said, [(helper.to_owned(), none), (run.to_owned(), did)]);
     }
 
     /// A session that isn't a known run's, or whose cell isn't named as a

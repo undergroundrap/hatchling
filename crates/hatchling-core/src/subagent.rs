@@ -41,6 +41,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::messages::ScheduleGrant;
+use crate::run_record::Did;
 use crate::ui::{ApiOutcome, ApiRequest};
 
 /// The deepest a subagent may sit: 1, so a child cannot spawn a child.
@@ -426,6 +427,11 @@ pub enum SubagentEvent {
         /// written without thinking, and the owner is told.
         #[serde(default, skip_serializing_if = "is_zero")]
         thinking_off: u32,
+        /// What it did outside itself, counted from the broker's record of
+        /// it (v49, WO-053), its subagents' part with it: never which file
+        /// or command. Left out when it did none of it.
+        #[serde(default, skip_serializing_if = "Did::is_none")]
+        did: Did,
         /// The model's context window in tokens: the one the model's
         /// server says it gives the model (Ollama does), else the one the
         /// operator declared. What the largest call is measured against;
@@ -727,6 +733,55 @@ mod tests {
         }
     }
 
+    /// What a run did is on the wire as its counts, left out when it did
+    /// nothing outside itself, and a summary from before v49 reads as none.
+    #[test]
+    fn a_run_summary_says_what_the_run_did_only_when_it_did_something() {
+        let summary = |did| SubagentEvent::RunSummary {
+            cell_id: String::from("run-1"),
+            chat: true,
+            skills: Vec::new(),
+            tools: Vec::new(),
+            model_calls: 1,
+            model_calls_refused: 0,
+            refusals: Vec::new(),
+            peak_input_tokens: 100,
+            output_tokens: 5,
+            thinking_off: 0,
+            did,
+            context_window: None,
+            model_on_cpu: None,
+            memory_low: false,
+            model: None,
+            chat_id: None,
+            context_parts: None,
+        };
+        let did = Did {
+            files: 29,
+            commands: 2,
+            commands_failed: 1,
+            handed_over: 3,
+            more: false,
+        };
+        let wire = serde_json::to_value(summary(did)).unwrap();
+        assert_eq!(
+            wire.get("did"),
+            Some(&serde_json::json!({
+                "files": 29, "commands": 2, "commands_failed": 1, "handed_over": 3
+            }))
+        );
+        assert_eq!(
+            serde_json::from_value::<SubagentEvent>(wire).unwrap(),
+            summary(did)
+        );
+        let none = serde_json::to_value(summary(Did::default())).unwrap();
+        assert_eq!(none.get("did"), None);
+        assert_eq!(
+            serde_json::from_value::<SubagentEvent>(none).unwrap(),
+            summary(Did::default())
+        );
+    }
+
     /// A run summary's model, chat and what filled its largest prompt
     /// (WO-056, v16): on the wire when known, left out when not, and a
     /// summary from before v16 reads as none of them.
@@ -743,6 +798,7 @@ mod tests {
             peak_input_tokens: 100,
             output_tokens: 5,
             thinking_off: 0,
+            did: Did::default(),
             context_window: Some(65536),
             model_on_cpu: None,
             memory_low: false,
@@ -803,6 +859,7 @@ mod tests {
             peak_input_tokens: 100,
             output_tokens: 5,
             thinking_off,
+            did: Did::default(),
             context_window: None,
             model_on_cpu: None,
             memory_low: false,
@@ -848,6 +905,7 @@ mod tests {
             peak_input_tokens: 100,
             output_tokens: 5,
             thinking_off: 0,
+            did: Did::default(),
             context_window: None,
             model_on_cpu: None,
             memory_low: false,
@@ -1041,6 +1099,7 @@ mod tests {
             peak_input_tokens: 5400,
             output_tokens: 70,
             thinking_off: 0,
+            did: Did::default(),
             context_window: Some(32768),
             model_on_cpu: Some(1_200_000_000),
             memory_low: true,
@@ -1137,6 +1196,7 @@ mod tests {
                     peak_input_tokens: 5400,
                     output_tokens: 700,
                     thinking_off: 0,
+                    did: Did::default(),
                     context_window: Some(16384),
                     model_on_cpu: None,
                     memory_low: false,

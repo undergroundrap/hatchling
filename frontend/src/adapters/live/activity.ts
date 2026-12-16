@@ -225,15 +225,47 @@ export function endings(tally: ToolTally): string {
     const parts = [[tally.done, 'done'], [tally.asked, 'asked you'], [tally.refused, 'refused'], [tally.failed, 'failed']] as const;
     return parts.filter(([value]) => value > 0).map(([value, what]) => `${value} ${what}`).join(' · ');
 }
+/** What a run did outside itself, as the broker's record counts it (WO-053). */
+export interface Did {
+    readonly files: number;
+    readonly commands: number;
+    readonly commands_failed: number;
+    readonly handed_over: number;
+    readonly more?: boolean;
+}
+/**
+ * What an answer's line says its run did, from the broker's record alone, so
+ * it can be read against what the answer claims: `wrote 29 files and ran 2
+ * commands (1 failed) in its computer · gave you 1 item`. Past what the record
+ * keeps, the files and the failures are at least what's said. Empty when it did none.
+ */
+export function didWords(did: Did): string {
+    const least = did.more === true ? 'at least ' : '';
+    const failed = did.commands_failed === 0 ? '' : ` (${least}${did.commands_failed} failed)`;
+    const inside = [
+        ...(did.files === 0 ? [] : [`wrote ${least}${count(did.files, 'file', 'files')}`]),
+        ...(did.commands === 0 ? [] : [`ran ${count(did.commands, 'command', 'commands')}${failed}`]),
+    ].join(' and ');
+    const said = [
+        ...(inside === '' ? [] : [`${inside} in its computer`]),
+        ...(did.handed_over === 0 ? [] : [`gave you ${count(did.handed_over, 'item', 'items')}`]),
+    ];
+    return said.join(' · ');
+}
 /** What an answer's line adds when its run turned its model's thinking off (#876). */
 export const THINKING_OFF = 'Written with thinking off';
 /**
  * The line under an answer: the tools its run used, as Hatchling served them,
  * and, when the run turned its model's thinking off after it had thought,
- * that this answer was written without it (#876).
+ * that this answer was written without it (#876). What it did outside itself
+ * comes first (WO-053).
  */
-export function trailLine(tools: readonly ToolTally[], thinkingOff = 0): string {
-    const off = thinkingOff > 0;
+export function trailLine(tools: readonly ToolTally[], thinkingOff = 0, did?: Did): string {
+    const done = did === undefined ? '' : didWords(did);
+    const used = usedLine(tools, thinkingOff > 0);
+    return done === '' ? used : `Did: ${done}. ${used}`;
+}
+function usedLine(tools: readonly ToolTally[], off: boolean): string {
     if (tools.length === 0)
         return off ? `Used no tools: this answer came from the model alone. ${THINKING_OFF}.` : 'Used no tools: this answer came from the model alone.';
     const said = tools.map(tally => {
