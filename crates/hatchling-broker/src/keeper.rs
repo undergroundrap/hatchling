@@ -75,7 +75,7 @@ use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, TryLockError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 
 use hatchling_core::framing::{read_frame, read_frame_or_eof, write_frame};
@@ -1177,14 +1177,16 @@ pub fn vault_keeper_main() -> ExitCode {
         let shared = Arc::clone(&state);
         std::thread::spawn(move || {
             take_cells_or_end(&spawner, &shared, || {
-                finish(&shared, FINISHING);
+                // Held to the end: the broker is still there, and may ask
+                // for another sign-in to be kept.
+                let _kept = finish(&shared, FINISHING);
                 hatchling_sys::exit_child(BROKEN_EXIT)
             });
         });
     }
     // The keeper leaves when the broker does, the other channels with it.
     serve_role(&stream, &state, Role::Broker);
-    finish(&state, FINISHING);
+    drop(finish(&state, FINISHING));
     ExitCode::SUCCESS
 }
 
@@ -1194,12 +1196,19 @@ const FINISHING: Duration = Duration::from_secs(5);
 /// Waits until nothing is being done with what the keeper keeps, so that
 /// a sign-in being kept is written whole; no longer than `limit`. An
 /// answer that's stuck may be why the broker gave up, and the service
-/// starts nothing again while the keeper still runs.
-fn finish<T>(kept: &Mutex<T>, limit: Duration) {
+/// starts nothing again while the keeper still runs. Held, nothing more is
+/// done with it; none when it waited to its limit.
+fn finish<T>(kept: &Mutex<T>, limit: Duration) -> Option<MutexGuard<'_, T>> {
     let began = Instant::now();
-    while matches!(kept.try_lock(), Err(TryLockError::WouldBlock))
-        && !limit.saturating_sub(began.elapsed()).is_zero()
-    {
+    loop {
+        match kept.try_lock() {
+            Ok(held) => return Some(held),
+            Err(TryLockError::Poisoned(held)) => return Some(held.into_inner()),
+            Err(TryLockError::WouldBlock) => {}
+        }
+        if limit.saturating_sub(began.elapsed()).is_zero() {
+            return None;
+        }
         std::thread::sleep(Duration::from_millis(20));
     }
 }
@@ -3740,9 +3749,15 @@ mod tests {
         let kept = Mutex::new(());
         let took = |limit: Duration| {
             let began = Instant::now();
-            finish(&kept, limit);
+            drop(finish(&kept, limit));
             began.elapsed()
         };
+        let held = finish(&kept, Duration::ZERO);
+        assert!(
+            held.is_some() && kept.try_lock().is_err(),
+            "held to the end"
+        );
+        drop(held);
         assert!(took(Duration::from_secs(20)) < Duration::from_secs(10));
         std::thread::scope(|scope| {
             // Let go if this fails, so a wait with no limit ends too.

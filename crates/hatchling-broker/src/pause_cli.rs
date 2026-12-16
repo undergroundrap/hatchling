@@ -161,7 +161,7 @@ const fn refusal(command: Command, reason: ActionRefusal) -> &'static str {
             "Hatchling couldn't say what's set up here, so it can't say whether it's paused: its log says why"
         }
         (Command::Pause, ActionRefusal::Unavailable) => {
-            "Hatchling couldn't keep the pause, so it isn't paused, though scheduled work that was running is stopped: scheduling may be off, or its log says why"
+            "Hatchling couldn't keep the pause, so don't count on one: `hatchling-broker paused` says whether one is on. Any scheduled work that was running is stopped. Scheduling may be off, or its log says why"
         }
         (_, ActionRefusal::TooBig | ActionRefusal::BadRequest) => {
             "the broker couldn't take that, so nothing changed"

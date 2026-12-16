@@ -124,8 +124,9 @@ pub fn holds(scheduler: &SchedulerConfig, key: &dyn OpensStores) -> Holds {
 /// # Errors
 ///
 /// Returns [`Error`] when the broker has no schedule store, or the pause
-/// can't be written: then Hatchling isn't paused, but the runs in flight
-/// are stopped all the same when it's the owner who paused.
+/// can't be written: then whatever pause was on before still is, and when
+/// it's the owner who paused, each run in flight that runs without them is
+/// stopped all the same.
 pub fn pause(
     scheduler: &SchedulerConfig,
     key: &dyn OpensStores,

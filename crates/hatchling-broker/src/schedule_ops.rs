@@ -446,7 +446,8 @@ impl<'k> SealedScheduleStore<'k> {
     /// token) that hasn't fired yet: its one fire is recorded
     /// [`OccurrenceState::Stopped`], so it runs only when the owner retries
     /// it, and goes if they resolve it. One whose fire is out already is
-    /// left to it. Returns those held.
+    /// left to it, and so is one the owner has retried since it was held:
+    /// it's theirs. Returns those held.
     ///
     /// # Errors
     ///
@@ -464,6 +465,7 @@ impl<'k> SealedScheduleStore<'k> {
             if stored.asked_by.as_deref() != Some(run)
                 || stored.ledger.occurrence.is_some()
                 || stored.ledger.exhausted
+                || stored.ledger.retried
             {
                 continue;
             }
@@ -667,16 +669,17 @@ fn missing(id: &str) -> Error {
     }
 }
 
-/// The record of `id`, which the index names. None, said in the log, when
-/// it's missing or damaged: it can't fire, and it holds back neither the
-/// other schedules nor the pause.
+/// The record of `id`, which the index names, for a hold or a resume. None,
+/// said in the log, when it's missing or damaged: the rest are held, or
+/// moved on, all the same. It can't fire, as a store with one in it doesn't
+/// load ([`missing`]).
 fn whole(vault: &SealedVault<'_>, id: &str) -> Result<Option<Schedule>, Error> {
     let read =
         read_json(vault, &entry_name(id)).and_then(|stored| stored.ok_or_else(|| missing(id)));
     match read {
         Ok(stored) => Ok(Some(stored)),
         Err(error) if damaged(&error) => {
-            tracing::error!(schedule = %id, %error, "a schedule's record can't be read: it's passed over, and won't run");
+            tracing::error!(schedule = %id, %error, "a schedule's record can't be read: the others are held or moved on without it");
             Ok(None)
         }
         Err(error) => Err(error),
@@ -693,6 +696,7 @@ const fn damaged(error: &Error) -> bool {
                 source: hatchling_vault::Error::NotSealed { .. }
                     | hatchling_vault::Error::Malformed { .. }
                     | hatchling_vault::Error::DecryptFailed { .. }
+                    | hatchling_vault::Error::TooLarge { .. }
             }
     )
 }
@@ -733,7 +737,7 @@ impl Store for SealedScheduleStore<'_> {
         let index: Vec<String> = read_json(&vault, INDEX)?.unwrap_or_default();
         index
             .iter()
-            .filter_map(|id| whole(&vault, id).transpose())
+            .map(|id| read_json(&vault, &entry_name(id))?.ok_or_else(|| missing(id)))
             .collect()
     }
 
@@ -2696,9 +2700,9 @@ mod tests {
         (config, dir, master)
     }
 
-    /// A schedule whose record is missing or damaged is passed over, and
-    /// said: the others still load, are held and are moved on as the pause
-    /// is lifted. A store that can't be read at all is still an error.
+    /// A schedule whose record is missing or damaged keeps neither a hold
+    /// nor a resume from the others, and is said. The store still doesn't
+    /// load with one in it (WO-025), so none of them quietly stops existing.
     #[test]
     fn a_damaged_record_holds_nothing_else_back() {
         let (config, _dir, master) = claimed_then_died("damaged");
@@ -2729,19 +2733,13 @@ mod tests {
         std::fs::write(file("sch-changed"), changed).unwrap();
         std::fs::remove_file(file("sch-gone")).unwrap();
 
+        assert!(store.load().is_err());
         let logged = crate::test_log::captured(|| {
-            let ids: Vec<String> = store
-                .load()
-                .unwrap()
-                .into_iter()
-                .map(|one| one.id)
-                .collect();
-            assert_eq!(ids, ["sch-a", "sch-b"]);
+            assert_eq!(store.hold_in_flight().unwrap(), ["sch-a", "sch-b"]);
         });
         for id in spoiled {
             assert!(logged.contains(id), "{id} isn't said: {logged}");
         }
-        assert_eq!(store.hold_in_flight().unwrap(), ["sch-a", "sch-b"]);
         assert!(store.hold_asked_by("run-damaged").unwrap().is_empty());
         let at = |second| Timestamp::from_second(second).unwrap();
         let by = hatchling_core::ui::PausedBy::Owner;
@@ -2750,11 +2748,8 @@ mod tests {
         assert!(!crate::pause_ops::held(scheduler, &master), "resumed");
         // Under another key nothing can be read: that's the store's.
         let other = MasterKey::generate().unwrap();
-        assert!(
-            SealedScheduleStore::new(&scheduler.root, &other)
-                .load()
-                .is_err()
-        );
+        let unread = SealedScheduleStore::new(&scheduler.root, &other);
+        assert!(unread.hold_asked_by("run-damaged").is_err());
     }
 
     /// Paused (WO-070), the broker's own tick, against its sealed store,
@@ -3081,6 +3076,10 @@ mod tests {
             fire("sch-a").map(|fire| fire.state),
             Some(OccurrenceState::Stopped { started: true })
         ));
+        // Once the owner has retried it, the run's end doesn't hold it again.
+        assert!(store.retry(&held, asked_at).unwrap());
+        assert!(store.hold_asked_by(&run).unwrap().is_empty());
+        assert!(fire(&held).is_none(), "it's theirs");
     }
 
     #[test]
