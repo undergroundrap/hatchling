@@ -124,9 +124,9 @@ fn append_within(log: &Path, line: &str, max_bytes: u64, said: &AtomicBool) -> i
 /// writer was stopped, or the disk was full. The next line starts afresh,
 /// so it's read whole and only the torn one is lost.
 fn ends_torn(file: &File, held: u64) -> bool {
-    let mut last = [b'\n'];
+    let mut last = *b"\n";
     held.checked_sub(1)
-        .is_some_and(|at| file.read_exact_at(&mut last, at).is_ok() && last != [b'\n'])
+        .is_some_and(|at| file.read_exact_at(&mut last, at).is_ok() && last != *b"\n")
 }
 
 /// Copies what `file`, the log at `log`, holds over its older copy, then

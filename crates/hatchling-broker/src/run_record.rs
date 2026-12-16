@@ -1046,7 +1046,7 @@ mod tests {
         let plain = "y".repeat(MAX_TEXT_BYTES + 5);
         let sent = SessionResponse::Channel(ChannelResult::Sent);
         let wrote = room(RoomResult::Wrote {
-            path: path.clone(),
+            path,
             bytes: 1,
             replaced: false,
         });

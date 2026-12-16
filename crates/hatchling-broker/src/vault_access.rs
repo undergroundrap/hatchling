@@ -1288,11 +1288,9 @@ mod tests {
         );
     }
 
-    #[test]
-    fn each_part_of_the_view_says_one_thing() {
-        assert_eq!(when(0), "1970-01-01T00:00:00Z");
-        assert_eq!(when(u64::MAX), u64::MAX.to_string());
-        let access = |name: &str, outcome| Access {
+    /// The broker's read of `name` at 0, which came to `outcome`.
+    fn access(name: &str, outcome: Outcome) -> Access {
+        Access {
             at: 0,
             caller: Caller::Broker {
                 purpose: String::from("output-gate"),
@@ -1305,25 +1303,11 @@ mod tests {
             run: None,
             alike: None,
             last: None,
-        };
-        let accesses = [
-            access("a", Outcome::Denied),
-            access("b", Outcome::NotFound),
-            access("a", Outcome::Failed),
-        ];
-        let last = last_access(&accesses);
-        assert_eq!(
-            last.get("a").map(|access| access.outcome),
-            Some(Outcome::Failed)
-        );
-        assert_eq!(
-            last.get("b").map(|access| access.outcome),
-            Some(Outcome::NotFound)
-        );
-        assert_eq!(
-            describe(&accesses[0]),
-            "1970-01-01T00:00:00Z broker (output-gate) read denied"
-        );
+        }
+    }
+
+    #[test]
+    fn a_line_for_many_is_dated_by_its_last() {
         // A line that stands for many may come before one that's older than
         // the last of them.
         let shared = Access {
@@ -1347,6 +1331,30 @@ mod tests {
         };
         let both = [older, refused];
         assert_eq!(last_access(&both).get("a").map(|line| line.at), Some(7));
+    }
+
+    #[test]
+    fn each_part_of_the_view_says_one_thing() {
+        assert_eq!(when(0), "1970-01-01T00:00:00Z");
+        assert_eq!(when(u64::MAX), u64::MAX.to_string());
+        let accesses = [
+            access("a", Outcome::Denied),
+            access("b", Outcome::NotFound),
+            access("a", Outcome::Failed),
+        ];
+        let last = last_access(&accesses);
+        assert_eq!(
+            last.get("a").map(|access| access.outcome),
+            Some(Outcome::Failed)
+        );
+        assert_eq!(
+            last.get("b").map(|access| access.outcome),
+            Some(Outcome::NotFound)
+        );
+        assert_eq!(
+            describe(&accesses[0]),
+            "1970-01-01T00:00:00Z broker (output-gate) read denied"
+        );
         assert!(describe(&accesses[1]).ends_with("read not found"));
         assert!(describe(&accesses[2]).ends_with("read failed"));
         let by_authority = Access {
