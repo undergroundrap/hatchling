@@ -43,12 +43,50 @@ pub fn older(log: &Path) -> PathBuf {
 /// can't move to its older copy is written all the same, so no line is
 /// lost, and the move is tried again at the next line.
 pub fn append(log: &Path, line: &str) -> io::Result<()> {
+    append_at(log, line).map(|_| ())
+}
+
+/// [`append`], and where in the log the line begins, for [`rewrite`].
+///
+/// # Errors
+///
+/// As [`append`].
+pub fn append_at(log: &Path, line: &str) -> io::Result<u64> {
     append_within(log, line, MAX_BYTES, &STUCK_SAID)
 }
 
+/// Writes `line` over the line `was`, as long, which begins at `at` in the
+/// log at `log`. Whether it was there to write over: not once the log has
+/// moved to its older copy, or is gone, and then nothing is written.
+///
+/// # Errors
+///
+/// The error if the log can't be opened, locked, read or written.
+pub fn rewrite(log: &Path, at: u64, was: &str, line: &str) -> io::Result<bool> {
+    if was.len() != line.len() {
+        return Ok(false);
+    }
+    // Not opened to append: what is would be written at its end.
+    let file = match OpenOptions::new().read(true).write(true).open(log) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    hatchling_sys::flock_exclusive(&file)?;
+    let mut there = vec![0_u8; was.len()];
+    match file.read_exact_at(&mut there, at) {
+        Ok(()) if there == was.as_bytes() => {}
+        Ok(()) => return Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(false),
+        Err(error) => return Err(error),
+    }
+    file.write_all_at(line.as_bytes(), at)?;
+    Ok(true)
+}
+
 /// [`append`], moving the log once it would pass `max_bytes`, and setting
-/// `said` when it first says a log couldn't move.
-fn append_within(log: &Path, line: &str, max_bytes: u64, said: &AtomicBool) -> io::Result<()> {
+/// `said` when it first says a log couldn't move. Where the line begins.
+fn append_within(log: &Path, line: &str, max_bytes: u64, said: &AtomicBool) -> io::Result<u64> {
     let mut file = OpenOptions::new()
         .create(true)
         .read(true)
@@ -58,7 +96,6 @@ fn append_within(log: &Path, line: &str, max_bytes: u64, said: &AtomicBool) -> i
     // Let go when the file is closed, at the end.
     hatchling_sys::flock_exclusive(&file)?;
     let held = file.metadata()?.len();
-    let torn = ends_torn(&file, held);
     let adding = u64::try_from(line.len())
         .unwrap_or(u64::MAX)
         .saturating_add(1);
@@ -69,13 +106,16 @@ fn append_within(log: &Path, line: &str, max_bytes: u64, said: &AtomicBool) -> i
             }
         }
     }
+    let end = file.metadata()?.len();
+    let torn = ends_torn(&file, end);
     let mut text = String::with_capacity(line.len().saturating_add(2));
     if torn {
         text.push('\n');
     }
     text.push_str(line);
     text.push('\n');
-    file.write_all(text.as_bytes())
+    file.write_all(text.as_bytes())?;
+    Ok(end.saturating_add(u64::from(torn)))
 }
 
 /// Whether `file`, `held` bytes long, ends part way through a line: its
@@ -182,6 +222,33 @@ mod tests {
         append(&log, "next").unwrap();
         append(&log, "last").unwrap();
         assert_eq!(read(&log), "whole\n{\"cut\":\nnext\nlast\n");
+    }
+
+    /// A line is written over in place, the lines after it left as they
+    /// were, and only where it still is: a log that moved is left alone.
+    #[test]
+    fn a_line_is_written_over_only_where_it_still_is() {
+        let dir = Dir::new("rewrite");
+        let log = dir.0.join("log");
+        assert_eq!(append_at(&log, "first").unwrap(), 0);
+        let at = append_at(&log, "count 1").unwrap();
+        append(&log, "after").unwrap();
+        assert!(rewrite(&log, at, "count 1", "count 2").unwrap());
+        assert_eq!(read(&log), "first\ncount 2\nafter\n");
+        assert!(!rewrite(&log, at, "count 1", "count 3").unwrap());
+        assert!(!rewrite(&log, at, "count 2", "count 10").unwrap());
+        std::fs::write(&log, "new\n").unwrap();
+        assert!(!rewrite(&log, at, "count 2", "count 3").unwrap());
+        assert_eq!(read(&log), "new\n");
+        std::fs::write(&log, "cut short").unwrap();
+        let next = append_at(&log, "count 1").unwrap();
+        assert!(rewrite(&log, next, "count 1", "count 2").unwrap());
+        assert_eq!(read(&log), "cut short\ncount 2\n");
+        std::fs::remove_file(&log).unwrap();
+        assert!(!rewrite(&log, 0, "count 2", "count 3").unwrap());
+        assert!(!log.exists(), "a log that's gone isn't made here");
+        std::fs::create_dir(&log).unwrap();
+        assert!(rewrite(&log, 0, "count 2", "count 3").is_err());
     }
 
     /// One line longer than the bound is still kept, alone.
