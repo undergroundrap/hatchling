@@ -778,9 +778,16 @@ impl<R: Run, K: Keeps> Chat<R, K> {
     /// run that never finished, Hatchling stopped as it answered (WO-044):
     /// the owner isn't offered to keep it going, as the next run wasn't
     /// given the message it answered. They send it again. One the chat
-    /// carries already isn't given twice.
+    /// carries already is given once, as `record` has it: that says which
+    /// of its commands Hatchling's stop ended.
     pub fn after_interrupted(&mut self, record: &RunRecord) {
-        if self.carried.iter().all(|held| held.run != record.run) {
+        let held = self
+            .carried
+            .iter_mut()
+            .find(|held| held.run == record.run && !record.withheld());
+        if let Some(held) = held {
+            held.clone_from(record);
+        } else {
             self.hold(Some(record.clone()));
         }
     }
@@ -956,6 +963,11 @@ impl<R: Run, K: Keeps> Chat<R, K> {
                 }
                 Err(error) => {
                     tracing::warn!(error = ?error, "a chat answer was not delivered");
+                    // Nothing of the run is kept, so the next is told what
+                    // it did: it would do it again.
+                    if current {
+                        self.carry(record);
+                    }
                     Step::Undelivered
                 }
             };
@@ -2548,13 +2560,18 @@ mod tests {
         };
         let mut chat = resumed(&keeps).carrying(carried(std::slice::from_ref(&first), false));
         assert!(hub.keeps_going(), "the owner may still keep going");
-        let cut = left("run-0000000000000000000000d2", "cut.md");
-        chat.after_interrupted(&cut);
+        // One it cut off: given once, as it was said last.
+        chat.after_interrupted(&left("run-0000000000000000000000d2", "running.md"));
+        let cut = left("run-0000000000000000000000d2", "lost.md");
         chat.after_interrupted(&cut);
         let done = spent(None, "run-0000000000000000000000d3");
         run_through(&mut chat, &launches, done, KEEP_GOING_TEXT, 0);
         assert_eq!(given(1), [first.clone(), cut], "each once, oldest first");
-        assert_eq!(keeps.0.borrow().last(), Some(&(Vec::new(), false)), "let go");
+        assert_eq!(
+            keeps.0.borrow().last(),
+            Some(&(Vec::new(), false)),
+            "let go"
+        );
         // One that carries none still carries none.
         let mut chat = resumed(&keeps).carrying(carried(std::slice::from_ref(&first), true));
         assert!(!hub.keeps_going());
@@ -2562,6 +2579,32 @@ mod tests {
         let last = spent(None, "run-0000000000000000000000d4");
         run_through(&mut chat, &launches, last, KEEP_GOING_TEXT, 0);
         assert_eq!(given(2), Vec::new());
+    }
+
+    /// WO-053: a run whose answer reached no one leaves the next its
+    /// record: nothing else says what it did.
+    #[test]
+    fn a_run_whose_answer_was_lost_leaves_its_record() {
+        let mut chat: Chat<Spent> = Chat::new(vec![send_local()]);
+        let launches = SpentSeen::default();
+        let sent = left("run-0000000000000000000000f1", "sent.md");
+        launches
+            .runs
+            .borrow_mut()
+            .push(spent(None, "run-0000000000000000000000f1"));
+        let refusing = Answers {
+            refuse: true,
+            ..Answers::default()
+        };
+        let now = Timestamp::now();
+        let started = chat.step(|| Some((message("go"), 0)), 0, &launches, &refusing, now);
+        assert_eq!(started, Step::Started);
+        let ended = chat.step(|| None, 0, &launches, &refusing, now);
+        assert_eq!(ended, Step::Undelivered);
+        let next = spent(None, "run-0000000000000000000000f2");
+        run_through(&mut chat, &launches, next, "again?", 0);
+        let requests = launches.requests.borrow();
+        assert_eq!(requests.get(1).map(|next| &next.records), Some(&vec![sent]));
     }
 
     /// WO-053: the run after the owner's Stop is given the stopped run's

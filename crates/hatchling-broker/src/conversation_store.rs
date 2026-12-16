@@ -3340,7 +3340,7 @@ mod tests {
     /// answer, left by a stop between the two writes, are given to no run.
     #[test]
     fn what_the_next_run_continues_is_kept_sealed_until_an_answer_or_a_new_conversation() {
-        let (config, scratch, key) = kept("carried");
+        let (config, _scratch, key) = kept("carried");
         let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
         let sealed = SealedConversation::new(ConversationStore::of(&config, &key).unwrap(), &hub);
         let open = hub.conversation();
@@ -3355,10 +3355,13 @@ mod tests {
         let chain = [record_of(31, "sent-once.md"), record_of(32, "second.md")];
         sealed.carried(open, &chain, false);
         assert_eq!(read(), (chain.to_vec(), false), "a reopened store has it");
-        assert!(
-            !on_disk(&scratch).contains("sent-once"),
-            "and the disk none of it in the clear"
-        );
+        for file in std::fs::read_dir(&config.scheduler.conversation).unwrap() {
+            let bytes = std::fs::read(file.unwrap().path()).unwrap();
+            assert!(
+                !bytes.windows(9).any(|window| window == b"sent-once"),
+                "a record is on disk in the clear"
+            );
+        }
         // An answer kept after it, and Hatchling stopped before the chain
         // was let go: it's from before that answer.
         let first = holding(&[exchange("q0", "a0")]);
