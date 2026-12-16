@@ -43,7 +43,7 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use hatchling_core::conversation::{Bounds, ChatExchange, Compacted, Conversation};
-use hatchling_core::run_record::{MAX_CARRIED, RunRecord};
+use hatchling_core::run_record::{Effect, MAX_CARRIED, RunRecord};
 
 use hatchling_channel::{ChannelId, LocalHub, Message};
 use hatchling_core::ScheduleGrant;
@@ -327,8 +327,9 @@ pub trait Keeps {
 
     /// Keeps `records`, what the next run in the conversation `sent_in`
     /// continues (WO-053), in place of what was kept, while it's still the
-    /// chat's. With `withheld`, it carries none from now on.
-    fn carried(&self, _sent_in: u64, _records: &[RunRecord], _withheld: bool) {}
+    /// chat's. With `withheld`, it carries none from now on. `ahead` of an
+    /// exchange, it's the next to be kept ([`Keeps::keep`]).
+    fn carried(&self, sent_in: u64, records: &[RunRecord], withheld: bool, ahead: bool);
 
     /// Keeps what waits its turn now (#1193).
     fn kept_waiting(&self) {}
@@ -347,9 +348,17 @@ impl Keeps for () {
     }
 
     fn taint(&self, _: u64) {}
+
+    fn carried(&self, _: u64, _: &[RunRecord], _: bool, _: bool) {}
 }
 
 impl<K: Keeps> Keeps for Option<K> {
+    fn carried(&self, sent_in: u64, records: &[RunRecord], withheld: bool, ahead: bool) {
+        if let Some(keeps) = self {
+            keeps.carried(sent_in, records, withheld, ahead);
+        }
+    }
+
     fn keep(
         &self,
         sent_in: u64,
@@ -729,13 +738,18 @@ impl<R: Run, K: Keeps> Chat<R, K> {
     /// Carries `record`, of a run that stopped before it was done, to the
     /// next run (WO-053): the oldest let go past [`MAX_CARRIED`], and the
     /// owner may ask it to keep going. Once one had something withheld,
-    /// none is carried for the rest of the conversation. They're kept, so a
-    /// restart loses none.
+    /// none is carried for the rest of the conversation. They're kept, for
+    /// a restart.
     fn carry(&mut self, record: Option<RunRecord>) {
         self.hold(record);
-        self.keeps
-            .carried(self.conversation, &self.carried, self.withheld);
         self.say_continuing();
+        self.keep_carried(false);
+    }
+
+    /// Keeps what's carried, `ahead` of the exchange kept next or not.
+    fn keep_carried(&self, ahead: bool) {
+        self.keeps
+            .carried(self.conversation, &self.carried, self.withheld, ahead);
     }
 
     /// The chat, its next run given what it was to be given before the
@@ -776,20 +790,33 @@ impl<R: Run, K: Keeps> Chat<R, K> {
 
     /// Gives the next run in the conversation open at start `record`, of a
     /// run that never finished, Hatchling stopped as it answered (WO-044):
-    /// the owner isn't offered to keep it going, as the next run wasn't
-    /// given the message it answered. They send it again. One the chat
-    /// carries already is given once, as `record` has it: that says which
-    /// of its commands Hatchling's stop ended.
-    pub fn after_interrupted(&mut self, record: &RunRecord) {
-        let held = self
-            .carried
-            .iter_mut()
-            .find(|held| held.run == record.run && !record.withheld());
-        if let Some(held) = held {
-            held.clone_from(record);
-        } else {
+    /// the owner isn't offered to keep it alone going, as the next run
+    /// wasn't given the message it answered. They send it again.
+    ///
+    /// One the chat carries already is given once. `stopped_now` says
+    /// Hatchling's last stop is what ended it. One from a stop before
+    /// that came before what's carried: it's given while there's room.
+    pub fn after_interrupted(&mut self, record: &RunRecord, stopped_now: bool) {
+        let held = self.carried.iter_mut().find(|held| held.run == record.run);
+        if let Some(held) = held.filter(|_| !record.withheld()) {
+            lost_with(held, record);
+        } else if stopped_now || record.withheld() || self.carried.is_empty() {
             self.hold(Some(record.clone()));
+        } else if self.carried.len() < MAX_CARRIED {
+            self.carried.insert(0, record.clone());
         }
+        self.keep_carried(false);
+        if let Some(hub) = &self.waiting {
+            let may = self.carried.iter().any(|held| held.run != record.run);
+            hub.may_keep_going(self.conversation, may);
+        }
+    }
+
+    /// Carries the `record` of a run whose answer the owner wasn't shown as
+    /// written: nothing else of it is kept, so the next run would do again
+    /// what it did. One whose steps were `spent` is held already.
+    fn unshown(&mut self, spent: bool, record: Option<RunRecord>) {
+        self.carry(record.filter(|_| !spent));
     }
 
     /// [`Chat::carry`], the hub not told.
@@ -815,8 +842,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
     fn settled(&mut self) {
         if !self.carried.is_empty() {
             self.carried.clear();
-            self.keeps
-                .carried(self.conversation, &self.carried, self.withheld);
+            self.keep_carried(false);
         }
         self.say_continuing();
     }
@@ -936,11 +962,20 @@ impl<R: Run, K: Keeps> Chat<R, K> {
             };
             let spent = !had_steps_to_spare(ending);
             let local = ChannelId::local().0;
+            // Before the answer offers it: the owner may press as it comes.
+            if spent && current {
+                self.hold(record.clone());
+                self.say_continuing();
+            }
             let step = match delivery.deliver_answer(&local, &answer, cell.as_deref(), spent) {
                 Ok(shown) => {
                     if shown && current {
                         let run = cell.clone();
                         self.ended(spent, cell, &user, &answer, sent_in);
+                        // First, so a stop between the two loses neither.
+                        if spent {
+                            self.keep_carried(true);
+                        }
                         let compacted = self.keep(
                             user,
                             answer,
@@ -948,9 +983,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
                             record.as_ref(),
                             server.as_deref(),
                         );
-                        if spent {
-                            self.carry(record);
-                        } else {
+                        if !spent {
                             self.settled();
                         }
                         if let Some(notice) = self.told.notice(compacted) {
@@ -958,15 +991,15 @@ impl<R: Run, K: Keeps> Chat<R, K> {
                                 tracing::warn!(error = ?error, "a compaction notice was not delivered");
                             }
                         }
+                    } else if current {
+                        self.unshown(spent, record);
                     }
                     Step::Answered
                 }
                 Err(error) => {
                     tracing::warn!(error = ?error, "a chat answer was not delivered");
-                    // Nothing of the run is kept, so the next is told what
-                    // it did: it would do it again.
                     if current {
-                        self.carry(record);
+                        self.unshown(spent, record);
                     }
                     Step::Undelivered
                 }
@@ -1192,6 +1225,31 @@ fn resumes_told(held: Option<&[String]>) -> bool {
     held.is_none_or(|held| !held.is_empty())
 }
 
+/// What the run of `held` did when Hatchling's stop ended it, as `note`,
+/// the record made of its note, adds to it: each command still running is
+/// lost, and one it was starting may have run.
+fn lost_with(held: &mut RunRecord, note: &RunRecord) {
+    held.lose_running(crate::in_flight::STOPPED);
+    for entry in &note.entries {
+        let starting = matches!(&entry.effect, Effect::RoomJob { job, .. } if job.is_empty());
+        if starting && !held.entries.contains(entry) {
+            held.note(entry.at, entry.effect.clone());
+        }
+    }
+}
+
+/// What the chat's next run continues, as `store` kept it before the broker
+/// started (WO-053). One that can't be read may have said the conversation
+/// carries none, so it carries none.
+fn carried_at_start(store: Option<&ConversationStore<'_>>) -> conversation_store::Carried {
+    store.map_or_else(conversation_store::Carried::default, |store| {
+        store.carried().unwrap_or_else(|reason| {
+            tracing::warn!(%reason, "what the last runs did can't be read: none is given any until a new conversation");
+            conversation_store::Carried::unreadable()
+        })
+    })
+}
+
 /// What the next run is given of a run that never finished (WO-044): its
 /// record, unless the owner had left its conversation.
 fn given_after_restart(interrupted: Option<&crate::in_flight::Interrupted>) -> Option<&RunRecord> {
@@ -1213,6 +1271,8 @@ pub fn chat_forever<'scope, 'env>(
     let launcher = crate::CellLauncher::new(scope, config, key, env);
     let delivery = crate::schedule_ops::HubDelivery::new(Some(hub));
     let store = ConversationStore::of(config, key);
+    // Read before what's kept is: one started since isn't given it.
+    let open = hub.conversation();
     let kept = match store
         .as_ref()
         .map(|store| conversation_store::at_start(store, config))
@@ -1237,15 +1297,9 @@ pub fn chat_forever<'scope, 'env>(
     // A conversation going on may hold answers that reword a description
     // held, or one that couldn't be read (WO-069).
     let skills_told = resumes_told(crate::conversation_taint::held_described().as_deref());
-    let carried = store
-        .as_ref()
-        .map_or_else(|| Ok(conversation_store::Carried::default()), ConversationStore::carried)
-        .unwrap_or_else(|reason| {
-            tracing::warn!(%reason, "what the last runs did can't be read: the next is given none of it");
-            conversation_store::Carried::default()
-        });
+    let carried = carried_at_start(store.as_ref());
     let keeps = store.map(|store| SealedConversation::new(store, hub));
-    let mut chat = Chat::resuming(grants, hub.conversation(), kept, keeps)
+    let mut chat = Chat::resuming(grants, open, kept, keeps)
         .tainted(tainted)
         .skills_told(skills_told)
         .with_model(config.scheduler.model_name.clone())
@@ -1266,7 +1320,7 @@ pub fn chat_forever<'scope, 'env>(
     // One whose conversation the owner had left is shown, and given to no
     // run.
     if let Some(record) = given_after_restart(conversation_store::interrupted_at_start()) {
-        chat.after_interrupted(record);
+        chat.after_interrupted(record, conversation_store::stopped_now());
     }
     loop {
         let step = chat_turn(
@@ -2528,7 +2582,7 @@ mod tests {
         ) {
         }
         fn taint(&self, _: u64) {}
-        fn carried(&self, _: u64, records: &[RunRecord], withheld: bool) {
+        fn carried(&self, _: u64, records: &[RunRecord], withheld: bool, _: bool) {
             self.0.borrow_mut().push((records.to_vec(), withheld));
         }
     }
@@ -2564,10 +2618,10 @@ mod tests {
         };
         let mut chat = resumed(&keeps).carrying(carried(std::slice::from_ref(&first), false));
         assert!(hub.keeps_going(), "the owner may still keep going");
-        // One it cut off: given once, as it was said last.
-        chat.after_interrupted(&left("run-0000000000000000000000d2", "running.md"));
-        let cut = left("run-0000000000000000000000d2", "lost.md");
-        chat.after_interrupted(&cut);
+        // One it cut off: given once.
+        let cut = left("run-0000000000000000000000d2", "cut.md");
+        chat.after_interrupted(&cut, true);
+        chat.after_interrupted(&cut, true);
         let done = spent(None, "run-0000000000000000000000d3");
         run_through(&mut chat, &launches, done, KEEP_GOING_TEXT, 0);
         assert_eq!(given(1), [first.clone(), cut], "each once, oldest first");
@@ -2579,10 +2633,142 @@ mod tests {
         // One that carries none still carries none.
         let mut chat = resumed(&keeps).carrying(carried(std::slice::from_ref(&first), true));
         assert!(!hub.keeps_going());
-        chat.after_interrupted(&first);
+        chat.after_interrupted(&first, true);
         let last = spent(None, "run-0000000000000000000000d4");
         run_through(&mut chat, &launches, last, KEEP_GOING_TEXT, 0);
         assert_eq!(given(2), Vec::new());
+    }
+
+    /// WO-053: the broker's own chat, its conversation sealed, gives the
+    /// next run what the last did after a restart, until one answers.
+    #[test]
+    fn the_sealed_chat_keeps_what_the_next_run_continues() {
+        let (config, _scratch, key) = conversation_store::tests::kept("carried-for-real");
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let started = || {
+            let store = ConversationStore::of(&config, &key);
+            let carried = carried_at_start(store.as_ref());
+            let keeps = store.map(|store| SealedConversation::new(store, &hub));
+            let kept = Conversation::default();
+            Chat::<Spent, _>::resuming(vec![send_local()], hub.conversation(), kept, keeps)
+                .with_follow_ups(hub.clone())
+                .carrying(carried)
+        };
+        let launches = SpentSeen::default();
+        let last_given = || launches.requests.borrow().last().unwrap().records.clone();
+        let mut go = |cell: &'static str, ending| {
+            let record = left(cell, cell);
+            run_through(&mut started(), &launches, spent(ending, cell), "go", 0);
+            record
+        };
+        let first = go("run-0000000000000000000000a1", Some(ran_out()));
+        assert_eq!(last_given(), []);
+        let second = go("run-0000000000000000000000a2", Some(ran_out()));
+        assert_eq!(last_given(), std::slice::from_ref(&first));
+        go("run-0000000000000000000000a3", None);
+        assert_eq!(last_given(), [first, second]);
+        go("run-0000000000000000000000a4", None);
+        assert_eq!(last_given(), [], "the one before answered");
+        // That it carries none is kept too, whatever ends after.
+        let cut = {
+            let mut cut = left("run-0000000000000000000000a5", "cut.md");
+            cut.withhold(|_| true);
+            cut
+        };
+        started().after_interrupted(&cut, true);
+        go("run-0000000000000000000000a6", Some(ran_out()));
+        go("run-0000000000000000000000a7", None);
+        assert_eq!(last_given(), [], "none, since one held a secret");
+    }
+
+    /// WO-053: a run Hatchling's stop ended is given where it came in what's
+    /// carried, and one carried already says what that stop ended too.
+    #[test]
+    fn a_run_cut_off_is_given_in_its_place() {
+        use hatchling_core::run_record::JobState;
+        let runs = [
+            "run-0000000000000000000000b1",
+            "run-0000000000000000000000b2",
+            "run-0000000000000000000000b3",
+        ];
+        let records = runs.map(|run| left(run, "done.md"));
+        let cut = left("run-0000000000000000000000b9", "cut.md");
+        let given = |carried: &[RunRecord], now: bool| {
+            let mut chat: Chat<Spent> = Chat::new(vec![send_local()])
+                .carrying(conversation_store::Carried::of(carried.to_vec(), false));
+            chat.after_interrupted(&cut, now);
+            chat.carried
+        };
+        let [one, two, three] = records;
+        let all = [one.clone(), two.clone(), three.clone()];
+        assert_eq!(given(&all, true), [two.clone(), three, cut.clone()]);
+        assert_eq!(given(&all, false), all, "it came before them all");
+        let pair = [one.clone(), two.clone()];
+        assert_eq!(given(&pair, false), [cut.clone(), one, two]);
+        assert_eq!(given(&[], false), std::slice::from_ref(&cut));
+        // Carried as its session left it, with what its note alone has.
+        let job = |job: &str, state: JobState| Effect::RoomJob {
+            job: job.to_owned(),
+            command: String::from("make"),
+            state,
+        };
+        let mut whole = cut.clone();
+        whole.spend.model_calls = 7;
+        whole.note(1, job("j1-1", JobState::Running));
+        let lost = JobState::Lost {
+            why: String::from(crate::in_flight::STOPPED),
+        };
+        let mut note = cut;
+        note.note(5, job("", lost.clone()));
+        let mut chat: Chat<Spent> = Chat::new(vec![send_local()])
+            .carrying(conversation_store::Carried::of(vec![whole.clone()], false));
+        chat.after_interrupted(&note, true);
+        chat.after_interrupted(&note, false);
+        whole.settle("j1-1", lost.clone());
+        whole.note(5, job("", lost));
+        assert_eq!(chat.carried, [whole]);
+    }
+
+    /// WO-053: the owner may keep going as soon as they're shown that a run
+    /// stopped. One whose answer the gate replaced leaves its record too.
+    #[test]
+    fn a_stopped_run_may_be_carried_on_from_as_its_answer_comes() {
+        struct Pressed<'h>(&'h LocalHub, Answers, RefCell<Vec<bool>>);
+        impl Delivery for Pressed<'_> {
+            fn deliver(&self, channel: &str, text: &str) -> Result<(), String> {
+                self.1.deliver(channel, text)
+            }
+            fn deliver_answer(
+                &self,
+                channel: &str,
+                text: &str,
+                _: Option<&str>,
+                _: bool,
+            ) -> Result<bool, String> {
+                self.2.borrow_mut().push(self.0.keeps_going());
+                self.1.deliver_verbatim(channel, text)
+            }
+        }
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let mut chat: Chat<Spent> = Chat::new(vec![send_local()]).with_follow_ups(hub.clone());
+        let launches = SpentSeen::default();
+        let shown = Pressed(&hub, Answers::default(), RefCell::default());
+        shown.1.replace.set(true);
+        let now = Timestamp::now();
+        let mut records = Vec::new();
+        for (cell, ending) in [
+            ("run-0000000000000000000000e7", Some(ran_out())),
+            ("run-0000000000000000000000e8", None),
+        ] {
+            records.push(left(cell, "sent.md"));
+            launches.runs.borrow_mut().push(spent(ending, cell));
+            let started = chat.step(|| Some((message("go"), 0)), 0, &launches, &shown, now);
+            assert_eq!(started, Step::Started);
+            let ended = chat.step(|| None, 0, &launches, &shown, now);
+            assert_eq!(ended, Step::Answered);
+        }
+        assert_eq!(*shown.2.borrow(), [true, true], "before it's shown");
+        assert_eq!(chat.carried, records, "each once");
     }
 
     /// WO-053: a run whose answer reached no one leaves the next its

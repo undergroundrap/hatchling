@@ -36,6 +36,8 @@ function message(entry: ChatMessage, at: string): Message {
             return { ...base, kind: 'notice', role: 'agent', text: entry.text, evidenceId: null };
     }
 }
+/** How the broker's notice of a new conversation starts: what came before it isn't carried on from. */
+export const NEW_CONVERSATION = 'New conversation.';
 /** What the chat asks first under the last answer, when its run stopped at a limit (#531): steps, room, time or tokens. */
 export const GOING_ASK = 'The agent stopped before it finished. Have it carry on from where it stopped?';
 /** The one choice it offers. */
@@ -91,6 +93,8 @@ export class ChatBook {
         this.#messages.set(entry.message_id, message(entry, at));
         if (entry.author !== 'system' && entry.chat_id === BROKER_MAIN_CHAT)
             this.#lastSaid = entry.message_id;
+        if (entry.author === 'system' && entry.chat_id === BROKER_MAIN_CHAT && entry.text.startsWith(NEW_CONVERSATION))
+            this.settled();
         if (entry.author === 'system' && typeof entry.remembered === 'string')
             this.#remembered.set(entry.message_id, entry.remembered);
         if (entry.author === 'agent' && typeof entry.run === 'string') {

@@ -1034,6 +1034,11 @@ test('an offer to keep going ends when there is nothing to carry on from, and st
     answer(fresh.transport, fresh.transport.sent.filter(frame => frame.action?.action === 'new_conversation').at(-1).request_id, { result: 'conversation_started', chat_id: 'local' });
     await starting;
     assert.equal(fresh.going(), undefined, 'a new conversation carries on from nothing');
+    // Started on another device, or before this page was opened: the broker's notice says so, in the words its source has.
+    const elsewhere = started();
+    const notice = /"(New conversation\. [^"]+)"/.exec(readFileSync('../crates/hatchling-broker/src/api_ops.rs', 'utf8'))[1];
+    elsewhere.transport.deliver(sampleEvent(2, 2, { kind: 'chat_message', chat_id: 'local', message_id: 'm-2', author: 'system', text: notice }));
+    assert.equal(elsewhere.going(), undefined);
     const lost = started();
     const unanswered = lost.press();
     lost.transport.drop();

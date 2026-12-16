@@ -213,6 +213,10 @@ static INTERRUPTED_AT_START: OnceLock<Option<Interrupted>> = OnceLock::new();
 /// start (#1193): read with [`AT_START`].
 static WAITED_AT_START: OnceLock<Option<Waited>> = OnceLock::new();
 
+/// Whether the run in [`INTERRUPTED_AT_START`] is one the last stop ended,
+/// not one held from a start before.
+static STOPPED_NOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Whether what a run that never finished left couldn't be held at the
 /// start: the conversation goes on as having read from outside.
 static HOLD_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -277,14 +281,26 @@ impl Default for Index {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Carried {
-    /// The number the next exchange had as they were kept: once another is
-    /// kept, they're from before it.
+    /// The number the next exchange has once the last of these runs' is
+    /// kept: once another is, they're from before it.
     next: u64,
     /// The records, oldest first.
     pub records: Vec<RunRecord>,
     /// Whether the conversation carries none from now on: one held a
     /// secret.
     pub withheld: bool,
+}
+
+impl Carried {
+    /// One that can't be read: the conversation carries none.
+    #[must_use]
+    pub const fn unreadable() -> Self {
+        Self {
+            next: 0,
+            records: Vec::new(),
+            withheld: true,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -749,7 +765,7 @@ impl<'k> ConversationStore<'k> {
     /// (WO-053), in place of what was kept, if `current` says, with the
     /// store locked, that it's still the chat's: whether it did. With
     /// `withheld`, it carries none from now on. With neither, what was
-    /// kept goes.
+    /// kept goes. `ahead` of an exchange, they're of the run it's kept for.
     ///
     /// # Errors
     ///
@@ -759,6 +775,7 @@ impl<'k> ConversationStore<'k> {
         current: impl FnOnce() -> bool,
         records: &[RunRecord],
         withheld: bool,
+        ahead: bool,
     ) -> Result<bool, String> {
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
         if !current() {
@@ -768,8 +785,9 @@ impl<'k> ConversationStore<'k> {
         if records.is_empty() && !withheld {
             Self::remove_side(&vault, CARRIED)?;
         } else {
+            let next = Self::index_or_new(&vault)?.next;
             let carried = Carried {
-                next: Self::index_or_new(&vault)?.next,
+                next: next.saturating_add(u64::from(ahead)),
                 records: records.to_vec(),
                 withheld,
             };
@@ -780,7 +798,8 @@ impl<'k> ConversationStore<'k> {
 
     /// What the conversation's next run continues, as it was last kept
     /// ([`ConversationStore::carry_if`]): no records when an exchange was
-    /// kept since, as that run answered, or its own were never kept.
+    /// kept since, as that run answered. Kept ahead of one that never was,
+    /// they're still what the next run continues.
     ///
     /// # Errors
     ///
@@ -789,7 +808,7 @@ impl<'k> ConversationStore<'k> {
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
         let vault = self.vault()?;
         let mut carried = Self::read_whole::<Carried>(&vault, CARRIED)?.unwrap_or_default();
-        if carried.next != Self::index_or_new(&vault)?.next {
+        if carried.next < Self::index_or_new(&vault)?.next {
             carried.records.clear();
         }
         Ok(carried)
@@ -1260,11 +1279,14 @@ impl<'k> ConversationStore<'k> {
             next,
             ..Index::default()
         };
+        // What its runs did goes before it does: a stop between the two
+        // gives the new conversation none of it.
+        Self::remove_side(&vault, CARRIED)?;
+        Self::moved_on(&vault);
         Self::write_index(&vault, &empty)?;
         for slot in 0..SLOTS {
             Self::clear_slot(&vault, slot)?;
         }
-        Self::moved_on(&vault);
         start();
         Ok(())
     }
@@ -1278,9 +1300,6 @@ impl<'k> ConversationStore<'k> {
         }
         if let Err(error) = Self::remove_side(vault, WAITED) {
             tracing::warn!(%error, "what waited when Hatchling stopped can't be removed");
-        }
-        if let Err(error) = Self::remove_side(vault, CARRIED) {
-            tracing::warn!(%error, "the records the next run continues can't be removed");
         }
         let moved = Self::read_json::<Note>(vault, IN_FLIGHT).and_then(|note| match note {
             Some(Ok(mut note)) => {
@@ -1328,6 +1347,7 @@ pub fn at_start(store: &ConversationStore<'_>, config: &Config) -> &'static Resu
         let back_at = Timestamp::now().as_second();
         let interrupted = store
             .hold_interrupted(back_at, |interrupted| {
+                STOPPED_NOW.store(true, std::sync::atomic::Ordering::Relaxed);
                 // Activity is told as it's made, before its note goes: a
                 // stop between the two tells it again, as the same event.
                 crate::subagent_ops::record(
@@ -1374,6 +1394,13 @@ pub fn at_start(store: &ConversationStore<'_>, config: &Config) -> &'static Resu
 #[must_use]
 pub fn interrupted_at_start() -> Option<&'static Interrupted> {
     INTERRUPTED_AT_START.get().and_then(Option::as_ref)
+}
+
+/// Whether Hatchling's last stop is what ended the run
+/// [`interrupted_at_start`] gives.
+#[must_use]
+pub fn stopped_now() -> bool {
+    STOPPED_NOW.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Whether the chat goes on with a conversation that read from outside
@@ -1523,9 +1550,9 @@ impl Keeps for SealedConversation<'_> {
         }
     }
 
-    fn carried(&self, sent_in: u64, records: &[RunRecord], withheld: bool) {
+    fn carried(&self, sent_in: u64, records: &[RunRecord], withheld: bool, ahead: bool) {
         let current = || self.hub.conversation() == sent_in;
-        if let Err(error) = self.store.carry_if(current, records, withheld) {
+        if let Err(error) = self.store.carry_if(current, records, withheld, ahead) {
             tracing::warn!(%error, "the records the next run continues can't be kept");
         }
     }
@@ -1577,7 +1604,7 @@ impl Keeps for SealedConversation<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use hatchling_core::conversation::{MAX_EARLIER_BYTES, MAX_EXCHANGES, MAX_HISTORY_BYTES};
     use hatchling_core::ui::UiEvent;
     use hatchling_vault::MasterKey;
@@ -1585,7 +1612,7 @@ mod tests {
     use super::*;
 
     /// A config whose conversation is kept in a scratch directory.
-    fn kept(name: &str) -> (Config, crate::api_auth::tests::Scratch, MasterKey) {
+    pub(crate) fn kept(name: &str) -> (Config, crate::api_auth::tests::Scratch, MasterKey) {
         let scratch = crate::api_auth::tests::scratch(&format!("conversation-{name}"));
         let mut config = crate::api_auth::tests::owner_config(None);
         config.scheduler.conversation = scratch.0.join("conversation");
@@ -3353,7 +3380,7 @@ mod tests {
         };
         assert_eq!(read(), (Vec::new(), false), "none at first");
         let chain = [record_of(31, "sent-once.md"), record_of(32, "second.md")];
-        sealed.carried(open, &chain, false);
+        sealed.carried(open, &chain, false, false);
         assert_eq!(read(), (chain.to_vec(), false), "a reopened store has it");
         for file in std::fs::read_dir(&config.scheduler.conversation).unwrap() {
             let bytes = std::fs::read(file.unwrap().path()).unwrap();
@@ -3362,27 +3389,34 @@ mod tests {
                 "a record is on disk in the clear"
             );
         }
+        // Ahead of its own answer: whether or not Hatchling stopped before
+        // that was kept.
+        sealed.carried(open, &chain, false, true);
+        assert_eq!(read().0.len(), 2);
+        let own = holding(&[exchange("q", "this far")]);
+        sealed.keep(open, &own, Some(&run(32)), None, None);
+        assert_eq!(read().0.len(), 2);
         // An answer kept after it, and Hatchling stopped before the chain
         // was let go: it's from before that answer.
         let first = holding(&[exchange("q0", "a0")]);
         sealed.keep(open, &first, Some(&run(33)), None, None);
         assert_eq!(read(), (Vec::new(), false));
-        sealed.carried(open, &chain, false);
+        sealed.carried(open, &chain, false, false);
         assert_eq!(read().0.len(), 2, "kept again after it, it's the newest");
-        sealed.carried(open, &[], false);
+        sealed.carried(open, &[], false, false);
         assert_eq!(read(), (Vec::new(), false), "let go");
         // That the conversation carries none is kept past its answers.
-        sealed.carried(open, &[], true);
+        sealed.carried(open, &[], true, false);
         sealed.keep(open, &first, Some(&run(34)), None, None);
         assert_eq!(read(), (Vec::new(), true));
         let store = ConversationStore::of(&config, &key).unwrap();
         store.start_new(|| {}).unwrap();
         assert_eq!(read(), (Vec::new(), false), "a new conversation is whole");
-        sealed.carried(open, &chain, false);
+        sealed.carried(open, &chain, false, false);
         store.start_new(|| hub.new_conversation()).unwrap();
         assert_eq!(read(), (Vec::new(), false), "and carries nothing over");
         // A run that ends after the owner left its conversation.
-        sealed.carried(open, &chain, false);
+        sealed.carried(open, &chain, false, false);
         assert_eq!(read(), (Vec::new(), false));
         plant(&config, &key, CARRIED, b"{\"next\": 0}");
         let refused = store.carried().unwrap_err();
@@ -3413,7 +3447,7 @@ mod tests {
             .collect();
         let size = serde_json::to_string(&chain).unwrap().len();
         assert!(size > MAX_CARRIED * (MAX_RECORD_BYTES - 4096), "{size}");
-        assert!(store.carry_if(|| true, &chain, false).unwrap());
+        assert!(store.carry_if(|| true, &chain, false, false).unwrap());
         assert_eq!(store.carried().unwrap().records, chain);
     }
 }
