@@ -1371,6 +1371,10 @@ fn serve_session(
             }
         }
     });
+    // Whatever ended it, what it asked for waits for the owner from now on,
+    // not from when its run is next looked at. First of all: what follows
+    // may take its time.
+    hold_if_over(config, key, hit);
     keep_trace(
         config,
         key,
@@ -1387,9 +1391,6 @@ fn serve_session(
     }
     let reply = run_cell.is_some() && crate::library::is_reply(cell_id.as_str());
     crate::run_record::leave(&journal, subagent, reply, trail.spend(), holds);
-    // Whatever ended it, what it asked for waits for the owner from now on,
-    // not from when its run is next looked at.
-    hold_if_over(config, key, hit);
     if let Some(to) = hit.seen() {
         stopped(stream, cell_id, hub, to);
     } else if hit.stopped() {

@@ -1563,9 +1563,6 @@ pub struct SealedConversation<'k> {
     /// The conversation whose taint couldn't be kept, plus one: none is
     /// zero. It's kept before any more of that conversation is.
     untainted: std::sync::atomic::AtomicU64,
-    /// Whether something couldn't be kept since the newest run began: its
-    /// note then stays for the next start, which knows of nothing else of it.
-    unsaved: std::sync::atomic::AtomicBool,
 }
 
 impl<'k> SealedConversation<'k> {
@@ -1578,7 +1575,6 @@ impl<'k> SealedConversation<'k> {
             kept_at: std::sync::atomic::AtomicU64::new(0),
             unkept_at: std::sync::atomic::AtomicU64::new(0),
             untainted: std::sync::atomic::AtomicU64::new(0),
-            unsaved: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -1597,8 +1593,6 @@ impl<'k> SealedConversation<'k> {
         }
         let may = !self.owes_taint(sent_in);
         if !may {
-            self.unsaved
-                .store(true, std::sync::atomic::Ordering::SeqCst);
             tracing::warn!("no more of the conversation is kept: its taint can't be");
         }
         may
@@ -1620,8 +1614,6 @@ impl Keeps for SealedConversation<'_> {
         let current = || self.hub.conversation() == sent_in;
         if let Err(error) = self.store.keep_if(current, kept, run, record, server) {
             tracing::warn!(%error, "the conversation can't be kept");
-            self.unsaved
-                .store(true, std::sync::atomic::Ordering::SeqCst);
         }
     }
 
@@ -1632,8 +1624,6 @@ impl Keeps for SealedConversation<'_> {
         let current = || self.hub.conversation() == sent_in;
         if let Err(error) = self.store.carry_if(current, records, withheld, ahead) {
             tracing::warn!(%error, "the records the next run continues can't be kept");
-            self.unsaved
-                .store(true, std::sync::atomic::Ordering::SeqCst);
         }
     }
 
@@ -1660,8 +1650,6 @@ impl Keeps for SealedConversation<'_> {
     }
 
     fn began(&self, sent_in: u64, run: &str, said: &str, at: i64) -> bool {
-        self.unsaved
-            .store(false, std::sync::atomic::Ordering::SeqCst);
         let left = || self.hub.conversation() != sent_in;
         self.store
             .begin_in_flight(&Note::new(run, said, at), left)
@@ -1686,10 +1674,6 @@ impl Keeps for SealedConversation<'_> {
     }
 
     fn ended(&self, run: &str) {
-        if self.unsaved.load(std::sync::atomic::Ordering::SeqCst) {
-            tracing::warn!(%run, "a chat run's note is left for the next start: what it did couldn't be kept");
-            return;
-        }
         if let Err(error) = self.store.end_in_flight(run) {
             tracing::warn!(%error, "a chat run's note can't be cleared");
         }
@@ -1903,55 +1887,6 @@ pub(crate) mod tests {
         keeps.keep(sent_in, &both, None, None, None);
         assert!(store.tainted().unwrap(), "kept first, once it can be");
         assert_eq!(store.resume().unwrap(), both);
-    }
-
-    /// WO-053: a run's note goes as it ends, unless something of the run
-    /// couldn't be kept: then the next start learns from the note what the
-    /// run did. The next run's own note is cleared as any.
-    #[test]
-    fn a_note_stays_when_what_its_run_did_could_not_be_kept() {
-        let (config, scratch, key) = kept("note-unsaved");
-        let store = ConversationStore::of(&config, &key).unwrap();
-        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
-        let sent_in = hub.conversation();
-        let keeps = SealedConversation::new(ConversationStore::of(&config, &key).unwrap(), &hub);
-        let one = holding(&[exchange("q0", "a0")]);
-        let records = [jobs_of(1, &[("j1-1", JobState::Running)])];
-        let at = &config.scheduler.conversation;
-        let aside = scratch.0.join("aside");
-        // While `keep` runs, a file stands where the store was: nothing can
-        // be written.
-        let failing = |keep: &dyn Fn()| {
-            std::fs::rename(at, &aside).unwrap();
-            std::fs::write(at, b"").unwrap();
-            keep();
-            std::fs::remove_file(at).unwrap();
-            std::fs::rename(&aside, at).unwrap();
-        };
-        let keep = || keeps.keep(sent_in, &one, None, None, None);
-        let carry = || keeps.carried(sent_in, &records, false, false);
-        let ways: [(&str, &dyn Fn()); 2] = [("its answer", &keep), ("its record", &carry)];
-        for (number, (what, unkept)) in (1..).zip(ways) {
-            assert!(keeps.began(sent_in, &run(number), "build it", 1));
-            failing(unkept);
-            keeps.ended(&run(number));
-            let note = store.in_flight().unwrap();
-            assert_eq!(note.map(|note| note.run), Some(run(number)), "{what}");
-        }
-        // The next run is another: what it did is kept, and its note goes.
-        assert!(keeps.began(sent_in, &run(3), "build more", 2));
-        carry();
-        keeps.ended(&run(3));
-        assert_eq!(store.in_flight().unwrap(), None);
-        // A taint still owed is something not kept too: nothing more is.
-        assert!(keeps.began(sent_in, &run(4), "read it", 3));
-        failing(&|| {
-            keeps.taint(sent_in);
-            carry();
-        });
-        keeps.ended(&run(4));
-        assert!(store.hold_interrupted(50, |_| {}).unwrap().is_some());
-        assert!(store.tainted().unwrap(), "nobody can tell what it read");
     }
 
     /// WO-057: whether the conversation read from outside is kept with
