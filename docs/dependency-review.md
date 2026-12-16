@@ -623,6 +623,16 @@ own. It brings nothing new: it was already in the tree, through `curve25519-dale
 `hatchling-vault` now takes it directly. `hatchling-broker` takes it too: a harness relay checks each request's surrogate key with
 `ConstantTimeEq`.
 
+## The fuzz workspace
+
+`fuzz/` is a workspace of its own, built by the `fuzz` workflow and by anyone who runs a target, and never part of a release. `cargo deny` doesn't see it, so what it adds to the versions Hatchling ships is listed here and pinned, checksums included, in `fuzz/added.lock` ([#1181](https://github.com/undergroundrap/hatchling/issues/1181)); `fuzz/lock.py` stops the job if Cargo would take anything else.
+
+- **`libfuzzer-sys`** (0.4.13, MIT or Apache-2.0, and NCSA for LLVM's part): the Rust side of LLVM's libFuzzer, from the rust-fuzz project that also makes `cargo-fuzz`. Its build script compiles the copy of libFuzzer's C++ it carries with the machine's own compiler, and downloads nothing.
+- **`arbitrary`** (1.5.0, MIT or Apache-2.0): `libfuzzer-sys` needs it. It turns a fuzzer's bytes into typed values. The same project's, with no build script.
+- **`jobserver`** (0.1.35, MIT or Apache-2.0): `libfuzzer-sys` builds with `cc`'s `parallel` feature, which needs it to share Cargo's build slots. The Rust project's own.
+
+What holds them: the workflow's token can only read the repository. What the workflow saves is the corpus cache, from a passing run on main, which only later fuzz runs read, and a failing run's inputs, kept 14 days for whoever looks into it. The targets are built with the pinned nightly in `fuzz/rust-toolchain.toml`.
+
 ## The Room's image
 
 The agent's own computer runs a read-only system image built by `scripts/room-image.sh` (Debian 13 from a dated snapshot, its signed indexes pinned by SHA-256), with Node and Python wheels pinned by hash (`scripts/room-image-wheels.lock`). None of it is a crate, so `cargo deny` doesn't check it; the image's SBOM and package inventory list it, release by release ([Verifying a release](releasing.md#room-system-image)).
