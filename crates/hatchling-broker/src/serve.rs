@@ -1276,13 +1276,15 @@ fn serve_session(
                     &task,
                 )),
                 SessionRequest::Schedule(op) => {
-                    SessionResponse::Schedule(crate::schedule_ops::handle_schedule_op(
+                    let done = crate::schedule_ops::handle_schedule_op(
                         config,
                         key,
                         &op,
                         hatchling_scheduler::Timestamp::now(),
                         hatchling_scheduler::Creator::Agent,
-                    ))
+                    );
+                    hold_if_over(config, key, hit, cell_id);
+                    SessionResponse::Schedule(done)
                 }
                 SessionRequest::Hook(op) => {
                     SessionResponse::Hook(crate::schedule_ops::handle_hook_op(config, key, &op))
@@ -1423,6 +1425,16 @@ fn stopped(
         if let Err(error) = hatchling_scheduler::Delivery::deliver_notice(&local, "local", told) {
             tracing::warn!(%error, "the owner wasn't told of a stopped run");
         }
+    }
+}
+
+/// Holds, for the owner, what `cell`'s run has asked to do later, if the
+/// run is over: a pause or a Stop that landed while a follow-up was being
+/// kept held only those before it.
+fn hold_if_over(config: &Config, key: &dyn OpensStores, hit: &HeldHit, cell: &CellId) {
+    if hit.over() {
+        let run = cell.as_str().to_owned();
+        crate::schedule_ops::hold_asked_by_each(&config.scheduler, key, &[run]);
     }
 }
 
@@ -5457,6 +5469,43 @@ mod run_record_tests {
             ask: String::new(),
         });
         config
+    }
+
+    /// A follow-up kept just as its run was paused or stopped, after what it
+    /// had asked for was held, is held too. While the run goes on, it isn't.
+    #[test]
+    fn a_follow_up_kept_as_its_run_is_stopped_is_held() {
+        use hatchling_scheduler::{OccurrenceState, Store as _};
+        let dir = crate::api_auth::tests::scratch("follow-up-late");
+        let config = chat_run_config(&dir.0);
+        let key = MasterKey::generate().unwrap();
+        let run: CellId = "run-00000000000000000000009b".parse().unwrap();
+        let mut later = hatchling_scheduler::validate(
+            String::from("sch-late"),
+            hatchling_core::ScheduleSpec::Cron {
+                expr: String::from("0 * * * *"),
+                tz: String::from("UTC"),
+            },
+            String::from("check again"),
+            vec![],
+            String::from("local"),
+            &std::collections::BTreeSet::new(),
+            hatchling_scheduler::Timestamp::now(),
+        )
+        .unwrap();
+        later.asked_by = Some(run.as_str().to_owned());
+        let store = crate::SealedScheduleStore::new(&config.scheduler.root, &key);
+        assert!(store.insert(&later).unwrap());
+        let hit = HeldHit::default();
+        let state = || {
+            let fire = store.load().unwrap().pop().unwrap().ledger.occurrence;
+            fire.map(|fire| fire.state)
+        };
+        hold_if_over(&config, &key, &hit, &run);
+        assert_eq!(state(), None, "it goes on");
+        hit.pause();
+        hold_if_over(&config, &key, &hit, &run);
+        assert_eq!(state(), Some(OccurrenceState::Stopped { started: false }));
     }
 
     /// What a subagent does is in its parent's record, and in the note of

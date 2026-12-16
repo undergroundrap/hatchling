@@ -16,7 +16,9 @@ use rustix::termios::{
 /// reader shows what it chooses for each (a mark for a character of a
 /// secret), handles Backspace, Ctrl-U and Ctrl-C itself, and no key can
 /// end the process with the terminal still held. A signal sent by another
-/// program can: `stty sane` puts the terminal right after one. On anything
+/// program can: `stty sane` puts the terminal right after one. Keys pressed
+/// and not read by then are dropped as it's put back: they may be the rest
+/// of a secret, and would be the next reader's, or shown. On anything
 /// that isn't a terminal nothing changes.
 #[must_use = "the terminal comes back as soon as this is dropped"]
 pub struct KeyByKey<'fd> {
@@ -61,7 +63,7 @@ impl<'fd> KeyByKey<'fd> {
 impl Drop for KeyByKey<'_> {
     fn drop(&mut self) {
         if let Some(saved) = &self.saved {
-            let _ = tcsetattr(self.fd, OptionalActions::Now, saved);
+            let _ = tcsetattr(self.fd, OptionalActions::Flush, saved);
         }
     }
 }
@@ -126,6 +128,19 @@ mod tests {
             tcgetattr(&terminal).unwrap().special_codes[SpecialCodeIndex::VMIN],
             before.special_codes[SpecialCodeIndex::VMIN]
         );
+        // What's typed and not read while it's held is gone after.
+        let waiting = || rustix::io::ioctl_fionread(&terminal).unwrap();
+        {
+            let _keys = KeyByKey::on(terminal.as_fd());
+            rustix::io::write(&main, b"left").unwrap();
+            let began = std::time::Instant::now();
+            while waiting() < 4 && began.elapsed() < std::time::Duration::from_secs(10) {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert_eq!(waiting(), 4, "it arrived");
+        }
+        let _keys = KeyByKey::on(terminal.as_fd());
+        assert_eq!(waiting(), 0, "and is dropped with the hold");
         let null = std::fs::File::open("/dev/null").unwrap();
         assert!(!KeyByKey::on(null.as_fd()).held());
     }

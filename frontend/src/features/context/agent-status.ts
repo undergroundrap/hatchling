@@ -34,6 +34,6 @@ export function agentStatus(state: DeepReadonly<AppState>, connection?: Connecti
         return { label: 'Working on it', detail: 'Waiting for the first concrete activity update.', kind: 'working', icon: 'run', threadId: null };
     // The owner's pause (WO-070) holds back only what runs without them: what's theirs is said first.
     if (paused !== null)
-        return { label: 'Paused', detail: paused.by === 'away' ? 'Paused while you were away. Nothing runs without you until you resume.' : 'Nothing runs without you until you resume.', kind: 'paused', icon: 'pause', threadId: null };
+        return { label: 'Paused', detail: paused.by === 'away' ? 'Paused while you were away. Only schedules you marked to keep running run until you resume.' : 'Nothing runs without you until you resume.', kind: 'paused', icon: 'pause', threadId: null };
     return { label: 'Connected', detail: state.mode === 'scripted' ? 'Connected to the local scripted adapter. No live agent.' : 'Ready. Nothing is running.', kind: 'connected', icon: 'connected', threadId: null };
 }

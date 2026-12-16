@@ -81,6 +81,9 @@ fn shown(seconds: u64, zone: &str) -> String {
 /// What holding back means, said after every pause.
 const HOLDS: &str = "No schedule fires, no follow-up starts, and no background loop runs until you resume: `hatchling-broker resume`. Scheduled work that was running is stopped, and kept for you to review. Your own chat still answers.";
 
+/// [`HOLDS`], of the pause for the owner's being away.
+const HOLDS_AWAY: &str = "No other schedule fires, no follow-up starts, and no background loop runs until you resume: `hatchling-broker resume`. Any of that work that was running is stopped, and kept for you to review. Your own chat still answers.";
+
 /// `pause`, as the owner reads it, with times in `zone`: none when
 /// Hatchling isn't paused.
 #[must_use]
@@ -101,7 +104,11 @@ pub fn describe(pause: Option<PauseView>, zone: &str) -> Vec<String> {
             "Hatchling holds back as though paused: its pause couldn't be read, so it can't tell that it isn't. Its log says why: `journalctl -u hatchling`. Resuming lifts it.",
         ),
     };
-    vec![said, String::from(HOLDS)]
+    let holds = match pause.by {
+        PausedBy::Away => HOLDS_AWAY,
+        PausedBy::Owner | PausedBy::Unreadable => HOLDS,
+    };
+    vec![said, String::from(holds)]
 }
 
 /// What resuming said, as the owner reads it, with times in `zone`.
@@ -154,7 +161,7 @@ const fn refusal(command: Command, reason: ActionRefusal) -> &'static str {
             "Hatchling couldn't say what's set up here, so it can't say whether it's paused: its log says why"
         }
         (Command::Pause, ActionRefusal::Unavailable) => {
-            "Hatchling couldn't do it, so nothing changed: scheduling may be off, or its log says why"
+            "Hatchling couldn't keep the pause, so don't count on one: `hatchling-broker paused` says whether one is on. Any scheduled work that was running is stopped. Scheduling may be off, or its log says why"
         }
         (_, ActionRefusal::TooBig | ActionRefusal::BadRequest) => {
             "the broker couldn't take that, so nothing changed"

@@ -143,7 +143,7 @@ test('paused, the agent is said to be paused, why, and its owner\'s own chat wor
     const paused = agentStatus(state, undefined, [], { since: 7, by: 'owner' });
     assert.deepEqual([paused.label, paused.kind, paused.icon], ['Paused', 'paused', 'pause']);
     assert.equal(paused.detail, 'Nothing runs without you until you resume.');
-    assert.match(agentStatus(state, undefined, [], { since: 7, by: 'away' }).detail, /while you were away/u);
+    assert.equal(agentStatus(state, undefined, [], { since: 7, by: 'away' }).detail, 'Paused while you were away. Only schedules you marked to keep running run until you resume.');
     startCi(state);
     assert.equal(agentStatus(state, undefined, [], { since: 7, by: 'owner' }).label, 'Fixing CI', 'the chat\'s own run is said first');
     assert.equal(agentStatus(createFixtures(), undefined, [], null).label, 'Connected');

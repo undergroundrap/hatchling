@@ -76,7 +76,7 @@ use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, TryLockError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 
 use hatchling_core::framing::{read_frame, read_frame_or_eof, write_frame};
@@ -1177,14 +1177,17 @@ pub fn vault_keeper_main() -> ExitCode {
     if let Some(spawner) = spawner {
         let shared = Arc::clone(&state);
         std::thread::spawn(move || {
-            if let Err(error) = take_cells(&spawner, &shared) {
-                tracing::error!(%error, "the spawner's channel ended");
-            }
+            take_cells_or_end(&spawner, &shared, || {
+                // Held to the end: the broker is still there, and may ask
+                // for another sign-in to be kept.
+                let _kept = finish(&shared, FINISHING);
+                hatchling_sys::exit_child(BROKEN_EXIT)
+            });
         });
     }
     // The keeper leaves when the broker does, the other channels with it.
     serve_role(&stream, &state, Role::Broker);
-    finish(&state, FINISHING);
+    drop(finish(&state, FINISHING));
     ExitCode::SUCCESS
 }
 
@@ -1194,12 +1197,19 @@ const FINISHING: Duration = Duration::from_secs(5);
 /// Waits until nothing is being done with what the keeper keeps, so that
 /// a sign-in being kept is written whole; no longer than `limit`. An
 /// answer that's stuck may be why the broker gave up, and the service
-/// starts nothing again while the keeper still runs.
-fn finish<T>(kept: &Mutex<T>, limit: Duration) {
+/// starts nothing again while the keeper still runs. Held, nothing more is
+/// done with it; none when it waited to its limit.
+fn finish<T>(kept: &Mutex<T>, limit: Duration) -> Option<MutexGuard<'_, T>> {
     let began = Instant::now();
-    while matches!(kept.try_lock(), Err(TryLockError::WouldBlock))
-        && !limit.saturating_sub(began.elapsed()).is_zero()
-    {
+    loop {
+        match kept.try_lock() {
+            Ok(held) => return Some(held),
+            Err(TryLockError::Poisoned(held)) => return Some(held.into_inner()),
+            Err(TryLockError::WouldBlock) => {}
+        }
+        if limit.saturating_sub(began.elapsed()).is_zero() {
+            return None;
+        }
         std::thread::sleep(Duration::from_millis(20));
     }
 }
@@ -1589,6 +1599,16 @@ const ROOM_KEY_ACTION: &str = "room-key";
 /// How long a fill may take to be written to a browser cell's channel: a
 /// cell that doesn't read it fails the fill, and doesn't hold the keeper.
 const FILL_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// [`take_cells`], until the spawner goes; or `end`s the keeper when its
+/// channel fails first: no new cell would have the vault. The broker ends
+/// with the keeper, and the service starts both again.
+fn take_cells_or_end(spawner: &UnixStream, kept: &Arc<Mutex<Kept>>, end: impl FnOnce()) {
+    if let Err(error) = take_cells(spawner, kept) {
+        tracing::error!(%error, "the spawner's channel failed: the vault keeper ends");
+        end();
+    }
+}
 
 /// Takes each cell's channel the spawner hands over, named first, and
 /// answers it on a thread of its own, until the spawner goes; and answers
@@ -2765,6 +2785,37 @@ mod tests {
             .to_vec()
     }
 
+    /// The keeper ends when its channel from the spawner fails, as no new
+    /// cell would have the vault; and not when the spawner goes, with which
+    /// the broker ends by itself.
+    #[test]
+    fn the_keeper_ends_when_the_spawners_channel_fails() {
+        let mut config = crate::api_auth::tests::owner_config(None);
+        let dir = crate::api_auth::tests::scratch("keeper-channel-fails");
+        config.vault.root = dir.0.join("vault");
+        let master = MasterKey::generate().unwrap();
+        hatchling_vault::SealedVault::open(&config.vault.root, &master).unwrap();
+        let keys = StoreKeys::unwrap(&master, &[(Store::SECRETS, &config.vault.root)]).unwrap();
+        let kept = Arc::new(Mutex::new(Kept {
+            releases: Releases::of(&config, BTreeSet::new()),
+            config,
+            keys,
+            released: BTreeSet::new(),
+            browsers: BTreeMap::new(),
+            room: any_room(),
+        }));
+        for (sent, ends) in [(None, false), (Some(b"not a name"), true)] {
+            let (spawners, keepers) = UnixStream::pair().unwrap();
+            if let Some(frame) = sent {
+                write_frame(&spawners, frame).unwrap();
+            }
+            drop(spawners);
+            let mut ended = false;
+            take_cells_or_end(&keepers, &kept, || ended = true);
+            assert_eq!(ended, ends);
+        }
+    }
+
     /// A cell's own channel, handed over by the spawner and named with
     /// its cell, uid and grants, is answered vault ops alone, under those
     /// grants: a channel named with none is refused, and anything but a
@@ -3699,9 +3750,15 @@ mod tests {
         let kept = Mutex::new(());
         let took = |limit: Duration| {
             let began = Instant::now();
-            finish(&kept, limit);
+            drop(finish(&kept, limit));
             began.elapsed()
         };
+        let held = finish(&kept, Duration::ZERO);
+        assert!(
+            held.is_some() && kept.try_lock().is_err(),
+            "held to the end"
+        );
+        drop(held);
         assert!(took(Duration::from_secs(20)) < Duration::from_secs(10));
         std::thread::scope(|scope| {
             // Let go if this fails, so a wait with no limit ends too.

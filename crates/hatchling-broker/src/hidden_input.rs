@@ -7,7 +7,7 @@
 //! can't end the process with the terminal still held. What's shown for
 //! what's typed is the caller's to choose ([`Mark`]).
 
-use std::io::{BufRead, Read as _, Write};
+use std::io::{BufRead, Write};
 
 use zeroize::Zeroizing;
 
@@ -128,7 +128,8 @@ impl Sequence {
 /// Enter (or a pasted line break) ends it; Backspace takes back the last
 /// character, Ctrl-U or Ctrl-W all of them; Ctrl-C, or Ctrl-D with nothing typed,
 /// cancels. An escape sequence (an arrow key) and any other control key
-/// are passed over. Read into a buffer sized up front and wiped after:
+/// are passed over. What arrived with what ended it, the rest of a paste,
+/// is dropped, never taken for the next answer. Read into a buffer sized up front and wiped after:
 /// past `room` bytes, characters are counted, not kept.
 ///
 /// # Errors
@@ -147,21 +148,51 @@ pub(crate) fn line(
         mark,
     };
     let mut sequence = Sequence::No;
-    for byte in input.bytes() {
-        match byte? {
-            part if sequence.takes(part) => {}
-            b'\r' | b'\n' => break,
-            CTRL_C => return Ok(None),
-            CTRL_D if typed.is_empty() => return Ok(None),
-            CTRL_D => break,
-            BACKSPACE | DELETE => typed.take_back(shown),
-            CTRL_U | CTRL_W => typed.take_all_back(shown),
-            control if control < 0x20 => {}
-            character => typed.add(character, shown),
+    loop {
+        let arrived = match input.fill_buf() {
+            Ok(arrived) => arrived,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        let all = arrived.len();
+        let mut end = (all == 0).then_some(End::Entered);
+        for byte in arrived {
+            end = key(*byte, &mut typed, &mut sequence, shown);
+            if end.is_some() {
+                break;
+            }
         }
+        input.consume(all);
         let _ = shown.flush();
+        match end {
+            None => {}
+            Some(End::Entered) => return Ok(Some(typed.bytes)),
+            Some(End::Cancelled) => return Ok(None),
+        }
     }
-    Ok(Some(typed.bytes))
+}
+
+/// How a line ends.
+#[derive(Clone, Copy)]
+enum End {
+    Entered,
+    Cancelled,
+}
+
+/// Answers the key `byte`: how the line ends, if that ends it.
+fn key(byte: u8, typed: &mut Line, sequence: &mut Sequence, shown: &mut impl Write) -> Option<End> {
+    match byte {
+        part if sequence.takes(part) => {}
+        b'\r' | b'\n' => return Some(End::Entered),
+        CTRL_C => return Some(End::Cancelled),
+        CTRL_D if typed.is_empty() => return Some(End::Cancelled),
+        CTRL_D => return Some(End::Entered),
+        BACKSPACE | DELETE => typed.take_back(shown),
+        CTRL_U | CTRL_W => typed.take_all_back(shown),
+        control if control < 0x20 => {}
+        character => typed.add(character, shown),
+    }
+    None
 }
 
 #[cfg(test)]
@@ -197,6 +228,22 @@ mod tests {
             at += 1;
         }
         String::from(cells.into_iter().collect::<String>().trim_end())
+    }
+
+    /// What came with what ended the line is dropped, so the rest of a
+    /// paste is never the next prompt's answer.
+    #[test]
+    fn the_rest_of_a_paste_is_dropped() {
+        for (keys, typed) in [
+            (&b"1357\r\n"[..], Some(&b"1357"[..])),
+            (b"1357\rnext\n", Some(b"1357")),
+            (b"13\x03next\n", None),
+        ] {
+            let mut input = keys;
+            let read = line(&mut input, &mut Vec::new(), 64, Mark::Each).unwrap();
+            assert_eq!(read.as_ref().map(|bytes| bytes.as_slice()), typed);
+            assert!(input.is_empty(), "{keys:?}: something is left");
+        }
     }
 
     /// A PIN's mark is the same whatever its length, and shown once.

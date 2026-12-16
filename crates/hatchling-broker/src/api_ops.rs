@@ -1094,15 +1094,16 @@ impl Ops<'_> {
             return refused(ActionRefusal::Unavailable);
         };
         let chat_id = chat_id.to_owned();
-        if crate::follow_ups::stop(hub) {
-            tracing::info!("the owner stopped the chat's run");
-            (UiActionResult::RunStopped { chat_id }, ApiOutcome::Served)
-        } else {
-            (
+        let stopped = crate::follow_ups::stop(hub);
+        if stopped.is_empty() {
+            return (
                 UiActionResult::NothingToStop { chat_id },
                 ApiOutcome::Served,
-            )
+            );
         }
+        tracing::info!("the owner stopped the chat's run");
+        crate::schedule_ops::hold_asked_by_each(&self.config.scheduler, self.key, &stopped);
+        (UiActionResult::RunStopped { chat_id }, ApiOutcome::Served)
     }
 
     /// Starts a new conversation on the local channel (WO-026): the next
@@ -4773,6 +4774,55 @@ mod tests {
         assert_eq!(Upkeep::here(&off, &key).away, None);
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(crate::config::owner_dir_of(&root));
+    }
+
+    /// What the chat's run had asked to do later is held as the owner stops
+    /// it, not once its end is taken: the broker may be started again in
+    /// between.
+    #[test]
+    fn stopping_the_chats_run_holds_what_it_had_asked_for() {
+        use hatchling_scheduler::{OccurrenceState, Store as _};
+        let root = std::env::temp_dir().join(format!("hatchling-stop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut config = owner_config(None);
+        config.scheduler.root.clone_from(&root);
+        let key = MasterKey::generate().unwrap();
+        let skills = Skills::load(&SkillConfig::disabled()).unwrap();
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let bus = Arc::new(Bus::starting_at(1));
+        let ops = Ops::new(&config, &key, &skills, Some(&hub), bus);
+        let cell = format!("stop-holds-{}", std::process::id());
+        let mut later = hatchling_scheduler::validate(
+            String::from("sch-later"),
+            hatchling_core::ScheduleSpec::Cron {
+                expr: String::from("0 * * * *"),
+                tz: String::from("UTC"),
+            },
+            String::from("check again"),
+            vec![local_send()],
+            String::from("local"),
+            &std::collections::BTreeSet::from([local_send()]),
+            Timestamp::now(),
+        )
+        .unwrap();
+        later.asked_by = Some(cell.clone());
+        let store = crate::SealedScheduleStore::new(&root, &key);
+        assert!(store.insert(&later).unwrap());
+        let hit = crate::held_check::HeldHit::default();
+        let _run = crate::run_launcher::Stoppable::new(&cell, &hit);
+        crate::follow_ups::began(&cell, &hub, 0);
+        let (said, _) = ops.stop_run(true, LOCAL_CHAT);
+        assert!(
+            matches!(said, UiActionResult::RunStopped { .. }),
+            "{said:?}"
+        );
+        let fire = store.load().unwrap().pop().unwrap().ledger.occurrence;
+        assert_eq!(
+            fire.map(|fire| fire.state),
+            Some(OccurrenceState::Stopped { started: false })
+        );
+        let _ = crate::follow_ups::ended(&cell);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Only the owner stops the chat's run in flight, in the local chat:
