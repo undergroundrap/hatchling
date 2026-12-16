@@ -125,11 +125,10 @@ fn remove_within(
                 // Empty now, and perhaps still the cell's. It is in the
                 // broker's own, so the broker can remove it.
                 .and_then(|()| {
-                    std::fs::remove_dir(&tree)
-                        .map_err(|error| format!("cannot remove {}: {error}", tree.display()))
+                    std::fs::remove_dir(&tree).map_err(|error| format!("cannot remove it: {error}"))
                 })
         };
-        stuck = stuck.or_else(|| gone.err());
+        stuck = stuck.or_else(|| gone.err().map(|why| format!("{}: {why}", tree.display())));
     }
     if let Some(why) = stuck {
         return Err(why);
@@ -240,6 +239,7 @@ mod tests {
         std::fs::write(base.join("work/a"), b"a").unwrap();
         let late = remove_within(&base, || None, Duration::ZERO).unwrap_err();
         assert!(late.contains("out of time"), "{late}");
+        assert!(late.contains("run/work"), "which one: {late}");
         assert!(base.join("work/a").exists());
         assert_eq!(REMOVE_LIMIT, Duration::from_secs(60));
         assert_eq!(remove(&base, || None), Ok(()));

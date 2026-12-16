@@ -1165,6 +1165,30 @@ mod tests {
         assert!(root.exists() && !root.join("file").exists());
     }
 
+    /// Makes `target` and mounts `source` on it, in a test's child with a
+    /// mount namespace of its own; the child ends, 99, if it can't.
+    fn bind_made(source: &Path, target: &Path) {
+        let c_path = |path: &Path| CString::new(path.as_os_str().as_encoded_bytes());
+        let made = std::fs::create_dir(target).is_ok();
+        let (true, Ok(from), Ok(to)) = (made, c_path(source), c_path(target)) else {
+            crate::process::exit_child(99)
+        };
+        // SAFETY: a bind mount in this child's own mount namespace, from
+        // two valid C strings.
+        let done = unsafe {
+            libc::mount(
+                from.as_ptr(),
+                to.as_ptr(),
+                std::ptr::null(),
+                libc::MS_BIND,
+                std::ptr::null(),
+            )
+        };
+        if done != 0 {
+            crate::process::exit_child(99);
+        }
+    }
+
     #[test]
     fn a_mount_in_the_tree_is_never_entered() {
         // In a child with its own user and mount namespaces: a directory
@@ -1183,31 +1207,7 @@ mod tests {
                 let tree = root.join("tree");
                 plant(&tree, &outside);
                 let bound = tree.join("a").join("bound");
-                if std::fs::create_dir(&bound).is_err() {
-                    exit_child(99);
-                }
-                let bind = |source: &Path, target: &Path| {
-                    let (Ok(source), Ok(target)) = (
-                        CString::new(source.as_os_str().as_encoded_bytes()),
-                        CString::new(target.as_os_str().as_encoded_bytes()),
-                    ) else {
-                        exit_child(99)
-                    };
-                    // SAFETY: a bind mount in this child's own mount
-                    // namespace, from two valid C strings.
-                    unsafe {
-                        libc::mount(
-                            source.as_ptr(),
-                            target.as_ptr(),
-                            std::ptr::null(),
-                            libc::MS_BIND,
-                            std::ptr::null(),
-                        )
-                    }
-                };
-                if bind(&outside.join("dir"), &bound) != 0 {
-                    exit_child(99);
-                }
+                bind_made(&outside.join("dir"), &bound);
                 if !matches!(
                     remove_tree(&root, OsStr::new("tree"), &[]),
                     Ok(Removed::Partly)
@@ -1226,9 +1226,7 @@ mod tests {
                     }
                 }
                 let after = tree.join("after");
-                if std::fs::create_dir(&after).is_err() || bind(&outside.join("dir"), &after) != 0 {
-                    exit_child(99);
-                }
+                bind_made(&outside.join("dir"), &after);
                 if !matches!(
                     empty_tree(&tree, &[crate::euid()], EMPTY_LIMIT),
                     Ok(Removed::Partly)
@@ -1243,9 +1241,7 @@ mod tests {
                     exit_child(6);
                 }
                 let top = root.join("mounted");
-                if std::fs::create_dir(&top).is_err() || bind(&outside, &top) != 0 {
-                    exit_child(99);
-                }
+                bind_made(&outside, &top);
                 if !matches!(
                     remove_tree(&root, OsStr::new("mounted"), &[]),
                     Err(Error::Removal {
