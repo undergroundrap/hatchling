@@ -186,7 +186,12 @@ mod tests {
         std::fs::create_dir_all(&deep).unwrap();
         std::os::unix::fs::symlink(&outside, base.join("work/link")).unwrap();
         std::fs::write(base.join("relay"), b"").unwrap();
-        remove(&base, || panic!("the broker's own needs no one else")).unwrap();
+        let mut asked = false;
+        let removed = remove(&base, || {
+            asked = true;
+            None
+        });
+        assert_eq!((removed, asked), (Ok(()), false), "the broker's own");
         assert!(!base.exists());
         assert_eq!(std::fs::read(outside.join("kept")).unwrap(), b"kept");
         assert!(remove(&base, || None).is_err(), "there's none to remove");

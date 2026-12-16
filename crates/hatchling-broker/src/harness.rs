@@ -2963,7 +2963,7 @@ impl Report {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
-    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+    use std::os::unix::fs::PermissionsExt as _;
 
     use hatchling_core::{LogLevel, PeerUid};
     use serde_json::{Value, json};

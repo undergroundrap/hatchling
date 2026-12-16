@@ -1080,8 +1080,12 @@ mod tests {
         }
         std::fs::set_permissions(&tree, std::fs::Permissions::from_mode(0o500)).unwrap();
         let me = crate::euid();
-        let beneath = empty_tree_beneath(&root, Path::new("tree/../tree"), &[me]);
-        assert!(beneath.is_err(), "a path that climbs is refused");
+        symlink(&tree, root.join("to-tree")).unwrap();
+        for refused in ["../root/tree", "../outside", "to-tree", "missing"] {
+            let beneath = empty_tree_beneath(&root, Path::new(refused), &[me]);
+            assert!(beneath.is_err(), "{refused}");
+        }
+        assert!(tree.join("f0").exists());
         let emptied = empty_tree_beneath(&root, Path::new("tree"), &[me]).unwrap();
         assert_eq!(emptied, Removed::Whole);
         assert_eq!(std::fs::read_dir(&tree).unwrap().count(), 0);

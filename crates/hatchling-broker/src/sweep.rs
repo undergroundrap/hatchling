@@ -666,7 +666,7 @@ mod tests {
                 .iter()
                 .map(Leftover::path)
                 .collect::<Vec<_>>(),
-            [left.clone()]
+            std::slice::from_ref(&left)
         );
         drop(at_work);
         assert_eq!(leftovers(&tmp, None).len(), 2, "its run ended, it is one");
@@ -736,9 +736,15 @@ mod tests {
                 hex(pair, HARNESS_RANDOM_LEN)
             ))
         };
+        // Only a harness's cell writes in its run's directory, as deep as it
+        // likes.
         let make = |path: &Path| {
-            let deep = (0..hatchling_sys::MAX_DEPTH).fold(path.join("work"), |at, _| at.join("d"));
-            std::fs::create_dir_all(deep)
+            let levels = if path.starts_with(&tmp) {
+                hatchling_sys::MAX_DEPTH
+            } else {
+                1
+            };
+            std::fs::create_dir_all((0..levels).fold(path.join("work"), |at, _| at.join("d")))
         };
         make(&harness("a1")).unwrap();
         make(&runs.join(run("b2"))).unwrap();
