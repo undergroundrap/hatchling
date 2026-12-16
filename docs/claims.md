@@ -40,7 +40,7 @@ The commands are for Linux. On Windows, run one that starts with `sudo` as `wsl 
 
 ## Pause holds everything that runs without you
 
-**Check it:** press Pause while a scheduled run is going, or run `hatchling-broker pause`. The run stops, and no schedule, hook or follow-up starts until you resume. What was missed meanwhile isn't run in a burst: you're shown it.
+**Check it:** press Pause while a scheduled run is going, or run `hatchling-broker pause`. The run stops, and no schedule, hook or follow-up starts until you resume. What was missed meanwhile isn't run in a burst: you're shown it. A run that had already finished isn't stopped: its answer waits, and arrives once you resume.
 
 **Behind it:** the pause is sealed on disk, so a restart doesn't lift it, and one that can't be read counts as on.
 
