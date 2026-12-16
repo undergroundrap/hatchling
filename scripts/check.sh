@@ -4,6 +4,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+if [ "${HATCHLING_ROOT_PASS:-}" = 1 ] && [ "${HATCHLING_ROOM_IMAGE:-}" = 1 ]; then
+    echo "error: HATCHLING_ROOT_PASS and HATCHLING_ROOM_IMAGE each run alone: run this once with each."
+    exit 1
+fi
+
 # The root pass (WO-015): CI's "cells as root" job, the cell suites run as
 # root. It needs sudo and the README's users; see scripts/root-pass.sh.
 if [ "${HATCHLING_ROOT_PASS:-}" = 1 ]; then
@@ -11,9 +16,10 @@ if [ "${HATCHLING_ROOT_PASS:-}" = 1 ]; then
     exec bash scripts/root-pass.sh
 fi
 
-# The Room image proof (#1212): CI's "reproducible room image and kernel
-# proof" job. It needs sudo, the network and the image's build tools, and
-# says which one is missing; see scripts/room-image-proof.sh.
+# The Room image proof (#1212): what CI's "room image" and "reproducible
+# room image and kernel proof" jobs do. It needs sudo, the network and the
+# image's build tools, and says which one is missing; see
+# scripts/room-image-proof.sh.
 if [ "${HATCHLING_ROOM_IMAGE:-}" = 1 ]; then
     echo "==> the Room image proof"
     exec bash scripts/room-image-proof.sh

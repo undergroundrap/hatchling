@@ -52,7 +52,8 @@ cargo install cargo-mutants --version 27.1.0 --locked
 git config core.hooksPath .githooks   # optional: run the gate before every push
 ```
 
-The pinned toolchain installs itself from `rust-toolchain.toml`. Add the
+The gate also runs a Python script's tests, so it needs `python3`. The
+pinned toolchain installs itself from `rust-toolchain.toml`. Add the
 MSRV with `rustup toolchain install 1.85.0`. Isolation tests need Linux
 5.11+ with unprivileged user namespaces (or WSL2:
 [docs/testing-on-wsl2.md](docs/testing-on-wsl2.md)). Set
@@ -112,8 +113,9 @@ Room image proof below open and close devices it can see.
 
 ### The Room image proof
 
-CI's "reproducible room image and kernel proof" job builds the Room's
-system image twice and proves it (`scripts/room-image-proof.sh`):
+CI builds the Room's system image twice, and its "reproducible room image
+and kernel proof" job proves it. `scripts/room-image-proof.sh` does both on
+your machine:
 - the two builds are the same bytes;
 - the image mounts, its supervisor starts and says it's ready, and a
   changed image is refused;
