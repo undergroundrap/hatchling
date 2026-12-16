@@ -1387,6 +1387,9 @@ fn serve_session(
     }
     let reply = run_cell.is_some() && crate::library::is_reply(cell_id.as_str());
     crate::run_record::leave(&journal, subagent, reply, trail.spend(), holds);
+    // Whatever ended it, what it asked for waits for the owner from now on,
+    // not from when its run is next looked at.
+    hold_if_over(config, key, hit);
     if let Some(to) = hit.seen() {
         stopped(stream, cell_id, hub, to);
     } else if hit.stopped() {
@@ -1439,12 +1442,18 @@ fn schedule_op(
         hatchling_scheduler::Timestamp::now(),
         hatchling_scheduler::Creator::Agent,
     );
+    hold_if_over(config, key, hit);
+    done
+}
+
+/// Holds, for the owner, the follow-ups the session's run asked for, once
+/// the run `hit` is of is over: a hit, a Stop or a pause.
+fn hold_if_over(config: &Config, key: &dyn OpensStores, hit: &HeldHit) {
     if let Some(scope) = config.scheduler.followup.as_ref().filter(|_| hit.over()) {
         // A run's own scheduling is off: its follow-ups are in the owner's.
         let owners = config.scheduler.owners();
         crate::schedule_ops::hold_asked_by_each(&owners, key, std::slice::from_ref(&scope.run));
     }
-    done
 }
 
 /// The session request in `frame`. A request can carry a secret to store,
@@ -5516,6 +5525,56 @@ mod run_record_tests {
         let over = HeldHit::default();
         over.stop();
         assert_eq!(kept("run-late-stopped", &over), stopped);
+    }
+
+    /// A run stopped for a held secret has its follow-up held as its session
+    /// ends, before anything looks at the run again: a restart in between
+    /// lets none go. One that just ends keeps its follow-up free.
+    #[test]
+    fn a_hit_holds_what_the_run_asked_for_as_its_session_ends() {
+        use hatchling_scheduler::{OccurrenceState, SentTo, Store as _};
+        let key = MasterKey::generate().unwrap();
+        let hub = LocalHub::new(OutputGate::disabled());
+        let kept = |run: &str, sends_a_secret: bool| {
+            let dir = crate::api_auth::tests::scratch(run);
+            let mut config = chat_run_config(&dir.0);
+            let grants = vec![hatchling_core::ScheduleGrant::ChannelSend {
+                channel: String::from("local"),
+            }];
+            let scope = config.scheduler.followup.as_mut().unwrap();
+            scope.run = run.to_owned();
+            scope.grants.clone_from(&grants);
+            let root = scope.root.clone();
+            let hit = HeldHit::default();
+            with_session((&config, &key, &hub), run, &hit, |agent| {
+                let op = SessionRequest::Schedule(ScheduleOp::Followup {
+                    task: String::from("check again"),
+                    delay_secs: 600,
+                    grants,
+                });
+                write_frame(agent, &serde_json::to_vec(&op).unwrap()).unwrap();
+                let done: SessionResponse =
+                    serde_json::from_slice(&read_frame(agent).unwrap()).unwrap();
+                assert!(
+                    matches!(
+                        done,
+                        SessionResponse::Schedule(ScheduleResult::Created { .. })
+                    ),
+                    "{done:?}"
+                );
+                if sends_a_secret {
+                    hit.record(SentTo::Website);
+                }
+            });
+            let store = crate::SealedScheduleStore::new(&root, &key);
+            let fire = store.load().unwrap().pop().unwrap().ledger.occurrence;
+            fire.map(|fire| fire.state)
+        };
+        assert_eq!(kept("run-00000000000000000000009b", false), None);
+        assert_eq!(
+            kept("run-00000000000000000000009c", true),
+            Some(OccurrenceState::Stopped { started: false })
+        );
     }
 
     /// No session op writes the journal (WO-053): an op of every kind, sent

@@ -1307,6 +1307,28 @@ mod tests {
         );
     }
 
+    /// Nor does one whose own messages the broker isn't reading: what's
+    /// being carried to the broker then is let go too.
+    #[test]
+    fn a_channel_neither_side_reads_is_let_go() {
+        a_channel_unread(
+            "unread-both",
+            |broker| {
+                // Long past the test's own wait, so a channel still held
+                // fails it rather than hangs.
+                broker
+                    .set_write_timeout(Some(Duration::from_secs(20)))
+                    .unwrap();
+                let message = vec![b'm'; 60_000];
+                while write_frame(&broker, &message).is_ok() {}
+            },
+            |mut browser| {
+                let messages = masked(&[b'b'; 100]).repeat(4096);
+                while browser.write_all(&messages).is_ok() {}
+            },
+        );
+    }
+
     #[test]
     fn a_kept_connection_can_still_be_upgraded_and_its_bridge_outlasts_the_idle_time() {
         let (dir, mut settings) = serving("kept-upgrade", &[("index.html", "ui")]);
