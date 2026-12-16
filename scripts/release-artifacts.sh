@@ -9,7 +9,9 @@
 # build: the released programs, each `<program>-<target>`, and
 # `build-info-<target>.txt`, the toolchain that built them. The same commit
 # built this way on another machine of the same target, from any directory,
-# gives the same bytes. The one path a build leaves in a binary is
+# gives the same bytes, if its linker and C library are the same: a release
+# is built by release-build.sh, which runs this in a pinned build root
+# (#537). The one path a build leaves in a binary is
 # CARGO_HOME's, in the dependencies' panic messages, and it's remapped; the
 # checkout's files are named relative to it, so its path never shows. The
 # release workflow builds each target twice, on separate runners from
@@ -19,8 +21,9 @@
 # audit bin` reads it).
 #
 # sbom: a CycloneDX SBOM per program and target, `<program>-<target>.cdx.json`:
-# the crates it's built from, as Cargo.lock pins them. It needs
-# cargo-cyclonedx.
+# the crates it's built from, as Cargo.lock pins them, and the C toolchain
+# it's built with, as release-build.sh pins it. It needs cargo-cyclonedx
+# and Python.
 #
 # ui: the app, built from frontend/ as `npm run build` builds it, in
 # `hatchling-ui.tar.gz`: the static files `hatchling-host` serves
@@ -52,12 +55,17 @@ if [ "$mode" = ui ]; then
 fi
 
 if [ "$mode" = sbom ]; then
+  built_with=$(mktemp)
+  trap 'rm -f -- "$built_with"' EXIT
   for target in $TARGETS; do
+    case $target in x86_64-*) arch=amd64 ;; aarch64-*) arch=arm64 ;; esac
+    bash scripts/release-build.sh built-with "$arch" > "$built_with"
     cargo cyclonedx --format json --spec-version 1.5 --describe binaries \
       --target "$target" --target-in-filename
     for entry in $PROGRAMS; do
       program=${entry##*:}
       mv "crates/${entry%%:*}/${program}_bin_${target}.cdx.json" "$out/$program-$target.cdx.json"
+      python3 -I scripts/release-sbom-built-with.py "$out/$program-$target.cdx.json" "$built_with"
     done
     find crates -name '*.cdx.json' -delete
   done
@@ -81,7 +89,7 @@ cargo auditable build --release --locked "${packages[@]}" --bins
 
 for entry in $PROGRAMS; do
   program=${entry##*:}
-  install -m 755 "target/release/$program" "$out/$program-$target"
+  install -m 755 "${CARGO_TARGET_DIR:-target}/release/$program" "$out/$program-$target"
 done
 
 # What built them, so a mismatch between two builds can be traced, and a
@@ -89,11 +97,15 @@ done
 {
   echo "commit: $(git rev-parse HEAD)"
   echo "target: $target"
-  echo "runner image: ${ImageOS:-unknown} ${ImageVersion:-}"
+  echo "build root: ${HATCHLING_BUILD_ROOT:-none, this machine}"
   rustc -vV
   cargo -V
   cc --version | head -1
   ld --version | head -1
+  # In the build root, the packages the programs' C files come from.
+  if [ -n "${HATCHLING_BUILD_ROOT:-}" ]; then
+    dpkg-query -W -f='${Package} ${Version}\n' binutils gcc-12 libc6-dev libgcc-12-dev
+  fi
   # The newest glibc symbol version each program needs: the oldest glibc
   # it runs on.
   for entry in $PROGRAMS; do

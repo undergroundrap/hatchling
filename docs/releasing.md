@@ -36,8 +36,8 @@ How a Hatchling version is cut and published, and how a new crate gets onto crat
 4. **CI releases it.** The `release` workflow (`.github/workflows/release.yml`) starts on the tag:
    - **It refuses a bad tag:** one that isn't `vX.Y.Z`, whose commit isn't on `main`, that disagrees with the workspace version, whose version has no dated, non-empty section in `CHANGELOG.md`, or while `changelog.d/` still holds an entry not gathered ([`scripts/release-notes.sh`](../scripts/release-notes.sh) takes the section).
    - **It builds:**
-     - the released programs (`hatchling-broker`, `hatchling-agent`, `hatchling-host`, `hatchling-browser` and `hatchling`) for `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu`, with [`scripts/release-artifacts.sh`](../scripts/release-artifacts.sh): the pinned toolchain, `--locked`, and `cargo auditable`;
-     - each target twice, on separate runners, from different checkout paths and `CARGO_HOME`s; the release goes out only if the two builds are byte-identical.
+     - the released programs (`hatchling-broker`, `hatchling-agent`, `hatchling-host`, `hatchling-browser` and `hatchling`) for `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu`, with [`scripts/release-build.sh`](../scripts/release-build.sh): the pinned toolchain, `--locked` and `cargo auditable`, inside a build root made from a pinned Debian 12 snapshot, so the linker, the C library and the C startup objects are the snapshot's, not the build machine's. A program that needs a glibc newer than 2.34 is refused;
+     - each target twice, on two different Ubuntu releases (24.04 and 26.04), from different checkout paths and `CARGO_HOME`s; the release goes out only if the two builds are byte-identical.
    - **It builds the app** (`scripts/release-artifacts.sh ui`) twice, from different paths, into `hatchling-ui.tar.gz`, and refuses to release unless the two are byte-identical.
    - **It builds the Windows setup** from the first x86_64 build and the app, and scans it with Microsoft Defender: a build it flags goes no further.
    - **It builds the x86_64 room system image** twice on separate runners, compares the outputs byte for byte, and exercises a read-only dm-verity mount.
@@ -61,8 +61,8 @@ If the workflow fails before the GitHub release, nothing was published: fix the 
 
 Each release from 0.5.0 on has, for each target (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`):
 - the programs, each `<program>-<target>`;
-- an SBOM of each, `<program>-<target>.cdx.json`;
-- `build-info-<target>.txt`, the toolchain and runner image that built them, and the oldest glibc each runs on (2.34: Debian 12, Ubuntu 22.04, RHEL 9 and later);
+- an SBOM of each, `<program>-<target>.cdx.json`: the crates it's built from and, from 0.13.0, the Debian packages it was built with;
+- `build-info-<target>.txt`, the toolchain and build root that built them (before 0.13.0, the runner image), and the oldest glibc each runs on (2.34: Debian 12, Ubuntu 22.04, RHEL 9 and later);
 - `hatchling-ui.tar.gz`, the app `hatchling-host` serves, built twice like the programs: extract it and point `HATCHLING_HOST_UI` at its `ui` directory;
 - from 0.8.0, `hatchling-installer.tar.gz` (`scripts/install.sh` and `packaging/`, the same bytes from the same commit) and `get-hatchling.sh` (`scripts/get.sh`, naming its own tag), which install it with no clone: [Quick install](install.md#quick-install). `scripts/release-installer.sh` makes both;
 - and `SHA256SUMS`, of all of them.
@@ -121,21 +121,27 @@ The probe mounts the image read-only with `nodev` and `nosuid`, runs tools and P
 
 ## Reproducing a build
 
-The release's programs can be rebuilt byte for byte. On the target's machine, with the runner image `build-info-<target>.txt` names (Ubuntu 22.04: its linker and C library are part of the build), from a clone of the tag:
+From 0.13.0, the release's programs can be rebuilt byte for byte on any Linux machine of the target's architecture, now or later: everything that reaches their bytes is pinned. The linker, C library and C startup objects come from a Debian 12 snapshot whose signed indexes are pinned by SHA-256 in [`scripts/release-build.sh`](../scripts/release-build.sh), Rust from `rust-toolchain.toml`, and the crates from `Cargo.lock`. You need root, to make the build root, plus `mmdebstrap`, `debian-archive-keyring` and rustup.
+
+From a clone of the tag:
 
 ```bash
 git clone --branch vX.Y.Z https://github.com/undergroundrap/hatchling hatchling-vX.Y.Z
 ```
 
+`cargo-auditable` has to be static, to run in the build root (on an Arm machine, write `aarch64` for `x86_64`, here and below):
+
 ```bash
-cd hatchling-vX.Y.Z && cargo install cargo-auditable --version 0.7.7 --locked
+cd hatchling-vX.Y.Z && rustup target add x86_64-unknown-linux-musl && cargo install cargo-auditable --version 0.7.7 --locked --target x86_64-unknown-linux-musl --root ../auditable
 ```
 
 ```bash
-bash scripts/release-artifacts.sh build out
+mkdir ../cargo-home && sudo bash scripts/release-build.sh ../out "$USER" "$(rustc --print sysroot)" ../cargo-home ../auditable/bin/cargo-auditable
 ```
 
-It builds only from a clone with no changes to its tracked files, and the programs it builds say so: `hatchling-broker --version` names the tag's commit and a release build. Then compare `out/`'s programs with `SHA256SUMS`. The script prints the toolchain it used; if a program differs, compare that with `build-info-<target>.txt` first. The release workflow does this for every release, twice per target.
+It builds only from a clone with no changes to its tracked files, and the programs it builds say so: `hatchling-broker --version` names the tag's commit and a release build. Cargo runs as you, never as root, and with no network once the crates are fetched. Then compare `../out/`'s programs with `SHA256SUMS`. If a program differs, compare `../out/build-info-<target>.txt` with the release's first. The release workflow does this for every release, twice per target, on two Ubuntu releases.
+
+Releases before 0.13.0 took the linker and C startup objects from the build machine. To rebuild one, use the runner image its `build-info-<target>.txt` names, and `scripts/release-artifacts.sh build out` from its tag.
 
 ## Trusted publishing setup
 
