@@ -858,6 +858,8 @@ mod tests {
         journal.note(asked(&stop), None, &room(lost), 4);
         // A name never noted.
         journal.note(Asked::Other, None, &room(ended("j9-1", Some(0))), 5);
+        let did = journal.did();
+        assert_eq!((did.commands, did.commands_failed), (3, 2));
         let record = journal.finish(Spend::default()).record;
         let states: Vec<_> = record
             .entries

@@ -4622,6 +4622,41 @@ mod tests {
         );
     }
 
+    /// A press that sent nothing, as too many messages wait, leaves Keep
+    /// going to be pressed again (WO-053).
+    #[test]
+    fn a_press_of_keep_going_not_taken_may_be_made_again() {
+        let config = owner_config(Some("/srv/hatchling/schedules"));
+        let key = MasterKey::generate().unwrap();
+        let skills = Skills::load(&SkillConfig::disabled()).unwrap();
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let bus = Arc::new(Bus::starting_at(1));
+        let ops = Ops::new(&config, &key, &skills, Some(&hub), bus);
+        let waiting = Message {
+            sender: SenderId(String::from("someone")),
+            channel: ChannelId::local(),
+            text: String::from("wait"),
+        };
+        while hub.inject(waiting.clone()) == IngressEvent::Queued {}
+        hub.may_keep_going(hub.conversation(), true);
+        let press = UiAction::KeepGoing {
+            chat_id: String::from(LOCAL_CHAT),
+        };
+        let mut replies = Replies::default();
+        let owner = caller(&[local_send()]);
+        let (refused, _) = ops.handle(&owner, &press, &mut replies);
+        let unavailable = UiActionResult::Refused {
+            reason: ActionRefusal::Unavailable,
+        };
+        assert_eq!(refused, unavailable);
+        assert!(hub.take().is_some(), "one is answered");
+        let (accepted, _) = ops.handle(&owner, &press, &mut replies);
+        assert!(
+            matches!(accepted, UiActionResult::MessageAccepted { .. }),
+            "{accepted:?}"
+        );
+    }
+
     /// Only the owner pauses and resumes Hatchling (WO-070): paused, the
     /// setup says since when and why; resumed, it doesn't, and nothing was
     /// missed. With no schedule store, there's nothing to pause.
