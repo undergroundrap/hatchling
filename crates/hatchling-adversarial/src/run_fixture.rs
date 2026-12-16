@@ -9,7 +9,7 @@
 //! what they said starts `slow`, it answers after 3 seconds.
 //!
 //! The broker's run launcher starts it in place of the agent, inside a
-//! real run cell, as `run <task>`. It reports what the run can see and do
+//! real run cell, as `run` with `HATCHLING_RUN_TASK`. It reports what the run can see and do
 //! through its own connection, one line per fact, which the dispatcher
 //! then delivers like any run's output:
 //!

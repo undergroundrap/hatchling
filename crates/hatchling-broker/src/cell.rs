@@ -558,7 +558,7 @@ impl BrowserDirs {
 /// the broker's assertion, not the agent's.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScheduledRun {
-    /// The task text, passed as the `run` subcommand's argument.
+    /// The task text, given in the agent's environment ([`Self::env`]).
     pub task: String,
     /// Whether this fire is late because the broker missed it.
     pub missed: bool,
