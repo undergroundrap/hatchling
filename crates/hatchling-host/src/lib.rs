@@ -885,9 +885,9 @@ mod tests {
     };
 
     /// Runs `host`, which serves a browser that has stopped reading, and
-    /// says whether it ended by itself. If it didn't, `browser` hangs up,
-    /// so the test fails rather than waits.
-    fn lets_go(browser: &TcpStream, host: impl FnOnce() + Send) -> bool {
+    /// says whether it ended by itself. If it didn't, `browser` hangs up and
+    /// reads what's left, so the test fails rather than waits.
+    fn lets_go(mut browser: &TcpStream, host: impl FnOnce() + Send) -> bool {
         std::thread::scope(|scope| {
             let host = scope.spawn(host);
             let started = std::time::Instant::now();
@@ -895,7 +895,11 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(10));
             }
             let ended = host.is_finished();
-            let _ = browser.shutdown(std::net::Shutdown::Both);
+            let _ = browser.shutdown(std::net::Shutdown::Write);
+            let mut left = vec![0_u8; 64 << 10];
+            while !host.is_finished() {
+                let _ = browser.read(&mut left);
+            }
             ended
         })
     }
@@ -1216,8 +1220,10 @@ mod tests {
         std::thread::scope(|scope| {
             scope.spawn(|| {
                 let mut chunk = vec![0_u8; 64 << 10];
-                while !done.load(Ordering::SeqCst) {
-                    let _ = (&reading).read(&mut chunk);
+                // Until the host has let go, or the test is over.
+                while !done.load(Ordering::SeqCst)
+                    && (&reading).read(&mut chunk).is_ok_and(|read| read > 0)
+                {
                     std::thread::sleep(Duration::from_millis(50));
                 }
             });
@@ -1232,46 +1238,68 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A browser that opens its channel, pings and never reads the answers
-    /// doesn't hold its connection once the broker ends its side: the
-    /// answer it won't read is given up on.
-    #[test]
-    fn a_channel_whose_browser_never_reads_is_let_go() {
-        let (dir, mut settings) = serving("unread-channel", &[("index.html", "ui")]);
+    /// Serves a channel whose browser never reads, `broker` on one end and
+    /// what `browser` sends on the other, and checks that it's let go.
+    fn a_channel_unread(
+        name: &str,
+        broker: impl FnOnce(std::os::unix::net::UnixStream) + Send,
+        browser: impl FnOnce(TcpStream) + Send,
+    ) {
+        let (dir, mut settings) = serving(name, &[("index.html", "ui")]);
         settings.ui_socket = dir.join("ui.sock");
-        let broker = UnixListener::bind(&settings.ui_socket).unwrap();
+        let ui = UnixListener::bind(&settings.ui_socket).unwrap();
         let listener = bind(0).unwrap();
         let port = listener.local_addr().unwrap().port();
-        let mut browser = browser_on(port);
-        browser
-            .set_write_timeout(Some(Duration::from_millis(200)))
+        let mut client = browser_on(port);
+        client
+            .write_all(upgrade_request(http::UI_PATH, port).as_bytes())
             .unwrap();
+        let sending = client.try_clone().unwrap();
         std::thread::scope(|scope| {
-            // The broker hears nothing, and ends its side after a while.
-            scope.spawn(|| {
-                let channel = accepted(&broker);
-                std::thread::sleep(Duration::from_millis(500));
-                drop(channel);
-            });
-            let pinging = browser.try_clone().unwrap();
-            scope.spawn(move || {
-                // A ping of the longest short payload, over and over, until
-                // neither side takes any more.
-                let mut ping = vec![0x89, 0x80 + 125, 0, 0, 0, 0];
-                ping.extend_from_slice(&[b'p'; 125]);
-                let pings = ping.repeat(4096);
-                while (&pinging).write_all(&pings).is_ok() {}
-            });
-            browser
-                .write_all(upgrade_request(http::UI_PATH, port).as_bytes())
-                .unwrap();
-            let ended = lets_go(&browser, || {
+            scope.spawn(|| broker(accepted(&ui)));
+            scope.spawn(move || browser(sending));
+            let ended = lets_go(&client, || {
                 let (stream, _) = listener.accept().unwrap();
                 let _ = serve_connection(stream, &settings, IMPATIENT, &AtomicUsize::new(1));
             });
             assert!(ended, "still held by a browser that isn't reading");
         });
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A browser that pings and never reads the answers doesn't hold its
+    /// channel, though the broker keeps its side open.
+    #[test]
+    fn a_channel_whose_browser_never_reads_its_pongs_is_let_go() {
+        a_channel_unread(
+            "unread-pongs",
+            |broker| {
+                // Open until the host ends it.
+                let _ = hatchling_core::framing::read_frame_or_eof(&broker);
+            },
+            |mut browser| {
+                // A ping of the longest short payload, over and over, until
+                // the host has let go.
+                let mut ping = vec![0x89, 0x80 + 125, 0, 0, 0, 0];
+                ping.extend_from_slice(&[b'p'; 125]);
+                let pings = ping.repeat(4096);
+                while browser.write_all(&pings).is_ok() {}
+            },
+        );
+    }
+
+    /// Nor does one that never reads what the broker tells it, and the
+    /// broker's side is closed too.
+    #[test]
+    fn a_channel_whose_browser_never_reads_its_messages_is_let_go() {
+        a_channel_unread(
+            "unread-messages",
+            |broker| {
+                let message = vec![b'm'; 60_000];
+                while write_frame(&broker, &message).is_ok() {}
+            },
+            drop,
+        );
     }
 
     #[test]

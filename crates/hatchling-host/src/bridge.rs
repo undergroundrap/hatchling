@@ -36,14 +36,19 @@ pub fn bridge(browser: TcpStream, ui_socket: &Path, write: Duration) -> Result<(
     std::thread::scope(|scope| {
         scope.spawn(|| {
             while let Ok(Some(message)) = read_frame_or_eof(&from_broker) {
-                let out = lock(&to_browser);
-                if websocket::write_text(&mut By::deadline(&out, write), &message).is_err() {
+                let sent = send(&to_browser, write, |out| {
+                    websocket::write_text(out, &message)
+                });
+                if sent.is_err() {
                     break;
                 }
             }
-            let out = lock(&to_browser);
-            let _ = websocket::write_close(&mut By::deadline(&out, write));
-            let _ = out.shutdown(Shutdown::Both);
+            // One already let go takes no close: this fails at once.
+            let _ = send(&to_browser, write, |out| websocket::write_close(out));
+            let _ = lock(&to_browser).shutdown(Shutdown::Both);
+            // The broker's too, or a message being carried to it could
+            // still be waited on.
+            let _ = from_broker.shutdown(Shutdown::Both);
         });
         let carried = carry(&mut from_browser, &broker, &to_browser, write);
         // The broker's side ends with the browser's, which ends the
@@ -51,6 +56,22 @@ pub fn bridge(browser: TcpStream, ui_socket: &Path, write: Duration) -> Result<(
         let _ = broker.shutdown(Shutdown::Both);
         carried
     })
+}
+
+/// Has `message` written to the browser, which has `write` to read it.
+/// One that isn't written whole ends the connection there and then, before
+/// anything else can follow half a message or wait as long again.
+fn send(
+    to_browser: &Mutex<TcpStream>,
+    write: Duration,
+    message: impl FnOnce(&mut By<'_>) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let out = lock(to_browser);
+    let sent = message(&mut By::deadline(&out, write));
+    if sent.is_err() {
+        let _ = out.shutdown(Shutdown::Both);
+    }
+    sent
 }
 
 /// The browser's frames, carried to `broker` until it closes.
@@ -64,8 +85,9 @@ fn carry(
         match websocket::read_frame(from_browser)? {
             Frame::Text(message) => write_frame(broker, &message)?,
             Frame::Ping(payload) => {
-                let out = lock(to_browser);
-                websocket::write_pong(&mut By::deadline(&out, write), &payload)?;
+                send(to_browser, write, |out| {
+                    websocket::write_pong(out, &payload)
+                })?;
             }
             Frame::Pong => {}
             Frame::Close => return Ok(()),
@@ -92,6 +114,26 @@ mod tests {
         let browser = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (ours, _) = listener.accept().unwrap();
         (browser, ours)
+    }
+
+    /// A browser that didn't take a message whole is let go there and then:
+    /// nothing follows half a message, or waits as long again.
+    #[test]
+    fn a_message_not_taken_whole_ends_the_connection() {
+        let (mut browser, ours) = tcp_pair();
+        browser
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let to_browser = Mutex::new(ours);
+        let write = crate::WRITE_TIMEOUT;
+        send(&to_browser, write, |out| websocket::write_pong(out, b"p")).unwrap();
+        let mut pong = [0_u8; 3];
+        browser.read_exact(&mut pong).unwrap();
+        assert_eq!(pong, [0x8a, 1, b'p']);
+        let failed = send(&to_browser, write, |_| Err(Error::Frame("not taken")));
+        assert!(matches!(failed, Err(Error::Frame("not taken"))));
+        assert_eq!(browser.read(&mut pong).unwrap(), 0, "let go");
+        assert!(send(&to_browser, write, |out| websocket::write_close(out)).is_err());
     }
 
     #[test]
