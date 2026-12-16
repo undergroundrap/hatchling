@@ -81,15 +81,24 @@ case " $TARGETS " in *" $target "*) ;; *) echo "$target isn't a released target"
 packages=()
 for entry in $PROGRAMS; do packages+=(-p "${entry%%:*}"); done
 
-export RUSTFLAGS="--remap-path-prefix=$cargo_home=/cargo"
-# A release build: `--version` says so, with the commit, and the build
-# fails on a checkout with changes (crates/hatchling-broker/build.rs).
-export HATCHLING_BUILD=release
+# Linked by gcc's own linker, GNU ld: for x86_64, Rust's default is the lld
+# that comes with it, and the pinned one is the build root's.
+export RUSTFLAGS="--remap-path-prefix=$cargo_home=/cargo -Clinker=gcc"
+# A release build, in the pinned build root: `--version` says so, with the
+# commit, and the build fails on a checkout with changes
+# (crates/hatchling-broker/build.rs). Anywhere else, it's a source build.
+if [ -n "${HATCHLING_BUILD_ROOT:-}" ]; then export HATCHLING_BUILD=release; fi
 cargo auditable build --release --locked "${packages[@]}" --bins
 
 for entry in $PROGRAMS; do
   program=${entry##*:}
   install -m 755 "${CARGO_TARGET_DIR:-target}/release/$program" "$out/$program-$target"
+  made_by=$(readelf -p .comment "$out/$program-$target")
+  case $made_by in
+    *LLD*) echo "$program was linked by Rust's own linker, not GNU ld" >&2; exit 1 ;;
+    *GCC:*) ;;
+    *) echo "$program doesn't say what made it" >&2; exit 1 ;;
+  esac
 done
 
 # What built them, so a mismatch between two builds can be traced, and a
@@ -110,7 +119,8 @@ done
   # it runs on.
   for entry in $PROGRAMS; do
     program=${entry##*:}
-    echo "$program needs glibc $(objdump -T "$out/$program-$target" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1 | cut -d_ -f2)"
+    needs=$(objdump -p "$out/$program-$target" | grep -o 'GLIBC_[A-Z0-9_.]*' | sort -uV | tail -1)
+    echo "$program needs glibc ${needs#GLIBC_}"
   done
 } > "$out/build-info-$target.txt"
 cat "$out/build-info-$target.txt"

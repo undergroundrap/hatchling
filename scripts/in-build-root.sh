@@ -12,6 +12,7 @@
 in_build_root() {
     local root=$1 dir
     for dir in hatchling rust cargo target tmp; do install -d -- "$root/$dir"; done
+    # shellcheck disable=SC2016 # the inner shell expands them
     unshare --mount --net --pid --fork --propagation private bash -euo pipefail -c '
         root=$1 repo=$2 sysroot=$3 cargo=$4 target=$5 uid=$6 gid=$7
         shift 7
@@ -28,7 +29,10 @@ in_build_root() {
         mount -t proc -o nosuid,nodev,noexec proc "$root/proc"
         : > "$root/dev/null"
         mount --bind -- /dev/null "$root/dev/null"
-        if setpriv --reuid="$uid" --regid="$gid" --clear-groups touch "$root/hatchling/.writable" 2>/dev/null; then
+        # Tried as the build will be, from inside: outside it, the build user
+        # cannot reach the root at all.
+        if chroot "$root" setpriv --reuid="$uid" --regid="$gid" --clear-groups touch /hatchling/.writable 2>/dev/null; then
+            rm -f -- "$root/hatchling/.writable"
             echo "build root: the source is writable in it" >&2
             exit 1
         fi

@@ -36,8 +36,8 @@ die() { echo "release build: $*" >&2; exit 1; }
 built_with() {
     local binutils
     case $1 in
-        amd64) binutils=binutils-x86-64-linux-gnu ;;
-        arm64) binutils=binutils-aarch64-linux-gnu ;;
+        amd64) binutils='binutils-x86-64-linux-gnu' ;;
+        arm64) binutils='binutils-aarch64-linux-gnu' ;;
         *) die "no released target is $1" ;;
     esac
     printf '%s\t%s\t'"$1"'\n' "$binutils" 2.40-2 gcc-12 12.2.0-14+deb12u1 \
@@ -94,10 +94,16 @@ mmdebstrap --quiet --mode=root --variant=minbase --architectures="$arch" \
     --extract-hook='bash "$RELEASE_BUILD_SCRIPT" check-debian-indexes "$1"' \
     --include=gcc,libc6-dev,binutils,git "$suite" "$tmp/root" "${sources[@]}"
 built_with "$arch" > "$tmp/built-with"
+# shellcheck disable=SC2016
 cut -f 1 "$tmp/built-with" | xargs dpkg-query --admindir="$tmp/root/var/lib/dpkg" -W \
     -f='${Package}\t${Version}\t${Architecture}\n' | diff "$tmp/built-with" - ||
     die "the build root's C toolchain isn't the pinned one"
 install -m 0755 -- "$auditable" "$tmp/root/usr/local/bin/cargo-auditable"
+
+# The toolchain the repository pins, and no other.
+channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$repo/rust-toolchain.toml")
+found=$(runuser -u "$user" -- env -i "$sysroot/bin/rustc" --version)
+[[ -n $channel && $found == "rustc $channel ("* ]] || die "Rust at $sysroot is $found, not the pinned $channel"
 
 # The crates, on the host: the only step with a network.
 runuser -u "$user" -- env -i PATH="$sysroot/bin:/usr/bin:/bin" HOME="$tmp" LC_ALL=C CARGO_HOME="$cargo_home" \
@@ -109,11 +115,15 @@ in_build_root "$tmp/root" "$repo" "$sysroot" "$cargo_home" "$tmp/target" "$uid" 
     bash /hatchling/scripts/release-artifacts.sh build /target/out
 
 info=$(echo "$tmp"/target/out/build-info-*.txt)
+said=0
 while read -r program version; do
+    [[ $version =~ ^[0-9]+(\.[0-9]+)+$ ]] || die "$program needs glibc '$version', which isn't a version"
     [[ $(printf '%s\n%s\n' "$version" "$oldest_glibc" | sort -V | tail -1) == "$oldest_glibc" ]] ||
         die "$program needs glibc $version: newer than $oldest_glibc, the oldest Hatchling runs on"
+    said=$((said + 1))
 done < <(sed -n 's/^\(.*\) needs glibc \(.*\)$/\1 \2/p' "$info")
-grep -q ' needs glibc ' "$info" || die 'nothing says which glibc the programs need'
+built=("$tmp"/target/out/hatchling*)
+[[ $said -gt 0 && $said == "${#built[@]}" ]] || die "$said of ${#built[@]} programs say which glibc they need"
 
 install -d -o "$uid" -g "$gid" -- "$out"
 install -m 0755 -o "$uid" -g "$gid" -- "$tmp"/target/out/hatchling* "$out/"
