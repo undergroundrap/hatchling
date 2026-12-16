@@ -631,7 +631,7 @@ own. It brings nothing new: it was already in the tree, through `curve25519-dale
 - **`arbitrary`** (1.5.0, MIT or Apache-2.0): `libfuzzer-sys` needs it. It turns a fuzzer's bytes into typed values. The same project's, with no build script.
 - **`jobserver`** (0.1.35, MIT or Apache-2.0): `libfuzzer-sys` builds with `cc`'s `parallel` feature, which needs it to share Cargo's build slots. The Rust project's own.
 
-What holds them: the workflow's token can only read, and the one thing a run on main leaves behind is the corpus cache, inputs that only later fuzz runs read. The targets are built with the pinned nightly in `fuzz/rust-toolchain.toml`.
+What holds them: the workflow's token can only read the repository. What the workflow saves is the corpus cache, from a passing run on main, which only later fuzz runs read, and a failing run's inputs, kept 14 days for whoever looks into it. The targets are built with the pinned nightly in `fuzz/rust-toolchain.toml`.
 
 ## The Room's image
 

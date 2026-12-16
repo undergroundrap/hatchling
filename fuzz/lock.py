@@ -23,28 +23,48 @@ ENTRY = "[[package]]\n"
 
 
 def entries(lock):
-    """The packages of a lockfile: (name, version, checksum), and its text."""
+    """The packages of a lockfile: (name, version, source, checksum), and
+    each one's text."""
     found = {}
     for text in lock.replace("\r\n", "\n").split(ENTRY)[1:]:
         text = ENTRY + text.split("\n[", 1)[0].rstrip() + "\n"
         package, = tomllib.loads(text)["package"]
-        found[package["name"], package["version"], package.get("checksum")] = text
+        found[package["name"], package["version"],
+              package.get("source"), package.get("checksum")] = text
     return found
 
 
 def together(shipped, added):
-    """The shipped lockfile, with each added package it doesn't hold."""
-    held = entries(shipped)
-    more = [text for key, text in entries(added).items() if key not in held]
-    return "\n".join([shipped.rstrip() + "\n", *more])
+    """The shipped lockfile and the added packages, as one."""
+    return "\n".join([shipped.rstrip() + "\n", *entries(added).values()])
 
 
-def unpinned(resolved, shipped, added):
-    """The entries of `resolved` that came from neither lockfile. A package
-    with no checksum is one of this repository's own."""
-    pinned = entries(shipped).keys() | entries(added).keys()
-    return [text for key, text in entries(resolved).items()
-            if key not in pinned and key[2] is not None]
+def wrong(resolved, shipped, added):
+    """What's wrong with `resolved`, or None: it holds what neither lockfile
+    names, or the added one names what it shouldn't any more."""
+    resolved, shipped, added = map(entries, (resolved, shipped, added))
+    # Only a package with no source is one of this repository's own: one
+    # from git has a source, and no checksum.
+    new = [text for key, text in resolved.items()
+           if key[2] is not None and key not in shipped and key not in added]
+    if new:
+        return ("fuzzing would build these, which nothing pins. Review each, then add it to "
+                "fuzz/added.lock:\n\n" + "\n".join(new))
+    # Kept there, it could be taken in place of the version that ships.
+    names = {key[0] for key in shipped}
+    stale = [f"{key[0]} {key[1]}" for key in added if key[0] in names or key not in resolved]
+    if stale:
+        return ("Hatchling ships these now, or fuzzing no longer needs them. Take each out of "
+                "fuzz/added.lock: " + ", ".join(stale))
+    return None
+
+
+def resolve(*args):
+    """Let Cargo resolve the fuzz workspace; it says why if it can't."""
+    command = ["cargo", "metadata", "--format-version", "1", *args]
+    if subprocess.run(command, cwd=FUZZ, check=False, stdout=subprocess.DEVNULL).returncode != 0:
+        return "cargo could not resolve the fuzz workspace with fuzz/added.lock: see above"
+    return None
 
 
 def main():
@@ -52,16 +72,13 @@ def main():
     added = (FUZZ / "added.lock").read_text(encoding="utf-8")
     lock = FUZZ / "Cargo.lock"
     lock.write_text(together(shipped, added), encoding="utf-8", newline="\n")
-    resolved = subprocess.run(["cargo", "metadata", "--format-version", "1"],
-                              cwd=FUZZ, check=False, stdout=subprocess.DEVNULL)
-    if resolved.returncode != 0:
-        sys.exit("cargo could not resolve the fuzz workspace with fuzz/added.lock: see above")
-    new = unpinned(lock.read_text(encoding="utf-8"), shipped, added)
-    if new:
+    # Again with the lockfile held as it is, as cargo-fuzz can't be told to:
+    # what's built is what was checked.
+    why = (resolve() or wrong(lock.read_text(encoding="utf-8"), shipped, added)
+           or resolve("--locked"))
+    if why:
         lock.unlink()
-        print("fuzzing would build these, which nothing pins. Review each, then add it to "
-              "fuzz/added.lock:\n", file=sys.stderr)
-        sys.exit("\n".join(new))
+        sys.exit(why)
 
 
 if __name__ == "__main__":

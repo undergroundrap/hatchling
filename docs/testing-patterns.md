@@ -146,8 +146,8 @@ seconds include reading it.
 `lock.py` writes `fuzz/Cargo.lock` from the workspace's `Cargo.lock`, so the
 targets fuzz the versions Hatchling ships, and from `fuzz/added.lock`, which
 pins what only fuzzing needs. It stops if Cargo would take anything neither
-one names, and prints the entry to review and add. Run it again when the
-workspace's lockfile changes. The helpers the targets share
+one names, and prints the entry to review and add, or if `added.lock` names
+what it no longer should. Run it again when the workspace's lockfile changes. The helpers the targets share
 (`fuzz/src/lib.rs`) have unit tests: `cargo test --lib` in `fuzz/`.
 
 To add a target: write `fuzz/fuzz_targets/<name>.rs`, add its `[[bin]]` to
