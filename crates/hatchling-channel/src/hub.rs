@@ -189,7 +189,29 @@ impl LocalHub {
     /// or the text is over [`MAX_INGRESS_TEXT_BYTES`].
     #[must_use]
     pub fn inject(&self, msg: Message) -> IngressEvent {
+        Self::queue(&mut self.state(), msg)
+    }
+
+    /// As [`inject`](Self::inject), the message having the conversation open
+    /// now's run keep going (WO-053): `None`, and nothing queued, when it
+    /// has none. Queued, the offer is taken, so that two presses send one
+    /// message; refused, it stands.
+    #[must_use]
+    pub fn inject_keep_going(&self, msg: Message) -> Option<IngressEvent> {
         let mut state = self.state();
+        if state.continuing != Some(state.conversation) {
+            return None;
+        }
+        let queued = Self::queue(&mut state, msg);
+        if queued == IngressEvent::Queued {
+            state.continuing = None;
+        }
+        drop(state);
+        Some(queued)
+    }
+
+    /// Queues `msg` in `state`, unless it's too long or too many wait.
+    fn queue(state: &mut HubState, msg: Message) -> IngressEvent {
         if msg.text.len() > MAX_INGRESS_TEXT_BYTES || state.inbound.len() >= MAX_QUEUED_MESSAGES {
             return IngressEvent::Refused;
         }
@@ -556,9 +578,24 @@ mod tests {
     /// conversation no longer open is ignored (WO-053).
     #[test]
     fn a_conversation_may_keep_going_while_the_chat_says_so() {
+        let message = |text: &str| Message {
+            sender: SenderId(String::from("api")),
+            channel: ChannelId::local(),
+            text: text.to_owned(),
+        };
         let hub = LocalHub::new(OutputGate::disabled());
         assert!(!hub.keeps_going());
         let now = hub.conversation();
+        hub.may_keep_going(now, true);
+        assert_eq!(
+            hub.inject_keep_going(message("on")),
+            Some(IngressEvent::Queued)
+        );
+        assert_eq!(hub.inject_keep_going(message("on")), None, "once");
+        hub.may_keep_going(now, true);
+        let long = message(&"x".repeat(MAX_INGRESS_TEXT_BYTES + 1));
+        assert_eq!(hub.inject_keep_going(long), Some(IngressEvent::Refused));
+        assert!(hub.keeps_going(), "refused, it stands");
         hub.may_keep_going(now, true);
         assert!(hub.keeps_going());
         hub.may_keep_going(now.wrapping_add(7), false);
@@ -570,6 +607,7 @@ mod tests {
         assert!(!hub.keeps_going());
         hub.may_keep_going(now.wrapping_add(1), true);
         assert!(!hub.keeps_going(), "a conversation not open isn't held");
+        assert_eq!(hub.inject_keep_going(message("on")), None);
         hub.may_keep_going(now, true);
         hub.new_conversation();
         assert!(!hub.keeps_going());

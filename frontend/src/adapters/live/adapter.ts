@@ -12,7 +12,7 @@ import type { AppState, Command, CommandResult, DeepReadonly, ProtocolAdapter, S
 import { keepPreferences, rememberedPreferences } from './preferences.js';
 import { ActivityBook } from './activity.js';
 import { LiveApprovals } from './approvals.js';
-import { ChatBook, FORGET, KEEP, MAIN_CHAT, wireChat } from './chat.js';
+import { ChatBook, FORGET, GOING, KEEP, MAIN_CHAT, wireChat } from './chat.js';
 import { LiveClient, askTheHost } from './client.js';
 import type { Refusal, UiTransport } from './client.js';
 import type { UiEvent } from './protocol/generated.js';
@@ -65,6 +65,12 @@ const NOT_STOPPED: Readonly<Record<Refusal, string>> = {
     bad_request: 'Hatchling has no such conversation, so nothing was stopped.',
     unavailable: 'Hatchling cannot stop the agent right now, so it is still working.',
     not_granted: 'This connection may not stop the agent, so it is still working.',
+};
+const NOT_GOING: Readonly<Record<Refusal, string>> = {
+    not_connected: 'Hatchling is not connected to its broker, so the agent was not asked to keep going.',
+    bad_request: 'Hatchling has no such conversation, so nothing was asked.',
+    unavailable: 'Hatchling cannot take a message right now, so the agent was not asked to keep going.',
+    not_granted: 'This connection may not ask the agent to keep going.',
 };
 /** The most characters a downloaded note holds: a file made on this device. */
 export const MAX_DOWNLOAD_CHARS = 4 * 1024 * 1024;
@@ -302,7 +308,8 @@ export class LiveAdapter implements ProtocolAdapter {
         this.#listeners.clear();
     }
     /**
-     * The owner chose what the chat offered: to keep what they asked in a run
+     * The owner chose what the chat offered: to have the agent carry on from
+     * an answer that ran out of steps (#531); to keep what they asked in a run
      * that ran out of steps, as a card in their own words, which the broker
      * keeps only if it still offers it; or to forget a memory Hatchling kept
      * automatically, by the id its notice gave (WO-057).
@@ -317,6 +324,9 @@ export class LiveAdapter implements ProtocolAdapter {
             }
             return forgot;
         }
+        const answer = this.#chats.continuable(id);
+        if (answer !== undefined && option === GOING)
+            return this.#keepGoing(answer);
         const run = this.#chats.keepable(id);
         if (run === undefined || option !== KEEP)
             return { ok: false, message: NOT_YET };
@@ -327,6 +337,34 @@ export class LiveAdapter implements ProtocolAdapter {
         }
         return kept;
     }
+    /**
+     * Have the agent carry on from `answer` (WO-053): the broker sends "Keep
+     * going." as the owner's message, and gives its run the record of what
+     * the last one did. The offer is taken as it's pressed, so a second press
+     * can't send a second message, and is back when the broker didn't take it.
+     */
+    async #keepGoing(answer: string): Promise<CommandResult> {
+        this.#chats.going(answer, true);
+        this.#publish();
+        const reply = await this.#client.request(`live-command-${++this.#serial}`, { action: 'keep_going', chat_id: wireChat(MAIN_CHAT) });
+        if (reply.kind === 'answered' && reply.result.result === 'message_accepted')
+            return { ok: true, message: 'Asked the agent to keep going.' };
+        // Unanswered, it may have been sent: the offer stays taken, as the
+        // chat shows the message if it was.
+        if (reply.kind === 'unknown')
+            return { ok: false, message: reply.detail };
+        this.#chats.going(answer, false);
+        if (reply.kind === 'answered' && reply.result.result === 'nothing_to_continue')
+            this.#chats.settled();
+        this.#publish();
+        if (reply.kind === 'unsent')
+            return { ok: false, message: reply.detail };
+        if (reply.result.result === 'nothing_to_continue')
+            return { ok: false, message: 'There’s nothing to carry on from now. Say what you want next.' };
+        if (reply.result.result === 'refused')
+            return { ok: false, message: NOT_GOING[reply.result.reason] };
+        return { ok: false, message: 'Hatchling answered with something else, so it is not confirmed that the agent will keep going.' };
+    }
     /** Start a new conversation: the agent is given nothing said before it. The broker's notice shows where. With `idea`, the broker knows which idea the conversation is for. */
     async #newConversation(chatId: string, idea?: string): Promise<CommandResult> {
         const reply = await this.#client.request(`live-command-${++this.#serial}`, { action: 'new_conversation', chat_id: wireChat(chatId), ...(idea === undefined ? {} : { idea }) });
@@ -334,6 +372,8 @@ export class LiveAdapter implements ProtocolAdapter {
             return { ok: false, message: reply.detail };
         const result = reply.result;
         if (result.result === 'conversation_started') {
+            this.#chats.settled();
+            this.#publish();
             // A new conversation clears what the last gave and was removed.
             void this.#agentFiles.refresh();
             return { ok: true, message: 'New conversation started.' };

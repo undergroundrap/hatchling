@@ -959,6 +959,98 @@ test('an answer that ran out of steps offers to keep what was asked; the owner\'
     assert.equal(messages()[2].selected, 'Keep for later');
     assert.deepEqual(adapter.getSnapshot().ideas.map(idea => [idea.id, idea.title]), [['idea-k', 'Pick up where a chat stopped']]);
 });
+test('the last answer, when it ran out of steps, offers to keep going first; one press sends one message', async () => {
+    const { transport, adapter } = connected();
+    const goings = () => transport.sent.filter(frame => frame.type === 'action' && frame.action.action === 'keep_going');
+    const said = (seq, id, author, extra = {}) => sampleEvent(seq, seq, { kind: 'chat_message', chat_id: 'local', message_id: id, author, text: id, ...extra });
+    const offers = () => adapter.getSnapshot().messages.filter(item => item.kind === 'choice').map(item => [item.id, item.options, item.selected]);
+    const press = (id, option = 'Keep going') => adapter.execute({ type: 'message.choose', id, option });
+    const reply = result => answer(transport, goings().at(-1).request_id, result);
+    const stopped = { run: 'run-a', out_of_steps: true };
+    replay(transport, [
+        said(1, 'm-1', 'user'),
+        said(2, 'm-2', 'agent', stopped),
+        // Hatchling's own word after it doesn't end the offer.
+        said(3, 'm-3', 'system'),
+        // Nor does what a schedule says there.
+        said(4, 'm-3b', 'agent'),
+    ]);
+    assert.deepEqual(offers(), [['m-2:going', ['Keep going'], null], ['m-2:keep', ['Keep for later'], null]], 'keep going comes first');
+    assert.deepEqual(adapter.getSnapshot().messages.filter(item => item.kind === 'choice').map(item => item.text), [
+        'The agent stopped before it finished. Have it carry on from where it stopped?',
+        'Or keep what you asked for later, on your Ideas page?',
+    ]);
+    // What isn't the offer asks nothing.
+    for (const [id, option] of [['m-2:going', 'Something else'], ['m-1:going', 'Keep going'], ['m-3:going', 'Keep going'], ['m-2', 'Keep going'], ['m-2:keep', 'Keep going']])
+        assert.match((await press(id, option)).message, /cannot do this from the app yet/, id);
+    assert.equal(goings().length, 0);
+    // Not taken, for each reason: it's said, and the offer stands.
+    for (const [reason, words] of [['not_connected', /not connected/], ['bad_request', /no such conversation/], ['unavailable', /right now/], ['not_granted', /may not/]]) {
+        const pressed = press('m-2:going');
+        reply({ result: 'refused', reason });
+        const told = await pressed;
+        assert.equal(told.ok, false);
+        assert.match(told.message, words);
+        assert.deepEqual(offers()[0], ['m-2:going', ['Keep going'], null], reason);
+    }
+    let pressed = press('m-2:going');
+    reply({ result: 'run_stopped', chat_id: 'local' });
+    assert.match((await pressed).message, /something else/);
+    // Pressed twice, it's sent once, and shows the choice made at once.
+    const before = goings().length;
+    pressed = press('m-2:going');
+    assert.deepEqual(offers()[0], ['m-2:going', ['Keep going'], 'Keep going']);
+    assert.equal((await press('m-2:going')).ok, false);
+    assert.equal(goings().length, before + 1);
+    assert.deepEqual(goings().at(-1).action, { action: 'keep_going', chat_id: 'local' });
+    reply({ result: 'message_accepted', message_id: 'm-4' });
+    assert.deepEqual(await pressed, { ok: true, message: 'Asked the agent to keep going.' });
+    // The choice stays shown where it was made; only the new last answer offers it.
+    transport.deliver(said(5, 'm-4', 'user'));
+    transport.deliver(said(6, 'm-5', 'agent', { run: 'run-b', out_of_steps: true }));
+    assert.deepEqual(offers(), [
+        ['m-2:going', ['Keep going'], 'Keep going'], ['m-2:keep', ['Keep for later'], null],
+        ['m-5:going', ['Keep going'], null], ['m-5:keep', ['Keep for later'], null],
+    ]);
+    // The owner says something else instead: that answer is past.
+    transport.deliver(said(7, 'm-6', 'user'));
+    assert.deepEqual(offers().at(-1), ['m-5:keep', ['Keep for later'], null]);
+    assert.equal(adapter.getSnapshot().messages.find(item => item.id === 'm-5:keep').text, 'The agent stopped before it finished. Keep what you asked for later, on your Ideas page?');
+    assert.match((await press('m-5:going')).message, /cannot do this from the app yet/);
+});
+test('an offer to keep going ends when there is nothing to carry on from, and stays taken when the answer is lost', async () => {
+    const started = () => {
+        const { transport, adapter } = connected();
+        replay(transport, [sampleEvent(1, 1, { kind: 'chat_message', chat_id: 'local', message_id: 'm-1', author: 'agent', text: 'This far.', run: 'run-a', out_of_steps: true })]);
+        const going = () => adapter.getSnapshot().messages.find(item => item.id === 'm-1:going');
+        return { transport, adapter, going, press: () => adapter.execute({ type: 'message.choose', id: 'm-1:going', option: 'Keep going' }) };
+    };
+    const asked = started();
+    const pressed = asked.press();
+    answer(asked.transport, asked.transport.last().request_id, { result: 'nothing_to_continue', chat_id: 'local' });
+    assert.deepEqual(await pressed, { ok: false, message: 'There’s nothing to carry on from now. Say what you want next.' });
+    assert.equal(asked.going(), undefined);
+    const fresh = started();
+    const starting = fresh.adapter.conversations.start('main');
+    await flush();
+    answer(fresh.transport, fresh.transport.sent.filter(frame => frame.action?.action === 'new_conversation').at(-1).request_id, { result: 'conversation_started', chat_id: 'local' });
+    await starting;
+    assert.equal(fresh.going(), undefined, 'a new conversation carries on from nothing');
+    // Started on another device, or before this page was opened: the broker's notice says so, in the words its source has.
+    const elsewhere = started();
+    const notice = /"(New conversation\. [^"]+)"/.exec(readFileSync('../crates/hatchling-broker/src/api_ops.rs', 'utf8'))[1];
+    elsewhere.transport.deliver(sampleEvent(2, 2, { kind: 'chat_message', chat_id: 'local', message_id: 'm-2', author: 'system', text: notice }));
+    assert.equal(elsewhere.going(), undefined);
+    const lost = started();
+    const unanswered = lost.press();
+    lost.transport.drop();
+    assert.equal((await unanswered).ok, false);
+    assert.equal(lost.going().selected, 'Keep going', 'it may have been sent');
+    const offline = started();
+    offline.transport.drop();
+    assert.equal((await offline.press()).ok, false);
+    assert.equal(offline.going().selected, null, 'nothing was sent');
+});
 test('Hatchling\'s notice of a memory it kept automatically offers to forget it, by the id the broker gave; the owner\'s press forgets it', async () => {
     const { transport, adapter } = connected();
     const forgets = () => transport.sent.filter(frame => frame.type === 'action' && frame.action.action === 'manage_memory' && frame.action.op.op === 'forget');
@@ -1024,6 +1116,21 @@ test('an answer from a run is followed by what the run used, opening its record;
     assert.equal(later[5].text, 'Used no tools: this answer came from the model alone. Written with thinking off.');
     transport.deliver(off(11, 'run-a', [goals], 0));
     assert.equal(adapter.getSnapshot().messages[2].text, 'Used: Read your goals', 'none turned off, nothing said');
+    // WO-053: what the run did outside itself, from the broker's record: the answer may claim 30 files, the line says 29.
+    const did = (seq, counts) => sampleEvent(seq, seq, { kind: 'activity', state: 'success', event: { event: 'run_summary', event_id: `s-${seq}:summary`, run_id: `s-${seq}`, ts: sampleTime(seq), cell_id: 'run-a', chat: true, tools: [goals], model_calls: 3, model_calls_refused: 0, peak_input_tokens: 5000, output_tokens: 40, context_window: 16384, did: { files: 0, commands: 0, commands_failed: 0, handed_over: 0, ...counts } } });
+    const cases = [
+        [{ files: 29, commands: 2, commands_failed: 1, handed_over: 1 }, 'Did: wrote 29 files and ran 2 commands (1 failed) in its computer · gave you 1 item. Used: Read your goals'],
+        [{ files: 1 }, 'Did: wrote 1 file in its computer. Used: Read your goals'],
+        [{ commands: 1 }, 'Did: ran 1 command in its computer. Used: Read your goals'],
+        [{ handed_over: 2 }, 'Did: gave you 2 items. Used: Read your goals'],
+        [{ files: 64, commands: 80, commands_failed: 3, more: true }, 'Did: wrote at least 64 files and ran 80 commands (at least 3 failed) in its computer. Used: Read your goals'],
+        [{ files: 0, commands: 5000, commands_failed: 0, more: true }, 'Did: ran 5000 commands (at least 0 failed) in its computer. Used: Read your goals'],
+        [{}, 'Used: Read your goals'],
+    ];
+    cases.forEach(([counts, line], at) => {
+        transport.deliver(did(12 + at, counts));
+        assert.equal(adapter.getSnapshot().messages[2].text, line);
+    });
     // How full the context got on the main chat's last answer, against the declared window.
     assert.deepEqual(adapter.usage.context('main'), { tokens: 5000, window: 16384, onCpu: null, memoryLow: false, model: null, parts: null });
 });

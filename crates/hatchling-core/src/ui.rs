@@ -182,7 +182,9 @@ pub use surfaces::{
 /// schedule summary's `keeps_running`.
 /// 48: after how long without the owner Hatchling pauses itself (WO-070):
 /// the action `set_away`, answered `away`, and the setup's `away`.
-pub const UI_SCHEMA_VERSION: u16 = 48;
+/// 49: what a run did outside itself, counted (WO-053): a run summary's
+/// `did`.
+pub const UI_SCHEMA_VERSION: u16 = 49;
 
 /// The incompatibility sentence when the frontend is newer than the
 /// backend. `{frontend}` and `{backend}` are replaced by the versions.
@@ -3432,7 +3434,7 @@ mod tests {
             &json!({"result": "away", "after": {"days": 14}}),
         );
         assert_eq!(MAX_AWAY_DAYS, 365);
-        assert_eq!(UI_SCHEMA_VERSION, 48);
+        assert_eq!(UI_SCHEMA_VERSION, 49);
     }
 
     /// The owner's pause, its actions and answers, and the setup's
@@ -3699,7 +3701,7 @@ mod tests {
                 &expected,
             );
         }
-        assert_eq!(UI_SCHEMA_VERSION, 48);
+        assert_eq!(UI_SCHEMA_VERSION, 49);
     }
 
     /// A batch card's items on the wire (WO-055, v15): each memory's fields
@@ -4066,6 +4068,7 @@ mod tests {
                     peak_input_tokens: 10,
                     output_tokens: 2,
                     thinking_off: 0,
+                    did: crate::run_record::Did::default(),
                     context_window: None,
                     model_on_cpu: None,
                     memory_low: false,

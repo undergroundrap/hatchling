@@ -10,14 +10,18 @@
 //! its tool. A record is checked against the vault before it's held: a
 //! string that holds a secret is kept as withheld, and one that can't be
 //! checked is withheld too ([`publish`]).
+//!
+//! A run and its subagents keep one journal ([`Shared`]): what a subagent
+//! does is in its parent's record as it happens, marked as the subagent's.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::{Mutex, PoisonError};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use hatchling_core::messages::{
     ChannelOp, ChannelResult, RoomOp, RoomResult, SessionRequest, SessionResponse,
 };
-use hatchling_core::run_record::{Effect, JobState, RunRecord, Sent, Spend};
+use hatchling_core::run_record::{Did, Effect, JobState, RunRecord, Sent, Spend, Tally};
 use hatchling_core::subagent::ToolUse;
 
 use crate::run_trail::{Ending, ending_of};
@@ -277,6 +281,10 @@ pub struct Journal {
     record: RunRecord,
     /// Each kept command's words as asked, by its name.
     words: BTreeMap<String, Vec<String>>,
+    /// What its subagents spent, once each ends.
+    subagents: Spend,
+    /// What it did, counted whatever the record's bounds.
+    tally: Tally,
 }
 
 /// A run's record as its session ended, with what checking it needs.
@@ -307,7 +315,30 @@ impl Journal {
         Self {
             record: RunRecord::new(run),
             words: BTreeMap::new(),
+            subagents: Spend::default(),
+            tally: Tally::default(),
         }
+    }
+
+    /// Notes what one of the run's subagents did, as [`Self::note`] does
+    /// what the run did: marked as the subagent's. A subagent has no
+    /// computer, so no command of its is noted or settled.
+    pub fn note_subagents(
+        &mut self,
+        asked: Asked,
+        tool: Option<ToolUse>,
+        response: &SessionResponse,
+        at: i64,
+    ) {
+        for effect in effects(asked, tool, response) {
+            self.tally.note(&effect);
+            self.record.note_subagents(at, effect);
+        }
+    }
+
+    /// Adds what a subagent that ended spent.
+    pub const fn subagent_spent(&mut self, spend: Spend) {
+        self.subagents = sum(self.subagents, spend);
     }
 
     /// Notes what a request, `asked` of it and used as `tool`, did once
@@ -323,6 +354,7 @@ impl Journal {
         // was noted of it as it started.
         if let (Asked::Other, SessionResponse::Room(result)) = (&asked, response) {
             if let Some((job, state)) = job_state(result) {
+                self.tally.settle(job, &state);
                 self.record.settle(job, state);
             }
         }
@@ -334,6 +366,7 @@ impl Journal {
             };
         let before = self.record.entries.len();
         for effect in effects(asked, tool, response) {
+            self.tally.note(&effect);
             self.record.note(at, effect);
         }
         // Kept only for a command the record keeps.
@@ -342,6 +375,12 @@ impl Journal {
                 self.words.insert(job, words);
             }
         }
+    }
+
+    /// What the run did, counted.
+    #[must_use]
+    pub fn did(&self) -> Did {
+        self.tally.did()
     }
 
     /// The record so far, with what checking it needs: what a run in
@@ -354,14 +393,66 @@ impl Journal {
         }
     }
 
-    /// The record, with what the run spent.
+    /// The record, with what the run spent: `spend`, its own, and its
+    /// subagents'.
     #[must_use]
-    pub fn finish(mut self, spend: Spend) -> Finished {
-        self.record.spend = spend;
-        Finished {
-            record: self.record,
-            words: self.words,
+    pub fn finish(&self, spend: Spend) -> Finished {
+        let mut finished = self.so_far();
+        finished.record.spend = sum(spend, self.subagents);
+        finished
+    }
+}
+
+/// `one` and `other` together.
+const fn sum(one: Spend, other: Spend) -> Spend {
+    Spend {
+        model_calls: one.model_calls.saturating_add(other.model_calls),
+        input_tokens: one.input_tokens.saturating_add(other.input_tokens),
+        output_tokens: one.output_tokens.saturating_add(other.output_tokens),
+    }
+}
+
+/// A run's journal, as its session and its subagents' share it.
+///
+/// Each notes what it did as it's served, so the run's record is whole
+/// while a subagent still works, and however either ends.
+#[derive(Debug, Clone)]
+pub struct Shared {
+    run: Arc<str>,
+    /// Where the conversation is kept whose note of the run in flight
+    /// follows this journal, for a chat's run ([`crate::in_flight`]).
+    noted_in: Option<Arc<Path>>,
+    journal: Arc<Mutex<Journal>>,
+}
+
+impl Shared {
+    /// The journal of the run `run`, its note kept in the conversation at
+    /// `noted_in`, if it keeps one.
+    #[must_use]
+    pub fn new(run: &str, noted_in: Option<PathBuf>) -> Self {
+        Self {
+            run: Arc::from(run),
+            noted_in: noted_in.map(Arc::from),
+            journal: Arc::new(Mutex::new(Journal::new(run))),
         }
+    }
+
+    /// The run's token.
+    #[must_use]
+    pub fn run(&self) -> &str {
+        &self.run
+    }
+
+    /// Where the run's note is kept, if it keeps one.
+    #[must_use]
+    pub fn noted_in(&self) -> Option<&Path> {
+        self.noted_in.as_deref()
+    }
+
+    /// What `with` gives of the journal, held meanwhile: what one session
+    /// writes from it is never older than what another wrote before.
+    pub fn with<T>(&self, with: impl FnOnce(&mut Journal) -> T) -> T {
+        with(&mut self.journal.lock().unwrap_or_else(PoisonError::into_inner))
     }
 }
 
@@ -400,6 +491,25 @@ pub fn publish(record: impl Into<Finished>, holds: impl FnMut(&str) -> Option<bo
     HELD.lock()
         .unwrap_or_else(PoisonError::into_inner)
         .hold(record);
+}
+
+/// Leaves what a session that's over has for its run's record.
+///
+/// A `subagent`'s leaves its `spend`, as the rest is there already. The
+/// run's own leaves the record itself, [`publish`]ed with `holds`, when its
+/// answer is the chat's to keep (`reply`).
+pub fn leave(
+    journal: &Shared,
+    subagent: bool,
+    reply: bool,
+    spend: Spend,
+    holds: impl FnMut(&str) -> Option<bool>,
+) {
+    if subagent {
+        journal.with(|journal| journal.subagent_spent(spend));
+    } else if reply {
+        publish(journal.with(|journal| journal.finish(spend)), holds);
+    }
 }
 
 /// The record of the run `run`, taken: none if it wasn't held.
@@ -748,6 +858,8 @@ mod tests {
         journal.note(asked(&stop), None, &room(lost), 4);
         // A name never noted.
         journal.note(Asked::Other, None, &room(ended("j9-1", Some(0))), 5);
+        let did = journal.did();
+        assert_eq!((did.commands, did.commands_failed), (3, 2));
         let record = journal.finish(Spend::default()).record;
         let states: Vec<_> = record
             .entries
@@ -897,6 +1009,60 @@ mod tests {
         let record = Journal::new(RUN).finish(spend).record;
         assert_eq!((record.run.as_str(), record.spend), (RUN, spend));
         assert!(record.is_empty());
+    }
+
+    /// A subagent's session leaves its run what it spent and no record of
+    /// its own; only a run whose answer the chat keeps leaves one.
+    #[test]
+    fn each_session_leaves_what_it_spent() {
+        let run = "run-0000000000000000000000ee";
+        let journal = Shared::new(run, None);
+        let spent = |model_calls| Spend {
+            model_calls,
+            ..Spend::default()
+        };
+        leave(&journal, true, true, spent(5), |_| Some(false));
+        assert_eq!(take(run), None, "a subagent leaves no record");
+        leave(&journal, false, false, spent(7), |_| Some(false));
+        assert_eq!(take(run), None, "nor does a run the chat doesn't keep");
+        leave(&journal, false, true, spent(7), |_| Some(false));
+        assert_eq!(take(run).map(|record| record.spend), Some(spent(12)));
+    }
+
+    /// A journal its tree shares is one journal: what any of them notes is
+    /// in it, and what a subagent spent is added to what its parent did.
+    #[test]
+    fn a_shared_journal_holds_its_subagents_effects_and_spend() {
+        let one = Shared::new(RUN, Some(PathBuf::from("/kept")));
+        let [subagents, shared] = [one.clone(), one];
+        assert_eq!(
+            (subagents.run(), subagents.noted_in()),
+            (RUN, Some(Path::new("/kept")))
+        );
+        assert_eq!(Shared::new(RUN, None).noted_in(), None);
+        let spend = |by: u32| Spend {
+            model_calls: by,
+            input_tokens: u64::from(by) * 10,
+            output_tokens: u64::from(by) * 100,
+        };
+        let denied = SessionResponse::Channel(ChannelResult::Denied);
+        let tool = Some(ToolUse::MessageSend);
+        subagents.with(|journal| {
+            journal.note_subagents(Asked::Other, tool, &denied, 5);
+            journal.subagent_spent(spend(2));
+            journal.subagent_spent(spend(3));
+        });
+        shared.with(|journal| journal.note(Asked::Other, tool, &denied, 6));
+        let record = shared.with(|journal| journal.finish(spend(1))).record;
+        assert_eq!(record.spend, spend(6));
+        assert_eq!(
+            record
+                .entries
+                .iter()
+                .map(|entry| (entry.at, entry.subagent))
+                .collect::<Vec<_>>(),
+            [(5, true), (6, false)]
+        );
     }
 
     fn record(run: &str, names: &[&str]) -> RunRecord {

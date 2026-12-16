@@ -911,7 +911,12 @@ impl<'a> Ops<'a> {
         text: &str,
         replies: &mut Replies<'a>,
     ) -> (UiActionResult, ApiOutcome) {
-        self.send_as(chat_id, text, replies)
+        self.send_as(
+            chat_id,
+            text,
+            |hub, message| Some(hub.inject(message)),
+            replies,
+        )
     }
 
     /// Keep going (WO-053): when the conversation's last run stopped
@@ -933,22 +938,21 @@ impl<'a> Ops<'a> {
         if chat_id != LOCAL_CHAT {
             return refused(ActionRefusal::BadRequest);
         }
-        if !self.hub.is_some_and(LocalHub::keeps_going) {
-            return (
-                UiActionResult::NothingToContinue {
-                    chat_id: chat_id.to_owned(),
-                },
-                ApiOutcome::Served,
-            );
-        }
-        self.send_as(chat_id, crate::chat_run::KEEP_GOING_TEXT, replies)
+        self.send_as(
+            chat_id,
+            crate::chat_run::KEEP_GOING_TEXT,
+            LocalHub::inject_keep_going,
+            replies,
+        )
     }
 
-    /// As [`Self::send`].
+    /// As [`Self::send`], queued with `queue`: `None` from it, there was
+    /// nothing to keep going from, and nothing is sent.
     fn send_as(
         &self,
         chat_id: &str,
         text: &str,
+        queue: impl FnOnce(&LocalHub, Message) -> Option<IngressEvent>,
         replies: &mut Replies<'a>,
     ) -> (UiActionResult, ApiOutcome) {
         let refused = |reason| (UiActionResult::Refused { reason }, ApiOutcome::Refused);
@@ -967,8 +971,14 @@ impl<'a> Ops<'a> {
             channel: ChannelId::local(),
             text: text.to_owned(),
         };
-        match hub.inject(message) {
-            IngressEvent::Queued => {
+        match queue(hub, message) {
+            None => (
+                UiActionResult::NothingToContinue {
+                    chat_id: chat_id.to_owned(),
+                },
+                ApiOutcome::Served,
+            ),
+            Some(IngressEvent::Queued) => {
                 // Kept sealed while it waits (#1193): a stop before a run
                 // takes it shows it as not answered.
                 if let Some(store) = ConversationStore::of(self.config, self.key) {
@@ -1000,7 +1010,7 @@ impl<'a> Ops<'a> {
                     ApiOutcome::Served,
                 )
             }
-            IngressEvent::Refused | IngressEvent::Reply { .. } => {
+            Some(IngressEvent::Refused | IngressEvent::Reply { .. }) => {
                 refused(ActionRefusal::Unavailable)
             }
         }
@@ -4600,11 +4610,54 @@ mod tests {
                 String::from(crate::chat_run::KEEP_GOING_TEXT)
             )]
         );
+        // Pressed again, on another device: one message is sent.
+        assert_eq!(
+            ops.handle(&owner, &keep_going(LOCAL_CHAT), &mut replies),
+            nothing
+        );
+        assert!(hub.take().is_none());
         // A new conversation has nothing to continue.
+        hub.may_keep_going(hub.conversation(), true);
         hub.new_conversation();
         assert_eq!(
             ops.handle(&owner, &keep_going(LOCAL_CHAT), &mut replies),
             nothing
+        );
+    }
+
+    /// A press that sent nothing, as too many messages wait, leaves Keep
+    /// going to be pressed again (WO-053).
+    #[test]
+    fn a_press_of_keep_going_not_taken_may_be_made_again() {
+        let mut config = owner_config(Some("/srv/hatchling/schedules"));
+        config.goals.grants = Vec::new();
+        let key = MasterKey::generate().unwrap();
+        let skills = Skills::load(&SkillConfig::disabled()).unwrap();
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let bus = Arc::new(Bus::starting_at(1));
+        let ops = Ops::new(&config, &key, &skills, Some(&hub), bus);
+        let waiting = Message {
+            sender: SenderId(String::from("someone")),
+            channel: ChannelId::local(),
+            text: String::from("wait"),
+        };
+        while hub.inject(waiting.clone()) == IngressEvent::Queued {}
+        hub.may_keep_going(hub.conversation(), true);
+        let press = UiAction::KeepGoing {
+            chat_id: String::from(LOCAL_CHAT),
+        };
+        let mut replies = Replies::default();
+        let owner = caller(&[local_send()]);
+        let (refused, _) = ops.handle(&owner, &press, &mut replies);
+        let unavailable = UiActionResult::Refused {
+            reason: ActionRefusal::Unavailable,
+        };
+        assert_eq!(refused, unavailable);
+        assert!(hub.take().is_some(), "one is answered");
+        let (accepted, _) = ops.handle(&owner, &press, &mut replies);
+        assert!(
+            matches!(accepted, UiActionResult::MessageAccepted { .. }),
+            "{accepted:?}"
         );
     }
 

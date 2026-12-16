@@ -10,7 +10,8 @@
 //! The broker writes it; no session op does. Its strings came from the
 //! cell, so a reader takes them as data, never as instructions.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::hash::{BuildHasher as _, RandomState};
 
 use serde::{Deserialize, Serialize};
 
@@ -27,6 +28,8 @@ pub const MAX_TEXT_BYTES: usize = 400;
 pub const MAX_NAME_BYTES: usize = 256;
 /// What a string that held a secret is kept as.
 pub const WITHHELD: &str = "[withheld: it held a secret]";
+/// The most files, and the most commands, a [`Tally`] tells apart.
+pub const MAX_COUNTED: usize = 4096;
 /// The most records a run is given of the runs it continues: the run it
 /// follows, and those that one continued.
 pub const MAX_CARRIED: usize = 3;
@@ -107,6 +110,29 @@ pub enum JobState {
         /// Why, cut to [`MAX_NAME_BYTES`].
         why: String,
     },
+}
+
+impl JobState {
+    /// Whether it's known to have failed: it ended with an exit code other
+    /// than 0, by a signal or past its time, or was lost. One whose stop
+    /// was asked for didn't fail, and one still running, or not answered
+    /// for, isn't known to have.
+    #[must_use]
+    pub const fn failed(&self) -> bool {
+        match self {
+            Self::Running | Self::Unknown => false,
+            Self::Lost { .. } => true,
+            Self::Ended {
+                exit,
+                signal,
+                stopped,
+            } => match stopped {
+                Some(RoomStopped::Limit) => true,
+                Some(RoomStopped::Asked) => false,
+                None => signal.is_some() || !matches!(exit, Some(0)),
+            },
+        }
+    }
 }
 
 /// One effect a run had outside itself.
@@ -303,6 +329,9 @@ fn cut(text: &mut String, max: usize) {
 pub struct Entry {
     /// When, in seconds since the Unix epoch.
     pub at: i64,
+    /// Whether one of the run's subagents did it, not the run itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub subagent: bool,
     /// What.
     pub effect: Effect,
 }
@@ -318,6 +347,116 @@ pub struct Spend {
     pub input_tokens: u64,
     /// Tokens answered, over every call.
     pub output_tokens: u64,
+}
+
+/// What a run did outside itself, counted by the broker as it happened: how
+/// many, never which, so it may be said where the run's record may not.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Did {
+    /// Files it wrote or edited in the Room, each once. One a command wrote
+    /// isn't known: the command is counted.
+    pub files: u32,
+    /// Commands it ran in the Room.
+    pub commands: u32,
+    /// Of those, the ones known to have failed: they ended with an exit
+    /// code other than 0, by a signal or past their time, or were lost.
+    pub commands_failed: u32,
+    /// Files and folders it handed to the owner's Library.
+    pub handed_over: u32,
+    /// Whether it did more than is told apart, 4,096 files or commands, so
+    /// that `files` and `commands_failed` are at least what's said.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub more: bool,
+}
+
+impl Did {
+    /// Whether it's nothing at all.
+    #[must_use]
+    pub fn is_none(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// Counts what a run does, effect by effect, as the broker notes it.
+///
+/// Apart from the record, whose bounds a run could fill first, so that what
+/// it did next went unsaid. Files and commands are told apart by a hash, up
+/// to [`MAX_COUNTED`] of each.
+#[derive(Debug, Clone, Default)]
+pub struct Tally {
+    hashes: RandomState,
+    files: BTreeSet<u64>,
+    /// Each command, and whether it's known to have failed.
+    commands: BTreeMap<u64, bool>,
+    did: Did,
+}
+
+impl Tally {
+    /// Counts `effect`, as it was before any bound cut its path.
+    pub fn note(&mut self, effect: &Effect) {
+        match effect {
+            Effect::RoomWrote { path, .. } | Effect::RoomEdited { path, .. } => {
+                let file = self.hashes.hash_one(plain(path));
+                if self.files.len() < MAX_COUNTED {
+                    self.files.insert(file);
+                } else if !self.files.contains(&file) {
+                    self.did.more = true;
+                }
+            }
+            Effect::RoomJob { job, state, .. } => {
+                self.did.commands = self.did.commands.saturating_add(1);
+                if self.commands.len() < MAX_COUNTED {
+                    let command = self.hashes.hash_one(job);
+                    self.commands.insert(command, state.failed());
+                } else {
+                    self.did.more = true;
+                }
+            }
+            Effect::LibraryItem { .. } | Effect::LibraryFolder { .. } => {
+                self.did.handed_over = self.did.handed_over.saturating_add(1);
+            }
+            Effect::MessageSent { .. }
+            | Effect::ApprovalAsked { .. }
+            | Effect::ApprovalUsed { .. }
+            | Effect::Refused { .. } => {}
+        }
+    }
+
+    /// The command `job` is now `state`, if it's one of those counted.
+    pub fn settle(&mut self, job: &str, state: &JobState) {
+        if let Some(failed) = self.commands.get_mut(&self.hashes.hash_one(job)) {
+            *failed = state.failed();
+        }
+    }
+
+    /// What was counted.
+    #[must_use]
+    pub fn did(&self) -> Did {
+        let count = |many: usize| u32::try_from(many).unwrap_or(u32::MAX);
+        Did {
+            files: count(self.files.len()),
+            commands_failed: count(self.commands.values().filter(|failed| **failed).count()),
+            ..self.did
+        }
+    }
+}
+
+/// `path` without what names the same file another way: `.`, `..` and a
+/// doubled `/`. A link isn't followed: the broker can't see one.
+fn plain(path: &str) -> String {
+    let mut parts = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            named => parts.push(named),
+        }
+    }
+    parts.join("/")
 }
 
 /// A run's record: its effects, in order, and its spend.
@@ -349,8 +488,19 @@ impl RunRecord {
     /// Notes `effect` at `at`, cut to its bounds: kept while the record has
     /// room, counted in [`Self::more`] once it hasn't.
     pub fn note(&mut self, at: i64, effect: Effect) {
+        self.keep(at, false, effect);
+    }
+
+    /// As [`Self::note`], for an effect one of the run's subagents had.
+    pub fn note_subagents(&mut self, at: i64, effect: Effect) {
+        self.keep(at, true, effect);
+    }
+
+    /// Keeps `effect`, or counts it: see [`Self::note`].
+    fn keep(&mut self, at: i64, subagent: bool, effect: Effect) {
         let entry = Entry {
             at,
+            subagent,
             effect: effect.bounded(),
         };
         let fits = self.entries.len() < MAX_ENTRIES
@@ -737,10 +887,12 @@ mod tests {
             [
                 Entry {
                     at: 1,
+                    subagent: false,
                     effect: sent("hello")
                 },
                 Entry {
                     at: 2,
+                    subagent: false,
                     effect: wrote("notes/a.md")
                 },
             ]
@@ -752,6 +904,171 @@ mod tests {
         let mut counted = RunRecord::new("run-abc");
         counted.more.insert(String::from("refused"), 1);
         assert!(!counted.is_empty());
+    }
+
+    /// A command failed when it ended other than well, ran past its time or
+    /// was lost; not while it runs, nor when its stop was asked for.
+    #[test]
+    fn a_command_is_known_to_have_failed_or_not() {
+        let ended = |exit, signal, stopped| JobState::Ended {
+            exit,
+            signal,
+            stopped,
+        };
+        for (state, failed) in [
+            (JobState::Running, false),
+            (JobState::Unknown, false),
+            (
+                JobState::Lost {
+                    why: String::from("gone"),
+                },
+                true,
+            ),
+            (ended(Some(0), None, None), false),
+            (ended(Some(1), None, None), true),
+            (ended(None, Some(11), None), true),
+            (ended(None, None, None), true),
+            (ended(None, Some(9), Some(RoomStopped::Asked)), false),
+            (ended(None, Some(9), Some(RoomStopped::Limit)), true),
+        ] {
+            assert_eq!(state.failed(), failed, "{state:?}");
+        }
+    }
+
+    /// What a run did is counted: each file once, however its path is put,
+    /// each command, and those known to have failed (WO-053).
+    #[test]
+    fn what_a_run_did_is_counted() {
+        let mut tally = Tally::default();
+        assert!(tally.did().is_none());
+        tally.note(&sent("hello"));
+        tally.note(&Effect::Refused {
+            tool: ToolUse::Vault,
+        });
+        assert!(tally.did().is_none(), "none of these is counted");
+        for n in 0..29 {
+            tally.note(&wrote(&format!("/w/notes/{n}.md")));
+        }
+        for same in [
+            "/w/notes/0.md",
+            "/w/./notes/0.md",
+            "/w//notes/0.md",
+            "/w/else/../notes/0.md",
+        ] {
+            tally.note(&wrote(same));
+        }
+        tally.note(&Effect::RoomEdited {
+            path: String::from("/w/notes/1.md"),
+            bytes: 1,
+            replaced: 1,
+        });
+        tally.note(&job("j1-1", "make"));
+        tally.note(&job("j1-2", "make test"));
+        let ended = |exit| JobState::Ended {
+            exit: Some(exit),
+            signal: None,
+            stopped: None,
+        };
+        tally.settle("j1-1", &ended(0));
+        tally.settle("j1-2", &ended(2));
+        tally.settle("j1-3", &ended(2));
+        tally.note(&Effect::LibraryItem {
+            name: String::from("a.md"),
+            bytes: 1,
+        });
+        tally.note(&Effect::LibraryFolder {
+            name: String::from("b"),
+            files: 7,
+            bytes: 1,
+        });
+        assert_eq!(
+            tally.did(),
+            Did {
+                files: 29,
+                commands: 2,
+                commands_failed: 1,
+                handed_over: 2,
+                more: false,
+            }
+        );
+    }
+
+    /// Two files whose paths part past what a record keeps of one are two,
+    /// and what a run does first can't keep the rest from being counted.
+    #[test]
+    fn the_count_outlasts_the_records_bounds() {
+        let mut tally = Tally::default();
+        let mut record = RunRecord::new("run-abc");
+        let mut note = |effect: Effect| {
+            tally.note(&effect);
+            record.note(0, effect);
+        };
+        for n in 0..MAX_ENTRIES {
+            note(job(&format!("j1-{n}"), "true"));
+        }
+        let deep = "d/".repeat(MAX_NAME_BYTES);
+        note(wrote(&format!("/w/{deep}a.md")));
+        note(wrote(&format!("/w/{deep}b.md")));
+        note(job("j2-1", "false"));
+        tally.settle("j2-1", &JobState::Lost { why: String::new() });
+        assert_eq!(record.more.get("room_wrote"), Some(&2), "none was kept");
+        let did = tally.did();
+        assert_eq!((did.files, did.commands_failed, did.more), (2, 1, false));
+    }
+
+    /// Past what it tells apart, a count says it's at least that.
+    #[test]
+    fn a_count_past_what_is_told_apart_says_so() {
+        let most = u32::try_from(MAX_COUNTED).unwrap();
+        let mut files = Tally::default();
+        let mut commands = Tally::default();
+        for n in 0..MAX_COUNTED {
+            files.note(&wrote(&format!("/w/{n}")));
+            commands.note(&job(&format!("j1-{n}"), "true"));
+        }
+        files.note(&wrote("/w/0"));
+        assert_eq!((files.did().files, files.did().more), (most, false));
+        assert_eq!(
+            (commands.did().commands, commands.did().more),
+            (most, false)
+        );
+        files.note(&wrote("/w/one-more"));
+        assert_eq!((files.did().files, files.did().more), (most, true));
+        commands.note(&job("j2-1", "false"));
+        let did = commands.did();
+        assert_eq!((did.commands, did.more), (most.saturating_add(1), true));
+    }
+
+    /// A subagent's effect is kept beside the run's own, in the order they
+    /// happened and within the same bounds, marked as the subagent's. The
+    /// run's own say nothing new, so a record kept before is read as it was.
+    #[test]
+    fn a_subagents_effect_is_marked() {
+        let mut record = RunRecord::new("run-abc");
+        record.note(1, wrote("a.md"));
+        record.note_subagents(2, sent(&"x".repeat(MAX_TEXT_BYTES + 1)));
+        record.note(3, wrote("b.md"));
+        assert_eq!(
+            record
+                .entries
+                .iter()
+                .map(|entry| (entry.at, entry.subagent))
+                .collect::<Vec<_>>(),
+            [(1, false), (2, true), (3, false)]
+        );
+        assert_eq!(
+            record.entries.get(1).map(|entry| entry.effect.clone()),
+            Some(sent(&"x".repeat(MAX_TEXT_BYTES)))
+        );
+        let json = serde_json::to_string(&record).unwrap();
+        assert_eq!(json.matches("\"subagent\":true").count(), 1, "{json}");
+        assert_eq!(json.matches("subagent").count(), 1, "{json}");
+        assert_eq!(serde_json::from_str::<RunRecord>(&json).unwrap(), record);
+        while record.entries.len() < MAX_ENTRIES {
+            record.note(4, wrote("c.md"));
+        }
+        record.note_subagents(5, wrote("past.md"));
+        assert_eq!(record.more.get("room_wrote"), Some(&1));
     }
 
     #[test]
@@ -838,6 +1155,7 @@ mod tests {
         let text = "x".repeat(MAX_TEXT_BYTES);
         let one = entry_bytes(&Entry {
             at: 0,
+            subagent: false,
             effect: sent(&text),
         });
         let fit = MAX_RECORD_BYTES / one;
@@ -853,6 +1171,7 @@ mod tests {
         // One that still fits is kept after one that didn't.
         let small = Entry {
             at: 0,
+            subagent: false,
             effect: Effect::Refused {
                 tool: ToolUse::Vault,
             },
@@ -1043,6 +1362,7 @@ mod tests {
         assert_eq!(uncut, record, "a record within the bytes is left as it is");
         let first = entry_bytes(&Entry {
             at: 0,
+            subagent: false,
             effect: sent("one"),
         });
         record.cut_to(first);

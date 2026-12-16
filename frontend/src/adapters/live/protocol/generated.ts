@@ -2,7 +2,7 @@
 // generated from hatchling-core by `cargo run -p hatchling-dev -- protocol-schema --write`.
 // Do not edit: regenerate with `npm run protocol:generate`. `npm run protocol:check` fails on drift.
 /** The frontend protocol version this build speaks. */
-export const UI_SCHEMA_VERSION = 48;
+export const UI_SCHEMA_VERSION = 49;
 /** The broker session protocol version the schema was generated at. */
 export const SESSION_PROTOCOL_VERSION = 45;
 /** The mismatch sentence when this frontend is the newer side. */
@@ -252,6 +252,12 @@ export type ActivityEvent = {
      * `None` when neither is known.
      */
     readonly context_window?: number | null;
+    /**
+     * What it did outside itself, counted from the broker's record of
+     * it (v49, WO-053), its subagents' part with it: never which file
+     * or command. Left out when it did none of it.
+     */
+    readonly did?: Did;
     readonly event: 'run_summary';
     /**
      * Whether the computer was low on memory when the session ended:
@@ -1513,6 +1519,35 @@ export type DeviceWelcome = {
      */
     readonly reason: DeviceRefusal;
     readonly welcome: 'refused';
+};
+/**
+ * What a run did outside itself, counted by the broker as it happened: how
+ * many, never which, so it may be said where the run's record may not.
+ */
+export type Did = {
+    /**
+     * Commands it ran in the Room.
+     */
+    readonly commands: number;
+    /**
+     * Of those, the ones known to have failed: they ended with an exit
+     * code other than 0, by a signal or past their time, or were lost.
+     */
+    readonly commands_failed: number;
+    /**
+     * Files it wrote or edited in the Room, each once. One a command wrote
+     * isn't known: the command is counted.
+     */
+    readonly files: number;
+    /**
+     * Files and folders it handed to the owner's Library.
+     */
+    readonly handed_over: number;
+    /**
+     * Whether it did more than is told apart, 4,096 files or commands, so
+     * that `files` and `commands_failed` are at least what's said.
+     */
+    readonly more?: boolean;
 };
 /**
  * One egress decision: never the request's path, headers or body, nor

@@ -458,10 +458,14 @@ impl<'k> Noting<'k> {
         }
         self.noted = so_far.record.clone();
         let record = crate::run_record::checked(so_far, holds);
-        self.starting = false;
+        // Only what this session was starting is answered for: a subagent
+        // notes what it did while its parent's command is being started.
+        let answered = std::mem::take(&mut self.starting);
         if let Err(error) = self.store.update_in_flight(&self.run, |note| {
             note.record = record;
-            note.starting = None;
+            if answered {
+                note.starting = None;
+            }
         }) {
             tracing::warn!(%error, "what a run did can't be noted");
         }
@@ -635,6 +639,39 @@ mod tests {
         assert_eq!(starting(&mut noting, Some(true)), Some(WITHHELD.to_owned()));
         let mut noting = Noting::new(store(), RUN);
         assert_eq!(starting(&mut noting, None), Some(WITHHELD.to_owned()));
+    }
+
+    /// A subagent notes what it did while its parent's command is being
+    /// started: the command stays noted as being started, since nobody has
+    /// answered for it.
+    #[test]
+    fn a_subagents_note_leaves_the_command_being_started() {
+        let (config, _scratch, key) = store_in("subagent-noted");
+        let store = ConversationStore::of(&config, &key).unwrap();
+        let holds = |_: &str| Some(false);
+        let at = config.scheduler.conversation.as_path();
+        let mut own = Noting::new(ConversationStore::at(at, &key), RUN);
+        let mut subagents = Noting::new(ConversationStore::at(at, &key), RUN);
+        own.starting(&asked_run(&["make"]), holds);
+        let mut journal = Journal::new(RUN);
+        let refused =
+            hatchling_core::SessionResponse::Channel(hatchling_core::ChannelResult::Denied);
+        let tool = Some(hatchling_core::ToolUse::MessageSend);
+        journal.note_subagents(Asked::Other, tool, &refused, 6);
+        subagents.noted(&journal, holds);
+        let note = store.in_flight().unwrap().unwrap();
+        assert_eq!(note.starting.as_deref(), Some("make"));
+        assert_eq!(
+            note.record
+                .entries
+                .iter()
+                .map(|entry| entry.subagent)
+                .collect::<Vec<_>>(),
+            [true]
+        );
+        own.noted(&journal, holds);
+        let note = store.in_flight().unwrap().unwrap();
+        assert_eq!(note.starting, None, "answered for");
     }
 
     /// What the run did is noted once it changes, or once a command being

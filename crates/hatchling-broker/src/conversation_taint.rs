@@ -388,6 +388,8 @@ pub const MAX_EARLY: usize = 64;
 #[derive(Debug)]
 pub struct Runs {
     registered: Vec<Run>,
+    /// The most registered: [`MAX_RUNS`], but for the one tests share.
+    most: usize,
     early: Vec<Run>,
     described: Described,
 }
@@ -402,8 +404,14 @@ impl Runs {
     /// None, and no description held, all there is.
     #[must_use]
     pub const fn new() -> Self {
+        Self::holding(MAX_RUNS)
+    }
+
+    /// As [`Runs::new`], at most `most` runs registered.
+    const fn holding(most: usize) -> Self {
         Self {
             registered: Vec::new(),
+            most,
             early: Vec::new(),
             described: Described {
                 texts: Vec::new(),
@@ -423,7 +431,7 @@ impl Runs {
             .position(|run| run.cell == cell)
             .map(|at| self.early.remove(at));
         self.registered.retain(|run| run.cell != cell);
-        if self.registered.len() >= MAX_RUNS {
+        if self.registered.len() >= self.most {
             self.registered.remove(0);
         }
         let run = early.unwrap_or_else(|| Run::unused(cell));
@@ -630,7 +638,12 @@ impl Runs {
     }
 }
 
-static SHARED: Mutex<Runs> = Mutex::new(Runs::new());
+static SHARED: Mutex<Runs> = Mutex::new(Runs::holding(SHARED_RUNS));
+
+/// The most runs the broker's own holds. Tests run in one process start
+/// more chats at once than a broker does, and one mustn't let go of
+/// another's.
+const SHARED_RUNS: usize = if cfg!(test) { 4096 } else { MAX_RUNS };
 
 fn shared() -> std::sync::MutexGuard<'static, Runs> {
     SHARED.lock().unwrap_or_else(PoisonError::into_inner)
