@@ -630,7 +630,8 @@ fn what_the_keeper_asks_is_answered_from_this_terminal() {
     if let Some(secret) = std::env::var_os(ASKED) {
         let answer = terminal_answer("Your code?", secret == "secret");
         let said = answer.map_or_else(|refused| refused, |typed| typed.as_str().to_owned());
-        writeln!(std::io::stdout(), "answered: {said}").unwrap();
+        let mut out = std::io::stdout();
+        writeln!(out, "answered: {said}").unwrap();
         return;
     }
     for (secret, typed, answered) in [
