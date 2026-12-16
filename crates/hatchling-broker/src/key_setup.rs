@@ -616,7 +616,7 @@ fn register(
     };
     setup.touches.set(0);
     // Stopping at the PIN stops the setup: it isn't a key to try again.
-    if let Some(stopped) = setup.no_pin.take() {
+    if let (Err(_), Some(stopped)) = (&done, setup.no_pin.take()) {
         return Err(Refused::Stop(stopped));
     }
     match done {

@@ -1514,8 +1514,9 @@ fn stopping_at_the_pin_stops_the_setup() {
         bench.stops_at_the_pin = stops;
         bench.no_pin.replace(Some(stopped_with("an older one")));
         let name = if stops { "pin-stopped" } else { "pin-wrong" };
-        let (_scratch, vault, config) = vault(name);
-        let run = run_with(&vault, &config, &mut bench, &["", "", "", "", ""], &[]);
+        let (_scratch, vault, mut config) = vault(name);
+        config.require_key_pin = true;
+        let run = run_with(&vault, &config, &mut bench, &[], &[]);
         let reason = match &run.done {
             Err(Error::Usage { reason }) => reason.clone(),
             other => format!("{other:?}"),
