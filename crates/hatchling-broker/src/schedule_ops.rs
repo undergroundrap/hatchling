@@ -2741,6 +2741,10 @@ mod tests {
             assert!(logged.contains(id), "{id} isn't said: {logged}");
         }
         assert!(store.hold_asked_by("run-damaged").unwrap().is_empty());
+        // One the disk can't read may be any of them: that's an error.
+        std::fs::create_dir(file("sch-gone")).unwrap();
+        assert!(store.hold_asked_by("run-damaged").is_err());
+        std::fs::remove_dir(file("sch-gone")).unwrap();
         let at = |second| Timestamp::from_second(second).unwrap();
         let by = hatchling_core::ui::PausedBy::Owner;
         crate::pause_ops::pause(scheduler, &master, at(1_790_010_000), by).unwrap();

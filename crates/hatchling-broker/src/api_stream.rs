@@ -247,11 +247,13 @@ impl Follower {
     fn push(&mut self, gained: &[u8], bus: &Bus) -> usize {
         self.partial.extend_from_slice(gained);
         let text = std::mem::take(&mut self.partial);
-        let mut rest = text.as_slice();
+        let whole = text
+            .iter()
+            .rposition(|byte| *byte == b'\n')
+            .map_or(0, |end| end.saturating_add(1));
+        let (lines, rest) = text.split_at(whole);
         let mut pushed = 0_usize;
-        while let Some(end) = rest.iter().position(|byte| *byte == b'\n') {
-            let (line, after) = rest.split_at(end);
-            rest = after.strip_prefix(b"\n").unwrap_or(after);
+        for line in lines.split(|byte| *byte == b'\n') {
             if line.is_empty() {
                 continue;
             }

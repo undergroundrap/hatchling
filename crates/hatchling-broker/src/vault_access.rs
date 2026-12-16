@@ -152,7 +152,7 @@ impl Access {
 pub const EACH_OF_A_KIND: u64 = 64;
 
 /// How long accesses alike are counted together.
-const ALIKE_WITHIN: Duration = Duration::from_secs(60 * 60);
+const ALIKE_WITHIN: Duration = Duration::from_secs(3_600);
 
 /// The most kinds counted at once. One past that has a line each time.
 const MAX_KINDS: usize = 4096;
@@ -905,7 +905,7 @@ mod tests {
             said.ends_with(
                 "store denied, and 935 more like it, whatever the name, up to 1970-01-01T01:40:00Z"
             ),
-            "{said}"
+            "it doesn't say how many it stands for"
         );
         assert_eq!(lines.last().unwrap().alike, None, "another's has its own");
         let later = start.checked_add(ALIKE_WITHIN).unwrap();

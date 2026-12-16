@@ -1094,9 +1094,19 @@ mod tests {
             },
             subagent: false,
         }];
-        while journal.record.more.is_empty() {
-            journal.note(Asked::Other, None, &wrote("p".repeat(MAX_NAME_BYTES)), 1);
+        journal.note(
+            Asked::Other,
+            None,
+            &wrote("p".repeat(MAX_NAME_BYTES + 1)),
+            1,
+        );
+        for _ in 0..=hatchling_core::run_record::MAX_ENTRIES {
+            if journal.record.more.is_empty() {
+                journal.note(Asked::Other, None, &wrote("p".repeat(MAX_NAME_BYTES)), 1);
+            }
         }
+        assert!(!journal.record.more.is_empty(), "it's full");
+        assert_eq!(journal.uncut.len(), 1, "only what's cut is kept to check");
         // The last of it makes way for one whose path the cut splits.
         journal.record.entries.pop();
         let split = format!("{}{secret}", "x".repeat(MAX_NAME_BYTES - 5));
@@ -1108,7 +1118,24 @@ mod tests {
         };
         journal.settle("j1-1", lost);
         assert!(journal.record.entries.len() <= at, "it was let go");
-        assert!(journal.uncut.iter().all(|cut| cut.entry < at));
+        let left: Vec<usize> = journal.uncut.iter().map(|cut| cut.entry).collect();
+        assert_eq!(left, [1], "what's still there is still checked");
+    }
+
+    /// What's kept of a long string for its check has room for the longest
+    /// secret, in hex, that the record's cut would split, and no more than
+    /// that: never a string as long as whoever wrote it liked.
+    #[test]
+    fn a_string_kept_for_its_check_has_room_for_one_secret_past_the_cut() {
+        let hex = "5e".repeat(MAX_SECRET_BYTES);
+        let start = "x".repeat(MAX_TEXT_BYTES - 1);
+        let text = format!("{start}{hex}{}", "y".repeat(MAX_TEXT_BYTES));
+        let sent = SessionResponse::Channel(ChannelResult::Sent);
+        let mut journal = Journal::new(RUN);
+        journal.note(asked(&send(&text, None)), None, &sent, 1);
+        let kept = journal.uncut.first().unwrap();
+        assert!(kept.was.contains(&hex), "the secret's whole");
+        assert!(kept.was.len() <= start.len() + hex.len() + 1, "and no more");
     }
 
     #[test]

@@ -141,6 +141,10 @@ mod tests {
     fn carry_moves_text_answers_pings_and_stops_at_close() {
         let (mut browser, ours) = tcp_pair();
         let (broker, broker_peer) = UnixStream::pair().unwrap();
+        // What never comes fails the test, rather than hangs it.
+        let within = Some(Duration::from_secs(10));
+        browser.set_read_timeout(within).unwrap();
+        broker_peer.set_read_timeout(within).unwrap();
         // A masked "hi", a masked ping "p", a pong, then a close.
         browser
             .write_all(&[

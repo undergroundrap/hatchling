@@ -201,10 +201,34 @@ mod tests {
 
     const WORDS: &str = "(typed)";
 
+    /// An input whose reads come to what it lists, in turn, and then to its
+    /// end: once, as one read past that would be read for ever.
+    struct Reads(std::collections::VecDeque<std::io::Result<Vec<u8>>>, bool);
+
+    impl Reads {
+        fn of<const N: usize>(reads: [std::io::Result<Vec<u8>>; N]) -> std::io::BufReader<Self> {
+            std::io::BufReader::new(Self(reads.into(), false))
+        }
+    }
+
+    impl std::io::Read for Reads {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let Some(read) = self.0.pop_front() else {
+                assert!(!self.1, "read again past its end");
+                self.1 = true;
+                return Ok(0);
+            };
+            let read = read?;
+            buf.get_mut(..read.len()).unwrap().copy_from_slice(&read);
+            Ok(read.len())
+        }
+    }
+
     /// What `keys` come to with `room` for them, and what's shown.
     fn type_in(keys: &[u8], room: usize, mark: Mark) -> (Option<Vec<u8>>, String) {
         let mut shown = Vec::new();
-        let typed = line(&mut &keys[..], &mut shown, room, mark).unwrap();
+        let mut input = Reads::of([Ok(keys.to_vec())]);
+        let typed = line(&mut input, &mut shown, room, mark).unwrap();
         (
             typed.map(|bytes| bytes.to_vec()),
             String::from_utf8(shown).unwrap(),
@@ -360,13 +384,19 @@ mod tests {
 
     #[test]
     fn an_input_that_cannot_be_read_is_an_error() {
-        struct Broken;
-        impl std::io::Read for Broken {
-            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
-                Err(std::io::Error::other("gone"))
-            }
-        }
-        let mut broken = std::io::BufReader::new(Broken);
+        let mut broken = Reads::of([Ok(b"12".to_vec()), Err(std::io::Error::other("gone"))]);
         assert!(line(&mut broken, &mut Vec::new(), 64, Mark::Each).is_err());
+    }
+
+    /// A signal that lands while it waits for a key ends nothing.
+    #[test]
+    fn a_read_a_signal_cut_short_is_read_again() {
+        let mut input = Reads::of([
+            Ok(b"12".to_vec()),
+            Err(std::io::ErrorKind::Interrupted.into()),
+            Ok(b"34\r".to_vec()),
+        ]);
+        let typed = line(&mut input, &mut Vec::new(), 64, Mark::Each).unwrap();
+        assert_eq!(typed.unwrap().as_slice(), b"1234");
     }
 }

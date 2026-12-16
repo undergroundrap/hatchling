@@ -319,9 +319,9 @@ impl std::io::Write for By<'_> {
         std::io::Write::write(&mut stream, buf)
     }
 
+    /// Nothing to do: a socket holds nothing back.
     fn flush(&mut self) -> std::io::Result<()> {
-        let mut stream = self.stream;
-        std::io::Write::flush(&mut stream)
+        Ok(())
     }
 }
 

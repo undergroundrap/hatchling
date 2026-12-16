@@ -249,6 +249,13 @@ mod tests {
         std::fs::remove_file(&log).unwrap();
         assert!(!rewrite(&log, 0, "count 2", "count 3").unwrap());
         assert!(!log.exists(), "a log that's gone isn't made here");
+        // Only a log too short says the line isn't there. One that can't be
+        // read, here from past any file's end, is an error.
+        append(&log, "count 1").unwrap();
+        assert!(!rewrite(&log, 1_000, "count 1", "count 2").unwrap());
+        assert!(rewrite(&log, u64::MAX, "count 1", "count 2").is_err());
+        assert_eq!(read(&log), "count 1\n");
+        std::fs::remove_file(&log).unwrap();
         std::fs::create_dir(&log).unwrap();
         assert!(rewrite(&log, 0, "count 2", "count 3").is_err());
     }
