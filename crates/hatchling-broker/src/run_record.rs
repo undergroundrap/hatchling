@@ -988,8 +988,8 @@ mod tests {
     /// in it, and what a subagent spent is added to what its parent did.
     #[test]
     fn a_shared_journal_holds_its_subagents_effects_and_spend() {
-        let shared = Shared::new(RUN, Some(PathBuf::from("/kept")));
-        let subagents = shared.clone();
+        let one = Shared::new(RUN, Some(PathBuf::from("/kept")));
+        let [subagents, shared] = [one.clone(), one];
         assert_eq!(
             (subagents.run(), subagents.noted_in()),
             (RUN, Some(Path::new("/kept")))

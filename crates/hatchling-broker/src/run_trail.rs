@@ -2175,7 +2175,6 @@ mod tests {
             failed.summary(),
             Some(SubagentEvent::RunSummary {
                 thinking_off: 0,
-                did: hatchling_core::run_record::Did::default(),
                 ..
             })
         ));

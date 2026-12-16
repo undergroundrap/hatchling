@@ -854,6 +854,19 @@ impl<R: Run, K: Keeps> Chat<R, K> {
         }
     }
 
+    /// Turns to `conversation`, starting clean when it isn't the one open.
+    fn turn_to(&mut self, conversation: u64) {
+        if conversation != self.conversation {
+            self.conversation = conversation;
+            self.kept = Conversation::default();
+            self.told = Told::default();
+            self.tainted = false;
+            self.skills_told = false;
+            self.withheld = false;
+            self.settled();
+        }
+    }
+
     /// One step at `now`, in the local channel's `conversation`: a
     /// running run is polled, and a finished one answered; with none
     /// running, the message `next` gives, with the conversation it was
@@ -889,15 +902,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
         L: Launcher<Run = R>,
         D: Delivery,
     {
-        if conversation != self.conversation {
-            self.conversation = conversation;
-            self.kept = Conversation::default();
-            self.told = Told::default();
-            self.tainted = false;
-            self.skills_told = false;
-            self.withheld = false;
-            self.settled();
-        }
+        self.turn_to(conversation);
         if let Some((run, _, _, _)) = &mut self.running {
             let Some(outcome) = run.poll() else {
                 return Step::Running;
@@ -1746,6 +1751,8 @@ mod tests {
             true
         }
 
+        fn carried(&self, _: u64, _: &[RunRecord], _: bool, _: bool) {}
+
         fn ended(&self, run: &str) {
             let kept = self.0.borrow().len();
             self.6
@@ -2464,7 +2471,7 @@ mod tests {
         let mut record = RunRecord::new(cell);
         record.note(
             0,
-            hatchling_core::run_record::Effect::LibraryItem {
+            Effect::LibraryItem {
                 name: name.to_owned(),
                 bytes: 1,
             },
@@ -2656,7 +2663,7 @@ mod tests {
         };
         let launches = SpentSeen::default();
         let last_given = || launches.requests.borrow().last().unwrap().records.clone();
-        let mut go = |cell: &'static str, ending| {
+        let go = |cell: &'static str, ending| {
             let record = left(cell, cell);
             run_through(&mut started(), &launches, spent(ending, cell), "go", 0);
             record
@@ -2809,7 +2816,7 @@ mod tests {
         let mut sent = RunRecord::new(cell);
         sent.note(
             0,
-            hatchling_core::run_record::Effect::MessageSent {
+            Effect::MessageSent {
                 channel: String::from("local"),
                 outcome: hatchling_core::run_record::Sent::Sent,
                 text: Some(String::from("the draft is in notes/")),
@@ -2910,7 +2917,7 @@ mod tests {
         let mut chat: Chat<Spent> = Chat::new(vec![send_local()]).with_follow_ups(hub.clone());
         let launches = SpentSeen::default();
         let lost = left("run-0000000000000000000000f1", "lost.md");
-        chat.after_interrupted(&lost);
+        chat.after_interrupted(&lost, true);
         assert!(!hub.keeps_going());
         let run = spent(None, "run-0000000000000000000000f2");
         run_through(&mut chat, &launches, run, "build it again", 0);
@@ -2924,13 +2931,13 @@ mod tests {
         let mut held = RunRecord::new("run-0000000000000000000000f3");
         held.note(
             1,
-            hatchling_core::run_record::Effect::RoomJob {
+            Effect::RoomJob {
                 job: String::from("j1-1"),
                 command: String::from(hatchling_core::run_record::WITHHELD),
                 state: hatchling_core::run_record::JobState::Unknown,
             },
         );
-        chat.after_interrupted(&held);
+        chat.after_interrupted(&held, true);
         let run = spent(None, "run-0000000000000000000000f4");
         run_through(&mut chat, &launches, run, "build it again", 0);
         let given = launches
@@ -2965,7 +2972,7 @@ mod tests {
         let mut held = RunRecord::new("run-0000000000000000000000e2");
         held.note(
             0,
-            hatchling_core::run_record::Effect::LibraryItem {
+            Effect::LibraryItem {
                 name: String::from("a-guess.md"),
                 bytes: 1,
             },
@@ -3695,6 +3702,8 @@ mod tests {
             ) {
             }
 
+            fn carried(&self, _: u64, _: &[RunRecord], _: bool, _: bool) {}
+
             fn taint(&self, _sent_in: u64) {}
 
             fn began(&self, _run: &str, said: &str, _at: i64) -> bool {
@@ -3749,6 +3758,8 @@ mod tests {
             ) {
             }
 
+            fn carried(&self, _: u64, _: &[RunRecord], _: bool, _: bool) {}
+
             fn taint(&self, _sent_in: u64) {}
 
             fn kept_waiting(&self) {
@@ -3799,6 +3810,8 @@ mod tests {
                 _server: Option<&str>,
             ) {
             }
+
+            fn carried(&self, _: u64, _: &[RunRecord], _: bool, _: bool) {}
 
             fn taint(&self, _sent_in: u64) {}
 

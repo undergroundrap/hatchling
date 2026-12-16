@@ -1067,12 +1067,13 @@ fn serve_session(
     // its parent's record.
     let subagent = config.scheduler.subagent_depth > 0;
     let journal = hit.journal(|| {
-        let root = &config.scheduler.conversation;
+        let sealed = &config.scheduler.conversation;
         // The chat's run keeps a note as it goes (WO-044): a note left when
         // the broker starts again is of a run that never finished.
-        let noted =
-            run_cell.is_some() && crate::room_ops::attended(config) && !root.as_os_str().is_empty();
-        crate::run_record::Shared::new(cell_id.as_str(), noted.then(|| root.clone()))
+        let noted = run_cell.is_some()
+            && crate::room_ops::attended(config)
+            && !sealed.as_os_str().is_empty();
+        crate::run_record::Shared::new(cell_id.as_str(), noted.then(|| sealed.clone()))
     });
     // Whether a string the run's record keeps holds a secret, checked
     // against the vault: none known is treated as holding one.
@@ -5443,6 +5444,24 @@ mod run_record_tests {
         });
     }
 
+    /// A chat run's configuration, with what it keeps under `dir`.
+    fn chat_run_config(dir: &std::path::Path) -> Config {
+        let mut config = crate::api_auth::tests::owner_config(None);
+        config.vault.root = dir.join("vault");
+        config.web.credentials = dir.join("sign-ins");
+        config.scheduler.conversation = dir.join("conversation");
+        config.web.attended = true;
+        config.scheduler.followup = Some(crate::FollowupScope {
+            root: dir.join("schedules"),
+            run: String::from("run-more"),
+            grants: Vec::new(),
+            channel: String::from("local"),
+            depth: 0,
+            ask: String::new(),
+        });
+        config
+    }
+
     /// What a subagent does is in its parent's record, and in the note of
     /// the run in flight, as it happens and marked as the subagent's: while
     /// the parent only waits, and before the subagent ends. It leaves no
@@ -5450,20 +5469,8 @@ mod run_record_tests {
     #[test]
     fn a_subagents_effects_are_in_its_parents_record() {
         let dir = crate::api_auth::tests::scratch("subagent-record");
-        let mut parent = crate::api_auth::tests::owner_config(None);
-        parent.vault.root = dir.0.join("vault");
-        parent.web.credentials = dir.0.join("sign-ins");
-        parent.scheduler.conversation = dir.0.join("conversation");
-        parent.web.attended = true;
-        parent.scheduler.followup = Some(crate::FollowupScope {
-            root: dir.0.join("schedules"),
-            run: String::from("run-more"),
-            grants: Vec::new(),
-            channel: String::from("local"),
-            depth: 0,
-            ask: String::new(),
-        });
-        let mut child = parent.clone();
+        let parent = chat_run_config(&dir.0);
+        let mut child = chat_run_config(&dir.0);
         child.web.attended = false;
         child.scheduler = crate::SchedulerConfig {
             subagent_depth: 1,
@@ -5544,18 +5551,9 @@ mod run_record_tests {
     #[test]
     fn a_runs_summary_counts_what_it_did_not_what_it_says() {
         let dir = crate::api_auth::tests::scratch("what-it-did");
-        let mut parent = crate::api_auth::tests::owner_config(None);
-        parent.vault.root = dir.0.join("vault");
-        parent.web.credentials = dir.0.join("sign-ins");
-        parent.scheduler.followup = Some(crate::FollowupScope {
-            root: dir.0.join("schedules"),
-            run: String::from("run-more"),
-            grants: Vec::new(),
-            channel: String::from("local"),
-            depth: 0,
-            ask: String::new(),
-        });
-        let mut child = parent.clone();
+        let parent = chat_run_config(&dir.0);
+        let mut child = chat_run_config(&dir.0);
+        child.web.attended = false;
         child.scheduler.subagent_depth = 1;
         let key = MasterKey::generate().unwrap();
         let hub = LocalHub::new(OutputGate::disabled());
@@ -5614,12 +5612,12 @@ mod run_record_tests {
             })
             .collect();
         let none = hatchling_core::run_record::Did::default();
-        let did = hatchling_core::run_record::Did {
+        let counted = hatchling_core::run_record::Did {
             files: 29,
             handed_over: 1,
             ..none
         };
-        assert_eq!(said, [(helper.to_owned(), none), (run.to_owned(), did)]);
+        assert_eq!(said, [(helper.to_owned(), none), (run.to_owned(), counted)]);
     }
 
     /// A session that isn't a known run's, or whose cell isn't named as a

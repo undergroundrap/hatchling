@@ -1615,6 +1615,10 @@ impl Keeps for SealedConversation<'_> {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::redundant_pub_crate,
+    reason = "crate-visible on purpose: the chat's tests keep a conversation for real"
+)]
 pub(crate) mod tests {
     use hatchling_core::conversation::{MAX_EARLIER_BYTES, MAX_EXCHANGES, MAX_HISTORY_BYTES};
     use hatchling_core::ui::UiEvent;
