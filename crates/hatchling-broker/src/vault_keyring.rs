@@ -1946,7 +1946,6 @@ fn warning_text(warning: Warning) -> String {
     reason = "the guided setup's tests reuse these fixtures"
 )]
 pub(crate) mod tests {
-    use std::io::Read as _;
     use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 
     use hatchling_vault::{SealedVault, Secret, SecretName};
