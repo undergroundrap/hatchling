@@ -10,7 +10,8 @@
 //! every sealed store's key, and hands the broker the keys of the
 //! broker's own stores: every one but the secrets and the sign-ins. Then
 //! it drops the master key and answers the broker until the broker goes
-//! (and the broker ends if the keeper does: [`crate::own_processes`]):
+//! (and the broker ends if the keeper does: [`crate::own_processes`]),
+//! each request on a connection of its own, as the egress authority's:
 //!
 //! - **a read for a purpose the asker's channel may read**, when every name
 //!   is one the configuration gives that purpose: for the broker, a channel
@@ -74,8 +75,8 @@ use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, TryLockError};
+use std::time::{Duration, Instant};
 
 use hatchling_core::framing::{read_frame, read_frame_or_eof, write_frame};
 use hatchling_core::ui::VaultProtection;
@@ -216,14 +217,15 @@ enum Reply {
     Contains { found: bool },
 }
 
-/// The broker's end of the keeper: one request at a time.
+/// The broker's end of the keeper: one request at a time, each on a
+/// connection of its own, so an answer that comes late comes to nobody
+/// (#1242).
 #[derive(Debug)]
 pub struct Keeper {
-    stream: Mutex<UnixStream>,
-    /// Set once an exchange broke off (the keeper didn't answer in time,
-    /// answered out of turn, or went): a late answer could otherwise be
-    /// read as the next request's, so no request is sent again.
-    lost: AtomicBool,
+    link: Mutex<Link>,
+    /// Whether the last two exchanges or more failed: while one tries
+    /// again, the others fail at once rather than wait behind it.
+    failing: AtomicBool,
     /// Kept so the keeper isn't left a zombie; it leaves when the broker
     /// does. The egress authority's keeper has no child: the broker
     /// started it.
@@ -232,11 +234,30 @@ pub struct Keeper {
     watch: Option<Arc<hatchling_sys::ChildWatch>>,
     /// How long it waits for each answer, and for a check's.
     waits: (Duration, Duration),
+    /// How many exchanges in a row must fail, and over how long, before
+    /// the keeper is given up on.
+    give_up: (u32, Duration),
+    /// What giving up does: ends this process, the broker or the egress
+    /// authority.
+    given_up: fn(),
 }
+
+/// Where connections are handed to the keeper, and how it has answered.
+#[derive(Debug)]
+struct Link {
+    control: UnixStream,
+    /// How many exchanges have failed since one went through, and when the
+    /// first of them did.
+    failing: Option<(u32, Instant)>,
+}
+
+/// [`Keeper::give_up`]: far past a busy machine's worst. Giving up starts
+/// everything again, and a vault a security key protects comes back locked.
+const GIVE_UP: (u32, Duration) = (10, Duration::from_secs(300));
 
 /// How long the broker waits for each of the keeper's answers once it
 /// has started. Answers are local and quick; one this late means a keeper
-/// that is stuck, and every request after it fails rather than waits.
+/// that is stuck, and the requests waiting behind it fail with it.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long the broker waits for a check's answer once it has sent the
@@ -619,31 +640,37 @@ impl Keeper {
         Ok((keeper, keys, authoritys, spawners))
     }
 
-    /// A keeper already running, at the other end of `stream`: the egress
-    /// authority's, which the broker started.
+    /// A keeper already running, at the other end of `control`: the egress
+    /// authority's, which the broker started. If it stops answering for
+    /// good, this process ends, as with [`Self::start_with`]'s.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Keeper`] when its answers can't be bounded.
-    pub fn over(stream: UnixStream) -> Result<Self, Error> {
-        Self::bounded(stream, ANSWER_TIMEOUT)
+    /// Returns [`Error::Keeper`] when handing it a connection can't be
+    /// bounded.
+    pub fn over(control: UnixStream) -> Result<Self, Error> {
+        Self::bounded(control, ANSWER_TIMEOUT)
     }
 
     /// [`Self::over`], each read and write bounded by `bound`: a keeper
     /// that stops reading a text mustn't hold the broker either.
-    fn bounded(stream: UnixStream, bound: Duration) -> Result<Self, Error> {
-        stream
-            .set_read_timeout(Some(bound))
-            .and_then(|()| stream.set_write_timeout(Some(bound)))
+    fn bounded(control: UnixStream, bound: Duration) -> Result<Self, Error> {
+        control
+            .set_write_timeout(Some(bound))
             .map_err(|e| Error::Keeper {
-                reason: format!("cannot bound its answers: {e}"),
+                reason: format!("cannot bound its connections: {e}"),
             })?;
         Ok(Self {
-            stream: Mutex::new(stream),
-            lost: AtomicBool::new(false),
+            link: Mutex::new(Link {
+                control,
+                failing: None,
+            }),
+            failing: AtomicBool::new(false),
             _child: None,
             watch: None,
             waits: (bound, CHECK_TIMEOUT),
+            give_up: GIVE_UP,
+            given_up: crate::own_processes::end_to_be_started_again,
         })
     }
 
@@ -808,12 +835,10 @@ impl Keeper {
                 for frame in text.chunks(MAX_FRAME_BYTES) {
                     write_frame(stream, frame).map_err(keeper_gone)?;
                 }
-                let bound =
-                    |timeout: Duration| stream.set_read_timeout(Some(timeout)).map_err(keeper_gone);
-                bound(self.waits.1)?;
-                let reply = receive(stream)?;
-                bound(self.waits.0)?;
-                Ok(reply)
+                stream
+                    .set_read_timeout(Some(self.waits.1))
+                    .map_err(keeper_gone)?;
+                receive(stream)
             }
             refused @ Reply::Refused { .. } => Ok(refused),
             other @ (Reply::Read { .. }
@@ -863,23 +888,67 @@ impl Keeper {
         }
     }
 
-    /// Runs one exchange with the keeper, alone. An exchange that breaks
-    /// off loses the keeper: every request after it fails at once.
+    /// Runs one exchange with the keeper, alone, on a connection of its
+    /// own: one that breaks off fails, with those waiting behind it, and
+    /// the next is asked afresh.
+    ///
+    /// Once [`Keeper::give_up`]'s count in a row have failed, over at least
+    /// its time, the keeper is given up on: this process ends, to be
+    /// started again with the others (#1240). The broker ends with the
+    /// egress authority as with the keeper.
     fn exchange<T>(&self, run: impl FnOnce(&UnixStream) -> Result<T, Error>) -> Result<T, Error> {
-        let stream = self.stream.lock().map_err(|_| Error::Keeper {
-            reason: String::from("an earlier request to it panicked"),
-        })?;
-        if self.lost.load(Ordering::SeqCst) {
-            return Err(Error::Keeper {
-                reason: String::from("lost: an earlier exchange broke off"),
-            });
+        let not_answering = || Error::Keeper {
+            reason: String::from("it isn't answering: a request before this one failed"),
+        };
+        // A request that panicked left nothing behind: the next has a
+        // connection of its own.
+        let mut link = match self.link.try_lock() {
+            Ok(link) => link,
+            Err(TryLockError::Poisoned(link)) => link.into_inner(),
+            Err(TryLockError::WouldBlock) => {
+                if self.failing.load(Ordering::SeqCst) {
+                    return Err(not_answering());
+                }
+                let link = self.link.lock().unwrap_or_else(PoisonError::into_inner);
+                if link.failing.is_some() {
+                    return Err(not_answering());
+                }
+                link
+            }
+        };
+        // Short of descriptors, this process can't ask: not the keeper's
+        // failure, so it isn't counted as one.
+        let (ours, theirs) = self.connection().map_err(keeper_gone)?;
+        let handed = hatchling_sys::net::send_fd(link.control.as_fd(), theirs.as_fd());
+        drop(theirs);
+        let outcome = handed.map_err(keeper_gone).and_then(|()| run(&ours));
+        if outcome.is_ok() {
+            link.failing = None;
+            self.failing.store(false, Ordering::SeqCst);
+        } else {
+            let (failed, since) = link.failing.unwrap_or_else(|| (0, Instant::now()));
+            let failed = failed.saturating_add(1);
+            link.failing = Some((failed, since));
+            self.failing.store(failed > 1, Ordering::SeqCst);
+            if failed >= self.give_up.0 && since.elapsed() >= self.give_up.1 {
+                tracing::error!(
+                    failed,
+                    "the vault keeper has stopped answering: this process ends, to be started again"
+                );
+                (self.given_up)();
+            }
         }
-        let outcome = run(&stream);
-        if outcome.is_err() {
-            self.lost.store(true, Ordering::SeqCst);
-        }
-        drop(stream);
+        drop(link);
         outcome
+    }
+
+    /// A connection to hand the keeper: this end, each read and write on it
+    /// bounded, and the keeper's.
+    fn connection(&self) -> std::io::Result<(UnixStream, UnixStream)> {
+        let (ours, theirs) = UnixStream::pair()?;
+        ours.set_read_timeout(Some(self.waits.0))?;
+        ours.set_write_timeout(Some(self.waits.0))?;
+        Ok((ours, theirs))
     }
 }
 
@@ -1101,9 +1170,7 @@ pub fn vault_keeper_main() -> ExitCode {
     if let Some(authority) = authority {
         let shared = Arc::clone(&state);
         std::thread::spawn(move || {
-            if let Err(error) = serve(&authority, &shared, Role::Authority) {
-                tracing::error!(%error, "the egress authority's channel ended");
-            }
+            serve_role(&authority, &shared, Role::Authority);
         });
     }
     if let Some(spawner) = spawner {
@@ -1115,9 +1182,24 @@ pub fn vault_keeper_main() -> ExitCode {
         });
     }
     // The keeper leaves when the broker does, the other channels with it.
-    match serve(&stream, &state, Role::Broker) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => refuse_to_run(&error.to_string()),
+    serve_role(&stream, &state, Role::Broker);
+    finish(&state, FINISHING);
+    ExitCode::SUCCESS
+}
+
+/// How long the keeper, leaving, waits for what's being answered.
+const FINISHING: Duration = Duration::from_secs(5);
+
+/// Waits until nothing is being done with what the keeper keeps, so that
+/// a sign-in being kept is written whole; no longer than `limit`. An
+/// answer that's stuck may be why the broker gave up, and the service
+/// starts nothing again while the keeper still runs.
+fn finish<T>(kept: &Mutex<T>, limit: Duration) {
+    let began = Instant::now();
+    while matches!(kept.try_lock(), Err(TryLockError::WouldBlock))
+        && !limit.saturating_sub(began.elapsed()).is_zero()
+    {
+        std::thread::sleep(Duration::from_millis(20));
     }
 }
 
@@ -1266,8 +1348,75 @@ fn held_by(vault: &VaultConfig, held: &[String]) -> VaultConfig {
     vault
 }
 
-/// Answers `role` on `stream` until it goes. The egress authority only
-/// reads: its scans and cells' ops are refused.
+/// The most connections one asker has open at a time. It uses one; the
+/// rest are ones it gave up on, not reached yet. Past this, a new one is
+/// closed: an asker can't take every thread and descriptor there is.
+const MAX_CONNECTIONS: usize = 16;
+
+/// Answers `role` on each connection it hands over on `control`, until it
+/// goes.
+fn serve_role(control: &UnixStream, kept: &Arc<Mutex<Kept>>, role: Role) {
+    let kept = Arc::clone(kept);
+    let open = Arc::new(());
+    crate::own_processes::serve_each(control, move |stream| {
+        let this = Arc::clone(&open);
+        // Beside this and the others', the first.
+        if Arc::strong_count(&this) > MAX_CONNECTIONS + 1 {
+            tracing::warn!(
+                ?role,
+                "too many connections to the vault keeper: one is closed"
+            );
+            return;
+        }
+        let _after = Broken {
+            kept: &kept,
+            end: || hatchling_sys::exit_child(BROKEN_EXIT),
+        };
+        if let Err(error) = serve(&stream, &kept, role) {
+            tracing::error!(%error, ?role, "a connection to the vault keeper ended");
+        }
+    });
+}
+
+/// How a keeper that can answer nothing more ends.
+const BROKEN_EXIT: i32 = 1;
+
+/// Ends the keeper, as `end` does, once a connection is over and an answer
+/// has panicked holding what it keeps, in this connection or an earlier
+/// one: nothing can be answered from there, and only a new keeper can
+/// (#1240).
+struct Broken<'kept, T, E: Fn()> {
+    kept: &'kept Mutex<T>,
+    end: E,
+}
+
+impl<T, E: Fn()> Drop for Broken<'_, T, E> {
+    fn drop(&mut self) {
+        if self.kept.is_poisoned() {
+            tracing::error!("an answer panicked: the vault keeper ends");
+            (self.end)();
+        }
+    }
+}
+
+/// Whether whoever asked on `stream` has given up on the answer, and
+/// closed it. Asked with what the keeper keeps in hand, just before a
+/// request is acted on: one its asker was told had failed isn't carried
+/// out late (#1242). An asker sends nothing more until it's answered.
+fn given_up_on(stream: &UnixStream, role: Role) -> bool {
+    let waiting = hatchling_sys::net::unix_stream_quiet(stream.as_fd()).unwrap_or(false);
+    if waiting {
+        return false;
+    }
+    tracing::warn!(
+        ?role,
+        "a request to the vault keeper was given up on before its turn: not done"
+    );
+    true
+}
+
+/// Answers `role` on one connection, `stream`, until it's closed. The
+/// egress authority only reads: its scans and cells' ops are refused.
 fn serve(stream: &UnixStream, kept: &Mutex<Kept>, role: Role) -> Result<(), Error> {
     while let Some(frame) = read_frame_or_eof(stream).map_err(keeper_gone)? {
         let frame = Zeroizing::new(frame);
@@ -1302,6 +1451,9 @@ fn serve(stream: &UnixStream, kept: &Mutex<Kept>, role: Role) -> Result<(), Erro
         let mut guard = kept.lock().map_err(|_| Error::Keeper {
             reason: String::from("an earlier answer panicked"),
         })?;
+        if given_up_on(stream, role) {
+            return Ok(());
+        }
         let kept = &mut *guard;
         match request {
             Request::Read { purpose, names } => {
@@ -1818,6 +1970,9 @@ fn answer_contains(
     let guard = kept.lock().map_err(|_| Error::Keeper {
         reason: String::from("an earlier answer panicked"),
     })?;
+    if given_up_on(stream, role) {
+        return Ok(());
+    }
     let held = held_values(&guard.config, &guard.keys);
     let root = guard.config.vault.root.clone();
     drop(guard);
@@ -1895,6 +2050,9 @@ fn answer_fill(
         let guard = kept.lock().map_err(|_| Error::Keeper {
             reason: String::from("an earlier answer panicked"),
         })?;
+        if given_up_on(stream, Role::Broker) {
+            return Ok(());
+        }
         decide_fill(stream, &guard, id, cell, origin)?
     };
     let Some(fill) = decided else {
@@ -2544,18 +2702,18 @@ mod tests {
         }
         let keys = StoreKeys::unwrap(&master, &[(Store::SECRETS, &config.vault.root)]).unwrap();
         let releases = Releases::of(&config, BTreeSet::new());
-        let kept = Mutex::new(Kept {
+        let kept = Arc::new(Mutex::new(Kept {
             config,
             keys,
             releases,
             released: BTreeSet::new(),
             browsers: BTreeMap::new(),
             room: any_room(),
-        });
+        }));
         let (ours, theirs) = UnixStream::pair().unwrap();
         let root = dir.0.join("vault");
         let serving = std::thread::scope(|scope| {
-            let serving = scope.spawn(|| serve(&theirs, &kept, Role::Authority));
+            let serving = scope.spawn(|| serve_role(&theirs, &kept, Role::Authority));
             let keeper = Keeper::over(ours).unwrap();
             let search: Vec<SecretName> = names(&["search-brave"]);
             let read = keeper.read("search", &search).unwrap();
@@ -2565,7 +2723,7 @@ mod tests {
             let scan = format!("{:?}", keeper.scan("output-gate"));
             assert!(scan.contains("only reads"), "{scan}");
             drop(keeper);
-            serving.join().unwrap()
+            serving.join()
         });
         assert!(serving.is_ok(), "ends when the authority goes");
         assert!(
@@ -2835,17 +2993,17 @@ mod tests {
             .unwrap();
         let keys = StoreKeys::unwrap(&master, &[(Store::SECRETS, &config.vault.root)]).unwrap();
         let releases = Releases::of(&config, BTreeSet::new());
-        let kept = Mutex::new(Kept {
+        let kept = Arc::new(Mutex::new(Kept {
             config,
             keys,
             releases,
             released: BTreeSet::new(),
             browsers: BTreeMap::new(),
             room: any_room(),
-        });
+        }));
         let (ours, theirs) = UnixStream::pair().unwrap();
         std::thread::scope(|scope| {
-            let serving = scope.spawn(|| serve(&theirs, &kept, Role::Broker));
+            let serving = scope.spawn(|| serve_role(&theirs, &kept, Role::Broker));
             let keeper = Keeper::over(ours).unwrap();
             let refused = format!("{:?}", keeper.read("search", &names(&["search-brave"])));
             assert!(refused.contains("no such read"), "{refused}");
@@ -2856,7 +3014,7 @@ mod tests {
                     .is_err()
             );
             drop(keeper);
-            assert!(serving.join().unwrap().is_ok());
+            serving.join().unwrap();
         });
     }
 
@@ -2871,19 +3029,20 @@ mod tests {
         let master = MasterKey::generate().unwrap();
         hatchling_vault::SealedVault::open(&config.vault.root, &master).unwrap();
         let own = [(Store::SECRETS, config.vault.root.as_path())];
-        let kept = Mutex::new(Kept {
+        let kept = Arc::new(Mutex::new(Kept {
             releases: Releases::of(&config, BTreeSet::new()),
             keys: StoreKeys::unwrap(&master, &own).unwrap(),
             config,
             released: BTreeSet::new(),
             browsers: BTreeMap::new(),
             room: any_room(),
-        });
+        }));
         let (ours, theirs) = UnixStream::pair().unwrap();
         let (authoritys, authority_end) = UnixStream::pair().unwrap();
         std::thread::scope(|scope| {
-            let serving = scope.spawn(|| serve(&theirs, &kept, Role::Broker));
-            let serving_authority = scope.spawn(|| serve(&authority_end, &kept, Role::Authority));
+            let serving = scope.spawn(|| serve_role(&theirs, &kept, Role::Broker));
+            let serving_authority =
+                scope.spawn(|| serve_role(&authority_end, &kept, Role::Authority));
             let keeper = Keeper::over(ours).unwrap();
             assert_eq!(
                 keeper.protection().unwrap(),
@@ -2898,8 +3057,8 @@ mod tests {
             let refused = format!("{:?}", authority.protection());
             assert!(refused.contains("only reads"), "{refused}");
             drop((keeper, authority));
-            assert!(serving.join().unwrap().is_ok());
-            assert!(serving_authority.join().unwrap().is_ok());
+            serving.join().unwrap();
+            serving_authority.join().unwrap();
         });
     }
 
@@ -2931,14 +3090,14 @@ mod tests {
             .unwrap()
             .keep(&[String::from("a.example:443")], 1)
             .unwrap();
-        let kept = Mutex::new(Kept {
+        let kept = Arc::new(Mutex::new(Kept {
             releases: Releases::of(&config, BTreeSet::new()),
             config: config.clone(),
             keys: keepers,
             released: BTreeSet::new(),
             browsers: BTreeMap::new(),
             room: any_room(),
-        });
+        }));
         let secret = SignIn {
             username: Concealed::new(String::from("zoe-user")),
             password: Concealed::new(String::from("pw \"quoted\" \\ secret")),
@@ -2946,8 +3105,9 @@ mod tests {
         let (ours, theirs) = UnixStream::pair().unwrap();
         let (authoritys, authority_end) = UnixStream::pair().unwrap();
         std::thread::scope(|scope| {
-            let serving = scope.spawn(|| serve(&theirs, &kept, Role::Broker));
-            let serving_authority = scope.spawn(|| serve(&authority_end, &kept, Role::Authority));
+            let serving = scope.spawn(|| serve_role(&theirs, &kept, Role::Broker));
+            let serving_authority =
+                scope.spawn(|| serve_role(&authority_end, &kept, Role::Authority));
             let keeper = Keeper::over(ours).unwrap();
             let asking = Credentials::through(Some(&keeper), &config, &brokers).unwrap();
             let shown = format!("{asking:?}");
@@ -2990,8 +3150,8 @@ mod tests {
             assert!(refused.contains("only reads"), "{refused}");
             drop(keeper);
             drop(authority);
-            assert!(serving.join().unwrap().is_ok());
-            assert!(serving_authority.join().unwrap().is_ok());
+            serving.join().unwrap();
+            serving_authority.join().unwrap();
         });
         // A keeper whose configuration keeps no sign-ins refuses them.
         let mut guard = kept.lock().unwrap();
@@ -3096,7 +3256,7 @@ mod tests {
         );
         let (ours, theirs) = UnixStream::pair().unwrap();
         std::thread::scope(|scope| {
-            let serving = scope.spawn(|| serve(&theirs, &kept, Role::Broker));
+            let serving = scope.spawn(|| serve_role(&theirs, &kept, Role::Broker));
             let keeper = Keeper::over(ours).unwrap();
             let nonce = keeper
                 .fill(&work.id, "browser-1", "https://a.example")
@@ -3149,6 +3309,12 @@ mod tests {
                 purpose: String::from("browser-fill"),
             };
             assert!(log.iter().all(|access| access.caller == filler));
+            // One its asker gave up on isn't sent, or recorded.
+            let (gone, asked) = UnixStream::pair().unwrap();
+            drop(gone);
+            answer_fill(&asked, &kept, &work.id, "browser-1", "https://a.example").unwrap();
+            let (since, _) = crate::vault_access::read_log(&config.vault.root).unwrap();
+            assert_eq!(since.len(), log.len());
             // A fill that can't be recorded sends nothing.
             let log = config.vault.root.join(crate::vault_access::ACCESS_LOG);
             std::fs::remove_file(&log).unwrap();
@@ -3165,7 +3331,7 @@ mod tests {
             assert!(until(&|| !held("browser-1")), "let go");
             assert!(refused(&work.id, "browser-1", "https://a.example").contains("no browser"));
             drop(keeper);
-            assert!(serving.join().unwrap().is_ok());
+            serving.join().unwrap();
         });
         drop(spawners);
         assert!(taking.join().unwrap().is_ok());
@@ -3235,7 +3401,7 @@ mod tests {
                 // Recorded, so it's past deciding and writing to the stalled cell.
                 assert!(until(&|| allowed() > before), "the fill was decided");
                 std::thread::sleep(Duration::from_millis(200));
-                let started = std::time::Instant::now();
+                let started = Instant::now();
                 let other = kept.lock().is_ok();
                 let waited = started.elapsed();
                 assert!(other);
@@ -3269,8 +3435,7 @@ mod tests {
     }
 
     /// Every sign-in there may be, each as long as it may be, is listed in
-    /// one frame: an answer too long for one would end the keeper, and the
-    /// broker with it (#1240).
+    /// one frame: an answer too long for one would be none (#1240).
     #[test]
     fn a_full_list_of_sign_ins_fits_one_frame() {
         use crate::browser_credentials::{Credential, MAX_CREDENTIALS, MAX_LABEL_CHARS};
@@ -3288,53 +3453,327 @@ mod tests {
         }));
     }
 
-    /// A keeper that answers a read out of step is lost: the broker sends
-    /// it nothing more, and every request after fails at once.
+    /// The next connection handed over on `control`, as a keeper takes it.
+    fn taken(control: &UnixStream) -> UnixStream {
+        let fd = hatchling_sys::net::recv_fd(control.as_fd()).unwrap();
+        let stream = UnixStream::from(fd);
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        stream
+    }
+
+    /// An answer that comes too late, or out of step, fails its own request
+    /// alone: the next is asked on a connection of its own, and gets its
+    /// own answer, never the late one (#1242).
     #[test]
-    fn an_exchange_that_breaks_off_loses_the_keeper() {
+    fn a_late_or_broken_answer_fails_its_own_request_alone() {
         let (ours, theirs) = UnixStream::pair().unwrap();
         theirs
-            .set_read_timeout(Some(Duration::from_secs(5)))
+            .set_read_timeout(Some(Duration::from_secs(10)))
             .unwrap();
-        let keeper = Keeper::over(ours).unwrap();
+        let mut keeper = Keeper::bounded(ours, Duration::from_millis(300)).unwrap();
+        let (asked_again, again) = std::sync::mpsc::channel();
         let stand_in = std::thread::spawn(move || {
-            let request = read_frame(&theirs).unwrap();
-            // Two names asked for, one answered for.
-            write_frame(&theirs, br#"{"reply":"read","found":[true]}"#).unwrap();
-            let after = read_frame_or_eof(&theirs).unwrap();
-            (request, after)
+            let late = taken(&theirs);
+            read_frame(&late).unwrap();
+            // The broker has given up on it: its answer is for nobody.
+            again.recv_timeout(Duration::from_secs(10)).unwrap();
+            let _ = write_frame(&late, br#"{"reply":"read","found":[true]}"#);
+            let _ = write_frame(&late, b"late");
+            let broken = taken(&theirs);
+            read_frame(&broken).unwrap();
+            // One name asked for, two answered for.
+            write_frame(&broken, br#"{"reply":"read","found":[true,true]}"#).unwrap();
+            let next = taken(&theirs);
+            read_frame(&next).unwrap();
+            write_frame(&next, br#"{"reply":"read","found":[true]}"#).unwrap();
+            write_frame(&next, b"its own").unwrap();
         });
-        // An exchange that goes through is the keeper's answer.
-        assert_eq!(keeper.exchange(|_| Ok(7)).unwrap(), 7);
-        let names: Vec<SecretName> = ["a", "b"]
-            .iter()
-            .map(|name| name.parse().unwrap())
-            .collect();
-        assert!(matches!(
-            keeper.read("egress", &names),
-            Err(Error::Keeper { .. })
-        ));
-        // Lost: not even an exchange that needs nothing from it runs.
-        assert!(keeper.exchange(|_| Ok(7)).is_err());
-        let after = keeper.read("egress", &names);
-        let refused = format!("{after:?}");
-        assert!(refused.contains("lost"), "{refused}");
-        drop(keeper);
-        let (request, after) = stand_in.join().unwrap();
-        assert!(
-            String::from_utf8(request)
-                .unwrap()
-                .contains(r#""purpose":"egress""#)
-        );
-        assert!(
-            after.is_none(),
-            "a request was sent after the keeper was lost"
-        );
+        let names: Vec<SecretName> = vec!["a".parse().unwrap()];
+        let late = format!("{:?}", keeper.read("egress", &names));
+        assert!(late.contains("cannot be reached"), "{late}");
+        asked_again.send(()).unwrap();
+        keeper.waits.0 = Duration::from_secs(10);
+        let broken = format!("{:?}", keeper.read("egress", &names));
+        assert!(broken.contains("doesn't answer the request"), "{broken}");
+        let read = keeper.read("egress", &names).unwrap();
+        let value = read.first().and_then(Option::as_ref).unwrap();
+        assert_eq!(value.as_bytes(), b"its own");
+        stand_in.join().unwrap();
+    }
+
+    /// A keeper is given up on only once enough exchanges in a row have
+    /// failed, and over long enough: one that goes through starts the count
+    /// again, and one this process couldn't ask isn't counted.
+    #[test]
+    fn a_keeper_that_answers_nothing_more_is_given_up_on() {
+        static GIVEN_UP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        assert_eq!(GIVE_UP, (10, Duration::from_secs(300)));
+        let giving_up = |count: u32, after: Duration| {
+            let (ours, theirs) = UnixStream::pair().unwrap();
+            let mut keeper = Keeper::over(ours).unwrap();
+            assert_eq!(keeper.give_up, GIVE_UP);
+            keeper.give_up = (count, after);
+            keeper.given_up = || {
+                GIVEN_UP.fetch_add(1, Ordering::SeqCst);
+            };
+            (keeper, theirs)
+        };
+        let fail = |keeper: &Keeper| {
+            let failed: Result<(), Error> = keeper.exchange(|_| Err(keeper_gone("no answer")));
+            assert!(failed.is_err());
+            GIVEN_UP.load(Ordering::SeqCst)
+        };
+        let (mut keeper, _theirs) = giving_up(3, Duration::ZERO);
+        assert_eq!((fail(&keeper), fail(&keeper)), (0, 0));
+        keeper.exchange(|_| Ok(())).unwrap();
+        assert_eq!((fail(&keeper), fail(&keeper)), (0, 0), "two in a row");
+        // No time at all isn't a bound: the connection can't be made.
+        let wait = std::mem::replace(&mut keeper.waits.0, Duration::ZERO);
+        assert_eq!(fail(&keeper), 0, "never asked");
+        keeper.waits.0 = wait;
+        assert_eq!(fail(&keeper), 1, "three in a row");
+        let (patient, _others) = giving_up(1, Duration::from_secs(60));
+        assert_eq!((fail(&patient), fail(&patient)), (1, 1), "not long enough");
+    }
+
+    /// Giving up ends the process that asked, the broker or the egress
+    /// authority, as the broker ends when one of its own has.
+    #[test]
+    fn giving_up_on_the_keeper_ends_the_process_that_asked() {
+        let name = "keeper::tests::giving_up_on_the_keeper_ends_the_process_that_asked";
+        let Some(code) = crate::own_processes::tests::in_its_own_process(name) else {
+            let (ours, theirs) = UnixStream::pair().unwrap();
+            drop(theirs);
+            let mut keeper = Keeper::over(ours).unwrap();
+            keeper.give_up = (1, Duration::ZERO);
+            let _ = keeper.protection();
+            return;
+        };
+        assert_eq!(code, crate::own_processes::ENDED_EXIT);
+    }
+
+    /// Requests waiting behind one that fails, fail with it, unasked; and
+    /// while one tries a keeper that failed, the others fail at once. None
+    /// waits its own turn for a keeper that's stuck.
+    #[test]
+    fn none_waits_its_turn_for_a_keeper_that_is_stuck() {
+        let (ours, _theirs) = UnixStream::pair().unwrap();
+        let keeper = Keeper::over(ours).unwrap();
+        let holding = |fails: bool, while_held: &dyn Fn()| {
+            let (entered, inside) = std::sync::mpsc::channel();
+            let (release, released) = std::sync::mpsc::channel::<()>();
+            std::thread::scope(|scope| {
+                let keeper = &keeper;
+                let held = scope.spawn(move || {
+                    keeper.exchange(|_| {
+                        entered.send(()).unwrap();
+                        let _ = released.recv_timeout(Duration::from_secs(10));
+                        if fails {
+                            Err(keeper_gone("late"))
+                        } else {
+                            Ok(())
+                        }
+                    })
+                });
+                inside.recv_timeout(Duration::from_secs(10)).unwrap();
+                while_held();
+                drop(release);
+                assert_eq!(held.join().unwrap().is_err(), fails);
+            });
+        };
+        let not_answering = |asked: Result<(), Error>| {
+            let told = format!("{asked:?}");
+            assert!(told.contains("isn't answering"), "{told}");
+        };
+        let (done, behind) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let keeper = &keeper;
+            holding(true, &|| {
+                let done = done.clone();
+                let (begun, waiting) = std::sync::mpsc::channel();
+                scope.spawn(move || {
+                    begun.send(()).unwrap();
+                    done.send(keeper.exchange(|_| Ok(()))).unwrap();
+                });
+                waiting.recv_timeout(Duration::from_secs(10)).unwrap();
+                std::thread::sleep(Duration::from_secs(2));
+            });
+            not_answering(behind.recv_timeout(Duration::from_secs(10)).unwrap());
+        });
+        // Failed once: the next waits its turn, and goes through if the one
+        // before it does.
+        std::thread::scope(|scope| {
+            let keeper = &keeper;
+            holding(false, &|| {
+                let done = done.clone();
+                scope.spawn(move || done.send(keeper.exchange(|_| Ok(()))).unwrap());
+                std::thread::sleep(Duration::from_millis(500));
+            });
+            let next = behind.recv_timeout(Duration::from_secs(10)).unwrap();
+            assert!(next.is_ok(), "{next:?}");
+        });
+        // Failed twice: the one that tries is alone, and the rest don't wait.
+        let once: Result<(), Error> = keeper.exchange(|_| Err(keeper_gone("late")));
+        assert!(once.is_err());
+        let again: Result<(), Error> = keeper.exchange(|_| Err(keeper_gone("late")));
+        assert!(again.is_err());
+        holding(false, &|| not_answering(keeper.exchange(|_| Ok(()))));
+        // It went through: the next is asked.
+        keeper.exchange(|_| Ok(())).unwrap();
+    }
+
+    /// A request its asker gave up on, waiting for its turn, isn't carried
+    /// out when the turn comes: nothing is done, or recorded, that the
+    /// asker was told had failed.
+    #[test]
+    fn a_request_given_up_on_is_not_carried_out_late() {
+        let dir = crate::api_auth::tests::scratch("keeper-given-up-on");
+        let root = dir.0.join("vault");
+        let kept = room_kept(&root, &MasterKey::generate().unwrap());
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let names: Vec<SecretName> = vec!["a".parse().unwrap()];
+        std::thread::scope(|scope| {
+            scope.spawn(|| serve_role(&theirs, &kept, Role::Broker));
+            let mut keeper = Keeper::bounded(ours, Duration::from_millis(300)).unwrap();
+            let busy = kept.lock().unwrap();
+            keeper.waits.1 = Duration::from_millis(300);
+            let late = format!("{:?}", keeper.read("egress", &names));
+            assert!(late.contains("cannot be reached"), "{late}");
+            let late = format!("{:?}", keeper.contains(CheckFor::Web, None, b"text"));
+            assert!(late.contains("cannot be reached"), "{late}");
+            drop(busy);
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(accesses(&root).is_empty(), "done, and recorded, late");
+            keeper.waits.0 = Duration::from_secs(10);
+            let refused = format!("{:?}", keeper.read("egress", &names));
+            assert!(refused.contains("no such read"), "{refused}");
+        });
+        assert_eq!(accesses(&root).len(), 1, "the one that was waited for");
+    }
+
+    /// One asker has only so many connections open: past that a new one is
+    /// closed, until another ends.
+    #[test]
+    fn an_asker_has_only_so_many_connections_open() {
+        let dir = crate::api_auth::tests::scratch("keeper-connections");
+        let kept = room_kept(&dir.0.join("vault"), &MasterKey::generate().unwrap());
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let answered = |ours: &UnixStream| {
+            let (near, far) = UnixStream::pair().unwrap();
+            near.set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            hatchling_sys::net::send_fd(ours.as_fd(), far.as_fd()).unwrap();
+            drop(far);
+            // Closed, it may be so before this is written.
+            let _ = write_frame(&near, br#"{"request":"protection"}"#);
+            let answer = read_frame_or_eof(&near).ok().flatten();
+            answer.map(|_| near)
+        };
+        std::thread::scope(|scope| {
+            // Moved in: a test that fails here closes it, and the keeper
+            // stops.
+            let asker = ours;
+            scope.spawn(|| serve_role(&theirs, &kept, Role::Broker));
+            let mut open: Vec<_> = (0..MAX_CONNECTIONS)
+                .map(|_| answered(&asker).unwrap())
+                .collect();
+            assert!(answered(&asker).is_none(), "one too many");
+            assert_eq!(open.len(), MAX_CONNECTIONS);
+            open.pop();
+            let again = (0..500).any(|_| {
+                std::thread::sleep(Duration::from_millis(10));
+                answered(&asker).is_some()
+            });
+            assert!(again, "one ended, and none took its place");
+        });
+    }
+
+    /// Leaving, the keeper waits for what's being answered, and no longer
+    /// than its limit for an answer that's stuck.
+    #[test]
+    fn a_keeper_leaving_waits_only_so_long_for_an_answer() {
+        assert_eq!(FINISHING, Duration::from_secs(5));
+        let kept = Mutex::new(());
+        let took = |limit: Duration| {
+            let began = Instant::now();
+            finish(&kept, limit);
+            began.elapsed()
+        };
+        assert!(took(Duration::from_secs(20)) < Duration::from_secs(10));
+        std::thread::scope(|scope| {
+            // Let go if this fails, so a wait with no limit ends too.
+            let stuck = kept.lock().unwrap();
+            let (left, leaving) = std::sync::mpsc::channel();
+            let leave = |limit: Duration| {
+                let left = left.clone();
+                scope.spawn(move || left.send(took(limit)).unwrap());
+            };
+            leave(Duration::from_millis(300));
+            let waited = leaving.recv_timeout(Duration::from_secs(10)).unwrap();
+            assert!(waited >= Duration::from_millis(300), "{waited:?}");
+            leave(Duration::from_secs(60));
+            std::thread::sleep(Duration::from_millis(300));
+            drop(stuck);
+            leaving.recv_timeout(Duration::from_secs(10)).unwrap();
+        });
+    }
+
+    /// An answer that panics holding what the keeper keeps ends the keeper
+    /// once its connection is over, and so does any connection after it;
+    /// one that goes as it should ends nothing.
+    #[test]
+    fn an_answer_that_panics_ends_the_keeper() {
+        let kept = Mutex::new(vec![1_u8]);
+        let ended = std::cell::Cell::new(0_u8);
+        let after = || Broken {
+            kept: &kept,
+            end: || ended.set(ended.get() + 1),
+        };
+        drop(after());
+        assert_eq!(ended.get(), 0);
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _after = after();
+            let guard = kept.lock().unwrap();
+            let none = guard.is_empty();
+            assert!(none, "an answer that panics");
+            drop(guard);
+        }));
+        assert!(panicked.is_err());
+        assert_eq!(ended.get(), 1);
+        drop(after());
+        assert_eq!(ended.get(), 2);
+    }
+
+    /// The keeper's own process ends, once an answer has panicked, with the
+    /// next connection that's over.
+    #[test]
+    fn a_keeper_whose_answer_panicked_ends_its_process() {
+        let name = "keeper::tests::a_keeper_whose_answer_panicked_ends_its_process";
+        let Some(code) = crate::own_processes::tests::in_its_own_process(name) else {
+            let dir = crate::api_auth::tests::scratch("keeper-panicked");
+            let kept = room_kept(&dir.0.join("vault"), &MasterKey::generate().unwrap());
+            let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let guard = kept.lock().unwrap();
+                let some = !guard.browsers.is_empty();
+                assert!(some, "an answer that panics");
+                drop(guard);
+            }));
+            assert!(panicked.is_err());
+            let (ours, theirs) = UnixStream::pair().unwrap();
+            let (near, far) = UnixStream::pair().unwrap();
+            hatchling_sys::net::send_fd(ours.as_fd(), far.as_fd()).unwrap();
+            drop((near, far, ours));
+            serve_role(&theirs, &kept, Role::Broker);
+            std::thread::sleep(Duration::from_secs(10));
+            return;
+        };
+        assert_eq!(code, BROKEN_EXIT);
     }
 
     /// A check goes out as its size and then its text, in whole frames, and
-    /// what comes back is one boolean. The wait for it, longer than the
-    /// usual, doesn't outlast it.
+    /// what comes back is one boolean.
     #[test]
     fn a_check_sends_its_text_and_takes_one_boolean() {
         let (ours, theirs) = UnixStream::pair().unwrap();
@@ -3343,6 +3782,7 @@ mod tests {
             .unwrap();
         let keeper = Keeper::over(ours).unwrap();
         let stand_in = std::thread::spawn(move || {
+            let theirs = taken(&theirs);
             let request = read_frame(&theirs).unwrap();
             write_frame(&theirs, br#"{"reply":"ready"}"#).unwrap();
             let text = read_text(&theirs, MAX_FRAME_BYTES + 1).unwrap();
@@ -3365,10 +3805,6 @@ mod tests {
             )
         );
         assert_eq!(sent.as_slice(), text.as_slice());
-        assert_eq!(
-            keeper.stream.lock().unwrap().read_timeout().unwrap(),
-            Some(ANSWER_TIMEOUT)
-        );
     }
 
     /// A check answered out of turn, at either step, isn't an answer.
@@ -3387,6 +3823,7 @@ mod tests {
             let keeper = Keeper::over(ours).unwrap();
             let owned: Vec<String> = replies.iter().map(|reply| (*reply).to_owned()).collect();
             let stand_in = std::thread::spawn(move || {
+                let theirs = taken(&theirs);
                 read_frame(&theirs).unwrap();
                 for reply in owned {
                     write_frame(&theirs, reply.as_bytes()).unwrap();
@@ -3400,9 +3837,8 @@ mod tests {
         }
     }
 
-    /// A check the keeper doesn't answer within its wait fails, and the
-    /// keeper is lost; one it answers puts each answer back on its own
-    /// wait (#1226). Milliseconds stand for its 2 minutes.
+    /// A check the keeper doesn't answer within its wait fails (#1226), and
+    /// one it answers is its answer. Milliseconds stand for its 2 minutes.
     #[test]
     fn a_check_the_keeper_doesnt_answer_in_time_fails() {
         assert_eq!(CHECK_TIMEOUT, Duration::from_secs(120));
@@ -3419,6 +3855,7 @@ mod tests {
             let mut keeper = Keeper::bounded(ours, Duration::from_secs(10)).unwrap();
             keeper.waits.1 = Duration::from_millis(300);
             let stand_in = std::thread::spawn(move || {
+                let theirs = taken(&theirs);
                 read_frame(&theirs).unwrap();
                 write_frame(&theirs, br#"{"reply":"ready"}"#).unwrap();
                 read_frame(&theirs).unwrap();
@@ -3431,26 +3868,18 @@ mod tests {
             (keeper, stand_in)
         };
         let (keeper, stand_in) = keeper_answering(None);
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         assert!(keeper.contains(CheckFor::Web, None, b"text").is_err());
         assert!(started.elapsed() >= Duration::from_millis(300));
         assert!(started.elapsed() < Duration::from_secs(4), "at its wait");
-        assert!(keeper.exchange(|_| Ok(())).is_err(), "lost");
         stand_in.join().unwrap();
         let (keeper, stand_in) = keeper_answering(Some(r#"{"reply":"contains","found":false}"#));
         assert!(!keeper.contains(CheckFor::Web, None, b"text").unwrap());
-        assert_eq!(
-            keeper
-                .exchange(|stream| Ok(stream.read_timeout()))
-                .unwrap()
-                .unwrap(),
-            Some(Duration::from_secs(10))
-        );
         stand_in.join().unwrap();
     }
 
-    /// A keeper that stops reading a text is lost, in time: the broker
-    /// isn't held on a write the kernel can't take.
+    /// A keeper that stops reading a text fails that check, in time: the
+    /// broker isn't held on a write the kernel can't take.
     #[test]
     fn a_keeper_that_stops_reading_does_not_hold_the_broker() {
         let (ours, theirs) = UnixStream::pair().unwrap();
@@ -3458,24 +3887,24 @@ mod tests {
             .set_read_timeout(Some(Duration::from_secs(10)))
             .unwrap();
         let keeper = Keeper::bounded(ours, Duration::from_millis(100)).unwrap();
+        let (gave_up, waiting) = std::sync::mpsc::channel();
         let stand_in = std::thread::spawn(move || {
+            let theirs = taken(&theirs);
             read_frame(&theirs).unwrap();
             write_frame(&theirs, br#"{"reply":"ready"}"#).unwrap();
-            // Reads nothing more, until the broker gives up.
-            let mut held = [0_u8; 1];
-            let _ = rustix::net::recv(
-                &theirs,
-                &mut held,
-                rustix::net::RecvFlags::PEEK | rustix::net::RecvFlags::TRUNC,
-            );
-            std::thread::sleep(Duration::from_secs(2));
+            // Reads nothing more, and stays: only the broker's own bound can
+            // end the write.
+            let in_time = waiting.recv_timeout(Duration::from_secs(20)).is_ok();
+            drop(theirs);
+            in_time
         });
         // Past anything a socket buffers.
         let answered = keeper.contains(CheckFor::Harness, None, &vec![b'.'; 8 * 1024 * 1024]);
         let told = format!("{answered:?}");
         assert!(told.contains("cannot be reached"), "{told}");
-        assert!(keeper.exchange(|_| Ok(())).is_err(), "not lost");
-        stand_in.join().unwrap();
+        // Too late for a stand-in that has left already.
+        let _ = gave_up.send(());
+        assert!(stand_in.join().unwrap(), "held until the keeper left");
     }
 
     /// What the channel can put in a check's line is a word of a fixed set
@@ -3497,14 +3926,14 @@ mod tests {
             )
             .unwrap();
         let keys = StoreKeys::unwrap(&master, &[(Store::SECRETS, &root)]).unwrap();
-        let kept = Mutex::new(Kept {
+        let kept = Arc::new(Mutex::new(Kept {
             releases: Releases::of(&config, BTreeSet::new()),
             config,
             keys,
             released: BTreeSet::new(),
             browsers: BTreeMap::new(),
             room: any_room(),
-        });
+        }));
         let (ours, theirs) = UnixStream::pair().unwrap();
         ours.set_read_timeout(Some(Duration::from_secs(10)))
             .unwrap();

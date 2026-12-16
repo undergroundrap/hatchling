@@ -80,6 +80,15 @@ fn exits(mut child: Child) -> io::Result<std::process::ExitStatus> {
     }
 }
 
+/// A connection to the keeper, handed to it on `control`: each request
+/// has its own.
+fn connected(control: &UnixStream) -> io::Result<UnixStream> {
+    let (ours, theirs) = UnixStream::pair()?;
+    ours.set_read_timeout(Some(Duration::from_secs(20)))?;
+    hatchling_sys::net::send_fd(control.as_fd(), theirs.as_fd()).map_err(io::Error::other)?;
+    Ok(ours)
+}
+
 /// Sends `request`, and reads the reply.
 fn ask(stream: &UnixStream, request: &str) -> io::Result<String> {
     write_frame(stream, request.as_bytes()).map_err(io::Error::other)?;
@@ -160,17 +169,18 @@ fn the_keeper_keeps_the_secrets_and_releases_only_what_is_configured() {
     }
     // A configured credential, read for its purpose by the authority.
     let credential = r#"{"request":"read","purpose":"egress","names":["egress-localhost-18089"]}"#;
-    let reply = ask(&authoritys, credential).unwrap();
+    let asking = connected(&authoritys).unwrap();
+    let reply = ask(&asking, credential).unwrap();
     assert_eq!(reply, r#"{"reply":"read","found":[true]}"#);
-    assert_eq!(read_frame(&authoritys).unwrap(), b"credential");
+    assert_eq!(read_frame(&asking).unwrap(), b"credential");
     // The broker asking for it is refused, and so is anything else.
-    let reply = ask(&stream, credential).unwrap();
+    let reply = ask(&connected(&stream).unwrap(), credential).unwrap();
     assert!(reply.starts_with(r#"{"reply":"refused""#), "{reply}");
     for refused in [
         r#"{"request":"read","purpose":"egress","names":["unlisted"]}"#,
         r#"{"request":"read","purpose":"anything","names":["unlisted"]}"#,
     ] {
-        let reply = ask(&authoritys, refused).unwrap();
+        let reply = ask(&connected(&authoritys).unwrap(), refused).unwrap();
         assert!(reply.starts_with(r#"{"reply":"refused""#), "{reply}");
         assert!(!reply.contains("kept"), "{reply}");
     }
@@ -197,6 +207,43 @@ fn the_keeper_keeps_the_secrets_and_releases_only_what_is_configured() {
     drop(stream);
     assert!(exits(child).unwrap().success());
     drop(authoritys);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A keeper stuck on an answer, as on an access log somebody else holds,
+/// still ends soon after the broker has gone: the service starts nothing
+/// again while it runs (#1242).
+#[test]
+fn a_keeper_stuck_on_an_answer_still_ends_after_the_broker() {
+    let dir = scratch("stuck").unwrap();
+    let vault = sealed_vault(&dir, &[("unlisted", "kept")]).unwrap();
+    let (child, stream, _authoritys) = start(&dir).unwrap();
+    let first = read_frame(&stream).unwrap();
+    let (_, asking) = first.split_first().unwrap();
+    let kept: Vec<_> = hatchling_vault::handoff::asked(asking)
+        .unwrap()
+        .iter()
+        .map(|(store, root)| hatchling_vault::wrapped_store_key(root, *store).unwrap())
+        .collect();
+    let kept = hatchling_vault::handoff::kept_bytes(&kept).unwrap();
+    write_frame(&stream, &kept).unwrap();
+    assert_eq!(read_frame(&stream).unwrap().first(), Some(&0));
+    // Refused, and recorded: the log is there to hold.
+    let denied = r#"{"request":"read","purpose":"egress","names":["unlisted"]}"#;
+    let reply = ask(&connected(&stream).unwrap(), denied).unwrap();
+    assert!(reply.starts_with(r#"{"reply":"refused""#), "{reply}");
+    let log = std::fs::File::open(vault.join(".access.log")).unwrap();
+    hatchling_sys::flock_exclusive(&log).unwrap();
+    let stuck = connected(&stream).unwrap();
+    stuck
+        .set_read_timeout(Some(Duration::from_millis(500)))
+        .unwrap();
+    assert!(ask(&stuck, denied).is_err(), "it wasn't stuck");
+    let gone = Instant::now();
+    drop(stream);
+    assert!(exits(child).unwrap().success());
+    assert!(gone.elapsed() > Duration::from_secs(3), "it waits a while");
+    drop(log);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
