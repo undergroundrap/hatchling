@@ -330,6 +330,16 @@ mod tests {
         );
     }
 
+    /// Only a tree with nothing left in it was emptied: the broker says so
+    /// and the spawner answers so.
+    #[test]
+    fn a_tree_left_in_part_was_not_emptied() {
+        assert_eq!(emptied(Ok(Removed::Whole)), Ok(()));
+        assert!(emptied(Ok(Removed::Partly)).is_err());
+        let missing = hatchling_sys::empty_tree(Path::new("/nonexistent/tree"), &[0]);
+        assert!(emptied(missing).is_err());
+    }
+
     #[test]
     fn give_is_the_cells_and_reclaim_the_brokers() {
         for op in [TreeOp::Give, TreeOp::Reclaim, TreeOp::Empty] {
