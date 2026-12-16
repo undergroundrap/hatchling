@@ -2854,9 +2854,21 @@ pub(crate) mod tests {
         });
         assert_eq!(said(), 1, "and again once it changed");
         // A run's note that can't be kept is said not to be.
-        assert!(!Keeps::began(&sealed, "run-unnoted", "said", 0));
+        assert!(!Keeps::began(
+            &sealed,
+            hub.conversation(),
+            "run-unnoted",
+            "said",
+            0
+        ));
         let kept = SealedConversation::new(ConversationStore::of(&config, &key).unwrap(), &hub);
-        assert!(Keeps::began(&kept, "run-noted", "said", 0));
+        assert!(Keeps::began(
+            &kept,
+            hub.conversation(),
+            "run-noted",
+            "said",
+            0
+        ));
         // What waited that can't be held at start: what's kept for that
         // store is left as it is, and that's no error later.
         let unopened_store = ConversationStore::of(&unopened, &key).unwrap();
@@ -3164,7 +3176,7 @@ pub(crate) mod tests {
         let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
         let store = ConversationStore::of(&config, &key).unwrap();
         let sealed = SealedConversation::new(ConversationStore::of(&config, &key).unwrap(), &hub);
-        Keeps::began(&sealed, &run(3), "q3", 7);
+        Keeps::began(&sealed, hub.conversation(), &run(3), "q3", 7);
         let note = store.in_flight().unwrap().unwrap();
         assert_eq!(
             (note.run, note.said, note.sent_at),

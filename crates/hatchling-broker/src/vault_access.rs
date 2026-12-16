@@ -199,7 +199,7 @@ impl Lately {
     /// The accesses of `kind` counted together at `now`. None when no more
     /// kinds can be.
     fn of(&mut self, kind: String, now: Instant) -> Option<&mut Alike> {
-        let new = || Alike {
+        let afresh = || Alike {
             since: now,
             own: 0,
             shared: None,
@@ -211,9 +211,9 @@ impl Lately {
                 return None;
             }
         }
-        let alike = self.0.entry(kind).or_insert_with(new);
+        let alike = self.0.entry(kind).or_insert_with(afresh);
         if over(alike) {
-            *alike = new();
+            *alike = afresh();
         }
         Some(alike)
     }
@@ -747,7 +747,7 @@ mod tests {
         hatchling_sys::flock_exclusive(&held).unwrap();
         std::thread::scope(|scope| {
             let reading = scope.spawn(|| read_log(&dir.0).unwrap().0.len());
-            std::thread::sleep(std::time::Duration::from_millis(200));
+            std::thread::sleep(Duration::from_millis(200));
             assert!(!reading.is_finished(), "it waits while the log is held");
             drop(held);
             assert_eq!(reading.join().unwrap(), 1);
@@ -1035,7 +1035,7 @@ mod tests {
     #[test]
     fn a_line_still_counting_is_among_the_last() {
         let dir = scratch("access-recent");
-        let mut config = crate::api_auth::tests::owner_config(None);
+        let mut config = owner_config(None);
         config.vault.root.clone_from(&dir.0);
         let lately = Mutex::new(Lately::default());
         let write = |cell: &str, at| {

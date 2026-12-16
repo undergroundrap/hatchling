@@ -5531,7 +5531,7 @@ mod run_record_tests {
         };
         let mut left = Vec::new();
         with_session((&config, &key, &hub), run, &hit, |agent| {
-            for (request, _) in super::gate_scope_tests::every_op_while_paused() {
+            for (request, _) in gate_scope_tests::every_op_while_paused() {
                 let tool = crate::run_trail::tool_of(&request);
                 write_frame(agent, &serde_json::to_vec(&request).unwrap()).unwrap();
                 let _ = read_frame(agent).unwrap();

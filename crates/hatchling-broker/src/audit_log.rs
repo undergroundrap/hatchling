@@ -57,8 +57,9 @@ pub fn append_at(log: &Path, line: &str) -> io::Result<u64> {
 }
 
 /// Writes `line` over the line `was`, as long, which begins at `at` in the
-/// log at `log`. Whether it was there to write over: not once the log has
-/// moved to its older copy, or is gone, and then nothing is written.
+/// log at `log`.
+///
+/// Whether it was there to write over: not once the log has moved to its older copy, or is gone, and then nothing is written.
 ///
 /// # Errors
 ///
@@ -281,7 +282,11 @@ mod tests {
         let said = AtomicBool::new(false);
         let logged: Vec<String> = ["one", "two", "three"]
             .into_iter()
-            .map(|line| crate::test_log::captured(|| append_within(&log, line, 6, &said).unwrap()))
+            .map(|line| {
+                crate::test_log::captured(|| {
+                    append_within(&log, line, 6, &said).unwrap();
+                })
+            })
             .collect();
         assert_eq!(read(&log), "one\ntwo\nthree\n");
         let saying: Vec<bool> = logged

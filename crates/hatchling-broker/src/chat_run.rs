@@ -2624,7 +2624,7 @@ mod tests {
         let expected = RunRequest {
             task: String::from("Keep going."),
             due: continued.due,
-            history: vec![hatchling_core::conversation::ChatExchange {
+            history: vec![ChatExchange {
                 user: String::from("make it"),
                 assistant: String::from("I got as far as the first file."),
             }],

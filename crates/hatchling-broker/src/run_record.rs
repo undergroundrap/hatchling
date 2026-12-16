@@ -1010,7 +1010,7 @@ mod tests {
         };
         let plain = ["curl", "-H", "key: sk'123"];
         let quoted = ["echo", "sk'123"];
-        let late = "x".repeat(hatchling_core::run_record::MAX_TEXT_BYTES);
+        let late = "x".repeat(MAX_TEXT_BYTES);
         let cut = ["echo", late.as_str(), "sk'123"];
         for (n, argv) in [&plain[..], &quoted[..], &cut[..], &["make"][..]]
             .into_iter()

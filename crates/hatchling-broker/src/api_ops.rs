@@ -4794,14 +4794,14 @@ mod tests {
         let cell = format!("stop-holds-{}", std::process::id());
         let mut later = hatchling_scheduler::validate(
             String::from("sch-later"),
-            hatchling_core::ScheduleSpec::Cron {
+            ScheduleSpec::Cron {
                 expr: String::from("0 * * * *"),
                 tz: String::from("UTC"),
             },
             String::from("check again"),
             vec![local_send()],
             String::from("local"),
-            &std::collections::BTreeSet::from([local_send()]),
+            &BTreeSet::from([local_send()]),
             Timestamp::now(),
         )
         .unwrap();

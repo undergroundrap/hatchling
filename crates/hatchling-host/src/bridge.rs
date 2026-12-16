@@ -19,9 +19,10 @@ use crate::websocket::{self, Frame};
 use crate::{By, Error};
 
 /// Carries `browser`'s messages to a new connection to `ui_socket`, and
-/// its answers back, until either side ends. Each message the browser is
-/// sent has `write` to be read in: past it the browser is let go, so one
-/// that stops reading can't hold the connection.
+/// its answers back, until either side ends.
+///
+/// Each message the browser is sent has `write` to be read in: past it the
+/// browser is let go, so one that stops reading can't hold the connection.
 ///
 /// # Errors
 ///
