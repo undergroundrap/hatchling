@@ -1755,7 +1755,7 @@ mod tests {
         let (ours, theirs) = UnixStream::pair().unwrap();
         let asked = Arc::new(StdMutex::new(Vec::new()));
         let log = Arc::clone(&asked);
-        std::thread::spawn(move || {
+        let answer = move |theirs: UnixStream| {
             while let Ok(Some(frame)) = read_frame_or_eof(&theirs) {
                 let request: serde_json::Value = serde_json::from_slice(&frame).unwrap();
                 let purpose = request
@@ -1774,7 +1774,8 @@ mod tests {
                     write_frame(&theirs, value).unwrap();
                 }
             }
-        });
+        };
+        std::thread::spawn(move || crate::own_processes::serve_each(&theirs, answer));
         (Keeper::over(ours).unwrap(), asked)
     }
 
