@@ -682,7 +682,7 @@ An agent that remembers the conversation can be steered into remembering somethi
 
 - **Only what the owner said and was shown.** The broker keeps an exchange after its answer reached the owner as written. A failed run's sentence, or an answer the output gate blocked or replaced, is never kept.
 - **A cell can't write it.** No request a cell sends reaches it. What a cell writes to memory comes back as recalled memory, labeled as data, never as a turn. New conversation, the owner's alone, clears it.
-- **With the broker's records of its last runs.** What each run that stopped before it was done did outside itself is kept with it, sealed, for the next run (WO-053): the broker's own account, with every string checked against the vault. Once one held a secret, or what's kept can't be read, the conversation carries none.
+- **With the broker's records of its last runs.** What each run that stopped before it was done did outside itself is kept with it, sealed, for the next run (WO-053): the broker's own account, with every string checked against the vault. What the run's subagents did is in it too, as it happened, marked as theirs. Once one held a secret, or what's kept can't be read, the conversation carries none.
 - **Given as typed data, bounded.** Each chat run is given it at launch in its environment, measured as sent: the last exchanges, and past them what the owner said, word for word. Nothing is summarized, because a summary would be written by a model in a cell that reads pages. The agent refuses it past the bounds, malformed, or for a run that isn't a chat turn.
 - **Sealed when kept.** With `HATCHLING_CONVERSATION_DIR`, it's sealed by the vault under a key of its own. One that can't be read is removed, and a new conversation starts.
 

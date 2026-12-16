@@ -303,6 +303,9 @@ fn cut(text: &mut String, max: usize) {
 pub struct Entry {
     /// When, in seconds since the Unix epoch.
     pub at: i64,
+    /// Whether one of the run's subagents did it, not the run itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub subagent: bool,
     /// What.
     pub effect: Effect,
 }
@@ -349,8 +352,19 @@ impl RunRecord {
     /// Notes `effect` at `at`, cut to its bounds: kept while the record has
     /// room, counted in [`Self::more`] once it hasn't.
     pub fn note(&mut self, at: i64, effect: Effect) {
+        self.keep(at, false, effect);
+    }
+
+    /// As [`Self::note`], for an effect one of the run's subagents had.
+    pub fn note_subagents(&mut self, at: i64, effect: Effect) {
+        self.keep(at, true, effect);
+    }
+
+    /// Keeps `effect`, or counts it: see [`Self::note`].
+    fn keep(&mut self, at: i64, subagent: bool, effect: Effect) {
         let entry = Entry {
             at,
+            subagent,
             effect: effect.bounded(),
         };
         let fits = self.entries.len() < MAX_ENTRIES
@@ -737,10 +751,12 @@ mod tests {
             [
                 Entry {
                     at: 1,
+                    subagent: false,
                     effect: sent("hello")
                 },
                 Entry {
                     at: 2,
+                    subagent: false,
                     effect: wrote("notes/a.md")
                 },
             ]
@@ -752,6 +768,38 @@ mod tests {
         let mut counted = RunRecord::new("run-abc");
         counted.more.insert(String::from("refused"), 1);
         assert!(!counted.is_empty());
+    }
+
+    /// A subagent's effect is kept beside the run's own, in the order they
+    /// happened and within the same bounds, marked as the subagent's. The
+    /// run's own say nothing new, so a record kept before is read as it was.
+    #[test]
+    fn a_subagents_effect_is_marked() {
+        let mut record = RunRecord::new("run-abc");
+        record.note(1, wrote("a.md"));
+        record.note_subagents(2, sent(&"x".repeat(MAX_TEXT_BYTES + 1)));
+        record.note(3, wrote("b.md"));
+        assert_eq!(
+            record
+                .entries
+                .iter()
+                .map(|entry| (entry.at, entry.subagent))
+                .collect::<Vec<_>>(),
+            [(1, false), (2, true), (3, false)]
+        );
+        assert_eq!(
+            record.entries.get(1).map(|entry| entry.effect.clone()),
+            Some(sent(&"x".repeat(MAX_TEXT_BYTES)))
+        );
+        let json = serde_json::to_string(&record).unwrap();
+        assert_eq!(json.matches("\"subagent\":true").count(), 1, "{json}");
+        assert_eq!(json.matches("subagent").count(), 1, "{json}");
+        assert_eq!(serde_json::from_str::<RunRecord>(&json).unwrap(), record);
+        while record.entries.len() < MAX_ENTRIES {
+            record.note(4, wrote("c.md"));
+        }
+        record.note_subagents(5, wrote("past.md"));
+        assert_eq!(record.more.get("room_wrote"), Some(&1));
     }
 
     #[test]
@@ -838,6 +886,7 @@ mod tests {
         let text = "x".repeat(MAX_TEXT_BYTES);
         let one = entry_bytes(&Entry {
             at: 0,
+            subagent: false,
             effect: sent(&text),
         });
         let fit = MAX_RECORD_BYTES / one;
@@ -853,6 +902,7 @@ mod tests {
         // One that still fits is kept after one that didn't.
         let small = Entry {
             at: 0,
+            subagent: false,
             effect: Effect::Refused {
                 tool: ToolUse::Vault,
             },
@@ -1043,6 +1093,7 @@ mod tests {
         assert_eq!(uncut, record, "a record within the bytes is left as it is");
         let first = entry_bytes(&Entry {
             at: 0,
+            subagent: false,
             effect: sent("one"),
         });
         record.cut_to(first);

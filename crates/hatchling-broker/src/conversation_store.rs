@@ -380,6 +380,17 @@ impl<'k> ConversationStore<'k> {
         })
     }
 
+    /// The store at `root`, opened with `keys`, for a run's note alone: it
+    /// sets nothing aside.
+    #[must_use]
+    pub const fn at(root: &'k Path, keys: &'k dyn OpensStores) -> Self {
+        Self {
+            root,
+            keys,
+            aside: false,
+        }
+    }
+
     fn vault(&self) -> Result<SealedVault<'_>, String> {
         SealedVault::open_in(self.root, self.keys, Store::CONVERSATION)
             .map_err(|error| format!("the conversation can't be opened: {error}"))

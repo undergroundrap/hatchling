@@ -1063,7 +1063,17 @@ fn serve_session(
     );
     // What the run did outside itself, as the broker serves it (WO-053):
     // held for the chat once the session ends, however it ends.
-    let mut journal = crate::run_record::Journal::new(cell_id.as_str());
+    // A subagent's session shares its parent's, so that what it did is in
+    // its parent's record.
+    let subagent = config.scheduler.subagent_depth > 0;
+    let journal = hit.journal(|| {
+        let root = &config.scheduler.conversation;
+        // The chat's run keeps a note as it goes (WO-044): a note left when
+        // the broker starts again is of a run that never finished.
+        let noted =
+            run_cell.is_some() && crate::room_ops::attended(config) && !root.as_os_str().is_empty();
+        crate::run_record::Shared::new(cell_id.as_str(), noted.then(|| root.clone()))
+    });
     // Whether a string the run's record keeps holds a secret, checked
     // against the vault: none known is treated as holding one.
     let holds = |text: &str| {
@@ -1077,13 +1087,12 @@ fn serve_session(
         )
         .ok()
     };
-    // The chat's run keeps a note as it goes (WO-044): a note left when
-    // the broker starts again is of a run that never finished. A chat
-    // run's session is known as one before it starts.
-    let mut noting = (run_cell.is_some() && crate::room_ops::attended(config))
-        .then(|| crate::conversation_store::ConversationStore::of(config, key))
-        .flatten()
-        .map(|store| crate::in_flight::Noting::new(store, cell_id.as_str()));
+    let mut noting = journal.noted_in().map(|root| {
+        crate::in_flight::Noting::new(
+            crate::conversation_store::ConversationStore::at(root, key),
+            journal.run(),
+        )
+    });
 
     // The session's children live in the session's own scope:
     // when the session ends, however it ends, they are killed and the
@@ -1124,8 +1133,9 @@ fn serve_session(
             {
                 crate::conversation_taint::read(cell_id.as_str(), tool);
             }
-            // A command is noted before it's started.
-            if let Some(noting) = &mut noting {
+            // A command is noted before it's started. A subagent starts
+            // none: it has no computer.
+            if let Some(noting) = noting.as_mut().filter(|_| !subagent) {
                 noting.starting(&asked, holds);
             }
             let response = match request {
@@ -1344,15 +1354,17 @@ fn serve_session(
             crate::conversation_taint::listed(cell_id.as_str(), &response);
             trail.told(&response);
             trail.note(used, &response);
-            journal.note(
-                asked,
-                used,
-                &response,
-                hatchling_scheduler::Timestamp::now().as_second(),
-            );
-            if let Some(noting) = &mut noting {
-                noting.noted(&journal, holds);
-            }
+            let at = hatchling_scheduler::Timestamp::now().as_second();
+            journal.with(|journal| {
+                if subagent {
+                    journal.note_subagents(asked, used, &response, at);
+                } else {
+                    journal.note(asked, used, &response, at);
+                }
+                if let Some(noting) = &mut noting {
+                    noting.noted(journal, holds);
+                }
+            });
             let payload = encode_reply(&response, MAX_FRAME_BYTES)?;
             write_frame(stream, &payload).map_err(session_error)?;
             // This op's hit, or a Stop as it ran: it's answered, and it's
@@ -1370,9 +1382,11 @@ fn serve_session(
     );
     // A run's record, for the chat to keep with the exchange it answered:
     // checked against the vault first, and a string that can't be checked
-    // is withheld.
-    if run_cell.is_some() && crate::library::is_reply(cell_id.as_str()) {
-        crate::run_record::publish(journal.finish(trail.spend()), holds);
+    // is withheld. A subagent's is in its parent's, with what it spent.
+    if subagent {
+        journal.with(|journal| journal.subagent_spent(trail.spend()));
+    } else if run_cell.is_some() && crate::library::is_reply(cell_id.as_str()) {
+        crate::run_record::publish(journal.with(|journal| journal.finish(trail.spend())), holds);
     }
     if let Some(to) = hit.seen() {
         stopped(stream, cell_id, hub, to);
@@ -5383,6 +5397,138 @@ mod run_record_tests {
             ]
         );
         assert_eq!(crate::run_record::take(run), None, "taken once");
+    }
+
+    /// Serves a run's session as the broker serves one, `cell`'s, in the
+    /// tree `hit` ends, until `driven` is done with its agent's end.
+    fn with_session(
+        (config, key, hub): (&Config, &MasterKey, &LocalHub),
+        cell: &str,
+        hit: &HeldHit,
+        driven: impl FnOnce(&UnixStream),
+    ) {
+        let (agent, broker) = UnixStream::pair().unwrap();
+        agent
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let creds = peer_credentials(&broker).unwrap();
+        let cell_id: CellId = cell.parse().unwrap();
+        let skills = Skills::default();
+        std::thread::scope(|scope| {
+            let served = scope.spawn(|| {
+                serve_session(
+                    &broker,
+                    config,
+                    key,
+                    &skills,
+                    &cell_id,
+                    true,
+                    creds,
+                    Some(hub),
+                    None,
+                    hit,
+                    None,
+                    SkillReach::WithHarnesses,
+                )
+            });
+            driven(&agent);
+            drop(agent);
+            served.join().unwrap().unwrap();
+        });
+    }
+
+    /// What a subagent does is in its parent's record, and in the note of
+    /// the run in flight, as it happens and marked as the subagent's: while
+    /// the parent only waits, and before the subagent ends. It leaves no
+    /// record of its own (WO-053).
+    #[test]
+    fn a_subagents_effects_are_in_its_parents_record() {
+        let dir = crate::api_auth::tests::scratch("subagent-record");
+        let mut parent = crate::api_auth::tests::owner_config(None);
+        parent.vault.root = dir.0.join("vault");
+        parent.web.credentials = dir.0.join("sign-ins");
+        parent.scheduler.conversation = dir.0.join("conversation");
+        parent.web.attended = true;
+        parent.scheduler.followup = Some(crate::FollowupScope {
+            root: dir.0.join("schedules"),
+            run: String::from("run-more"),
+            grants: Vec::new(),
+            channel: String::from("local"),
+            depth: 0,
+            ask: String::new(),
+        });
+        let mut child = parent.clone();
+        child.web.attended = false;
+        child.scheduler = crate::SchedulerConfig {
+            subagent_depth: 1,
+            ..crate::SchedulerConfig::disabled()
+        };
+        let key = MasterKey::generate().unwrap();
+        let hub = LocalHub::new(OutputGate::disabled());
+        let _ = hub.attach(Box::new(|_: &Cleared| Ok(())));
+        let (run, helper) = (
+            "run-0000000000000000000000d1",
+            "run-0000000000000000000000d2",
+        );
+        let refused = Effect::Refused {
+            tool: ToolUse::MessageSend,
+        };
+        let sent = Effect::MessageSent {
+            channel: String::from("local"),
+            outcome: Sent::Sent,
+            text: Some(String::from("the helper's answer")),
+        };
+        let kept = |record: hatchling_core::run_record::RunRecord| {
+            record
+                .entries
+                .into_iter()
+                .map(|entry| (entry.subagent, entry.effect))
+                .collect::<Vec<_>>()
+        };
+        let noted = || {
+            crate::conversation_store::ConversationStore::of(&parent, &key)
+                .unwrap()
+                .in_flight()
+                .unwrap()
+                .map(|note| (note.run, kept(note.record)))
+        };
+        let hit = HeldHit::default();
+        with_session((&parent, &key, &hub), run, &hit, |agent| {
+            assert_eq!(ask(agent, send("unasked")), ChannelResult::Denied);
+            with_session((&child, &key, &hub), helper, &hit, |agent| {
+                let _ = hub.inject(Message {
+                    sender: SenderId(String::from("someone")),
+                    channel: ChannelId::local(),
+                    text: String::from("said"),
+                });
+                assert!(matches!(
+                    ask(agent, receive()),
+                    ChannelResult::Message { .. }
+                ));
+                assert_eq!(ask(agent, send("the helper's answer")), ChannelResult::Sent);
+                assert_eq!(
+                    noted(),
+                    Some((
+                        run.to_owned(),
+                        vec![(false, refused.clone()), (true, sent.clone())]
+                    )),
+                    "noted as it happened"
+                );
+                assert_eq!(ask(agent, send("unasked")), ChannelResult::Denied);
+            });
+            assert_eq!(crate::run_record::take(helper), None, "none of its own");
+            assert_eq!(ask(agent, send("unasked")), ChannelResult::Denied);
+        });
+        let record = crate::run_record::take(run).expect("the run left its record");
+        assert_eq!(
+            kept(record),
+            [
+                (false, refused.clone()),
+                (true, sent),
+                (true, refused.clone()),
+                (false, refused)
+            ]
+        );
     }
 
     /// A session that isn't a known run's, or whose cell isn't named as a

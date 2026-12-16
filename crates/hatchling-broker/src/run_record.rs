@@ -10,9 +10,13 @@
 //! its tool. A record is checked against the vault before it's held: a
 //! string that holds a secret is kept as withheld, and one that can't be
 //! checked is withheld too ([`publish`]).
+//!
+//! A run and its subagents keep one journal ([`Shared`]): what a subagent
+//! does is in its parent's record as it happens, marked as the subagent's.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::{Mutex, PoisonError};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use hatchling_core::messages::{
     ChannelOp, ChannelResult, RoomOp, RoomResult, SessionRequest, SessionResponse,
@@ -277,6 +281,8 @@ pub struct Journal {
     record: RunRecord,
     /// Each kept command's words as asked, by its name.
     words: BTreeMap<String, Vec<String>>,
+    /// What its subagents spent, once each ends.
+    subagents: Spend,
 }
 
 /// A run's record as its session ended, with what checking it needs.
@@ -307,7 +313,28 @@ impl Journal {
         Self {
             record: RunRecord::new(run),
             words: BTreeMap::new(),
+            subagents: Spend::default(),
         }
+    }
+
+    /// Notes what one of the run's subagents did, as [`Self::note`] does
+    /// what the run did: marked as the subagent's. A subagent has no
+    /// computer, so no command of its is noted or settled.
+    pub fn note_subagents(
+        &mut self,
+        asked: Asked,
+        tool: Option<ToolUse>,
+        response: &SessionResponse,
+        at: i64,
+    ) {
+        for effect in effects(asked, tool, response) {
+            self.record.note_subagents(at, effect);
+        }
+    }
+
+    /// Adds what a subagent that ended spent.
+    pub const fn subagent_spent(&mut self, spend: Spend) {
+        self.subagents = sum(self.subagents, spend);
     }
 
     /// Notes what a request, `asked` of it and used as `tool`, did once
@@ -354,14 +381,66 @@ impl Journal {
         }
     }
 
-    /// The record, with what the run spent.
+    /// The record, with what the run spent: `spend`, its own, and its
+    /// subagents'.
     #[must_use]
-    pub fn finish(mut self, spend: Spend) -> Finished {
-        self.record.spend = spend;
-        Finished {
-            record: self.record,
-            words: self.words,
+    pub fn finish(&self, spend: Spend) -> Finished {
+        let mut finished = self.so_far();
+        finished.record.spend = sum(spend, self.subagents);
+        finished
+    }
+}
+
+/// `one` and `other` together.
+const fn sum(one: Spend, other: Spend) -> Spend {
+    Spend {
+        model_calls: one.model_calls.saturating_add(other.model_calls),
+        input_tokens: one.input_tokens.saturating_add(other.input_tokens),
+        output_tokens: one.output_tokens.saturating_add(other.output_tokens),
+    }
+}
+
+/// A run's journal, as its session and its subagents' share it.
+///
+/// Each notes what it did as it's served, so the run's record is whole
+/// while a subagent still works, and however either ends.
+#[derive(Debug, Clone)]
+pub struct Shared {
+    run: Arc<str>,
+    /// Where the conversation is kept whose note of the run in flight
+    /// follows this journal, for a chat's run ([`crate::in_flight`]).
+    noted_in: Option<Arc<Path>>,
+    journal: Arc<Mutex<Journal>>,
+}
+
+impl Shared {
+    /// The journal of the run `run`, its note kept in the conversation at
+    /// `noted_in`, if it keeps one.
+    #[must_use]
+    pub fn new(run: &str, noted_in: Option<PathBuf>) -> Self {
+        Self {
+            run: Arc::from(run),
+            noted_in: noted_in.map(Arc::from),
+            journal: Arc::new(Mutex::new(Journal::new(run))),
         }
+    }
+
+    /// The run's token.
+    #[must_use]
+    pub fn run(&self) -> &str {
+        &self.run
+    }
+
+    /// Where the run's note is kept, if it keeps one.
+    #[must_use]
+    pub fn noted_in(&self) -> Option<&Path> {
+        self.noted_in.as_deref()
+    }
+
+    /// What `with` gives of the journal, held meanwhile: what one session
+    /// writes from it is never older than what another wrote before.
+    pub fn with<T>(&self, with: impl FnOnce(&mut Journal) -> T) -> T {
+        with(&mut self.journal.lock().unwrap_or_else(PoisonError::into_inner))
     }
 }
 
@@ -897,6 +976,42 @@ mod tests {
         let record = Journal::new(RUN).finish(spend).record;
         assert_eq!((record.run.as_str(), record.spend), (RUN, spend));
         assert!(record.is_empty());
+    }
+
+    /// A journal its tree shares is one journal: what any of them notes is
+    /// in it, and what a subagent spent is added to what its parent did.
+    #[test]
+    fn a_shared_journal_holds_its_subagents_effects_and_spend() {
+        let shared = Shared::new(RUN, Some(PathBuf::from("/kept")));
+        let subagents = shared.clone();
+        assert_eq!(
+            (subagents.run(), subagents.noted_in()),
+            (RUN, Some(Path::new("/kept")))
+        );
+        assert_eq!(Shared::new(RUN, None).noted_in(), None);
+        let spend = |by: u32| Spend {
+            model_calls: by,
+            input_tokens: u64::from(by) * 10,
+            output_tokens: u64::from(by) * 100,
+        };
+        let denied = SessionResponse::Channel(ChannelResult::Denied);
+        let tool = Some(ToolUse::MessageSend);
+        subagents.with(|journal| {
+            journal.note_subagents(Asked::Other, tool, &denied, 5);
+            journal.subagent_spent(spend(2));
+            journal.subagent_spent(spend(3));
+        });
+        shared.with(|journal| journal.note(Asked::Other, tool, &denied, 6));
+        let record = shared.with(|journal| journal.finish(spend(1))).record;
+        assert_eq!(record.spend, spend(6));
+        assert_eq!(
+            record
+                .entries
+                .iter()
+                .map(|entry| (entry.at, entry.subagent))
+                .collect::<Vec<_>>(),
+            [(5, true), (6, false)]
+        );
     }
 
     fn record(run: &str, names: &[&str]) -> RunRecord {

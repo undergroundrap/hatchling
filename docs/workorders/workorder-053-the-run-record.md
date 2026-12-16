@@ -116,7 +116,7 @@ The record is new information given to a run, and new content kept at rest. Both
 - [ ] *Moved to [#1250](https://github.com/undergroundrap/hatchling/issues/1250):* Continue on its own is off by default, never runs more than the owner's N (at most 5), shows each in the chat, and stops at Stop. Tests cover each, and a run with nobody there never continues.
 - [ ] What it did, under an answer, counts what the journal holds and no more. A test has a model claim 30 files and write 29, and reads the line.
 - [ ] *Moved to [#784](https://github.com/undergroundrap/hatchling/issues/784):* The plan is bounded, gate-scanned, shown to the owner and given to a continuation under its own header, in the agent's role. Tests cover each.
-- [ ] A subagent's effects are in its parent's record, marked as the child's. A test spawns one that writes a file.
+- [ ] A subagent's effects are in its parent's record, marked as the child's. A test spawns one that sends a message: a subagent has no computer (WO-044), so it can't write a file.
 - [ ] A record keeps its run's last tool result, bounded and fenced, and a continuation is given it in the agent's role. A test stops a run after a failing command and reads what the continuation was given.
 - [ ] A record names each Room job still running and each approval still unanswered when its run ended, and a continuation is told of them. Tests leave one of each. **The Room's part is done** in [WO-044](workorder-044-the-rooms-work-outlives-a-restart.md)'s slice 1a: each command, with how it came out or that it was still running. Approvals still unanswered aren't yet.
 - [ ] The continuation's task tells it to check the record against its computer. A test reads the task.

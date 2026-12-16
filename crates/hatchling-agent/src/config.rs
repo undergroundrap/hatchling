@@ -951,6 +951,7 @@ mod tests {
         while big.bytes() <= least {
             big.entries.push(hatchling_core::run_record::Entry {
                 at: 0,
+                subagent: false,
                 effect: Effect::LibraryItem {
                     name: "x".repeat(200),
                     bytes: 1,
@@ -962,6 +963,7 @@ mod tests {
         let mut exact = RunRecord::new("run-exact");
         let entry = |name: String| hatchling_core::run_record::Entry {
             at: 0,
+            subagent: false,
             effect: Effect::LibraryItem { name, bytes: 1 },
         };
         while exact.bytes() + exact_size(&entry(String::from("x"))) < least {

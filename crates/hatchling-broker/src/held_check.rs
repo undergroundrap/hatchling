@@ -66,6 +66,7 @@ use crate::Config;
 use crate::browser_credentials::Credentials;
 use crate::harness::MAX_WORK_BYTES;
 use crate::keeper::{Keeper, RELEASED_RECORD};
+use crate::run_record::Shared;
 use crate::vault_access::{Caller, Outcome, record_check};
 
 /// The shortest value looked for inside a text. A shorter one matches only
@@ -161,6 +162,8 @@ struct Tree {
     paused: bool,
     /// The tree's cells, while their runs last and until a hit.
     cells: Vec<Held>,
+    /// The journal of the tree's run, once its session starts (WO-053).
+    journal: Option<Shared>,
 }
 
 /// Kills `cell`, if its run still has it.
@@ -238,6 +241,13 @@ impl HeldHit {
     pub fn over(&self) -> bool {
         let tree = self.tree();
         tree.to.is_some() || tree.owner || tree.paused
+    }
+
+    /// The journal of the tree's run, which its subagents' sessions share
+    /// (WO-053): `start`ed by the first session to ask, the run's own, since
+    /// only that session can start a subagent.
+    pub(crate) fn journal(&self, start: impl FnOnce() -> Shared) -> Shared {
+        self.tree().journal.get_or_insert_with(start).clone()
     }
 
     /// Holds `cell`, a cell of this tree, for a hit to kill: at once if
