@@ -757,7 +757,9 @@ mod tests {
     fn further_messages_given_are_noted() {
         let (config, _scratch, key) = store_in("given");
         let store = ConversationStore::of(&config, &key).unwrap();
-        store.begin_in_flight(&Note::new(RUN, "q", 5)).unwrap();
+        store
+            .begin_in_flight(&Note::new(RUN, "q", 5), || false)
+            .unwrap();
         let mut noting = Noting::new(ConversationStore::of(&config, &key).unwrap(), RUN);
         noting.given(&[]);
         assert!(store.in_flight().unwrap().unwrap().given.is_empty());

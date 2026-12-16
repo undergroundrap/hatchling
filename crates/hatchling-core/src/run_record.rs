@@ -570,6 +570,18 @@ impl RunRecord {
         }
     }
 
+    /// The string numbered `text` of the entry numbered `entry`, as
+    /// [`Effect::texts`] orders them, withheld, if it's kept.
+    pub fn withhold_text(&mut self, entry: usize, text: usize) {
+        let kept = self
+            .entries
+            .get_mut(entry)
+            .and_then(|entry| entry.effect.strings().into_iter().nth(text));
+        if let Some((kept, _)) = kept {
+            WITHHELD.clone_into(kept);
+        }
+    }
+
     /// The bytes its entries take, as JSON.
     #[must_use]
     pub fn bytes(&self) -> usize {
@@ -668,6 +680,22 @@ mod tests {
                 None
             }
         })
+    }
+
+    /// One string of one entry is withheld by its place, and nothing else
+    /// is. A place the record doesn't hold changes nothing.
+    #[test]
+    fn one_string_is_withheld_by_its_place() {
+        let mut record = RunRecord::new("run-1");
+        record.note(1, wrote("a.txt"));
+        record.note(2, sent("hello"));
+        record.withhold_text(0, 1);
+        record.withhold_text(2, 0);
+        assert!(!record.withheld());
+        record.withhold_text(1, 1);
+        assert_eq!(record.texts(), format!("a.txt\nlocal\n{WITHHELD}"));
+        record.withhold_text(0, 0);
+        assert_eq!(record.texts(), format!("{WITHHELD}\nlocal\n{WITHHELD}"));
     }
 
     /// A command is noted once, as it's started, and then settled in
