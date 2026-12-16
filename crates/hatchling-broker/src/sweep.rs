@@ -169,6 +169,13 @@ impl Leftover {
     }
 }
 
+/// What to log when `root` couldn't be listed: nothing when it isn't there,
+/// which leaves nothing to sweep.
+fn unread(root: &Path, error: &std::io::Error) -> Option<String> {
+    (error.kind() != std::io::ErrorKind::NotFound)
+        .then(|| format!("can't look for leftovers in {}: {error}", root.display()))
+}
+
 /// Every entry of `root` that `disposable` names, a directory itself
 /// owned by this user. No root has none, nor one that can't be read, which
 /// is logged.
@@ -176,8 +183,8 @@ fn entries(root: &Path, disposable: impl Fn(&str) -> bool) -> Vec<Leftover> {
     let read = match std::fs::read_dir(root) {
         Ok(read) => read,
         Err(error) => {
-            if error.kind() != std::io::ErrorKind::NotFound {
-                tracing::warn!(root = %root.display(), %error, "can't look for leftovers");
+            if let Some(why) = unread(root, &error) {
+                tracing::warn!("{why}");
             }
             return Vec::new();
         }
@@ -402,22 +409,30 @@ pub fn sweep_at_start(config: &Config, redaction: Option<&RedactionConfig>) -> V
     start_in(config, redaction, &std::env::temp_dir())
 }
 
+/// What to log of `count` harness directories of root's, from a broker that
+/// stayed root: as `root`, this one is about to become a user that can't
+/// remove them.
+fn left_to_root(count: usize, root: bool) -> Option<String> {
+    (root && count > 0).then(|| {
+        format!(
+            "left {count} of root's harness directories: stop the broker and run \
+             `hatchling-broker clean` as root"
+        )
+    })
+}
+
 /// [`sweep_at_start`], with staging directories in `staging_root`.
 fn start_in(
     config: &Config,
     redaction: Option<&RedactionConfig>,
     staging_root: &Path,
 ) -> Vec<String> {
-    let mut found = leftovers(staging_root, run_root(config).as_deref());
-    let all = found.len();
-    found.retain(|leftover| !leftover.is_harness());
-    // Root's own, from a broker that stayed root, are out of reach of the
-    // user this one is about to become.
-    if all > found.len() && matches!(crate::broker_user::broker_user(), Ok(Some(_))) {
-        tracing::warn!(
-            count = all - found.len(),
-            "left root's harness directories: stop the broker and run `hatchling-broker clean` as root"
-        );
+    let (harnesses, found): (Vec<_>, Vec<_>) = leftovers(staging_root, run_root(config).as_deref())
+        .into_iter()
+        .partition(Leftover::is_harness);
+    let root = matches!(crate::broker_user::broker_user(), Ok(Some(_)));
+    if let Some(why) = left_to_root(harnesses.len(), root) {
+        tracing::warn!("{why}");
     }
     remove(&found, &kept(config, redaction))
 }
@@ -618,6 +633,23 @@ mod tests {
             .map(|leftover| leftover.name)
             .collect();
         assert_eq!(names, [OsString::from("b-dir")]);
+    }
+
+    #[test]
+    fn the_log_says_what_a_sweep_could_not_reach() {
+        let root = Path::new("/somewhere");
+        let absent = std::io::Error::from(std::io::ErrorKind::NotFound);
+        assert_eq!(unread(root, &absent), None);
+        let shut = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        let why = unread(root, &shut).unwrap();
+        assert!(why.contains("leftovers in /somewhere: "), "{why}");
+        // Root's harness directories: named only where there are some, and
+        // only by a broker that is about to stop being root.
+        assert_eq!(left_to_root(0, true), None);
+        assert_eq!(left_to_root(2, false), None);
+        let left = left_to_root(2, true).unwrap();
+        assert!(left.contains("left 2 of root's"), "{left}");
+        assert!(left.contains("`hatchling-broker clean` as root"), "{left}");
     }
 
     #[test]
