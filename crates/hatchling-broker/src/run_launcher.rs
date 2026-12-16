@@ -793,13 +793,13 @@ pub(crate) fn stop_runs(root: &Path) -> Vec<String> {
     end_paused(runs)
 }
 
-/// Ends each of `runs` as its owner's pause does: their cells.
+/// Ends each of `runs` as its owner's pause does: the cells of those it
+/// ended. One that was done already, waiting for the next tick to take its
+/// answer, keeps it.
 fn end_paused(runs: Vec<(String, HeldHit)>) -> Vec<String> {
     runs.into_iter()
-        .map(|(cell, hit)| {
-            hit.pause();
-            cell
-        })
+        .filter(|(_, hit)| hit.pause())
+        .map(|(cell, _)| cell)
         .collect()
 }
 
@@ -811,6 +811,13 @@ pub(crate) fn pauses_of(root: &Path) -> u64 {
         .iter()
         .find(|(held, _)| held == root)
         .map_or(0, |(_, count)| *count)
+}
+
+/// Whether the owner of the store at `root` has Hatchling paused now, by
+/// their own pause and not for their being away, as far as this broker has
+/// seen since it started.
+pub(crate) fn owner_paused(root: &Path) -> bool {
+    pausable().stops(root, true)
 }
 
 /// The owner of the store at `root` lifted their pause (WO-070): runs
@@ -957,7 +964,11 @@ impl<'scope> CellLauncher<'scope, '_> {
         // What the run's end cuts its session's egress with (#657).
         let egress_cut = hatchling_egress::Cut::default();
         let session_cut = egress_cut.clone();
+        // Counted before the cell starts, so there's no moment it has one
+        // that isn't.
+        let serving = hit.serving();
         let session = self.scope.spawn(move || {
+            let _serving = serving;
             serve_run_session(
                 &handoff,
                 cell_id,
@@ -3176,6 +3187,7 @@ exec sleep 30
             "the other store's own run"
         );
         assert_eq!((pauses_of(&first), pauses_of(&second)), (0, 1));
+        assert!(owner_paused(&second) && !owner_paused(&first));
         assert!(twin.paused() && !kept.over());
         assert_eq!(
             pause_runs(&first, false),
@@ -3193,10 +3205,13 @@ exec sleep 30
         assert!(!on_first.over(), "lifted");
         assert!(on_second.paused(), "the other store's pause stays");
         resume_runs(&second);
+        pause_runs(&second, true);
+        assert!(!owner_paused(&second), "for their being away");
+        resume_runs(&second);
         pause_runs(&second, false);
         assert_eq!(
             (pauses_of(&first), pauses_of(&second)),
-            (1, 2),
+            (1, 3),
             "counted, lifted or not"
         );
         resume_runs(&second);
@@ -3265,6 +3280,91 @@ echo the answer
         assert_eq!(run.poll_end(), Some(RunEnd::OwnerStopped));
         assert!(!dir.exists());
         assert!(run.egress_cut.is_cut());
+    }
+
+    /// A run that had ended as the pause landed, and only waited to be
+    /// looked at, isn't the pause's: it isn't among those stopped, and what
+    /// it wrote is its answer (#1267).
+    #[test]
+    fn a_run_done_before_the_pause_keeps_its_answer() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = helper_dir("done-before-pause");
+        let script = dir.join("answers");
+        std::fs::write(&script, "#!/bin/sh\necho the answer\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut run = helper_run(&script, &dir, Duration::from_secs(30));
+        run.hit.hold(&run.child);
+        let root = std::env::temp_dir().join(format!("hatchling-done-root-{}", std::process::id()));
+        run.pausable = Some(Pausable::new(&root, "done-run", &run.hit, false));
+        let started = Instant::now();
+        while !run.child.has_ended().unwrap() {
+            assert!(started.elapsed() < Duration::from_secs(10), "never ended");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(pause_runs(&root, false).is_empty(), "nothing was stopped");
+        assert_eq!(run.poll(), Some(Ok(String::from("the answer"))));
+        assert_eq!(run.ending(), None);
+        resume_runs(&root);
+    }
+
+    /// A launched run counts its session from before its cell starts until
+    /// the session is over: with the cell gone, a pause still ends the run
+    /// while its session is being served, and not once that's over (#1267).
+    #[test]
+    fn a_launched_run_is_done_only_once_its_session_is_over() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = helper_dir("session-over");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut config = config();
+        config.agent_uid = PeerUid::from_kernel(
+            hatchling_isolation::platform()
+                .identity(None, 1)
+                .unwrap()
+                .principal,
+        );
+        let key = MasterKey::generate().unwrap();
+        // What the helper leaves behind holds the session's channel open,
+        // or nothing does.
+        for (name, script, over) in [
+            (
+                "open",
+                "#!/bin/sh\nexec 3<&0\nsleep 20 <&3 >/dev/null 2>&1 &\n",
+                false,
+            ),
+            ("over", "#!/bin/sh\nexit 0\n", true),
+        ] {
+            let spawner = dir.join(format!("spawner-{name}"));
+            std::fs::write(&spawner, script).unwrap();
+            std::fs::set_permissions(&spawner, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let env = RunEnv {
+                spawner,
+                agent_bin: PathBuf::from("/bin/true"),
+                run_root: dir.clone(),
+                timeout: Duration::from_secs(30),
+                chat_timeout: Duration::from_secs(30),
+            };
+            std::thread::scope(|scope| {
+                let launcher = CellLauncher::new(scope, &config, &key, env);
+                let mut run = launcher.launch(request(Vec::new())).unwrap();
+                let started = Instant::now();
+                let ready = |run: &CellRun<'_>| {
+                    run.child.has_ended().unwrap()
+                        && (!over
+                            || run
+                                .session
+                                .as_ref()
+                                .is_some_and(ScopedJoinHandle::is_finished))
+                };
+                while !ready(&run) {
+                    assert!(started.elapsed() < Duration::from_secs(10), "{name}");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                assert_eq!(run.hit.pause(), !over, "{name}");
+                assert_eq!(run.hit.paused(), !over, "{name}");
+                let _ = run.teardown();
+            });
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A run the pause stopped holds each follow-up it asked for that

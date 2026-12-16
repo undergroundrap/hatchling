@@ -18,7 +18,9 @@
 //!    result is resolved only once it is delivered or kept: one that can
 //!    be neither stays stored, for a later tick, and holds its schedule's
 //!    next fire. Nothing is dropped. Delivery is at least once: a result
-//!    delivered whose resolution then fails is delivered again.
+//!    delivered whose resolution then fails is delivered again. While the
+//!    owner has Hatchling paused, an answer stays stored, and goes out once
+//!    they resume (#1267).
 //! 2. **Due schedules fire.** For each schedule whose `next_due` has
 //!    come:
 //!    - **Claimed before it starts.** The fire is claimed in the same
@@ -88,6 +90,9 @@ pub const MISSED_GRACE_SECS: i64 = 60;
 
 /// Why a claim settled while paused never ran (WO-070).
 pub const PAUSED_BEFORE_START: &str = "Hatchling was paused before this run started.";
+
+/// Why an answer with no place to wait was parked while paused.
+const PAUSED_BEFORE_DELIVERY: &str = "Hatchling was paused before it was delivered";
 
 /// One scheduled or hook run, as the launcher is asked to start it.
 /// Every field is the broker's: none comes from a run.
@@ -362,6 +367,12 @@ pub trait Delivery {
     /// Returns why it could not.
     fn deliver(&self, channel: &str, text: &str) -> Result<(), String>;
 
+    /// Whether the owner has Hatchling paused now, so no run's answer may go
+    /// out: they may have paused since the tick began.
+    fn paused(&self) -> bool {
+        false
+    }
+
     /// Delivers `text` on `channel`, as [`deliver`](Self::deliver) does,
     /// and says whether the person was shown `text` itself: `false` when
     /// something else reached them in its place (an output gate's
@@ -534,7 +545,9 @@ pub enum Pause {
     /// Hatchling paused itself, as the owner has been away: only the
     /// fires of schedules they marked to keep running start.
     Away,
-    /// It's on: nothing starts.
+    /// It's on: nothing starts, and no run's answer goes out. A finished
+    /// run's waits in the store for the resume, and a hook's, which has no
+    /// place to wait, is parked.
     On,
 }
 
@@ -554,7 +567,8 @@ pub struct Services<'a, S, L, D> {
     /// The channels whose messages the broker authenticates.
     pub authenticated: &'a BTreeSet<String>,
     /// The owner's pause, when it's on (WO-070): what's in flight is still
-    /// taken as it ends, and delivered.
+    /// taken as it ends, and one that failed is told of. An answer isn't
+    /// delivered until the pause is lifted ([`Pause::On`]).
     pub paused: Pause,
     /// How many times the owner has paused since the broker started
     /// (WO-070): a claim left unsettled across a pause is the pause's,
@@ -594,6 +608,12 @@ impl<R: Run> Dispatcher<R> {
         // Paused, no fire, settled claim or hook starts a run (WO-070): the
         // owner's resume moves each schedule on from then.
         if services.paused == Pause::On {
+            for source in &finished {
+                tracing::info!(
+                    ?source,
+                    "a run ended while paused: no hook on its ending starts, then or later"
+                );
+            }
             self.settle_paused(services, &mut report);
             return Ok(report);
         }
@@ -745,9 +765,7 @@ impl<R: Run> Dispatcher<R> {
                     }
                     report.held.push(id.clone());
                 }
-                if let Some(active) = self.active.remove(&id) {
-                    deliver_now(&id, &active, &outcome, services, report);
-                }
+                self.hand_over(&id, &outcome, services, report);
                 continue;
             }
             let stored = services.store.record(
@@ -764,15 +782,49 @@ impl<R: Run> Dispatcher<R> {
                 Ok(false) => {
                     // Cancelled while it ran: there is no record to keep
                     // the result in, so it is delivered or parked now.
-                    if let Some(active) = self.active.remove(&id) {
-                        deliver_now(&id, &active, &outcome, services, report);
-                    }
+                    self.hand_over(&id, &outcome, services, report);
                 }
                 Err(error) => {
                     tracing::error!(schedule = %id, %error, "a finished run's result not stored yet: kept, and tried again");
                 }
             }
         }
+    }
+
+    /// Delivers or parks `outcome`, how the run of `id` ended, when it has
+    /// no record to wait in: a hook's, or a schedule's cancelled while its
+    /// run ran. An answer that can't go out while paused is parked, and kept
+    /// in memory until it is, so one there's no room for isn't lost.
+    fn hand_over<S: Store, L, D: Delivery>(
+        &mut self,
+        id: &str,
+        outcome: &Outcome,
+        services: &Services<'_, S, L, D>,
+        report: &mut TickReport,
+    ) {
+        let Some(active) = self.active.get(id) else {
+            return;
+        };
+        if let Outcome::Output { text, .. } = outcome {
+            if answers_wait(services) {
+                let parked = Parked {
+                    schedule_id: id.to_owned(),
+                    channel: active.channel.clone(),
+                    text: text.clone(),
+                    due: active.due.as_second(),
+                    reason: String::from(PAUSED_BEFORE_DELIVERY),
+                };
+                if let Err(error) = services.store.park(&parked) {
+                    tracing::error!(schedule = %id, %error, "an answer that came while paused not parked yet: kept, and tried again");
+                    return;
+                }
+                report.parked.push(id.to_owned());
+                self.active.remove(id);
+                return;
+            }
+        }
+        deliver_now(id, active, outcome, services, report);
+        self.active.remove(id);
     }
 
     fn fire<S: Store, L: Launcher<Run = R>, D: Delivery>(
@@ -1049,7 +1101,8 @@ impl<R: Run> Dispatcher<R> {
 /// Delivers every result the store holds that is still waiting (WO-025):
 /// to its channel, when the creator still holds `channel-send` on it, or
 /// parked for the user. A result is resolved only once it is delivered or
-/// kept; one that can't be either stays where it is, for a later tick.
+/// kept; one that can't be either stays where it is, for a later tick, as
+/// an answer does while the owner has Hatchling paused.
 ///
 /// A result delivered whose resolution then fails is delivered again next
 /// tick: delivery is at least once.
@@ -1066,6 +1119,9 @@ fn deliver_stored<S: Store, L, D: Delivery>(
         else {
             continue;
         };
+        if matches!(outcome, Outcome::Output { .. }) && answers_wait(services) {
+            continue;
+        }
         let id = &schedule.id;
         let parked = |text: &str, reason: String| Parked {
             schedule_id: id.clone(),
@@ -1110,6 +1166,13 @@ fn deliver_stored<S: Store, L, D: Delivery>(
         }
     }
     Ok(())
+}
+
+/// Whether no run's answer may go out now: the owner's pause was on as the
+/// tick began, or they've paused since. Asked as each is about to go, since
+/// a tick can be long.
+fn answers_wait<S, L, D: Delivery>(services: &Services<'_, S, L, D>) -> bool {
+    services.paused == Pause::On || services.delivery.paused()
 }
 
 /// Whether `outcome` is a run the owner's pause stopped (WO-070).
@@ -1627,6 +1690,9 @@ mod tests {
         }
 
         fn park(&self, parked: &Parked) -> Result<(), String> {
+            if self.broken {
+                return Err(String::from("broken"));
+            }
             self.parked.borrow_mut().push(parked.clone());
             Ok(())
         }
@@ -1994,6 +2060,149 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    /// Paused, a finished run's answer waits in the store, and goes out on
+    /// the first tick after the resume; a pause for the owner's being away
+    /// holds none back. A failure is still told of and kept (#1267).
+    #[test]
+    fn an_answer_waits_for_the_resume_and_a_failure_does_not() {
+        let send = ScheduleGrant::ChannelSend {
+            channel: String::from("local"),
+        };
+        let (held, authenticated) = (BTreeSet::from([send]), BTreeSet::new());
+        let finished = |outcome: Outcome| {
+            let mut schedule = hourly();
+            schedule.next_due = due_at().as_second() + 3600;
+            schedule.ledger.occurrence = Some(Occurrence {
+                due: due_at().as_second(),
+                missed: false,
+                state: OccurrenceState::Finished { outcome },
+            });
+            One {
+                schedule: RefCell::new(Some(schedule)),
+                ..One::default()
+            }
+        };
+        assert!(!Plain.paused(), "a delivery path knows of no pause");
+        let tick = |store: &One, paused: Pause| {
+            let services = Services {
+                store,
+                launcher: &Asked::default(),
+                delivery: &Plain,
+                held: &held,
+                events: &[],
+                authenticated: &authenticated,
+                paused,
+                pauses: 0,
+            };
+            Dispatcher::<Running>::default()
+                .tick(due_at(), &services)
+                .unwrap()
+        };
+        let answer = || Outcome::Output {
+            text: String::from("the answer"),
+            run: None,
+        };
+        let store = finished(answer());
+        for _ in 0..2 {
+            let report = tick(&store, Pause::On);
+            assert!(report.delivered.is_empty() && report.parked.is_empty());
+        }
+        assert_eq!(
+            tick(&store, Pause::Off).delivered,
+            [String::from("sch-1")],
+            "kept for the resume"
+        );
+        assert!(store.parked.borrow().is_empty());
+        let away = tick(&finished(answer()), Pause::Away);
+        assert_eq!(away.delivered, [String::from("sch-1")]);
+        let failed = finished(Outcome::Failed {
+            reason: String::from("no"),
+            ending: Some(Ending::Paused),
+        });
+        assert_eq!(
+            tick(&failed, Pause::On).parked,
+            [String::from("sch-1")],
+            "a failure is kept at once"
+        );
+    }
+
+    /// A hook run's answer has no place to wait in: paused, it's parked
+    /// with what it says, never delivered, whether the pause was on as the
+    /// tick began or came since. While there's no room to park it, it's kept
+    /// and tried again; unpaused, it's delivered (#1267).
+    #[test]
+    fn paused_a_hook_runs_answer_is_parked_whole() {
+        /// A delivery path that says whether the owner paused since.
+        struct Since(bool);
+        impl Delivery for Since {
+            fn deliver(&self, _channel: &str, _text: &str) -> Result<(), String> {
+                Ok(())
+            }
+            fn paused(&self) -> bool {
+                self.0
+            }
+        }
+        let send = ScheduleGrant::ChannelSend {
+            channel: String::from("local"),
+        };
+        let (held, authenticated) = (BTreeSet::from([send]), BTreeSet::new());
+        let mut dispatcher = Dispatcher::<Running>::default();
+        let mut ended = |store: &One, paused: Pause, since: bool| {
+            dispatcher.active.insert(
+                String::from("hook-1"),
+                Active {
+                    run: None,
+                    channel: String::from("local"),
+                    due: due_at(),
+                    kind: Kind::Hook,
+                    ended: Some(Outcome::Output {
+                        text: String::from("the answer"),
+                        run: None,
+                    }),
+                },
+            );
+            let services = Services {
+                store,
+                launcher: &Asked::default(),
+                delivery: &Since(since),
+                held: &held,
+                events: &[],
+                authenticated: &authenticated,
+                paused,
+                pauses: 0,
+            };
+            let mut report = TickReport::default();
+            dispatcher.store_ended(&services, &mut report);
+            let kept = store
+                .parked
+                .borrow()
+                .iter()
+                .map(|kept| (kept.text.clone(), kept.reason.clone()))
+                .collect::<Vec<_>>();
+            (report, kept, dispatcher.active())
+        };
+        let kept = [(
+            String::from("the answer"),
+            String::from(PAUSED_BEFORE_DELIVERY),
+        )];
+        for (paused, since) in [(Pause::On, false), (Pause::Off, true), (Pause::Away, true)] {
+            let (report, parked, active) = ended(&One::default(), paused, since);
+            assert!(report.delivered.is_empty(), "{paused:?}");
+            assert_eq!(report.parked, [String::from("hook-1")], "{paused:?}");
+            assert_eq!((parked.as_slice(), active), (kept.as_slice(), 0));
+        }
+        let full = One {
+            broken: true,
+            ..One::default()
+        };
+        let (report, parked, active) = ended(&full, Pause::On, false);
+        assert!(report.parked.is_empty() && report.delivered.is_empty());
+        assert_eq!((parked.len(), active), (0, 1), "kept, to try again");
+        let (report, parked, active) = ended(&One::default(), Pause::Off, false);
+        assert_eq!(report.delivered, [String::from("hook-1")]);
+        assert_eq!((parked.len(), active), (0, 0));
     }
 
     /// Paused, a claim that may have landed is settled as the pause's
