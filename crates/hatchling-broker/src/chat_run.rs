@@ -2827,7 +2827,7 @@ mod tests {
         assert_eq!(given(&all, true), [two.clone(), three, cut.clone()]);
         assert_eq!(given(&all, false), all, "it came before them all");
         let pair = [one.clone(), two.clone()];
-        assert_eq!(given(&pair, false), [cut.clone(), one.clone(), two.clone()]);
+        assert_eq!(given(&pair, false), [cut.clone(), one, two]);
         assert_eq!(given(&[], false), std::slice::from_ref(&cut));
         // One that held a secret leaves nothing carried, even from a stop
         // before.
