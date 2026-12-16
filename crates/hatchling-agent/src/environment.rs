@@ -15,6 +15,7 @@ hatchling_core::declare_environment! {
     HATCHLING_MODEL_REASONING: ("optional; default provider-default", "Thinking mode: provider-default, disabled, or an effort: minimal, low, medium, high, xhigh or max; endpoint support required."),
     HATCHLING_MODEL_MAX_STEPS: ("optional; default 200 in a chat, else 10", "Maximum agent-loop steps: model turns in one run, the last of them an answer."),
     HATCHLING_MODEL_CONTEXT_WINDOW: ("optional", "Declared model context window in tokens."),
+    HATCHLING_RUN_TASK: ("required for run with no task", "Broker-supplied: the run's task. Here and not an argument, since any account on the machine can read those."),
     HATCHLING_RUN_SUBAGENT: ("optional; default 0", "Broker-supplied subagent mode, 0 or 1."),
     HATCHLING_RUN_CHAT: ("optional; default 0", "Broker-supplied: the run answers the user's chat message, 0 or 1."),
     HATCHLING_RUN_DEADLINE: ("optional", "Broker-supplied: when the broker ends the run, in Unix seconds; the run answers in its last 90 seconds."),

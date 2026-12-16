@@ -80,22 +80,24 @@ fn child_of(broker: u32, subcommand: &str) -> Option<u32> {
         .map(|process| process.pid)
 }
 
-/// Whether a cell started through `spawner` has its agent running: the
-/// cell's program, [`PROGRAM`], among what came of it.
-fn agent_runs_under(spawner: u32) -> bool {
+/// The arguments of every process that came of `spawner`, once a cell
+/// started through it has its agent running: the cell's program,
+/// [`PROGRAM`], among them.
+fn agent_runs_under(spawner: u32) -> Option<Vec<Vec<Vec<u8>>>> {
     let all = processes();
     let mut family = vec![spawner];
+    let mut args = Vec::new();
     let mut looked = 0;
     while let Some(parent) = family.get(looked).copied() {
         looked += 1;
         for process in all.iter().filter(|process| process.parent == parent) {
-            if process.args.first().map(Vec::as_slice) == Some(PROGRAM.as_bytes()) {
-                return true;
-            }
             family.push(process.pid);
+            args.push(process.args.clone());
         }
     }
-    false
+    args.iter()
+        .any(|given| given.first().map(Vec::as_slice) == Some(PROGRAM.as_bytes()))
+        .then_some(args)
 }
 
 /// Kills the process `pid`, as the kernel's OOM killer would.
@@ -210,8 +212,8 @@ fn ends_with(subcommand: &str, why: &str) -> Result<(), String> {
 }
 
 /// End to end, up to the Room itself, which takes root: a chat run in a
-/// real cell, through the real spawner, keeping its note in the sealed
-/// store, with a Room command noted as its session notes one. The spawner
+/// real cell, through the real spawner, its message in no process's
+/// arguments, keeping its note in the sealed store, with a Room command noted as its session notes one. The spawner
 /// is killed as the run works. The owner is told the run failed, and its
 /// note is left; the start then makes it a receipt: the command asked
 /// after by name is lost, and why, and Activity counts it.
@@ -271,9 +273,10 @@ fn a_run_cut_off_by_its_killed_spawner_is_a_receipt_at_the_next_start() -> Resul
         ));
         let mut step = || chat.step(|| message.take(), 0, &launcher, &delivery, Timestamp::now());
         assert_eq!(step(), Step::Started);
-        until("the run's agent", || {
-            agent_runs_under(spawner).then_some(())
-        })?;
+        let args = until("the run's agent", || agent_runs_under(spawner))?;
+        // Any account on the machine can read these, as `ps` does.
+        let shown = args.iter().flatten().any(|arg| arg.starts_with(b"hang"));
+        assert!(!shown, "the owner's message is in a process's arguments");
         assert_eq!(step(), Step::Running);
         let note = store()?.in_flight()?.ok_or("the run has no note")?;
         store()?.update_in_flight(&note.run, |noted| {

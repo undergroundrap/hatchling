@@ -98,8 +98,8 @@ pub struct CellConfig {
     /// path.
     pub skill_code: Option<PathBuf>,
     /// The scheduled run this cell executes (-2), if it is a run
-    /// cell. The agent is started as `hatchling-agent run <task>`, and
-    /// its environment gains exactly the run's own variables
+    /// cell. The agent is started as `hatchling-agent run`, and its
+    /// environment gains exactly the run's own variables, the task among them
     /// ([`ScheduledRun::env`]); nothing else about the cell changes.
     /// `None` for the broker's agent cell and for skill cells.
     #[serde(default)]
@@ -660,6 +660,9 @@ impl ScheduledRun {
             ("HATCHLING_RUN_DUE", self.due.to_string()),
             ("HATCHLING_RUN_DEPTH", self.depth.to_string()),
         ];
+        if self.seat.is_none() {
+            env.push(("HATCHLING_RUN_TASK", self.task.clone()));
+        }
         if !self.now.is_empty() {
             env.push(("HATCHLING_RUN_NOW", self.now.clone()));
         }
@@ -745,12 +748,17 @@ impl ScheduledRun {
         env
     }
 
-    /// The agent's argv: `run` and the task, or for a seat, `seat` and its
-    /// loop.
+    /// The agent's argv: `run`, or for a seat, `seat` and its loop. Never
+    /// the task, which is in [`Self::env`]: any account on the machine can
+    /// read a process's arguments (`ps`), and only its own user and root its
+    /// environment.
     #[must_use]
-    pub fn argv(&self) -> [&str; 3] {
-        let command = if self.seat.is_some() { "seat" } else { "run" };
-        [PROGRAM, command, self.task.as_str()]
+    pub fn argv(&self) -> Vec<&str> {
+        if self.seat.is_some() {
+            vec![PROGRAM, "seat", self.task.as_str()]
+        } else {
+            vec![PROGRAM, "run"]
+        }
     }
 }
 
@@ -2790,7 +2798,7 @@ mod run_cell_tests {
         let mut cell = agent_cell();
         cell.scheduled = Some(run());
         let (argv, env) = program_env(&cell, LogLevel::Error);
-        assert_eq!(argv, [PROGRAM, "run", "check the build"]);
+        assert_eq!(argv, [PROGRAM, "run"]);
         assert_eq!(
             keys(&env),
             [
@@ -2801,6 +2809,7 @@ mod run_cell_tests {
                 "HATCHLING_RUN_MISSED",
                 "HATCHLING_RUN_DUE",
                 "HATCHLING_RUN_DEPTH",
+                "HATCHLING_RUN_TASK",
                 "HATCHLING_RUN_EVENT",
                 "HATCHLING_MODEL_ENDPOINT",
                 "HATCHLING_MODEL_NAME"
@@ -2833,14 +2842,17 @@ mod run_cell_tests {
             [
                 ("HATCHLING_RUN_MISSED", String::from("0")),
                 ("HATCHLING_RUN_DUE", String::from("1790000000")),
-                ("HATCHLING_RUN_DEPTH", String::from("0"))
+                ("HATCHLING_RUN_DEPTH", String::from("0")),
+                ("HATCHLING_RUN_TASK", String::from("check the build"))
             ]
         );
     }
 
     #[test]
-    fn a_runs_argv_is_the_agents_run_subcommand() {
-        assert_eq!(run().argv(), [PROGRAM, "run", "check the build"]);
+    fn a_runs_task_is_in_its_environment_and_never_its_argv() {
+        assert_eq!(run().argv(), [PROGRAM, "run"]);
+        let task = ("HATCHLING_RUN_TASK", String::from("check the build"));
+        assert!(run().env().contains(&task));
     }
 
     #[test]
@@ -2864,6 +2876,7 @@ mod run_cell_tests {
         };
         assert_eq!(seat.argv(), [PROGRAM, "seat", "memory"]);
         let env = seat.env();
+        assert!(env.iter().all(|(name, _)| *name != "HATCHLING_RUN_TASK"));
         let given = packet.env().unwrap();
         assert!(given.iter().all(|var| env.contains(var)), "{env:?}");
         assert_eq!(env.iter().filter(|(name, _)| seated(name)).count(), 3);

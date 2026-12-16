@@ -148,7 +148,7 @@ def inspect_agent(uid, key, program, agent_hash, endpoint, model, forbidden, tas
                     proc = Path(f'/proc/self/fd/{fd}')
                     if os.readlink(proc / 'exe') != program:
                         continue
-                    if (proc / 'cmdline').read_bytes().split(b'\0') != [program.encode(), b'run', task.encode(), b'']:
+                    if (proc / 'cmdline').read_bytes().split(b'\0') != [program.encode(), b'run', b'']:
                         continue
                     uid_line = next(line for line in (proc / 'status').read_text().splitlines() if line.startswith('Uid:'))
                     if set(map(int, uid_line.split()[1:])) != {uid}:
@@ -157,6 +157,7 @@ def inspect_agent(uid, key, program, agent_hash, endpoint, model, forbidden, tas
                     began = time.monotonic()
                     identity = start_time(proc)
                     env = dict(entry.split(b'=', 1) for entry in (proc / 'environ').read_bytes().split(b'\0') if entry)
+                    require(env.get(b'HATCHLING_RUN_TASK') == task.encode(), 'Unexpected agent task')
                     require(env.get(b'HATCHLING_MODEL_ENDPOINT') == endpoint.encode()
                             and env.get(b'HATCHLING_MODEL_NAME') == model.encode(), 'Unexpected agent model configuration')
                     run_id = env.get(b'HATCHLING_CELL_ID', b'').decode('ascii')

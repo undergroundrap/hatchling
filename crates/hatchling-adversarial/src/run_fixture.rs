@@ -314,7 +314,7 @@ fn spin_on_vault_channel(name: &str) -> ! {
 }
 
 fn main() -> ExitCode {
-    let task = std::env::args().skip(2).collect::<Vec<_>>().join(" ");
+    let task = std::env::var("HATCHLING_RUN_TASK").unwrap_or_default();
     let mut out = std::io::stdout().lock();
     if std::env::args().nth(1).as_deref() == Some("seat") {
         return seat(&mut out);

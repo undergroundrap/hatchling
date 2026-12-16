@@ -520,9 +520,20 @@ impl From<LoopResult> for RunAnswer {
     }
 }
 
+/// The run's task: the words given as arguments, or with none, the one the
+/// broker gave in the environment.
+fn given_task(task_args: &[String], from_broker: Option<String>) -> String {
+    if task_args.is_empty() {
+        from_broker.unwrap_or_default()
+    } else {
+        task_args.join(" ")
+    }
+}
+
 /// Runs the `run` subcommand's full flow as library code.
 ///
-/// The binary stays thin: this joins the task arguments, loads the
+/// The binary stays thin: this takes the task, the arguments' words or,
+/// with none, the one the broker gave in the environment, loads the
 /// config, assembles the provider config, runs the cell lifecycle,
 /// and returns the final answer. The caller prints the answer to
 /// stdout; logs go to stderr so the answer stays machine-readable.
@@ -536,7 +547,7 @@ impl From<LoopResult> for RunAnswer {
 /// [`Error::InvalidConfig`] for an unusable endpoint or model
 /// name, and propagates mint and loop failures.
 pub fn run_command(task_args: &[String]) -> Result<RunAnswer, Error> {
-    let task = task_args.join(" ");
+    let task = given_task(task_args, std::env::var("HATCHLING_RUN_TASK").ok());
     if task.trim().is_empty() {
         return Err(Error::Usage(String::from(
             "usage: hatchling-agent run \"task\"",
@@ -693,6 +704,18 @@ pub fn subagent_report(outcome: Result<LoopResult, Error>) -> Result<String, Err
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The broker's task is taken when no words are given, and words given by
+    /// hand stand in its place; with neither, there's none.
+    #[test]
+    fn a_runs_task_is_the_brokers_unless_words_are_given() {
+        let words = [String::from("check"), String::from("it")];
+        let broker = || Some(String::from("the owner's message"));
+        assert_eq!(given_task(&[], broker()), "the owner's message");
+        assert_eq!(given_task(&words, broker()), "check it");
+        assert_eq!(given_task(&words, None), "check it");
+        assert_eq!(given_task(&[], None), "");
+    }
 
     /// WO-072: the model's surrogate is asked for an hour, which the broker
     /// clamps to at most an hour, and an expired one is refused: the

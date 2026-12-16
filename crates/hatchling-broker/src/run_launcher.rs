@@ -34,8 +34,8 @@
 //! ([`AGENT_RUN_SUBCOMMAND`]) through `Command`, whose fork-to-exec path
 //! is async-signal-safe. The fresh single-threaded helper spawns the cell
 //! (mounts, id map, seccomp, no-new-privs, every fd above stderr closed:
-//! and ), and the cell execs `hatchling-agent run <task>`
-//! with the run's `missed` flag and due time in its environment. The
+//! and ), and the cell execs `hatchling-agent run`
+//! with the run's task, `missed` flag and due time in its environment. The
 //! agent's stdout is the helper's, captured here as the run's output.
 //!
 //! # Bounds
