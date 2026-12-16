@@ -78,6 +78,10 @@ pub struct Note {
     /// did isn't the new one's.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub moved: bool,
+    /// Whether only its session has noted it, not yet the chat: nobody can
+    /// tell which conversation its message was sent in.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unplaced: bool,
 }
 
 /// What a run that never finished left, once Hatchling is back.
@@ -100,7 +104,8 @@ pub struct Interrupted {
     pub record: RunRecord,
     /// How many commands were lost with it.
     pub lost: u32,
-    /// Whether the owner had left its conversation: given to no run.
+    /// Whether the owner had left its conversation, or may have: given to
+    /// no run.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub moved: bool,
 }
@@ -120,6 +125,16 @@ impl Note {
             given: Vec::new(),
             ungiven: 0,
             moved: false,
+            unplaced: false,
+        }
+    }
+
+    /// The note of the run `run`, made by its session before the chat's.
+    #[must_use]
+    pub fn unplaced(run: &str) -> Self {
+        Self {
+            unplaced: true,
+            ..Self::new(run, "", 0)
         }
     }
 
@@ -178,7 +193,7 @@ impl Note {
             back_at,
             record,
             lost,
-            moved: self.moved,
+            moved: self.moved || self.unplaced,
         }
     }
 }

@@ -212,6 +212,18 @@ pub(crate) fn name_of(path: &str) -> Result<String, &'static str> {
     Ok(name)
 }
 
+/// Whether `name` holds a secret, or what it was made of does: the last
+/// part of `path`, which the name may have cut, or spelled another way.
+fn name_holds(checks: &dyn Checks, path: &str, name: &str) -> Result<bool, String> {
+    let held = checks.holds(name.as_bytes());
+    let was = path.rsplit(['/', '\\']).next().unwrap_or_default();
+    if was == name {
+        held
+    } else {
+        either(held, checks.holds(was.as_bytes()))
+    }
+}
+
 /// Whether `name` is a file Windows acts on when its folder is shown,
 /// whatever its case: `desktop.ini`, or one with an extension in
 /// [`REACHING`].
@@ -350,7 +362,7 @@ impl<'k> Handing<'k> {
                 return self.ended(None, size, FileOutEnded::Refused, NOT_KEPT);
             }
         };
-        let name_held = self.checks.holds(name.as_bytes());
+        let name_held = name_holds(self.checks.as_ref(), path, &name);
         let file_held = self.checks.holds(&bytes);
         let held = either(name_held.clone(), file_held);
         // A name is shown only when it was checked and found clear.
@@ -453,7 +465,7 @@ impl<'k> Handing<'k> {
             bytes = walked.bytes,
             "a folder crossed out of the Room"
         );
-        let name_held = self.checks.holds(name.as_bytes());
+        let name_held = name_holds(self.checks.as_ref(), &root, &name);
         let folder_held = self.checks.holds(&text);
         let held = either(name_held.clone(), folder_held);
         // A name is shown only when it was checked and found clear.

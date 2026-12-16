@@ -278,7 +278,7 @@ fn room_effect(result: &RoomResult) -> Option<Effect> {
     None
 }
 
-/// A string of a kept effect, longer than the record keeps: which entry's,
+/// A string of a kept effect, longer than the record may keep: which entry's,
 /// which of its strings, and as it was, for the check against the vault.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Uncut {
@@ -323,7 +323,7 @@ pub struct Journal {
     record: RunRecord,
     /// Each kept command's words as asked, by its name.
     words: BTreeMap<String, Vec<String>>,
-    /// Each kept string that was cut, as it was.
+    /// Each kept string the record may have cut, as it was.
     uncut: Vec<Uncut>,
     /// What its subagents spent, once each ends.
     subagents: Spend,
@@ -412,8 +412,7 @@ impl Journal {
         // was noted of it as it started.
         if let (Asked::Other, SessionResponse::Room(result)) = (&asked, response) {
             if let Some((job, state)) = job_state(result) {
-                self.tally.settle(job, &state);
-                self.record.settle(job, state);
+                self.settle(job, state);
             }
         }
         let words =
@@ -432,6 +431,15 @@ impl Journal {
                 self.words.insert(job, words);
             }
         }
+    }
+
+    /// Notes that the command `job` is now `state`, if it was noted.
+    fn settle(&mut self, job: &str, state: JobState) {
+        self.tally.settle(job, &state);
+        self.record.settle(job, state);
+        // Its last entries may have been let go to make room.
+        let kept = self.record.entries.len();
+        self.uncut.retain(|cut| cut.entry < kept);
     }
 
     /// What the run did, counted.
@@ -1062,6 +1070,45 @@ mod tests {
             journal.note(Asked::Other, None, &wrote, 1);
         }
         assert!(journal.uncut.len() <= hatchling_core::run_record::MAX_ENTRIES);
+    }
+
+    /// An entry let go as a command settles takes what's checked of it with
+    /// it: the next one, in its place, isn't withheld for it.
+    #[test]
+    fn what_a_settle_lets_go_withholds_nothing_after_it() {
+        let secret = "sk-split-in-two";
+        let wrote = |path: String| {
+            room(RoomResult::Wrote {
+                path,
+                bytes: 1,
+                replaced: false,
+            })
+        };
+        let mut journal = Journal::new(RUN);
+        journal.record.entries = vec![hatchling_core::run_record::Entry {
+            at: 1,
+            effect: Effect::RoomJob {
+                job: String::from("j1-1"),
+                command: String::from("make"),
+                state: JobState::Running,
+            },
+            subagent: false,
+        }];
+        while journal.record.more.is_empty() {
+            journal.note(Asked::Other, None, &wrote("p".repeat(MAX_NAME_BYTES)), 1);
+        }
+        // The last of it makes way for one whose path the cut splits.
+        journal.record.entries.pop();
+        let split = format!("{}{secret}", "x".repeat(MAX_NAME_BYTES - 5));
+        let at = journal.record.entries.len();
+        journal.note(Asked::Other, None, &wrote(split), 1);
+        assert!(journal.uncut.iter().any(|cut| cut.entry == at));
+        let lost = JobState::Lost {
+            why: "w".repeat(MAX_NAME_BYTES),
+        };
+        journal.settle("j1-1", lost);
+        assert!(journal.record.entries.len() <= at, "it was let go");
+        assert!(journal.uncut.iter().all(|cut| cut.entry < at));
     }
 
     #[test]

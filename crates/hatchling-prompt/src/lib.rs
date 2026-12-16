@@ -1153,8 +1153,8 @@ pub const NEUTRALIZED_RUN_RECORD_TAG: &str = "[NEUTRALIZED-RUN-RECORD-TAG]";
 /// so the record is data: given in the agent's role, below the system
 /// prompt, with any `<run_record` or `</run_record` in it, in any case,
 /// neutralized, and any other `<`, full width too, written as JSON's
-/// escape for it: no tag, however it's spelled, can stand inside the
-/// envelope. Deterministic; no I/O.
+/// escape for it: nothing inside the envelope opens a tag with either.
+/// Deterministic; no I/O.
 #[must_use]
 pub fn carried_records(records: &str) -> String {
     format!(
