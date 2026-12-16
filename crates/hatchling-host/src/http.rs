@@ -6,12 +6,14 @@
 //! - **A head is bounded** ([`MAX_HEAD_BYTES`]) and must arrive whole by
 //!   a deadline: [`crate::HEAD_TIMEOUT`] on a new connection, and
 //!   [`crate::KEEP_ALIVE_IDLE`] on a kept one, however slowly it's sent.
+//! - **An answer must be read** within [`crate::WRITE_TIMEOUT`], however
+//!   slowly: a browser that stops reading is let go.
 //! - **Only `GET`.**
 //! - **A connection is kept only for another plain `GET` from the app's
 //!   own pages** (#527): one that frames a body is answered and closed, as
 //!   a body the host doesn't read would be taken for the next request; and
-//!   one another site sent is closed, so no other site can hold the host's
-//!   connections open. A kept connection is closed
+//!   one another site sent is answered and closed, so another site's is
+//!   never kept past its answer. A kept connection is closed
 //!   after [`crate::KEEP_ALIVE_IDLE`] idle, or
 //!   [`crate::MAX_REQUESTS_PER_CONNECTION`] requests.
 //! - **A file is named only by plain segments** (`[A-Za-z0-9._-]`, none

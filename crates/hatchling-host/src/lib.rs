@@ -39,6 +39,11 @@ pub const HEAD_TIMEOUT: Duration = Duration::from_secs(10);
 /// [`MAX_CONNECTIONS`] for long.
 pub const KEEP_ALIVE_IDLE: Duration = Duration::from_secs(5);
 
+/// How long one answer, or one message on a browser's channel, may take to
+/// be read. A browser that stops reading is let go, so it can't hold one of
+/// the host's [`MAX_CONNECTIONS`] for good.
+pub const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// The most requests one connection is answered before it's closed: a
 /// browser reuses one for many files, but none keeps it for good.
 pub const MAX_REQUESTS_PER_CONNECTION: usize = 256;
@@ -194,16 +199,32 @@ pub fn bind(port: u16) -> Result<TcpListener, Error> {
 ///
 /// As [`http::read_head`], [`http::answer`] and [`bridge::bridge`].
 pub fn handle(stream: TcpStream, settings: &Settings) -> Result<(), Error> {
-    serve_connection(stream, settings, KEEP_ALIVE_IDLE, &AtomicUsize::new(1))
+    serve_connection(stream, settings, Waits::HOST, &AtomicUsize::new(1))
 }
 
-/// [`handle`], with a kept connection closed once it has been `idle` that
-/// long between requests, and none kept while `open` says more than half
-/// of [`MAX_CONNECTIONS`] are taken.
-fn serve_connection(
-    mut stream: TcpStream,
-    settings: &Settings,
+/// How long a connection is waited on.
+#[derive(Debug, Clone, Copy)]
+struct Waits {
+    /// For its next request, once it's kept.
     idle: Duration,
+    /// For it to read one answer, or one message on its channel.
+    write: Duration,
+}
+
+impl Waits {
+    /// The host's own.
+    const HOST: Self = Self {
+        idle: KEEP_ALIVE_IDLE,
+        write: WRITE_TIMEOUT,
+    };
+}
+
+/// [`handle`], waiting on the connection as `waits` says, and keeping none
+/// while `open` says more than half of [`MAX_CONNECTIONS`] are taken.
+fn serve_connection(
+    stream: TcpStream,
+    settings: &Settings,
+    waits: Waits,
     open: &AtomicUsize,
 ) -> Result<(), Error> {
     let mut head = http::read_head(&mut By::deadline(&stream, HEAD_TIMEOUT))?;
@@ -211,8 +232,9 @@ fn serve_connection(
     loop {
         // The port the request arrived on: the configured one may be 0.
         let port = stream.local_addr()?.port();
+        let mut answer = By::deadline(&stream, waits.write);
         if !head.addressed_to(port) {
-            return http::forbid(&mut stream);
+            return http::forbid(&mut answer);
         }
         let socket = match head.websocket() {
             Some((http::Channel::Ui, key)) => Some((&settings.ui_socket, key)),
@@ -226,21 +248,21 @@ fn serve_connection(
             && open.load(Ordering::SeqCst) <= MAX_CONNECTIONS / 2
             && head.keeps_alive();
         match socket {
-            Some(_) if !head.from_page_on(port) => return http::forbid(&mut stream),
+            Some(_) if !head.from_page_on(port) => return http::forbid(&mut answer),
             Some((socket, key)) => {
-                http::accept_upgrade(&mut stream, key)?;
+                http::accept_upgrade(&mut answer, key)?;
                 stream.set_read_timeout(None)?;
-                return bridge::bridge(stream, socket);
+                return bridge::bridge(stream, socket, waits.write);
             }
-            None if head.asks_if_locked() => http::locked(&mut stream, locked(settings), keep)?,
-            None => http::answer(&mut stream, &settings.ui_dir, &head, keep)?,
+            None if head.asks_if_locked() => http::locked(&mut answer, locked(settings), keep)?,
+            None => http::answer(&mut answer, &settings.ui_dir, &head, keep)?,
         }
         if !keep {
             return Ok(());
         }
         // A kept connection the browser closes, leaves idle, or sends a
         // head it can't finish in time, ends here.
-        let Ok(next) = http::read_head(&mut By::deadline(&stream, idle)) else {
+        let Ok(next) = http::read_head(&mut By::deadline(&stream, waits.idle)) else {
             return Ok(());
         };
         head = next;
@@ -248,34 +270,58 @@ fn serve_connection(
     }
 }
 
-/// A connection read by a deadline: each read waits only as long as is
-/// left, so a head sent a byte at a time still ends when it's due.
+/// A connection read or written by a deadline: each read and write waits
+/// only as long as is left, so a head sent a byte at a time, or an answer
+/// read a byte at a time, still ends when it's due.
 struct By<'stream> {
     stream: &'stream TcpStream,
     deadline: std::time::Instant,
 }
 
 impl<'stream> By<'stream> {
-    /// `stream`, read until `within` from now.
+    /// `stream`, read and written until `within` from now.
     fn deadline(stream: &'stream TcpStream, within: Duration) -> Self {
         Self {
             stream,
             deadline: std::time::Instant::now() + within,
         }
     }
-}
 
-impl std::io::Read for By<'_> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+    /// How long is left.
+    ///
+    /// # Errors
+    ///
+    /// [`std::io::ErrorKind::TimedOut`] once none is.
+    fn left(&self) -> std::io::Result<Duration> {
         let left = self
             .deadline
             .saturating_duration_since(std::time::Instant::now());
         if left.is_zero() {
-            return Err(std::io::ErrorKind::TimedOut.into());
+            Err(std::io::ErrorKind::TimedOut.into())
+        } else {
+            Ok(left)
         }
-        self.stream.set_read_timeout(Some(left))?;
+    }
+}
+
+impl std::io::Read for By<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.stream.set_read_timeout(Some(self.left()?))?;
         let mut stream = self.stream;
         std::io::Read::read(&mut stream, buf)
+    }
+}
+
+impl std::io::Write for By<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.stream.set_write_timeout(Some(self.left()?))?;
+        let mut stream = self.stream;
+        std::io::Write::write(&mut stream, buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        let mut stream = self.stream;
+        std::io::Write::flush(&mut stream)
     }
 }
 
@@ -304,7 +350,7 @@ pub fn serve(listener: &TcpListener, settings: &Settings) -> ! {
             }
             let open = &open;
             scope.spawn(move || {
-                if let Err(error) = serve_connection(stream, settings, KEEP_ALIVE_IDLE, open) {
+                if let Err(error) = serve_connection(stream, settings, Waits::HOST, open) {
                     tracing::debug!(?error, "connection ended");
                 }
                 open.fetch_sub(1, Ordering::SeqCst);
@@ -456,7 +502,7 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let serving = std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
-            serve_connection(stream, &settings, QUICK, &AtomicUsize::new(1))
+            serve_connection(stream, &settings, idle_for(QUICK), &AtomicUsize::new(1))
         });
         let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
         client
@@ -772,7 +818,7 @@ mod tests {
         std::thread::scope(|scope| {
             let host = scope.spawn(|| {
                 let (stream, _) = listener.accept().unwrap();
-                serve_connection(stream, &without, QUICK, &AtomicUsize::new(1))
+                serve_connection(stream, &without, idle_for(QUICK), &AtomicUsize::new(1))
             });
             browser
                 .write_all(upgrade_request("/operator", port).as_bytes())
@@ -805,7 +851,7 @@ mod tests {
         std::thread::scope(|scope| {
             let host = scope.spawn(|| {
                 let (stream, _) = listener.accept().unwrap();
-                serve_connection(stream, &settings, QUICK, &AtomicUsize::new(1))
+                serve_connection(stream, &settings, idle_for(QUICK), &AtomicUsize::new(1))
             });
             browser
                 .write_all(format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").as_bytes())
@@ -823,6 +869,40 @@ mod tests {
 
     /// What the browser says of a request from the app's own page.
     const OWN: &str = "Sec-Fetch-Site: same-origin\r\n";
+
+    /// The host's own waits, but for how long a kept connection may idle.
+    const fn idle_for(idle: Duration) -> Waits {
+        Waits {
+            idle,
+            write: WRITE_TIMEOUT,
+        }
+    }
+
+    /// Waits that let a browser that stops reading go quickly.
+    const IMPATIENT: Waits = Waits {
+        idle: KEEP_ALIVE_IDLE,
+        write: Duration::from_millis(300),
+    };
+
+    /// Runs `host`, which serves a browser that has stopped reading, and
+    /// says whether it ended by itself. If it didn't, `browser` hangs up and
+    /// reads what's left, so the test fails rather than waits.
+    fn lets_go(mut browser: &TcpStream, host: impl FnOnce() + Send) -> bool {
+        std::thread::scope(|scope| {
+            let host = scope.spawn(host);
+            let started = std::time::Instant::now();
+            while !host.is_finished() && started.elapsed() < Duration::from_secs(10) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let ended = host.is_finished();
+            let _ = browser.shutdown(std::net::Shutdown::Write);
+            let mut left = vec![0_u8; 64 << 10];
+            while !host.is_finished() {
+                let _ = browser.read(&mut left);
+            }
+            ended
+        })
+    }
 
     /// A UI directory holding `files`, and settings that serve it.
     fn serving(name: &str, files: &[(&str, &str)]) -> (PathBuf, Settings) {
@@ -915,7 +995,7 @@ mod tests {
                 serve_connection(
                     stream,
                     &settings,
-                    Duration::from_secs(10),
+                    idle_for(Duration::from_secs(10)),
                     &AtomicUsize::new(1),
                 )
             });
@@ -977,7 +1057,7 @@ mod tests {
                     serve_connection(
                         stream,
                         &settings,
-                        Duration::from_secs(10),
+                        idle_for(Duration::from_secs(10)),
                         &AtomicUsize::new(1),
                     )
                 });
@@ -1047,7 +1127,7 @@ mod tests {
             let host = scope.spawn(|| {
                 let (stream, _) = listener.accept().unwrap();
                 let open = AtomicUsize::new(MAX_CONNECTIONS / 2 + 1);
-                serve_connection(stream, &settings, Duration::from_secs(10), &open)
+                serve_connection(stream, &settings, idle_for(Duration::from_secs(10)), &open)
             });
             browser
                 .write_all(
@@ -1073,7 +1153,7 @@ mod tests {
             let host = scope.spawn(|| {
                 let (stream, _) = listener.accept().unwrap();
                 let idle = Duration::from_millis(300);
-                serve_connection(stream, &settings, idle, &AtomicUsize::new(1))
+                serve_connection(stream, &settings, idle_for(idle), &AtomicUsize::new(1))
             });
             browser
                 .write_all(
@@ -1102,6 +1182,126 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A browser that asks for a file and never reads it doesn't hold its
+    /// connection for good.
+    #[test]
+    fn a_browser_that_never_reads_its_file_is_let_go() {
+        let large = "x".repeat(32 << 20);
+        let (dir, settings) = serving("unread-file", &[("index.html", &large)]);
+        let listener = bind(0).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut browser = browser_on(port);
+        browser
+            .write_all(format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{OWN}\r\n").as_bytes())
+            .unwrap();
+        let ended = lets_go(&browser, || {
+            let (stream, _) = listener.accept().unwrap();
+            let served = serve_connection(stream, &settings, IMPATIENT, &AtomicUsize::new(1));
+            assert!(served.is_err(), "its answer was never read whole");
+        });
+        assert!(ended, "still held by a browser that isn't reading");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Nor does one that reads a little at a time: the whole answer has one
+    /// deadline, not each write.
+    #[test]
+    fn a_browser_that_reads_its_file_slowly_is_let_go() {
+        let large = "x".repeat(32 << 20);
+        let (dir, settings) = serving("slow-file", &[("index.html", &large)]);
+        let listener = bind(0).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut browser = browser_on(port);
+        browser
+            .write_all(format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{OWN}\r\n").as_bytes())
+            .unwrap();
+        let reading = browser.try_clone().unwrap();
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let mut chunk = vec![0_u8; 64 << 10];
+                // Until the host has let go, or the test is over.
+                while !done.load(Ordering::SeqCst)
+                    && (&reading).read(&mut chunk).is_ok_and(|read| read > 0)
+                {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            });
+            let ended = lets_go(&browser, || {
+                let (stream, _) = listener.accept().unwrap();
+                let served = serve_connection(stream, &settings, IMPATIENT, &AtomicUsize::new(1));
+                assert!(served.is_err(), "its answer was never read whole");
+            });
+            done.store(true, Ordering::SeqCst);
+            assert!(ended, "still held by a browser that reads slowly");
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Serves a channel whose browser never reads, `broker` on one end and
+    /// what `browser` sends on the other, and checks that it's let go.
+    fn a_channel_unread(
+        name: &str,
+        broker: impl FnOnce(std::os::unix::net::UnixStream) + Send,
+        browser: impl FnOnce(TcpStream) + Send,
+    ) {
+        let (dir, mut settings) = serving(name, &[("index.html", "ui")]);
+        settings.ui_socket = dir.join("ui.sock");
+        let ui = UnixListener::bind(&settings.ui_socket).unwrap();
+        let listener = bind(0).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut client = browser_on(port);
+        client
+            .write_all(upgrade_request(http::UI_PATH, port).as_bytes())
+            .unwrap();
+        let sending = client.try_clone().unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(|| broker(accepted(&ui)));
+            scope.spawn(move || browser(sending));
+            let ended = lets_go(&client, || {
+                let (stream, _) = listener.accept().unwrap();
+                let _ = serve_connection(stream, &settings, IMPATIENT, &AtomicUsize::new(1));
+            });
+            assert!(ended, "still held by a browser that isn't reading");
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A browser that pings and never reads the answers doesn't hold its
+    /// channel, though the broker keeps its side open.
+    #[test]
+    fn a_channel_whose_browser_never_reads_its_pongs_is_let_go() {
+        a_channel_unread(
+            "unread-pongs",
+            |broker| {
+                // Open until the host ends it.
+                let _ = hatchling_core::framing::read_frame_or_eof(&broker);
+            },
+            |mut browser| {
+                // A ping of the longest short payload, over and over, until
+                // the host has let go.
+                let mut ping = vec![0x89, 0x80 + 125, 0, 0, 0, 0];
+                ping.extend_from_slice(&[b'p'; 125]);
+                let pings = ping.repeat(4096);
+                while browser.write_all(&pings).is_ok() {}
+            },
+        );
+    }
+
+    /// Nor does one that never reads what the broker tells it, and the
+    /// broker's side is closed too.
+    #[test]
+    fn a_channel_whose_browser_never_reads_its_messages_is_let_go() {
+        a_channel_unread(
+            "unread-messages",
+            |broker| {
+                let message = vec![b'm'; 60_000];
+                while write_frame(&broker, &message).is_ok() {}
+            },
+            drop,
+        );
+    }
+
     #[test]
     fn a_kept_connection_can_still_be_upgraded_and_its_bridge_outlasts_the_idle_time() {
         let (dir, mut settings) = serving("kept-upgrade", &[("index.html", "ui")]);
@@ -1113,7 +1313,7 @@ mod tests {
         std::thread::scope(|scope| {
             let host = scope.spawn(|| {
                 let (stream, _) = listener.accept().unwrap();
-                serve_connection(stream, &settings, QUICK, &AtomicUsize::new(1))
+                serve_connection(stream, &settings, idle_for(QUICK), &AtomicUsize::new(1))
             });
             let fake_broker = scope.spawn(|| {
                 let stream = accepted(&broker);
@@ -1153,7 +1353,7 @@ mod tests {
                 serve_connection(
                     stream,
                     &settings,
-                    Duration::from_secs(10),
+                    idle_for(Duration::from_secs(10)),
                     &AtomicUsize::new(1),
                 )
             });
@@ -1206,7 +1406,7 @@ mod tests {
                 serve_connection(
                     stream,
                     &settings,
-                    Duration::from_secs(10),
+                    idle_for(Duration::from_secs(10)),
                     &AtomicUsize::new(1),
                 )
             });
@@ -1314,7 +1514,7 @@ mod tests {
             std::process::id()
         ));
         assert!(matches!(
-            bridge::bridge(accepted, &missing),
+            bridge::bridge(accepted, &missing, WRITE_TIMEOUT),
             Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound
         ));
     }

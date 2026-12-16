@@ -121,7 +121,7 @@ The probe mounts the image read-only with `nodev` and `nosuid`, runs tools and P
 
 ## Reproducing a build
 
-From 0.13.0, the release's programs can be rebuilt byte for byte on any Linux machine of the target's architecture, now or later: everything that reaches their bytes is pinned. The linker, C library and C startup objects come from a Debian 12 snapshot whose signed indexes are pinned by SHA-256 in [`scripts/release-build.sh`](../scripts/release-build.sh), Rust from `rust-toolchain.toml`, and the crates from `Cargo.lock`. You need root, to make the build root, plus `mmdebstrap`, `debian-archive-keyring`, rustup and a C compiler (for the next step alone).
+From 0.13.0, the release's programs can be rebuilt byte for byte on any Linux machine of the target's architecture, now or later: everything that reaches their bytes is pinned, by hash or by version. The linker, C library and C startup objects come from a Debian 12 snapshot whose signed indexes are pinned by SHA-256 in [`scripts/release-build.sh`](../scripts/release-build.sh), Rust by version from `rust-toolchain.toml`, and the crates by hash from `Cargo.lock`. You need root, to make the build root, plus `mmdebstrap`, `debian-archive-keyring`, rustup and a C compiler (for the next step alone).
 
 From a clone of the tag:
 

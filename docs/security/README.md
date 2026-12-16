@@ -82,7 +82,7 @@ The release security checklist's [item 7](../release-security-checklist.md#7-egr
 - **Builds:**
   - every release is built by CI from a tag on `main`, twice per target, on separate runners;
   - the release goes out only if the two builds are byte-identical;
-  - each file carries a build-provenance attestation and a CycloneDX SBOM.
+  - each file carries a build-provenance attestation, and each program and the Room image a CycloneDX SBOM.
 - **crates.io:** crates are published through trusted publishing, and no job that builds holds a token.
 - **Dependencies:** they're reviewed ([dependency review](../dependency-review.md)), and `cargo deny` checks them in every gate.
 - **Per release:** each one runs the [release security checklist](../release-security-checklist.md).
