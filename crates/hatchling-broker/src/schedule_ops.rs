@@ -690,7 +690,8 @@ const fn damaged(error: &Error) -> bool {
         error,
         Error::ScheduleStore { .. }
             | Error::Vault {
-                source: hatchling_vault::Error::Malformed { .. }
+                source: hatchling_vault::Error::NotSealed { .. }
+                    | hatchling_vault::Error::Malformed { .. }
                     | hatchling_vault::Error::DecryptFailed { .. }
             }
     )
@@ -2693,6 +2694,67 @@ mod tests {
             );
         }
         (config, dir, master)
+    }
+
+    /// A schedule whose record is missing or damaged is passed over, and
+    /// said: the others still load, are held and are moved on as the pause
+    /// is lifted. A store that can't be read at all is still an error.
+    #[test]
+    fn a_damaged_record_holds_nothing_else_back() {
+        let (config, _dir, master) = claimed_then_died("damaged");
+        let scheduler = &config.scheduler;
+        let store = SealedScheduleStore::new(&scheduler.root, &master);
+        let like = store.load().unwrap().into_iter().next().unwrap();
+        let spoiled = [
+            "sch-words",
+            "sch-plain",
+            "sch-cut",
+            "sch-changed",
+            "sch-gone",
+        ];
+        for id in spoiled {
+            let mut schedule = like.clone();
+            schedule.id = id.to_owned();
+            schedule.asked_by = Some(String::from("run-damaged"));
+            assert!(store.insert(&schedule).unwrap());
+        }
+        let vault = store.vault().unwrap();
+        write_json(&vault, &entry_name("sch-words"), &"not a schedule").unwrap();
+        let file = |id: &str| scheduler.root.join(entry_name(id));
+        std::fs::write(file("sch-plain"), "never sealed").unwrap();
+        let whole = std::fs::read(file("sch-cut")).unwrap();
+        std::fs::write(file("sch-cut"), whole.get(..12).unwrap()).unwrap();
+        let mut changed = std::fs::read(file("sch-changed")).unwrap();
+        *changed.last_mut().unwrap() ^= 1;
+        std::fs::write(file("sch-changed"), changed).unwrap();
+        std::fs::remove_file(file("sch-gone")).unwrap();
+
+        let logged = crate::test_log::captured(|| {
+            let ids: Vec<String> = store
+                .load()
+                .unwrap()
+                .into_iter()
+                .map(|one| one.id)
+                .collect();
+            assert_eq!(ids, ["sch-a", "sch-b"]);
+        });
+        for id in spoiled {
+            assert!(logged.contains(id), "{id} isn't said: {logged}");
+        }
+        assert_eq!(store.hold_in_flight().unwrap(), ["sch-a", "sch-b"]);
+        assert!(store.hold_asked_by("run-damaged").unwrap().is_empty());
+        let at = |second| Timestamp::from_second(second).unwrap();
+        let by = hatchling_core::ui::PausedBy::Owner;
+        crate::pause_ops::pause(scheduler, &master, at(1_790_010_000), by).unwrap();
+        crate::pause_ops::resume(scheduler, &master, at(1_790_020_000)).unwrap();
+        assert!(!crate::pause_ops::held(scheduler, &master), "resumed");
+        // Under another key nothing can be read: that's the store's.
+        let other = MasterKey::generate().unwrap();
+        assert!(
+            SealedScheduleStore::new(&scheduler.root, &other)
+                .load()
+                .is_err()
+        );
     }
 
     /// Paused (WO-070), the broker's own tick, against its sealed store,

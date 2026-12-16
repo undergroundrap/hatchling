@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use hatchling_core::{ScheduleGrant, ScheduleSpec};
-use hatchling_scheduler::{Store as _, validate};
+use hatchling_scheduler::{OccurrenceState, Store as _, validate};
 use hatchling_vault::MasterKey;
 
 use super::*;
@@ -484,4 +484,68 @@ fn being_away_never_spares_what_a_pause_held_back() {
         .collect();
     assert_eq!(ids, ["sch-backup"]);
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Where the fire of `id` stands in the store at `root`.
+fn fire(root: &std::path::Path, key: &MasterKey, id: &str) -> Option<OccurrenceState> {
+    let schedules = SealedScheduleStore::new(root, key).load().unwrap();
+    let found = schedules.iter().find(|schedule| schedule.id == id);
+    found
+        .and_then(|schedule| schedule.ledger.occurrence.as_ref())
+        .map(|fire| fire.state.clone())
+}
+
+/// What a run had asked to do later is held as the pause stops it, not once
+/// it's next looked at: the broker may be started again in between. What a
+/// run that's spared asked for isn't held.
+#[test]
+fn pausing_holds_what_the_runs_it_stops_had_asked_for() {
+    use crate::held_check::HeldHit;
+    use crate::run_launcher::Pausable;
+    let root = root("holds-asked");
+    let key = MasterKey::generate().unwrap();
+    let config = config(&root);
+    let store = SealedScheduleStore::new(&root, &key);
+    let cell = |name: &str| format!("holds-asked-{name}-{}", std::process::id());
+    for name in ["kept", "stopped"] {
+        let mut later = schedule(&format!("sch-{name}"), hourly(), T0);
+        later.asked_by = Some(cell(name));
+        assert!(store.insert(&later).unwrap());
+    }
+    let _kept = Pausable::new(&root, &cell("kept"), &HeldHit::default(), true);
+    let _stopped = Pausable::new(&root, &cell("stopped"), &HeldHit::default(), false);
+    let state = |id: &str| fire(&root, &key, id);
+    pause(&config, &key, at(T0), PausedBy::Away).unwrap();
+    let held = Some(OccurrenceState::Stopped { started: false });
+    assert_eq!(state("sch-stopped"), held);
+    assert_eq!(state("sch-kept"), None);
+    pause(&config, &key, at(T0 + 60), PausedBy::Owner).unwrap();
+    assert_eq!(state("sch-kept"), held);
+    resume(&config, &key, at(T0 + 120)).unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The owner's pause that can't be kept is refused, and stops what was
+/// running all the same; it isn't on, so a run launched after runs. One for
+/// their being away stops nothing.
+#[test]
+fn a_pause_that_cant_be_kept_still_stops_the_runs_in_flight() {
+    use crate::held_check::HeldHit;
+    use crate::run_launcher::Pausable;
+    let root = root("unkept");
+    // A file where the store should be.
+    std::fs::write(&root, "").unwrap();
+    let key = MasterKey::generate().unwrap();
+    let config = config(&root);
+    let cell = |name: &str| format!("unkept-{name}-{}", std::process::id());
+    let hit = HeldHit::default();
+    let _run = Pausable::new(&root, &cell("run"), &hit, false);
+    assert!(pause(&config, &key, at(T0), PausedBy::Away).is_err());
+    assert!(!hit.over(), "away, nothing is stopped");
+    assert!(pause(&config, &key, at(T0), PausedBy::Owner).is_err());
+    assert!(hit.paused(), "the owner's stops it");
+    let after = HeldHit::default();
+    let _after = Pausable::new(&root, &cell("after"), &after, false);
+    assert!(!after.over(), "it isn't on");
+    let _ = std::fs::remove_file(&root);
 }

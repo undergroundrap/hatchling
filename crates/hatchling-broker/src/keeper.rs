@@ -2775,6 +2775,37 @@ mod tests {
             .to_vec()
     }
 
+    /// The keeper ends when its channel from the spawner fails, as no new
+    /// cell would have the vault; and not when the spawner goes, with which
+    /// the broker ends by itself.
+    #[test]
+    fn the_keeper_ends_when_the_spawners_channel_fails() {
+        let mut config = crate::api_auth::tests::owner_config(None);
+        let dir = crate::api_auth::tests::scratch("keeper-channel-fails");
+        config.vault.root = dir.0.join("vault");
+        let master = MasterKey::generate().unwrap();
+        hatchling_vault::SealedVault::open(&config.vault.root, &master).unwrap();
+        let keys = StoreKeys::unwrap(&master, &[(Store::SECRETS, &config.vault.root)]).unwrap();
+        let kept = Arc::new(Mutex::new(Kept {
+            releases: Releases::of(&config, BTreeSet::new()),
+            config,
+            keys,
+            released: BTreeSet::new(),
+            browsers: BTreeMap::new(),
+            room: any_room(),
+        }));
+        for (sent, ends) in [(None, false), (Some(b"not a name"), true)] {
+            let (spawners, keepers) = UnixStream::pair().unwrap();
+            if let Some(frame) = sent {
+                write_frame(&spawners, frame).unwrap();
+            }
+            drop(spawners);
+            let mut ended = false;
+            take_cells_or_end(&keepers, &kept, || ended = true);
+            assert_eq!(ended, ends);
+        }
+    }
+
     /// A cell's own channel, handed over by the spawner and named with
     /// its cell, uid and grants, is answered vault ops alone, under those
     /// grants: a channel named with none is refused, and anything but a

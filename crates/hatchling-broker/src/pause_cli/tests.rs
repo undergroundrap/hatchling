@@ -148,6 +148,9 @@ fn an_away_pause_and_an_unread_one_are_said() {
             "Hatchling is paused, since 2026-11-26 11:31: you'd been away. Schedules you marked to keep running still run."
         )
     );
+    let said = describe(Some(away), "UTC");
+    assert_eq!(said.get(1).map(String::as_str), Some(HOLDS_AWAY));
+    assert!(HOLDS_AWAY.starts_with("No other schedule fires"));
     let unread = PauseView {
         since: None,
         by: PausedBy::Unreadable,
