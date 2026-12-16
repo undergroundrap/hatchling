@@ -1389,11 +1389,8 @@ fn serve_session(
     if !subagent {
         trail.did(journal.with(|journal| journal.did()));
     }
-    if subagent {
-        journal.with(|journal| journal.subagent_spent(trail.spend()));
-    } else if run_cell.is_some() && crate::library::is_reply(cell_id.as_str()) {
-        crate::run_record::publish(journal.with(|journal| journal.finish(trail.spend())), holds);
-    }
+    let reply = run_cell.is_some() && crate::library::is_reply(cell_id.as_str());
+    crate::run_record::leave(&journal, subagent, reply, trail.spend(), holds);
     if let Some(to) = hit.seen() {
         stopped(stream, cell_id, hub, to);
     } else if hit.stopped() {
@@ -5575,7 +5572,10 @@ mod run_record_tests {
             });
         };
         with_session((&parent, &key, &hub), run, &hit, |agent| {
-            let _ = ask(agent, send("I wrote all 30 files."));
+            // Refused, they fill the record: what it did next counts still.
+            for _ in 0..=hatchling_core::run_record::MAX_ENTRIES {
+                let _ = ask(agent, send("I wrote all 30 files."));
+            }
             for n in 0..29 {
                 served(
                     hatchling_core::RoomResult::Wrote {

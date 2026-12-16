@@ -378,6 +378,16 @@ impl LocalHub {
         }
     }
 
+    /// Takes the conversation open now's run to keep going from, if it has
+    /// one: its number. Taken once, so that two presses send one message;
+    /// given back with [`Self::may_keep_going`] when nothing was sent.
+    #[must_use]
+    pub fn take_keep_going(&self) -> Option<u64> {
+        let mut state = self.state();
+        let open = state.conversation;
+        state.continuing.take_if(|held| *held == open)
+    }
+
     /// Whether the conversation open now has a run to keep going from.
     #[must_use]
     pub fn keeps_going(&self) -> bool {
@@ -560,6 +570,9 @@ mod tests {
         assert!(!hub.keeps_going());
         let now = hub.conversation();
         hub.may_keep_going(now, true);
+        assert_eq!(hub.take_keep_going(), Some(now));
+        assert_eq!(hub.take_keep_going(), None, "once");
+        hub.may_keep_going(now, true);
         assert!(hub.keeps_going());
         hub.may_keep_going(now.wrapping_add(7), false);
         assert!(
@@ -570,6 +583,7 @@ mod tests {
         assert!(!hub.keeps_going());
         hub.may_keep_going(now.wrapping_add(1), true);
         assert!(!hub.keeps_going(), "a conversation not open isn't held");
+        assert_eq!(hub.take_keep_going(), None);
         hub.may_keep_going(now, true);
         hub.new_conversation();
         assert!(!hub.keeps_going());

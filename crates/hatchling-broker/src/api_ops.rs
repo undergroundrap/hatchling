@@ -933,15 +933,22 @@ impl<'a> Ops<'a> {
         if chat_id != LOCAL_CHAT {
             return refused(ActionRefusal::BadRequest);
         }
-        if !self.hub.is_some_and(LocalHub::keeps_going) {
+        let Some((hub, open)) = self
+            .hub
+            .and_then(|hub| hub.take_keep_going().map(|open| (hub, open)))
+        else {
             return (
                 UiActionResult::NothingToContinue {
                     chat_id: chat_id.to_owned(),
                 },
                 ApiOutcome::Served,
             );
+        };
+        let sent = self.send_as(chat_id, crate::chat_run::KEEP_GOING_TEXT, replies);
+        if !matches!(sent.0, UiActionResult::MessageAccepted { .. }) {
+            hub.may_keep_going(open, true);
         }
-        self.send_as(chat_id, crate::chat_run::KEEP_GOING_TEXT, replies)
+        sent
     }
 
     /// As [`Self::send`].
@@ -4600,7 +4607,14 @@ mod tests {
                 String::from(crate::chat_run::KEEP_GOING_TEXT)
             )]
         );
+        // Pressed again, on another device: one message is sent.
+        assert_eq!(
+            ops.handle(&owner, &keep_going(LOCAL_CHAT), &mut replies),
+            nothing
+        );
+        assert!(hub.take().is_none());
         // A new conversation has nothing to continue.
+        hub.may_keep_going(hub.conversation(), true);
         hub.new_conversation();
         assert_eq!(
             ops.handle(&owner, &keep_going(LOCAL_CHAT), &mut replies),

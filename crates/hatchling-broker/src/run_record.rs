@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use hatchling_core::messages::{
     ChannelOp, ChannelResult, RoomOp, RoomResult, SessionRequest, SessionResponse,
 };
-use hatchling_core::run_record::{Did, Effect, JobState, RunRecord, Sent, Spend};
+use hatchling_core::run_record::{Did, Effect, JobState, RunRecord, Sent, Spend, Tally};
 use hatchling_core::subagent::ToolUse;
 
 use crate::run_trail::{Ending, ending_of};
@@ -283,6 +283,8 @@ pub struct Journal {
     words: BTreeMap<String, Vec<String>>,
     /// What its subagents spent, once each ends.
     subagents: Spend,
+    /// What it did, counted whatever the record's bounds.
+    tally: Tally,
 }
 
 /// A run's record as its session ended, with what checking it needs.
@@ -314,6 +316,7 @@ impl Journal {
             record: RunRecord::new(run),
             words: BTreeMap::new(),
             subagents: Spend::default(),
+            tally: Tally::default(),
         }
     }
 
@@ -328,6 +331,7 @@ impl Journal {
         at: i64,
     ) {
         for effect in effects(asked, tool, response) {
+            self.tally.note(&effect);
             self.record.note_subagents(at, effect);
         }
     }
@@ -350,6 +354,7 @@ impl Journal {
         // was noted of it as it started.
         if let (Asked::Other, SessionResponse::Room(result)) = (&asked, response) {
             if let Some((job, state)) = job_state(result) {
+                self.tally.settle(job, &state);
                 self.record.settle(job, state);
             }
         }
@@ -361,6 +366,7 @@ impl Journal {
             };
         let before = self.record.entries.len();
         for effect in effects(asked, tool, response) {
+            self.tally.note(&effect);
             self.record.note(at, effect);
         }
         // Kept only for a command the record keeps.
@@ -371,10 +377,10 @@ impl Journal {
         }
     }
 
-    /// What the record holds, counted.
+    /// What the run did, counted.
     #[must_use]
     pub fn did(&self) -> Did {
-        self.record.did()
+        self.tally.did()
     }
 
     /// The record so far, with what checking it needs: what a run in
@@ -485,6 +491,25 @@ pub fn publish(record: impl Into<Finished>, holds: impl FnMut(&str) -> Option<bo
     HELD.lock()
         .unwrap_or_else(PoisonError::into_inner)
         .hold(record);
+}
+
+/// Leaves what a session that's over has for its run's record.
+///
+/// A `subagent`'s leaves its `spend`, as the rest is there already. The
+/// run's own leaves the record itself, [`publish`]ed with `holds`, when its
+/// answer is the chat's to keep (`reply`).
+pub fn leave(
+    journal: &Shared,
+    subagent: bool,
+    reply: bool,
+    spend: Spend,
+    holds: impl FnMut(&str) -> Option<bool>,
+) {
+    if subagent {
+        journal.with(|journal| journal.subagent_spent(spend));
+    } else if reply {
+        publish(journal.with(|journal| journal.finish(spend)), holds);
+    }
 }
 
 /// The record of the run `run`, taken: none if it wasn't held.
@@ -982,6 +1007,24 @@ mod tests {
         let record = Journal::new(RUN).finish(spend).record;
         assert_eq!((record.run.as_str(), record.spend), (RUN, spend));
         assert!(record.is_empty());
+    }
+
+    /// A subagent's session leaves its run what it spent and no record of
+    /// its own; only a run whose answer the chat keeps leaves one.
+    #[test]
+    fn each_session_leaves_what_it_spent() {
+        let run = "run-0000000000000000000000ee";
+        let journal = Shared::new(run, None);
+        let spent = |model_calls| Spend {
+            model_calls,
+            ..Spend::default()
+        };
+        leave(&journal, true, true, spent(5), |_| Some(false));
+        assert_eq!(take(run), None, "a subagent leaves no record");
+        leave(&journal, false, false, spent(7), |_| Some(false));
+        assert_eq!(take(run), None, "nor does a run the chat doesn't keep");
+        leave(&journal, false, true, spent(7), |_| Some(false));
+        assert_eq!(take(run).map(|record| record.spend), Some(spent(12)));
     }
 
     /// A journal its tree shares is one journal: what any of them notes is

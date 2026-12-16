@@ -77,7 +77,7 @@ export class ChatBook {
     readonly #trails = new Map<string, Trail>();
     /** The run behind each answer in the owner's own chat that ran out of steps, by the answer's id. */
     readonly #unfinished = new Map<string, string>();
-    /** The last thing said by the owner or the agent in the owner's own chat: only that answer can be carried on from. */
+    /** The last thing said by the owner, or answered by a run, in the owner's own chat: only that answer can be carried on from. What a schedule says there leaves it. */
     #lastSaid = '';
     /** The answers the owner had the agent carry on from. */
     readonly #going = new Set<string>();
@@ -91,7 +91,7 @@ export class ChatBook {
     apply(entry: ChatMessage, at: string): void {
         this.#updated.set(appChat(entry.chat_id), at);
         this.#messages.set(entry.message_id, message(entry, at));
-        if (entry.author !== 'system' && entry.chat_id === BROKER_MAIN_CHAT)
+        if ((entry.author === 'user' || typeof entry.run === 'string') && entry.chat_id === BROKER_MAIN_CHAT)
             this.#lastSaid = entry.message_id;
         if (entry.author === 'system' && entry.chat_id === BROKER_MAIN_CHAT && entry.text.startsWith(NEW_CONVERSATION))
             this.settled();

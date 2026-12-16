@@ -742,7 +742,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
     /// a restart.
     fn carry(&mut self, record: Option<RunRecord>) {
         self.hold(record);
-        self.say_continuing();
+        self.say_continuing(true);
         self.keep_carried(false);
     }
 
@@ -761,7 +761,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
         for record in kept.records {
             self.hold(Some(record));
         }
-        self.say_continuing();
+        self.say_continuing(false);
         self
     }
 
@@ -844,13 +844,16 @@ impl<R: Run, K: Keeps> Chat<R, K> {
             self.carried.clear();
             self.keep_carried(false);
         }
-        self.say_continuing();
+        self.say_continuing(false);
     }
 
-    /// Tells the hub whether the conversation open now may keep going.
-    fn say_continuing(&self) {
+    /// Tells the hub whether the conversation open now may keep going: from
+    /// what it carries, or, when it carries none for a secret one held,
+    /// from what was said alone, once a run `stopped` before it was done.
+    fn say_continuing(&self, stopped: bool) {
         if let Some(hub) = &self.waiting {
-            hub.may_keep_going(self.conversation, !self.carried.is_empty());
+            let may = !self.carried.is_empty() || (self.withheld && stopped);
+            hub.may_keep_going(self.conversation, may);
         }
     }
 
@@ -968,11 +971,12 @@ impl<R: Run, K: Keeps> Chat<R, K> {
             let spent = !had_steps_to_spare(ending);
             let local = ChannelId::local().0;
             // Before the answer offers it: the owner may press as it comes.
-            if spent && current {
+            let offered = spent && current;
+            if offered {
                 self.hold(record.clone());
-                self.say_continuing();
+                self.say_continuing(true);
             }
-            let step = match delivery.deliver_answer(&local, &answer, cell.as_deref(), spent) {
+            let step = match delivery.deliver_answer(&local, &answer, cell.as_deref(), offered) {
                 Ok(shown) => {
                     if shown && current {
                         let run = cell.clone();
@@ -1256,10 +1260,14 @@ fn carried_at_start(store: Option<&ConversationStore<'_>>) -> conversation_store
 }
 
 /// What the next run is given of a run that never finished (WO-044): its
-/// record, unless the owner had left its conversation.
-fn given_after_restart(interrupted: Option<&crate::in_flight::Interrupted>) -> Option<&RunRecord> {
+/// record, unless the owner had left its conversation, or has since: the
+/// first a broker has `open` is numbered 0.
+fn given_after_restart(
+    interrupted: Option<&crate::in_flight::Interrupted>,
+    open: u64,
+) -> Option<&RunRecord> {
     interrupted
-        .filter(|interrupted| !interrupted.moved)
+        .filter(|interrupted| !interrupted.moved && open == 0)
         .map(|interrupted| &interrupted.record)
 }
 
@@ -1276,10 +1284,12 @@ pub fn chat_forever<'scope, 'env>(
     let launcher = crate::CellLauncher::new(scope, config, key, env);
     let delivery = crate::schedule_ops::HubDelivery::new(Some(hub));
     let store = ConversationStore::of(config, key);
-    // Read before what's kept is: one started since isn't given it.
+    // Read before what's kept is: one started since isn't given it. What was
+    // kept at the start may have been read already, before a new one.
     let open = hub.conversation();
     let kept = match store
         .as_ref()
+        .filter(|_| open == 0)
         .map(|store| conversation_store::at_start(store, config))
     {
         Some(Resumed::Kept(kept)) => kept.clone(),
@@ -1324,7 +1334,7 @@ pub fn chat_forever<'scope, 'env>(
     // the next run is given what it did, as a continuation is.
     // One whose conversation the owner had left is shown, and given to no
     // run.
-    if let Some(record) = given_after_restart(conversation_store::interrupted_at_start()) {
+    if let Some(record) = given_after_restart(conversation_store::interrupted_at_start(), open) {
         chat.after_interrupted(record, conversation_store::stopped_now());
     }
     loop {
@@ -1767,12 +1777,15 @@ mod tests {
     fn a_run_that_never_finished_is_given_unless_its_conversation_was_left() {
         let mut interrupted = crate::in_flight::Note::new("run-left", "q", 5).interrupted(9);
         assert_eq!(
-            given_after_restart(Some(&interrupted)).map(|record| record.run.as_str()),
+            given_after_restart(Some(&interrupted), 0).map(|record| record.run.as_str()),
             Some("run-left")
         );
         interrupted.moved = true;
-        assert_eq!(given_after_restart(Some(&interrupted)), None);
-        assert_eq!(given_after_restart(None), None);
+        assert_eq!(given_after_restart(Some(&interrupted), 0), None);
+        interrupted.moved = false;
+        let left = given_after_restart(Some(&interrupted), 1);
+        assert_eq!(left, None, "left since it was read");
+        assert_eq!(given_after_restart(None, 0), None);
     }
 
     /// A run's note is begun as it starts, with the owner's message and
@@ -2569,6 +2582,50 @@ mod tests {
         assert_eq!(given(3), Some(Vec::new()), "an answer settles the chain");
     }
 
+    /// WO-053: a run that failed, or whose answer reached no one, leaves
+    /// its record for after a restart too. One that answers after the owner
+    /// left its conversation offers nothing.
+    #[test]
+    fn a_failed_runs_record_is_kept_for_a_restart() {
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let keeps = KeptCarry::default();
+        let mut chat = Chat::<Spent, _>::resuming(
+            vec![send_local()],
+            hub.conversation(),
+            Conversation::default(),
+            keeps.clone(),
+        );
+        let launches = SpentSeen::default();
+        let record = left("run-0000000000000000000000c5", "half.md");
+        let failed = Spent {
+            outcome: Err(String::from("the run exited 1")),
+            ending: None,
+            cell: "run-0000000000000000000000c5",
+        };
+        run_through(&mut chat, &launches, failed, "make it", 0);
+        assert_eq!(keeps.0.borrow().last(), Some(&(vec![record], false)));
+        let answers = Answers::default();
+        let now = Timestamp::now();
+        for (cell, open) in [
+            ("run-0000000000000000000000c6", 0),
+            ("run-0000000000000000000000c7", 1),
+        ] {
+            launches
+                .runs
+                .borrow_mut()
+                .push(spent(Some(ran_out()), cell));
+            let started = chat.step(|| Some((message("go"), 0)), 0, &launches, &answers, now);
+            assert_eq!(started, Step::Started);
+            let ended = chat.step(|| None, open, &launches, &answers, now);
+            assert_eq!(ended, Step::Answered);
+        }
+        assert_eq!(
+            *answers.spent.borrow(),
+            [true, false],
+            "only where it's open"
+        );
+    }
+
     /// What a chat's keep was given to carry, the last it was told, as
     /// [`SealedConversation`] keeps it.
     #[derive(Clone, Default)]
@@ -2980,7 +3037,7 @@ mod tests {
         crate::run_record::publish(held, |_| Some(true));
         go("run-0000000000000000000000e2", 0);
         assert_eq!(last_given(), Some(vec![clear]), "until one is withheld");
-        assert!(!hub.keeps_going(), "there's nothing to keep going from");
+        assert!(hub.keeps_going(), "from what was said, with no record");
         let _after = left("run-0000000000000000000000e3", "after.md");
         go("run-0000000000000000000000e3", 0);
         assert_eq!(last_given(), Some(Vec::new()), "what came before goes too");

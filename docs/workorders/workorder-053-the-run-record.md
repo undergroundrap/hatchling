@@ -86,6 +86,8 @@ The record is new information given to a run, and new content kept at rest. Both
   - a fixed task saying the owner asked it to keep going.
   - in that task, an instruction to check the record's claims against its computer before building on them: the files it says were written are there and as described, a job it says is running still is.
 
+  Built with the button under an answer that stopped at a limit. A run the owner stopped, or one that failed, has no answer to put it under: the next message's run is given its record either way. In a conversation that carries no records, for a secret one held, Keep going goes on from what was said alone.
+
   In the app, **Keep going** comes first and **Keep for later** second, worded as a goal or idea to come back to. The answer says plainly why it stopped (turns, time or tokens), never that the task can't be done.
 - **The next message after a Stop or a limit.** Its run is given the record of the run that stopped, so an email the stopped run had already sent shows as sent, with or without Keep going.
 - **Continue on its own.** An owner setting, off by default: up to N continuations in a row (at most 5). Each is shown in the chat ("Kept going, 2 of 3"), and Stop ends the chain.

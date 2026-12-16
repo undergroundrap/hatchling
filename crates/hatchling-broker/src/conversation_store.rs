@@ -192,7 +192,7 @@ const WAITING: &str = "waiting";
 const WAITED: &str = "waited";
 
 /// The entry the records the chat's next run continues are kept in
-/// (WO-053), in parts as a side is.
+/// (WO-053): one entry, so a stop as it's written leaves the last whole.
 const CARRIED: &str = "carried";
 
 /// Between two descriptions kept: a control character, which none holds
@@ -292,6 +292,30 @@ pub struct Carried {
 }
 
 impl Carried {
+    /// This, as JSON that fits one entry: past it, the oldest record's last
+    /// entries are counted in place of kept, as one past a record's bounds
+    /// is.
+    fn fitted(mut self) -> Result<String, String> {
+        loop {
+            let text = serde_json::to_string(&self)
+                .map_err(|error| format!("the conversation's {CARRIED} doesn't encode: {error}"))?;
+            let over = text.len().saturating_sub(hatchling_core::MAX_SECRET_BYTES);
+            if over == 0 {
+                return Ok(text);
+            }
+            let Some(oldest) = self
+                .records
+                .iter_mut()
+                .find(|record| !record.entries.is_empty())
+            else {
+                return Err(format!(
+                    "the conversation's {CARRIED} is larger than is kept"
+                ));
+            };
+            oldest.cut_to(oldest.bytes().saturating_sub(over));
+        }
+    }
+
     /// One that can't be read: the conversation carries none.
     #[must_use]
     pub const fn unreadable() -> Self {
@@ -802,7 +826,7 @@ impl<'k> ConversationStore<'k> {
                 records: records.to_vec(),
                 withheld,
             };
-            Self::write_json(&vault, CARRIED, &carried)?;
+            Self::write_side(&vault, CARRIED, &carried.fitted()?)?;
         }
         Ok(true)
     }
@@ -3438,7 +3462,9 @@ pub(crate) mod tests {
         assert!(refused.contains("carried is corrupt"), "{refused}");
     }
 
-    /// Records at their most, as many as are ever carried, fit the entry.
+    /// Records at their most, as many as are ever carried, are kept in one
+    /// entry, so a stop can't leave half of two: the newest whole, and what
+    /// the older ones had past it counted.
     #[test]
     fn the_most_that_is_carried_fits_its_entry() {
         use hatchling_core::run_record::{MAX_CARRIED, MAX_RECORD_BYTES};
@@ -3462,7 +3488,30 @@ pub(crate) mod tests {
             .collect();
         let size = serde_json::to_string(&chain).unwrap().len();
         assert!(size > MAX_CARRIED * (MAX_RECORD_BYTES - 4096), "{size}");
+        assert!(size > hatchling_core::MAX_SECRET_BYTES);
         assert!(store.carry_if(|| true, &chain, false, false).unwrap());
-        assert_eq!(store.carried().unwrap().records, chain);
+        let vault = store.vault().unwrap();
+        let second = ConversationStore::part(CARRIED, 1);
+        let second = vault.fetch(&ConversationStore::name(&second).unwrap());
+        assert!(matches!(
+            second,
+            Err(hatchling_vault::Error::NotFound { .. })
+        ));
+        let read = store.carried().unwrap().records;
+        let did = |record: &RunRecord| {
+            let past: usize = record
+                .more
+                .values()
+                .map(|count| usize::try_from(*count).unwrap())
+                .sum();
+            record.entries.len() + past
+        };
+        assert_eq!(read.last(), chain.last(), "the newest whole");
+        assert!(read.first().unwrap().entries.len() < chain.first().unwrap().entries.len());
+        assert_eq!(
+            read.iter().map(did).collect::<Vec<_>>(),
+            chain.iter().map(did).collect::<Vec<_>>(),
+            "nothing left out uncounted"
+        );
     }
 }

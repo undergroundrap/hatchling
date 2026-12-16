@@ -11,6 +11,7 @@
 //! cell, so a reader takes them as data, never as instructions.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::hash::{BuildHasher as _, RandomState};
 
 use serde::{Deserialize, Serialize};
 
@@ -27,6 +28,8 @@ pub const MAX_TEXT_BYTES: usize = 400;
 pub const MAX_NAME_BYTES: usize = 256;
 /// What a string that held a secret is kept as.
 pub const WITHHELD: &str = "[withheld: it held a secret]";
+/// The most files, and the most commands, a [`Tally`] tells apart.
+pub const MAX_COUNTED: usize = 4096;
 /// The most records a run is given of the runs it continues: the run it
 /// follows, and those that one continued.
 pub const MAX_CARRIED: usize = 3;
@@ -346,8 +349,8 @@ pub struct Spend {
     pub output_tokens: u64,
 }
 
-/// What a run did outside itself, counted from its record: how many, never
-/// which, so it may be said where the record may not.
+/// What a run did outside itself, as its [`Tally`] counted it: how many,
+/// never which, so it may be said where its record may not.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -362,8 +365,8 @@ pub struct Did {
     pub commands_failed: u32,
     /// Files and folders it handed to the owner's Library.
     pub handed_over: u32,
-    /// Whether it did more than its record kept, so that `files` and
-    /// `commands_failed` are at least what's said.
+    /// Whether it did more than is told apart ([`MAX_COUNTED`]), so that
+    /// `files` and `commands_failed` are at least what's said.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub more: bool,
 }
@@ -374,6 +377,86 @@ impl Did {
     pub fn is_none(&self) -> bool {
         *self == Self::default()
     }
+}
+
+/// Counts what a run does, effect by effect, as the broker notes it.
+///
+/// Apart from the record, whose bounds a run could fill first, so that what
+/// it did next went unsaid. Files and commands are told apart by a hash, up
+/// to [`MAX_COUNTED`] of each.
+#[derive(Debug, Clone, Default)]
+pub struct Tally {
+    hashes: RandomState,
+    files: BTreeSet<u64>,
+    /// Each command, and whether it's known to have failed.
+    commands: BTreeMap<u64, bool>,
+    did: Did,
+}
+
+impl Tally {
+    /// Counts `effect`, as it was before any bound cut its path.
+    pub fn note(&mut self, effect: &Effect) {
+        match effect {
+            Effect::RoomWrote { path, .. } | Effect::RoomEdited { path, .. } => {
+                let file = self.hashes.hash_one(plain(path));
+                if self.files.len() < MAX_COUNTED {
+                    self.files.insert(file);
+                } else if !self.files.contains(&file) {
+                    self.did.more = true;
+                }
+            }
+            Effect::RoomJob { job, state, .. } => {
+                self.did.commands = self.did.commands.saturating_add(1);
+                if self.commands.len() < MAX_COUNTED {
+                    let command = self.hashes.hash_one(job);
+                    self.commands.insert(command, state.failed());
+                } else {
+                    self.did.more = true;
+                }
+            }
+            Effect::LibraryItem { .. } | Effect::LibraryFolder { .. } => {
+                self.did.handed_over = self.did.handed_over.saturating_add(1);
+            }
+            Effect::MessageSent { .. }
+            | Effect::ApprovalAsked { .. }
+            | Effect::ApprovalUsed { .. }
+            | Effect::Refused { .. } => {}
+        }
+    }
+
+    /// The command `job` is now `state`, if it's one of those counted.
+    pub fn settle(&mut self, job: &str, state: &JobState) {
+        if let Some(failed) = self.commands.get_mut(&self.hashes.hash_one(job)) {
+            *failed = state.failed();
+        }
+    }
+
+    /// What was counted.
+    #[must_use]
+    pub fn did(&self) -> Did {
+        let count = |many: usize| u32::try_from(many).unwrap_or(u32::MAX);
+        Did {
+            files: count(self.files.len()),
+            commands_failed: count(self.commands.values().filter(|failed| **failed).count()),
+            ..self.did
+        }
+    }
+}
+
+/// `path` without what names the same file another way: `.`, `..` and a
+/// doubled `/`. A link isn't followed: the broker can't see one.
+fn plain(path: &str) -> String {
+    let mut parts = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            named => parts.push(named),
+        }
+    }
+    parts.join("/")
 }
 
 /// A run's record: its effects, in order, and its spend.
@@ -485,45 +568,6 @@ impl RunRecord {
                 }
             }
         }
-    }
-
-    /// What it holds, counted.
-    #[must_use]
-    pub fn did(&self) -> Did {
-        let past = |kind: &str| self.more.get(kind).copied().unwrap_or(0);
-        let mut files = BTreeSet::new();
-        let (files_past, commands_past) = (
-            past("room_wrote").saturating_add(past("room_edited")),
-            past("room_job"),
-        );
-        let mut did = Did {
-            commands: commands_past,
-            handed_over: past("library_item").saturating_add(past("library_folder")),
-            more: files_past > 0 || commands_past > 0,
-            ..Did::default()
-        };
-        for entry in &self.entries {
-            match &entry.effect {
-                Effect::RoomWrote { path, .. } | Effect::RoomEdited { path, .. } => {
-                    files.insert(path.as_str());
-                }
-                Effect::RoomJob { state, .. } => {
-                    did.commands = did.commands.saturating_add(1);
-                    did.commands_failed = did
-                        .commands_failed
-                        .saturating_add(u32::from(state.failed()));
-                }
-                Effect::LibraryItem { .. } | Effect::LibraryFolder { .. } => {
-                    did.handed_over = did.handed_over.saturating_add(1);
-                }
-                Effect::MessageSent { .. }
-                | Effect::ApprovalAsked { .. }
-                | Effect::ApprovalUsed { .. }
-                | Effect::Refused { .. } => {}
-            }
-        }
-        did.files = u32::try_from(files.len()).unwrap_or(u32::MAX);
-        did
     }
 
     /// The bytes its entries take, as JSON.
@@ -891,103 +935,108 @@ mod tests {
         }
     }
 
-    /// What a run did is counted from its record and nothing else: a file
-    /// once however often it's written, every command and handover, and
-    /// the commands that failed. Past the record's bounds, commands and
-    /// handovers are still counted, and what can't be is said to be at
-    /// least that.
+    /// What a run did is counted: each file once, however its path is put,
+    /// each command, and those known to have failed (WO-053).
     #[test]
     fn what_a_run_did_is_counted() {
-        let mut record = RunRecord::new("run-abc");
-        assert!(record.did().is_none());
-        record.note(0, sent("hello"));
-        record.note(
-            0,
-            Effect::Refused {
-                tool: ToolUse::Vault,
-            },
-        );
-        assert!(record.did().is_none(), "none of these is counted");
+        let mut tally = Tally::default();
+        assert!(tally.did().is_none());
+        tally.note(&sent("hello"));
+        tally.note(&Effect::Refused {
+            tool: ToolUse::Vault,
+        });
+        assert!(tally.did().is_none(), "none of these is counted");
         for n in 0..29 {
-            record.note(1, wrote(&format!("notes/{n}.md")));
+            tally.note(&wrote(&format!("/w/notes/{n}.md")));
         }
-        record.note(2, wrote("notes/0.md"));
-        record.note(
-            2,
-            Effect::RoomEdited {
-                path: String::from("notes/1.md"),
-                bytes: 1,
-                replaced: 1,
-            },
-        );
-        record.note(3, job("j1-1", "make"));
-        record.note_subagents(3, job("j1-2", "make test"));
-        record.settle(
-            "j1-2",
-            JobState::Ended {
-                exit: Some(2),
-                signal: None,
-                stopped: None,
-            },
-        );
-        record.note(
-            4,
-            Effect::LibraryItem {
-                name: String::from("a.md"),
-                bytes: 1,
-            },
-        );
-        record.note(
-            4,
-            Effect::LibraryFolder {
-                name: String::from("b"),
-                files: 7,
-                bytes: 1,
-            },
-        );
-        let did = Did {
-            files: 29,
-            commands: 2,
-            commands_failed: 1,
-            handed_over: 2,
-            more: false,
-        };
-        assert_eq!(record.did(), did);
-        for (kind, past) in [
-            ("library_item", 1),
-            ("library_folder", 2),
-            ("message_sent", 9),
+        for same in [
+            "/w/notes/0.md",
+            "/w/./notes/0.md",
+            "/w//notes/0.md",
+            "/w/else/../notes/0.md",
         ] {
-            record.more.insert(String::from(kind), past);
+            tally.note(&wrote(same));
         }
+        tally.note(&Effect::RoomEdited {
+            path: String::from("/w/notes/1.md"),
+            bytes: 1,
+            replaced: 1,
+        });
+        tally.note(&job("j1-1", "make"));
+        tally.note(&job("j1-2", "make test"));
+        let ended = |exit| JobState::Ended {
+            exit: Some(exit),
+            signal: None,
+            stopped: None,
+        };
+        tally.settle("j1-1", &ended(0));
+        tally.settle("j1-2", &ended(2));
+        tally.settle("j1-3", &ended(2));
+        tally.note(&Effect::LibraryItem {
+            name: String::from("a.md"),
+            bytes: 1,
+        });
+        tally.note(&Effect::LibraryFolder {
+            name: String::from("b"),
+            files: 7,
+            bytes: 1,
+        });
         assert_eq!(
-            record.did(),
+            tally.did(),
             Did {
-                handed_over: 5,
-                ..did
+                files: 29,
+                commands: 2,
+                commands_failed: 1,
+                handed_over: 2,
+                more: false,
             }
         );
-        record.more.insert(String::from("room_job"), 4);
-        let more = Did {
-            commands: 6,
-            handed_over: 5,
-            more: true,
-            ..did
+    }
+
+    /// Two files whose paths part past what a record keeps of one are two,
+    /// and what a run does first can't keep the rest from being counted.
+    #[test]
+    fn the_count_outlasts_the_records_bounds() {
+        let mut tally = Tally::default();
+        let mut record = RunRecord::new("run-abc");
+        let mut note = |effect: Effect| {
+            tally.note(&effect);
+            record.note(0, effect);
         };
-        assert_eq!(record.did(), more);
-        record.more.remove("room_job");
-        for kind in ["room_wrote", "room_edited"] {
-            record.more.insert(String::from(kind), 1);
-            assert_eq!(
-                record.did(),
-                Did {
-                    commands: 2,
-                    ..more
-                },
-                "{kind}"
-            );
-            record.more.remove(kind);
+        for n in 0..MAX_ENTRIES {
+            note(job(&format!("j1-{n}"), "true"));
         }
+        let deep = "d/".repeat(MAX_NAME_BYTES);
+        note(wrote(&format!("/w/{deep}a.md")));
+        note(wrote(&format!("/w/{deep}b.md")));
+        note(job("j2-1", "false"));
+        tally.settle("j2-1", &JobState::Lost { why: String::new() });
+        assert_eq!(record.more.get("room_wrote"), Some(&2), "none was kept");
+        let did = tally.did();
+        assert_eq!((did.files, did.commands_failed, did.more), (2, 1, false));
+    }
+
+    /// Past what it tells apart, a count says it's at least that.
+    #[test]
+    fn a_count_past_what_is_told_apart_says_so() {
+        let most = u32::try_from(MAX_COUNTED).unwrap();
+        let mut files = Tally::default();
+        let mut commands = Tally::default();
+        for n in 0..MAX_COUNTED {
+            files.note(&wrote(&format!("/w/{n}")));
+            commands.note(&job(&format!("j1-{n}"), "true"));
+        }
+        files.note(&wrote("/w/0"));
+        assert_eq!((files.did().files, files.did().more), (most, false));
+        assert_eq!(
+            (commands.did().commands, commands.did().more),
+            (most, false)
+        );
+        files.note(&wrote("/w/one-more"));
+        assert_eq!((files.did().files, files.did().more), (most, true));
+        commands.note(&job("j2-1", "false"));
+        let did = commands.did();
+        assert_eq!((did.commands, did.more), (most.saturating_add(1), true));
     }
 
     /// A subagent's effect is kept beside the run's own, in the order they

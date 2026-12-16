@@ -972,6 +972,8 @@ test('the last answer, when it ran out of steps, offers to keep going first; one
         said(2, 'm-2', 'agent', stopped),
         // Hatchling's own word after it doesn't end the offer.
         said(3, 'm-3', 'system'),
+        // Nor does what a schedule says there.
+        said(4, 'm-3b', 'agent'),
     ]);
     assert.deepEqual(offers(), [['m-2:going', ['Keep going'], null], ['m-2:keep', ['Keep for later'], null]], 'keep going comes first');
     assert.deepEqual(adapter.getSnapshot().messages.filter(item => item.kind === 'choice').map(item => item.text), [
@@ -1004,14 +1006,14 @@ test('the last answer, when it ran out of steps, offers to keep going first; one
     reply({ result: 'message_accepted', message_id: 'm-4' });
     assert.deepEqual(await pressed, { ok: true, message: 'Asked the agent to keep going.' });
     // The choice stays shown where it was made; only the new last answer offers it.
-    transport.deliver(said(4, 'm-4', 'user'));
-    transport.deliver(said(5, 'm-5', 'agent', { run: 'run-b', out_of_steps: true }));
+    transport.deliver(said(5, 'm-4', 'user'));
+    transport.deliver(said(6, 'm-5', 'agent', { run: 'run-b', out_of_steps: true }));
     assert.deepEqual(offers(), [
         ['m-2:going', ['Keep going'], 'Keep going'], ['m-2:keep', ['Keep for later'], null],
         ['m-5:going', ['Keep going'], null], ['m-5:keep', ['Keep for later'], null],
     ]);
     // The owner says something else instead: that answer is past.
-    transport.deliver(said(6, 'm-6', 'user'));
+    transport.deliver(said(7, 'm-6', 'user'));
     assert.deepEqual(offers().at(-1), ['m-5:keep', ['Keep for later'], null]);
     assert.equal(adapter.getSnapshot().messages.find(item => item.id === 'm-5:keep').text, 'The agent stopped before it finished. Keep what you asked for later, on your Ideas page?');
     assert.match((await press('m-5:going')).message, /cannot do this from the app yet/);
@@ -1122,6 +1124,7 @@ test('an answer from a run is followed by what the run used, opening its record;
         [{ commands: 1 }, 'Did: ran 1 command in its computer. Used: Read your goals'],
         [{ handed_over: 2 }, 'Did: gave you 2 items. Used: Read your goals'],
         [{ files: 64, commands: 80, commands_failed: 3, more: true }, 'Did: wrote at least 64 files and ran 80 commands (at least 3 failed) in its computer. Used: Read your goals'],
+        [{ files: 0, commands: 5000, commands_failed: 0, more: true }, 'Did: ran 5000 commands (at least 0 failed) in its computer. Used: Read your goals'],
         [{}, 'Used: Read your goals'],
     ];
     cases.forEach(([counts, line], at) => {
