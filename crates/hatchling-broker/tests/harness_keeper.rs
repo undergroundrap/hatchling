@@ -931,6 +931,6 @@ fn a_keeper_that_cannot_answer_stops_the_run() -> Result<(), String> {
         "{:?}",
         keeper.contains(CheckFor::Harness, None, b"a clean text")
     );
-    assert!(again.contains("lost"), "{again}");
+    assert!(again.contains("cannot be reached"), "{again}");
     Ok(())
 }
