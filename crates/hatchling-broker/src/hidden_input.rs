@@ -275,6 +275,18 @@ mod tests {
         assert_eq!(typed.unwrap(), b"135790", "Ctrl-D ends what's typed");
     }
 
+    /// A space is typed like any other character, so a passphrase keeps its
+    /// own; the control key just below it is passed over.
+    #[test]
+    fn a_space_is_kept() {
+        for (mark, shown) in [(Mark::Each, "*******"), (Mark::Once(WORDS), WORDS)] {
+            assert_eq!(
+                type_in(b"two \x1fwds\r", 64, mark),
+                (Some(b"two wds".to_vec()), String::from(shown))
+            );
+        }
+    }
+
     /// An arrow key and a terminal's marks around a paste are passed over,
     /// and nothing else is: a stray Esc takes no digit of a PIN, and Enter
     /// and Ctrl-C work after one.
