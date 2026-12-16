@@ -237,7 +237,7 @@ test('the owner\'s pause, in the app\'s words: since when and why, and none when
     assert.deepEqual(setupOf({ ...wire, paused: { by: 'unreadable' } }).paused, { since: null, by: 'unreadable' });
     const when = seconds => `T${seconds}`;
     assert.equal(pausedNote(null, when), null);
-    assert.deepEqual(pausedNote({ since: 70, by: 'owner' }, when), { title: 'Hatchling is paused', note: 'You paused it on T70. Schedules, follow-ups and background work wait until you resume. Your chat still answers.' });
+    assert.deepEqual(pausedNote({ since: 70, by: 'owner' }, when), { title: 'Hatchling is paused', note: 'You paused it on T70. Schedules, follow-ups and background work wait until you resume, and so does the answer of a run that had just finished. Your chat still answers.' });
     assert.deepEqual(pausedNote({ since: 70, by: 'away' }, when), { title: 'Hatchling paused itself while you were away', note: 'It paused on T70, as nothing had come from you in this app or at its command line for as long as your setting says. Schedules you marked to keep running still run. Everything else waits until you resume: other schedules, follow-ups and background work. Your chat still answers.' });
     assert.match(pausedNote({ since: null, by: 'away' }, when).note, /^It paused, as nothing had come from you/u);
     assert.match(pausedNote({ since: null, by: 'unreadable' }, when).note, /^Its pause couldn’t be read, so it holds back as though paused\./u);

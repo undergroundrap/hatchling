@@ -162,8 +162,34 @@ struct Tree {
     paused: bool,
     /// The tree's cells, while their runs last and until a hit.
     cells: Vec<Held>,
+    /// How many of the tree's sessions are being served: what a cell sent
+    /// before it ended is still read in one.
+    serving: usize,
     /// The journal of the tree's run, once its session starts (WO-053).
     journal: Option<Shared>,
+}
+
+impl Tree {
+    /// Whether the tree's work is done: it had a cell, none of them runs
+    /// now, and no session still reads what one sent. One whose state can't
+    /// be read counts as running.
+    fn done(&self) -> bool {
+        let mut cells = self.cells.iter().filter_map(Weak::upgrade).peekable();
+        self.serving == 0
+            && cells.peek().is_some()
+            && cells.all(|cell| matches!(cell.has_ended(), Ok(true)))
+    }
+}
+
+/// A session of a tree being served, until it's dropped.
+#[derive(Debug)]
+pub(crate) struct Serving(HeldHit);
+
+impl Drop for Serving {
+    fn drop(&mut self) {
+        let mut tree = self.0.tree();
+        tree.serving = tree.serving.saturating_sub(1);
+    }
 }
 
 /// Kills `cell`, if its run still has it.
@@ -208,13 +234,30 @@ impl HeldHit {
 
     /// Ends the run: the owner paused Hatchling while it ran (WO-070). As
     /// for a hit, every cell held is killed before this returns.
-    pub fn pause(&self) {
+    ///
+    /// Returns whether the pause ended it. A run that was done already, and
+    /// only waits to be looked at, isn't the pause's: it ends as it did.
+    pub fn pause(&self) -> bool {
         let cells = {
             let mut tree = self.tree();
+            if tree.done() {
+                return false;
+            }
             tree.paused = true;
             std::mem::take(&mut tree.cells)
         };
         cells.iter().for_each(kill);
+        true
+    }
+
+    /// Counts a session of this tree as served, until what's returned is
+    /// dropped: till then a pause ends the run, its cell gone or not, so
+    /// nothing the cell sent last is acted on after.
+    pub(crate) fn serving(&self) -> Serving {
+        let mut tree = self.tree();
+        tree.serving = tree.serving.saturating_add(1);
+        drop(tree);
+        Serving(self.clone())
     }
 
     /// Where the hit was on its way to, once there's been one.
@@ -548,6 +591,52 @@ mod tests {
         assert_eq!(elsewhere.try_wait().unwrap(), None, "another tree runs on");
         let _ = elsewhere.terminate();
         assert!(dies(&elsewhere));
+    }
+
+    /// A pause ends what still runs, and leaves a run that was done be: one
+    /// whose cells have all ended, with nothing they sent still being read.
+    /// A run whose cell hasn't started yet isn't done (#1267).
+    #[test]
+    fn a_pause_leaves_a_run_that_was_done() {
+        let ended = || {
+            let cell = helper("exit 0");
+            let started = std::time::Instant::now();
+            while !cell.has_ended().unwrap() {
+                assert!(started.elapsed() < std::time::Duration::from_secs(5));
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            cell
+        };
+        let hit = HeldHit::default();
+        let (done, child) = (ended(), ended());
+        hit.hold(&done);
+        hit.hold(&child);
+        let sessions = [hit.serving(), hit.serving()];
+        drop(sessions);
+        assert!(!hit.pause() && !hit.over(), "done: it isn't the pause's");
+        assert_eq!(done.try_wait().unwrap().map(|exit| exit.code), Some(0));
+
+        let reading = HeldHit::default();
+        let sent = ended();
+        reading.hold(&sent);
+        let [first, second] = [reading.serving(), reading.serving()];
+        drop(first);
+        assert!(
+            reading.pause() && reading.paused(),
+            "one session still reads what it sent"
+        );
+        drop(second);
+        assert!(reading.pause(), "and it stays the pause's");
+
+        let partly = HeldHit::default();
+        let (over, running) = (ended(), lingering());
+        partly.hold(&over);
+        partly.hold(&running);
+        assert!(partly.pause() && partly.paused(), "one cell still runs");
+        assert!(dies(&running));
+
+        let unstarted = HeldHit::default();
+        assert!(unstarted.pause() && unstarted.paused(), "no cell yet");
     }
 
     /// `/bin/sh -c script`, supervised as a helper is.

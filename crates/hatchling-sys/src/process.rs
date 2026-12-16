@@ -234,6 +234,12 @@ const REAP_GRACE: Duration = Duration::from_secs(5);
 /// unkillable child, and it never blocks unboundedly.
 const DROP_REAP_GRACE: Duration = Duration::from_secs(1);
 
+/// How [`Child::has_exited`] asks: at once, and leaving the child's status
+/// for whoever waits on it.
+const EXITED_LEFT_TO_REAP: WaitidOptions = WaitidOptions::EXITED
+    .union(WaitidOptions::NOHANG)
+    .union(WaitidOptions::NOWAIT);
+
 impl Child {
     /// Whether this handle has already reaped its child.
     pub(crate) fn is_reaped(&self) -> bool {
@@ -387,6 +393,29 @@ impl Child {
                     self.reaped.store(true, Ordering::SeqCst);
                     return Ok(Some(raw_status(&status)));
                 }
+                Err(rustix::io::Errno::INTR) => {}
+                Err(source) => {
+                    return Err(Error::Process {
+                        operation: "waitid",
+                        source: io::Error::from_raw_os_error(source.raw_os_error()),
+                    });
+                }
+            }
+        }
+    }
+
+    /// Whether the child has exited, leaving its status for whoever waits
+    /// on it: [`try_wait`](Self::try_wait) still reports it after. `true`
+    /// once it's been reaped, too.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Process`] if `waitid` fails.
+    pub fn has_exited(&self) -> Result<bool, Error> {
+        loop {
+            match rustix::process::waitid(WaitId::PidFd(self.pidfd.as_fd()), EXITED_LEFT_TO_REAP) {
+                Ok(status) => return Ok(status.is_some()),
+                Err(rustix::io::Errno::CHILD) => return Ok(true),
                 Err(rustix::io::Errno::INTR) => {}
                 Err(source) => {
                     return Err(Error::Process {
@@ -3058,6 +3087,24 @@ mod tests {
         let status = child.wait_deadline(REAP).expect("reap");
         assert_eq!(child_exit_code(status), 128 + libc::SIGKILL);
         assert_eq!(child.try_wait().expect("try_wait reaped"), None);
+    }
+
+    /// Asking whether a child exited takes nothing from whoever waits on
+    /// it: its status is still there, and once it's taken, it has exited.
+    #[test]
+    fn has_exited_leaves_the_status_for_the_wait() {
+        let child = sleeper();
+        assert!(!child.has_exited().expect("live"));
+        child.terminate().expect("terminate");
+        let started = Instant::now();
+        while !child.has_exited().expect("asked") {
+            assert!(started.elapsed() < REAP, "never exited");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(child.has_exited().expect("asked twice"));
+        let status = child.try_wait().expect("try_wait").expect("still there");
+        assert_eq!(child_exit_code(status), 128 + libc::SIGKILL);
+        assert!(child.has_exited().expect("reaped"));
     }
 
     #[test]

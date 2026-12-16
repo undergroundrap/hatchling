@@ -275,6 +275,10 @@ impl<'k> SealedScheduleStore<'k> {
     /// doesn't exist and for one `by` can't touch alike, so a cancel
     /// learns nothing about schedules it can't reach.
     ///
+    /// An answer its last fire left, still waiting to be delivered, is
+    /// parked for the owner first. When it can't be, the schedule goes all
+    /// the same, and the log says so: cancelling always works.
+    ///
     /// # Errors
     ///
     /// Returns [`Error`] on a backend failure.
@@ -286,8 +290,13 @@ impl<'k> SealedScheduleStore<'k> {
             return Ok(false);
         };
         let stored: Option<Schedule> = read_json(&vault, &entry_name(id))?;
-        if !stored.is_some_and(|schedule| by.reaches(schedule.creator)) {
+        let Some(stored) = stored.filter(|schedule| by.reaches(schedule.creator)) else {
             return Ok(false);
+        };
+        if let Some(parked) = undelivered_answer(stored) {
+            if let Err(error) = Self::keep_parked(&vault, &parked) {
+                tracing::error!(schedule = %id, %error, "the answer a cancelled schedule left couldn't be kept");
+            }
         }
         index.remove(position);
         write_json(&vault, INDEX, &index)?;
@@ -516,6 +525,29 @@ impl<'k> SealedScheduleStore<'k> {
             .collect()
     }
 }
+
+/// The answer `schedule`'s last fire left, still waiting to be delivered,
+/// as it's parked when its schedule is cancelled (#1267).
+fn undelivered_answer(schedule: Schedule) -> Option<Parked> {
+    let fire = schedule.ledger.occurrence?;
+    let OccurrenceState::Finished {
+        outcome: hatchling_scheduler::Outcome::Output { text, .. },
+    } = fire.state
+    else {
+        return None;
+    };
+    Some(Parked {
+        schedule_id: schedule.id,
+        channel: schedule.channel,
+        text,
+        due: fire.due,
+        reason: String::from(CANCELLED_WAITING),
+    })
+}
+
+/// Why a cancelled schedule's answer was parked. It may have been on its way
+/// out just then: it doesn't say it never arrived.
+const CANCELLED_WAITING: &str = "its schedule was cancelled as its answer waited to be delivered";
 
 impl SealedScheduleStore<'_> {
     /// As the owner's pause is lifted at `now` (WO-070): each schedule due
@@ -1460,6 +1492,8 @@ pub struct HubDelivery<'a> {
     /// Whether the scheduled runs' model charges, so a spend limit reached
     /// is why one failed.
     paid: bool,
+    /// The schedule store whose owner's pause holds answers back.
+    pausing: Option<&'a Path>,
 }
 
 impl<'a> HubDelivery<'a> {
@@ -1472,6 +1506,17 @@ impl<'a> HubDelivery<'a> {
             feed: None,
             usage: None,
             paid: false,
+            pausing: None,
+        }
+    }
+
+    /// The delivery, held back while the owner of the schedule store at
+    /// `root` has Hatchling paused.
+    #[must_use]
+    pub const fn held_by_pause(self, root: &'a Path) -> Self {
+        Self {
+            pausing: Some(root),
+            ..self
         }
     }
 
@@ -1589,6 +1634,10 @@ pub const SCHEDULER_SENDER: &str = "broker:scheduler";
 impl Delivery for HubDelivery<'_> {
     fn deliver(&self, channel: &str, text: &str) -> Result<(), String> {
         self.deliver_verbatim(channel, text).map(|_| ())
+    }
+
+    fn paused(&self) -> bool {
+        self.pausing.is_some_and(crate::run_launcher::owner_paused)
     }
 
     fn notify_failure(&self, channel: &str, failure: &FailureNotice) -> Result<(), String> {
@@ -1732,7 +1781,8 @@ pub fn dispatch_once<L: Launcher>(
     let delivery = HubDelivery::new(hub)
         .on_server(&server)
         .with_feed_page(&feed)
-        .with_usage(&config.scheduler.usage);
+        .with_usage(&config.scheduler.usage)
+        .held_by_pause(&config.scheduler.root);
     let authenticated = hub.map_or_else(BTreeSet::new, |_| authenticated_channels(config));
     let events = if hub.is_some_and(|hub| hub.take_arrivals() > 0) {
         vec![HookSource::ChannelMessage {
@@ -2326,6 +2376,83 @@ mod tests {
         assert!(!store.cancel(&agents, Creator::Agent).unwrap());
         assert!(store.cancel(&owners, Creator::Owner).unwrap());
         assert!(store.load().unwrap().is_empty());
+        assert!(store.parked().unwrap().is_empty(), "no answer waited");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Cancelling a schedule whose answer still waits to be delivered, as
+    /// one does while Hatchling is paused, keeps the answer for the owner.
+    /// With no room to keep it, the schedule is cancelled all the same
+    /// (#1267).
+    #[test]
+    fn cancelling_keeps_an_answer_that_still_waits() {
+        use hatchling_scheduler::{Occurrence, Outcome};
+        let root = std::env::temp_dir().join(format!(
+            "hatchling-test-cancel-waiting-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let key = MasterKey::generate().unwrap();
+        let mut config = channel_config(&["local"], false);
+        config.scheduler.root.clone_from(&root);
+        let when = ScheduleSpec::Cron {
+            expr: String::from("0 8 * * *"),
+            tz: String::from("UTC"),
+        };
+        let grants = [ScheduleGrant::ChannelSend {
+            channel: String::from("local"),
+        }];
+        let store = SealedScheduleStore::new(&root, &key);
+        let now = Timestamp::now();
+        let cancelled = |outcome: Outcome| {
+            let made = create_schedule(
+                &config,
+                &key,
+                &when,
+                "t",
+                &grants,
+                "local",
+                now,
+                Creator::Owner,
+            );
+            let ScheduleResult::Created { id } = made else {
+                unreachable!("created: {made:?}");
+            };
+            let vault = store.vault().unwrap();
+            let mut stored = SealedScheduleStore::latest(&vault, &id).unwrap().unwrap();
+            stored.ledger.occurrence = Some(Occurrence {
+                due: 7,
+                missed: false,
+                state: OccurrenceState::Finished { outcome },
+            });
+            write_json(&vault, &entry_name(&id), &stored).unwrap();
+            assert!(store.cancel(&id, Creator::Owner).unwrap());
+            assert!(store.load().unwrap().is_empty());
+            id
+        };
+        let answer = || Outcome::Output {
+            text: String::from("the answer"),
+            run: None,
+        };
+        let id = cancelled(answer());
+        assert_eq!(
+            store.parked().unwrap(),
+            [Parked {
+                schedule_id: id,
+                channel: String::from("local"),
+                text: String::from("the answer"),
+                due: 7,
+                reason: String::from(CANCELLED_WAITING),
+            }]
+        );
+        cancelled(Outcome::NotStarted {
+            reason: String::from("no"),
+        });
+        assert_eq!(store.parked().unwrap().len(), 1, "that was no answer");
+        // Full: the index names as many as are kept.
+        let names: Vec<String> = (0..MAX_PARKED).map(|n| format!("parked-{n}")).collect();
+        write_json(&store.vault().unwrap(), PARKED_INDEX, &names).unwrap();
+        cancelled(answer());
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2759,6 +2886,82 @@ mod tests {
     /// Paused (WO-070), the broker's own tick, against its sealed store,
     /// starts nothing: a due schedule isn't launched, and stays due.
     /// Lifted after it was due, it's moved on, not run; due again, it runs.
+    #[test]
+    fn a_pause_that_lands_during_a_tick_holds_back_the_answers_in_it() {
+        /// A run that's done as it's looked at, its owner pausing just then.
+        struct PausedAsPolled<'a>(&'a crate::SchedulerConfig, &'a MasterKey);
+        impl hatchling_scheduler::Run for PausedAsPolled<'_> {
+            fn poll(&mut self) -> Option<Result<String, String>> {
+                let by = hatchling_core::ui::PausedBy::Owner;
+                crate::pause_ops::pause(self.0, self.1, Timestamp::now(), by).unwrap();
+                Some(Ok(String::from("the answer")))
+            }
+        }
+        struct Starts<'a>(&'a crate::SchedulerConfig, &'a MasterKey);
+        impl<'a> Launcher for Starts<'a> {
+            type Run = PausedAsPolled<'a>;
+            fn launch(
+                &self,
+                _request: hatchling_scheduler::RunRequest,
+            ) -> Result<PausedAsPolled<'a>, String> {
+                Ok(PausedAsPolled(self.0, self.1))
+            }
+        }
+        let mut config = crate::api_auth::tests::owner_config(None);
+        let dir = crate::api_auth::tests::scratch("paused-mid-tick");
+        config.scheduler = crate::SchedulerConfig {
+            root: dir.0.join("schedules"),
+            ..crate::SchedulerConfig::disabled()
+        };
+        let master = MasterKey::generate().unwrap();
+        let store = SealedScheduleStore::new(&config.scheduler.root, &master);
+        let send = ScheduleGrant::ChannelSend {
+            channel: String::from("local"),
+        };
+        let hourly = validate(
+            String::from("sch-hourly"),
+            ScheduleSpec::Cron {
+                expr: String::from("0 * * * *"),
+                tz: String::from("UTC"),
+            },
+            String::from("tidy the inbox"),
+            vec![send.clone()],
+            String::from("local"),
+            &BTreeSet::from([send]),
+            Timestamp::from_second(1_790_000_000).unwrap(),
+        )
+        .unwrap();
+        let due = hourly.next_due;
+        assert!(store.insert(&hourly).unwrap());
+        let launcher = Starts(&config.scheduler, &master);
+        let mut dispatcher = Dispatcher::default();
+        let mut tick = |second: i64| {
+            let now = Timestamp::from_second(second).unwrap();
+            dispatch_once(&mut dispatcher, &config, &master, None, &launcher, now).unwrap()
+        };
+        assert_eq!(tick(due).launched.len(), 1);
+        let report = tick(due + 60);
+        assert!(
+            report.delivered.is_empty() && report.parked.is_empty(),
+            "it waits: {report:?}"
+        );
+        crate::pause_ops::resume(
+            &config.scheduler,
+            &master,
+            Timestamp::from_second(due + 90).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(tick(due + 120).parked.len(), 1, "no client to take it here");
+        assert_eq!(
+            store
+                .parked()
+                .unwrap()
+                .first()
+                .map(|kept| kept.text.clone()),
+            Some(String::from("the answer"))
+        );
+    }
+
     #[test]
     fn paused_the_brokers_tick_starts_nothing() {
         /// Counts what it's asked to launch, and starts none.

@@ -827,9 +827,9 @@ fn finished(id: &str) -> HookSource {
 
 /// Paused (WO-070), nothing starts: a due schedule doesn't fire, nor does
 /// an event's hook or one a run's end would start. What was in flight is
-/// still taken as it ends, and delivered.
+/// still taken as it ends, and its answer waits for the resume (#1267).
 #[test]
-fn paused_nothing_starts_and_what_ran_is_still_delivered() {
+fn paused_nothing_starts_and_what_ran_waits_for_the_resume() {
     let mut world = World::new();
     schedule(
         &world.store,
@@ -846,19 +846,19 @@ fn paused_nothing_starts_and_what_ran_is_still_delivered() {
     world.paused = Pause::On;
     world.launcher.run(0).finish(Ok("done"));
     // A day on, the schedule is due again, a message came, and its run
-    // ended: its output is delivered, and nothing starts.
+    // ended: its output waits, and nothing starts.
     let report = world.tick_with("2026-09-23T07:30:05Z", &[message("local")]);
-    assert_eq!(report.delivered, ["s"]);
+    assert!(report.delivered.is_empty(), "{report:?}");
+    assert!(report.parked.is_empty(), "{report:?}");
     assert!(report.launched.is_empty(), "{report:?}");
     assert_eq!(world.requests().len(), 1);
     assert_eq!(world.dispatcher.active(), 0);
     assert_eq!(world.next_due("s").as_deref(), Some("2026-09-23T07:30:00Z"));
-    // Lifted, what's due fires again.
+    // Lifted, the answer goes out, and what's due fires again.
     world.paused = Pause::Off;
-    assert_eq!(
-        world.tick("2026-09-23T07:31:00Z").launched,
-        [(String::from("s"), true)]
-    );
+    let report = world.tick("2026-09-23T07:31:00Z");
+    assert_eq!(report.delivered, ["s"]);
+    assert_eq!(report.launched, [(String::from("s"), true)]);
 }
 
 /// Paused (WO-070), a follow-up a run asked for doesn't start when it's

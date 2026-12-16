@@ -187,7 +187,7 @@ export function stoppedNote(stopped: StoppedView | null, now: number, when: (sec
     return `Hatchling wasn’t running from ${when(stopped.from)} to ${when(stopped.to)}, so anything scheduled for then didn’t run on time.`;
 }
 /** What a pause holds back, and what it doesn't. */
-export const PAUSE_HOLDS = 'Schedules, follow-ups and background work wait until you resume. Your chat still answers.';
+export const PAUSE_HOLDS = 'Schedules, follow-ups and background work wait until you resume, and so does the answer of a run that had just finished. Your chat still answers.';
 /** What the away pause holds back (WO-070): all but what the owner marked to keep running. */
 export const AWAY_HOLDS = 'Schedules you marked to keep running still run. Everything else waits until you resume: other schedules, follow-ups and background work. Your chat still answers.';
 /** What marking a schedule to keep running while the owner is away does, once done. */

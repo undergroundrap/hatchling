@@ -79,7 +79,7 @@ fn shown(seconds: u64, zone: &str) -> String {
 }
 
 /// What holding back means, said after every pause.
-const HOLDS: &str = "No schedule fires, no follow-up starts, and no background loop runs until you resume: `hatchling-broker resume`. Scheduled work that was running is stopped, and kept for you to review. Your own chat still answers.";
+const HOLDS: &str = "No schedule fires, no follow-up starts, and no background loop runs until you resume: `hatchling-broker resume`. Scheduled work that was running is stopped, and kept for you to review; an answer it had finished waits for the resume. Your own chat still answers.";
 
 /// [`HOLDS`], of the pause for the owner's being away.
 const HOLDS_AWAY: &str = "No other schedule fires, no follow-up starts, and no background loop runs until you resume: `hatchling-broker resume`. Any of that work that was running is stopped, and kept for you to review. Your own chat still answers.";

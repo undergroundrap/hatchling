@@ -216,7 +216,8 @@ function parkedDetail(parked: ParkedSummary): {
         return { detail: 'It didn’t start. `hatchling-broker doctor`, run as root, checks the install.', result: null };
     if (parked.reason.startsWith('delivery failed'))
         return { detail: 'Its result couldn’t be delivered when it finished. Here it is.', result: parked.text };
-    return { detail: `Kept: ${parked.reason}.`, result: null };
+    // Anything else was kept with what the run answered: it's the owner's to read.
+    return { detail: `Kept: ${parked.reason}.`, result: parked.text };
 }
 export class LiveSchedules implements AttentionPort {
     readonly #client: LiveClient;

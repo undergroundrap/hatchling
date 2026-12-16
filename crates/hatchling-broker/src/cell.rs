@@ -1307,6 +1307,13 @@ impl hatchling_isolation::Supervised for Process {
         }
     }
 
+    fn has_ended(&self) -> Result<bool, hatchling_isolation::Error> {
+        match self {
+            Self::Local(process) => process.has_ended(),
+            Self::Spawned(process) => process.has_ended(),
+        }
+    }
+
     fn wait_deadline(
         &self,
         timeout: std::time::Duration,

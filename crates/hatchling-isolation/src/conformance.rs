@@ -411,6 +411,10 @@ mod tests {
             Ok(None)
         }
 
+        fn has_ended(&self) -> Result<bool, Error> {
+            Ok(false)
+        }
+
         fn wait_deadline(&self, _: std::time::Duration) -> Result<Exit, Error> {
             Ok(Exit { code: 0, status: 0 })
         }
