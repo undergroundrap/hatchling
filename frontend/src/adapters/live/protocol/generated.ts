@@ -1521,8 +1521,8 @@ export type DeviceWelcome = {
     readonly welcome: 'refused';
 };
 /**
- * What a run did outside itself, counted from its record: how many, never
- * which, so it may be said where the record may not.
+ * What a run did outside itself, counted by the broker as it happened: how
+ * many, never which, so it may be said where the run's record may not.
  */
 export type Did = {
     /**
@@ -1544,8 +1544,8 @@ export type Did = {
      */
     readonly handed_over: number;
     /**
-     * Whether it did more than its record kept, so that `files` and
-     * `commands_failed` are at least what's said.
+     * Whether it did more than is told apart, 4,096 files or commands, so
+     * that `files` and `commands_failed` are at least what's said.
      */
     readonly more?: boolean;
 };

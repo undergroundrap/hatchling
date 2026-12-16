@@ -3574,7 +3574,7 @@
     },
     "Did": {
       "additionalProperties": false,
-      "description": "What a run did outside itself, counted from its record: how many, never\nwhich, so it may be said where the record may not.",
+      "description": "What a run did outside itself, counted by the broker as it happened: how\nmany, never which, so it may be said where the run's record may not.",
       "properties": {
         "commands": {
           "description": "Commands it ran in the Room.",
@@ -3601,7 +3601,7 @@
           "type": "integer"
         },
         "more": {
-          "description": "Whether it did more than its record kept, so that `files` and\n`commands_failed` are at least what's said.",
+          "description": "Whether it did more than is told apart, 4,096 files or commands, so\nthat `files` and `commands_failed` are at least what's said.",
           "type": "boolean"
         }
       },

@@ -1048,6 +1048,11 @@ impl<R: Run, K: Keeps> Chat<R, K> {
                 answer_with(delivery, &reached.told())
             },
         );
+        // A press of Keep going that started no run may be made again.
+        let pressed = taken.iter().any(|text| text == KEEP_GOING_TEXT);
+        if pressed && self.running.is_none() && sent_in == self.conversation {
+            self.say_continuing(true);
+        }
         let unnoted = self.unnoted.take();
         let cut_off = self.running.is_none() && (self.spawner_ended)();
         if let Some(hub) = self
@@ -2580,6 +2585,35 @@ mod tests {
             0,
         );
         assert_eq!(given(3), Some(Vec::new()), "an answer settles the chain");
+    }
+
+    /// WO-053: a press of Keep going whose run couldn't start may be made
+    /// again, with or without records to carry; another message changes
+    /// nothing.
+    #[test]
+    fn a_press_whose_run_never_started_may_be_made_again() {
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let mut chat: Chat<Spent> = Chat::new(vec![send_local()]).with_follow_ups(hub.clone());
+        let launches = SpentSeen::default();
+        let answers = Answers::default();
+        let now = Timestamp::now();
+        let _kept = left("run-0000000000000000000000c8", "half.md");
+        let ran = spent(Some(ran_out()), "run-0000000000000000000000c8");
+        run_through(&mut chat, &launches, ran, "make it", 0);
+        for withheld in [false, true] {
+            chat.withheld = withheld;
+            if withheld {
+                chat.carried.clear();
+            }
+            hub.may_keep_going(0, true);
+            let queued = hub.inject_keep_going(message(KEEP_GOING_TEXT));
+            assert!(queued.is_some() && !hub.keeps_going(), "the offer is taken");
+            for (text, again) in [("something else", false), (KEEP_GOING_TEXT, true)] {
+                let step = chat.step(|| Some((message(text), 0)), 0, &launches, &answers, now);
+                assert_eq!(step, Step::Answered, "no run to launch");
+                assert_eq!(hub.keeps_going(), again, "{text}, withheld: {withheld}");
+            }
+        }
     }
 
     /// WO-053: a run that failed, or whose answer reached no one, leaves

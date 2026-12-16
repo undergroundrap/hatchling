@@ -349,8 +349,8 @@ pub struct Spend {
     pub output_tokens: u64,
 }
 
-/// What a run did outside itself, as its [`Tally`] counted it: how many,
-/// never which, so it may be said where its record may not.
+/// What a run did outside itself, counted by the broker as it happened: how
+/// many, never which, so it may be said where the run's record may not.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -365,8 +365,8 @@ pub struct Did {
     pub commands_failed: u32,
     /// Files and folders it handed to the owner's Library.
     pub handed_over: u32,
-    /// Whether it did more than is told apart ([`MAX_COUNTED`]), so that
-    /// `files` and `commands_failed` are at least what's said.
+    /// Whether it did more than is told apart, 4,096 files or commands, so
+    /// that `files` and `commands_failed` are at least what's said.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub more: bool,
 }

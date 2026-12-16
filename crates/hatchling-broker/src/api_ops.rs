@@ -911,7 +911,12 @@ impl<'a> Ops<'a> {
         text: &str,
         replies: &mut Replies<'a>,
     ) -> (UiActionResult, ApiOutcome) {
-        self.send_as(chat_id, text, replies)
+        self.send_as(
+            chat_id,
+            text,
+            |hub, message| Some(hub.inject(message)),
+            replies,
+        )
     }
 
     /// Keep going (WO-053): when the conversation's last run stopped
@@ -933,29 +938,21 @@ impl<'a> Ops<'a> {
         if chat_id != LOCAL_CHAT {
             return refused(ActionRefusal::BadRequest);
         }
-        let Some((hub, open)) = self
-            .hub
-            .and_then(|hub| hub.take_keep_going().map(|open| (hub, open)))
-        else {
-            return (
-                UiActionResult::NothingToContinue {
-                    chat_id: chat_id.to_owned(),
-                },
-                ApiOutcome::Served,
-            );
-        };
-        let sent = self.send_as(chat_id, crate::chat_run::KEEP_GOING_TEXT, replies);
-        if !matches!(sent.0, UiActionResult::MessageAccepted { .. }) {
-            hub.may_keep_going(open, true);
-        }
-        sent
+        self.send_as(
+            chat_id,
+            crate::chat_run::KEEP_GOING_TEXT,
+            LocalHub::inject_keep_going,
+            replies,
+        )
     }
 
-    /// As [`Self::send`].
+    /// As [`Self::send`], queued with `queue`: `None` from it, there was
+    /// nothing to keep going from, and nothing is sent.
     fn send_as(
         &self,
         chat_id: &str,
         text: &str,
+        queue: impl FnOnce(&LocalHub, Message) -> Option<IngressEvent>,
         replies: &mut Replies<'a>,
     ) -> (UiActionResult, ApiOutcome) {
         let refused = |reason| (UiActionResult::Refused { reason }, ApiOutcome::Refused);
@@ -974,8 +971,14 @@ impl<'a> Ops<'a> {
             channel: ChannelId::local(),
             text: text.to_owned(),
         };
-        match hub.inject(message) {
-            IngressEvent::Queued => {
+        match queue(hub, message) {
+            None => (
+                UiActionResult::NothingToContinue {
+                    chat_id: chat_id.to_owned(),
+                },
+                ApiOutcome::Served,
+            ),
+            Some(IngressEvent::Queued) => {
                 // Kept sealed while it waits (#1193): a stop before a run
                 // takes it shows it as not answered.
                 if let Some(store) = ConversationStore::of(self.config, self.key) {
@@ -1007,7 +1010,7 @@ impl<'a> Ops<'a> {
                     ApiOutcome::Served,
                 )
             }
-            IngressEvent::Refused | IngressEvent::Reply { .. } => {
+            Some(IngressEvent::Refused | IngressEvent::Reply { .. }) => {
                 refused(ActionRefusal::Unavailable)
             }
         }
