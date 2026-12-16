@@ -199,6 +199,14 @@ pub trait Supervised {
     /// Returns [`Error::Wait`] if its state cannot be read.
     fn try_wait(&self) -> Result<Option<Exit>, Error>;
 
+    /// Whether the helper has ended. It takes nothing from
+    /// [`try_wait`](Self::try_wait), which still says how.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Wait`] if its state cannot be read.
+    fn has_ended(&self) -> Result<bool, Error>;
+
     /// Waits up to `timeout` for the helper to end. Past it the helper
     /// is killed and reaped, and the wait fails.
     ///

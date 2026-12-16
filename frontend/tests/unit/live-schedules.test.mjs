@@ -200,6 +200,14 @@ test('what needs the owner: a run cut short, a result kept; never the agent\'s o
     assert.match(items[4].detail, /doctor/);
     assert.equal(items[4].title, 'Scheduled work', 'its schedule is gone');
     assert.equal(items[5].detail, 'Kept: channel-send was revoked before delivery.');
+    assert.equal(items[5].result, 'x');
+});
+test('an answer kept as Hatchling was paused, or as its schedule was cancelled, is the owner\'s to read (#1267)', async () => {
+    for (const reason of ['Hatchling was paused before it was delivered', 'its schedule was cancelled as its answer waited to be delivered']) {
+        const { schedules } = surface([listed([]), kept([{ id: 'parked-0', schedule_id: 'sch-1', channel: 'local', due: 1790000000, reason, text: 'the answer' }])]);
+        await schedules.refresh();
+        assert.deepEqual(schedules.items().map(item => [item.detail, item.result]), [[`Kept: ${reason}.`, 'the answer']]);
+    }
 });
 test('the owner runs a held fire again, resolves it, or dismisses a kept result; and nothing else', async () => {
     const after = () => [listed([]), kept([])];

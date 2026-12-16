@@ -1812,6 +1812,10 @@ impl Supervised for SpawnedProcess {
         self.outcome()
     }
 
+    fn has_ended(&self) -> Result<bool, IsolationError> {
+        self.outcome().map(|exit| exit.is_some())
+    }
+
     fn wait_deadline(&self, timeout: Duration) -> Result<Exit, IsolationError> {
         if let Some(exit) = self.ended_within(timeout)? {
             return Ok(exit);

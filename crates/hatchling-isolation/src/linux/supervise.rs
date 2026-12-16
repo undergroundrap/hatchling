@@ -22,6 +22,12 @@ impl Supervised for LinuxProcess {
             .map_err(|source| Error::Wait(PlatformError::new(source)))
     }
 
+    fn has_ended(&self) -> Result<bool, Error> {
+        self.child
+            .has_exited()
+            .map_err(|source| Error::Wait(PlatformError::new(source)))
+    }
+
     fn wait_deadline(&self, timeout: Duration) -> Result<Exit, Error> {
         self.child
             .wait_deadline(timeout)
@@ -110,6 +116,7 @@ mod tests {
         let pid = child.id();
         let process = supervise(child).unwrap();
         assert_eq!(process.try_wait().unwrap(), None);
+        assert!(!process.has_ended().unwrap());
         process.terminate().unwrap();
         let exit = process.wait_deadline(Duration::from_secs(10)).unwrap();
         assert_eq!(exit.code, 128 + 9, "killed by SIGKILL");
@@ -128,13 +135,11 @@ mod tests {
         let child = spawn("exit 3");
         let process = supervise(child).unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        let exit = loop {
-            if let Some(exit) = process.try_wait().unwrap() {
-                break exit;
-            }
+        while !process.has_ended().unwrap() {
             assert!(std::time::Instant::now() < deadline, "never ended");
             std::thread::sleep(Duration::from_millis(10));
-        };
+        }
+        let exit = process.try_wait().unwrap().expect("how is still there");
         assert_eq!(
             exit,
             Exit {

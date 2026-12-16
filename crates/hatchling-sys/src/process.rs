@@ -398,6 +398,32 @@ impl Child {
         }
     }
 
+    /// Whether the child has exited, leaving its status for whoever waits
+    /// on it: [`try_wait`](Self::try_wait) still reports it after. `true`
+    /// once it's been reaped, too.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Process`] if `waitid` fails.
+    pub fn has_exited(&self) -> Result<bool, Error> {
+        loop {
+            match rustix::process::waitid(
+                WaitId::PidFd(self.pidfd.as_fd()),
+                WaitidOptions::EXITED | WaitidOptions::NOHANG | WaitidOptions::NOWAIT,
+            ) {
+                Ok(status) => return Ok(status.is_some()),
+                Err(rustix::io::Errno::CHILD) => return Ok(true),
+                Err(rustix::io::Errno::INTR) => {}
+                Err(source) => {
+                    return Err(Error::Process {
+                        operation: "waitid",
+                        source: io::Error::from_raw_os_error(source.raw_os_error()),
+                    });
+                }
+            }
+        }
+    }
+
     /// Waits up to `timeout` for the child to exit, returning its raw
     /// wait status (see [`child_exit_code`]).
     ///
@@ -3058,6 +3084,24 @@ mod tests {
         let status = child.wait_deadline(REAP).expect("reap");
         assert_eq!(child_exit_code(status), 128 + libc::SIGKILL);
         assert_eq!(child.try_wait().expect("try_wait reaped"), None);
+    }
+
+    /// Asking whether a child exited takes nothing from whoever waits on
+    /// it: its status is still there, and once it's taken, it has exited.
+    #[test]
+    fn has_exited_leaves_the_status_for_the_wait() {
+        let child = sleeper();
+        assert!(!child.has_exited().expect("live"));
+        child.terminate().expect("terminate");
+        let started = Instant::now();
+        while !child.has_exited().expect("asked") {
+            assert!(started.elapsed() < REAP, "never exited");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(child.has_exited().expect("asked twice"));
+        let status = child.try_wait().expect("try_wait").expect("still there");
+        assert_eq!(child_exit_code(status), 128 + libc::SIGKILL);
+        assert!(child.has_exited().expect("reaped"));
     }
 
     #[test]
