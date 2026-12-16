@@ -57,33 +57,13 @@ flags=(
     --print=link-args
 )
 encoded=$(IFS=$'\x1f'; echo "${flags[*]}")
-for dir in hatchling rust cargo target tmp; do install -d -- "$tmp/root/$dir"; done
-unshare --mount --net --pid --fork --propagation private bash -euo pipefail -c '
-    root=$1 repo=$2 sysroot=$3 cargo=$4 target=$5 uid=$6 gid=$7 encoded=$8
-    ro() {
-        mount --bind -- "$1" "$2"
-        mount -o remount,bind,ro,nosuid,nodev -- "$2"
-    }
-    ro "$repo" "$root/hatchling"
-    ro "$sysroot" "$root/rust"
-    # Cargo keeps its package lock in CARGO_HOME: the build user'"'"'s own, fresh.
-    mount --bind -o nosuid,nodev -- "$cargo" "$root/cargo"
-    mount --bind -o nosuid,nodev -- "$target" "$root/target"
-    mount -t tmpfs -o mode=1777,nosuid,nodev,noexec tmpfs "$root/tmp"
-    mount -t proc -o nosuid,nodev,noexec proc "$root/proc"
-    : > "$root/dev/null"
-    mount --bind -- /dev/null "$root/dev/null"
-    if setpriv --reuid="$uid" --regid="$gid" --clear-groups touch "$root/hatchling/.writable" 2>/dev/null; then
-        echo "room supervisor: the source is writable in the build root" >&2
-        exit 1
-    fi
-    exec chroot "$root" setpriv --reuid="$uid" --regid="$gid" --clear-groups --no-new-privs --bounding-set=-all \
-        env -i PATH=/rust/bin:/usr/bin:/bin HOME=/tmp LC_ALL=C TZ=UTC TMPDIR=/tmp CARGO_HOME=/cargo \
-        RUSTC=/rust/bin/rustc CARGO_ENCODED_RUSTFLAGS="$encoded" \
-        /rust/bin/cargo build --offline --locked --release --target x86_64-unknown-linux-gnu \
-        -p hatchling-room --features room-supervisor --bin hatchling-room \
-        --manifest-path /hatchling/Cargo.toml --target-dir /target
-' _ "$tmp/root" "$repo" "$sysroot" "$cargo_home" "$tmp/target" "$uid" "$gid" "$encoded" > "$tmp/build.log" 2>&1 ||
+# shellcheck source=scripts/in-build-root.sh
+. "$repo/scripts/in-build-root.sh"
+in_build_root "$tmp/root" "$repo" "$sysroot" "$cargo_home" "$tmp/target" "$uid" "$gid" \
+    CARGO_ENCODED_RUSTFLAGS="$encoded" \
+    /rust/bin/cargo build --offline --locked --release --target x86_64-unknown-linux-gnu \
+    -p hatchling-room --features room-supervisor --bin hatchling-room \
+    --manifest-path /hatchling/Cargo.toml --target-dir /target > "$tmp/build.log" 2>&1 ||
     { tail -40 "$tmp/build.log" >&2; die 'the build failed'; }
 
 # The supervisor's link: every file it names from the build root or Rust.
