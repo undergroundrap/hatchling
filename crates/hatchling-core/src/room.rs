@@ -2880,6 +2880,13 @@ mod tests {
             .collect();
         assert_eq!(tags, ASKS.map(String::from).to_vec());
         assert_eq!(readiness(), format!("ready {}", ASKS.join(" ")));
+        // The Room image probe is Python: its own test reads this file
+        // (`scripts/test_room_image_startup.py`, #1211). When this fails,
+        // change the file, then run that test.
+        assert_eq!(
+            include_str!("../tests/room-readiness.txt"),
+            format!("{}\n", readiness())
+        );
         let known = Known::read(readiness().as_bytes()).unwrap();
         assert_eq!(known, Known::Named(ASKS.to_vec()));
         assert!(asks.iter().all(|ask| known.knows(ask)));

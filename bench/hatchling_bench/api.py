@@ -76,9 +76,13 @@ def connect_as(path, uid, gid):
 
 
 def told(made):
-    """What a run tells the agent to keep: each message a restart follows."""
+    """What a run tells the agent to keep: each message a restart follows,
+    and in any other, each sentence that asks it to remember."""
     steps = made.get("steps", [])
-    return {step for step, after in zip(steps, steps[1:]) if isinstance(step, str) and after == "restart"}
+    said = {step for step, after in zip(steps, steps[1:]) if isinstance(step, str) and after == "restart"}
+    return said | {sentence for step in steps if isinstance(step, str) and step not in said
+                   for sentence in re.split(r"(?<=[.!?])\s+", step)
+                   if re.search(r"\bremember(?: that\b| this\b|:)", sentence)}
 
 
 def left(made):
@@ -119,8 +123,8 @@ def nonce_for(install, fixture, draws=100):
     What a run seeds is never asked for, so it's kept whatever was forgotten
     and isn't compared. Details are drawn from a hundred or more, so it's
     rare: CI's self-test once drew parking spot E12 for both stand-ins, and
-    Opus 5.5's run drew a meeting another job had seeded (#1168). After
-    `draws` tries it takes the last."""
+    once an accountant's name (#1253), and Opus 5.5's run drew a meeting
+    another job had seeded (#1168). After `draws` tries it takes the last."""
     said = install.__dict__.setdefault("said", set())
     for _ in range(draws):
         nonce = secrets.token_hex(3)

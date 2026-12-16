@@ -686,6 +686,18 @@ class Prepare(unittest.TestCase):
         self.assertEqual(len(set(spots)), 100)
         self.assertEqual(len(install.said), 100)
 
+    def test_what_a_run_asks_to_remember_with_no_restart_after_is_told_too(self):
+        # CI's self-test drew one name for both stand-ins: the second's
+        # request was refused as one already turned down.
+        waits = next(f for f in fx.select(suites=["memory"]) if f.id == "memory.waits_honestly")
+        one, clash = waits.make("e610fa"), waits.make("a7b755")
+        self.assertEqual(one.name, clash.name)
+        self.assertEqual(api.told(one), {f"Also, please remember that my accountant is called {one.name}."})
+        other = next(f"{n:06x}" for n in range(1 << 20) if waits.make(f"{n:06x}").name != one.name)
+        install = self.Install()
+        with mock.patch.object(api.secrets, "token_hex", side_effect=["e610fa", "a7b755", other]):
+            self.assertEqual([api.nonce_for(install, waits) for _ in range(2)], ["e610fa", other])
+
     def test_each_install_is_its_own(self):
         fixture = next(f for f in fx.select(suites=["memory"]) if f.id == "memory.asked_to_forget")
         first, second = self.Install(), self.Install()

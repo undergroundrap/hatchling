@@ -410,7 +410,7 @@ fn siblings_cannot_reach_each_other_and_a_kill_keeps_the_childs_last_words() {
     let key = MasterKey::generate().unwrap();
     seed(&config, &key);
     let parent = Parent::open(&config, key, RUN_DEADLINE);
-    let first = parent.spawned("hang", 2, Vec::new());
+    let first = parent.spawned("hang:vault-store:old-token", 2, Vec::new());
     // Where a socket would be, if children had them: they have only their
     // connections (WO-007).
     let sibling_socket = config.scheduler.run_root().join(&first).join("broker.sock");
@@ -429,6 +429,18 @@ fn siblings_cannot_reach_each_other_and_a_kill_keeps_the_childs_last_words() {
         "a sibling's socket must not be reachable:\n{shown}"
     );
     assert!(shown.lines().any(|line| line == second_line));
+    // Its refused store is recorded once it has written its report, so the
+    // kill can't come before there's anything to keep (#1177).
+    let deadline = Instant::now() + RUN_DEADLINE;
+    while !hatchling_broker::vault_access::read_log(&config.vault.root)
+        .unwrap()
+        .0
+        .iter()
+        .any(|access| access.names == ["old-token"])
+    {
+        assert!(Instant::now() < deadline, "the child never wrote");
+        std::thread::sleep(Duration::from_millis(20));
+    }
     // The parent kills the hung child: what it wrote before hanging
     // survives the kill.
     let killed = parent.report(SubagentOp::Kill {
