@@ -1,0 +1,1 @@
+- **Stopping Hatchling while a Room is running no longer leaves the Room's system image mapped until the computer restarts** ([#1237](https://github.com/undergroundrap/hatchling/issues/1237)). Each stop left one device mapping and two loop devices behind. Those left are now closed before the next start's first Room.

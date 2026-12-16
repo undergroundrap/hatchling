@@ -40,11 +40,14 @@ const SIZE: u64 = 64 * 1024 * 1024;
 fn as_root(test: &str) -> Option<MutexGuard<'static, ()>> {
     static DISK_TESTS: Mutex<()> = Mutex::new(());
     if rustix::process::geteuid().is_root() {
-        return Some(
-            DISK_TESTS
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
+        let alone = DISK_TESTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Image mappings a failed test or an earlier run left: a spawner's
+        // first Room closes them, and each test compares what's mapped
+        // before and after.
+        let _ = hatchling_sys::room_image::close_left_mappers();
+        return Some(alone);
     }
     assert!(
         std::env::var("HATCHLING_REQUIRE_ROOM_DISK").as_deref() != Ok("1"),
@@ -1529,6 +1532,10 @@ fn check_supervisor_boundary(program: &Path, mode: u8) -> Result<(), Failed> {
     };
     let groups_before = group(Path::new(&delegation))?;
     if mode == 0 {
+        // One an earlier Room left is gone once this spawner starts its
+        // first: from here on, the mappings are as they were before it.
+        leave_an_image_mapping(&root, &digest)?;
+        assert_eq!(mapper_names()?.len(), before.len() + 1);
         check_supervisor_identity_refusals(&spawner.0, gid, &before)?;
         check_workspace_refusals(
             &spawner.0,
@@ -1549,26 +1556,41 @@ fn check_supervisor_boundary(program: &Path, mode: u8) -> Result<(), Failed> {
         };
         assert!(why.contains("out of turn"), "{why}");
     } else {
-        let started = std::time::Instant::now();
-        let reason = spawner
-            .0
-            .check_room_mount()
-            .err()
-            .ok_or("Room accepted a supervisor that did not exit")?;
-        let elapsed = started.elapsed();
-        assert!(
-            elapsed >= Duration::from_secs(25) && elapsed < Duration::from_secs(50),
-            "mode {mode} took {elapsed:?}: {reason}"
-        );
-        assert!(
-            reason.contains("deadline") || reason.contains("timed out"),
-            "mode {mode}: {reason}"
-        );
+        check_refused_at_the_deadline(&spawner.0, mode)?;
     }
     assert_eq!(mapper_names()?, before);
     assert_eq!(group(Path::new(&delegation))?, groups_before);
     spawner.0.room_disk(RoomDiskOp::Close)?;
     assert!(!place.mapped());
+    Ok(())
+}
+
+/// A supervisor that says nothing, or never exits, is refused once its
+/// time is up, and not before.
+fn check_refused_at_the_deadline(spawner: &Spawner, mode: u8) -> Result<(), Failed> {
+    let started = std::time::Instant::now();
+    let reason = spawner
+        .check_room_mount()
+        .err()
+        .ok_or("Room accepted a supervisor that did not exit")?;
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed >= Duration::from_secs(25) && elapsed < Duration::from_secs(50),
+        "mode {mode} took {elapsed:?}: {reason}"
+    );
+    assert!(
+        reason.contains("deadline") || reason.contains("timed out"),
+        "mode {mode}: {reason}"
+    );
+    Ok(())
+}
+
+/// Maps the installed image and never closes it, as a spawner that ends
+/// under its Room does.
+fn leave_an_image_mapping(root: &str, digest: &str) -> Result<(), Failed> {
+    let images = std::fs::File::open("/usr/local/share/hatchling/room")?;
+    let image = hatchling_sys::room_image::PinnedRoomImage::pin(images.as_fd())?;
+    drop(image.activate(root, digest)?);
     Ok(())
 }
 
