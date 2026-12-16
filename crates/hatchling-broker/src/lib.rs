@@ -109,6 +109,7 @@ pub mod follow_ups;
 pub mod goals_ops;
 pub mod goals_sealed;
 pub mod harness;
+mod harness_dirs;
 pub mod harness_manifest;
 pub mod harness_relay;
 pub mod harness_tree;

@@ -232,6 +232,8 @@ pub fn run_serve(config: &Config) -> Result<(), Error> {
             let raw = redaction.dir.join(crate::output_gate::RAW_DIR);
             scope.spawn(move || worker.serve(&rules, &raw));
         }
+        let swept = redaction.as_ref();
+        scope.spawn(move || crate::sweep::sweep_forever(config, swept));
         if let Some(operator) = &operator {
             scope.spawn(move || operator.serve());
         }

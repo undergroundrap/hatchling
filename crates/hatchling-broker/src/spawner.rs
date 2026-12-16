@@ -556,11 +556,11 @@ enum Request {
     /// Write the next `size` bytes, an approved delivery sent in frames,
     /// into the workspace as a new file `name`, for the owner.
     Deliver { name: String, size: usize },
-    /// Give a harness's work trees to its cell's identity, or take them
-    /// back: on the owner's subordinate ids, or, `direct`, on the cell's
+    /// Give a harness's work trees to its cell's identity, take them back,
+    /// or empty them: on the owner's subordinate ids, or, `direct`, on the cell's
     /// own.
     Trees {
-        give: bool,
+        op: TreeOp,
         dirs: Vec<PathBuf>,
         principal: u32,
         group: u32,
@@ -1646,7 +1646,7 @@ impl Spawner {
         }
     }
 
-    /// Gives `dirs` to the cell `cell`, or takes them back
+    /// Gives `dirs` to the cell `cell`, takes them back, or empties them
     /// ([`crate::harness_tree::change_trees`]), in the spawner.
     ///
     /// # Errors
@@ -1660,7 +1660,7 @@ impl Spawner {
     ) -> Result<(), String> {
         let stream = self.connect_within(TREES_TIMEOUT)?;
         let request = Request::Trees {
-            give: op == TreeOp::Give,
+            op,
             dirs: dirs.iter().map(|dir| dir.to_path_buf()).collect(),
             principal: cell.principal,
             group: cell.group,
@@ -2111,13 +2111,12 @@ fn serve_connection(
             serve_helper(stream, program, policy, (helper, &spec), stdio, keeper)
         }
         Request::Trees {
-            give,
+            op,
             dirs,
             principal,
             group,
             direct,
         } => {
-            let op = if give { TreeOp::Give } else { TreeOp::Reclaim };
             let changed = if direct {
                 own_trees(policy, op, &dirs, (principal, group))
             } else {
@@ -2783,7 +2782,7 @@ fn deliver(policy: &Policy, name: &str, bytes: &[u8]) -> Result<(), String> {
 }
 
 /// Gives a harness's trees, `dirs`, to its cell on the cell's own ids
-/// (`own` mode), or takes them back for the broker. Only trees in the
+/// (`own` mode), takes them back for the broker, or empties them. Only trees in the
 /// broker's harness run directories ([`Paths::harness_tree`]), given only
 /// to the configured cell's identity, `cell` (uid and gid), or taken back
 /// to the broker's; each opened beneath the broker's temp directory
@@ -2799,13 +2798,24 @@ fn own_trees(
     cell: (u32, u32),
 ) -> Result<(), String> {
     let trees = trees_for(policy, dirs, cell, Mapping::Direct)?;
-    let (uid, gid) = match op {
-        TreeOp::Give => cell,
-        TreeOp::Reclaim => (policy.paths.owner, policy.paths.group),
+    let temp = &policy.paths.temp;
+    let give = |beneath: &Path, (uid, gid): (u32, u32)| {
+        hatchling_sys::chown_tree_beneath(temp, beneath, uid, gid)
+            .map(|_| ())
+            .map_err(|error| error.to_string())
     };
     for (dir, beneath) in dirs.iter().zip(&trees) {
-        hatchling_sys::chown_tree_beneath(&policy.paths.temp, beneath, uid, gid)
-            .map_err(|error| format!("{} {}: {error}", op.name(), dir.display()))?;
+        match op {
+            TreeOp::Give => give(beneath, cell),
+            TreeOp::Reclaim => give(beneath, (policy.paths.owner, policy.paths.group)),
+            TreeOp::Empty => {
+                let owners = [policy.paths.owner, cell.0];
+                crate::harness_tree::emptied(hatchling_sys::empty_tree_beneath(
+                    temp, beneath, &owners,
+                ))
+            }
+        }
+        .map_err(|error| format!("{} {}: {error}", op.name(), dir.display()))?;
     }
     Ok(())
 }
