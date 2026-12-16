@@ -54,16 +54,15 @@ pub fn main(program: &str, args: &[String]) -> ExitCode {
 pub fn help(program: &str) -> String {
     render_help(
         program,
-        "[run \"task\" | seat <loop>] | --help | -h",
-        "Runs inside a cell built by the broker; the broker supplies its\nidentity, socket and configuration. With no subcommand, complete the\ncell handshake and report readiness. run executes one task and prints\nits final answer. seat runs a background loop's step on the records the\nbroker gave it and prints how it ended, as JSON. Model requests cross\nthe broker's egress boundary.",
+        "[run [\"task\"] | seat <loop>] | --help | -h",
+        "Runs inside a cell built by the broker; the broker supplies its\nidentity, socket and configuration. With no subcommand, complete the\ncell handshake and report readiness. run executes one task, the\nbroker's unless one is given, and prints its final answer. seat runs a\nbackground loop's step on the records the broker gave it and prints how\nit ended, as JSON. Model requests cross the broker's egress boundary.",
         crate::environment::ENVIRONMENT,
     )
 }
 
 fn valid_args(args: &[String]) -> bool {
     match args.first().map(String::as_str) {
-        None => true,
-        Some("run") => args.len() >= 2,
+        None | Some("run") => true,
         Some("seat") => args.len() == 2,
         Some(_) => false,
     }
@@ -245,7 +244,7 @@ mod tests {
         assert!(valid_args(&[]));
         assert!(valid_args(&args(&["run", "task", "with", "words"])));
         assert!(valid_args(&args(&["run", "--a-task-not-a-flag"])));
-        assert!(!valid_args(&args(&["run"])));
+        assert!(valid_args(&args(&["run"])), "the broker's task");
         assert!(!valid_args(&args(&["bogus"])));
         assert!(valid_args(&args(&["seat", "memory"])));
         assert!(!valid_args(&args(&["seat"])));
