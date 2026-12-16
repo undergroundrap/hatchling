@@ -1314,13 +1314,15 @@ mod tests {
         a_channel_unread(
             "unread-both",
             |broker| {
-                // Long past the test's own wait, so a channel still held
-                // fails it rather than hangs.
-                broker
-                    .set_write_timeout(Some(Duration::from_secs(20)))
-                    .unwrap();
+                // Past the test's own wait, so a channel still held fails it
+                // rather than hangs: one limit for each write, and one for
+                // them all, as a host that takes every message never makes
+                // a write wait.
+                let within = Duration::from_secs(15);
+                broker.set_write_timeout(Some(within)).unwrap();
+                let started = std::time::Instant::now();
                 let message = vec![b'm'; 60_000];
-                while write_frame(&broker, &message).is_ok() {}
+                while started.elapsed() < within && write_frame(&broker, &message).is_ok() {}
             },
             |mut browser| {
                 let messages = masked(&[b'b'; 100]).repeat(4096);

@@ -1326,6 +1326,12 @@ mod tests {
             ..access("a", Outcome::Denied)
         };
         assert!(describe(&shared).contains(", and 2 more like it up to "));
+        // One that stands only for itself doesn't count any more.
+        let alone = Access {
+            alike: Some(1),
+            ..access("a", Outcome::Allowed)
+        };
+        assert!(!describe(&alone).contains("more like it"));
         let both = [shared.clone(), older.clone()];
         assert_eq!(last_access(&both).get("a").map(|line| line.at), Some(5));
         // Refused, the others may have asked for any name: they don't say
