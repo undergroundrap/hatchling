@@ -52,7 +52,7 @@ against its signer's key in `nodejs/release-keys`.
 ## The released programs' build root
 
 `scripts/release-build.sh` builds the released programs in a Debian 12 root of
-its own, whose glibc has the same fix in `2.36-9+deb12u15`. The programs use
+its own, whose glibc has a security update too, `2.36-9+deb12u15`. The programs use
 the machine's glibc, not this one; the root moves so their SBOMs name the
 current package.
 
