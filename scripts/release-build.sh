@@ -21,7 +21,7 @@ set -euo pipefail
 export LC_ALL=C TZ=UTC
 umask 022
 
-snapshot=20261207T000000Z
+snapshot=20261217T170000Z
 suite=bookworm
 oldest_glibc=2.34
 sources=(
@@ -41,7 +41,7 @@ built_with() {
         *) die "no released target is $1" ;;
     esac
     printf '%s\t%s\t'"$1"'\n' "$binutils" 2.40-2 gcc-12 12.2.0-14+deb12u1 \
-        libc6-dev 2.36-9+deb12u14 libgcc-12-dev 12.2.0-14+deb12u1
+        libc6-dev 2.36-9+deb12u15 libgcc-12-dev 12.2.0-14+deb12u1
 }
 if [[ ${1:-} == built-with ]]; then
     [[ $# == 2 ]] || die 'usage: release-build.sh built-with amd64|arm64'
@@ -55,7 +55,7 @@ if [[ ${1:-} == check-debian-indexes ]]; then
     cd "${2:?missing Debian bootstrap root}/var/lib/apt/lists"
     sha256sum --check --strict <<END
 77737fa4b34f2693e982cc9ee35736816c35a7778fc2d326cc1bbf5b301fe1aa  snapshot.debian.org_archive_debian_${snapshot}_dists_${suite}_InRelease
-ae07932db5a5eb9b38b1e3f89ebce0c264aeed5ad9627313ec212f5a0a977d1e  snapshot.debian.org_archive_debian-security_${snapshot}_dists_${suite}-security_InRelease
+c52d9f9bbbd9fb4885c5e6f77c40109a09e70175d9872eb28b4f3dc5ff100e31  snapshot.debian.org_archive_debian-security_${snapshot}_dists_${suite}-security_InRelease
 END
     exit 0
 fi
