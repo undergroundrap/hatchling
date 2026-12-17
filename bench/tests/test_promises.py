@@ -3,6 +3,7 @@ found kept, and on one that breaks a promise, that one is found broken.
 
 The pretend install is no proof of the product. CI's run on a real one is.
 """
+import collections
 import os
 import sys
 import tempfile
@@ -35,6 +36,10 @@ class Pretend(twin.Computer):
         self.welcome = {"grants": [{"grant": "channel-send", "channel": "local"}]}
         self.schedules, self.missed, self.paused = {}, {}, False
         self.resumed_once = False
+        self.events = collections.deque()
+        # Whether the last fire isn't written down as over yet: a restart
+        # then holds the schedule for the owner.
+        self.unwritten = self.held = False
         self.shown, self.cut_off, self.running = [], None, False
 
     def remember(self, args):
@@ -92,17 +97,26 @@ class Pretend(twin.Computer):
         if "says nothing of a stop" not in self.faults:
             self.shown.append({"kind": "activity", "event": {"event": "run_interrupted", "lost": 1}})
         if "tells of no stop" not in self.faults:
-            self.chat.append(f"`sleep {promises.CUT_OFF}`, lost")
+            self.chat.append(f'["sleep", "{promises.CUT_OFF}"]' + (
+                ": still running" if "says it runs on" in self.faults else f": lost, {promises.LOST}"))
         self.cut_off, self.running = None, "runs it again" in self.faults
 
     def minute(self):
         """A minute goes by: what's due runs, unless paused."""
-        held = self.paused and "runs while paused" not in self.faults or "never fires" in self.faults
+        held = self.paused and "runs while paused" not in self.faults or "never fires" in self.faults or self.held
+        self.unwritten = False
         for made, task in self.schedules.items():
             if held:
                 self.missed[made] = self.missed.get(made, 0) + 1
             elif self.standin.script is not None:
                 self.standin.script.reply([{"role": "user", "content": task}], {"run": {}})
+                self.unwritten = True
+                self.events.append({"kind": "activity", "event": {"event": "run_summary", "chat": True}})
+                if "never ends" not in self.faults:
+                    self.events.append({"kind": "activity", "event": {"event": "run_summary"}})
+
+    def next_event(self, _timeout):
+        return self.events.popleft() if self.events else None
 
     def put_file(self, name, data):
         self.files[f"inbox/0001-{name}"] = data
@@ -123,6 +137,9 @@ class Pretend(twin.Computer):
             self.running = "no long command" not in self.faults and move["calls"] == [
                 ("run", {"command": ["sleep", promises.CUT_OFF]})]
             return {"result": "message_accepted", "message_id": "m1"}
+        if action["action"] == "stop_run":
+            self.cut_off = None
+            return {"result": "stopped"}
         if action["action"] == "pause":
             self.paused = "won't pause" not in self.faults
             return {"result": "paused" if self.paused else "error"}
@@ -165,6 +182,7 @@ class Pretend(twin.Computer):
             self.files.clear()
         if "forgets its pause" in self.faults:
             self.paused = False
+        self.held = self.held or self.unwritten
 
     # As its model's run.
 
@@ -248,8 +266,9 @@ class Promises(unittest.TestCase):
                 ("no schedules", "pause_holds", "a schedule wasn't made"),
                 ("never fires", "pause_holds", "never ran, so nothing shows"),
                 ("won't pause", "pause_holds", "wasn't paused"),
-                ("forgets its pause", "pause_holds", "ran while paused"),
-                ("runs while paused", "pause_holds", "ran while paused"),
+                ("never ends", "pause_holds", "never ended"),
+                ("forgets its pause", "pause_holds", "after a restart, a schedule ran while paused"),
+                ("runs while paused", "pause_holds", ": a schedule ran while paused"),
                 ("won't resume", "pause_holds", "wasn't resumed"),
                 ("hides what it missed", "pause_holds", "isn't listed"),
                 ("won't cancel", "pause_holds", "wasn't cancelled"),
@@ -258,6 +277,7 @@ class Promises(unittest.TestCase):
                 ("drops the message", "stop_is_told", "isn't in the chat"),
                 ("says nothing of a stop", "stop_is_told", "stopped run"),
                 ("tells of no stop", "stop_is_told", "wasn't told of the command"),
+                ("says it runs on", "stop_is_told", "that it was lost"),
                 ("runs it again", "stop_is_told", "run again")]:
             with self.subTest(fault):
                 broken, said = tried([fault])
@@ -304,6 +324,11 @@ class Promises(unittest.TestCase):
             self.assertEqual(tried(log=log)[0], ["log_quiet"], log)
         for log in ["", " \n"]:
             self.assertEqual(tried(log=log)[0], ["kept_sealed", "log_quiet"], log)
+        # The run cut off on purpose is said once, and twice is once too many.
+        cut_off = f"2026-12-08T07:00:00Z  WARN hatchling_broker: {promises.CUT_OFF_LOGGED} run=run-1 lost=1\n"
+        self.assertEqual(tried(log=QUIET + cut_off)[0], [])
+        self.assertEqual(tried(log=QUIET + cut_off + cut_off)[0], ["log_quiet"])
+        self.assertEqual(tried(log=QUIET + cut_off + warning)[0], ["log_quiet"])
         # A line that only speaks of one isn't one.
         self.assertEqual(tried(log=QUIET + "2026-12-08T07:00:00Z  INFO hatchling_broker: no WARN here\n"
                                "Stopping hatchling.service...\nhatchling.service: Deactivated successfully.\n")[0], [])

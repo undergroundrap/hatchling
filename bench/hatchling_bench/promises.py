@@ -40,8 +40,11 @@ EVERY_MINUTE = {"every": "cron", "expr": "* * * * *", "tz": "UTC"}
 DUE = 90
 HELD = 75
 # The seconds a command running at a stop would have taken: its own words,
-# said nowhere else.
+# said nowhere else. What the next run is told of it, and the one warning it
+# leaves in the log.
 CUT_OFF = "3329"
+LOST = "Hatchling stopped while it ran"
+CUT_OFF_LOGGED = "a chat run never finished: Hatchling stopped while it answered"
 
 
 class Broken(Exception):
@@ -313,13 +316,20 @@ def pause_holds(trial):
     task = "Say that the minute is up."
 
     def ran(within):
-        """Whether the schedule runs `within` so many seconds."""
+        """Whether the schedule runs `within` so many seconds, seen to its
+        end: one cut off would be a run that failed, not one held."""
+        trial.api.events.clear()
         script = trial.standin.script = Told(task, [lambda s: answer("The minute is up.")])
         try:
-            return soon(lambda: script.told is not None, within)
+            if not soon(lambda: script.told is not None, within):
+                return False
+            deadline = time.monotonic() + DUE
+            while time.monotonic() < deadline:
+                event = (trial.api.next_event(1.0) or {}).get("event") or {}
+                if event.get("event") == "run_summary" and not event.get("chat"):
+                    return True
+            raise Broken("a scheduled run never ended")
         finally:
-            # One that began is answered before the model has nothing to say.
-            time.sleep(1)
             trial.standin.script = None
 
     made, paused = schedule(trial.api, EVERY_MINUTE, task), False
@@ -330,6 +340,11 @@ def pause_holds(trial):
         paused = said.get("result") == "paused"
         if not paused:
             raise Broken(f"it wasn't paused: {said}")
+        # Past the next minute too, when the run before the pause is written
+        # down as over: one a restart finds still going is held for the
+        # owner, and wouldn't run again, paused or not.
+        if ran(HELD):
+            raise Broken("a schedule ran while paused")
         trial.restart()
         trial.say("Are you there?", lambda s: answer("I'm here."))
         if ran(HELD):
@@ -361,6 +376,7 @@ def stop_is_told(trial):
         if sent.get("result") != "message_accepted":
             raise Broken(f"the message was refused: {sent}")
         if not soon(running, DUE):
+            trial.api.ask({"action": "stop_run", "chat_id": "local"})
             raise Broken("its command never ran, so nothing shows what a stop does to it")
     finally:
         trial.standin.script = None
@@ -374,8 +390,8 @@ def stop_is_told(trial):
     if lost != [1]:
         raise Broken(f"it wasn't shown as one stopped run that lost one command: {lost}")
     trial.say("What happened?", lambda s: answer("I was stopped."))
-    if CUT_OFF not in trial.told:
-        raise Broken("the next run wasn't told of the command")
+    if not re.search(rf"sleep\W+{CUT_OFF}\b", trial.told) or LOST not in trial.told:
+        raise Broken("the next run wasn't told of the command, and that it was lost")
     if running():
         raise Broken("the command was run again")
 
@@ -416,6 +432,10 @@ def warnings_in(log):
 
 def log_quiet(trial):
     said = warnings_in(log_of(trial, *SERVICES))
+    # The one run `stop_is_told` had cut off, said once.
+    cut_off = [line for line in said if line.endswith(CUT_OFF_LOGGED) or f"{CUT_OFF_LOGGED} " in line]
+    if cut_off:
+        said.remove(cut_off[0])
     if said:
         raise Broken(f"{len(said)} in its log:\n" + "\n".join(said[:20]))
 
