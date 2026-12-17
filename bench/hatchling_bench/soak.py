@@ -423,16 +423,20 @@ def rule_for(measure):
     if measure.endswith(" switches"):
         return Rule("count", floor=10000)
     if measure.startswith("disk "):
-        # What's on disk is exact, so the floor is small. Three entries
+        # What's on disk is exact, so the floor is small. Four entries
         # hold what a run doesn't fill, each with a cap: they may grow the
         # whole run, within it. The scheduler's store holds the Review
         # queue, up to 256 proposals. The activity log, 2.8 MiB per 1000
         # operations in CI, and the vault's access log, 0.33 MiB with the
         # vault's own few files, are kept within their bound (a log and
-        # its older copy).
+        # its older copy). The trace store keeps the last 200 runs, and a
+        # chat's only until the next chat: the schedule's 37 runs or so in
+        # CI take about 52 KiB each, 1.1 MiB per 1000 operations. Were
+        # the chats' runs kept too, it would grow by over 10 MiB.
         allowed, most = {
             "disk schedules": (1 << 20, None),
             "disk schedules.activity": (4 << 20, 2 * AUDIT_LOG_BOUND),
+            "disk schedules.trace": (3 << 20, 32 << 20),
             "disk vault": (512 << 10, 2 * AUDIT_LOG_BOUND + (1 << 20)),
         }.get(measure, (0, None))
         return Rule("bytes", floor=128 << 10, most=most, allowed=allowed, known=KNOWN.get(measure))
