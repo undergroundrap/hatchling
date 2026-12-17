@@ -103,6 +103,11 @@ mod folder_walk;
 mod hand_over;
 pub use feed_run::{FEED_TASK, FeedLauncher, FeedRun};
 pub mod away;
+#[allow(
+    clippy::redundant_pub_crate,
+    reason = "the scheduler's loop and doctor reach what is held"
+)]
+mod held_notice;
 pub mod background_ops;
 pub mod background_reads;
 pub mod follow_ups;

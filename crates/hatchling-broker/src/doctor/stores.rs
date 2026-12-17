@@ -277,9 +277,10 @@ mod tests {
     fn problem(finding: Finding) -> (String, String) {
         match finding {
             Finding::Problem { what, fix } => (what, fix),
-            other @ (Finding::Fine(_) | Finding::Unchecked(_) | Finding::Note { .. }) => {
-                (format!("{other:?}"), String::new())
-            }
+            other @ (Finding::Fine(_)
+            | Finding::Unchecked(_)
+            | Finding::Waits { .. }
+            | Finding::Note { .. }) => (format!("{other:?}"), String::new()),
         }
     }
 

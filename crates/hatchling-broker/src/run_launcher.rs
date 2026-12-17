@@ -1681,6 +1681,7 @@ pub fn dispatch_forever<'scope, 'env>(
     // records the broker's uptime.
     let mut background =
         hatchling_scheduler::background::Clock::new(crate::background_ops::loops());
+    let mut held = crate::held_notice::HeldNotice::default();
     loop {
         std::thread::sleep(until_next_tick(Timestamp::now()));
         // Past the owner's away setting, Hatchling pauses itself, once,
@@ -1700,6 +1701,10 @@ pub fn dispatch_forever<'scope, 'env>(
                 tracing::debug!(?report, "scheduler tick");
             }
             Err(error) => tracing::error!(%error, "scheduler tick failed"),
+        }
+        // Paused or not, the owner hears of what waits for them (#1281).
+        if let Err(error) = held.look(config, key, Timestamp::now()) {
+            tracing::error!(%error, "held schedules couldn't be looked at");
         }
         match crate::background_ops::tick_once(
             &mut background,

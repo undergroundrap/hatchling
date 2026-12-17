@@ -1831,6 +1831,15 @@ pub fn dispatch_once<L: Launcher>(
     )
 }
 
+/// Whether `schedule` is held for the owner, and won't fire until they look.
+pub(crate) fn is_held(schedule: &Schedule) -> bool {
+    schedule
+        .ledger
+        .occurrence
+        .as_ref()
+        .is_some_and(|fire| held_state(&fire.state))
+}
+
 /// Whether a fire in `state` is held for the owner: of unknown outcome, or
 /// its run stopped for a secret.
 const fn held_state(state: &OccurrenceState) -> bool {
