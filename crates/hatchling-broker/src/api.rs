@@ -12,7 +12,8 @@
 //!    deployment's [`Provider`] does not admit is closed without a word.
 //!    Otherwise `welcome`.
 //! 2. `subscribe` replays the retained events after the caller's mark,
-//!    then follows new ones (see [`crate::api_stream`]).
+//!    then follows new ones (see [`crate::api_stream`]), those the caller
+//!    is shown ([`crate::api_ops::Shown`]).
 //! 3. Each `action` gets one `action_result`, with the same request id.
 //!
 //! This module is the adapter, and only transports. It holds no rule
@@ -51,7 +52,7 @@ use crate::api_auth::{
     ApiConfig, Caller, PeerProvider, Provider, TokenProvider, admit, mint_ui_token_for,
     ui_token_path,
 };
-use crate::api_ops::{Audit, Ops, Replies};
+use crate::api_ops::{Audit, Ops, Replies, Shown};
 use crate::api_stream::{Bus, FOLLOW_POLL, Follower};
 use crate::connections::ConnectionSlots;
 use crate::listener::bind_owner_socket;
@@ -399,8 +400,9 @@ impl Api {
         let (bus, out, done) = (self.bus.as_ref(), &writer, &ended);
         std::thread::scope(|scope| {
             let door = door.1;
+            let shown = ops.shown(&caller);
             let served = requests(stream, ops, audit, &caller, door, out, |after| {
-                scope.spawn(move || follow(bus, out, done, after));
+                scope.spawn(move || follow(bus, shown, out, done, after));
             });
             ended.store(true, Ordering::Relaxed);
             served
@@ -517,14 +519,23 @@ fn audited(
     }
 }
 
-/// Sends the stream's events after `after`, and each new one as it
-/// arrives, until the connection ends or a write fails. One too long to
-/// send is passed over.
-fn follow(bus: &Bus, writer: &Mutex<UnixStream>, ended: &AtomicBool, after: Option<u64>) {
+/// Sends the stream's events after `after` that the caller is `shown`, and
+/// each new one as it arrives, until the connection ends or a write fails.
+/// One too long to send is passed over.
+fn follow(
+    bus: &Bus,
+    shown: Shown,
+    writer: &Mutex<UnixStream>,
+    ended: &AtomicBool,
+    after: Option<u64>,
+) {
     let mut mark = after;
     while !ended.load(Ordering::Relaxed) {
         for event in bus.wait_after(mark, STREAM_WAIT) {
             mark = Some(event.seq);
+            if !shown.sends(&event.body) {
+                continue;
+            }
             if send(writer, &UiResponse::Event(event)).is_err() {
                 return;
             }
@@ -995,6 +1006,16 @@ mod tests {
         })
     }
 
+    /// An activity event, told apart by its `id`.
+    fn interrupted(id: &str) -> ActivityEvent {
+        ActivityEvent {
+            event_id: id.to_owned(),
+            ts: String::from("t"),
+            run_id: String::from("run-1"),
+            kind: SubagentEvent::RunInterrupted { lost: 1 },
+        }
+    }
+
     #[test]
     fn a_session_streams_activity_answers_actions_and_records_every_call() {
         let dir = scratch("session");
@@ -1008,8 +1029,8 @@ mod tests {
             "session",
         );
         let ops = Ops::new(&config, &key, &skills, None, Arc::clone(api.bus()));
-        let first = api.bus().push(String::from("t1"), chat("one"));
-        let second = api.bus().push(String::from("t2"), chat("two"));
+        let first = api.bus().push_activity(interrupted("one"));
+        let second = api.bus().push_activity(interrupted("two"));
         session(&api, &ops, |client| {
             write(client, &hello(None));
             // The welcome names what this connection holds.
@@ -1034,7 +1055,7 @@ mod tests {
             );
             assert!(matches!(read(client), UiResponse::Event(event) if event.seq == second));
             // A new event follows.
-            let third = api.bus().push(String::from("t3"), chat("three"));
+            let third = api.bus().push_activity(interrupted("three"));
             assert!(matches!(read(client), UiResponse::Event(event) if event.seq == third));
             // An action within the caller's grants is passed on; one
             // beyond them is refused.
@@ -1095,6 +1116,56 @@ mod tests {
                 .contains("goals:query-goals"),
             "each record names the caller's grants"
         );
+    }
+
+    /// A caller holding less than the owner is sent the activity feed and
+    /// nothing said in the chat, kept or new; the owner is sent both.
+    #[test]
+    fn a_caller_is_sent_the_events_its_grants_show_it() {
+        let dir = scratch("shown");
+        let config = config_in(&dir);
+        let key = MasterKey::generate().unwrap();
+        let skills = Skills::load(&SkillConfig::disabled()).unwrap();
+        for (name, grants, sent) in [
+            ("narrow", BTreeSet::new(), vec!["activity", "activity"]),
+            (
+                "owner",
+                crate::schedule_ops::held_grants(&config),
+                vec!["chat", "activity", "chat", "activity"],
+            ),
+        ] {
+            let (api, _socket) = api_with(
+                Box::new(PeerProvider::new(real_uid(), grants)),
+                config.scheduler.activity_log(),
+                name,
+            );
+            let ops = Ops::new(&config, &key, &skills, None, Arc::clone(api.bus()));
+            api.bus().push(String::from("t1"), chat("kept"));
+            api.bus().push_activity(interrupted("e1"));
+            session(&api, &ops, |client| {
+                write(client, &hello(None));
+                assert!(matches!(read(client), UiResponse::Welcome { .. }));
+                write(client, &UiRequest::Subscribe { after_seq: None });
+                let next = || {
+                    let UiResponse::Event(event) = read(client) else {
+                        unreachable!("not an event");
+                    };
+                    if event.body == chat("kept") || event.body == chat("new") {
+                        "chat"
+                    } else if matches!(event.body, UiEventBody::Activity { .. }) {
+                        "activity"
+                    } else {
+                        "other"
+                    }
+                };
+                let half = sent.len().div_euclid(2);
+                let mut seen: Vec<&str> = (0..half).map(|_| next()).collect();
+                api.bus().push(String::from("t2"), chat("new"));
+                api.bus().push_activity(interrupted("e2"));
+                seen.extend((0..half).map(|_| next()));
+                assert_eq!(seen, sent, "{name}");
+            });
+        }
     }
 
     #[test]
@@ -1824,7 +1895,7 @@ mod tests {
         let ended = AtomicBool::new(false);
         std::thread::scope(|scope| {
             let _stop = StopOnDrop(&ended);
-            let worker = scope.spawn(|| follow(&bus, &writer, &ended, None));
+            let worker = scope.spawn(|| follow(&bus, Shown::Everything, &writer, &ended, None));
             let UiResponse::Event(event) = read(&client) else {
                 unreachable!("not an event");
             };
@@ -1865,7 +1936,7 @@ mod tests {
         };
         std::thread::scope(|scope| {
             let _stop = StopOnDrop(&ended);
-            let worker = scope.spawn(|| follow(&bus, &writer, &ended, Some(1)));
+            let worker = scope.spawn(|| follow(&bus, Shown::Everything, &writer, &ended, Some(1)));
             assert_eq!(seq(read(&client)), 2, "only what is after the mark");
             bus.push(String::from("t3"), chat("three"));
             assert_eq!(seq(read(&client)), 3);
@@ -1886,7 +1957,7 @@ mod tests {
         std::thread::scope(|scope| {
             let _stop = StopOnDrop(&ended);
             let worker = scope.spawn(|| {
-                follow(&bus, &writer, &ended, Some(3));
+                follow(&bus, Shown::Everything, &writer, &ended, Some(3));
                 finished.store(true, Ordering::SeqCst);
             });
             scope.spawn(|| {

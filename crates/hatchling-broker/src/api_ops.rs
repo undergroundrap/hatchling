@@ -254,6 +254,17 @@ impl<'a> Ops<'a> {
         held_grants(self.config)
     }
 
+    /// Which of the stream's events `caller` is sent: the owner's every
+    /// one, any other caller's as [`Shown`] says.
+    #[must_use]
+    pub fn shown(&self, caller: &Caller) -> Shown {
+        if caller.holds(&self.owner_grants()) {
+            Shown::Everything
+        } else {
+            Shown::Activity
+        }
+    }
+
     /// A schedule op from `caller`: a list shows what their own grants
     /// cover (the owner's pages' too, for the owner); any other op needs the
     /// grants it would use.
@@ -1196,6 +1207,27 @@ impl Ops<'_> {
 /// What the app shows where a new conversation starts.
 pub const NEW_CONVERSATION: &str =
     "New conversation. The agent isn't given anything said before this.";
+
+/// Which of the stream's events a caller is sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shown {
+    /// Each one: the owner's, as each action on what they say is.
+    Everything,
+    /// The activity feed alone. A kind of event added later is the owner's
+    /// until it's named here.
+    Activity,
+}
+
+impl Shown {
+    /// Whether an event saying `body` is sent.
+    #[must_use]
+    pub const fn sends(self, body: &UiEventBody) -> bool {
+        match self {
+            Self::Everything => true,
+            Self::Activity => matches!(body, UiEventBody::Activity { .. }),
+        }
+    }
+}
 
 /// What `grants` let a caller do with schedules: delivering to the Feed
 /// and Ideas pages too, when the caller is the owner, whose pages they are.

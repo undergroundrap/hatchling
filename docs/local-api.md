@@ -23,7 +23,7 @@ export HATCHLING_API_GRANTS=channel-send:local
 
 - **An absolute path outside the broker socket's directory**, which cells mount. The broker creates the socket mode `0600`.
 - **It needs `HATCHLING_SCHEDULER_DIR`:** every API call is recorded in the activity log.
-- **Grant only what your client needs.** Each label must be a grant the broker's owner holds, and a schedule can carry only grants its creator holds. Unset means none: the caller can follow the activity and do only what needs no grant.
+- **Grant only what your client needs.** Each label must be a grant the broker's owner holds, and a schedule can carry only grants its creator holds. Unset means none: the caller can follow the activity and do only what needs no grant. The event stream follows the same rule: activity goes to every caller, and everything else, the chat's messages included, only to one that holds every grant the owner holds.
 - **Unix socket only.** A network listener is refused in this build: it has no way yet to identify a network caller.
 - **Not with cells that run as you.** The API refuses to start when `HATCHLING_AGENT_UID` is the broker's own uid, since a cell could then drive it. An unprivileged broker gives its cells its own uid unless it has a subordinate range (`HATCHLING_CELL_IDS=subordinate`, the README's [quickstart without root](../README.md#quickstart-without-root)); serving cells *and* the API takes either that or a root broker.
 - Restart the broker after changing either variable.
