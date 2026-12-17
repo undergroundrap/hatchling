@@ -1054,7 +1054,10 @@ fn model_failed(code: i32) -> bool {
 impl Run for CellRun<'_> {
     fn poll(&mut self) -> Option<Result<String, String>> {
         let timeout = self.timeout.as_secs();
-        if self.hold_again.is_some_and(|again| Instant::now() < again) {
+        let wait = self
+            .hold_again
+            .map(|again| again.saturating_duration_since(Instant::now()));
+        if wait.is_some_and(|wait| !wait.is_zero()) {
             return None;
         }
         let end = match self.unheld.take() {

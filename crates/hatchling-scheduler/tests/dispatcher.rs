@@ -1733,7 +1733,8 @@ fn a_run_that_ended_before_a_restart_holds_nothing() {
     let mut world = running_s();
     let hooked = [(String::from("hk-on-s"), false)];
     let none = TickReport::default();
-    assert_eq!(world.gather("2026-09-21T13:00:09Z"), none, "still running");
+    assert!(!world.dispatcher.poll(), "still running");
+    assert_eq!(world.gather("2026-09-21T13:00:09Z"), none);
     world.launcher.run(0).finish(Ok("stretch"));
     let report = world.gather("2026-09-21T13:00:10Z");
     assert_eq!(report.delivered, ["s"]);
