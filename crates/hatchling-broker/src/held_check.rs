@@ -136,7 +136,7 @@ impl CheckFor {
 /// A hit kills every cell the tree holds there and then, from whatever
 /// thread found it: a run's cell can hold a channel to the keeper that no
 /// session stands in front of, so ending the session isn't enough, and the
-/// next look at the run may be a minute off. A cell held after the hit dies
+/// next look at the run may be a while off. A cell held after the hit dies
 /// as it's held, so one that started in the same moment can't slip through.
 ///
 /// A kill can't reach anything but that cell. Only a [`Weak`] is kept, so

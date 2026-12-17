@@ -76,7 +76,8 @@ use crate::cell::{Process, ScheduledRun};
 use crate::held_check::HeldHit;
 use crate::{
     AgentCell, ArtifactConfig, CellConfig, Config, Error, FollowupScope, GoalsAction, MemoryAction,
-    MemoryGrant, SchedulerConfig, SkillConfig, SpaceConfig, VaultGrant, dispatch_once, spawn_cell,
+    MemoryGrant, SchedulerConfig, SkillConfig, SpaceConfig, VaultGrant, dispatch_once, gather_once,
+    spawn_cell,
 };
 
 /// The broker subcommand the run helper runs as.
@@ -270,6 +271,14 @@ pub const STDERR_KEEP: u64 = 4 * 1024;
 /// Seconds past each minute boundary the dispatcher ticks. A fire is due
 /// at a whole minute, so the tick after it lands one second in.
 pub const TICK_OFFSET_SECS: i64 = 1;
+
+/// How often a run in flight is looked at between ticks, to take its end
+/// as it comes.
+const GATHER_EVERY: Duration = Duration::from_secs(1);
+
+/// How long after a stopped run's follow-ups couldn't be held it's tried
+/// again.
+const HOLD_AGAIN: Duration = Duration::from_secs(10);
 
 /// Bound on reaping a helper after it was killed.
 const REAP_AFTER_KILL: Duration = Duration::from_secs(5);
@@ -634,6 +643,9 @@ pub struct CellRun<'scope> {
     /// How it ended, while what it asked for can't be held yet: it isn't
     /// over until that's done.
     unheld: Option<RunEnd>,
+    /// When to try again to hold them: a run is looked at each second, and
+    /// each try reads every schedule.
+    hold_again: Option<Instant>,
     /// A chat run's place among those its owner can stop, while it runs.
     stoppable: Option<Stoppable>,
     /// A run without its owner's place among those their pause stops,
@@ -794,8 +806,8 @@ pub(crate) fn stop_runs(root: &Path) -> Vec<String> {
 }
 
 /// Ends each of `runs` as its owner's pause does: the cells of those it
-/// ended. One that was done already, waiting for the next tick to take its
-/// answer, keeps it.
+/// ended. One that was done already, waiting for its answer to be taken, keeps
+/// it.
 fn end_paused(runs: Vec<(String, HeldHit)>) -> Vec<String> {
     runs.into_iter()
         .filter(|(_, hit)| hit.pause())
@@ -1014,6 +1026,7 @@ impl<'scope> CellLauncher<'scope, '_> {
             hit,
             followups: None,
             unheld: None,
+            hold_again: None,
             stoppable: None,
             pausable: None,
             model,
@@ -1041,6 +1054,12 @@ fn model_failed(code: i32) -> bool {
 impl Run for CellRun<'_> {
     fn poll(&mut self) -> Option<Result<String, String>> {
         let timeout = self.timeout.as_secs();
+        let wait = self
+            .hold_again
+            .map(|again| again.saturating_duration_since(Instant::now()));
+        if wait.is_some_and(|wait| !wait.is_zero()) {
+            return None;
+        }
         let end = match self.unheld.take() {
             Some(end) => end,
             None => self.poll_end()?,
@@ -1053,6 +1072,7 @@ impl Run for CellRun<'_> {
             // Not over until they're held: a follow-up left free would run
             // on its own, another run of tries with nobody asked.
             self.unheld = Some(end);
+            self.hold_again = Instant::now().checked_add(HOLD_AGAIN);
             return None;
         }
         Some(match end {
@@ -1684,7 +1704,27 @@ pub fn dispatch_forever<'scope, 'env>(
         hatchling_scheduler::background::Clock::new(crate::background_ops::loops());
     let mut held = crate::held_notice::HeldNotice::default();
     loop {
-        std::thread::sleep(until_next_tick(Timestamp::now()));
+        // A run's end is taken as it ends, not at the next tick: a restart
+        // between would hold its schedule for the owner (#1281).
+        between_ticks(
+            until_next_tick(Timestamp::now()),
+            GATHER_EVERY,
+            || match gather_once(
+                &mut dispatcher,
+                config,
+                key,
+                hub,
+                &launcher,
+                Timestamp::now(),
+            ) {
+                Ok(report) => {
+                    crate::app_stream::stream(config).tell(&report);
+                }
+                Err(error) => {
+                    tracing::error!(%error, "an ended run's result waits for the next tick");
+                }
+            },
+        );
         // Past the owner's away setting, Hatchling pauses itself, once,
         // before the tick reads the pause (WO-070).
         crate::away::check(&config.scheduler, key, Timestamp::now());
@@ -1726,6 +1766,15 @@ pub fn dispatch_forever<'scope, 'env>(
             Ok(report) => tracing::debug!(?report, "background tick"),
             Err(error) => tracing::error!(%error, "background tick failed"),
         }
+    }
+}
+
+/// Waits for `wait`, calling `look` every `every` of it, and as it ends.
+fn between_ticks(wait: Duration, every: Duration, mut look: impl FnMut()) {
+    let from = Instant::now();
+    while let Some(left) = wait.checked_sub(from.elapsed()) {
+        std::thread::sleep(left.min(every));
+        look();
     }
 }
 
@@ -2767,6 +2816,29 @@ mod tests {
         assert!(crate::held_grants(&run).is_empty());
     }
 
+    /// Between ticks, the runs are looked at again and again, the last time
+    /// as the wait ends, and the wait is no shorter for it.
+    #[test]
+    fn the_wait_between_ticks_looks_at_the_runs() {
+        let wait = Duration::from_millis(500);
+        let from = Instant::now();
+        let mut looks = Vec::new();
+        between_ticks(wait, Duration::from_millis(10), || {
+            looks.push(from.elapsed());
+        });
+        assert!(from.elapsed() >= wait);
+        assert!(looks.len() > 1, "{looks:?}");
+        assert!(
+            looks
+                .first()
+                .is_some_and(|first| *first >= Duration::from_millis(10))
+        );
+        assert!(looks.last().is_some_and(|last| *last >= wait), "{looks:?}");
+        let mut none = 0;
+        between_ticks(Duration::ZERO, wait, || none += 1);
+        assert!(none < 2);
+    }
+
     #[test]
     fn ticks_land_one_second_past_each_minute() {
         let at = |s: &str| s.parse::<Timestamp>().unwrap();
@@ -2839,6 +2911,7 @@ mod tests {
             hit: HeldHit::default(),
             followups: None,
             unheld: None,
+            hold_again: None,
             stoppable: None,
             pausable: None,
             model: None,
@@ -3449,8 +3522,8 @@ echo the answer
 
     /// A stopped run is over only once each follow-up it asked for that
     /// hasn't run is held for the owner: while the store can't hold them,
-    /// it's looked at again, and no end is given. Another run's follow-up
-    /// is left alone.
+    /// it's tried again, after a while however often it's looked at, and no
+    /// end is given. Another run's follow-up is left alone.
     #[test]
     fn a_stopped_run_is_over_only_once_its_followups_are_held() {
         use std::os::unix::fs::PermissionsExt as _;
@@ -3490,10 +3563,16 @@ echo the answer
         let mut run = helper_run(&script, &dir, Duration::from_secs(30));
         run.followups = Some((broken.clone(), &key));
         run.hit.record(SentTo::Website);
+        let from = Instant::now();
         assert_eq!(run.poll(), None, "over with its follow-ups free");
+        let again = run.hold_again.unwrap();
+        assert!(again >= from + Duration::from_secs(5), "each look is often");
         assert_eq!(run.poll(), None, "over with its follow-ups free");
         assert_eq!(run.ending(), None);
         run.followups = Some((root.clone(), &key));
+        assert_eq!(run.poll(), None, "tried again at once");
+        assert_eq!(run.hold_again, Some(again));
+        run.hold_again = Some(from);
         assert_eq!(
             run.poll(),
             Some(Err(String::from(crate::chat_run::stopped_told(
