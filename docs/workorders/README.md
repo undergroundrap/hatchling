@@ -85,7 +85,7 @@ WO-002 to WO-011 come from the pre-launch review of the trust boundary: see [Kno
 | [041](workorder-041-files-between-you-and-the-agents-computer.md) | Files between you and the agent's computer: attach one in, hand one out | yes | CLOSED |
 | [042](workorder-042-keep-the-docs-and-the-queue-honest-in-ci.md) | Keep the docs and the queue honest in CI |  | DONE |
 | [043](workorder-043-folders-and-the-chats-files.md) | Folders, and the chat's files: give a project back, keep it in the chat, take what you need | yes | CLOSED |
-| [044](workorder-044-the-rooms-work-outlives-a-restart.md) | The Room's work outlives a restart: kept job records, receipts, and lock drilled with work running | yes | IN-PROGRESS |
+| [044](workorder-044-the-rooms-work-outlives-a-restart.md) | The Room's work outlives a restart: kept job records, receipts, and lock drilled with work running | yes | CLOSED |
 | [045](workorder-045-the-evaluation-harness.md) | The evaluation harness: how each model does as Hatchling's agent, measured and published |  | IN-PROGRESS |
 | [046](workorder-046-signed-playbook-skills.md) | Signed playbook skills: manifest v2, a signer, discovery, and the first skills | yes | CLOSED |
 | [047](workorder-047-memory-and-goals-sealed.md) | Memory and goals sealed where they live, like the vault's other stores | yes | CLOSED |
@@ -94,7 +94,7 @@ WO-002 to WO-011 come from the pre-launch review of the trust boundary: see [Kno
 | [050](workorder-050-fuzz-what-comes-from-outside.md) | Fuzz every parser of what comes from outside | yes | QUEUED |
 | [051](workorder-051-runs-bounded-by-what-matters.md) | A chat run bounded by time, tokens and context, with Stop | yes | CLOSED |
 | [052](workorder-052-the-agents-notes-on-earlier.md) | The agent's notes on earlier in the conversation | yes | QUEUED |
-| [053](workorder-053-the-run-record.md) | The run record: what a run did, kept by the broker, so Keep going carries on from it | yes | IN-PROGRESS |
+| [053](workorder-053-the-run-record.md) | The run record: what a run did, kept by the broker, so Keep going carries on from it | yes | CLOSED |
 | [054](workorder-054-background-runs.md) | Background runs: seats that propose, code that applies, and a clock that wakes them | yes | CLOSED |
 | [055](workorder-055-several-memories-one-card.md) | Several memories, one card | yes | CLOSED |
 | [056](workorder-056-context-panel-and-model-in-use.md) | The context panel, and the model in use | yes | CLOSED |

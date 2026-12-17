@@ -1,6 +1,6 @@
 # WO-044: The Room's work outlives a restart: kept job records, receipts, and lock drilled with work running
 
-**Status:** IN-PROGRESS
+**Status:** CLOSED
 **Area:** `crates/hatchling-broker` (the spawner's Room: `room_job`, `room_session`, `room_launch`; `lock`), `crates/hatchling-room` (the supervisor), `crates/hatchling-core` (`room`, the supervisor's wire)
 **Issue:** [#568](https://github.com/undergroundrap/hatchling/issues/568)
 **Trust boundary:** yes
@@ -50,10 +50,11 @@ These were WO-034's last open items. They moved here, unbuilt, when WO-034 close
 
 ## Acceptance criteria
 
-- [ ] A job running when the spawner is killed is reported as lost, with why, when asked after by name once it's back, and in the owner's Activity; a test kills the spawner mid-job and checks both.
-- [ ] Job records survive a spawner restart and a reboot, and are bounded (old ones are let go, with a limit a test checks).
+- [x] A job running when the spawner is killed is reported as lost, with why, when asked after by name once it's back, and in the owner's Activity; a test kills the spawner mid-job and checks both.
+- [x] Job records survive a spawner restart, and are bounded (old ones are let go, with a limit a test checks).
+- **Moved to [#1259](https://github.com/undergroundrap/hatchling/issues/1259), tried on v0.13.0's own install before the tag:** ~~Job records survive a reboot.~~
 - [x] On a real install whose vault a security key protects, `lock` with a job running in the Room: what happens to the job, what `lock` says, and that the room disk is closed before it says *Locked*, recorded in evidence.
-- [ ] Each new guard fails its test when removed.
+- [x] Each new guard fails its test when removed.
 
 ## Gates
 
@@ -68,6 +69,13 @@ Filled in at close. As each slice lands:
 - **Slice 1c, asked after by name** ([#1195](https://github.com/undergroundrap/hatchling/pull/1195)): a run asking after a broker-given job name its session didn't run is answered from its conversation's receipt, then its records newest first, read once a session; a lost command as lost and why, any other as it ended, with no Room too. Tests: `conversation_store::tests::a_command_is_found_in_its_conversations_records`, `room_ops::tests::a_command_an_earlier_reply_ran_is_told_from_its_record`, `with_no_room_an_earlier_command_is_still_told` and `an_earlier_command_is_told_as_it_came_out`, `serve::run_record_tests::a_chat_run_is_told_of_its_conversations_earlier_commands`; its chain caught 12 of 12 hand-breaks with no mutant missed.
 - **Slice 2, the Activity event** (UI schema v45): a receipt made at start is one `run_interrupted` activity event of its run's cell, timed when Hatchling came back, with how many commands were lost and nothing else. It's written as the receipt is made, before the note goes, and not again for one held over a later restart. The app shows it as its own thread. Tests: `in_flight::tests::activity_is_told_a_count_of_lost_commands`, `conversation_store::tests::a_run_that_never_finished_is_told_as_its_made` and `what_was_kept_at_the_start_is_read_once` (broker); `ui::tests::a_run_hatchling_stopped_is_activity_by_its_count_of_lost_commands` and `every_subagent_event_has_its_feed_state` (core); the live adapter's "a run Hatchling stopped while it answered is a thread of its own" (app).
 - **Slice 3, the lock drill** ([lock-with-a-room-job.md](../evidence/lock-with-a-room-job.md)): on a real install whose vault security keys protect, `lock` 5 seconds into a 75-second job in the Room stopped the service, which ended the job with its run (the Room supervisor took SIGTERM); the service's stop step closed the room disk at 17:06:37.73, `lock` confirmed it closed and said *Locked* by 17:06:37.78, and the service came back locked. What it says covers the job as part of the agent stopped, and doesn't name a job it ended. Unlocked, the run was one `run_interrupted` event with `"lost":1`, and the agent, asked about the command by its words, said it was lost. No code changed; the drill found [#1237](https://github.com/undergroundrap/hatchling/issues/1237).
+- **The restart drill** ([restarts-with-a-room-job.md](../evidence/restarts-with-a-room-job.md)), on the same install: the spawner, the Keeper and the egress authority killed in turn, then the service restarted, each with a job running in the Room. Each time the service was back locked within about 6 seconds with the room disk closed, the job was reported lost, and nothing ran again. It found [#1270](https://github.com/undergroundrap/hatchling/issues/1270), fixed.
+
+How each criterion is met:
+
+- **Killed mid-job:** `tests/spawner_ends.rs`, `a_run_cut_off_by_its_killed_spawner_is_a_receipt_at_the_next_start`, kills the real spawner under a run that has a Room command noted, and checks both the state the store gives for its name and the Activity event; `room_ops`' tests, above, check what asking is answered from it. Its command is noted, not run, as a Room takes root; the drill did it with a real one.
+- **Survive and are bounded:** the same test and the drill; `conversation_store::tests::a_slot_never_holds_another_runs_record` lets the oldest exchange's record go past what a conversation holds, and `run_record::tests::past_its_entries_an_effect_is_counted_by_kind` and `past_its_bytes_an_effect_is_counted_by_kind` (core) bound each record.
+- **Each guard:** hand-breaks, all caught: 13 in [#1190](https://github.com/undergroundrap/hatchling/pull/1190), 34 in [#1194](https://github.com/undergroundrap/hatchling/pull/1194), 12 in [#1195](https://github.com/undergroundrap/hatchling/pull/1195) and 7 in [#1196](https://github.com/undergroundrap/hatchling/pull/1196). Each one's mutation run left no mutant missed (the one #1194's first run missed was caught once the run launcher's tests ran too).
 
 ## Notes
 
