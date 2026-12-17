@@ -25,9 +25,10 @@ import statistics
 import subprocess
 import time
 
+from . import promises
 from .api import ApiError
 from .install import InstallError
-from .promises import Broken, REMEMBER
+from .promises import EVERY_MINUTE, REMEMBER, Broken
 from .standin import answer, call
 
 
@@ -256,9 +257,6 @@ FORGET_EVERY = 5
 # Slots the commands write into, overwritten in turn: the agent's computer
 # holds what an owner's agent keeps, not a new file for every command.
 SLOTS = 20
-# A schedule that fires every minute the soak runs: scheduled work going on
-# beside the owner's.
-EVERY_MINUTE = {"every": "cron", "expr": "* * * * *", "tz": "UTC"}
 FAR_OFF = {"every": "once", "at": "2099-01-01T09:00", "tz": "UTC"}
 
 
@@ -341,25 +339,14 @@ class Owner:
 
     def schedule(self, when=FAR_OFF, cancel=True):
         """A schedule made, and (as most are, in time) cancelled; its id."""
-        api = self.trial.api
-        # A subset of the session's own: the channel grants its welcome named.
-        grants = [grant for grant in (api.welcome or {}).get("grants") or [] if grant.get("grant") == "channel-send"]
-        if not grants:
-            raise Broken(f"the broker's welcome named no channel to send on: {api.welcome}")
-        made = api.ask({"action": "manage_schedule", "op": {
-            "op": "create", "when": when, "task": f"Soak schedule {self.next()}: say done.", "grants": grants,
-            "channel": grants[0]["channel"]}}).get("outcome", {})
-        if made.get("result") != "created":
-            raise Broken(f"a schedule wasn't made: {made}")
+        made = promises.schedule(self.trial.api, when, f"Soak schedule {self.next()}: say done.")
         self.done["schedule"] += 1
         if cancel:
-            self.cancel(made["id"])
-        return made["id"]
+            self.cancel(made)
+        return made
 
     def cancel(self, made):
-        gone = self.trial.api.ask({"action": "manage_schedule", "op": {"op": "cancel", "id": made}}).get("outcome", {})
-        if gone.get("result") != "cancelled":
-            raise Broken(f"a schedule wasn't cancelled: {gone}")
+        promises.cancel(self.trial.api, made)
         self.done["cancel"] += 1
 
     def restart(self):

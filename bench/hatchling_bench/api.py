@@ -155,6 +155,8 @@ class Api:
         # for a later message's run.
         self.ended = set()
         self.welcome = None
+        # What the stream replayed as it connected: what the app would show.
+        self.shown = []
         self._seq = 0
         self._connect(wait)
 
@@ -215,8 +217,10 @@ class Api:
                 self.welcome = answer
                 self.send({"type": "subscribe", "after_seq": None})
                 # What the stream replays from before now isn't this run's.
-                while self.receive(1.0) is not None:
-                    pass
+                self.shown = []
+                while (frame := self.receive(1.0)) is not None:
+                    if frame.get("type") == "event":
+                        self.shown.append(frame.get("body", {}))
                 return
             except (FileNotFoundError, ConnectionRefusedError, PermissionError, ApiError):
                 if time.monotonic() >= deadline:
