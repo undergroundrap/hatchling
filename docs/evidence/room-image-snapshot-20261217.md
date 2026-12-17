@@ -14,7 +14,7 @@ the v0.13.0 release security checklist's read of the Room image.
 
 | Source | In the image | Fixed in |
 |---|---|---|
-| Node | 24.22.3 | 24.24.0, a security release of 2026-12-07 |
+| Node | 24.22.3 | 24.24.0, a security release of 2026-12-09 |
 | glibc | `2.41-12+deb13u5` | `2.41-12+deb13u6` |
 | shadow | `1:4.17.4-2+deb13u1` | `1:4.17.5-0+deb13u1` |
 
@@ -46,8 +46,14 @@ extraction of `libc6-dev` `+deb13u5` gives all four of its file pins.
 
 The hashes pin what was fetched; they don't vouch for it. The build's APT
 checks each index's signature against Debian's keyring. Node's archive is
-pinned to the hash nodejs.org serves beside it over HTTPS; its signature
-wasn't checked.
+pinned to the hash in its `SHASUMS256.txt`, whose signature the review checked
+against its signer's key in `nodejs/release-keys`.
+
+## The review
+
+A fresh-context review fetched everything again with a script of its own. Each
+pin matched, the old ones among them. It found one fault, the date of Node's
+release in this record, which is corrected.
 
 ## What proves it
 
