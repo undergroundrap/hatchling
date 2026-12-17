@@ -19,7 +19,8 @@
 //! is taken to have read from outside, since nobody can tell whether it
 //! did (WO-057). Nothing is run again by itself. A run whose conversation
 //! the owner left before it stopped ([`Note::moved`]) is shown, and given
-//! to no run.
+//! to no run. Stopped again before the next exchange is kept, the messages
+//! of the one before are held beside it, and shown before it (#1270).
 //!
 //! The note is sealed in the conversation store, under the vault's key. No
 //! session op reaches it.
@@ -213,6 +214,24 @@ impl Interrupted {
             kind: SubagentEvent::RunInterrupted { lost: self.lost },
         }
     }
+
+    /// The owner's messages it left unanswered, kept as [`Waited::of`]
+    /// keeps them, one that couldn't be kept counted (#1270).
+    #[must_use]
+    pub fn unanswered(&self) -> Waited {
+        let unsaid = u32::from(self.said.is_empty());
+        let messages: Vec<String> = std::iter::once(&self.said)
+            .filter(|said| !said.is_empty())
+            .chain(&self.given)
+            .cloned()
+            .collect();
+        let mut left = Waited::of(&messages);
+        left.unkept = left
+            .unkept
+            .saturating_add(self.ungiven)
+            .saturating_add(unsaid);
+        left
+    }
 }
 
 /// The owner's messages that waited their turn, kept while they wait and
@@ -262,6 +281,39 @@ impl Waited {
         u64::try_from(self.said.len())
             .unwrap_or(u64::MAX)
             .saturating_add(u64::from(self.unkept))
+    }
+}
+
+#[cfg(test)]
+mod unanswered_tests {
+    use super::{Note, Waited};
+
+    /// What a run never finished answering: its message, then those it was
+    /// given, any not kept counted (#1270).
+    #[test]
+    fn what_a_run_left_unanswered_is_its_messages_in_order() {
+        let mut note = Note::new("run-1", "first", 5);
+        note.give(&[String::from("then")]);
+        let left = note.clone().interrupted(9).unanswered();
+        let both = vec![String::from("first"), String::from("then")];
+        assert_eq!(
+            left,
+            Waited {
+                said: both,
+                unkept: 0
+            }
+        );
+        note.said = String::new();
+        note.ungiven = 2;
+        let unsaid = note.interrupted(9).unanswered();
+        let then = vec![String::from("then")];
+        assert_eq!(
+            unsaid,
+            Waited {
+                said: then,
+                unkept: 3
+            }
+        );
     }
 }
 
