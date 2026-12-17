@@ -1,0 +1,1 @@
+- **The agent's computer has the newest security fixes** ([#1291](https://github.com/undergroundrap/hatchling/issues/1291)): Node 24.24.0, and Debian's as of 17 December 2026, glibc's and shadow's among them.

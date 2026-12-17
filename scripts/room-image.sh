@@ -4,9 +4,9 @@ set -euo pipefail
 export LC_ALL=C TZ=UTC
 umask 022
 
-snapshot=20261207T000000Z
-node_version=24.22.3
-epoch=${SOURCE_DATE_EPOCH:-1796601600}
+snapshot=20261217T170000Z
+node_version=24.24.0
+epoch=${SOURCE_DATE_EPOCH:-1797526800}
 image=room-system-x86_64.squashfs
 hashes=room-system-x86_64.verity
 root_hash=room-system-x86_64.root-hash
@@ -24,10 +24,10 @@ sources=(
 # so a release's supervisor can be rebuilt byte for byte whatever machine
 # builds it. The packages its bytes come from, and the files a static link
 # takes, each pinned: a build root that differs is refused.
-toolchain_packages=$'binutils-x86-64-linux-gnu\t2.44-3\ngcc-14\t14.2.0-19\nlibc6-dev\t2.41-12+deb13u5\nlibgcc-14-dev\t14.2.0-19'
+toolchain_packages=$'binutils-x86-64-linux-gnu\t2.44-3\ngcc-14\t14.2.0-19\nlibc6-dev\t2.41-12+deb13u6\nlibgcc-14-dev\t14.2.0-19'
 toolchain_files() {
     cat <<EOF
-c2cf5fc8524706421ab6d6af3d997e9f898dcb7c0a43e676bcaea3d8cf4e0a14  usr/lib/x86_64-linux-gnu/libc.a
+5450b7b306c09f265deefdda05976d697bff2a6e1d699cf7fcabb8910be282f4  usr/lib/x86_64-linux-gnu/libc.a
 4ca31259aee8415b60fe566c00cecfa5858f1103296b8043f175ccf2489f00ec  usr/lib/x86_64-linux-gnu/rcrt1.o
 78acef26a7007f5320c98633376f2903e33895e694fbc2b91d189b38addbca8a  usr/lib/x86_64-linux-gnu/crti.o
 121f2a5f12b13471dd8c7dabe3ff334df08540c270564d1a2b3c47ecbd8d3101  usr/lib/x86_64-linux-gnu/crtn.o
@@ -52,7 +52,7 @@ check_debian_indexes() (
     cd "$1/var/lib/apt/lists"
     sha256sum --check --strict <<EOF
 bfacad4ca61899ce20d4a0d439f29339f66541561b67506364efb88e27dee870  snapshot.debian.org_archive_debian_${snapshot}_dists_trixie_InRelease
-8e63810b31463e63a035cbe00db54e16d4057a2a44869990df83cd9738437c13  snapshot.debian.org_archive_debian-security_${snapshot}_dists_trixie-security_InRelease
+67fefe5cc3f09cc3e19186c56938179d125c57105492ddcdeef6a066b9fa0c3e  snapshot.debian.org_archive_debian-security_${snapshot}_dists_trixie-security_InRelease
 EOF
 )
 
@@ -130,7 +130,7 @@ build() {
 
     node_archive=node-v$node_version-linux-x64.tar.xz
     download "https://nodejs.org/dist/v$node_version/$node_archive" \
-        4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb "$tmp/$node_archive"
+        e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17 "$tmp/$node_archive"
     tar -xJf "$tmp/$node_archive" -C "$tmp" "${node_archive%.tar.xz}/bin/node" "${node_archive%.tar.xz}/LICENSE"
     install -Dm0755 "$tmp/${node_archive%.tar.xz}/bin/node" "$root/usr/local/bin/node"
     install -Dm0644 "$tmp/${node_archive%.tar.xz}/LICENSE" "$root/usr/local/share/doc/nodejs/LICENSE"
