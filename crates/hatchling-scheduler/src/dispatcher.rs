@@ -405,6 +405,29 @@ pub trait Delivery {
         self.deliver_verbatim(channel, text)
     }
 
+    /// Delivers a run's answer as [`deliver_answer`](Self::deliver_answer)
+    /// does, running `keep` when the person is shown `text` itself: before
+    /// they are, so a stop between the two loses nothing, where the path
+    /// can tell by then. Once, or not at all.
+    ///
+    /// # Errors
+    ///
+    /// As [`deliver`](Self::deliver): `keep` may have run.
+    fn deliver_kept(
+        &self,
+        channel: &str,
+        text: &str,
+        run: Option<&str>,
+        out_of_steps: bool,
+        keep: &mut dyn FnMut(),
+    ) -> Result<bool, String> {
+        let shown = self.deliver_answer(channel, text, run, out_of_steps)?;
+        if shown {
+            keep();
+        }
+        Ok(shown)
+    }
+
     /// Delivers `text` on `channel` as the delivery path's own notice, in
     /// its own words: never what a run wrote.
     ///
@@ -1466,6 +1489,28 @@ mod tests {
     impl Delivery for Closed {
         fn deliver(&self, _channel: &str, _text: &str) -> Result<(), String> {
             Err(String::from("closed"))
+        }
+    }
+
+    /// By default, an answer is kept once the person was shown it as
+    /// written, and not when they weren't or can't be known to have been.
+    #[test]
+    fn an_answer_is_kept_only_as_shown() {
+        struct Shows(Result<bool, String>);
+        impl Delivery for Shows {
+            fn deliver(&self, _channel: &str, _text: &str) -> Result<(), String> {
+                Err(String::from("plain delivery isn't used for an answer"))
+            }
+
+            fn deliver_verbatim(&self, _channel: &str, _text: &str) -> Result<bool, String> {
+                self.0.clone()
+            }
+        }
+        for (shown, times) in [(Ok(true), 1), (Ok(false), 0), (Err(String::from("no")), 0)] {
+            let mut kept = 0;
+            let delivered =
+                Shows(shown.clone()).deliver_kept("local", "hi", None, false, &mut || kept += 1);
+            assert_eq!((delivered, kept), (shown, times));
         }
     }
 
