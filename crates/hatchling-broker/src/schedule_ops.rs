@@ -1836,6 +1836,49 @@ pub fn dispatch_once<L: Launcher>(
     if !config.scheduler.enabled() {
         return Ok(TickReport::default());
     }
+    let events = if hub.is_some_and(|hub| hub.take_arrivals() > 0) {
+        vec![HookSource::ChannelMessage {
+            channel: ChannelId::local().0,
+        }]
+    } else {
+        Vec::new()
+    };
+    with_services(config, key, hub, launcher, &events, |services| {
+        dispatcher.tick(now, services)
+    })
+}
+
+/// Between ticks: stores and delivers what ended since the last look, if a
+/// run did, and starts nothing ([`Dispatcher::gather`]). What arrived on `hub` is left
+/// for the next tick.
+///
+/// # Errors
+///
+/// Returns [`Error`] if the store cannot be loaded.
+pub fn gather_once<L: Launcher>(
+    dispatcher: &mut Dispatcher<L::Run>,
+    config: &Config,
+    key: &dyn OpensStores,
+    hub: Option<&LocalHub>,
+    launcher: &L,
+) -> Result<TickReport, Error> {
+    if !config.scheduler.enabled() || !dispatcher.poll() {
+        return Ok(TickReport::default());
+    }
+    with_services(config, key, hub, launcher, &[], |services| {
+        dispatcher.gather(services)
+    })
+}
+
+/// Calls `with` with the broker's real services and `events`.
+fn with_services<L: Launcher, T>(
+    config: &Config,
+    key: &dyn OpensStores,
+    hub: Option<&LocalHub>,
+    launcher: &L,
+    events: &[HookSource],
+    with: impl FnOnce(&Services<'_, SealedScheduleStore<'_>, L, HubDelivery<'_>>) -> T,
+) -> T {
     let store = SealedScheduleStore::new(&config.scheduler.root, key);
     // Only the owner's schedules can hold posting to their Feed page.
     let held = owner_schedule_grants(config);
@@ -1848,30 +1891,20 @@ pub fn dispatch_once<L: Launcher>(
         .with_usage(&config.scheduler.usage)
         .held_by_pause(&config.scheduler.root);
     let authenticated = hub.map_or_else(BTreeSet::new, |_| authenticated_channels(config));
-    let events = if hub.is_some_and(|hub| hub.take_arrivals() > 0) {
-        vec![HookSource::ChannelMessage {
-            channel: ChannelId::local().0,
-        }]
-    } else {
-        Vec::new()
-    };
-    dispatcher.tick(
-        now,
-        &Services {
-            store: &store,
-            launcher,
-            delivery: &delivery,
-            held: &held,
-            events: &events,
-            authenticated: &authenticated,
-            // The owner's pause (WO-070): a message that arrived while it's
-            // on was taken above, so it starts no hook when it's lifted.
-            paused: crate::pause_ops::holds(&config.scheduler, key),
-            // A claim left unsettled across a pause, even one lifted since,
-            // is settled as the pause's: it never launches after it.
-            pauses: crate::run_launcher::pauses_of(&config.scheduler.root),
-        },
-    )
+    with(&Services {
+        store: &store,
+        launcher,
+        delivery: &delivery,
+        held: &held,
+        events,
+        authenticated: &authenticated,
+        // The owner's pause (WO-070): a message that arrived while it's
+        // on was taken by the tick, so it starts no hook when it's lifted.
+        paused: crate::pause_ops::holds(&config.scheduler, key),
+        // A claim left unsettled across a pause, even one lifted since,
+        // is settled as the pause's: it never launches after it.
+        pauses: crate::run_launcher::pauses_of(&config.scheduler.root),
+    })
 }
 
 /// Whether a fire in `state` is held for the owner: of unknown outcome, or
@@ -2974,6 +3007,53 @@ mod tests {
         let other = MasterKey::generate().unwrap();
         let unread = SealedScheduleStore::new(&scheduler.root, &other);
         assert!(unread.hold_asked_by("run-damaged").is_err());
+    }
+
+    /// A run's end is kept between ticks, so a broker that restarts before
+    /// the next finds nothing in flight to hold (#1281).
+    #[test]
+    fn a_run_that_ends_between_ticks_is_kept_before_a_restart() {
+        /// A run that ends when it's told to.
+        struct Told<'a>(&'a std::cell::Cell<bool>);
+        impl hatchling_scheduler::Run for Told<'_> {
+            fn poll(&mut self) -> Option<Result<String, String>> {
+                self.0.get().then(|| Ok(String::from("stretch")))
+            }
+        }
+        struct Starts<'a>(&'a std::cell::Cell<bool>);
+        impl<'a> Launcher for Starts<'a> {
+            type Run = Told<'a>;
+            fn launch(&self, _: hatchling_scheduler::RunRequest) -> Result<Told<'a>, String> {
+                Ok(Told(self.0))
+            }
+        }
+        let (config, _dir, master) = claimed_then_died("between-ticks");
+        let store = SealedScheduleStore::new(&config.scheduler.root, &master);
+        for id in ["sch-a", "sch-b"] {
+            store.hold_in_flight().unwrap();
+            assert!(store.mark_resolved(id).unwrap());
+        }
+        assert!(store.remove("sch-b").unwrap());
+        let due = store.load().unwrap().first().unwrap().next_due;
+        let now = Timestamp::from_second(due).unwrap();
+        let ended = std::cell::Cell::new(false);
+        let launcher = Starts(&ended);
+        let mut dispatcher = Dispatcher::default();
+        let report =
+            dispatch_once(&mut dispatcher, &config, &master, None, &launcher, now).unwrap();
+        assert_eq!(report.launched, [(String::from("sch-a"), false)]);
+        let mut gather =
+            || gather_once(&mut dispatcher, &config, &master, None, &launcher).unwrap();
+        assert_eq!(gather(), TickReport::default(), "it runs");
+        ended.set(true);
+        assert_eq!(gather().parked, ["sch-a"], "no client to take it here");
+        assert_eq!(gather(), TickReport::default(), "taken once");
+        let kept = store.parked().unwrap();
+        assert_eq!(
+            kept.iter().map(|one| one.text.as_str()).collect::<Vec<_>>(),
+            ["stretch"]
+        );
+        assert_eq!(store.hold_in_flight().unwrap(), Vec::<String>::new());
     }
 
     /// Paused (WO-070), the broker's own tick, against its sealed store,

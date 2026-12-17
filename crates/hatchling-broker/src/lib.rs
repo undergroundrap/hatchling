@@ -220,8 +220,8 @@ pub mod secrets;
 pub mod sign_in_cli;
 pub mod skills_cli;
 pub use schedule_ops::{
-    HubDelivery, SealedScheduleStore, authenticated_channels, dispatch_once, handle_hook_op,
-    handle_schedule_op, held_grants,
+    HubDelivery, SealedScheduleStore, authenticated_channels, dispatch_once, gather_once,
+    handle_hook_op, handle_schedule_op, held_grants,
 };
 pub mod serve;
 pub mod service_settings;

@@ -76,7 +76,8 @@ use crate::cell::{Process, ScheduledRun};
 use crate::held_check::HeldHit;
 use crate::{
     AgentCell, ArtifactConfig, CellConfig, Config, Error, FollowupScope, GoalsAction, MemoryAction,
-    MemoryGrant, SchedulerConfig, SkillConfig, SpaceConfig, VaultGrant, dispatch_once, spawn_cell,
+    MemoryGrant, SchedulerConfig, SkillConfig, SpaceConfig, VaultGrant, dispatch_once, gather_once,
+    spawn_cell,
 };
 
 /// The broker subcommand the run helper runs as.
@@ -270,6 +271,10 @@ pub const STDERR_KEEP: u64 = 4 * 1024;
 /// Seconds past each minute boundary the dispatcher ticks. A fire is due
 /// at a whole minute, so the tick after it lands one second in.
 pub const TICK_OFFSET_SECS: i64 = 1;
+
+/// How often a run in flight is looked at between ticks, to take its end
+/// as it comes.
+const GATHER_EVERY: Duration = Duration::from_secs(1);
 
 /// Bound on reaping a helper after it was killed.
 const REAP_AFTER_KILL: Duration = Duration::from_secs(5);
@@ -1684,7 +1689,20 @@ pub fn dispatch_forever<'scope, 'env>(
         hatchling_scheduler::background::Clock::new(crate::background_ops::loops());
     let mut held = crate::held_notice::HeldNotice::default();
     loop {
-        std::thread::sleep(until_next_tick(Timestamp::now()));
+        // A run's end is taken as it ends, not at the next tick: a restart
+        // between would hold its schedule for the owner (#1281).
+        between_ticks(
+            until_next_tick(Timestamp::now()),
+            GATHER_EVERY,
+            || match gather_once(&mut dispatcher, config, key, hub, &launcher) {
+                Ok(report) => {
+                    crate::app_stream::stream(config).tell(&report);
+                }
+                Err(error) => {
+                    tracing::error!(%error, "an ended run's result waits for the next tick");
+                }
+            },
+        );
         // Past the owner's away setting, Hatchling pauses itself, once,
         // before the tick reads the pause (WO-070).
         crate::away::check(&config.scheduler, key, Timestamp::now());
@@ -1726,6 +1744,15 @@ pub fn dispatch_forever<'scope, 'env>(
             Ok(report) => tracing::debug!(?report, "background tick"),
             Err(error) => tracing::error!(%error, "background tick failed"),
         }
+    }
+}
+
+/// Waits for `wait`, calling `look` every `every` of it, and as it ends.
+fn between_ticks(wait: Duration, every: Duration, mut look: impl FnMut()) {
+    let from = Instant::now();
+    while let Some(left) = wait.checked_sub(from.elapsed()) {
+        std::thread::sleep(left.min(every));
+        look();
     }
 }
 
@@ -2765,6 +2792,29 @@ mod tests {
         ];
         let run = scoped_config(&config(), &request(grants), "run-1", run_socket());
         assert!(crate::held_grants(&run).is_empty());
+    }
+
+    /// Between ticks, the runs are looked at again and again, the last time
+    /// as the wait ends, and the wait is no shorter for it.
+    #[test]
+    fn the_wait_between_ticks_looks_at_the_runs() {
+        let wait = Duration::from_millis(100);
+        let from = Instant::now();
+        let mut looks = Vec::new();
+        between_ticks(wait, Duration::from_millis(10), || {
+            looks.push(from.elapsed());
+        });
+        assert!(from.elapsed() >= wait);
+        assert!(looks.len() > 1, "{looks:?}");
+        assert!(
+            looks
+                .first()
+                .is_some_and(|first| *first >= Duration::from_millis(10))
+        );
+        assert!(looks.last().is_some_and(|last| *last >= wait), "{looks:?}");
+        let mut none = 0;
+        between_ticks(Duration::ZERO, wait, || none += 1);
+        assert!(none < 2);
     }
 
     #[test]

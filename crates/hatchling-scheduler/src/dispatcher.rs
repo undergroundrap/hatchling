@@ -6,6 +6,10 @@
 //! in. The broker ticks it with the real ones; tests tick it with fakes
 //! and a fake clock.
 //!
+//! Between ticks, [`Dispatcher::poll`] sees a run end, and
+//! [`Dispatcher::gather`] does the tick's first step alone
+//! as a run ends, so its result isn't lost to a restart before the next.
+//!
 //! One tick:
 //!
 //! 1. **Finished runs are stored, then delivered** (WO-025). Each run
@@ -539,6 +543,11 @@ pub struct Dispatcher<R> {
     /// it was missed, and the owner's pauses as it was claimed: settled the
     /// next tick (WO-025), as the pause's if one began since (WO-070).
     uncertain: HashMap<String, (Timestamp, bool, u64)>,
+    /// The schedule runs [`Dispatcher::poll`] saw finish.
+    polled: Vec<HookSource>,
+    /// Those of them gathered before the next tick: their hooks start on
+    /// it.
+    gathered: Vec<HookSource>,
 }
 
 impl<R> Default for Dispatcher<R> {
@@ -546,6 +555,8 @@ impl<R> Default for Dispatcher<R> {
         Self {
             active: HashMap::new(),
             uncertain: HashMap::new(),
+            polled: Vec::new(),
+            gathered: Vec::new(),
         }
     }
 }
@@ -555,6 +566,8 @@ impl<R> std::fmt::Debug for Dispatcher<R> {
         f.debug_struct("Dispatcher")
             .field("active", &self.active.len())
             .field("uncertain", &self.uncertain.len())
+            .field("polled", &self.polled.len())
+            .field("gathered", &self.gathered.len())
             .finish()
     }
 }
@@ -631,7 +644,9 @@ impl<R: Run> Dispatcher<R> {
         D: Delivery,
     {
         let mut report = TickReport::default();
-        let finished = self.store_finished(services, &mut report);
+        let mut finished = std::mem::take(&mut self.gathered);
+        finished.append(&mut self.polled);
+        finished.extend(self.store_finished(services, &mut report));
         // What finished is delivered before anything fires, so a schedule
         // whose last fire just ended can claim its next one.
         deliver_stored(services, &mut report)?;
@@ -716,14 +731,69 @@ impl<R: Run> Dispatcher<R> {
         Ok(report)
     }
 
+    /// Whether a run ended since the last look. Asks the runs alone, so
+    /// it's cheap to ask often; [`gather`](Self::gather) takes what it saw.
+    pub fn poll(&mut self) -> bool {
+        let running = self.running();
+        let finished = self.take_ended();
+        self.polled.extend(finished);
+        self.running() < running
+    }
+
+    /// Between ticks, once [`poll`](Self::poll) saw a run end: stores and
+    /// delivers what ended, so a restart before the next tick finds its
+    /// result, not a fire of unknown outcome (#1281). Starts nothing: a
+    /// hook on a run's finishing starts on the next tick, unless the run
+    /// finished while paused. A result the store doesn't take is tried
+    /// again on the tick.
+    ///
+    /// # Errors
+    ///
+    /// Returns the store's error if the schedules cannot be loaded: what
+    /// ended is delivered on a later tick.
+    pub fn gather<S, L, D>(
+        &mut self,
+        services: &Services<'_, S, L, D>,
+    ) -> Result<TickReport, S::Error>
+    where
+        S: Store,
+        L: Launcher<Run = R>,
+        D: Delivery,
+    {
+        let mut report = TickReport::default();
+        let finished = std::mem::take(&mut self.polled);
+        if services.paused == Pause::Off {
+            self.gathered.extend(finished);
+        }
+        self.store_ended(services, &mut report);
+        deliver_stored(services, &mut report)?;
+        Ok(report)
+    }
+
+    /// How many runs haven't ended, as far as was last looked.
+    fn running(&self) -> usize {
+        self.active
+            .values()
+            .filter(|active| active.ended.is_none())
+            .count()
+    }
+
     /// Takes what ended, stores it ([`store_ended`](Self::store_ended)),
-    /// and returns the events that asserts: one
-    /// [`HookSource::ScheduleRunFinished`] per schedule run that ended.
+    /// and returns the events that asserts ([`take_ended`](Self::take_ended)).
     fn store_finished<S: Store, L, D: Delivery>(
         &mut self,
         services: &Services<'_, S, L, D>,
         report: &mut TickReport,
     ) -> Vec<HookSource> {
+        let events = self.take_ended();
+        self.store_ended(services, report);
+        events
+    }
+
+    /// Takes what each run that ended came to, and returns the events that
+    /// asserts: one [`HookSource::ScheduleRunFinished`] per schedule run
+    /// that finished.
+    fn take_ended(&mut self) -> Vec<HookSource> {
         let mut events = Vec::new();
         for (id, active) in &mut self.active {
             if active.ended.is_some() {
@@ -758,7 +828,6 @@ impl<R: Run> Dispatcher<R> {
                 });
             }
         }
-        self.store_ended(services, report);
         events
     }
 
