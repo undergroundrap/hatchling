@@ -162,6 +162,9 @@ impl HubState {
 struct Shared {
     state: Mutex<HubState>,
     gate: OutputGate,
+    /// Held from judging a reply to showing it: one delivery at a time.
+    /// Taken before `state`, never while it's held.
+    delivering: Mutex<()>,
 }
 
 /// The shared queue and reply sink behind the local channel.
@@ -192,6 +195,7 @@ impl LocalHub {
         Self(Arc::new(Shared {
             state: Mutex::default(),
             gate,
+            delivering: Mutex::default(),
         }))
     }
 
@@ -556,20 +560,14 @@ impl LocalHub {
         scope: &str,
         origin: crate::gate::Origin,
     ) -> Result<(), Error> {
-        // The sink runs under the lock: one delivery at a time, and no
-        // detach can land mid-delivery.
-        let mut state = self.state();
-        let sink = state.client()?;
-        let cleared = self.0.gate.clear(msg, scope).from_source(origin);
-        let delivered = sink(&cleared);
-        drop(state);
-        delivered?;
-        as_written(&cleared)
+        self.deliver_kept(msg, scope, origin, &mut || {})
     }
 
     /// Delivers a reply as [`Self::deliver_from`] does, running `keep`
     /// first, once the gate has passed it as written: never for one it
-    /// replaced, nor with no client to deliver to. `keep` may use the hub.
+    /// replaced, nor with no client to deliver to. `keep` may use the hub,
+    /// but not deliver: replies are judged in the order they're shown, as
+    /// the gate looks for content split across them.
     ///
     /// # Errors
     ///
@@ -582,11 +580,17 @@ impl LocalHub {
         origin: crate::gate::Origin,
         keep: &mut dyn FnMut(),
     ) -> Result<(), Error> {
+        let _one = self
+            .0
+            .delivering
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         self.state().client().map(drop)?;
         let cleared = self.0.gate.clear(msg, scope).from_source(origin);
         if as_written(&cleared).is_ok() {
             keep();
         }
+        // The sink runs under the lock: no detach can land as it does.
         let mut state = self.state();
         let delivered = state.client()?(&cleared);
         drop(state);
@@ -1031,6 +1035,31 @@ mod tests {
         assert_eq!(keep(&gated, "the forbidden-words"), (false, 0));
         assert_eq!(seen.lock().unwrap().len(), 1, "the notice in its place");
         assert_eq!(keep(&gated, "hello"), (true, 1));
+    }
+
+    /// One delivery at a time, from judging to showing: another that comes
+    /// while a reply is being kept waits for it, so the gate judges them in
+    /// the order they're shown.
+    #[test]
+    fn a_delivery_waits_for_the_one_being_kept() {
+        let hub = LocalHub::new(OutputGate::disabled());
+        let (sink, seen) = recorder();
+        hub.set_fallback(sink);
+        let mut other = None;
+        let origin = crate::gate::Origin::default();
+        hub.deliver_kept(&msg("first"), "s", origin, &mut || {
+            let (started, begun) = std::sync::mpsc::channel();
+            let second = hub.clone();
+            other = Some(std::thread::spawn(move || {
+                started.send(()).unwrap();
+                second.deliver(&msg("second"), "s").unwrap();
+            }));
+            begun.recv().unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        })
+        .unwrap();
+        other.unwrap().join().unwrap();
+        assert_eq!(*seen.lock().unwrap(), ["first", "second"]);
     }
 
     #[test]

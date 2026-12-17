@@ -7,10 +7,11 @@
 //! reply. A cell can't add to it, and nothing it writes elsewhere (a note,
 //! a memory) ever comes back as a turn.
 //!
-//! An exchange is kept only when its answer reached the owner as written:
-//! an answer the output gate blocked or replaced, or a run that failed,
-//! is never given back as context. What a run is given is bounded, by
-//! count and size ([`Bounds`]), and only whole exchanges, newest kept.
+//! An exchange is kept only when its answer goes to the owner as written,
+//! just before it does: an answer the output gate blocked or replaced, or
+//! a run that failed, is never given back as context. What a run is given
+//! is bounded, by count and size ([`Bounds`]), and only whole exchanges,
+//! newest kept.
 //!
 //! The bounds are sized to the model's window (#595). What the agent's
 //! prompt and tools take is set aside first ([`RUN_RESERVE_TOKENS`]), and

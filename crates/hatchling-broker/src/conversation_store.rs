@@ -4,7 +4,7 @@
 //!
 //! - **What's kept is what the chat holds:** the newest exchanges within
 //!   the bounds of the window in use ([`conversation::Bounds`]), each kept
-//!   once its answer reached the owner as written, and what the owner said
+//!   once its answer is to be shown as written, and what the owner said
 //!   in those before them. Read back, it's held to [`Bounds::MOST`], the
 //!   most any window's bounds are. No session op reaches this store, so a
 //!   cell can't add to it, read it or clear it.
