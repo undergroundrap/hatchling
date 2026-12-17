@@ -250,6 +250,21 @@ impl Parent {
     }
 }
 
+/// Waits until a child has asked for `old-token`, as the `hang:` task does
+/// once what it had to say is written.
+fn until_old_token_is_asked_for(config: &Config) {
+    let deadline = Instant::now() + RUN_DEADLINE;
+    while !hatchling_broker::vault_access::read_log(&config.vault.root)
+        .unwrap()
+        .0
+        .iter()
+        .any(|access| access.names == ["old-token"])
+    {
+        assert!(Instant::now() < deadline, "the child never wrote");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// The answer of a finished child.
 fn answer(report: &ChildReport) -> &str {
     let ChildOutcome::Finished { answer, .. } = &report.outcome else {
@@ -431,16 +446,7 @@ fn siblings_cannot_reach_each_other_and_a_kill_keeps_the_childs_last_words() {
     assert!(shown.lines().any(|line| line == second_line));
     // Its refused store is recorded once it has written its report, so the
     // kill can't come before there's anything to keep (#1177).
-    let deadline = Instant::now() + RUN_DEADLINE;
-    while !hatchling_broker::vault_access::read_log(&config.vault.root)
-        .unwrap()
-        .0
-        .iter()
-        .any(|access| access.names == ["old-token"])
-    {
-        assert!(Instant::now() < deadline, "the child never wrote");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    until_old_token_is_asked_for(&config);
     // The parent kills the hung child: what it wrote before hanging
     // survives the kill.
     let killed = parent.report(SubagentOp::Kill {
@@ -581,16 +587,7 @@ fn an_answer_that_would_expose_a_secret_never_reaches_the_parent() {
         vec![vault("app-token")],
     );
     // It asks for a store it isn't granted once its words are written.
-    let deadline = Instant::now() + RUN_DEADLINE;
-    while !hatchling_broker::vault_access::read_log(&config.vault.root)
-        .unwrap()
-        .0
-        .iter()
-        .any(|access| access.names == ["old-token"])
-    {
-        assert!(Instant::now() < deadline, "the child never wrote");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    until_old_token_is_asked_for(&config);
     let storing = parent.spawned("vault-store:app-token", 2, vec![vault("app-token")]);
     let report = parent.wait(&storing);
     assert!(
@@ -683,7 +680,8 @@ fn when_the_parent_goes_away_its_children_are_reaped_and_recorded() {
     seed(&config, &key);
     let parent = Parent::open(&config, key, RUN_DEADLINE);
     let first = parent.spawned("hang", 2, Vec::new());
-    let second = parent.spawned("hang", 2, Vec::new());
+    let second = parent.spawned("hang:vault-store:old-token", 2, Vec::new());
+    until_old_token_is_asked_for(&config);
     // The session ends with both running, well inside their own bound.
     // (A child killed before it wrote anything leaves no partial result:
     // the siblings test covers a partial result surviving a kill.)
@@ -697,6 +695,17 @@ fn when_the_parent_goes_away_its_children_are_reaped_and_recorded() {
                 if child_id == child && reason == ORPHANED
         )));
     }
+    // No one is given what they wrote, so the session's secrets aren't
+    // read to check it.
+    let accesses = hatchling_broker::vault_access::read_log(&config.vault.root)
+        .unwrap()
+        .0;
+    assert!(
+        !accesses
+            .iter()
+            .any(|access| access.names.iter().any(|name| name == "app-token")),
+        "{accesses:?}"
+    );
 }
 
 #[test]

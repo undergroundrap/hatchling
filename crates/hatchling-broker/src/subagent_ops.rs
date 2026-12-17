@@ -32,6 +32,7 @@
 //!   [`HeldHit`]: an agent in any of them caught sending a secret out ends
 //!   them all, each cell killed as the hit is recorded.
 
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::thread::Scope;
@@ -57,7 +58,10 @@ use crate::run_launcher::{CellRun, RunEnd, captured};
 use crate::{CellLauncher, Config, RunEnv, SchedulerConfig, held_grants};
 
 /// What a child's withheld words read as, or its parent's about it.
-pub const WITHHELD: &str = "[withheld: this may hold a secret Hatchling keeps]";
+pub const WITHHELD: &str = "[withheld: this would expose a secret Hatchling keeps]";
+
+/// What they read as when they can't be checked for one.
+const UNCHECKED: &str = "[withheld: Hatchling couldn't check this for secrets]";
 
 /// How often a wait checks on its child.
 const WAIT_POLL: Duration = Duration::from_millis(50);
@@ -201,12 +205,35 @@ fn child_config_with(
     child
 }
 
-/// `text`, or [`WITHHELD`] if it `holds` a secret.
-fn withhold(text: String, holds: &dyn Fn(&str) -> bool) -> String {
-    if holds(&text) {
-        String::from(WITHHELD)
-    } else {
-        text
+/// What a child's words, and its parent's about it, are checked against:
+/// the secrets its grants reached as it was spawned, then the session's as
+/// it ended, read when there's first a text to check.
+pub(crate) struct Words<'a> {
+    spawned: &'a SecretSet,
+    read: &'a dyn Fn() -> Option<SecretSet>,
+    now: OnceCell<Option<SecretSet>>,
+}
+
+impl<'a> Words<'a> {
+    const fn new(spawned: &'a SecretSet, read: &'a dyn Fn() -> Option<SecretSet>) -> Self {
+        Self {
+            spawned,
+            read,
+            now: OnceCell::new(),
+        }
+    }
+
+    /// `text`, or what it reads as if it would expose a secret
+    /// ([`WITHHELD`]) or can't be checked for one ([`UNCHECKED`]).
+    fn checked(&self, text: String) -> String {
+        if self.spawned.exposed_in(text.as_bytes()) {
+            return String::from(WITHHELD);
+        }
+        match self.now.get_or_init(self.read) {
+            None => String::from(UNCHECKED),
+            Some(now) if now.exposed_in(text.as_bytes()) => String::from(WITHHELD),
+            Some(_) => text,
+        }
     }
 }
 
@@ -218,11 +245,7 @@ fn withhold(text: String, holds: &dyn Fn(&str) -> bool) -> String {
 /// budget counts. Anything else is a failure: a timeout, or a cell that
 /// failed or ended without a readable report, again at the whole budget.
 #[must_use]
-pub(crate) fn outcome_of(
-    end: RunEnd,
-    budget: u32,
-    holds: &dyn Fn(&str) -> bool,
-) -> (u32, ChildOutcome) {
+pub(crate) fn outcome_of(end: RunEnd, budget: u32, words: &Words<'_>) -> (u32, ChildOutcome) {
     let failed = |failure: ChildFailure, detail: &str| ChildOutcome::Failed {
         failure,
         detail: detail.to_owned(),
@@ -247,7 +270,7 @@ pub(crate) fn outcome_of(
                     steps.min(budget),
                     ChildOutcome::Finished {
                         verdict,
-                        answer: withhold(answer, holds),
+                        answer: words.checked(answer),
                         result_hash,
                     },
                 ),
@@ -259,7 +282,7 @@ pub(crate) fn outcome_of(
                     budget,
                     ChildOutcome::Finished {
                         verdict: ChildVerdict::Ok,
-                        answer: withhold(text, holds),
+                        answer: words.checked(text),
                         result_hash,
                     },
                 ),
@@ -308,10 +331,7 @@ pub(crate) fn outcome_of(
 /// expose a secret, absent if unreadable) and that result's hash, which
 /// exists whenever the child wrote anything at all.
 #[must_use]
-pub(crate) fn partial_of(
-    output: Vec<u8>,
-    holds: &dyn Fn(&str) -> bool,
-) -> (Option<String>, Option<String>) {
+pub(crate) fn partial_of(output: Vec<u8>, words: &Words<'_>) -> (Option<String>, Option<String>) {
     if output.is_empty() {
         return (None, None);
     }
@@ -319,7 +339,7 @@ pub(crate) fn partial_of(
     let partial = captured(output)
         .ok()
         .filter(|text| !text.is_empty())
-        .map(|text| withhold(text, holds));
+        .map(|text| words.checked(text));
     (partial, Some(hash))
 }
 
@@ -366,14 +386,6 @@ struct Child<'scope> {
     budget: u32,
     /// The secrets its grants reached as it was spawned.
     secrets: SecretSet,
-}
-
-/// Whether `text` holds a secret: one of `spawned`, which the child's
-/// grants reached as it was spawned, or one of `now`, the session's as the
-/// child ended. With `now` unread, any text may.
-fn exposes(spawned: &SecretSet, now: Option<&SecretSet>, text: &str) -> bool {
-    let exposed = |secrets: &SecretSet| secrets.exposed_in(text.as_bytes());
-    exposed(spawned) || now.is_none_or(exposed)
 }
 
 /// A parent session's children: its launcher, ledger, children in
@@ -525,9 +537,13 @@ impl<'scope, 'env> Subagents<'scope, 'env> {
     }
 
     /// The session's secrets, read now: a child runs for a while, and one
-    /// may have been kept since it was spawned. None: they can't be read.
+    /// may have been kept since it was spawned. A read that fails is tried
+    /// once more, since what failed it can be another session's request.
+    /// None: they can't be read.
     fn secrets_now(&self) -> Option<SecretSet> {
-        crate::held_secrets(self.config, self.key)
+        let read = || crate::held_secrets(self.config, self.key);
+        read()
+            .or_else(|_| read())
             .inspect_err(|error| tracing::warn!(%error, "a subagent's words are withheld"))
             .ok()
     }
@@ -551,10 +567,8 @@ impl<'scope, 'env> Subagents<'scope, 'env> {
             std::thread::sleep(WAIT_POLL);
         };
         let (steps_spent, outcome) = {
-            let now = self.secrets_now();
-            outcome_of(end, entry.budget, &|text| {
-                exposes(&entry.secrets, now.as_ref(), text)
-            })
+            let read = || self.secrets_now();
+            outcome_of(end, entry.budget, &Words::new(&entry.secrets, &read))
         };
         self.record(child, steps_spent, &outcome);
         Ok(SubagentResult::Report(ChildReport {
@@ -589,13 +603,15 @@ impl<'scope, 'env> Subagents<'scope, 'env> {
         reason: Option<&str>,
     ) -> ChildReport {
         let output = entry.run.kill();
-        let now = self.secrets_now();
-        let holds = |text: &str| exposes(&entry.secrets, now.as_ref(), text);
-        let (partial, partial_hash) = partial_of(output, &holds);
+        // A parent that's gone is given no report, and the log takes a
+        // partial result's hash alone: nothing is read for it.
+        let read = || reason.and_then(|_| self.secrets_now());
+        let words = Words::new(&entry.secrets, &read);
+        let (partial, partial_hash) = partial_of(output, &words);
         let outcome = ChildOutcome::Killed {
             reason: reason.map_or_else(
                 || ORPHANED.to_owned(),
-                |reason| withhold(reason.to_owned(), &holds),
+                |reason| words.checked(reason.to_owned()),
             ),
             partial,
             partial_hash,
@@ -1043,8 +1059,16 @@ mod tests {
         SecretSet::new([b"s3cr3t-value".to_vec()])
     }
 
-    fn holds(text: &str) -> bool {
-        secrets().exposed_in(text.as_bytes())
+    /// Checked against `secrets()` from the child's start, with none kept
+    /// since.
+    fn outcome(end: RunEnd, budget: u32) -> (u32, ChildOutcome) {
+        let none = || Some(SecretSet::new(Vec::<Vec<u8>>::new()));
+        outcome_of(end, budget, &Words::new(&secrets(), &none))
+    }
+
+    fn partial(output: &[u8]) -> (Option<String>, Option<String>) {
+        let none = || Some(SecretSet::new(Vec::<Vec<u8>>::new()));
+        partial_of(output.to_vec(), &Words::new(&secrets(), &none))
     }
 
     fn exited(code: i32, output: &str) -> RunEnd {
@@ -1067,7 +1091,7 @@ mod tests {
     fn a_childs_envelope_is_its_report() {
         let done = r#"{"status":"done","verdict":"partial","answer":"half","steps":3}"#;
         assert_eq!(
-            outcome_of(exited(0, done), 8, &holds),
+            outcome(exited(0, done), 8),
             (
                 3,
                 ChildOutcome::Finished {
@@ -1079,10 +1103,10 @@ mod tests {
         );
         // A child cannot claim more steps than it was given.
         let greedy = r#"{"status":"done","verdict":"ok","answer":"a","steps":99}"#;
-        assert_eq!(outcome_of(exited(0, greedy), 8, &holds).0, 8);
+        assert_eq!(outcome(exited(0, greedy), 8).0, 8);
         let failed = r#"{"status":"failed","failure":"budget_exhausted","steps":8}"#;
         assert_eq!(
-            outcome_of(exited(0, failed), 8, &holds),
+            outcome(exited(0, failed), 8),
             (
                 8,
                 ChildOutcome::Failed {
@@ -1092,13 +1116,13 @@ mod tests {
             )
         );
         let fewer = r#"{"status":"failed","failure":"budget_exhausted","steps":2}"#;
-        assert_eq!(outcome_of(exited(0, fewer), 8, &holds).0, 2);
+        assert_eq!(outcome(exited(0, fewer), 8).0, 2);
     }
 
     #[test]
     fn plain_output_is_the_answer_at_the_whole_budget() {
         assert_eq!(
-            outcome_of(exited(0, "  plain answer \n"), 5, &holds),
+            outcome(exited(0, "  plain answer \n"), 5),
             (5, finished("plain answer", "  plain answer \n"))
         );
     }
@@ -1107,35 +1131,57 @@ mod tests {
     fn an_answer_that_would_expose_a_secret_is_withheld_whole() {
         let leaky =
             r#"{"status":"done","verdict":"ok","answer":"the key is s3cr3t-value","steps":1}"#;
+        assert_eq!(outcome(exited(0, leaky), 4), (1, finished(WITHHELD, leaky)));
         assert_eq!(
-            outcome_of(exited(0, leaky), 4, &holds),
-            (1, finished(WITHHELD, leaky))
-        );
-        assert_eq!(
-            outcome_of(exited(0, "raw s3cr3t-value"), 4, &holds),
+            outcome(exited(0, "raw s3cr3t-value"), 4),
             (4, finished(WITHHELD, "raw s3cr3t-value"))
         );
         assert_eq!(
             WITHHELD,
-            "[withheld: this may hold a secret Hatchling keeps]"
+            "[withheld: this would expose a secret Hatchling keeps]"
         );
     }
 
     #[test]
     fn a_childs_words_are_held_to_the_secrets_kept_by_its_end() {
-        let none = SecretSet::new(Vec::<Vec<u8>>::new());
+        let none = || SecretSet::new(Vec::<Vec<u8>>::new());
+        let reads = std::cell::Cell::new(0_u32);
+        let checked = |spawned: SecretSet, now: Option<SecretSet>, texts: &[&str]| {
+            reads.set(0);
+            let now = std::cell::RefCell::new(now);
+            let read = || {
+                reads.set(reads.get() + 1);
+                now.borrow_mut().take()
+            };
+            let words = Words::new(&spawned, &read);
+            texts
+                .iter()
+                .map(|text| words.checked(String::from(*text)))
+                .collect::<Vec<_>>()
+        };
         let said = "it said s3cr3t-value";
-        assert!(exposes(&secrets(), Some(&none), said), "kept at its start");
-        assert!(exposes(&none, Some(&secrets()), said), "kept since");
-        assert!(!exposes(&none, Some(&none), said));
-        assert!(!exposes(&secrets(), Some(&secrets()), "nothing in it"));
+        // Kept at its start: nothing more is read to know.
+        assert_eq!(checked(secrets(), None, &[said]), [WITHHELD]);
+        assert_eq!(reads.get(), 0);
+        // Kept since, and read once for all its words.
+        assert_eq!(
+            checked(none(), Some(secrets()), &["plain", said, "plain"]),
+            ["plain", WITHHELD, "plain"]
+        );
+        assert_eq!(reads.get(), 1);
+        assert_eq!(checked(none(), Some(none()), &[said]), [said]);
         // Unread, they can't clear any text.
-        assert!(exposes(&none, None, "nothing in it"));
+        assert_eq!(
+            checked(none(), None, &["plain"]),
+            ["[withheld: Hatchling couldn't check this for secrets]"]
+        );
+        assert_eq!(checked(none(), None, &[]), Vec::<String>::new());
+        assert_eq!(reads.get(), 0, "nothing to check, nothing read");
     }
 
     #[test]
     fn a_child_that_does_not_end_cleanly_is_a_typed_failure() {
-        let failure = |end: RunEnd| outcome_of(end, 6, &holds);
+        let failure = |end: RunEnd| outcome(end, 6);
         assert_eq!(
             failure(exited(3, "anything")),
             (
@@ -1207,25 +1253,19 @@ mod tests {
 
     #[test]
     fn a_killed_childs_last_words_survive_it() {
-        assert_eq!(partial_of(Vec::new(), &holds), (None, None));
+        assert_eq!(partial(b""), (None, None));
         assert_eq!(
-            partial_of(b"halfway\n".to_vec(), &holds),
+            partial(b"halfway\n"),
             (
                 Some(String::from("halfway")),
                 Some(sha256_hex(b"halfway\n"))
             )
         );
         // Unreadable or blank, it still leaves its hash.
+        assert_eq!(partial(&[0xff]), (None, Some(sha256_hex(&[0xff]))));
+        assert_eq!(partial(b"  \n"), (None, Some(sha256_hex(b"  \n"))));
         assert_eq!(
-            partial_of(vec![0xff], &holds),
-            (None, Some(sha256_hex(&[0xff])))
-        );
-        assert_eq!(
-            partial_of(b"  \n".to_vec(), &holds),
-            (None, Some(sha256_hex(b"  \n")))
-        );
-        assert_eq!(
-            partial_of(b"s3cr3t-value".to_vec(), &holds),
+            partial(b"s3cr3t-value"),
             (
                 Some(String::from(WITHHELD)),
                 Some(sha256_hex(b"s3cr3t-value"))
