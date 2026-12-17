@@ -327,6 +327,9 @@ def pause_holds(trial):
             while time.monotonic() < deadline:
                 event = (trial.api.next_event(1.0) or {}).get("event") or {}
                 if event.get("event") == "run_summary" and not event.get("chat"):
+                    # Its summary comes as its session ends; its cell is
+                    # gone a moment after.
+                    time.sleep(3)
                     return True
             raise Broken("a scheduled run never ended")
         finally:
