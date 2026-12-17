@@ -1883,10 +1883,25 @@ const fn held_state(state: &OccurrenceState) -> bool {
     )
 }
 
+/// A record as it was before [`spoil_record`].
+#[cfg(test)]
+pub(crate) struct Spoiled(std::path::PathBuf, Vec<u8>);
+
+#[cfg(test)]
+impl Spoiled {
+    /// Puts the record back.
+    pub(crate) fn put_back(self) {
+        std::fs::write(self.0, self.1).unwrap();
+    }
+}
+
 /// Spoils the record of `id` in the store at `root`.
 #[cfg(test)]
-pub(crate) fn spoil_record(root: &Path, id: &str) {
-    std::fs::write(root.join(entry_name(id)), "never sealed").unwrap();
+pub(crate) fn spoil_record(root: &Path, id: &str) -> Spoiled {
+    let path = root.join(entry_name(id));
+    let whole = std::fs::read(&path).unwrap();
+    std::fs::write(&path, "never sealed").unwrap();
+    Spoiled(path, whole)
 }
 
 #[cfg(test)]

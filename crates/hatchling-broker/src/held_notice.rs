@@ -7,12 +7,11 @@
 //! its first look after it starts, when one more is held, and each week
 //! while any is. It names no task, which an agent may have written. A run
 //! stopped for a secret is told of as it happens, so that hold waits for
-//! the week. One record that can't be read stops every schedule, and is
-//! told of the same way.
+//! the week. When the schedules can't be read or changed, one damaged
+//! record among them, none fires: that's told of the same way.
 //!
 //! What waits is counted beside the owner's settings, where doctor, which
-//! can't open the sealed store, reads it. While it can't be counted, no
-//! count is kept: doctor says it isn't known, never that none waits.
+//! can't open the sealed store, reads it.
 
 use std::collections::BTreeSet;
 use std::fs::{DirBuilder, OpenOptions};
@@ -43,8 +42,8 @@ const AGAIN_SECS: i64 = 7 * 24 * 60 * 60;
 pub(crate) struct Count {
     /// The schedules held.
     pub(crate) held: usize,
-    /// The schedules whose record can't be read: while any is, none fires.
-    pub(crate) damaged: usize,
+    /// Whether the schedules can't be read or changed: then none fires.
+    pub(crate) stuck: bool,
 }
 
 /// What the owner was told of scheduled work, by this broker.
@@ -54,52 +53,46 @@ pub(crate) struct HeldNotice {
     last: Option<i64>,
     /// The schedules held when they were last told, and since.
     seen: BTreeSet<String>,
-    /// The records that couldn't be read then.
-    damaged: usize,
+    /// Whether they were stuck then.
+    stuck: bool,
     /// The count last kept.
     kept: Option<Count>,
 }
 
 impl HeldNotice {
     /// Looks at the owner's schedules at `now`: tells them of what waits
-    /// when it's time to, and keeps how much does.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`crate::Error`] if the store can't be read: then no count
-    /// is kept.
+    /// when it's time to, and keeps how much does. `settled` is whether
+    /// what an earlier broker left in flight is held, before which none
+    /// fires.
     pub(crate) fn look(
         &mut self,
         config: &Config,
         key: &dyn OpensStores,
+        settled: bool,
         now: Timestamp,
-    ) -> Result<(), crate::Error> {
+    ) {
         if !config.scheduler.enabled() {
-            return Ok(());
+            return;
         }
         let store = crate::SealedScheduleStore::new(&config.scheduler.root, key);
-        let waiting = match store.waiting() {
-            Ok(waiting) => waiting,
+        let (waiting, read) = match store.waiting() {
+            Ok(waiting) => (waiting, true),
             Err(error) => {
-                self.kept = None;
-                let _ = std::fs::remove_file(config.scheduler.owner_dir().join(HELD_FILE));
-                return Err(error);
+                tracing::error!(%error, "held schedules couldn't be looked at");
+                (Waiting::default(), false)
             }
         };
         let count = Count {
             held: waiting.held.len(),
-            damaged: waiting.damaged,
+            stuck: !settled || !read || waiting.damaged > 0,
         };
-        let more = self.more(&waiting);
-        if self.kept != Some(count) {
-            match keep(&config.scheduler.owner_dir(), count) {
-                Ok(()) => self.kept = Some(count),
-                Err(error) => {
-                    tracing::warn!(%error, "how many schedules wait wasn't kept for doctor");
-                }
-            }
-        }
+        self.keep(&config.scheduler.owner_dir(), count);
         let now = now.as_second();
+        let more = if count.stuck {
+            !self.stuck
+        } else {
+            self.unseen(&waiting)
+        };
         let told = words(count).is_none_or(|text| {
             let time = more || self.is_time(now);
             time && tell(config, &text)
@@ -108,20 +101,37 @@ impl HeldNotice {
             self.last = Some(now);
         }
         if told || !more {
-            self.seen = waiting.held.into_iter().map(|(id, _)| id).collect();
-            self.damaged = waiting.damaged;
+            self.stuck = count.stuck;
+            // While they're stuck, the owner is told of that alone: what's
+            // held is told of after.
+            if !count.stuck {
+                self.seen = waiting.held.into_iter().map(|(id, _)| id).collect();
+            }
         }
-        Ok(())
     }
 
-    /// Whether one more schedule is held than the owner knows of, or a
-    /// record stopped reading.
-    fn more(&self, waiting: &Waiting) -> bool {
-        waiting.damaged > self.damaged
-            || waiting
-                .held
-                .iter()
-                .any(|(id, said)| !said && !self.seen.contains(id))
+    /// Keeps `count` in `dir`, unless it's the one there. One that can't be
+    /// kept leaves none: an old one could say nothing waits.
+    fn keep(&mut self, dir: &Path, count: Count) {
+        if self.kept == Some(count) {
+            return;
+        }
+        self.kept = match keep(dir, count) {
+            Ok(()) => Some(count),
+            Err(error) => {
+                tracing::warn!(%error, "how many schedules wait wasn't kept for doctor");
+                let _ = std::fs::remove_file(dir.join(HELD_FILE));
+                None
+            }
+        };
+    }
+
+    /// Whether a schedule is held that the owner doesn't know of.
+    fn unseen(&self, waiting: &Waiting) -> bool {
+        waiting
+            .held
+            .iter()
+            .any(|(id, said)| !said && !self.seen.contains(id))
     }
 
     /// Whether to tell at `now`: the first time since the broker started,
@@ -134,9 +144,9 @@ impl HeldNotice {
 
 /// What the owner is told of `count`; nothing when nothing waits.
 fn words(count: Count) -> Option<String> {
-    if count.damaged > 0 {
+    if count.stuck {
         return Some(String::from(
-            "Nothing you scheduled is running: Hatchling can't read one of its records. `hatchling-broker doctor`, run as root, says what to do.",
+            "Nothing you scheduled is running: Hatchling can't read its schedules, or can't save to them. `hatchling-broker doctor`, run as root, says what to do.",
         ));
     }
     let which = match count.held {

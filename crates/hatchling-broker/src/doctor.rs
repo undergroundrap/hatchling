@@ -949,13 +949,12 @@ fn check_held(lookup: &dyn Fn(&str) -> Option<String>) -> Finding {
 /// What doctor says of `waiting`, how much does, or why that isn't known.
 fn held_said(waiting: std::io::Result<crate::held_notice::Count>) -> Finding {
     match waiting {
-        Ok(count) if count.damaged > 0 => Finding::Waits {
-            what: format!(
-                "none of your schedules runs: {} of them can't be read",
-                count.damaged
+        Ok(count) if count.stuck => Finding::Waits {
+            what: String::from(
+                "none of your schedules runs: Hatchling can't read them, or can't save to them",
             ),
             fix: String::from(
-                "Restore a backup from before it (docs/backup-and-reset.md), or ask in an issue: the service's log names the schedule",
+                "The service's log says why (journalctl -u hatchling). A full or read-only disk: make room, or mount it to write. A damaged record: restore a backup from before it, if you have one, which replaces everything since (docs/backup-and-reset.md)",
             ),
         },
         Ok(crate::held_notice::Count { held: 0, .. }) => {
@@ -964,12 +963,14 @@ fn held_said(waiting: std::io::Result<crate::held_notice::Count>) -> Finding {
         Ok(count) => Finding::Waits {
             what: format!("{} on hold: not running until you look", count.held),
             fix: String::from(
-                "Open the Schedule tab in the app: Needs you says why, and you can run each again or mark it resolved. `hatchling-broker schedule list` names them",
+                "Open the Schedule tab in the app: Needs you says why, and you can run each again or mark it resolved. `hatchling-broker schedule list`, run as yourself, names them",
             ),
         },
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Finding::Unchecked(
-            String::from("the broker says whether any is on hold a minute after it starts"),
-        ),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Finding::Unchecked(String::from(
+                "not known: the broker says a minute after it starts. If it started before that, its log says why (journalctl -u hatchling)",
+            ))
+        }
         Err(error) => Finding::Unchecked(format!("whether any is on hold doesn't read: {error}")),
     }
 }
@@ -2555,23 +2556,23 @@ mod tests {
         assert_eq!(with(Some("perhaps")).0, "unchecked");
     }
 
-    /// What waits: schedules held, and records that can't be read.
-    const fn count(held: usize, damaged: usize) -> crate::held_notice::Count {
-        crate::held_notice::Count { held, damaged }
+    /// What waits: schedules held, and whether none can fire.
+    const fn count(held: usize, stuck: bool) -> crate::held_notice::Count {
+        crate::held_notice::Count { held, stuck }
     }
 
     /// Doctor reads the count the broker keeps, where the broker keeps it.
     #[test]
     fn held_schedules_wait_for_the_owner_and_an_unknown_count_is_said() {
         assert_eq!(
-            held_said(Ok(count(0, 0))),
+            held_said(Ok(count(0, false))),
             Finding::Fine(String::from("none is on hold"))
         );
         // Told, and no problem: one would stop an update.
         let dir = scratch("held-kept");
         let mut scheduler = crate::config::SchedulerConfig::disabled();
         scheduler.root = dir.join("schedules");
-        crate::held_notice::keep(&scheduler.owner_dir(), count(2, 0)).unwrap();
+        crate::held_notice::keep(&scheduler.owner_dir(), count(2, false)).unwrap();
         let root = scheduler.root.display().to_string();
         let held = check_held(&|_| Some(root.clone()));
         let (text, problems) = rendered("here", &[("schedules", held)]);
@@ -2581,10 +2582,13 @@ mod tests {
         assert!(text.contains("for you: Open the Schedule tab"), "{text}");
         let end = "\nNothing found wrong, and something above waits for you.\n";
         assert!(text.ends_with(end), "{text}");
-        let Finding::Waits { what, .. } = held_said(Ok(count(2, 1))) else {
-            unreachable!("a record that can't be read stops them all");
+        let Finding::Waits { what, .. } = held_said(Ok(count(2, true))) else {
+            unreachable!("stuck, none fires");
         };
-        assert_eq!(what, "none of your schedules runs: 1 of them can't be read");
+        assert_eq!(
+            what,
+            "none of your schedules runs: Hatchling can't read them, or can't save to them"
+        );
         for (kind, said) in [
             (std::io::ErrorKind::NotFound, "a minute after it starts"),
             (std::io::ErrorKind::InvalidData, "doesn't read"),
