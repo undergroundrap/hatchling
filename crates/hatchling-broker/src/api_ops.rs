@@ -2439,6 +2439,53 @@ mod tests {
         );
     }
 
+    /// A schedule made while a vault grant could be given still runs, so it
+    /// stays on its owner's list (#1282), without the grant no run gets. The
+    /// grants it does use still decide who sees it.
+    #[test]
+    fn a_schedule_with_a_retired_grant_stays_on_the_list_without_it() {
+        let dir = scratch("list-retired");
+        let mut config = owner_config(Some(&dir.0.join("schedules").to_string_lossy()));
+        config.goals.grants = vec![GoalsAction::QueryGoals];
+        config.vault.grants = vec![crate::VaultGrant {
+            action: hatchling_core::VaultAction::Store,
+            name: "x".parse().unwrap(),
+        }];
+        let key = MasterKey::generate().unwrap();
+        let skills = Skills::load(&SkillConfig::disabled()).unwrap();
+        let ops = Ops::new(&config, &key, &skills, None, Arc::new(Bus::starting_at(1)));
+        let used = [goals("query-goals"), local_send()];
+        let mut before = used.to_vec();
+        before.push(ScheduleGrant::Vault {
+            action: String::from("store"),
+            name: String::from("x"),
+        });
+        let made = ops.handle(
+            &caller(&before),
+            &create(before.clone()),
+            &mut Replies::default(),
+        );
+        assert_eq!(made.1, ApiOutcome::Served);
+        let list = UiAction::ManageSchedule {
+            op: ScheduleOp::List { after: None },
+        };
+        let shown = |grants: &[ScheduleGrant]| {
+            let listed = ops
+                .handle(&caller(grants), &list, &mut Replies::default())
+                .0;
+            let UiActionResult::Schedule {
+                outcome: ScheduleResult::Listed { schedules, .. },
+            } = listed
+            else {
+                unreachable!("not listed: {listed:?}");
+            };
+            let grants = schedules.into_iter().map(|shown| shown.grants);
+            grants.collect::<Vec<_>>()
+        };
+        assert_eq!(shown(&used), [used.to_vec()]);
+        assert_eq!(shown(&[local_send()]), Vec::<Vec<ScheduleGrant>>::new());
+    }
+
     #[test]
     fn a_list_shows_only_what_the_callers_grants_cover() {
         let dir = scratch("list");

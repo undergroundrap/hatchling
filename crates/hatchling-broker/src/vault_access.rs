@@ -588,8 +588,16 @@ pub fn report(config: &Config) -> Result<String, Error> {
         lines.push(format!("{name} ({state})"));
         match reach.get(name) {
             Some(who) => lines.extend(who.iter().map(|who| format!("  {who}"))),
+            None if name == crate::keeper::RELEASED_RECORD => lines.push(String::from(
+                "  the keeper's own list of the secrets agents have stored, which it checks \
+                 replies and files for: keep it",
+            )),
+            None if crate::keeper::authoritys(name) => lines.push(String::from(
+                "  kept for a key only the egress authority reads, while what it's for is set up",
+            )),
             None => lines.push(String::from(
-                "  nothing may reach it: no grant, account or egress names it",
+                "  nothing uses it: no account or egress names it. If an agent stored it, replies \
+                 to a channel and files it gives you may still be checked for it",
             )),
         }
         if let Some(access) = last.get(name) {
@@ -1145,7 +1153,7 @@ mod tests {
         config.egress.grants = vec![String::from("api.example.com:443")];
         let key = MasterKey::generate().unwrap();
         let vault = SealedVault::open(&config.vault.root, &key).unwrap();
-        for name in ["token", "orphan"] {
+        for name in ["token", "orphan", "search-brave", "keeper-released"] {
             vault
                 .store(
                     &name.parse().unwrap(),
@@ -1167,7 +1175,7 @@ mod tests {
             "a clean log brings no warning: {shown}"
         );
         assert!(
-            shown.contains(": 2 stored, 3 configured; values are never shown"),
+            shown.contains(": 4 stored, 3 configured; values are never shown"),
             "{shown}"
         );
         assert!(
@@ -1189,10 +1197,13 @@ mod tests {
             shown.contains("egress-api-example-com-443 (not stored)\n  the broker swaps it into egress to api.example.com:443"),
             "{shown}"
         );
-        assert!(
-            shown.contains("orphan (stored)\n  nothing may reach it"),
-            "{shown}"
-        );
+        for said in [
+            "orphan (stored)\n  nothing uses it: no account or egress names it. If an agent stored it, replies to a channel and files it gives you may still be checked for it",
+            "keeper-released (stored)\n  the keeper's own list",
+            "search-brave (stored)\n  kept for a key only the egress authority reads",
+        ] {
+            assert!(shown.contains(said), "{shown}");
+        }
         assert!(!shown.contains("hidden-value"), "values are never shown");
         let log = command(&config, &["log"]).unwrap();
         assert!(
