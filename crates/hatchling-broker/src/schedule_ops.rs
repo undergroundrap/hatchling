@@ -1849,8 +1849,9 @@ pub fn dispatch_once<L: Launcher>(
 }
 
 /// Between ticks: stores and delivers what ended since the last look, if a
-/// run did, and starts the hooks on its finishing ([`Dispatcher::gather`]). What arrived on `hub` is left
-/// for the next tick.
+/// run did, and starts the hooks on its finishing
+/// ([`Dispatcher::gather`]). What arrived on `hub` is left for the next
+/// tick.
 ///
 /// # Errors
 ///

@@ -544,7 +544,8 @@ pub struct Dispatcher<R> {
     /// it was missed, and the owner's pauses as it was claimed: settled the
     /// next tick (WO-025), as the pause's if one began since (WO-070).
     uncertain: HashMap<String, (Timestamp, bool, u64)>,
-    /// The schedule runs that finished and whose hooks haven't started yet.
+    /// The schedule runs that finished and whose hooks haven't started yet,
+    /// each once, however long the store can't list the hooks.
     finished: Vec<HookSource>,
 }
 
@@ -755,8 +756,11 @@ impl<R: Run> Dispatcher<R> {
     /// takes what it saw.
     pub fn poll(&mut self) -> bool {
         let running = self.running();
-        let finished = self.take_ended();
-        self.finished.extend(finished);
+        for source in self.take_ended() {
+            if !self.finished.contains(&source) {
+                self.finished.push(source);
+            }
+        }
         self.running() < running
     }
 
@@ -768,8 +772,8 @@ impl<R: Run> Dispatcher<R> {
     ///
     /// # Errors
     ///
-    /// Returns the store's error if the schedules or hooks cannot be
-    /// loaded: what's left is done on a later look.
+    /// Returns the store's error if the schedules cannot be loaded: what's
+    /// left is done on a later look.
     pub fn gather<S, L, D>(
         &mut self,
         now: Timestamp,
@@ -784,7 +788,10 @@ impl<R: Run> Dispatcher<R> {
         self.store_ended(services, &mut report);
         self.forget_finished(services.paused);
         deliver_stored(services, &mut report)?;
-        self.start_hooks(now, Vec::new(), services, &mut report)?;
+        // What was delivered is reported all the same.
+        if let Err(error) = self.start_hooks(now, Vec::new(), services, &mut report) {
+            tracing::error!(%error, "the hooks on a run's finishing wait for the next tick");
+        }
         Ok(report)
     }
 
