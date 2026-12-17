@@ -993,14 +993,19 @@ pub(crate) mod tests {
     #[test]
     fn a_vault_grant_stops_startup() {
         let config = owner_config(Some("/srv/hatchling/schedules"));
-        for label in ["vault:store:x", "vault:remove:x", "vault:fetch:x"] {
+        // Named in words: a grant label is never printed.
+        for (action, label) in [
+            ("store", "vault:store:x"),
+            ("remove", "vault:remove:x"),
+            ("fetch", "vault:fetch:x"),
+        ] {
             assert!(
                 reason(
                     parse(&config, &[("HATCHLING_API_GRANTS", label)]),
                     "HATCHLING_API_GRANTS"
                 )
                 .contains("not a grant the owner holds"),
-                "{label}"
+                "a vault {action}"
             );
         }
     }
