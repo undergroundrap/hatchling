@@ -276,6 +276,10 @@ pub const TICK_OFFSET_SECS: i64 = 1;
 /// as it comes.
 const GATHER_EVERY: Duration = Duration::from_secs(1);
 
+/// How long after a stopped run's follow-ups couldn't be held it's tried
+/// again.
+const HOLD_AGAIN: Duration = Duration::from_secs(10);
+
 /// Bound on reaping a helper after it was killed.
 const REAP_AFTER_KILL: Duration = Duration::from_secs(5);
 
@@ -639,6 +643,9 @@ pub struct CellRun<'scope> {
     /// How it ended, while what it asked for can't be held yet: it isn't
     /// over until that's done.
     unheld: Option<RunEnd>,
+    /// When to try again to hold them: a run is looked at each second, and
+    /// each try reads every schedule.
+    hold_again: Option<Instant>,
     /// A chat run's place among those its owner can stop, while it runs.
     stoppable: Option<Stoppable>,
     /// A run without its owner's place among those their pause stops,
@@ -799,8 +806,8 @@ pub(crate) fn stop_runs(root: &Path) -> Vec<String> {
 }
 
 /// Ends each of `runs` as its owner's pause does: the cells of those it
-/// ended. One that was done already, waiting for the next tick to take its
-/// answer, keeps it.
+/// ended. One that was done already, waiting for its answer to be taken, keeps
+/// it.
 fn end_paused(runs: Vec<(String, HeldHit)>) -> Vec<String> {
     runs.into_iter()
         .filter(|(_, hit)| hit.pause())
@@ -1019,6 +1026,7 @@ impl<'scope> CellLauncher<'scope, '_> {
             hit,
             followups: None,
             unheld: None,
+            hold_again: None,
             stoppable: None,
             pausable: None,
             model,
@@ -1046,6 +1054,9 @@ fn model_failed(code: i32) -> bool {
 impl Run for CellRun<'_> {
     fn poll(&mut self) -> Option<Result<String, String>> {
         let timeout = self.timeout.as_secs();
+        if self.hold_again.is_some_and(|again| Instant::now() < again) {
+            return None;
+        }
         let end = match self.unheld.take() {
             Some(end) => end,
             None => self.poll_end()?,
@@ -1058,6 +1069,7 @@ impl Run for CellRun<'_> {
             // Not over until they're held: a follow-up left free would run
             // on its own, another run of tries with nobody asked.
             self.unheld = Some(end);
+            self.hold_again = Instant::now().checked_add(HOLD_AGAIN);
             return None;
         }
         Some(match end {
@@ -1694,7 +1706,14 @@ pub fn dispatch_forever<'scope, 'env>(
         between_ticks(
             until_next_tick(Timestamp::now()),
             GATHER_EVERY,
-            || match gather_once(&mut dispatcher, config, key, hub, &launcher) {
+            || match gather_once(
+                &mut dispatcher,
+                config,
+                key,
+                hub,
+                &launcher,
+                Timestamp::now(),
+            ) {
                 Ok(report) => {
                     crate::app_stream::stream(config).tell(&report);
                 }
@@ -2798,7 +2817,7 @@ mod tests {
     /// as the wait ends, and the wait is no shorter for it.
     #[test]
     fn the_wait_between_ticks_looks_at_the_runs() {
-        let wait = Duration::from_millis(100);
+        let wait = Duration::from_millis(500);
         let from = Instant::now();
         let mut looks = Vec::new();
         between_ticks(wait, Duration::from_millis(10), || {
@@ -2889,6 +2908,7 @@ mod tests {
             hit: HeldHit::default(),
             followups: None,
             unheld: None,
+            hold_again: None,
             stoppable: None,
             pausable: None,
             model: None,
@@ -3499,8 +3519,8 @@ echo the answer
 
     /// A stopped run is over only once each follow-up it asked for that
     /// hasn't run is held for the owner: while the store can't hold them,
-    /// it's looked at again, and no end is given. Another run's follow-up
-    /// is left alone.
+    /// it's tried again, after a while however often it's looked at, and no
+    /// end is given. Another run's follow-up is left alone.
     #[test]
     fn a_stopped_run_is_over_only_once_its_followups_are_held() {
         use std::os::unix::fs::PermissionsExt as _;
@@ -3540,10 +3560,16 @@ echo the answer
         let mut run = helper_run(&script, &dir, Duration::from_secs(30));
         run.followups = Some((broken.clone(), &key));
         run.hit.record(SentTo::Website);
+        let from = Instant::now();
         assert_eq!(run.poll(), None, "over with its follow-ups free");
+        let again = run.hold_again.unwrap();
+        assert!(again >= from + Duration::from_secs(5), "each look is often");
         assert_eq!(run.poll(), None, "over with its follow-ups free");
         assert_eq!(run.ending(), None);
         run.followups = Some((root.clone(), &key));
+        assert_eq!(run.poll(), None, "tried again at once");
+        assert_eq!(run.hold_again, Some(again));
+        run.hold_again = Some(from);
         assert_eq!(
             run.poll(),
             Some(Err(String::from(crate::chat_run::stopped_told(

@@ -1849,7 +1849,7 @@ pub fn dispatch_once<L: Launcher>(
 }
 
 /// Between ticks: stores and delivers what ended since the last look, if a
-/// run did, and starts nothing ([`Dispatcher::gather`]). What arrived on `hub` is left
+/// run did, and starts the hooks on its finishing ([`Dispatcher::gather`]). What arrived on `hub` is left
 /// for the next tick.
 ///
 /// # Errors
@@ -1861,12 +1861,13 @@ pub fn gather_once<L: Launcher>(
     key: &dyn OpensStores,
     hub: Option<&LocalHub>,
     launcher: &L,
+    now: Timestamp,
 ) -> Result<TickReport, Error> {
     if !config.scheduler.enabled() || !dispatcher.poll() {
         return Ok(TickReport::default());
     }
     with_services(config, key, hub, launcher, &[], |services| {
-        dispatcher.gather(services)
+        dispatcher.gather(now, services)
     })
 }
 
@@ -3043,7 +3044,7 @@ mod tests {
             dispatch_once(&mut dispatcher, &config, &master, None, &launcher, now).unwrap();
         assert_eq!(report.launched, [(String::from("sch-a"), false)]);
         let mut gather =
-            || gather_once(&mut dispatcher, &config, &master, None, &launcher).unwrap();
+            || gather_once(&mut dispatcher, &config, &master, None, &launcher, now).unwrap();
         assert_eq!(gather(), TickReport::default(), "it runs");
         ended.set(true);
         assert_eq!(gather().parked, ["sch-a"], "no client to take it here");
