@@ -410,7 +410,10 @@ impl<'r> RoomSession<'r> {
             RoomJobState::Running { ran_ms } => RoomResult::Running { job: name, ran_ms },
             RoomJobState::Lost { why } => {
                 self.over.insert(job.job);
-                RoomResult::Lost { job: name, why }
+                RoomResult::Lost {
+                    job: name,
+                    why: for_the_agent(why),
+                }
             }
             RoomJobState::Ended {
                 how,

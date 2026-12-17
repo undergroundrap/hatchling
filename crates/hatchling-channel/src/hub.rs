@@ -125,6 +125,28 @@ struct HubState {
 }
 
 impl HubState {
+    /// What takes a reply: the attached client, or the fallback.
+    fn client(&mut self) -> Result<&mut Sink, Error> {
+        self.sink
+            .as_mut()
+            .map(|(_, sink)| sink)
+            .or(self.fallback.as_mut())
+            .ok_or_else(|| Error::Backend(String::from("no local ingress client to deliver to")))
+    }
+}
+
+/// Whether `cleared` is what was written: an error when it's the gate's
+/// notice in its place.
+fn as_written(cleared: &Cleared) -> Result<(), Error> {
+    cleared.redaction().map_or(Ok(()), |(category, event_id)| {
+        Err(Error::Redacted {
+            category: category.as_str().to_owned(),
+            event_id: event_id.clone(),
+        })
+    })
+}
+
+impl HubState {
     /// Holds `text`, taken off the queue, until it's settled. No more than
     /// the queue holds are: past it the oldest goes, as one never settled.
     fn hold(&mut self, text: &str) {
@@ -140,6 +162,9 @@ impl HubState {
 struct Shared {
     state: Mutex<HubState>,
     gate: OutputGate,
+    /// Held from judging a reply to showing it: one delivery at a time.
+    /// Taken before `state`, never while it's held.
+    delivering: Mutex<()>,
 }
 
 /// The shared queue and reply sink behind the local channel.
@@ -170,6 +195,7 @@ impl LocalHub {
         Self(Arc::new(Shared {
             state: Mutex::default(),
             gate,
+            delivering: Mutex::default(),
         }))
     }
 
@@ -534,25 +560,42 @@ impl LocalHub {
         scope: &str,
         origin: crate::gate::Origin,
     ) -> Result<(), Error> {
-        // The sink runs under the lock: one delivery at a time, and no
-        // detach can land mid-delivery.
-        let mut state = self.state();
-        let HubState { sink, fallback, .. } = &mut *state;
-        let Some(sink) = sink.as_mut().map(|(_, sink)| sink).or(fallback.as_mut()) else {
-            return Err(Error::Backend(String::from(
-                "no local ingress client to deliver to",
-            )));
-        };
+        self.deliver_kept(msg, scope, origin, &mut || {})
+    }
+
+    /// Delivers a reply as [`Self::deliver_from`] does, running `keep`
+    /// first, once the gate has passed it as written: never for one it
+    /// replaced, nor with no client to deliver to. `keep` may use the hub,
+    /// but not deliver: replies are judged in the order they're shown, as
+    /// the gate looks for content split across them.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::deliver`]. The sink may fail, or its client go, once
+    /// `keep` has run.
+    pub fn deliver_kept(
+        &self,
+        msg: &Message,
+        scope: &str,
+        origin: crate::gate::Origin,
+        keep: &mut dyn FnMut(),
+    ) -> Result<(), Error> {
+        let _one = self
+            .0
+            .delivering
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.state().client().map(drop)?;
         let cleared = self.0.gate.clear(msg, scope).from_source(origin);
-        let delivered = sink(&cleared);
+        if as_written(&cleared).is_ok() {
+            keep();
+        }
+        // The sink runs under the lock: no detach can land as it does.
+        let mut state = self.state();
+        let delivered = state.client()?(&cleared);
         drop(state);
         delivered?;
-        cleared.redaction().map_or(Ok(()), |(category, event_id)| {
-            Err(Error::Redacted {
-                category: category.as_str().to_owned(),
-                event_id: event_id.clone(),
-            })
-        })
+        as_written(&cleared)
     }
 
     /// Judges `msg`, in `scope`, with the output gate, as [`Self::deliver`]
@@ -946,6 +989,77 @@ mod tests {
             *seen.lock().unwrap(),
             vec![crate::gate::Origin::default(), origin]
         );
+    }
+
+    /// A reply kept as it's delivered is kept once the gate has passed it,
+    /// and before the client has it; `keep` may use the hub. One the gate
+    /// replaced, or with no client to take it, isn't kept.
+    #[test]
+    fn a_reply_is_kept_before_its_shown_and_only_as_written() {
+        let origin = crate::gate::Origin::default;
+        let keep = |hub: &LocalHub, text: &str| {
+            let mut kept = 0;
+            let delivered = hub.deliver_kept(&msg(text), "s", origin(), &mut || {
+                assert_eq!(hub.conversation(), 0);
+                kept += 1;
+            });
+            (delivered.is_ok(), kept)
+        };
+        let hub = LocalHub::new(OutputGate::disabled());
+        assert_eq!(keep(&hub, "to no one"), (false, 0));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let shown = Arc::clone(&seen);
+        hub.set_fallback(Box::new(move |m: &Cleared| {
+            shown.lock().unwrap().push(m.message().text.clone());
+            Ok(())
+        }));
+        let order = Arc::clone(&seen);
+        hub.deliver_kept(&msg("hi"), "s", origin(), &mut || {
+            order.lock().unwrap().push(String::from("kept"));
+        })
+        .unwrap();
+        assert_eq!(*seen.lock().unwrap(), ["kept", "hi"]);
+        hub.set_fallback(Box::new(|_: &Cleared| {
+            Err(Error::Backend(String::from("gone")))
+        }));
+        assert_eq!(keep(&hub, "lost"), (false, 1), "kept all the same");
+
+        let gated = LocalHub::new(OutputGate::new(
+            Arc::new(Flags(Mutex::new(0))),
+            Arc::new(crate::NoAudit),
+            Arc::new(crate::NoOverrides),
+            crate::gate::DEFAULT_CLASSIFIER_TIMEOUT,
+        ));
+        let (sink, seen) = recorder();
+        gated.set_fallback(sink);
+        assert_eq!(keep(&gated, "the forbidden-words"), (false, 0));
+        assert_eq!(seen.lock().unwrap().len(), 1, "the notice in its place");
+        assert_eq!(keep(&gated, "hello"), (true, 1));
+    }
+
+    /// One delivery at a time, from judging to showing: another that comes
+    /// while a reply is being kept waits for it, so the gate judges them in
+    /// the order they're shown.
+    #[test]
+    fn a_delivery_waits_for_the_one_being_kept() {
+        let hub = LocalHub::new(OutputGate::disabled());
+        let (sink, seen) = recorder();
+        hub.set_fallback(sink);
+        let mut other = None;
+        let origin = crate::gate::Origin::default();
+        hub.deliver_kept(&msg("first"), "s", origin, &mut || {
+            let (started, begun) = std::sync::mpsc::channel();
+            let second = hub.clone();
+            other = Some(std::thread::spawn(move || {
+                started.send(()).unwrap();
+                second.deliver(&msg("second"), "s").unwrap();
+            }));
+            begun.recv().unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        })
+        .unwrap();
+        other.unwrap().join().unwrap();
+        assert_eq!(*seen.lock().unwrap(), ["first", "second"]);
     }
 
     #[test]

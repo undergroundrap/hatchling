@@ -21,12 +21,13 @@
 //!
 //! The chat keeps the conversation (WO-026), and gives each run its last
 //! exchanges ([`hatchling_core::conversation`]): the message it started
-//! a run for, and the answer, once the person was shown that answer as
-//! written. A failed run, a fixed sentence, and an answer the output gate
-//! blocked or replaced are never given back. The record is the broker's:
-//! a run can't write to it. It lives in the broker's memory, and, when the
-//! operator gives it a store (`HATCHLING_CONVERSATION_DIR`), sealed there
-//! too ([`crate::conversation_store`]), so a broker restart resumes it.
+//! a run for, and the answer, once the output gate passed that answer as
+//! written, just before the person is shown it (#1275). A failed run, a
+//! fixed sentence, and an answer the output gate blocked or replaced are
+//! never given back. The record is the broker's: a run can't write to it.
+//! It lives in the broker's memory, and, when the operator gives it a
+//! store (`HATCHLING_CONVERSATION_DIR`), sealed there too
+//! ([`crate::conversation_store`]), so a broker restart resumes it.
 //! Without one, a restart starts a new conversation.
 //!
 //! Past the bounds, the chat keeps what the owner said in an exchange,
@@ -476,6 +477,23 @@ pub struct Chat<R, K = ()> {
     withheld: bool,
 }
 
+/// A chat run that ended with an answer.
+struct Ended {
+    /// What the owner said in this exchange.
+    user: String,
+    answer: String,
+    /// The conversation the message was sent in.
+    sent_in: u64,
+    /// The cell it ran in.
+    cell: Option<String>,
+    /// What the broker saw it do (WO-053).
+    record: Option<RunRecord>,
+    /// The model's server it went to (#806).
+    server: Option<String>,
+    /// Whether it ran out of steps as it answered.
+    spent: bool,
+}
+
 /// What the owner may keep for later from a run that ran out of steps.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Offer {
@@ -713,8 +731,8 @@ impl<R: Run, K: Keeps> Chat<R, K> {
         self.kept.within(&self.bounds()).earlier
     }
 
-    /// Keeps the exchange of `user` and `answer`, the person having been
-    /// shown `answer` as written; past the bounds, the oldest answers go,
+    /// Keeps the exchange of `user` and `answer`, which the person is about
+    /// to be shown as written; past the bounds, the oldest answers go,
     /// and what the owner said in them is kept as earlier.
     fn keep(
         &mut self,
@@ -768,7 +786,8 @@ impl<R: Run, K: Keeps> Chat<R, K> {
     }
 
     /// Clears the note of the run in `cell`, which ended with the broker up
-    /// (WO-044): what it did is kept, or was never going to be.
+    /// (WO-044), however it ended, unless the spawner's end cut it off
+    /// (#1239): what it did is kept, or was never going to be.
     fn ended_note(&self, cell: Option<&str>) {
         if let Some(cell) = cell {
             self.keeps.ended(cell);
@@ -918,10 +937,6 @@ impl<R: Run, K: Keeps> Chat<R, K> {
             let Some((_, user, sent_in, given)) = self.running.take() else {
                 return Step::Idle;
             };
-            // It ended with the broker up: once what it did is kept, its
-            // note goes, however it ended, unless the spawner's end cut it
-            // off (#1239).
-            let ended_cell = cell.clone();
             // The broker's record of the run, as its session left it
             // (WO-053): kept with its answer, and carried to the next run
             // when it stopped before it was done.
@@ -966,62 +981,94 @@ impl<R: Run, K: Keeps> Chat<R, K> {
                         .is_some_and(crate::machine::took_quiet_model);
                     let told = failed_with(ending, model.as_deref(), reached.as_ref(), quiet);
                     let step = answer_with(delivery, &told);
-                    self.failed_note(ended_cell.as_deref());
+                    self.failed_note(cell.as_deref());
                     return step;
                 }
             };
-            let spent = !had_steps_to_spare(ending);
-            let local = ChannelId::local().0;
-            // Before the answer offers it: the owner may press as it comes.
-            let offered = spent && current;
-            if offered {
-                self.hold(record.clone());
-                self.say_continuing(true);
-            }
-            let step = match delivery.deliver_answer(&local, &answer, cell.as_deref(), offered) {
-                Ok(shown) => {
-                    if shown && current {
-                        let run = cell.clone();
-                        self.ended(spent, cell, &user, &answer, sent_in);
-                        // First, so a stop between the two loses neither.
-                        if spent {
-                            self.keep_carried(true);
-                        }
-                        let compacted = self.keep(
-                            user,
-                            answer,
-                            run.as_deref(),
-                            record.as_ref(),
-                            server.as_deref(),
-                        );
-                        if !spent {
-                            self.settled();
-                        }
-                        if let Some(notice) = self.told.notice(compacted) {
-                            if let Err(error) = delivery.deliver_notice(&local, notice) {
-                                tracing::warn!(error = ?error, "a compaction notice was not delivered");
-                            }
-                        }
-                    } else if current {
-                        self.unshown(spent, record);
-                    }
-                    Step::Answered
-                }
-                Err(error) => {
-                    tracing::warn!(error = ?error, "a chat answer was not delivered");
-                    if current {
-                        self.unshown(spent, record);
-                    }
-                    Step::Undelivered
-                }
-            };
-            self.ended_note(ended_cell.as_deref());
-            return step;
+            return self.show(
+                Ended {
+                    user,
+                    answer,
+                    sent_in,
+                    cell,
+                    record,
+                    server,
+                    spent: !had_steps_to_spare(ending),
+                },
+                delivery,
+            );
         }
         let Some((message, sent_in)) = next() else {
             return Step::Idle;
         };
         self.answer(message, sent_in, notes, launcher, delivery, now)
+    }
+
+    /// Shows the owner the answer of the run that `ended`, kept in its
+    /// conversation first, while that's the one open: a stop between the
+    /// two doesn't lose it, or have it said not answered (#1275), unless
+    /// it's too long to keep. One they're shown something else in place of
+    /// isn't kept.
+    fn show<D: Delivery>(&mut self, ended: Ended, delivery: &D) -> Step {
+        let Ended {
+            user,
+            answer,
+            sent_in,
+            cell,
+            record,
+            server,
+            spent,
+        } = ended;
+        let current = sent_in == self.conversation;
+        let local = ChannelId::local().0;
+        // Before the answer offers it: the owner may press as it comes.
+        let offered = spent && current;
+        if offered {
+            self.hold(record.clone());
+            self.say_continuing(true);
+        }
+        let mut kept = None;
+        let mut keep = || {
+            if !current {
+                return;
+            }
+            // First, so a stop between the two loses neither.
+            if spent {
+                self.keep_carried(true);
+            }
+            kept = Some(self.keep(
+                user.clone(),
+                answer.clone(),
+                cell.as_deref(),
+                record.as_ref(),
+                server.as_deref(),
+            ));
+            if !spent {
+                self.settled();
+            }
+        };
+        let shown = delivery.deliver_kept(&local, &answer, cell.as_deref(), offered, &mut keep);
+        if current && kept.is_none() {
+            self.unshown(spent, record);
+        }
+        // Before the notice: an exchange too long to keep leaves nothing
+        // else to say it was answered.
+        self.ended_note(cell.as_deref());
+        if let Err(error) = shown {
+            // One kept is shown when Hatchling starts again, with the app's
+            // API and a store.
+            tracing::warn!(error = ?error, kept = kept.is_some(), "a chat answer was not delivered");
+            return Step::Undelivered;
+        }
+        if kept.is_some() {
+            self.ended(spent, cell, &user, &answer, sent_in);
+        }
+        if let Some(notice) = kept.and_then(|compacted| self.told.notice(compacted)) {
+            if let Err(error) = delivery.deliver_notice(&local, notice) {
+                tracing::warn!(error = ?error, "a compaction notice was not delivered");
+            }
+        }
+        Step::Answered
     }
 
     /// Answers the owner's `message`, sent in `sent_in`, taken off the
@@ -1507,6 +1554,23 @@ mod tests {
             self.runs.borrow_mut().push(run.map(str::to_owned));
             self.spent.borrow_mut().push(out_of_steps);
             self.deliver_verbatim(channel, text)
+        }
+
+        /// As the app's path does ([`crate::schedule_ops::HubDelivery`]):
+        /// kept first, unless there's no one to show it to or something
+        /// else is shown in its place.
+        fn deliver_kept(
+            &self,
+            channel: &str,
+            text: &str,
+            run: Option<&str>,
+            out_of_steps: bool,
+            keep: &mut dyn FnMut(),
+        ) -> Result<bool, String> {
+            if !self.refuse && !self.replace.get() {
+                keep();
+            }
+            self.deliver_answer(channel, text, run, out_of_steps)
         }
 
         fn deliver_notice(&self, channel: &str, text: &str) -> Result<(), String> {
@@ -2942,6 +3006,161 @@ mod tests {
         }
         assert_eq!(*shown.2.borrow(), [true, true], "before it's shown");
         assert_eq!(chat.carried, records, "each once");
+    }
+
+    /// What the chat kept, what the owner was shown, and when a run's note
+    /// was cleared, in order.
+    type Log = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
+
+    /// Logs what it's given to keep.
+    struct Logged(Log);
+
+    impl Keeps for Logged {
+        fn keep(
+            &self,
+            _: u64,
+            kept: &Conversation,
+            run: Option<&str>,
+            _: Option<&RunRecord>,
+            _: Option<&str>,
+        ) {
+            let newest = kept.exchanges.last();
+            let said = newest.map_or("nothing", |exchange| exchange.assistant.as_str());
+            let line = format!("kept {said} of {}", run.unwrap());
+            self.0.lock().unwrap().push(line);
+        }
+        fn taint(&self, _: u64) {}
+        fn ended(&self, _: &str) {
+            self.0.lock().unwrap().push(String::from("note cleared"));
+        }
+        fn carried(&self, _: u64, records: &[RunRecord], _: bool, _: bool) {
+            let line = format!("carried {}", records.len());
+            self.0.lock().unwrap().push(line);
+        }
+    }
+
+    /// Flags any message that says "hunter2".
+    struct Flags;
+
+    impl hatchling_channel::Classifier for Flags {
+        fn id(&self) -> &'static str {
+            "flags@test"
+        }
+
+        fn classify(
+            &self,
+            request: &hatchling_channel::Request<'_>,
+        ) -> Result<hatchling_channel::Verdict, String> {
+            Ok(if request.text.contains("hunter2") {
+                hatchling_channel::Verdict::Redact {
+                    category: hatchling_channel::Category::new("secret").unwrap(),
+                    flagged: Some(String::from("hunter2")),
+                }
+            } else {
+                hatchling_channel::Verdict::Allow
+            })
+        }
+    }
+
+    /// What the app's own path did with the answer `run` gave to `asked`,
+    /// its client failing as it takes it unless `reaches`: the step, the
+    /// log, and whether the conversation was answered or offered to keep.
+    fn shown_by_the_app(run: Spent, asked: &str, reaches: bool) -> (Step, Vec<String>, bool, bool) {
+        let log = Log::default();
+        let hub = LocalHub::new(hatchling_channel::OutputGate::new(
+            std::sync::Arc::new(Flags),
+            std::sync::Arc::new(hatchling_channel::NoAudit),
+            std::sync::Arc::new(hatchling_channel::NoOverrides),
+            hatchling_channel::gate::DEFAULT_CLASSIFIER_TIMEOUT,
+        ));
+        let shown = std::sync::Arc::clone(&log);
+        hub.set_fallback(Box::new(move |cleared: &hatchling_channel::Cleared| {
+            let text: String = cleared.message().text.chars().take(24).collect();
+            shown.lock().unwrap().push(format!("shown {text}"));
+            if reaches {
+                Ok(())
+            } else {
+                Err(hatchling_channel::Error::Backend(String::from("gone")))
+            }
+        }));
+        let delivery = crate::schedule_ops::HubDelivery::new(Some(&hub));
+        let launches = SpentSeen::default();
+        launches.runs.borrow_mut().push(run);
+        let mut chat = Chat::resuming(
+            vec![send_local()],
+            0,
+            Conversation::default(),
+            Logged(std::sync::Arc::clone(&log)),
+        );
+        let now = Timestamp::now();
+        let started = chat.step(|| Some((message(asked), 0)), 0, &launches, &delivery, now);
+        assert_eq!(started, Step::Started);
+        let step = chat.step(|| None, 0, &launches, &delivery, now);
+        let lines = log.lock().unwrap().clone();
+        (
+            step,
+            lines,
+            chat.take_answered().is_some(),
+            chat.take_offer().is_some(),
+        )
+    }
+
+    /// An answer is kept before the owner is shown it, so a stop between
+    /// the two never has it said not answered (#1275): one out of steps
+    /// too, after what the next run is given. One that then didn't reach
+    /// them is kept all the same, with what its run did, and doesn't count
+    /// as having answered them.
+    #[test]
+    fn an_answer_is_kept_before_its_shown() {
+        const CELL: &str = "run-0000000000000000000000f7";
+        let kept = format!("kept this far of {CELL}");
+        for (reaches, expected) in [(true, Step::Answered), (false, Step::Undelivered)] {
+            let (step, log, answered, offered) = shown_by_the_app(spent(None, CELL), "go", reaches);
+            assert_eq!(step, expected);
+            assert_eq!(log, [kept.as_str(), "shown this far", "note cleared"]);
+            assert_eq!((answered, offered), (reaches, false));
+        }
+        let _ = left(CELL, "sent.md");
+        let (_, log, answered, offered) =
+            shown_by_the_app(spent(Some(ran_out()), CELL), "go", true);
+        assert_eq!(
+            log,
+            ["carried 1", kept.as_str(), "shown this far", "note cleared"]
+        );
+        assert_eq!((answered, offered), (false, true));
+    }
+
+    /// An answer the gate replaced is never kept: what its run did is
+    /// carried to the next. One too long to keep clears its run's note
+    /// before anything else is said, so it isn't said not answered.
+    #[test]
+    fn an_answer_that_isnt_kept_is_told_apart() {
+        const CELL: &str = "run-0000000000000000000000f8";
+        let _ = left(CELL, "sent.md");
+        let mut run = spent(None, CELL);
+        run.outcome = Ok(String::from("it's hunter2"));
+        let (step, log, answered, _) = shown_by_the_app(run, "go", true);
+        assert_eq!(step, Step::Answered);
+        assert!(!answered);
+        assert_eq!(log.len(), 3, "{log:?}");
+        assert!(log.first().unwrap().starts_with("shown [A safety filter"));
+        assert_eq!(
+            log.get(1..),
+            Some(["carried 1", "note cleared"].map(String::from).as_slice())
+        );
+
+        let asked = "x".repeat(40_000);
+        let (_, log, _, _) = shown_by_the_app(spent(None, CELL), &asked, true);
+        let kept = format!("kept nothing of {CELL}");
+        assert_eq!(
+            log.get(..3),
+            Some(
+                [kept.as_str(), "shown this far", "note cleared"]
+                    .map(String::from)
+                    .as_slice()
+            )
+        );
+        assert_eq!(log.len(), 4, "then the notice: {log:?}");
     }
 
     /// WO-053: a run whose answer reached no one leaves the next its

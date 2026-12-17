@@ -1658,7 +1658,12 @@ impl Delivery for HubDelivery<'_> {
     }
 
     fn deliver_verbatim(&self, channel: &str, text: &str) -> Result<bool, String> {
-        self.deliver_as(channel, text, hatchling_channel::Origin::default())
+        self.deliver_as(
+            channel,
+            text,
+            hatchling_channel::Origin::default(),
+            &mut || {},
+        )
     }
 
     fn deliver_answer(
@@ -1668,12 +1673,23 @@ impl Delivery for HubDelivery<'_> {
         run: Option<&str>,
         out_of_steps: bool,
     ) -> Result<bool, String> {
+        self.deliver_kept(channel, text, run, out_of_steps, &mut || {})
+    }
+
+    fn deliver_kept(
+        &self,
+        channel: &str,
+        text: &str,
+        run: Option<&str>,
+        out_of_steps: bool,
+        keep: &mut dyn FnMut(),
+    ) -> Result<bool, String> {
         let origin = hatchling_channel::Origin {
             run: run.map(str::to_owned),
             notice: false,
             out_of_steps,
         };
-        self.deliver_as(channel, text, origin)
+        self.deliver_as(channel, text, origin, keep)
     }
 
     fn deliver_notice(&self, channel: &str, text: &str) -> Result<(), String> {
@@ -1682,18 +1698,22 @@ impl Delivery for HubDelivery<'_> {
             notice: true,
             out_of_steps: false,
         };
-        self.deliver_as(channel, text, origin).map(|_| ())
+        self.deliver_as(channel, text, origin, &mut || {})
+            .map(|_| ())
     }
 }
 
 impl HubDelivery<'_> {
     /// Delivers `text` on `channel`, said to come from `origin`: whether
     /// the person was shown `text` itself ([`Delivery::deliver_verbatim`]).
+    /// On the local channel, `keep` is run before they are
+    /// ([`Delivery::deliver_kept`]).
     fn deliver_as(
         &self,
         channel: &str,
         text: &str,
         origin: hatchling_channel::Origin,
+        keep: &mut dyn FnMut(),
     ) -> Result<bool, String> {
         if channel == crate::feed_page::FEED_PAGE {
             return self.keep_on_feed(text);
@@ -1710,7 +1730,7 @@ impl HubDelivery<'_> {
         let hub = self
             .hub
             .ok_or_else(|| String::from("the local channel has no ingress"))?;
-        let delivered = hub.deliver_from(
+        let delivered = hub.deliver_kept(
             &Message {
                 sender: SenderId(String::from(SCHEDULER_SENDER)),
                 channel: ChannelId::local(),
@@ -1718,6 +1738,7 @@ impl HubDelivery<'_> {
             },
             crate::output_gate::SCHEDULER_SCOPE,
             origin,
+            keep,
         );
         match delivered {
             // The gate's notice reached the person in its place:

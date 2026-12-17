@@ -2038,7 +2038,7 @@ fn serve_with(
         let (program, policy) = &**held;
         let served = serve_connection(&stream, program, policy, keeper.as_ref(), sessions);
         if let Err(error) = served {
-            tracing::warn!(%error, "a connection from the broker ended");
+            crate::own_processes::connection_ended("the spawner", &error);
         }
     });
     // The broker has gone, however it went: the Room ends, no other
@@ -2998,7 +2998,7 @@ fn serve_helper(
     if let Some((relay, handoff, keeper, named)) = relay {
         std::thread::spawn(move || {
             if let Err(reason) = relay_channels(&relay, &handoff, &keeper, &named) {
-                tracing::warn!(cell = %named.cell, %reason, "a cell's channels weren't passed on");
+                tracing::warn!(cell = ?named.cell, ?reason, "a cell's channels weren't passed on");
             }
         });
     }

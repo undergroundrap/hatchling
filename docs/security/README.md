@@ -53,6 +53,8 @@ The release security checklist's [item 7](../release-security-checklist.md#7-egr
 | The output gate's audit log | `audit.log` in the redaction directory; review it with `hatchling-broker redactions list` | Each message redacted before it reached a person, and why |
 | Egress decisions | The operator socket's `egress` (the last 200) | Each request out: the cell, the destination and the verdict; never a body or a header |
 
+The activity log and the access log each move to an older copy at 16 MiB, the same name with `.1` after it, and the copy before that goes. So each holds at least its newest 16 MiB once it's that long. To keep either as evidence, copy both files.
+
 ## Hardening checklist
 
 1. **Run the broker as root, with the four system users the README creates**, rather than rootless. A root broker gives cells a uid of their own, and drops to a user of its own once started. The vault keeper and the egress authority each run as a separate user.

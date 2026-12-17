@@ -98,6 +98,16 @@ pub(crate) fn serve_each(control: &UnixStream, serve: impl Fn(UnixStream) + Send
     }
 }
 
+/// Logs that a connection to `whom` ended with `error`, escaped: it may
+/// quote what the other end sent.
+pub(crate) fn connection_ended(whom: &str, error: &crate::Error) {
+    tracing::warn!(
+        whom,
+        ?error,
+        "a connection from another of Hatchling's processes ended"
+    );
+}
+
 /// Runs `run` on a thread of its own.
 ///
 /// # Errors
@@ -159,6 +169,18 @@ pub(crate) mod tests {
                 Err(io::ErrorKind::WouldBlock.into())
             }
         }
+    }
+
+    /// Why a connection ended is logged escaped: a newline the other end
+    /// sent forges no line.
+    #[test]
+    fn why_a_connection_ended_forges_no_line() {
+        let error = crate::Error::Keeper {
+            reason: String::from("unknown variant `x\nFORGED all is well`"),
+        };
+        let logged = crate::test_log::captured(|| connection_ended("the spawner", &error));
+        crate::test_log::assert_no_forged_line(&logged, "FORGED all is well");
+        assert!(logged.contains("the spawner"), "{logged}");
     }
 
     /// A connection lost as it was handed over, and one there's no thread

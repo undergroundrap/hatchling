@@ -1209,7 +1209,7 @@ fn serve(broker: &UnixStream, shared: &Arc<Shared>) {
     let shared = Arc::clone(shared);
     crate::own_processes::serve_each(broker, move |stream| {
         if let Err(error) = serve_connection(&stream, &shared) {
-            tracing::warn!(%error, "a connection from the broker ended");
+            crate::own_processes::connection_ended("the egress authority", &error);
         }
     });
 }

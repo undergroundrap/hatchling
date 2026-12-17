@@ -16,7 +16,7 @@ Hatchling's version must keep the property the rest of the design has: a cell ca
 **In scope:**
 
 - **First slice (#133):**
-  - The chat keeps the conversation in the broker. It records an exchange only when its answer reached the owner as written: a failed run's fixed sentence, an answer the output gate blocked or replaced, and one that reached no one are never kept.
+  - The chat keeps the conversation in the broker. It records an exchange only when its answer goes to the owner as written, since 0.13 just before it does, so a stop between the two doesn't lose it, unless it's too long to keep ([#1275](https://github.com/undergroundrap/hatchling/issues/1275)): a failed run's fixed sentence, an answer the output gate blocked or replaced, and one with no one to show it to are never kept. One whose client failed as it took it is kept all the same: the agent is given it, and, with a store, the app shows it at the next start.
   - Each chat run is given the last exchanges, bounded by count (8) and size (24 KiB as sent, escaped as JSON; whole exchanges, newest kept).
   - The broker gives them as typed data (`HATCHLING_RUN_HISTORY`, a JSON array of `{user, assistant}`). The agent refuses any past the bounds, and any given to a run that isn't a chat turn.
   - The loop places them as user and assistant turns between the system prompt and the new message, before recalled memory and evidence.
@@ -35,7 +35,7 @@ Hatchling's version must keep the property the rest of the design has: a cell ca
 ## Acceptance criteria
 
 - [x] A follow-up's run is given the exchange before it, as the owner said it and was shown it; tested in the chat loop and end to end with real cells.
-- [x] A failed run, a replaced answer and an undelivered one are never given back; tested.
+- [x] A failed run, a replaced answer and one with no one to show it to are never given back; tested.
 - [x] What a run is given stays within the bounds, newest kept, whole exchanges only; tested at the bound and one past it.
 - [x] The agent refuses history past the bounds, malformed, or given to a run that isn't a chat turn; tested.
 - [x] The model sees the prior exchanges in their own roles, before the new message; tested in the loop.
@@ -63,7 +63,7 @@ Each part was gated in the sandbox on real cells, with a delegated cgroup:
   - in the chat loop (`a_follow_ups_run_is_given_the_exchange_before_it`, `crates/hatchling-broker/src/chat_run.rs`);
   - end to end: a chat's second run, a fresh cell, is given the first exchange as recorded (`a_chats_next_cell_is_given_the_exchange_before_it`, `crates/hatchling-broker/tests/schedule_run.rs`);
   - in the app, by CI's browser job, where a scripted model answers with the turns it was given.
-- **Never given back** (`only_an_answer_the_person_was_shown_is_given_back`): a failed run, one that never started, an answer the output gate replaced, and one that reached no one. With a store, none of them is kept on disk either (`a_resumed_chat_goes_on_and_keeps_each_exchange_beyond_memory`).
+- **Never given back** (`only_an_answer_the_person_was_shown_is_given_back`): a failed run, one that never started, an answer the output gate replaced, and one with no one to show it to. With a store, a replaced answer isn't kept on disk either (`a_resumed_chat_goes_on_and_keeps_each_exchange_beyond_memory`).
 - **The bounds** (`crates/hatchling-core/src/conversation.rs`):
   - the newest whole exchanges that fit, exactly at the bound and one byte past it (`a_run_gets_the_newest_whole_exchanges_that_fit`);
   - measured as sent: a side's size agrees with `serde_json` for every character below U+0080 and some beyond (`a_side_is_measured_as_json_writes_it`);
@@ -73,7 +73,7 @@ Each part was gated in the sandbox on real cells, with a delegated cgroup:
   - history for a run that isn't a chat turn (`only_a_chat_turn_reads_a_conversation`, `crates/hatchling-agent/src/config.rs`). The broker sets it only for one (`only_a_chat_turn_carries_its_history`, `crates/hatchling-broker/src/cell.rs`).
 - **The model's view:** the prior exchanges in their own roles, before the new message (`prior_turns_come_before_the_request_in_their_own_roles`, `crates/hatchling-loop/src/runner.rs`), through the agent's own loop (`a_chat_turns_loop_gives_the_model_its_conversation`, `crates/hatchling-agent/src/cell.rs`).
 - **A cell can't add to it.** The conversation has two writers, both in the broker:
-  - the chat, which keeps an exchange after its answer reached the owner as written;
+  - the chat, which keeps an exchange as its answer goes to the owner as written;
   - the owner's New conversation (`crates/hatchling-broker/src/api_ops.rs`), which clears it.
 
   The chat's record is its own. The store is opened only by the chat, and by the API to show it at the start and to clear it. No request a cell sends reaches either. What a cell writes to memory comes back as recalled memory, a labeled block of data after the message, never a turn (the same loop test, and `adversarial_memory_is_inert_at_loop_level`).
