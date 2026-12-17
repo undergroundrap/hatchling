@@ -168,7 +168,7 @@ impl SpaceConfig {
 ///
 /// The schedule store is a sealed vault of its own at `root`, under its
 /// own key. Config parsing keeps it apart from the credential
-/// vault, so no vault grant can ever name one of its entries.
+/// vault, so neither store's keys open the other's entries.
 #[derive(Debug, Clone)]
 pub struct SchedulerConfig {
     /// Absolute path of the schedule store root. Empty means scheduling
@@ -1457,7 +1457,7 @@ pub const MAX_SOCKET_PATH_BYTES: usize = 107;
 ///
 /// Unset or empty means scheduling is off. Otherwise it must be absolute,
 /// and apart from the credential vault's root: neither may contain the
-/// other, so no vault grant can name a schedule-store entry.
+/// other, so neither store holds the other's entries.
 /// The store root and its run root (`<root>.runs`) must each stay
 /// apart from the vault root and out of the broker socket directory,
 /// which the agent cell mounts: a run socket there would be reachable

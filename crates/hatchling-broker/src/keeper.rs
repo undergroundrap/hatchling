@@ -2713,7 +2713,7 @@ mod tests {
             let refused = format!("{:?}", keeper.read("search", &names(&["search-brave"])));
             assert!(refused.contains("no such read"), "{refused}");
             assert!(keeper.scan("output-gate").unwrap().is_empty());
-            // A cell's vault op isn't a request the broker can make.
+            // A cell's channel isn't a request the broker can make.
             assert!(
                 serde_json::from_str::<Request>(r#"{"request":"cell","cell":"c","uid":7}"#)
                     .is_err()

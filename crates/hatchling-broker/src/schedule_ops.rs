@@ -4,8 +4,8 @@
 //! **The store is sealed and broker-private.** It is a [`SealedVault`]
 //! under its own key, at its own root
 //! (`HATCHLING_SCHEDULER_DIR`). Config parsing keeps that root apart
-//! from the credential vault's, so no vault op or grant can name an
-//! entry. A cell creates a schedule and learns its id; it lists what
+//! from the credential vault's, so neither store holds the other's
+//! entries. A cell creates a schedule and learns its id; it lists what
 //! it may see (never a task's text) and cancels by id.
 //!
 //! **Its layout:** one sealed entry per schedule (`schedule-<id>`), an
