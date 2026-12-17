@@ -261,6 +261,16 @@ impl Parent {
     }
 }
 
+/// Waits until a child has kept a goal, as the `hang:goal-create` task
+/// does once what it had to say is written.
+fn until_a_goal_is_kept(config: &Config) {
+    let deadline = Instant::now() + RUN_DEADLINE;
+    while std::fs::read_dir(&config.goals.root).map_or(0, Iterator::count) == 0 {
+        assert!(Instant::now() < deadline, "the child never wrote");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// The answer of a finished child.
 fn answer(report: &ChildReport) -> &str {
     let ChildOutcome::Finished { answer, .. } = &report.outcome else {
@@ -451,11 +461,7 @@ fn siblings_cannot_reach_each_other_and_a_kill_keeps_the_childs_last_words() {
     assert!(shown.lines().any(|line| line == second_line));
     // Its goal reaches the goals store once it has written its report, so
     // the kill can't come before there's anything to keep (#1177).
-    let deadline = Instant::now() + RUN_DEADLINE;
-    while std::fs::read_dir(&config.goals.root).map_or(0, Iterator::count) == 0 {
-        assert!(Instant::now() < deadline, "the child never wrote");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    until_a_goal_is_kept(&config);
     // The parent kills the hung child: what it wrote before hanging
     // survives the kill.
     let killed = parent.report(SubagentOp::Kill {
@@ -571,10 +577,11 @@ fn a_child_that_times_out_or_fails_is_a_typed_failure_and_the_parent_carries_on(
     parent.close();
 }
 
-/// A child's answer holding a secret its grants reach is withheld whole.
-/// With no keeper, as here, its gate looks for the names its own grants
-/// reach (an egress destination's credential); with one, for the keeper's
-/// scan set, which `keeper.rs` tests.
+/// A child's answer holding a secret its grants reach is withheld whole,
+/// checked against what's kept as it ends, not as it started (#1294). With
+/// no keeper, as here, its gate looks for the names its own grants reach
+/// (an egress destination's credential); with one, for the keeper's scan
+/// set, which `keeper.rs` tests.
 #[test]
 fn an_answer_that_would_expose_a_secret_never_reaches_the_parent() {
     if !guard_cell_available().unwrap() {
@@ -582,22 +589,41 @@ fn an_answer_that_would_expose_a_secret_never_reaches_the_parent() {
     }
     let base = base("withheld");
     let config = config(&base);
-    let key = MasterKey::generate().unwrap();
+    // The test keeps the key's bytes to keep the secret itself while
+    // children run: no child can store one.
+    let bytes = [7u8; 32];
+    let key = MasterKey::from_bytes(bytes);
     seed(&config, &key);
-    // No child can read a secret, but one can be told one its grants
-    // reach. The gate reads what they reach when the child is spawned.
-    SealedVault::open(&config.vault.root, &key)
+    let parent = Parent::open(&config, key, RUN_DEADLINE);
+    // While the vault keeps no such secret, the same words reach the
+    // parent: the gate withholds for the secret, not for their shape.
+    let told = parent.spawned("leak", 2, vec![egress(KEYED)]);
+    let report = parent.wait(&told);
+    assert!(
+        answer(&report).contains(&format!("leak={TOLD}")),
+        "{report:?}"
+    );
+    // No child can read a secret, but one can be told one kept under a
+    // name its grants reach. These two are running before it's kept:
+    // what's looked for is read again as each ends.
+    let waited = parent.spawned("leak", 2, vec![egress(KEYED)]);
+    let early = parent.spawned(
+        "leak hang:goal-create",
+        2,
+        vec![egress(KEYED), goals("goal-create")],
+    );
+    // It keeps a goal once its words are written.
+    until_a_goal_is_kept(&config);
+    SealedVault::open(&config.vault.root, &MasterKey::from_bytes(bytes))
         .unwrap()
         .store(
             &"egress-api-example-com-443".parse().unwrap(),
             &Secret::new(TOLD.as_bytes().to_vec()).unwrap(),
         )
         .unwrap();
-    let parent = Parent::open(&config, key, RUN_DEADLINE);
-    // Where its grants reach no such secret, the same words reach the
-    // parent: the gate withholds for the secret, not for their shape.
-    let told = parent.spawned("leak", 2, vec![egress(KEYLESS)]);
-    let report = parent.wait(&told);
+    // Where its grants reach no such secret, the same words still reach it.
+    let keyless = parent.spawned("leak", 2, vec![egress(KEYLESS)]);
+    let report = parent.wait(&keyless);
     assert!(
         answer(&report).contains(&format!("leak={TOLD}")),
         "{report:?}"
@@ -605,6 +631,24 @@ fn an_answer_that_would_expose_a_secret_never_reaches_the_parent() {
     let child = parent.spawned("leak", 2, vec![egress(KEYED)]);
     let report = parent.wait(&child);
     assert_eq!(answer(&report), hatchling_broker::WITHHELD);
+    let report = parent.wait(&waited);
+    assert_eq!(answer(&report), hatchling_broker::WITHHELD);
+    let killed = parent.report(SubagentOp::Kill {
+        child: early,
+        reason: String::from("it said the-value-this-run-was-told"),
+    });
+    let ChildOutcome::Killed {
+        reason, partial, ..
+    } = &killed.outcome
+    else {
+        unreachable!("not killed: {killed:?}");
+    };
+    assert_eq!(reason, hatchling_broker::WITHHELD);
+    assert_eq!(partial.as_deref(), Some(hatchling_broker::WITHHELD));
+    assert!(events(&config).iter().any(|event| matches!(
+        &event.kind,
+        SubagentEvent::Killed { reason, .. } if reason == hatchling_broker::WITHHELD
+    )));
     // The hash of what it really returned is still on the record.
     let ChildOutcome::Finished { result_hash, .. } = &report.outcome else {
         unreachable!();
@@ -670,7 +714,12 @@ fn when_the_parent_goes_away_its_children_are_reaped_and_recorded() {
     seed(&config, &key);
     let parent = Parent::open(&config, key, RUN_DEADLINE);
     let first = parent.spawned("hang", 2, Vec::new());
-    let second = parent.spawned("hang", 2, Vec::new());
+    let second = parent.spawned(
+        "hang:goal-create",
+        2,
+        vec![egress(KEYED), goals("goal-create")],
+    );
+    until_a_goal_is_kept(&config);
     // The session ends with both running, well inside their own bound.
     // (A child killed before it wrote anything leaves no partial result:
     // the siblings test covers a partial result surviving a kill.)
@@ -684,6 +733,18 @@ fn when_the_parent_goes_away_its_children_are_reaped_and_recorded() {
                 if child_id == child && reason == ORPHANED
         )));
     }
+    // No one is given what they wrote, so the session's secrets aren't
+    // read to check it.
+    let accesses = hatchling_broker::vault_access::read_log(&config.vault.root)
+        .unwrap()
+        .0;
+    assert!(
+        !accesses.iter().any(|access| access
+            .names
+            .iter()
+            .any(|name| name == "egress-api-example-com-443")),
+        "{accesses:?}"
+    );
 }
 
 #[test]

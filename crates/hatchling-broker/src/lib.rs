@@ -272,7 +272,7 @@ pub use skill_invoke::{SkillDenial, check_skill_call};
 pub use skill_ops::{handle_run_skill_op, handle_skill_op};
 pub use skill_run::SkillRuntime;
 pub use skills::{Reload, SkillSet, Skills};
-pub use subagent_ops::{Ledger, Subagents, WITHHELD, check_spawn, child_config, partial_of};
+pub use subagent_ops::{Ledger, Subagents, WITHHELD, check_spawn, child_config};
 pub use trust_roots::TrustRoots;
 pub use vault_ops::{
     check_sealed_stores, hand_store_keys, load_master_key, migrate_vault, rekey_vault,
