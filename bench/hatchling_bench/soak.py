@@ -431,12 +431,14 @@ def rule_for(measure):
         # vault's own few files, are kept within their bound (a log and
         # its older copy). The trace store keeps the last 200 runs, and a
         # chat's only until the next chat: the schedule's 37 runs or so in
-        # CI take about 52 KiB each, 1.1 MiB per 1000 operations. Were
-        # the chats' runs kept too, it would grow by over 10 MiB.
+        # CI take about 52 KiB each, 1.1 MiB per 1000 operations, 2.5 MiB
+        # by the end. Were the chats' runs kept too, it would fill to its
+        # 200 in the first rounds and stay there, 10 MiB or more: the
+        # limit is what catches that.
         allowed, most = {
             "disk schedules": (1 << 20, None),
             "disk schedules.activity": (4 << 20, 2 * AUDIT_LOG_BOUND),
-            "disk schedules.trace": (3 << 20, 32 << 20),
+            "disk schedules.trace": (3 << 20, 8 << 20),
             "disk vault": (512 << 10, 2 * AUDIT_LOG_BOUND + (1 << 20)),
         }.get(measure, (0, None))
         return Rule("bytes", floor=128 << 10, most=most, allowed=allowed, known=KNOWN.get(measure))

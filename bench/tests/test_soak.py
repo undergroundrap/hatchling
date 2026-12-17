@@ -411,12 +411,13 @@ class Run(unittest.TestCase):
         seen = [(1, 8), (126, 180), (251, 288), (376, 444), (501, 548), (626, 708), (750, 1348), (874, 1452),
                 (998, 1616), (1122, 1720), (1246, 1876), (1370, 1980), (1494, 2084), (1618, 2252), (1742, 2356), (1866, 2516)]
         self.assertEqual(soak.judge([(ops, {trace: kib << 10}) for ops, kib in seen], rules), [])
-        # The chats' runs kept too, about one for every two operations.
-        leaking = [(ops, {trace: (kib + 26 * ops) << 10}) for ops, kib in seen]
-        [(measure, why)] = soak.judge(leaking, rules)
+        # The chats' runs kept too: full at 200 runs early on, then level.
+        full = [(ops, {trace: (kib + min(40 * ops, 10 << 10)) << 10}) for ops, kib in seen]
+        [(measure, why)] = soak.judge(full, rules)
         self.assertEqual(measure, trace)
-        self.assertIn("over its limit of 32.0 MiB", why)
-        [(_, why)] = soak.judge([(ops, {trace: (kib + 5 * ops) << 10}) for ops, kib in seen], rules)
+        self.assertIn("over its limit of 8.0 MiB", why)
+        # Removed runs whose files stay, a little for each operation.
+        [(_, why)] = soak.judge([(ops, {trace: (kib + 2.5 * ops) * 1024}) for ops, kib in seen], rules)
         self.assertIn("kept growing", why)
 
     def test_an_audit_log_is_measured_with_its_older_copy(self):
