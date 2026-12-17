@@ -803,7 +803,6 @@ mod tests {
             run_tools: None,
             run_deadline: None,
             run_token_budget: None,
-            vault_fd: None,
         };
         assert_eq!(prompt_for(&config), hatchling_loop::PromptKind::Worker);
         config.run_chat = true;

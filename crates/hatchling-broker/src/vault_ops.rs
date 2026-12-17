@@ -423,7 +423,6 @@ mod tests {
         let vault = VaultConfig {
             key_file: VaultConfig::default_key_file(&root),
             root,
-            grants: Vec::new(),
         };
         let first = load_master_key(&vault).unwrap();
         validate_sealed_vault(&vault, &first).unwrap();

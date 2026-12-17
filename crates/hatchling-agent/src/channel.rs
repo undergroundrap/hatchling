@@ -220,9 +220,6 @@ impl<'s> ChannelClient<'s> {
             })?;
         match response {
             SessionResponse::Channel(result) => Ok(result),
-            SessionResponse::Vault(_) => Err(Error::ChannelProtocol {
-                reason: String::from("broker gave a vault reply to a channel op"),
-            }),
             SessionResponse::Egress(_) => Err(Error::ChannelProtocol {
                 reason: String::from("broker gave an egress reply to a channel op"),
             }),

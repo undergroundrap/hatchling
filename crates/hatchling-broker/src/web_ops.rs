@@ -922,8 +922,8 @@ pub(crate) mod tests {
     use std::path::PathBuf;
     use std::sync::Mutex;
 
+    use hatchling_core::ApprovalRefusal;
     use hatchling_core::ui::{GrantOp, GrantResult, GrantScope};
-    use hatchling_core::{ApprovalRefusal, VaultAction};
     use hatchling_egress::web::Page;
     use hatchling_vault::{MasterKey, SealedVault, Secret};
 
@@ -1822,9 +1822,10 @@ pub(crate) mod tests {
             .unwrap();
         config.vault.root = root.clone();
         let master = MasterKey::generate().unwrap();
-        config.vault.grants = vec![crate::VaultGrant {
-            action: VaultAction::Store,
-            name: "token".parse().unwrap(),
+        config.channel_accounts = vec![crate::ChannelAccountSpec {
+            channel: String::from("mail"),
+            label: String::from("work"),
+            secret: "token".parse().unwrap(),
         }];
         SealedVault::open(&config.vault.root, &master)
             .unwrap()

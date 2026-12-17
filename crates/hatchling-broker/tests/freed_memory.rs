@@ -18,10 +18,9 @@ use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD};
 use hatchling_artifact::SecretSet;
 use hatchling_broker::{
-    ArtifactConfig, Config, EgressConfig, MemoryConfig, SchedulerConfig, VaultConfig, VaultGrant,
-    held_secrets,
+    ArtifactConfig, Config, EgressConfig, MemoryConfig, SchedulerConfig, VaultConfig, held_secrets,
 };
-use hatchling_core::{LogLevel, PeerUid, SecretB64, VaultAction};
+use hatchling_core::{LogLevel, PeerUid};
 use hatchling_vault::{MasterKey, SealedVault, Secret};
 
 /// The shortest stretch of a canary that counts as a copy.
@@ -208,7 +207,7 @@ fn holding(name: &str, key: &MasterKey) -> (Scratch, Config) {
     SealedVault::open(&root, key)
         .unwrap()
         .store(
-            &"app-token".parse().unwrap(),
+            &"egress-api-example-com-443".parse().unwrap(),
             &Secret::new(SECRET.to_vec()).unwrap(),
         )
         .unwrap();
@@ -222,14 +221,12 @@ fn holding(name: &str, key: &MasterKey) -> (Scratch, Config) {
         vault: VaultConfig {
             key_file: VaultConfig::default_key_file(&root),
             root,
-            grants: vec![VaultGrant {
-                action: VaultAction::Store,
-                name: "app-token".parse().unwrap(),
-            }],
         },
+        // What the gate reads for: the secret a granted destination is
+        // reached with.
         egress: EgressConfig {
             allowlist: hatchling_broker::EgressAllowlist::default(),
-            grants: Vec::new(),
+            grants: vec![String::from("api.example.com:443")],
         },
         channels: vec![String::from("local")],
         channel_accounts: Vec::new(),
@@ -297,27 +294,5 @@ fn reading_the_held_secrets_frees_no_copy_of_them() {
             assert!(set.exposed_in(SECRET));
         }),
         "reading the vault for the gate"
-    );
-}
-
-#[test]
-#[allow(
-    clippy::unwrap_used,
-    reason = "a failed decode must fail the test loudly"
-)]
-fn a_secret_on_the_wire_frees_no_copy_of_it() {
-    let _serial = SERIAL
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let sent = serde_json::to_vec(&SecretB64::encode(SECRET)).unwrap();
-    watch_for(&forms());
-    assert!(
-        !leaves_a_copy(|| {
-            let wire = SecretB64::encode(SECRET);
-            assert_eq!(*wire.decode().unwrap(), SECRET.as_slice());
-            let read: SecretB64 = serde_json::from_slice(&sent).unwrap();
-            assert_eq!(read, wire);
-        }),
-        "encoding, reading and decoding it"
     );
 }

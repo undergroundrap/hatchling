@@ -37,8 +37,8 @@ use hatchling_broker::approval_board;
 use hatchling_broker::approvals::State;
 use hatchling_broker::{
     ArtifactConfig, Config, ConfirmError, EgressConfig, GoalsAction, MemoryAction, MemoryConfig,
-    MemoryGrant, SchedulerConfig, SealedArtifactStore, Skills, VaultConfig, VaultGrant,
-    confirm_activation, handle_artifact_op, serve_connection_with_ingress,
+    MemoryGrant, SchedulerConfig, SealedArtifactStore, Skills, VaultConfig, confirm_activation,
+    handle_artifact_op, serve_connection_with_ingress,
 };
 use hatchling_channel::{LocalHub, Message};
 use hatchling_core::framing::{read_frame, write_frame};
@@ -51,7 +51,6 @@ use hatchling_core::{
     ArtifactResult, ArtifactView, BrokerMessage, BuildFailure, BuildState, DeliveryRefusal,
     DeliveryTarget, IdeaRef, IdeaRefusal, IdeaSource, IdeaState, IdeaSummary, InspectionFinding,
     InspectionVerdict, LogLevel, PROTOCOL_VERSION, PeerUid, SessionRequest, SessionResponse,
-    VaultAction,
 };
 use hatchling_memory::{MemoryPrincipal, MemoryScope, RetentionPolicy, SessionId};
 use hatchling_vault::{MasterKey, SealedVault, Secret};
@@ -113,10 +112,6 @@ impl World {
             vault: VaultConfig {
                 key_file: VaultConfig::default_key_file(&vault_root),
                 root: vault_root,
-                grants: vec![VaultGrant {
-                    action: VaultAction::Store,
-                    name: "app-token".parse().unwrap(),
-                }],
             },
             egress: EgressConfig {
                 allowlist: hatchling_broker::EgressAllowlist::default(),

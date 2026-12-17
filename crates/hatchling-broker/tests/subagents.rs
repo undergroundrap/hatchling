@@ -27,21 +27,31 @@ use std::time::{Duration, Instant};
 
 use common::{guard_cell_available, mapped_agent_uid, run_fixture_binary};
 use hatchling_broker::{
-    Config, EgressConfig, GoalsConfig, MemoryConfig, RunEnv, SchedulerConfig, Skills, SpaceConfig,
-    VaultConfig, VaultGrant, WebConfig, serve_connection_with_runs,
+    Config, EgressConfig, GoalsAction, GoalsConfig, MemoryConfig, RunEnv, SchedulerConfig, Skills,
+    SpaceConfig, VaultConfig, WebConfig, serve_connection_with_runs,
 };
 use hatchling_core::framing::{read_frame, read_frame_or_eof, write_frame};
 use hatchling_core::subagent::{MAX_CHILD_STEPS, ORPHANED};
 use hatchling_core::{
     ActivityEvent, AgentMessage, BrokerMessage, ChildFailure, ChildOutcome, ChildReport,
     ChildVerdict, LogLevel, PeerUid, ScheduleGrant, SessionRequest, SessionResponse, SubagentEvent,
-    SubagentOp, SubagentRefusal, SubagentResult, VaultAction,
+    SubagentOp, SubagentRefusal, SubagentResult,
 };
 use hatchling_vault::{MasterKey, SealedVault, Secret};
 use serde_json::{Value, json};
 
 /// How long a test waits for a real child.
 const RUN_DEADLINE: Duration = Duration::from_secs(60);
+
+/// What the run fixture's `leak` prints: a secret a child was told.
+const TOLD: &str = "the-value-this-run-was-told";
+
+/// Where a parent may reach, with a secret the vault keeps for it in
+/// [`an_answer_that_would_expose_a_secret_never_reaches_the_parent`].
+const KEYED: &str = "api.example.com:443";
+
+/// Where a parent may reach, with no secret kept for it.
+const KEYLESS: &str = "other.example:443";
 
 /// A secret in the vault, which no cell has had.
 const HELD: &str = "sk-held-by-the-vault-0123456789";
@@ -83,17 +93,10 @@ fn config(base: &Path) -> Config {
         vault: VaultConfig {
             key_file: VaultConfig::default_key_file(&vault_root),
             root: vault_root,
-            grants: ["app-token", "old-token"]
-                .iter()
-                .map(|name| VaultGrant {
-                    action: VaultAction::Store,
-                    name: name.parse().unwrap(),
-                })
-                .collect(),
         },
         egress: EgressConfig {
             allowlist: hatchling_broker::EgressAllowlist::default(),
-            grants: Vec::new(),
+            grants: vec![String::from(KEYED), String::from(KEYLESS)],
         },
         channels: vec![String::from("local")],
         channel_accounts: Vec::new(),
@@ -106,7 +109,10 @@ fn config(base: &Path) -> Config {
         artifacts: hatchling_broker::ArtifactConfig::disabled(),
         spaces: SpaceConfig::disabled(),
         web: WebConfig::off(),
-        goals: GoalsConfig::disabled(),
+        goals: GoalsConfig {
+            root: base.join("goals"),
+            grants: vec![GoalsAction::GoalCreate, GoalsAction::TrackingAppend],
+        },
     }
 }
 
@@ -131,10 +137,15 @@ fn env(config: &Config, timeout: Duration) -> RunEnv {
     }
 }
 
-fn vault(name: &str) -> ScheduleGrant {
-    ScheduleGrant::Vault {
-        action: String::from("store"),
-        name: name.to_owned(),
+fn goals(action: &str) -> ScheduleGrant {
+    ScheduleGrant::Goals {
+        action: action.to_owned(),
+    }
+}
+
+fn egress(destination: &str) -> ScheduleGrant {
+    ScheduleGrant::Egress {
+        destination: destination.to_owned(),
     }
 }
 
@@ -348,8 +359,8 @@ fn a_child_runs_in_its_own_cell_with_only_what_it_was_given() {
     let key = MasterKey::generate().unwrap();
     seed(&config, &key);
     let parent = Parent::open(&config, key, RUN_DEADLINE);
-    let task = "vault-store:app-token vault-store:old-token subagent model-reasoning";
-    let spawned = parent.spawn(task, 4, vec![vault("app-token")]);
+    let task = "goal-create tracking subagent model-reasoning";
+    let spawned = parent.spawn(task, 4, vec![goals("goal-create")]);
     let SubagentResult::Spawned {
         child,
         brief_hash,
@@ -363,7 +374,7 @@ fn a_child_runs_in_its_own_cell_with_only_what_it_was_given() {
         (brief_hash.as_str(), budget),
         (sha(task.as_bytes()).as_str(), 4)
     );
-    assert_eq!(capabilities, [vault("app-token")]);
+    assert_eq!(capabilities, [goals("goal-create")]);
     assert!(child.starts_with("run-"), "{child}");
     let report = parent.wait(&child);
     assert_eq!(
@@ -378,9 +389,8 @@ fn a_child_runs_in_its_own_cell_with_only_what_it_was_given() {
         String::from("sock=absent"),
         String::from("stdin=not-socket"),
         String::from("model-reasoning=disabled"),
-        // Narrowed: what it was given, and nothing the parent kept back.
-        String::from("vault-store:app-token=Vault(Stored)"),
-        String::from("vault-store:old-token=Vault(Denied)"),
+        // Narrowed: nothing the parent kept back.
+        String::from("tracking=Goals(Denied)"),
         // The depth bound holds from inside the child.
         String::from("subagent=Subagent(Refused { reason: TooDeep })"),
     ] {
@@ -389,6 +399,14 @@ fn a_child_runs_in_its_own_cell_with_only_what_it_was_given() {
             "{line:?} not in:\n{shown}"
         );
     }
+    // And what it was given gets past the grant check.
+    assert!(
+        shown
+            .lines()
+            .any(|seen| seen.starts_with("goal-create=Goals(")
+                && seen != "goal-create=Goals(Denied)"),
+        "{shown}"
+    );
     // Its report was taken: the child is gone, and so is its cell's dir.
     assert_eq!(
         parent.ask(SubagentOp::Wait { child }),
@@ -409,8 +427,10 @@ fn siblings_cannot_reach_each_other_and_a_kill_keeps_the_childs_last_words() {
     let config = config(&base);
     let key = MasterKey::generate().unwrap();
     seed(&config, &key);
+    // Goals are opened with the keys a broker publishes as it starts.
+    hatchling_broker::held_keys::publish(Box::new(MasterKey::generate().unwrap()));
     let parent = Parent::open(&config, key, RUN_DEADLINE);
-    let first = parent.spawned("hang:vault-store:old-token", 2, Vec::new());
+    let first = parent.spawned("hang:goal-create", 2, vec![goals("goal-create")]);
     // Where a socket would be, if children had them: they have only their
     // connections (WO-007).
     let sibling_socket = config.scheduler.run_root().join(&first).join("broker.sock");
@@ -429,15 +449,10 @@ fn siblings_cannot_reach_each_other_and_a_kill_keeps_the_childs_last_words() {
         "a sibling's socket must not be reachable:\n{shown}"
     );
     assert!(shown.lines().any(|line| line == second_line));
-    // Its refused store is recorded once it has written its report, so the
-    // kill can't come before there's anything to keep (#1177).
+    // Its goal reaches the goals store once it has written its report, so
+    // the kill can't come before there's anything to keep (#1177).
     let deadline = Instant::now() + RUN_DEADLINE;
-    while !hatchling_broker::vault_access::read_log(&config.vault.root)
-        .unwrap()
-        .0
-        .iter()
-        .any(|access| access.names == ["old-token"])
-    {
+    while std::fs::read_dir(&config.goals.root).map_or(0, Iterator::count) == 0 {
         assert!(Instant::now() < deadline, "the child never wrote");
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -484,7 +499,7 @@ fn widening_is_refused_before_anything_is_spent_and_budgets_are_never_refunded()
     let parent = Parent::open(&config, key, RUN_DEADLINE);
     // A capability the parent does not hold: refused, no cell started.
     assert_eq!(
-        parent.spawn("noconnect", MAX_CHILD_STEPS, vec![vault("not-mine")]),
+        parent.spawn("noconnect", MAX_CHILD_STEPS, vec![goals("goal-close")]),
         SubagentResult::Refused {
             reason: SubagentRefusal::ExceedsGrants
         }
@@ -565,22 +580,25 @@ fn an_answer_that_would_expose_a_secret_never_reaches_the_parent() {
     let config = config(&base);
     let key = MasterKey::generate().unwrap();
     seed(&config, &key);
+    // No child can read a secret, but one can be told one its grants
+    // reach. The gate reads what they reach when the child is spawned.
+    SealedVault::open(&config.vault.root, &key)
+        .unwrap()
+        .store(
+            &"egress-api-example-com-443".parse().unwrap(),
+            &Secret::new(TOLD.as_bytes().to_vec()).unwrap(),
+        )
+        .unwrap();
     let parent = Parent::open(&config, key, RUN_DEADLINE);
-    // While the vault holds no such secret, the same words reach the
+    // Where its grants reach no such secret, the same words reach the
     // parent: the gate withholds for the secret, not for their shape.
-    let told = parent.spawned("vault-leak", 2, vec![vault("app-token")]);
+    let told = parent.spawned("leak", 2, vec![egress(KEYLESS)]);
     let report = parent.wait(&told);
-    assert!(answer(&report).contains("vault-leak="), "{report:?}");
-    // No child can read a secret, but one can be told what another stored
-    // under a name its grants reach. The gate reads what they reach when
-    // the child is spawned, so the secret is stored first.
-    let storing = parent.spawned("vault-store:app-token", 2, vec![vault("app-token")]);
-    let report = parent.wait(&storing);
     assert!(
-        answer(&report).contains("vault-store:app-token=Vault(Stored)"),
+        answer(&report).contains(&format!("leak={TOLD}")),
         "{report:?}"
     );
-    let child = parent.spawned("vault-leak", 2, vec![vault("app-token")]);
+    let child = parent.spawned("leak", 2, vec![egress(KEYED)]);
     let report = parent.wait(&child);
     assert_eq!(answer(&report), hatchling_broker::WITHHELD);
     // The hash of what it really returned is still on the record.
@@ -675,7 +693,7 @@ fn every_lifecycle_event_matches_the_contract() {
     seed(&config, &key);
     let parent = Parent::open(&config, key, RUN_DEADLINE);
     let task = "envelope:done";
-    let child = parent.spawned(task, 3, vec![vault("app-token")]);
+    let child = parent.spawned(task, 3, vec![goals("goal-create")]);
     let report = parent.wait(&child);
     parent.close();
     let recorded = events(&config);
@@ -700,7 +718,7 @@ fn every_lifecycle_event_matches_the_contract() {
                 parent_run_id: run_id,
                 task_brief_hash: sha(task.as_bytes()),
                 budget_steps: 3,
-                capabilities: vec![String::from("vault:store:app-token")],
+                capabilities: vec![String::from("goals:goal-create")],
                 depth: 1,
             },
             SubagentEvent::Finished {
@@ -857,7 +875,6 @@ fn agent_parent(
         run_tools: None,
         run_deadline: None,
         run_token_budget: None,
-        vault_fd: None,
     };
     let cell = hatchling_agent::Cell::new(agent)
         .check_preconditions()

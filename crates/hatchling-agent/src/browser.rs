@@ -123,8 +123,7 @@ fn request(stream: &UnixStream, op: BrowserOp) -> Result<BrowserResult, Error> {
         })?;
     match response {
         SessionResponse::Browser(result) => Ok(result),
-        SessionResponse::Vault(_)
-        | SessionResponse::Egress(_)
+        SessionResponse::Egress(_)
         | SessionResponse::Channel(_)
         | SessionResponse::Memory(_)
         | SessionResponse::Skill(_)

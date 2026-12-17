@@ -20,7 +20,7 @@ use hatchling_core::{
     AgentMessage, BrokerMessage, CellId, ChannelResult, EgressOp, EgressResult, GoalsResult,
     HookResult, MAX_FRAME_BYTES, MemoryOp, MemoryResult, PROTOCOL_VERSION, PeerCredentials,
     PeerPid, QueryResult, ScheduleOp, ScheduleResult, SecretName, SessionRequest, SessionResponse,
-    SkillResult, VaultResult, decode_secret, encode_secret, peer_credentials,
+    SkillResult, decode_secret, encode_secret, peer_credentials,
 };
 use hatchling_egress::{EgressRequest, Proxy};
 use hatchling_memory::{MemoryPrincipal, SessionId};
@@ -32,7 +32,7 @@ use crate::egress_path::{EgressPath, Refusal, RefusalKind};
 use crate::environment as env;
 use crate::held_check::HeldHit;
 use crate::prices::{Offered, Told};
-use crate::secrets::{Secrets, handle_vault_op};
+use crate::secrets::Secrets;
 use crate::{
     CellConfig, Config, EgressConfig, Error, SkillRuntime, Skills, VaultConfig, bind_listener,
     spawn_cell,
@@ -275,7 +275,6 @@ pub fn spawn_agent_cell(config: &Config, mut cell_config: CellConfig) -> Result<
     cell_config.refuse_vault_in_view(&config.vault)?;
     let cell_id: CellId = cell_config.cell_id.parse()?;
     if let Some(spawner) = crate::spawner::spawner() {
-        cell_config.vault_grants = spawner.vault_grants(&config.vault);
         return spawn_through(spawner, &cell_config, cell_id);
     }
     // Started here, with no spawner, a cell has no vault channel, and its
@@ -1142,13 +1141,6 @@ fn serve_session(
                 noting.starting(&asked, holds);
             }
             let response = match request {
-                SessionRequest::Vault(op) => SessionResponse::Vault(handle_vault_op(
-                    &config.vault,
-                    key,
-                    &op,
-                    cell_id,
-                    creds.uid().as_u32(),
-                )?),
                 SessionRequest::Egress(op) => SessionResponse::Egress(handle_egress_op(
                     &*egress_path,
                     &config.egress,
@@ -1535,7 +1527,6 @@ impl std::io::Write for Counted {
 /// The opaque error reply of the same kind as `response`.
 const fn oversize_reply(response: &SessionResponse) -> SessionResponse {
     match response {
-        SessionResponse::Vault(_) => SessionResponse::Vault(VaultResult::VaultError),
         SessionResponse::Egress(_) => SessionResponse::Egress(EgressResult::EgressError),
         SessionResponse::Channel(_) => SessionResponse::Channel(ChannelResult::ChannelError),
         SessionResponse::Memory(_) => SessionResponse::Memory(MemoryResult::MemoryError),
@@ -2257,11 +2248,7 @@ mod tests {
         let failed = spawn_through(&spawner, &cell, "agent".parse().unwrap()).unwrap_err();
         assert!(matches!(failed, Error::CellSpawn { .. }), "{failed}");
     }
-    use hatchling_core::VaultOp;
-    use hatchling_vault::{SealedVault, Secret};
-
-    use crate::secrets::vault_op_result;
-    use hatchling_vault::MasterKey;
+    use hatchling_vault::{MasterKey, SealedVault, Secret};
 
     #[test]
     fn a_hello_cannot_forge_a_line_in_the_brokers_log() {
@@ -2522,7 +2509,6 @@ mod tests {
         let vault = VaultConfig {
             key_file: VaultConfig::default_key_file(&dir),
             root: dir.join("vault"),
-            grants: Vec::new(),
         };
         let proxy = init_egress_proxy(&egress, &vault, &key).unwrap();
         let cell_id: CellId = "cell-pages".parse().unwrap();
@@ -2719,7 +2705,6 @@ mod tests {
         let vault = VaultConfig {
             key_file: VaultConfig::default_key_file(&dir),
             root: dir.join("vault"),
-            grants: Vec::new(),
         };
         // Two sessions' proxies: one resolution of the allowlist between
         // them, each with its own surrogate key.
@@ -2750,124 +2735,14 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&dir);
     }
-
-    /// every vault op is recorded against the session's uid and
-    /// cell, whatever its outcome; an allowed op that cannot be recorded is
-    /// answered as failed, so nothing changes unlogged; a denial never
-    /// creates the vault root to record itself.
-    #[test]
-    fn every_vault_op_is_recorded_and_an_unrecorded_one_fails_closed() {
-        use crate::vault_access::Outcome;
-        let dir = std::env::temp_dir().join(format!(
-            "hatchling-test-vault-access-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        let key = MasterKey::generate().unwrap();
-        let vault = VaultConfig {
-            key_file: VaultConfig::default_key_file(&dir),
-            root: dir.clone(),
-            grants: vec![
-                crate::VaultGrant {
-                    action: hatchling_core::VaultAction::Store,
-                    name: "token".parse().unwrap(),
-                },
-                crate::VaultGrant {
-                    action: hatchling_core::VaultAction::Fetch,
-                    name: "token".parse().unwrap(),
-                },
-            ],
-        };
-        let cell: CellId = "cell-v".parse().unwrap();
-        let fetch = |name: &str| VaultOp::Fetch {
-            name: name.to_owned(),
-        };
-        let remove = VaultOp::Remove {
-            name: String::from("token"),
-        };
-        // Denied before the vault exists: answered, traced, nothing created.
-        assert_eq!(
-            handle_vault_op(&vault, &key, &remove, &cell, 7).unwrap(),
-            VaultResult::Denied
-        );
-        assert!(!dir.exists(), "a denial never creates the vault root");
-        let store = VaultOp::Store {
-            name: String::from("token"),
-            secret_b64: encode_secret(b"s3cret").into(),
-        };
-        assert_eq!(
-            handle_vault_op(&vault, &key, &store, &cell, 7).unwrap(),
-            VaultResult::Stored
-        );
-        // Granted here by hand, and still refused: no cell reads a secret.
-        assert_eq!(
-            handle_vault_op(&vault, &key, &fetch("token"), &cell, 7).unwrap(),
-            VaultResult::Denied
-        );
-        assert_eq!(
-            handle_vault_op(&vault, &key, &remove, &cell, 7).unwrap(),
-            VaultResult::Denied
-        );
-        assert_eq!(
-            handle_vault_op(&vault, &key, &fetch("bad name"), &cell, 7).unwrap(),
-            VaultResult::Denied
-        );
-        let (accesses, unreadable) = crate::vault_access::read_log(&dir).unwrap();
-        assert_eq!(unreadable, 0);
-        let seen: Vec<(&str, &str, Outcome)> = accesses
-            .iter()
-            .map(|access| {
-                (
-                    access.action.as_str(),
-                    access.names.first().map_or("", String::as_str),
-                    access.outcome,
-                )
-            })
-            .collect();
-        assert_eq!(
-            seen,
-            [
-                ("store", "token", Outcome::Allowed),
-                ("fetch", "token", Outcome::Denied),
-                ("remove", "token", Outcome::Denied),
-                ("fetch", "(not a secret name)", Outcome::Denied),
-            ]
-        );
-        assert!(accesses.iter().all(|access| access.caller
-            == crate::vault_access::Caller::Session {
-                uid: 7,
-                cell: String::from("cell-v")
-            }));
-        let text = std::fs::read_to_string(dir.join(crate::vault_access::ACCESS_LOG)).unwrap();
-        assert!(!text.contains("s3cret"), "names only, never a value");
-        // The log cannot be written: the store is answered as failed.
-        std::fs::remove_file(dir.join(crate::vault_access::ACCESS_LOG)).unwrap();
-        std::fs::create_dir(dir.join(crate::vault_access::ACCESS_LOG)).unwrap();
-        assert_eq!(
-            handle_vault_op(&vault, &key, &store, &cell, 7).unwrap(),
-            VaultResult::VaultError
-        );
-        // An op that did not go ahead is still answered as it was.
-        assert_eq!(
-            handle_vault_op(&vault, &key, &remove, &cell, 7).unwrap(),
-            VaultResult::Denied
-        );
-        assert_eq!(
-            vault_op_result(&vault, &key, &store, &cell, &mut |_| true).unwrap(),
-            VaultResult::Stored
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 }
 
 #[cfg(test)]
 mod reply_bound_tests {
     use super::*;
-    use hatchling_core::{SecretB64, VaultOp};
 
-    const fn opaque_errors() -> [SessionResponse; 7] {
+    const fn opaque_errors() -> [SessionResponse; 6] {
         [
-            SessionResponse::Vault(VaultResult::VaultError),
             SessionResponse::Egress(EgressResult::EgressError),
             SessionResponse::Channel(ChannelResult::ChannelError),
             SessionResponse::Memory(MemoryResult::MemoryError),
@@ -2893,9 +2768,8 @@ mod reply_bound_tests {
 
     #[test]
     fn a_request_is_read_from_a_wiped_frame() {
-        let store = SessionRequest::Vault(VaultOp::Store {
-            name: String::from("token"),
-            secret_b64: SecretB64::encode(b"s3cret"),
+        let store = SessionRequest::Egress(EgressOp::Stage {
+            part_b64: encode_secret(b"s3cret"),
         });
         let frame = Zeroizing::new(serde_json::to_vec(&store).unwrap());
         assert_eq!(request_of(&frame).unwrap(), store);
@@ -2906,9 +2780,10 @@ mod reply_bound_tests {
     }
 
     #[test]
-    fn a_fetched_secret_is_encoded_at_its_final_size() {
-        let reply = SessionResponse::Vault(VaultResult::Fetched {
-            secret_b64: SecretB64::encode(&[0xAB; 3000]),
+    fn a_reply_is_encoded_at_its_final_size() {
+        let reply = SessionResponse::Egress(EgressResult::Part {
+            body_b64: encode_secret(&[0xAB; 3000]),
+            more: 0,
         });
         let payload = encode_reply(&reply, MAX_FRAME_BYTES).unwrap();
         assert_eq!(*payload, serde_json::to_vec(&reply).unwrap());
@@ -5105,7 +4980,6 @@ mod gate_scope_tests {
     /// a new one must be added to the test below.
     const fn kind_of(request: &SessionRequest) -> &'static str {
         match request {
-            SessionRequest::Vault(_) => "vault",
             SessionRequest::Egress(_) => "egress",
             SessionRequest::Channel(_) => "channel",
             SessionRequest::Memory(_) => "memory",
@@ -5134,7 +5008,6 @@ mod gate_scope_tests {
         let when = json!({"every": "cron", "expr": "0 8 * * *", "tz": "UTC"});
         let local = json!([{"grant": "channel-send", "channel": "local"}]);
         let requests: Vec<(SessionRequest, bool)> = [
-            (json!({"kind": "vault", "op": "fetch", "name": "api-key"}), false),
             (json!({"kind": "egress", "op": "read"}), false),
             (json!({"kind": "channel", "op": "accounts", "channel": "local"}), false),
             (json!({"kind": "memory", "op": "recall", "scope": "user", "id": "m-1"}), false),
@@ -5170,7 +5043,7 @@ mod gate_scope_tests {
             .iter()
             .map(|(request, _)| kind_of(request))
             .collect();
-        assert_eq!(kinds.len(), 17, "an op of every kind: {kinds:?}");
+        assert_eq!(kinds.len(), 16, "an op of every kind: {kinds:?}");
         let schedule_ops = requests
             .iter()
             .filter(|(request, _)| matches!(request, SessionRequest::Schedule(_)))

@@ -220,9 +220,6 @@ fn request(stream: &UnixStream, op: &EgressOp) -> Result<EgressResult, Error> {
         })?;
     match response {
         SessionResponse::Egress(result) => Ok(result),
-        SessionResponse::Vault(_) => Err(Error::EgressProtocol {
-            reason: String::from("broker gave a vault reply to an egress op"),
-        }),
         SessionResponse::Channel(_) => Err(Error::EgressProtocol {
             reason: String::from("broker gave a channel reply to an egress op"),
         }),

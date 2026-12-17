@@ -1,15 +1,15 @@
-//! Vault-surface ratchet: the credential store has no bulk-read API.
+//! Vault-surface ratchet: the credential store has no bulk-read API, and
+//! no cell asks it for anything.
 //!
 //! The peer-authorized-but-unmediated read class: a read surface
 //! where list/get/mint operations skipped the `SO_PEERCRED` gate.
-//! Hatchling's answer is structural: the vault
-//! protocol speaks only single-secret ops, the backend exposes only
-//! single-secret methods, and the agent can only reach the store through
-//! the broker's grant-checked session. This check fails the gate if any
-//! of those invariants is weakened:
+//! Hatchling's answer is structural: the session protocol has no vault
+//! request at all since v46 (#1282), the backend exposes only
+//! single-secret methods, and the agent can't reach the store. This check
+//! fails the gate if any of those invariants is weakened:
 //!
-//! - `VaultOp` / `VaultAction` gain a variant outside
-//!   {Store, Fetch, Remove} (the protocol surface);
+//! - `VaultOp` or `VaultAction` comes back, or a session request kind
+//!   named `Vault` (the protocol surface);
 //! - `hatchling_vault::Vault` gains a `pub fn` outside
 //!   {open, store, fetch, remove, exists} (the backend surface);
 //! - `hatchling-agent` names `hatchling-vault` in `[dependencies]` or
@@ -32,10 +32,6 @@
 use std::path::Path;
 
 use super::{Finding, read_toml};
-
-/// The only vault protocol variants. A `List` (or any other bulk op)
-/// would reintroduce the unmediated-read class.
-const VAULT_OP_VARIANTS: [&str; 3] = ["Store", "Fetch", "Remove"];
 
 /// The only public methods on the vault backend. Single-secret
 /// primitives only; the broker decides which of them an agent may call.
@@ -96,7 +92,8 @@ pub(super) fn enum_variants(source: &str, name: &str) -> Vec<String> {
     variants
 }
 
-/// The protocol enums keep exactly the allowlisted variants.
+/// The session protocol has no vault request: no `VaultOp` or
+/// `VaultAction`, and no session request kind named `Vault`.
 fn check_protocol_variants(root: &Path) -> Result<Vec<Finding>, crate::Error> {
     let path = root
         .join("crates")
@@ -106,17 +103,28 @@ fn check_protocol_variants(root: &Path) -> Result<Vec<Finding>, crate::Error> {
     let source = std::fs::read_to_string(&path).map_err(crate::Error::Io)?;
     let mut findings = Vec::new();
     for enum_name in ["VaultOp", "VaultAction"] {
-        for variant in enum_variants(&source, enum_name) {
-            if !VAULT_OP_VARIANTS.contains(&variant.as_str()) {
-                findings.push(Finding::new(
-                    "vault_surface",
-                    format!(
-                        "`{enum_name}` has variant `{variant}` outside the single-secret allowlist {VAULT_OP_VARIANTS:?}; \
-                         the vault protocol must not grow a bulk-read op",
-                    ),
-                ));
-            }
+        if source.lines().any(|line| {
+            line.trim_start()
+                .starts_with(&format!("pub enum {enum_name}"))
+        }) {
+            findings.push(Finding::new(
+                "vault_surface",
+                format!(
+                    "`{enum_name}` is back in the session protocol; a cell asks for nothing in the vault (#1282)",
+                ),
+            ));
         }
+    }
+    if enum_variants(&source, "SessionRequest")
+        .iter()
+        .any(|variant| variant == "Vault")
+    {
+        findings.push(Finding::new(
+            "vault_surface",
+            String::from(
+                "`SessionRequest` has a `Vault` kind again; a cell asks for nothing in the vault (#1282)",
+            ),
+        ));
     }
     Ok(findings)
 }
@@ -174,7 +182,7 @@ fn check_agent_isolation(root: &Path) -> Result<Vec<Finding>, crate::Error> {
                 "vault_surface",
                 format!(
                     "crate `hatchling-agent` lists `hatchling-vault` under [{section}]; \
-                     the agent must reach secrets only through the broker's grant-checked session",
+                     the agent must not reach the secrets store",
                 ),
             ));
         }
@@ -203,15 +211,9 @@ mod tests {
     }
 
     const CLEAN_MESSAGES: &str = r"
-pub enum VaultOp {
-    Store { name: String, secret_b64: String },
-    Fetch { name: String },
-    Remove { name: String },
-}
-pub enum VaultAction {
-    Store,
-    Fetch,
-    Remove,
+pub enum SessionRequest {
+    Egress(EgressOp),
+    Channel(ChannelOp),
 }
 ";
 
@@ -262,24 +264,36 @@ impl Vault {
         assert_eq!(enum_variants(source, "VaultOp"), vec!["Store"]);
     }
 
+    /// Any vault request at all is what the ratchet forbids: the op, its
+    /// action, or a session request kind for it.
     #[test]
-    fn catches_list_variant() {
-        // A bulk op in the protocol is exactly what the ratchet exists
-        // to forbid. The rejection test in messages.rs (which mentions
-        // "list" in a string literal) must NOT trip this — only a real
-        // variant does.
-        let root = synthetic_root("list-variant");
-        let with_list = CLEAN_MESSAGES.replace(
-            "    Remove { name: String },\n}",
-            "    Remove { name: String },\n    List,\n}",
-        );
-        write_tree(&root, &with_list, CLEAN_VAULT, CLEAN_AGENT);
-        let findings = run(&root).unwrap();
-        assert!(
-            findings.iter().any(|f| f.message.contains("`List`")),
-            "expected a List finding, got {findings:?}"
-        );
-        let _ = std::fs::remove_dir_all(&root);
+    fn catches_a_vault_request() {
+        for (with, named) in [
+            (
+                format!("{CLEAN_MESSAGES}pub enum VaultOp {{\n    Store,\n}}\n"),
+                "`VaultOp`",
+            ),
+            (
+                format!("{CLEAN_MESSAGES}pub enum VaultAction {{\n    Fetch,\n}}\n"),
+                "`VaultAction`",
+            ),
+            (
+                CLEAN_MESSAGES.replace(
+                    "    Egress(EgressOp),",
+                    "    Vault(VaultOp),\n    Egress(EgressOp),",
+                ),
+                "`Vault` kind",
+            ),
+        ] {
+            let root = synthetic_root("vault-request");
+            write_tree(&root, &with, CLEAN_VAULT, CLEAN_AGENT);
+            let findings = run(&root).unwrap();
+            assert!(
+                findings.iter().any(|f| f.message.contains(named)),
+                "expected {named}, got {findings:?}"
+            );
+            let _ = std::fs::remove_dir_all(&root);
+        }
     }
 
     #[test]
@@ -316,9 +330,9 @@ impl Vault {
     #[test]
     fn rejection_tests_do_not_trip_the_ratchet() {
         // The real messages.rs contains string literals like
-        // `{"op":"list"}` in tests pinning the rejection of unknown
-        // ops. The ratchet parses enum variants, not text, so those
-        // are invisible to it. Prove it with a literal in the tree.
+        // `{"kind":"vault"}` in tests pinning the rejection of the
+        // retired kind. The ratchet parses enums, not text, so those are
+        // invisible to it. Prove it with a literal in the tree.
         let root = synthetic_root("rejection-text");
         let with_test = format!(
             "{CLEAN_MESSAGES}\n#[cfg(test)]\nmod tests {{\n    #[test]\n    fn rejects_list() {{\n        let json = br#\"{{\"op\":\"list\",\"name\":\"x\"}}\"#;\n        assert!(json.len() > 0);\n    }}\n}}\n"

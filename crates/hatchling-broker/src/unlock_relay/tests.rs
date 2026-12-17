@@ -47,7 +47,6 @@ fn unlock_fails_where_nothing_waits_to_be_unlocked() {
     let vault = VaultConfig {
         key_file: VaultConfig::default_key_file(&root),
         root,
-        grants: Vec::new(),
     };
     assert_eq!(unlock_main("hatchling-broker", &vault), ExitCode::FAILURE);
     let _ = std::fs::remove_dir_all(&dir);
@@ -581,7 +580,6 @@ fn the_socket_is_beside_the_vault_in_a_directory_of_its_own() {
     let vault = VaultConfig {
         root: PathBuf::from("/var/lib/hatchling/vault"),
         key_file: PathBuf::from("/var/lib/hatchling/vault.key/key"),
-        grants: Vec::new(),
     };
     assert_eq!(
         unlock_dir(&vault),

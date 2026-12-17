@@ -213,7 +213,6 @@ fn session(root: &Path, skills: Arc<Skills>) -> R<UnixStream> {
         vault: VaultConfig {
             key_file: VaultConfig::default_key_file(&vault_root),
             root: vault_root,
-            grants: Vec::new(),
         },
         egress: EgressConfig {
             allowlist: hatchling_broker::EgressAllowlist::default(),
@@ -264,8 +263,7 @@ fn invoke(stream: &UnixStream, skill: &str) -> R<SkillResult> {
         serde_json::from_slice(&read_frame(stream).map_err(err)?).map_err(err)?;
     match reply {
         SessionResponse::Skill(result) => Ok(result),
-        SessionResponse::Vault(_)
-        | SessionResponse::Egress(_)
+        SessionResponse::Egress(_)
         | SessionResponse::Channel(_)
         | SessionResponse::Memory(_)
         | SessionResponse::Goals(_)

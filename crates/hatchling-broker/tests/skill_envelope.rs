@@ -92,7 +92,6 @@ fn serve_skills(
         vault: VaultConfig {
             key_file: VaultConfig::default_key_file(&vault_root),
             root: vault_root,
-            grants: Vec::new(),
         },
         egress: EgressConfig {
             allowlist: hatchling_broker::EgressAllowlist::default(),
@@ -149,7 +148,6 @@ fn ready_cell(socket: &Path) -> Result<hatchling_agent::Cell<hatchling_agent::Re
         run_tools: None,
         run_deadline: None,
         run_token_budget: None,
-        vault_fd: None,
     })
     .check_preconditions()
     .and_then(hatchling_agent::Cell::connect_broker)

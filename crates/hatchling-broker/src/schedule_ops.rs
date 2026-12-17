@@ -132,14 +132,6 @@ static STORE: Mutex<()> = Mutex::new(());
 /// broker's configuration gives the authorized peer.
 #[must_use]
 pub fn held_grants(config: &Config) -> BTreeSet<ScheduleGrant> {
-    let vault = config
-        .vault
-        .grants
-        .iter()
-        .map(|grant| ScheduleGrant::Vault {
-            action: grant.action.to_string(),
-            name: grant.name.as_str().to_owned(),
-        });
     let egress = config
         .egress
         .grants
@@ -168,12 +160,7 @@ pub fn held_grants(config: &Config) -> BTreeSet<ScheduleGrant> {
         .map(|channel| ScheduleGrant::ChannelSend {
             channel: channel.clone(),
         });
-    vault
-        .chain(egress)
-        .chain(memory)
-        .chain(goals)
-        .chain(channels)
-        .collect()
+    egress.chain(memory).chain(goals).chain(channels).collect()
 }
 
 /// Posting to the owner's Feed page ([`crate::feed_page`]).
@@ -2296,7 +2283,6 @@ mod tests {
             vault: crate::VaultConfig {
                 key_file: crate::VaultConfig::default_key_file(&vault_root),
                 root: vault_root,
-                grants: Vec::new(),
             },
             egress: crate::EgressConfig {
                 allowlist: crate::EgressAllowlist::default(),

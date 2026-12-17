@@ -60,12 +60,12 @@ pub use messages::{
     ScheduleGrant, ScheduleKind, ScheduleOp, ScheduleRefusal, ScheduleResult, ScheduleSpec,
     ScheduleSummary, SessionRequest, SessionResponse, SkillEntry, SkillOp, SkillResult, SpaceOp,
     SpaceRefusal, SpaceResult, SuggestOp, SuggestResult, SuggestedFrom, SuggestionArea, SyncChange,
-    SyncItem, VaultAction, VaultOp, VaultResult, WebHit, WebOp, WebResult,
+    SyncItem, WebHit, WebOp, WebResult,
 };
 pub use model_api::ModelApi;
 pub use model_reasoning::ModelReasoning;
 pub use peer::{PeerCredentials, peer_credentials};
-pub use secret::{MAX_SECRET_BYTES, SecretB64, decode as decode_secret, encode as encode_secret};
+pub use secret::{MAX_SECRET_BYTES, decode as decode_secret, encode as encode_secret};
 pub use subagent::{
     ActivityEvent, ChildEnvelope, ChildFailure, ChildOutcome, ChildReport, ChildVerdict,
     FileInEnded, FileOutEnded, SubagentEvent, SubagentOp, SubagentRefusal, SubagentResult,

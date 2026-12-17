@@ -356,9 +356,8 @@ pub(crate) struct Policy {
     /// The host paths a cell may be given.
     paths: Paths,
     /// The agent's program (`HATCHLING_AGENT_BIN`, resolved): the only one
-    /// a run cell runs. A run cell holds the vault channel for the grants
-    /// it's given, so a program of the broker's own choosing in its place
-    /// would have their secrets (WO-031). None configured, none runs.
+    /// a run cell runs: a program of the broker's own choosing in its place
+    /// would act with the run's grants. None configured, none runs.
     agent_program: Option<PathBuf>,
     /// Where approved deliveries are written, if anywhere: the owner's
     /// workspace.
@@ -515,11 +514,6 @@ impl Policy {
         }
         if !config.is_skill_cell() && !config.connected {
             return Err(String::from("a cell with an endpoint"));
-        }
-        if config.vault_grants.is_some() && (helper != HelperKind::AgentRun || !config.connected) {
-            return Err(String::from(
-                "a vault channel for a cell that isn't a connected agent",
-            ));
         }
         if config.sign_ins_for.is_some() && helper != HelperKind::BrowserCell {
             return Err(String::from("sign-ins for a cell that isn't a browser"));
@@ -849,16 +843,6 @@ impl Spawner {
     #[must_use]
     pub const fn hands_vaults(&self) -> bool {
         self.vaults
-    }
-
-    /// The grants a cell's vault channel is named with, each
-    /// `action:name`, from `vault`, the cell's session's: when this
-    /// spawner hands cells' vault channels to the keeper. `None`
-    /// otherwise: the cell has no vault channel.
-    #[must_use]
-    pub fn vault_grants(&self, vault: &crate::VaultConfig) -> Option<Vec<String>> {
-        self.hands_vaults()
-            .then(|| vault.grants.iter().map(crate::keeper::grant_word).collect())
     }
 
     /// [`Spawner::over`], handing cells' vault channels to a keeper: for
@@ -3018,16 +3002,17 @@ fn log_refused_spec(helper: HelperKind, why: &str) {
 }
 
 /// How `config`'s vault channel is named to the keeper, when it has one:
-/// with its cell, its uid, and its grants, or the profile a browser cell
-/// is started for, whose sign-ins it may be filled with (WO-031).
+/// with its cell, its uid, and the profile a browser cell is started for,
+/// whose sign-ins it may be filled with (WO-031).
 fn vault_named(config: &CellConfig) -> Option<crate::keeper::CellChannel> {
     config
-        .has_vault_channel()
-        .then(|| crate::keeper::CellChannel {
+        .sign_ins_for
+        .clone()
+        .filter(|_| config.has_vault_channel())
+        .map(|profile| crate::keeper::CellChannel {
             cell: config.cell_id.clone(),
             uid: config.uid_base,
-            grants: config.vault_grants.clone().unwrap_or_default(),
-            profile: config.sign_ins_for.clone(),
+            profile,
         })
 }
 
@@ -4842,7 +4827,7 @@ sleep 30 </dev/null >/dev/null 2>&1 &
 
     /// A helper's channels are passed on: its cell's connection to the
     /// broker's handoff, and its vault channel to the keeper, named with
-    /// the cell, its uid and its grants. The broker gets nothing more, and
+    /// the cell, its uid and its profile. The broker gets nothing more, and
     /// a helper that hands over nothing is said so.
     #[test]
     fn a_helpers_vault_channel_goes_to_the_keeper_and_its_connection_to_the_broker() {
@@ -4855,10 +4840,9 @@ sleep 30 </dev/null >/dev/null 2>&1 &
             end.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
         }
         let named = crate::keeper::CellChannel {
-            cell: String::from("run-1"),
+            cell: String::from("browser-1"),
             uid: 7,
-            grants: vec![String::from("store:token")],
-            profile: None,
+            profile: String::from("profile-1"),
         };
         let (connection, cells_connection) = UnixStream::pair().unwrap();
         let (vault, cells_vault) = UnixStream::pair().unwrap();
@@ -4901,58 +4885,41 @@ sleep 30 </dev/null >/dev/null 2>&1 &
         assert!(silent.contains("connection"), "{silent}");
     }
 
-    /// Only a connected agent cell is given a vault channel for its vault
-    /// ops, and only a browser one for a profile's sign-ins; and only a
-    /// spawner that hands them to the keeper names its grants.
+    /// Only a browser cell is given a vault channel, for a profile's
+    /// sign-ins, and only by a spawner that hands them to the keeper.
     #[test]
-    fn only_a_connected_agent_cell_gets_a_vault_channel() {
+    fn only_a_browser_cell_gets_a_vault_channel() {
         let mut skill: CellConfig = serde_json::from_str(&skill_spec()).unwrap();
         assert!(policy().check(HelperKind::SkillCell, &skill).is_ok());
-        skill.vault_grants = Some(Vec::new());
-        let refused = policy().check(HelperKind::SkillCell, &skill).unwrap_err();
-        assert!(refused.contains("vault channel"), "{refused}");
-        skill.vault_grants = None;
         skill.sign_ins_for = Some(String::from("profile-1"));
         let refused = policy().check(HelperKind::SkillCell, &skill).unwrap_err();
         assert!(refused.contains("sign-ins for a cell"), "{refused}");
-        let vault = crate::api_auth::tests::owner_config(None).vault;
         let (ours, _theirs) = UnixStream::pair().unwrap();
         let mut spawner = Spawner::over(ours);
-        assert!(spawner.vault_grants(&vault).is_none());
         assert!(!spawner.hands_vaults());
         spawner.vaults = true;
         assert!(spawner.hands_vaults());
-        let mut granted = vault;
-        granted.grants = vec![crate::VaultGrant {
-            action: hatchling_core::VaultAction::Store,
-            name: "token".parse().unwrap(),
-        }];
-        assert_eq!(
-            spawner.vault_grants(&granted),
-            Some(vec![String::from("store:token")])
-        );
     }
 
     /// A vault channel is named to the keeper with its cell, its uid and
-    /// its grants, or the profile a browser cell is started for; a cell
-    /// without one isn't named.
+    /// the profile a browser cell is started for; a cell without one isn't
+    /// named.
     #[test]
-    fn a_vault_channel_is_named_with_its_grants_or_its_profile() {
+    fn a_vault_channel_is_named_with_its_profile() {
         let mut cell = CellConfig::skill("named").unwrap();
-        cell.vault_grants = Some(vec![String::from("store:token")]);
+        cell.sign_ins_for = Some(String::from("profile-1"));
         assert_eq!(vault_named(&cell), None, "not connected");
         cell.connected = true;
-        let named = |grants: &[&str], profile: Option<&str>| crate::keeper::CellChannel {
-            cell: String::from("named"),
-            uid: cell.uid_base,
-            grants: grants.iter().map(|grant| (*grant).to_owned()).collect(),
-            profile: profile.map(String::from),
-        };
-        assert_eq!(vault_named(&cell), Some(named(&["store:token"], None)));
-        cell.vault_grants = None;
-        assert_eq!(vault_named(&cell), None, "neither grants nor a profile");
-        cell.sign_ins_for = Some(String::from("profile-1"));
-        assert_eq!(vault_named(&cell), Some(named(&[], Some("profile-1"))));
+        assert_eq!(
+            vault_named(&cell),
+            Some(crate::keeper::CellChannel {
+                cell: String::from("named"),
+                uid: cell.uid_base,
+                profile: String::from("profile-1"),
+            })
+        );
+        cell.sign_ins_for = None;
+        assert_eq!(vault_named(&cell), None, "no profile");
     }
 
     #[test]

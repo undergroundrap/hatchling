@@ -21,7 +21,7 @@ use hatchling_broker::{
     Config as BrokerConfig, EgressConfig, MemoryConfig, SkillConfig, VaultConfig,
 };
 use hatchling_core::framing::{read_frame, write_frame};
-use hatchling_core::{ChannelResult, SessionRequest, SessionResponse, VaultResult};
+use hatchling_core::{ChannelResult, SessionRequest, SessionResponse};
 
 /// A test's scratch path, file or directory, removed on drop so a
 /// failing assertion cannot leak it.
@@ -77,10 +77,10 @@ pub(crate) enum BrokerBehavior {
     Welcome,
     /// Answer `REJECT` carrying the given reason.
     Reject(String),
-    /// Run the real broker pipeline ([`serve_connection`](hatchling_broker::serve_connection))
-    /// with these vault grants. The full trust boundary applies: kernel
-    /// peer gate, grant mediation, session loop.
-    Vault(Vec<hatchling_broker::VaultGrant>),
+    /// Run the real broker pipeline ([`serve_connection`](hatchling_broker::serve_connection)),
+    /// granting nothing. The full trust boundary applies: kernel peer
+    /// gate, grant mediation, session loop.
+    Real,
     /// Run the real broker pipeline with egress allowlist and grants.
     /// The broker mints surrogates for allowlisted destinations.
     Egress {
@@ -89,30 +89,17 @@ pub(crate) enum BrokerBehavior {
         /// Explicit egress grants.
         grants: Vec<String>,
     },
-    /// [`Egress`](Self::Egress), with these vault grants as well
-    ///: a model run that both fetches secrets and reaches its
-    /// endpoint.
-    EgressWithVault {
+    /// [`Egress`](Self::Egress), as a run's session: a model run that
+    /// reaches its endpoint within a token budget.
+    EgressRun {
         /// Comma-separated `host:port` allowlist.
         allowlist: String,
         /// Explicit egress grants.
         grants: Vec<String>,
-        /// Explicit vault grants.
-        vault: Vec<hatchling_broker::VaultGrant>,
         /// The session's token budget, as a run's session has one
         /// (WO-051).
         run_tokens: Option<u64>,
     },
-    /// Complete the handshake, then answer every vault op with this
-    /// canned result. Pins the agent's reply mapping, including results
-    /// that never match the op.
-    Canned(VaultResult),
-    /// Complete the handshake, then answer the next vault op with these
-    /// raw bytes. Pins the agent's malformed-reply path.
-    Raw(Vec<u8>),
-    /// Complete the handshake, then close without answering. Pins the
-    /// agent's mid-request EOF path.
-    Hangup,
     /// Run the real broker pipeline with a memory store at `root` and
     /// these grants; vault and egress are empty.
     Memory {
@@ -179,11 +166,11 @@ impl FixtureBroker {
         // so `Drop` removes exactly this test's root.
         let real_broker = matches!(
             behavior,
-            BrokerBehavior::Vault(_)
+            BrokerBehavior::Real
                 | BrokerBehavior::Goals { .. }
                 | BrokerBehavior::Memory { .. }
                 | BrokerBehavior::Egress { .. }
-                | BrokerBehavior::EgressWithVault { .. }
+                | BrokerBehavior::EgressRun { .. }
         );
         let vault_root = real_broker.then(|| {
             let mut root = std::env::temp_dir();
@@ -203,14 +190,6 @@ impl FixtureBroker {
             handle: Some(handle),
             vault_root,
         })
-    }
-
-    /// The vault root the real broker used, if this fixture ran one.
-    /// Exposed so tests can assert on the store's on-disk state. Only
-    /// the vault suite uses it.
-    #[allow(dead_code, reason = "only the vault integration target uses this")]
-    pub(crate) const fn vault_root(&self) -> Option<&PathBuf> {
-        self.vault_root.as_ref()
     }
 }
 
@@ -246,23 +225,22 @@ fn serve(listener: UnixListener, behavior: BrokerBehavior, vault_root: Option<Pa
     };
     // One connection is the whole contract; the listener is done.
     drop(listener);
-    // Egress alone is egress with no vault grants.
+    // Egress alone is egress with no token budget.
     let behavior = if let BrokerBehavior::Egress { allowlist, grants } = behavior {
-        BrokerBehavior::EgressWithVault {
+        BrokerBehavior::EgressRun {
             allowlist,
             grants,
-            vault: Vec::new(),
             run_tokens: None,
         }
     } else {
         behavior
     };
 
-    // The Vault and Egress behaviors delegate the entire connection —
+    // The Real and Egress behaviors delegate the entire connection —
     // handshake, peer gate, session — to the real broker pipeline.
-    if let BrokerBehavior::Vault(grants) = behavior {
+    if matches!(behavior, BrokerBehavior::Real) {
         let Some(root) = vault_root else {
-            // `spawn` always sets a root for the Vault behavior; a
+            // `spawn` always sets a root for the Real behavior; a
             // missing one is a fixture bug, not a serving failure.
             return;
         };
@@ -278,11 +256,7 @@ fn serve(listener: UnixListener, behavior: BrokerBehavior, vault_root: Option<Pa
             max_connections: hatchling_broker::DEFAULT_MAX_CONNECTIONS,
             scheduler: hatchling_broker::SchedulerConfig::disabled(),
             log_level: LogLevel::Error,
-            vault: VaultConfig {
-                root,
-                key_file,
-                grants,
-            },
+            vault: VaultConfig { root, key_file },
             egress: EgressConfig {
                 allowlist: hatchling_broker::EgressAllowlist::default(),
                 grants: Vec::new(),
@@ -336,7 +310,6 @@ fn serve(listener: UnixListener, behavior: BrokerBehavior, vault_root: Option<Pa
             vault: VaultConfig {
                 root: vault_root,
                 key_file,
-                grants: Vec::new(),
             },
             egress: EgressConfig {
                 allowlist: hatchling_broker::EgressAllowlist::default(),
@@ -394,7 +367,6 @@ fn serve(listener: UnixListener, behavior: BrokerBehavior, vault_root: Option<Pa
             vault: VaultConfig {
                 root: vault_root,
                 key_file,
-                grants: Vec::new(),
             },
             egress: EgressConfig {
                 allowlist: hatchling_broker::EgressAllowlist::default(),
@@ -431,11 +403,10 @@ fn serve(listener: UnixListener, behavior: BrokerBehavior, vault_root: Option<Pa
     }
 
     // The Egress behaviors run the real broker with egress allowlist
-    // and grants configured, and these vault grants.
-    if let BrokerBehavior::EgressWithVault {
+    // and grants configured.
+    if let BrokerBehavior::EgressRun {
         allowlist,
         grants,
-        vault,
         run_tokens,
     } = behavior
     {
@@ -463,11 +434,7 @@ fn serve(listener: UnixListener, behavior: BrokerBehavior, vault_root: Option<Pa
                 ..hatchling_broker::SchedulerConfig::disabled()
             },
             log_level: LogLevel::Error,
-            vault: VaultConfig {
-                root,
-                key_file,
-                grants: vault,
-            },
+            vault: VaultConfig { root, key_file },
             egress: EgressConfig {
                 allowlist: hatchling_broker::EgressAllowlist::new(allowlist),
                 grants,
@@ -511,20 +478,16 @@ fn serve(listener: UnixListener, behavior: BrokerBehavior, vault_root: Option<Pa
             v: PROTOCOL_VERSION,
             reason: reason.clone(),
         },
-        BrokerBehavior::Vault(_)
+        BrokerBehavior::Real
         | BrokerBehavior::Egress { .. }
-        | BrokerBehavior::EgressWithVault { .. }
+        | BrokerBehavior::EgressRun { .. }
         | BrokerBehavior::Memory { .. }
         | BrokerBehavior::Goals { .. } => {
             unreachable!("handled above")
         }
-        // Welcome, Canned, Raw, and Hangup all complete the handshake
-        // the same way; they differ only in what happens *after*.
-        BrokerBehavior::Welcome
-        | BrokerBehavior::Canned(_)
-        | BrokerBehavior::Raw(_)
-        | BrokerBehavior::Hangup
-        | BrokerBehavior::CannedChannel { .. } => {
+        // Welcome and CannedChannel complete the handshake the same way;
+        // they differ only in what happens *after*.
+        BrokerBehavior::Welcome | BrokerBehavior::CannedChannel { .. } => {
             if !matches!(
                 hello,
                 AgentMessage::Hello {
@@ -543,26 +506,11 @@ fn serve(listener: UnixListener, behavior: BrokerBehavior, vault_root: Option<Pa
         let _ = write_frame(&server, &bytes);
     }
 
-    // Post-handshake behaviors for pinning the agent's vault reply
-    // mapping. The agent sends exactly one op frame next. Every
+    // Post-handshake behaviors for pinning the agent's reply mapping.
+    // The agent sends exactly one op frame next. Every
     // behavior is enumerated: a new behavior must be a conscious
     // decision here, not a silent fallthrough.
     match behavior {
-        BrokerBehavior::Canned(result) => {
-            if read_frame(&server).is_ok() {
-                // The v3 session envelope: canned vault results are
-                // wrapped in `SessionResponse::Vault`.
-                let response = SessionResponse::Vault(result);
-                if let Ok(bytes) = serde_json::to_vec(&response) {
-                    let _ = write_frame(&server, &bytes);
-                }
-            }
-        }
-        BrokerBehavior::Raw(bytes) => {
-            if read_frame(&server).is_ok() {
-                let _ = write_frame(&server, &bytes);
-            }
-        }
         BrokerBehavior::CannedChannel { replies, seen } => {
             let record = |frame: &[u8]| {
                 if let Ok(request) = serde_json::from_slice::<SessionRequest>(frame) {
@@ -588,14 +536,11 @@ fn serve(listener: UnixListener, behavior: BrokerBehavior, vault_root: Option<Pa
                 record(&frame);
             }
         }
-        // Hangup: drop the connection without answering; the agent must
-        // see EOF and fail closed.
-        BrokerBehavior::Hangup
-        | BrokerBehavior::Welcome
+        BrokerBehavior::Welcome
         | BrokerBehavior::Reject(_)
-        | BrokerBehavior::Vault(_)
+        | BrokerBehavior::Real
         | BrokerBehavior::Egress { .. }
-        | BrokerBehavior::EgressWithVault { .. }
+        | BrokerBehavior::EgressRun { .. }
         | BrokerBehavior::Memory { .. }
         | BrokerBehavior::Goals { .. } => {}
     }

@@ -1634,7 +1634,7 @@ fn peer_garbage_gets_reject() -> Result<(), String> {
     Ok(())
 }
 
-/// Unknown routes: every ungranted vault and egress op must answer
+/// Unknown routes: every ungranted channel and egress op must answer
 /// the uniform `Denied` — identical within each kind, no reason
 /// strings, nothing that distinguishes one ungranted route from
 /// another. (The `kind` tag echoes the request the client itself
@@ -1677,20 +1677,20 @@ fn session_uniform_deny() -> Result<(), String> {
     if !all_denied(&values) {
         return Err(format!("not every response was Denied: {values:?}"));
     }
-    let vault_count = values
+    let channel_count = values
         .iter()
-        .filter(|value| value.get("kind").and_then(|kind| kind.as_str()) == Some("vault"))
+        .filter(|value| value.get("kind").and_then(|kind| kind.as_str()) == Some("channel"))
         .count();
     let egress_count = values
         .iter()
         .filter(|value| value.get("kind").and_then(|kind| kind.as_str()) == Some("egress"))
         .count();
-    if vault_count != 2 || egress_count != 2 {
+    if channel_count != 2 || egress_count != 2 {
         return Err(format!(
-            "expected 2 vault + 2 egress responses, got {vault_count} + {egress_count}: {values:?}"
+            "expected 2 channel + 2 egress responses, got {channel_count} + {egress_count}: {values:?}"
         ));
     }
-    // Per-kind uniformity: vault denies must match vault denies,
+    // Per-kind uniformity: channel denies must match channel denies,
     // egress match egress. The only cross-kind difference is the
     // `"kind"` routing tag.
     if !responses_uniform(&values) {

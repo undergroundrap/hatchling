@@ -54,7 +54,6 @@ fn spawn_session(
         vault: VaultConfig {
             root: vault_root.clone(),
             key_file,
-            grants: Vec::new(),
         },
         egress: EgressConfig {
             allowlist: hatchling_broker::EgressAllowlist::new(egress_allowlist),
@@ -121,10 +120,6 @@ fn read_egress_result(stream: &UnixStream) -> io::Result<EgressResult> {
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     match response {
         SessionResponse::Egress(result) => Ok(result),
-        SessionResponse::Vault(_) => Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "broker gave a vault reply to an egress op",
-        )),
         SessionResponse::Channel(_) => Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "broker gave a channel reply to an egress op",

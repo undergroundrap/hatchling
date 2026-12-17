@@ -48,7 +48,6 @@ fn config(base: &Path) -> Config {
         vault: VaultConfig {
             key_file: VaultConfig::default_key_file(&vault_root),
             root: vault_root,
-            grants: Vec::new(),
         },
         egress: EgressConfig {
             allowlist: hatchling_broker::EgressAllowlist::default(),

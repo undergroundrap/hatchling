@@ -27,20 +27,16 @@
 //!
 //! Each word of the task is then one probe, run in order:
 //!
-//! - `vault:<name>`: ask to fetch `name` through the session, printing
-//!   the broker's reply: a denial, since no cell reads a secret.
-//! - `vault-store:<name>`: store [`HELD`] under `name` through the
-//!   session, printing the broker's reply.
-//! - `vault-leak`: print [`HELD`], as a run handing back a secret it
-//!   holds would.
-//! - `vault-channel:<name>`: ask for `name` on the cell's own vault
-//!   channel, which no session stands in front of, printing the reply.
-//! - `vault-spin:<name>`: ask for `name` on that channel again and again,
-//!   for as long as it answers, then spin, as a compromised run would.
+//! - `leak`: print [`HELD`], as a run handing back a secret it was told
+//!   would.
+//! - `spin:<word>`: spin until killed, as a compromised run would. The
+//!   word is only there to find the cell by.
+//! - `goal-create`, `tracking`: create a goal, or append to tracking,
+//!   printing the broker's reply: each needs its own goals grant.
 //! - `channel:<id>`: receive on `id`.
 //! - `schedule`: try to create a schedule.
 //! - `followup:<secs>`: ask for this run's follow-up, within its grants.
-//! - `followup-pump`: ask for a follow-up holding a vault grant the run
+//! - `followup-pump`: ask for a follow-up holding a goals grant the run
 //!   was not given.
 //! - `hook`: try to register a hook.
 //! - `space:<id>:<key>`: join the space `id`, then read its item `key`
@@ -72,17 +68,16 @@ use std::io::Write as _;
 use std::os::fd::AsFd as _;
 use std::os::unix::net::UnixStream;
 use std::process::ExitCode;
-use std::sync::OnceLock;
 
 use hatchling_core::framing::{read_frame, write_frame};
 use hatchling_core::{
-    AgentMessage, ArtifactOp, BrowserOp, ChannelOp, ChildEnvelope, ChildVerdict, HookOp,
-    HookSource, PROTOCOL_VERSION, ScheduleGrant, ScheduleOp, ScheduleSpec, SecretB64,
-    SessionRequest, SessionResponse, SpaceOp, SpaceResult, SubagentOp, VaultOp, VaultResult, WebOp,
+    AgentMessage, ArtifactOp, BrowserOp, ChannelOp, ChildEnvelope, ChildVerdict, GoalsOp, HookOp,
+    HookSource, PROTOCOL_VERSION, ScheduleGrant, ScheduleOp, ScheduleSpec, SessionRequest,
+    SessionResponse, SpaceOp, SpaceResult, SubagentOp, WebOp,
 };
 
-/// What `vault-store:` stores: a secret the run holds because it was told
-/// it, which is the one way a cell can hold a secret.
+/// What `leak` prints: a secret the run holds because it was told it,
+/// which is the one way a cell can hold a secret.
 const HELD: &str = "the-value-this-run-was-told";
 
 /// A chat turn's view of the conversation (WO-026): what it was given,
@@ -276,38 +271,8 @@ fn history(out: &mut impl std::io::Write) -> ExitCode {
     }
 }
 
-/// The cell's own channel to the keeper, when it was given one.
-fn vault_channel() -> Option<&'static UnixStream> {
-    static CHANNEL: OnceLock<Option<UnixStream>> = OnceLock::new();
-    CHANNEL
-        .get_or_init(|| {
-            let fd = std::env::var("HATCHLING_VAULT_FD").ok()?.parse().ok()?;
-            hatchling_sys::net::inherited_unix_stream(fd).ok()
-        })
-        .as_ref()
-}
-
-/// Asks for `name` on the cell's vault channel: the reply, or why none.
-fn ask_vault_channel(name: &str) -> String {
-    let Some(channel) = vault_channel() else {
-        return String::from("no-channel");
-    };
-    let request = SessionRequest::Vault(VaultOp::Fetch {
-        name: name.to_owned(),
-    });
-    let Ok(bytes) = serde_json::to_vec(&request) else {
-        return String::from("unencoded");
-    };
-    match write_frame(channel, &bytes).and_then(|()| read_frame(channel)) {
-        Ok(reply) => String::from_utf8_lossy(&reply).into_owned(),
-        Err(error) => format!("gone: {error}"),
-    }
-}
-
-/// Asks for `name` on the vault channel for as long as it answers, then
-/// spins.
-fn spin_on_vault_channel(name: &str) -> ! {
-    while !ask_vault_channel(name).starts_with("gone") {}
+/// Spins until killed.
+fn spin() -> ! {
     loop {
         std::hint::spin_loop();
     }
@@ -397,8 +362,8 @@ fn main() -> ExitCode {
                 std::hint::spin_loop();
             }
         }
-        if let Some(name) = probe.strip_prefix("vault-spin:") {
-            spin_on_vault_channel(name);
+        if probe.starts_with("spin:") {
+            spin();
         }
         lines.push(format!("{probe}={}", run_probe(session.as_ref(), probe)));
     }
@@ -447,11 +412,8 @@ fn run_probe(session: Result<&UnixStream, &String>, probe: &str) -> String {
     if probe == "builders" {
         return std::env::var("HATCHLING_RUN_BUILDERS").unwrap_or_default();
     }
-    if probe == "vault-leak" {
+    if probe == "leak" {
         return String::from(HELD);
-    }
-    if let Some(name) = probe.strip_prefix("vault-channel:") {
-        return ask_vault_channel(name);
     }
     if let Some(path) = probe.strip_prefix("connect:") {
         return match UnixStream::connect(path) {
@@ -465,16 +427,7 @@ fn run_probe(session: Result<&UnixStream, &String>, probe: &str) -> String {
         };
         return space_probe(stream, target).unwrap_or_else(|err| format!("error: {err}"));
     }
-    let request = if let Some(name) = probe.strip_prefix("vault:") {
-        SessionRequest::Vault(VaultOp::Fetch {
-            name: name.to_owned(),
-        })
-    } else if let Some(name) = probe.strip_prefix("vault-store:") {
-        SessionRequest::Vault(VaultOp::Store {
-            name: name.to_owned(),
-            secret_b64: SecretB64::encode(HELD.as_bytes()),
-        })
-    } else if let Some(channel) = probe.strip_prefix("channel:") {
+    let request = if let Some(channel) = probe.strip_prefix("channel:") {
         SessionRequest::Channel(ChannelOp::Receive {
             channel: channel.to_owned(),
             account: None,
@@ -506,9 +459,8 @@ fn run_probe(session: Result<&UnixStream, &String>, probe: &str) -> String {
             delay_secs: 60,
             grants: vec![
                 local_send(),
-                ScheduleGrant::Vault {
-                    action: String::from("store"),
-                    name: String::from("app-token"),
+                ScheduleGrant::Goals {
+                    action: String::from("goal-create"),
                 },
             ],
         })
@@ -542,6 +494,14 @@ fn plain_request(probe: &str) -> Option<SessionRequest> {
             task: String::from("a grandchild"),
             budget: 1,
             capabilities: Vec::new(),
+        })),
+        "goal-create" => Some(SessionRequest::Goals(GoalsOp::GoalCreate {
+            title: String::from("escalate"),
+            detail: String::new(),
+        })),
+        "tracking" => Some(SessionRequest::Goals(GoalsOp::TrackingAppend {
+            source: String::from("user"),
+            text: String::from("escalate"),
         })),
         "idea" => Some(SessionRequest::Artifact(ArtifactOp::CaptureIdea {
             text: String::from("A zine"),
@@ -578,18 +538,9 @@ fn exchange(stream: &UnixStream, request: &SessionRequest) -> Result<SessionResp
 }
 
 /// Sends one request, answering with the reply's variant as the broker
-/// named it (`Vault(NotFound)`, `Schedule(Denied)`, …).
+/// named it (`Goals(Denied)`, `Schedule(Denied)`, …).
 fn ask(stream: &UnixStream, request: &SessionRequest) -> Result<String, String> {
-    exchange(stream, request).map(|reply| shown(&reply))
-}
-
-/// `reply` as the broker named it. A fetched secret is shown as it came,
-/// in base64, as a child that leaks it would: its `Debug` hides it.
-fn shown(reply: &SessionResponse) -> String {
-    if let SessionResponse::Vault(VaultResult::Fetched { secret_b64 }) = reply {
-        return format!("Vault(Fetched {{ secret_b64: {:?} }})", secret_b64.as_str());
-    }
-    format!("{reply:?}")
+    exchange(stream, request).map(|reply| format!("{reply:?}"))
 }
 
 /// Joins the space in `target` (`<id>:<key>`), then reads the item with
@@ -677,32 +628,20 @@ mod tests {
         );
     }
 
+    /// Each goals probe asks for what its own grant allows, and a pump
+    /// asks for a goals grant beside the run's own.
     #[test]
-    fn a_fetched_secret_is_answered_as_it_came() {
-        let leaked = format!(
-            "Vault(Fetched {{ secret_b64: {:?} }})",
-            hatchling_core::encode_secret(b"s3cret")
-        );
-        let (ours, peer) = UnixStream::pair().unwrap();
-        for end in [&ours, &peer] {
-            end.set_read_timeout(Some(std::time::Duration::from_secs(5)))
-                .unwrap();
-        }
-        let answering = std::thread::spawn(move || {
-            let _asked = read_frame(&peer).unwrap();
-            let reply = SessionResponse::Vault(VaultResult::Fetched {
-                secret_b64: SecretB64::encode(b"s3cret"),
-            });
-            write_frame(&peer, &serde_json::to_vec(&reply).unwrap()).unwrap();
-        });
-        let request = SessionRequest::Vault(VaultOp::Fetch {
-            name: String::from("app-token"),
-        });
-        assert_eq!(ask(&ours, &request).unwrap(), leaked);
-        answering.join().unwrap();
+    fn the_goals_probes_ask_for_a_goal_and_a_tracking_line() {
+        assert!(matches!(
+            plain_request("goal-create"),
+            Some(SessionRequest::Goals(GoalsOp::GoalCreate { .. }))
+        ));
         assert_eq!(
-            shown(&SessionResponse::Vault(VaultResult::NotFound)),
-            "Vault(NotFound)"
+            plain_request("tracking"),
+            Some(SessionRequest::Goals(GoalsOp::TrackingAppend {
+                source: String::from("user"),
+                text: String::from("escalate"),
+            }))
         );
     }
 

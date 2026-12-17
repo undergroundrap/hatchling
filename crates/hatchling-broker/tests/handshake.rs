@@ -64,7 +64,6 @@ fn test_config(name: &str, socket: &str, agent_uid: u32) -> Result<Config, Strin
         vault: VaultConfig {
             root: vault_root,
             key_file,
-            grants: Vec::new(),
         },
         egress: EgressConfig {
             allowlist: hatchling_broker::EgressAllowlist::default(),
@@ -255,19 +254,19 @@ fn a_request_that_could_be_read_two_ways_ends_the_session() {
             r#"{{"kind":"egress","op":"mint-surrogate","destination":"api.example.com:443","ttl_secs":{ttl}}}"#
         )
     };
-    for frame in [
-        String::from(r#"{"kind":"vault","op":"fetch","name":"app-token"}"#),
-        mint("60"),
-    ] {
-        assert!(session(&frame), "read one way, not answered: {frame}");
-    }
+    let read = mint("60");
+    assert!(session(&read), "read one way, not answered: {read}");
     for frame in [
         mint("9007199254740993"),
         mint("18446744073709551615"),
-        String::from(r#"{"kind":"vault","op":"fetch","name":"app-token","note":"x"}"#),
+        // Retired in v46 (#1282): no cell asks the vault for anything.
+        String::from(r#"{"kind":"vault","op":"fetch","name":"app-token"}"#),
+        String::from(
+            r#"{"kind":"egress","op":"mint-surrogate","destination":"api.example.com:443","ttl_secs":60,"note":"x"}"#,
+        ),
         // The tag twice, once as a JSON escape: `x5c` is the backslash.
         String::from(
-            "{\"kind\":\"vault\",\"\x5cu006bind\":\"egress\",\"op\":\"fetch\",\"name\":\"app-token\"}",
+            "{\"kind\":\"channel\",\"\x5cu006bind\":\"egress\",\"op\":\"mint-surrogate\",\"destination\":\"api.example.com:443\",\"ttl_secs\":60}",
         ),
     ] {
         assert!(!session(&frame), "answered: {frame}");

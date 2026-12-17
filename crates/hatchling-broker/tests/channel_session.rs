@@ -81,7 +81,6 @@ fn spawn_session_full(
         vault: VaultConfig {
             root: vault_root,
             key_file,
-            grants: Vec::new(),
         },
         egress: EgressConfig {
             allowlist: hatchling_broker::EgressAllowlist::default(),
@@ -148,8 +147,7 @@ fn send_op(stream: &UnixStream, op: &ChannelOp) -> io::Result<ChannelResult> {
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     match response {
         SessionResponse::Channel(result) => Ok(result),
-        SessionResponse::Vault(_)
-        | SessionResponse::Egress(_)
+        SessionResponse::Egress(_)
         | SessionResponse::Memory(_)
         | SessionResponse::Skill(_)
         | SessionResponse::Goals(_)

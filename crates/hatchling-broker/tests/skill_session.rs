@@ -21,7 +21,7 @@ use hatchling_broker::{Config, EgressConfig, SkillConfig, Skills, VaultConfig, s
 use hatchling_core::framing::{read_frame, write_frame};
 use hatchling_core::{
     AgentMessage, BrokerMessage, CapabilityName, EgressOp, EgressResult, LogLevel, PeerUid,
-    SessionRequest, SessionResponse, SkillOp, SkillResult, SocketPath, VaultOp, VaultResult,
+    SessionRequest, SessionResponse, SkillOp, SkillResult, SocketPath,
 };
 use hatchling_skill::{Manifest, SignedManifest};
 use hatchling_vault::MasterKey;
@@ -125,7 +125,6 @@ fn spawn_session(root: &Path, skills: SkillConfig, enable: &[&str]) -> io::Resul
         vault: VaultConfig {
             key_file: VaultConfig::default_key_file(&vault_root),
             root: vault_root,
-            grants: Vec::new(),
         },
         egress: EgressConfig {
             allowlist: hatchling_broker::EgressAllowlist::default(),
@@ -199,8 +198,7 @@ fn ask(stream: &UnixStream, op: SkillOp) -> io::Result<SkillResult> {
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     match response {
         SessionResponse::Skill(result) => Ok(result),
-        SessionResponse::Vault(_)
-        | SessionResponse::Egress(_)
+        SessionResponse::Egress(_)
         | SessionResponse::Channel(_)
         | SessionResponse::Memory(_)
         | SessionResponse::Goals(_)
@@ -601,24 +599,13 @@ fn a_playbook_the_owner_enabled_widens_no_grant() {
     );
     let bare = test_root("grants-nothing-bare").unwrap();
     let without = spawn_session(&bare, SkillConfig::disabled(), &[]).unwrap();
-    for (asked, refused) in [
-        (
-            SessionRequest::Vault(VaultOp::Fetch {
-                name: String::from("owner-token"),
-            }),
-            SessionResponse::Vault(VaultResult::Denied),
-        ),
-        (
-            SessionRequest::Egress(EgressOp::MintSurrogate {
-                destination: String::from("evil.example:443"),
-                ttl_secs: 60,
-            }),
-            SessionResponse::Egress(EgressResult::Denied),
-        ),
-    ] {
-        assert_eq!(request(&with, &asked).unwrap(), refused, "{asked:?}");
-        assert_eq!(request(&without, &asked).unwrap(), refused, "{asked:?}");
-    }
+    let asked = SessionRequest::Egress(EgressOp::MintSurrogate {
+        destination: String::from("evil.example:443"),
+        ttl_secs: 60,
+    });
+    let refused = SessionResponse::Egress(EgressResult::Denied);
+    assert_eq!(request(&with, &asked).unwrap(), refused, "{asked:?}");
+    assert_eq!(request(&without, &asked).unwrap(), refused, "{asked:?}");
     let _ = std::fs::remove_dir_all(&root);
     let _ = std::fs::remove_dir_all(&bare);
 }

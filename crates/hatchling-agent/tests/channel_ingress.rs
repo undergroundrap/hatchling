@@ -85,7 +85,6 @@ fn broker_config(name: &str) -> BrokerConfig {
         vault: VaultConfig {
             key_file: VaultConfig::default_key_file(&vault_root),
             root: vault_root,
-            grants: Vec::new(),
         },
         egress: EgressConfig {
             allowlist: hatchling_broker::EgressAllowlist::default(),
@@ -132,7 +131,6 @@ fn agent(path: &str) -> Cell<Ready> {
         run_tools: None,
         run_deadline: None,
         run_token_budget: None,
-        vault_fd: None,
     };
     Cell::new(config)
         .check_preconditions()
@@ -285,10 +283,8 @@ fn a_reply_carrying_a_held_secret_reaches_the_user_as_the_notice_only() {
     let ingress_path = socket("gated-ingress");
     let broker_path = socket("gated-broker");
     let mut config = broker_config("gated");
-    config.vault.grants = vec![hatchling_broker::VaultGrant {
-        action: hatchling_core::VaultAction::Store,
-        name: "app-token".parse().unwrap(),
-    }];
+    // A destination the agent may reach, and the secret it's reached with.
+    config.egress.grants = vec![String::from("api.example.com:443")];
     let deployment = Deployment(config.vault.root.with_extension("gated-redactions"));
     let _ = std::fs::remove_dir_all(&config.vault.root);
     let _vault = Deployment(config.vault.root.clone());
@@ -296,7 +292,7 @@ fn a_reply_carrying_a_held_secret_reaches_the_user_as_the_notice_only() {
     hatchling_vault::SealedVault::open(&config.vault.root, &key)
         .unwrap()
         .store(
-            &"app-token".parse().unwrap(),
+            &"egress-api-example-com-443".parse().unwrap(),
             &hatchling_vault::Secret::new(LEAKED.as_bytes().to_vec()).unwrap(),
         )
         .unwrap();

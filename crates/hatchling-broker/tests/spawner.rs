@@ -3,7 +3,7 @@
 
 use std::fs::File;
 use std::io::{self, Read as _};
-use std::os::fd::{AsFd as _, OwnedFd};
+use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -199,13 +199,12 @@ fn the_real_spawner_starts_the_brokers_agent_cell_and_hands_back_its_connection(
     Ok(())
 }
 
-/// With a keeper's channel, the real spawner gives the broker's agent cell
-/// a vault channel: the broker gets the cell's connection, and the keeper,
-/// played here, gets the vault channel, named with the cell, its uid and
-/// the grants the broker gave it. The cell holds the other end until it
-/// exits.
+/// Even with a keeper's channel, the real spawner gives an agent cell no
+/// vault channel (#1282): the broker gets the cell's connection, the cell
+/// runs and exits, and the keeper, played here, is never told of a
+/// channel. Only a browser cell, which signs in, gets one.
 #[test]
-fn the_real_spawner_hands_an_agent_cells_vault_channel_to_the_keeper() -> Result<(), String> {
+fn the_real_spawner_gives_an_agent_cell_no_vault_channel() -> Result<(), String> {
     if !common::guard_cell_available()? {
         return Ok(());
     }
@@ -223,29 +222,9 @@ fn the_real_spawner_hands_an_agent_cells_vault_channel_to_the_keeper() -> Result
     let config = common::broker_config(&socket, uid)?;
     let mut cell = common::cell_config(&socket, uid)?;
     cell.connected = true;
-    cell.vault_grants = Some(vec![String::from("store:token")]);
     let (process, connection) = spawner.agent_cell(&cell)?;
     connection
         .set_read_timeout(Some(Duration::from_secs(10)))
-        .map_err(|e| format!("set timeout: {e}"))?;
-    let naming = hatchling_core::framing::read_frame(&keeper)
-        .map_err(|e| format!("the keeper wasn't told of a vault channel: {e}"))?;
-    let naming: serde_json::Value =
-        serde_json::from_slice(&naming).map_err(|e| format!("naming: {e}"))?;
-    let expected = serde_json::json!({
-        "cell": cell.cell_id,
-        "uid": cell.uid_base,
-        "grants": ["store:token"],
-    });
-    if naming != expected {
-        return Err(format!("named {naming}, not {expected}"));
-    }
-    let mut vault = UnixStream::from(
-        hatchling_sys::net::recv_fd(keeper.as_fd())
-            .map_err(|e| format!("the keeper got no vault channel: {e}"))?,
-    );
-    vault
-        .set_read_timeout(Some(Duration::from_secs(30)))
         .map_err(|e| format!("set timeout: {e}"))?;
     let cell_id = cell.cell_id.parse().map_err(|e| format!("cell id: {e}"))?;
     let agent_cell = hatchling_broker::AgentCell {
@@ -270,16 +249,17 @@ fn the_real_spawner_hands_an_agent_cells_vault_channel_to_the_keeper() -> Result
     if exit.code != 0 {
         return Err(format!("the helper exited {}", exit.code));
     }
-    // The cell held the vault channel's other end, and no one else did:
-    // once it has exited, the channel ends.
-    let mut rest = Vec::new();
-    let read = vault
-        .read_to_end(&mut rest)
-        .map_err(|e| format!("read the vault channel: {e}"))?;
-    if read != 0 {
-        return Err(format!("the vault channel carried {read} bytes"));
-    }
+    // With the spawner gone, its end of the keeper's channel closes: it
+    // carried nothing, so no channel was named or handed over.
     drop(spawner);
+    let mut told = Vec::new();
+    let mut keeper = keeper;
+    let read = keeper
+        .read_to_end(&mut told)
+        .map_err(|e| format!("read the keeper's channel: {e}"))?;
+    if read != 0 {
+        return Err(format!("the keeper was told {read} bytes"));
+    }
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }

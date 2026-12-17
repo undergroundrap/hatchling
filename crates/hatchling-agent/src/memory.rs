@@ -571,9 +571,6 @@ fn request(stream: &UnixStream, op: &MemoryOp) -> Result<MemoryResult, Error> {
         })?;
     match response {
         SessionResponse::Memory(result) => Ok(result),
-        SessionResponse::Vault(_) => Err(Error::MemoryProtocol {
-            reason: String::from("broker gave a vault reply to a memory op"),
-        }),
         SessionResponse::Egress(_) => Err(Error::MemoryProtocol {
             reason: String::from("broker gave an egress reply to a memory op"),
         }),
@@ -661,7 +658,6 @@ mod paging_tests {
                     MemoryOp::RecallByTag { after, .. } | MemoryOp::ContextRead { after },
                 ) => Some(after.clone()),
                 SessionRequest::Memory(_)
-                | SessionRequest::Vault(_)
                 | SessionRequest::Egress(_)
                 | SessionRequest::Channel(_)
                 | SessionRequest::Skill(_)

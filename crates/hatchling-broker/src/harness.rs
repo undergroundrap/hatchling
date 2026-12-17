@@ -1143,7 +1143,6 @@ impl Harnesses {
         )?;
         for (manifest, vendor) in manifests {
             let name = manifest.name().to_owned();
-            refuse_key_grants(config, &name)?;
             let binary = manifest.binary().clone();
             binaries.insert(name.clone(), (Harness::Defined(Arc::new(manifest)), binary));
             vendors.insert(name, vendor);
@@ -1752,27 +1751,6 @@ const fn invalid(key: &'static str, reason: String) -> Error {
 /// isn't stored.
 fn no_key(secret: &str) -> String {
     format!("the vendor key is not in the vault: store it as the secret {secret}")
-}
-
-/// Refuses a vault grant naming the vendor key of the manifest's harness
-/// `name`, as [`Config`] does the built-in harnesses': a grant would hand
-/// it to the agent's cell, defeating the surrogate.
-fn refuse_key_grants(config: &Config, name: &str) -> Result<(), Error> {
-    let secret = secret_name(name);
-    config
-        .vault
-        .grants
-        .iter()
-        .find(|grant| grant.name.as_str() == secret)
-        .map_or(Ok(()), |grant| {
-            Err(invalid(
-                "HATCHLING_VAULT_GRANTS",
-                format!(
-                    "grant {}:{secret} names the vendor key the broker holds for the {name} harness",
-                    grant.action
-                ),
-            ))
-        })
 }
 
 /// What a run's relay starts from: the handoff socket, the vendor's
@@ -3037,7 +3015,6 @@ mod tests {
             vault: VaultConfig {
                 key_file: VaultConfig::default_key_file(&vault),
                 root: vault,
-                grants: Vec::new(),
             },
             egress: EgressConfig {
                 allowlist: crate::EgressAllowlist::default(),
@@ -3312,22 +3289,6 @@ mod tests {
         ] {
             assert!(!is_sha256(&bad), "{bad}");
         }
-    }
-
-    #[test]
-    fn a_vault_grant_on_a_manifests_key_refuses_its_harness() {
-        let scratch = Scratch::new("key-grants");
-        let mut config = config(&scratch);
-        assert!(refuse_key_grants(&config, "opencode").is_ok());
-        config.vault.grants = vec![crate::VaultGrant {
-            action: hatchling_core::VaultAction::Store,
-            name: "harness-opencode".parse().unwrap(),
-        }];
-        assert_eq!(
-            refusal(refuse_key_grants(&config, "opencode")).0,
-            "HATCHLING_VAULT_GRANTS"
-        );
-        assert!(refuse_key_grants(&config, "aider").is_ok());
     }
 
     #[test]
@@ -4744,7 +4705,7 @@ mod tests {
     #[test]
     fn a_manifests_harness_runs_with_its_own_key_companions_and_grant() {
         let scratch = Scratch::new("manifest-runs");
-        let (mut config, vars, dir, helper) = with_manifests(&scratch);
+        let (config, vars, dir, helper) = with_manifests(&scratch);
         let mut vars = vars;
         grant(&mut vars, "opencode");
         let harnesses = parsed(&config, &vars).unwrap();
@@ -4807,26 +4768,6 @@ mod tests {
             None,
             "unconfigured, it's no harness"
         );
-        // A vault grant naming its key refuses the start.
-        config.vault.grants = vec![crate::VaultGrant {
-            action: hatchling_core::VaultAction::Store,
-            name: "harness-opencode".parse().unwrap(),
-        }];
-        assert_eq!(
-            refusal(parsed(&config, &vars)),
-            (
-                "HATCHLING_VAULT_GRANTS",
-                String::from(
-                    "grant store:harness-opencode names the vendor key the broker holds for the \
-                     opencode harness"
-                )
-            )
-        );
-        config.vault.grants = vec![crate::VaultGrant {
-            action: hatchling_core::VaultAction::Store,
-            name: "harness-other".parse().unwrap(),
-        }];
-        assert!(parsed(&config, &vars).is_ok());
         // A wrong manifest refuses the start, naming it.
         std::fs::write(dir.join("aider.json"), "{}").unwrap();
         assert!(matches!(

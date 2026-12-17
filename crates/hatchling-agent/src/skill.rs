@@ -192,9 +192,6 @@ fn request_frame(stream: &UnixStream, payload: &[u8]) -> Result<SkillResult, Err
         })?;
     match response {
         SessionResponse::Skill(result) => Ok(result),
-        SessionResponse::Vault(_) => Err(Error::SkillProtocol {
-            reason: String::from("broker gave a vault reply to a skill op"),
-        }),
         SessionResponse::Egress(_) => Err(Error::SkillProtocol {
             reason: String::from("broker gave an egress reply to a skill op"),
         }),
@@ -224,8 +221,6 @@ fn request_frame(stream: &UnixStream, payload: &[u8]) -> Result<SkillResult, Err
 #[cfg(test)]
 mod tests {
     use std::io::Read as _;
-
-    use hatchling_core::VaultResult;
 
     use super::*;
 
@@ -310,7 +305,9 @@ mod tests {
 
     #[test]
     fn a_reply_of_another_kind_is_a_protocol_violation() {
-        let (agent, _broker) = answer_once(SessionResponse::Vault(VaultResult::Denied));
+        let (agent, _broker) = answer_once(SessionResponse::Egress(
+            hatchling_core::EgressResult::Denied,
+        ));
         let err = invoke(&agent, "web@1.0.0", &cap("net.egress"), "").unwrap_err();
         assert!(matches!(err, Error::SkillProtocol { .. }), "{err:?}");
     }
@@ -390,7 +387,7 @@ mod tests {
     fn request_frame_refuses_a_reply_of_another_kind() {
         for reply in [
             SessionResponse::Web(hatchling_core::WebResult::Off),
-            SessionResponse::Vault(VaultResult::VaultError),
+            SessionResponse::Egress(hatchling_core::EgressResult::EgressError),
         ] {
             let (agent, _broker) = answer_once(reply);
             assert!(matches!(

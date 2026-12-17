@@ -665,9 +665,9 @@ mod tests {
     use super::*;
     use crate::{
         ArtifactConfig, EgressConfig, GoalsConfig, MemoryConfig, SkillConfig, SpaceConfig,
-        VaultConfig, VaultGrant, WebConfig,
+        VaultConfig, WebConfig,
     };
-    use hatchling_core::{LogLevel, PeerUid, VaultAction};
+    use hatchling_core::{LogLevel, PeerUid};
     use hatchling_vault::MasterKey;
     use std::path::PathBuf;
 
@@ -686,10 +686,6 @@ mod tests {
             vault: VaultConfig {
                 key_file: VaultConfig::default_key_file(&root),
                 root,
-                grants: vec![VaultGrant {
-                    action: VaultAction::Store,
-                    name: "app-token".parse().unwrap(),
-                }],
             },
             egress: EgressConfig {
                 allowlist: crate::EgressAllowlist::new("api.example.com:443"),
@@ -710,10 +706,10 @@ mod tests {
         }
     }
 
-    fn vault(name: &str) -> ScheduleGrant {
-        ScheduleGrant::Vault {
-            action: String::from("store"),
-            name: name.to_owned(),
+    /// A destination the parent isn't granted.
+    fn elsewhere() -> ScheduleGrant {
+        ScheduleGrant::Egress {
+            destination: String::from("other.example:443"),
         }
     }
 
@@ -759,15 +755,15 @@ mod tests {
     #[test]
     fn a_spawn_is_checked_for_depth_brief_and_narrowing() {
         let parent = config();
-        assert_eq!(check_spawn(&parent, "do it", &[vault("app-token")]), Ok(()));
+        assert_eq!(check_spawn(&parent, "do it", &[egress()]), Ok(()));
         assert_eq!(check_spawn(&parent, "do it", &[]), Ok(()));
         // Widening: a capability the parent does not hold.
         assert_eq!(
-            check_spawn(&parent, "do it", &[vault("other")]),
+            check_spawn(&parent, "do it", &[elsewhere()]),
             Err(SubagentRefusal::ExceedsGrants)
         );
         assert_eq!(
-            check_spawn(&parent, "do it", &[egress(), vault("other")]),
+            check_spawn(&parent, "do it", &[egress(), elsewhere()]),
             Err(SubagentRefusal::ExceedsGrants)
         );
         // The brief.
@@ -788,7 +784,7 @@ mod tests {
         let mut child = config();
         child.scheduler.subagent_depth = 1;
         assert_eq!(
-            check_spawn(&child, "", &[vault("other")]),
+            check_spawn(&child, "", &[elsewhere()]),
             Err(SubagentRefusal::TooDeep)
         );
     }
@@ -955,8 +951,8 @@ mod tests {
         parent.web.credentials = std::path::PathBuf::from("/srv/h/sign-ins");
         parent.scheduler.usage = std::path::PathBuf::from("/srv/h/schedules.usage");
         let socket: SocketPath = "/tmp/hatchling-child/broker.sock".parse().unwrap();
-        let child = child_config(&parent, &[vault("app-token")], "run-1", socket.clone());
-        assert_eq!(held_grants(&child), [vault("app-token")].into());
+        let child = child_config(&parent, &[egress()], "run-1", socket.clone());
+        assert_eq!(held_grants(&child), [egress()].into());
         assert_eq!(child.socket, socket);
         assert_eq!(child.scheduler.subagent_depth, 1);
         assert_eq!(
@@ -978,7 +974,8 @@ mod tests {
             child.scheduler.run_tokens,
             Some(crate::run_launcher::RUN_TOKENS)
         );
-        assert!(child.egress.grants.is_empty());
+        // Its one capability; a child given none holds none (below).
+        assert_eq!(child.egress.grants, ["api.example.com:443"]);
         assert!(child.channels.is_empty());
         // Not the owner's signed-in profiles, or their sign-ins: no
         // capability a child is given covers them.
@@ -1201,7 +1198,7 @@ mod tests {
             let refused = |reason| SubagentResult::Refused { reason };
             // Checks come first; then a session with no runs cannot start one.
             assert_eq!(
-                spawn(&mut subagents, vec![vault("other")]),
+                spawn(&mut subagents, vec![elsewhere()]),
                 refused(SubagentRefusal::ExceedsGrants)
             );
             assert_eq!(
@@ -1263,7 +1260,7 @@ mod tests {
                 subagents.handle(&SubagentOp::Spawn {
                     task: String::from("do it"),
                     budget: 3,
-                    capabilities: vec![vault("app-token")],
+                    capabilities: vec![egress()],
                 }),
                 SubagentResult::SubagentError
             );

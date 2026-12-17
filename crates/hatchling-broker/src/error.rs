@@ -367,9 +367,8 @@ pub enum Error {
 /// failures, credential failures surface as I/O failures on the
 /// credential read (the broker has no separate credential variant —
 /// without credentials there is nothing to authorize against, and the
-/// connection simply cannot proceed). Grant-config parse failures map to
-/// the grant key: grant parsing is the only place those variants can
-/// arise in the broker.
+/// connection simply cannot proceed). A secret name or a secret's
+/// encoding that doesn't parse came from a peer: a protocol violation.
 impl From<hatchling_core::Error> for Error {
     fn from(error: hatchling_core::Error) -> Self {
         match error {
@@ -381,18 +380,14 @@ impl From<hatchling_core::Error> for Error {
                 key: "HATCHLING_LOG_LEVEL",
                 reason,
             },
-            hatchling_core::Error::InvalidSecretName(reason)
-            | hatchling_core::Error::InvalidVaultAction(reason) => Self::InvalidConfig {
-                key: "HATCHLING_VAULT_GRANTS",
-                reason,
-            },
             hatchling_core::Error::InvalidCellId(reason)
             | hatchling_core::Error::InvalidCapabilityName(reason)
             | hatchling_core::Error::FrameProtocol { reason } => Self::HandshakeProtocol { reason },
             hatchling_core::Error::FrameTooLarge { len, max } => Self::HandshakeProtocol {
                 reason: format!("frame of {len} bytes exceeds the maximum {max}"),
             },
-            hatchling_core::Error::InvalidSecretEncoding(reason) => {
+            hatchling_core::Error::InvalidSecretName(reason)
+            | hatchling_core::Error::InvalidSecretEncoding(reason) => {
                 Self::SessionProtocol { reason }
             }
             hatchling_core::Error::FrameIo { source }

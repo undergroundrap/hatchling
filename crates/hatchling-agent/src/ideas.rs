@@ -33,8 +33,7 @@ pub fn request(stream: &UnixStream, op: ArtifactOp) -> Result<ArtifactResult, Er
         })?;
     match response {
         SessionResponse::Artifact(result) => Ok(result),
-        SessionResponse::Vault(_)
-        | SessionResponse::Egress(_)
+        SessionResponse::Egress(_)
         | SessionResponse::Channel(_)
         | SessionResponse::Memory(_)
         | SessionResponse::Skill(_)

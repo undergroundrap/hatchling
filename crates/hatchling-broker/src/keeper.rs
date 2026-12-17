@@ -20,20 +20,20 @@
 //!   vendor's key;
 //! - **a gate's scan**, for the broker: the values the keeper chooses
 //!   (`Releases::scan_set`);
-//! - **a cell's vault op**, checked against the configuration's grants;
 //! - **the sign-ins** ([`crate::browser_credentials`]): the owner's keep,
 //!   list and delete, and a fill;
 //! - **a check of a text** ([`Keeper::contains`]): whether it holds any
 //!   secret the keeper holds ([`crate::held_check`]), for the broker alone.
 //!
-//! On the spawner's own channel it takes each cell's vault channel, and
+//! On the spawner's own channel it takes each browser cell's channel, for
+//! the fills of its profile's sign-ins, and
 //! answers one thing more: **a room disk's key** (0.9), derived from the
 //! master key ([`hatchling_vault::RoomRootKey`]) and written into the pipe
 //! the spawner hands it, whose other end is cryptsetup's. The spawner and
 //! the broker never hold it, and nothing else may ask for it: on the
 //! broker's channel and the authority's it isn't a request at all.
 //!
-//! A read, a cell's op, a fill and a check are each recorded in the
+//! A read, a fill and a check are each recorded in the
 //! vault's access log before the keeper answers. One that released or
 //! changed something and can't be recorded is answered with nothing, or as
 //! failed; one that did neither, a denial or a failure, still gets its
@@ -81,9 +81,7 @@ use std::time::{Duration, Instant};
 
 use hatchling_core::framing::{read_frame, read_frame_or_eof, write_frame};
 use hatchling_core::ui::VaultProtection;
-use hatchling_core::{
-    CellId, MAX_FRAME_BYTES, SecretName, SessionRequest, SessionResponse, VaultOp, VaultResult,
-};
+use hatchling_core::{CellId, MAX_FRAME_BYTES, SecretName};
 use hatchling_sys::net::{Handed, next_fd};
 use hatchling_vault::{MasterKey, RoomImageId, RoomRootKey, Secret, Store, StoreKeys};
 use serde::{Deserialize, Serialize};
@@ -92,10 +90,10 @@ use zeroize::Zeroizing;
 use crate::browser_credentials::{Credentials, SignInAnswer, SignInRequest};
 use crate::held_check::CheckFor;
 use crate::own_processes::start_thread;
-use crate::secrets::{Secrets, recorded_vault_op};
+use crate::secrets::Secrets;
 use crate::vault_access::{Caller, Outcome};
 use crate::vault_keyring::KeyringConfig;
-use crate::{Config, Error, RedactionConfig, VaultConfig, VaultGrant};
+use crate::{Config, Error, RedactionConfig};
 
 /// The keeper's subcommand: `hatchling-broker vault-keeper`, started only
 /// by the broker.
@@ -1327,51 +1325,6 @@ fn read_released(config: &Config, keys: &StoreKeys) -> Result<BTreeSet<String>, 
     }
 }
 
-/// Records `name` as released, in `released` and in the store under
-/// `config` opened with `keys`, before the cell stores it. A record that
-/// can't be kept releases nothing.
-fn record_release(
-    config: &Config,
-    keys: &StoreKeys,
-    released: &mut BTreeSet<String>,
-    name: &str,
-) -> Result<(), Error> {
-    if released.contains(name) {
-        return Ok(());
-    }
-    let mut now = released.clone();
-    now.insert(name.to_owned());
-    let record = serde_json::to_vec(&now).map_err(|e| Error::Keeper {
-        reason: format!("cannot write the released record: {e}"),
-    })?;
-    let secret = Secret::new(record).map_err(|source| Error::Vault { source })?;
-    let record_name: SecretName = RELEASED_RECORD.parse().map_err(|_| Error::Keeper {
-        reason: String::from("the released record's name doesn't parse"),
-    })?;
-    hatchling_vault::SealedVault::open(&config.vault.root, keys)
-        .and_then(|vault| vault.store(&record_name, &secret))
-        .map_err(|source| Error::Vault { source })?;
-    *released = now;
-    Ok(())
-}
-
-/// A grant as the broker names it to the keeper: `action:name`.
-pub(crate) fn grant_word(grant: &VaultGrant) -> String {
-    format!("{}:{}", grant.action, grant.name.as_str())
-}
-
-/// The vault configuration a cell's op is answered under: the keeper's
-/// own, with only the grants the cell's session holds too. A scheduled
-/// run, a subagent or a chat holds fewer than the agent: its session's
-/// grants narrow the keeper's, and never widen them.
-fn held_by(vault: &VaultConfig, held: &[String]) -> VaultConfig {
-    let mut vault = vault.clone();
-    vault
-        .grants
-        .retain(|grant| held.contains(&grant_word(grant)));
-    vault
-}
-
 /// The most connections one asker has open at a time. It uses one; the
 /// rest are ones it gave up on, not reached yet. Past this, a new one is
 /// closed: an asker can't take every thread and descriptor there is.
@@ -1494,73 +1447,16 @@ fn serve(stream: &UnixStream, kept: &Mutex<Kept>, role: Role) -> Result<(), Erro
     Ok(())
 }
 
-/// A cell's vault op, answered under the grants its session holds where
-/// the keeper's configuration makes them too, and recorded as that
-/// cell's. A store is recorded as released just before it's written, once
-/// it's granted, its value reads and the vault opens: one whose release
-/// can't be recorded fails. Nothing else releases a name, so a malformed
-/// store doesn't put a value no cell had into the gates' scan, and every
-/// op leaves a line, as failed if that's how it went.
-///
-/// # Errors
-///
-/// Why the op, or the cell's id, is malformed: the cell's session ends.
-fn cell_op_result(
-    kept: &mut Kept,
-    op: &VaultOp,
-    cell: &str,
-    uid: u32,
-    grants: &[String],
-) -> Result<VaultResult, String> {
-    let vault = held_by(&kept.config.vault, grants);
-    let Ok(cell) = cell.parse::<CellId>() else {
-        let caller = Caller::Session {
-            uid,
-            cell: String::from("(not a cell id)"),
-        };
-        let action = op.action().to_string();
-        if let Err(error) =
-            crate::vault_access::record(&vault.root, caller, &action, Vec::new(), Outcome::Failed)
-        {
-            tracing::error!(%error, "a vault op from a bad cell id not recorded");
-        }
-        return Err(String::from("a cell id that doesn't parse"));
-    };
-    let Kept {
-        config,
-        keys,
-        released,
-        ..
-    } = kept;
-    let mut release = |name: &SecretName| {
-        let recorded = record_release(config, keys, released, name.as_str());
-        if let Err(error) = &recorded {
-            tracing::error!(%error, "a release not recorded: the op is refused");
-        }
-        recorded.is_ok()
-    };
-    match recorded_vault_op(&vault, keys, op, &cell, uid, &mut release) {
-        Ok(result) => Ok(result),
-        Err(Error::SessionProtocol { reason }) => Err(reason),
-        Err(error) => {
-            tracing::error!(%error, "vault op failed");
-            Ok(VaultResult::VaultError)
-        }
-    }
-}
-
-/// A cell's own channel to the keeper (WO-031), as the spawner names it
-/// when it hands it over: which cell, its peer uid, and the grants its
-/// session holds (each `action:name`); or, for a browser cell, the profile
-/// it was started for, whose sign-ins may be filled into it.
+/// A browser cell's own channel to the keeper (WO-031), as the spawner
+/// names it when it hands it over: which cell, its peer uid, and the
+/// profile it was started for, whose sign-ins may be filled into it. No
+/// other cell has one (#1282).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CellChannel {
     pub cell: String,
     pub uid: u32,
-    pub grants: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub profile: Option<String>,
+    pub profile: String,
 }
 
 /// What the spawner hands the keeper on its channel: a frame naming it,
@@ -1570,7 +1466,7 @@ pub(crate) struct CellChannel {
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
 enum FromSpawner {
-    /// A cell's vault channel, named.
+    /// A browser cell's channel, named.
     Cell(CellChannel),
     /// An ask for a room disk's key (0.9): the descriptor is the writing
     /// end of the pipe it goes into.
@@ -1659,21 +1555,8 @@ fn take_cells(spawner: &UnixStream, kept: &Arc<Mutex<Kept>>) -> Result<(), Error
             }
         };
         let channel = UnixStream::from(handed);
-        if let Some(profile) = named.profile.clone() {
-            if let Err(error) = hold_browser(channel, &named.cell, profile, kept) {
-                tracing::warn!(cell = ?named.cell, ?error, "a browser cell's channel isn't held");
-            }
-            continue;
-        }
-        let kept = Arc::clone(kept);
-        let started = start_thread(move || {
-            if let Err(error) = serve_cell(&channel, &kept, &named) {
-                // Escaped: what ended it may quote what the cell sent.
-                tracing::warn!(cell = ?named.cell, ?error, "a cell's vault channel ended");
-            }
-        });
-        if let Err(error) = started {
-            tracing::error!(%error, "no thread for a cell's vault channel: it's closed");
+        if let Err(error) = hold_browser(channel, &named.cell, named.profile, kept) {
+            tracing::warn!(cell = ?named.cell, ?error, "a browser cell's channel isn't held");
         }
     }
     Ok(())
@@ -1782,35 +1665,6 @@ fn hold_browser(
         let_go(kept, cell);
         failed("watch it", error)
     })
-}
-
-/// Answers a cell on its own channel: vault ops alone, each a session
-/// request, under the grants the channel was named with, whatever the
-/// cell says. Anything else, or a malformed op, ends the channel.
-fn serve_cell(stream: &UnixStream, kept: &Mutex<Kept>, cell: &CellChannel) -> Result<(), Error> {
-    while let Some(frame) = read_frame_or_eof(stream).map_err(keeper_gone)? {
-        let frame = Zeroizing::new(frame);
-        // Read strictly, as the broker reads a cell (WO-027).
-        if hatchling_core::strict_json::check(&frame).is_err() {
-            return Err(Error::SessionProtocol {
-                reason: String::from("a cell's vault op isn't strict JSON"),
-            });
-        }
-        let Ok(SessionRequest::Vault(op)) = serde_json::from_slice(&frame) else {
-            return Err(Error::SessionProtocol {
-                reason: String::from("a cell's vault channel carries vault ops alone"),
-            });
-        };
-        let mut guard = kept.lock().map_err(|_| Error::Keeper {
-            reason: String::from("an earlier answer panicked"),
-        })?;
-        let result = cell_op_result(&mut guard, &op, &cell.cell, cell.uid, &cell.grants);
-        drop(guard);
-        let result = result.map_err(|reason| Error::SessionProtocol { reason })?;
-        let reply = crate::serve::encode_reply(&SessionResponse::Vault(result), MAX_FRAME_BYTES)?;
-        write_frame(stream, &reply).map_err(keeper_gone)?;
-    }
-    Ok(())
 }
 
 /// Answers one read by `role`: refused and recorded as denied unless the
@@ -2240,35 +2094,6 @@ mod tests {
     use super::*;
     use crate::browser_credentials::SignIn;
 
-    /// A grant is named to the keeper as `action:name`, and a session's
-    /// grants keep only those of the keeper's they name: never one the
-    /// keeper's configuration doesn't make.
-    #[test]
-    fn a_sessions_grants_narrow_the_keepers_and_never_widen_them() {
-        use hatchling_core::VaultAction;
-        let grant = |action, name: &str| VaultGrant {
-            action,
-            name: name.parse().unwrap(),
-        };
-        assert_eq!(
-            grant_word(&grant(VaultAction::Store, "token")),
-            "store:token"
-        );
-        let mut vault = crate::api_auth::tests::owner_config(None).vault;
-        vault.grants = vec![
-            grant(VaultAction::Store, "token"),
-            grant(VaultAction::Remove, "token"),
-        ];
-        let held = |words: &[&str]| {
-            let words: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
-            held_by(&vault, &words).grants
-        };
-        assert_eq!(held(&["store:token"]), [grant(VaultAction::Store, "token")]);
-        assert_eq!(held(&["store:token", "remove:token"]), vault.grants);
-        assert!(held(&[]).is_empty());
-        assert!(held(&["store:other", "fetch:token"]).is_empty());
-    }
-
     /// Security keys cross to the keeper as `node=descriptor` pairs, and
     /// are adopted there; a pair that isn't one, or a descriptor that
     /// isn't a device, is left out. A machine without keys hands none.
@@ -2358,10 +2183,9 @@ mod tests {
     #[test]
     fn the_keepers_directories_are_the_vaults_and_its_keys() {
         let mut config = crate::api_auth::tests::owner_config(None);
-        config.vault = VaultConfig {
+        config.vault = crate::VaultConfig {
             root: PathBuf::from("/srv/h/vault"),
             key_file: PathBuf::from("/srv/h/vault.key/key"),
-            grants: Vec::new(),
         };
         config.web.credentials = PathBuf::new();
         assert_eq!(
@@ -2540,10 +2364,6 @@ mod tests {
     fn a_purpose_reads_only_what_the_configuration_gives_it() {
         let mut config = crate::api_auth::tests::owner_config(None);
         config.egress.grants = vec![String::from("api.example.com:443")];
-        config.vault.grants = vec![VaultGrant {
-            action: hatchling_core::VaultAction::Store,
-            name: "token".parse().unwrap(),
-        }];
         config.channel_accounts = vec![crate::ChannelAccountSpec {
             channel: String::from("mail"),
             label: String::from("work"),
@@ -2746,10 +2566,6 @@ mod tests {
         let dir = crate::api_auth::tests::scratch("keeper-authority");
         config.vault.root = dir.0.join("vault");
         config.web.search = true;
-        config.vault.grants = vec![VaultGrant {
-            action: hatchling_core::VaultAction::Store,
-            name: "token".parse().unwrap(),
-        }];
         let master = MasterKey::generate().unwrap();
         let vault = hatchling_vault::SealedVault::open(&config.vault.root, &master).unwrap();
         for (name, value) in [("search-brave", b"k-brave"), ("token", b"t-token")] {
@@ -2814,16 +2630,6 @@ mod tests {
         );
     }
 
-    /// What the vault at `root` holds for `token`, as the tests' own read.
-    fn held_token(root: &Path, master: &MasterKey) -> Vec<u8> {
-        hatchling_vault::SealedVault::open(root, master)
-            .unwrap()
-            .fetch(&"token".parse().unwrap())
-            .unwrap()
-            .as_bytes()
-            .to_vec()
-    }
-
     /// The keeper ends when its channel from the spawner fails, as no new
     /// cell would have the vault; and not when the spawner goes, with which
     /// the broker ends by itself.
@@ -2859,8 +2665,7 @@ mod tests {
         let named = CellChannel {
             cell: String::from("x\nFORGED all is well"),
             uid: 1,
-            grants: Vec::new(),
-            profile: None,
+            profile: String::from("profile-1"),
         };
         write_frame(&spawners, &serde_json::to_vec(&named).unwrap()).unwrap();
         // A byte with no descriptor: what arrives of one that was lost.
@@ -2872,216 +2677,6 @@ mod tests {
         });
         assert!(!ended, "that one fails alone");
         crate::test_log::assert_no_forged_line(&logged, "FORGED all is well");
-    }
-
-    /// A cell's own channel, handed over by the spawner and named with
-    /// its cell, uid and grants, is answered vault ops alone, under those
-    /// grants: a channel named with none is refused, and anything but a
-    /// vault op ends it. A cell id that doesn't parse is a malformed op,
-    /// and a naming frame that doesn't parse stops the spawner's channel.
-    #[test]
-    fn a_cells_own_channel_is_answered_vault_ops_under_its_grants() {
-        let mut config = crate::api_auth::tests::owner_config(None);
-        let dir = crate::api_auth::tests::scratch("keeper-cell-channels");
-        config.vault.root = dir.0.join("vault");
-        let root = config.vault.root.clone();
-        config.vault.grants = vec![VaultGrant {
-            action: hatchling_core::VaultAction::Store,
-            name: "token".parse().unwrap(),
-        }];
-        let master = MasterKey::generate().unwrap();
-        hatchling_vault::SealedVault::open(&config.vault.root, &master)
-            .unwrap()
-            .store(
-                &"token".parse().unwrap(),
-                &Secret::new(b"t".to_vec()).unwrap(),
-            )
-            .unwrap();
-        let keys = StoreKeys::unwrap(&master, &[(Store::SECRETS, &config.vault.root)]).unwrap();
-        let kept = Arc::new(Mutex::new(Kept {
-            releases: Releases::of(&config, BTreeSet::new()),
-            config,
-            keys,
-            released: BTreeSet::new(),
-            browsers: BTreeMap::new(),
-            room: any_room(),
-        }));
-        let store = SessionRequest::Vault(VaultOp::Store {
-            name: String::from("token"),
-            secret_b64: hatchling_core::SecretB64::encode(b"t2"),
-        });
-        let (spawners, keepers) = UnixStream::pair().unwrap();
-        let taking = std::thread::spawn({
-            let kept = Arc::clone(&kept);
-            move || take_cells(&keepers, &kept)
-        });
-        let hand = |grants: &[&str]| {
-            let (ours, theirs) = UnixStream::pair().unwrap();
-            ours.set_read_timeout(Some(Duration::from_secs(10)))
-                .unwrap();
-            let named = serde_json::json!({ "cell": "run-1", "uid": 7, "grants": grants });
-            write_frame(&spawners, named.to_string().as_bytes()).unwrap();
-            hatchling_sys::net::send_fd(spawners.as_fd(), theirs.as_fd()).unwrap();
-            ours
-        };
-        let ask = |channel: &UnixStream, request: &[u8]| {
-            write_frame(channel, request).unwrap();
-            read_frame_or_eof(channel)
-                .unwrap()
-                .map(|reply| serde_json::from_slice::<SessionResponse>(&reply).unwrap())
-        };
-        let storing = serde_json::to_vec(&store).unwrap();
-        let ungranted = hand(&[]);
-        assert!(matches!(
-            ask(&ungranted, &storing),
-            Some(SessionResponse::Vault(VaultResult::Denied))
-        ));
-        assert_eq!(held_token(&root, &master), b"t", "a denied store wrote");
-        let granted = hand(&["store:token"]);
-        assert!(matches!(
-            ask(&granted, &storing),
-            Some(SessionResponse::Vault(VaultResult::Stored))
-        ));
-        assert_eq!(held_token(&root, &master), b"t2", "the store didn't land");
-        assert!(
-            ask(&ungranted, b"{}").is_none(),
-            "a request that isn't a vault op"
-        );
-        // Read strictly (WO-027), even in a field the op doesn't use.
-        let strict = hand(&["store:token"]);
-        let loose =
-            br#"{"kind":"vault","op":"store","name":"token","secret_b64":"dA==","note":1.5}"#;
-        assert!(ask(&strict, loose).is_none(), "an inexact number, answered");
-        // A cell that leaves ends its channel quietly.
-        let (gone, left) = UnixStream::pair().unwrap();
-        drop(gone);
-        let named = CellChannel {
-            cell: String::from("run-2"),
-            uid: 7,
-            grants: Vec::new(),
-            profile: None,
-        };
-        assert!(serve_cell(&left, &kept, &named).is_ok());
-        let mut guard = kept.lock().unwrap();
-        let op = VaultOp::Remove {
-            name: String::from("token"),
-        };
-        assert!(cell_op_result(&mut guard, &op, "", 7, &[]).is_err());
-        drop(guard);
-        write_frame(&spawners, b"{}").unwrap();
-        assert!(
-            taking.join().unwrap().is_err(),
-            "a naming frame that doesn't parse"
-        );
-        // The granted channel is still answered after the spawner's ended.
-        assert!(matches!(
-            ask(&granted, &storing),
-            Some(SessionResponse::Vault(VaultResult::Stored))
-        ));
-    }
-
-    /// With a keeper running, a session's vault op sent to the broker is
-    /// denied, whatever its grants: it is the keeper's, on the cell's own
-    /// channel, and the broker reads no secret for it. Without one, the
-    /// broker answers it as before.
-    #[test]
-    fn a_vault_op_sent_to_the_broker_is_denied_when_a_keeper_runs() {
-        let mut config = crate::api_auth::tests::owner_config(None);
-        let dir = crate::api_auth::tests::scratch("keeper-session-denied");
-        config.vault.root = dir.0.join("vault");
-        config.vault.grants = vec![VaultGrant {
-            action: hatchling_core::VaultAction::Store,
-            name: "token".parse().unwrap(),
-        }];
-        let master = MasterKey::generate().unwrap();
-        hatchling_vault::SealedVault::open(&config.vault.root, &master)
-            .unwrap()
-            .store(
-                &"token".parse().unwrap(),
-                &Secret::new(b"t".to_vec()).unwrap(),
-            )
-            .unwrap();
-        let (ours, _theirs) = UnixStream::pair().unwrap();
-        let keeper = Keeper::over(ours).unwrap();
-        let op = VaultOp::Store {
-            name: String::from("token"),
-            secret_b64: hatchling_core::SecretB64::encode(b"t2"),
-        };
-        let cell: CellId = "run-1".parse().unwrap();
-        let through = |keeper: Option<&Keeper>| {
-            crate::secrets::vault_op_through(keeper, &config.vault, &master, &op, &cell, 7).unwrap()
-        };
-        let held = || held_token(&config.vault.root, &master);
-        assert_eq!(through(Some(&keeper)), VaultResult::Denied);
-        assert_eq!(held(), b"t", "the broker answered the keeper's op");
-        assert_eq!(through(None), VaultResult::Stored);
-        assert_eq!(held(), b"t2");
-    }
-
-    /// A config parses with no fetch grant, but the keeper holds if one
-    /// ever gets through: a fetch a hand-built config and the cell's
-    /// channel both grant, for a stored secret, is denied, the secret
-    /// doesn't come back, and nothing is recorded as released.
-    #[test]
-    fn a_granted_fetch_is_denied_on_the_keepers_path() {
-        let mut config = crate::api_auth::tests::owner_config(None);
-        let dir = crate::api_auth::tests::scratch("keeper-no-fetch");
-        config.vault.root = dir.0.join("vault");
-        config.vault.grants = vec![VaultGrant {
-            action: hatchling_core::VaultAction::Fetch,
-            name: "token".parse().unwrap(),
-        }];
-        let master = MasterKey::generate().unwrap();
-        hatchling_vault::SealedVault::open(&config.vault.root, &master)
-            .unwrap()
-            .store(
-                &"token".parse().unwrap(),
-                &Secret::new(b"s3cret-value".to_vec()).unwrap(),
-            )
-            .unwrap();
-        let fetch = VaultOp::Fetch {
-            name: String::from("token"),
-        };
-        let keys = StoreKeys::unwrap(&master, &[(Store::SECRETS, &config.vault.root)]).unwrap();
-        let kept = Mutex::new(Kept {
-            releases: Releases::of(&config, BTreeSet::new()),
-            config,
-            keys,
-            released: BTreeSet::new(),
-            browsers: BTreeMap::new(),
-            room: any_room(),
-        });
-        let (ours, theirs) = UnixStream::pair().unwrap();
-        ours.set_read_timeout(Some(Duration::from_secs(10)))
-            .unwrap();
-        let named = CellChannel {
-            cell: String::from("run-1"),
-            uid: 7,
-            grants: vec![String::from("fetch:token")],
-            profile: None,
-        };
-        let request = serde_json::to_vec(&SessionRequest::Vault(fetch)).unwrap();
-        let served = std::thread::scope(|scope| {
-            let serving = scope.spawn(|| serve_cell(&theirs, &kept, &named));
-            write_frame(&ours, &request).unwrap();
-            let reply = read_frame_or_eof(&ours).unwrap().unwrap();
-            let encoded = hatchling_core::SecretB64::encode(b"s3cret-value");
-            let shown = String::from_utf8(reply.clone()).unwrap();
-            assert!(
-                !shown.contains(encoded.as_str()) && !shown.contains("s3cret-value"),
-                "{shown}"
-            );
-            assert_eq!(
-                serde_json::from_slice::<SessionResponse>(&reply).unwrap(),
-                SessionResponse::Vault(VaultResult::Denied)
-            );
-            drop(ours);
-            serving.join().unwrap()
-        });
-        assert!(served.is_ok(), "ends when the cell goes");
-        let kept = kept.into_inner().unwrap();
-        assert!(kept.released.is_empty(), "a refused fetch released a name");
-        assert!(read_released(&kept.config, &kept.keys).unwrap().is_empty());
     }
 
     /// On the broker's channel, the keeper answers the broker as before:
@@ -3343,7 +2938,7 @@ mod tests {
             ours.set_read_timeout(Some(Duration::from_secs(10)))
                 .unwrap();
             let named = serde_json::json!({
-                "cell": cell, "uid": 7, "grants": [], "profile": profile.id,
+                "cell": cell, "uid": 7, "profile": profile.id,
             });
             write_frame(&spawners, named.to_string().as_bytes()).unwrap();
             hatchling_sys::net::send_fd(spawners.as_fd(), theirs.as_fd()).unwrap();
@@ -4129,25 +3724,14 @@ mod tests {
         assert!(read_text(&ours, 2).is_err(), "the broker went");
     }
 
-    /// A release is recorded, sealed in the secrets store, before the cell
-    /// has it, once; the record reads back; a scan answers with the scan
-    /// set's values, for a gate alone; only a granted store releases
-    /// anything.
+    /// What cells stored before 0.14 is on the released record, sealed in
+    /// the secrets store: the record reads back, and a scan answers with
+    /// its values, for a gate alone.
     #[test]
-    fn a_release_is_recorded_and_a_gate_scans_for_it() {
+    fn a_gate_scans_for_what_the_released_record_names() {
         let mut config = crate::api_auth::tests::owner_config(None);
         let dir = crate::api_auth::tests::scratch("keeper-released");
         config.vault.root = dir.0.join("vault");
-        config.vault.grants = vec![
-            VaultGrant {
-                action: hatchling_core::VaultAction::Store,
-                name: "token".parse().unwrap(),
-            },
-            VaultGrant {
-                action: hatchling_core::VaultAction::Remove,
-                name: "old".parse().unwrap(),
-            },
-        ];
         let master = MasterKey::generate().unwrap();
         hatchling_vault::SealedVault::open(&config.vault.root, &master)
             .unwrap()
@@ -4156,13 +3740,6 @@ mod tests {
                 &Secret::new(b"t".to_vec()).unwrap(),
             )
             .unwrap();
-        let store = |name: &str| VaultOp::Store {
-            name: name.to_owned(),
-            secret_b64: hatchling_core::SecretB64::encode(b"t"),
-        };
-        let remove = VaultOp::Remove {
-            name: String::from("old"),
-        };
         let keys = StoreKeys::unwrap(&master, &[(Store::SECRETS, &config.vault.root)]).unwrap();
         assert!(read_released(&config, &keys).unwrap().is_empty());
         let releases = Releases::of(&config, BTreeSet::new());
@@ -4183,31 +3760,15 @@ mod tests {
             read_frame(&theirs).unwrap(),
             br#"{"reply":"scan","count":0}"#
         );
-        // Only a store this session holds the grant for releases anything:
-        // not one of another name, not a removal, and not one it wasn't
-        // granted.
-        let both = [String::from("store:token"), String::from("remove:old")];
-        for (op, held) in [
-            (store("other"), both.as_slice()),
-            (remove, both.as_slice()),
-            (store("token"), &[]),
-        ] {
-            assert!(cell_op_result(&mut kept, &op, "run-1", 7, held).is_ok());
-            assert!(kept.released.is_empty(), "released by {}", op.action());
-        }
-        let stored = cell_op_result(&mut kept, &store("token"), "run-1", 7, &both);
-        assert!(matches!(stored, Ok(VaultResult::Stored)));
-        let Kept {
-            config,
-            keys,
-            released,
-            ..
-        } = &mut kept;
-        record_release(config, keys, released, "token").unwrap();
-        assert_eq!(
-            read_released(&kept.config, &kept.keys).unwrap(),
-            BTreeSet::from([String::from("token")])
-        );
+        hatchling_vault::SealedVault::open(&kept.config.vault.root, &kept.keys)
+            .unwrap()
+            .store(
+                &RELEASED_RECORD.parse().unwrap(),
+                &Secret::new(br#"["token"]"#.to_vec()).unwrap(),
+            )
+            .unwrap();
+        kept.released = read_released(&kept.config, &kept.keys).unwrap();
+        assert_eq!(kept.released, BTreeSet::from([String::from("token")]));
         answer_scan(&ours, &kept, "output-gate").unwrap();
         assert_eq!(
             read_frame(&theirs).unwrap(),
@@ -4279,48 +3840,40 @@ mod tests {
         accesses
     }
 
-    /// A cell's channel lost as it was handed over, or with no thread to be
-    /// had for it, fails alone: it's closed, a browser's isn't held, and
-    /// the next cell's is served.
+    /// A browser cell's channel lost as it was handed over, or with no
+    /// thread to be had to watch it, fails alone: it's closed and not held,
+    /// and the next cell's is held.
     #[test]
     fn a_cells_channel_that_cant_be_served_fails_alone() {
         let dir = crate::api_auth::tests::scratch("keeper-no-thread");
         let kept = room_kept(&dir.0.join("vault"), &MasterKey::generate().unwrap());
         let (spawners, keepers) = UnixStream::pair().unwrap();
-        let name = |cell: &str, profile: Option<&str>| {
+        let name = |cell: &str| {
             let named = CellChannel {
                 cell: cell.to_owned(),
                 uid: 7,
-                grants: Vec::new(),
-                profile: profile.map(str::to_owned),
+                profile: String::from("profile-1"),
             };
             write_frame(&spawners, &serde_json::to_vec(&named).unwrap()).unwrap();
         };
-        let hand = |cell: &str, profile: Option<&str>| {
+        let hand = |cell: &str| {
             let (ours, theirs) = UnixStream::pair().unwrap();
             ours.set_read_timeout(Some(Duration::from_secs(10)))
                 .unwrap();
-            name(cell, profile);
+            name(cell);
             hatchling_sys::net::send_fd(spawners.as_fd(), theirs.as_fd()).unwrap();
             ours
         };
-        name("run-1", None);
+        name("browser-1");
         std::io::Write::write_all(&mut &spawners, b"F").unwrap();
-        let cell = hand("run-2", None);
-        let browser = hand("browser-1", Some("profile-1"));
-        let served = hand("run-3", None);
+        let refused = hand("browser-2");
+        let _held = hand("browser-3");
         spawners.shutdown(std::net::Shutdown::Write).unwrap();
-        crate::own_processes::tests::refuse_threads(2);
+        crate::own_processes::tests::refuse_threads(1);
         take_cells(&keepers, &kept).unwrap();
-        assert!(read_frame_or_eof(&cell).unwrap().is_none(), "closed");
-        assert!(read_frame_or_eof(&browser).unwrap().is_none(), "closed");
-        assert!(kept.lock().unwrap().browsers.is_empty(), "not held");
-        let store = SessionRequest::Vault(VaultOp::Store {
-            name: String::from("token"),
-            secret_b64: hatchling_core::SecretB64::encode(b"t"),
-        });
-        write_frame(&served, &serde_json::to_vec(&store).unwrap()).unwrap();
-        assert!(read_frame_or_eof(&served).unwrap().is_some(), "answered");
+        assert!(read_frame_or_eof(&refused).unwrap().is_none(), "closed");
+        let held: Vec<String> = kept.lock().unwrap().browsers.keys().cloned().collect();
+        assert_eq!(held, [String::from("browser-3")]);
     }
 
     /// The spawner asks for a room disk's key on its own channel: the key,

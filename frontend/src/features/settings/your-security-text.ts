@@ -33,7 +33,7 @@ export const YOUR_SECURITY = [
     "",
     "### The Broker",
     "",
-    "The Broker is the watchman. An agent's cell has two lines out. One goes to the Broker, which checks each request against what's been granted. One goes to the Keeper, which does the same for vault requests, logs them, and refuses them all if the cell has no vault grant.",
+    "The Broker is the watchman. An agent's cell has one line out, to the Broker, which checks each request against what's been granted. No cell asks the Keeper for anything: a browser's sign-ins are typed in for it by the Keeper.",
     "",
     "After a chat or scheduled run, the Broker writes which tools it used and how each ended, and Activity shows that as the run's trail. You can compare what the agent said it did with what it did. The line under each answer also says what the run did outside itself: how many files it wrote in its computer, how many commands it ran there and how many failed, and what it gave you. Those are the Broker's own counts, so an answer that claims 30 files can be read against a line that says 29. A file that a command wrote isn't counted as a file: the command is. The trail names tools, never what they carried. Two things are named: a file you hand the agent is a line of its own, with the name its inbox gave it, its size and how it ended, never what it held or your name for it; and so is a file the agent gives you, by the plain name Hatchling gave it, its size and how it ended, never what it held or where it was. A subagent's own tools aren't in it, though what it did outside itself is counted in its parent's line, and the trail is written as a run ends, so a crash of the Broker can lose it.",
     "",

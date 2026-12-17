@@ -32,8 +32,7 @@ pub fn more(stream: &UnixStream) -> Result<Vec<String>, Error> {
         })?;
     match response {
         SessionResponse::Chat(ChatResult::More { messages }) => Ok(messages),
-        SessionResponse::Vault(_)
-        | SessionResponse::Egress(_)
+        SessionResponse::Egress(_)
         | SessionResponse::Channel(_)
         | SessionResponse::Memory(_)
         | SessionResponse::Skill(_)

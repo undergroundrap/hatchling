@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use hatchling_core::{LogLevel, PeerUid, ScheduleGrant, SecretName, SocketPath, VaultAction};
+use hatchling_core::{LogLevel, PeerUid, ScheduleGrant, SecretName, SocketPath};
 
 use crate::Error;
 use crate::cell::CellIds;
@@ -408,10 +408,6 @@ pub struct VaultConfig {
     /// the vault dir, so a backup of the store cannot silently capture
     /// the key with it.
     pub key_file: PathBuf,
-    /// Explicit (action, name) grants. Empty means deny everything: the
-    /// broker answers [`Denied`](hatchling_core::VaultResult::Denied)
-    /// for any op it holds no grant for, before touching the vault.
-    pub grants: Vec<VaultGrant>,
 }
 
 impl VaultConfig {
@@ -430,19 +426,6 @@ impl VaultConfig {
     pub fn default_key_file(vault_root: &Path) -> PathBuf {
         vault_root.with_extension("key").join("key")
     }
-}
-
-/// One explicit grant: the agent may perform `action` on `name`.
-///
-/// Grants are deny-by-default and name-exact: there are no wildcards, no
-/// prefixes, and no list grant. A grant for `store:app-token` says
-/// nothing about `remove:app-token` or any other name.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VaultGrant {
-    /// The permitted action.
-    pub action: VaultAction,
-    /// The permitted secret name.
-    pub name: SecretName,
 }
 
 /// One account of a credentialed channel: the channel, the
@@ -1048,7 +1031,6 @@ impl Config {
             vault: VaultConfig {
                 root: vault_dir,
                 key_file,
-                grants: Vec::new(),
             },
             egress: EgressConfig {
                 allowlist: EgressAllowlist::new(egress_allowlist),

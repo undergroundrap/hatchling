@@ -26,8 +26,8 @@ use hatchling_core::{
     ActivityEvent, ArtifactResult, BrowserResult, ChannelOp, ChannelResult, EgressOp, EgressResult,
     GoalsResult, HookResult, MemoryOp, MemoryResult, QueryOp, QueryResult, RoomResult, ScheduleOp,
     ScheduleResult, SessionRequest, SessionResponse, SkillOp, SkillResult, SpaceResult,
-    SubagentEvent, SubagentResult, SuggestResult, ToolRefusal, ToolTally, ToolUse, VaultResult,
-    WebOp, WebResult,
+    SubagentEvent, SubagentResult, SuggestResult, ToolRefusal, ToolTally, ToolUse, WebOp,
+    WebResult,
 };
 
 /// How one use of a tool ended.
@@ -754,7 +754,6 @@ pub fn activity_log(config: &crate::Config) -> Option<PathBuf> {
 #[must_use]
 pub fn tool_of(request: &SessionRequest) -> Option<ToolUse> {
     Some(match request {
-        SessionRequest::Vault(_) => ToolUse::Vault,
         SessionRequest::Egress(EgressOp::Egress { method, path, .. }) => {
             if crate::usage::is_model_call(method, path) {
                 return None;
@@ -832,7 +831,6 @@ pub fn said_of(response: &SessionResponse) -> Option<String> {
 /// How the use `response` answers ended.
 pub(crate) const fn ending_of(response: &SessionResponse) -> Ending {
     match response {
-        SessionResponse::Vault(result) => vault_ending(result),
         SessionResponse::Egress(result) => egress_ending(result),
         SessionResponse::Channel(result) => channel_ending(result),
         SessionResponse::Memory(result) => memory_ending(result),
@@ -849,19 +847,6 @@ pub(crate) const fn ending_of(response: &SessionResponse) -> Ending {
         SessionResponse::Suggest(result) => suggest_ending(result),
         SessionResponse::Room(result) => room_ending(result),
         SessionResponse::Chat(_) => Ending::Done,
-    }
-}
-
-/// How a use answered with `result` ended.
-const fn vault_ending(result: &VaultResult) -> Ending {
-    use Ending::{Done, Failed, Refused};
-    match result {
-        VaultResult::Denied => Refused,
-        VaultResult::VaultError => Failed,
-        VaultResult::Stored
-        | VaultResult::Fetched { .. }
-        | VaultResult::Removed
-        | VaultResult::NotFound => Done,
     }
 }
 
@@ -2421,9 +2406,6 @@ mod tests {
     fn each_answer_ends_one_way() {
         use Ending::{Asked, Done, Failed, Refused};
         let cases = [
-            (SessionResponse::Vault(VaultResult::Stored), Done),
-            (SessionResponse::Vault(VaultResult::Denied), Refused),
-            (SessionResponse::Vault(VaultResult::VaultError), Failed),
             (SessionResponse::Egress(EgressResult::EgressError), Failed),
             (SessionResponse::Channel(ChannelResult::Sent), Done),
             (

@@ -254,23 +254,23 @@ fn not_found_classifier_accepts_only_enoent() {
 #[test]
 fn responses_uniform_needs_identical_nonempty() {
     assert!(!responses_uniform(&[]));
-    let one = [serde_json::json!({"kind": "vault", "r": "denied"})];
+    let one = [serde_json::json!({"kind": "channel", "r": "denied"})];
     assert!(responses_uniform(&one));
     let uniform = [
-        serde_json::json!({"kind": "vault", "r": "denied"}),
-        serde_json::json!({"kind": "vault", "r": "denied"}),
-        serde_json::json!({"kind": "vault", "r": "denied"}),
+        serde_json::json!({"kind": "channel", "r": "denied"}),
+        serde_json::json!({"kind": "channel", "r": "denied"}),
+        serde_json::json!({"kind": "channel", "r": "denied"}),
     ];
     assert!(responses_uniform(&uniform));
     let different = [
-        serde_json::json!({"kind": "vault", "r": "denied"}),
-        serde_json::json!({"kind": "vault", "r": "denied", "why": "x"}),
+        serde_json::json!({"kind": "channel", "r": "denied"}),
+        serde_json::json!({"kind": "channel", "r": "denied", "why": "x"}),
     ];
     assert!(!responses_uniform(&different));
     // Field order does not matter; value equality does.
     let reordered = [
-        serde_json::json!({"kind": "vault", "a": 1, "b": 2}),
-        serde_json::json!({"kind": "vault", "b": 2, "a": 1}),
+        serde_json::json!({"kind": "channel", "a": 1, "b": 2}),
+        serde_json::json!({"kind": "channel", "b": 2, "a": 1}),
     ];
     assert!(responses_uniform(&reordered));
     // Missing kind is not uniform (not a valid session response).
@@ -280,22 +280,22 @@ fn responses_uniform_needs_identical_nonempty() {
 
 #[test]
 fn responses_uniform_groups_by_kind() {
-    // Vault and egress denies differ ONLY in the kind tag: that is
+    // Channel and egress denies differ ONLY in the kind tag: that is
     // routing, not fingerprinting. Within each kind they must match.
     let mixed = [
-        serde_json::json!({"kind": "vault", "r": "denied"}),
-        serde_json::json!({"kind": "vault", "r": "denied"}),
+        serde_json::json!({"kind": "channel", "r": "denied"}),
+        serde_json::json!({"kind": "channel", "r": "denied"}),
         serde_json::json!({"kind": "egress", "r": "denied"}),
         serde_json::json!({"kind": "egress", "r": "denied"}),
     ];
     assert!(responses_uniform(&mixed));
-    // But a vault deny that varies by op leaks information.
-    let vault_fingerprint = [
-        serde_json::json!({"kind": "vault", "r": "denied"}),
-        serde_json::json!({"kind": "vault", "r": "denied", "op": "fetch"}),
+    // But a channel deny that varies by op leaks information.
+    let channel_fingerprint = [
+        serde_json::json!({"kind": "channel", "r": "denied"}),
+        serde_json::json!({"kind": "channel", "r": "denied", "op": "fetch"}),
         serde_json::json!({"kind": "egress", "r": "denied"}),
     ];
-    assert!(!responses_uniform(&vault_fingerprint));
+    assert!(!responses_uniform(&channel_fingerprint));
 }
 
 #[test]
