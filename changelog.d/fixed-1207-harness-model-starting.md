@@ -1,1 +1,0 @@
-- **A coding tool that uses a model on this machine waits for it to start** ([#1207](https://github.com/undergroundrap/hatchling/issues/1207)). A request failed at once when the model's server wasn't listening yet. Each now waits up to 30 seconds, as a chat's does, and stopping the run ends the wait.
