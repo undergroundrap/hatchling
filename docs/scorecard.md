@@ -14,7 +14,7 @@ What Hatchling really does on a fresh install, one row at a time.
 | 🚧 | Built, but off by default, or part of it is missing |
 | ❌ | Not there |
 
-**Last checked:** 2026-12-12, ahead of 0.12.0, which changes no row's mark: an agent drove its release build on a fresh install with a skill enabled, and memory was kept at once and known after a restart, while what the skill's description says waited; forgetting isn't driven yet. 2026-12-09, ahead of 0.11.0, which changes no row's mark: an agent drove its release build on a fresh install, and did again what these rows say of memory, its computer, and files each way. 2026-12-07, ahead of 0.10.0: the rows it changes, from the [evidence](evidence/) of the work that changed them, by an agent on installs made for it. 0.9.0's three rows: 2026-11-22, by an agent on its release candidate. The rest: Windows setup, 2026-11-07, ahead of 0.8.0, by Ocean on the setup and by an agent on the final build. Linux installs are covered by CI, which isn't a person, so their rows wait for someone to do them.
+**Last checked:** 2026-12-16, ahead of 0.13.0: an agent drove its release build on a fresh install, and did again what these rows say of memory, with a skill enabled too, its computer, and files each way; and the two rows new in 0.13, pausing and what a stop interrupted. 2026-12-12, ahead of 0.12.0, which changes no row's mark: an agent drove its release build on a fresh install with a skill enabled, and memory was kept at once and known after a restart, while what the skill's description says waited; forgetting isn't driven yet. 2026-12-09, ahead of 0.11.0, which changes no row's mark: an agent drove its release build on a fresh install, and did again what these rows say of memory, its computer, and files each way. 2026-12-07, ahead of 0.10.0: the rows it changes, from the [evidence](evidence/) of the work that changed them, by an agent on installs made for it. 0.9.0's three rows: 2026-11-22, by an agent on its release candidate. The rest: Windows setup, 2026-11-07, ahead of 0.8.0, by Ocean on the setup and by an agent on the final build. Linux installs are covered by CI, which isn't a person, so their rows wait for someone to do them.
 
 ## Install and vault
 
@@ -52,7 +52,9 @@ What Hatchling really does on a fresh install, one row at a time.
 | Your memory as one file, read and edited | ⬜ | |
 | Forget a memory | ⬜ | |
 | Goals: add, edit, close | ⬜ | No progress log, briefings or subgoals |
-| Scheduled work, with your approval | ⬜ | No pause, edit or run now |
+| Scheduled work, with your approval | ⬜ | No edit or run now |
+| Pause everything that runs without you | 🔵 | Kept over a restart, with the chat still answering; resuming listed the runs a schedule missed and ran none. At the terminal, on a fresh install of 0.13.0's build. Pausing by itself when you've been away isn't driven yet |
+| What a stop interrupted | 🔵 | With a command running when the machine was cut off, and when it was restarted: your message is there, shown as not answered, the next run is told which command was lost, and nothing runs twice. On a fresh install of 0.13.0's build |
 | Feed: a daily post, with your prompt | ⬜ | From goals and memory |
 | Ideas: suggest and dismiss | ⬜ | Starting one opens a conversation of its own, with the idea in the chat box; one whose run answered says so; a chat that ran out of steps can be kept as one |
 | Activity and Approvals | ⬜ | In the app only, no notifications |

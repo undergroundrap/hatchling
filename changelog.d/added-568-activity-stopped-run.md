@@ -1,1 +1,0 @@
-- **Activity shows an answer Hatchling stopped** (WO-044, [#568](https://github.com/undergroundrap/hatchling/issues/568)). When Hatchling stops while the agent is answering you, Activity now shows it once Hatchling is back: an answer Hatchling stopped, and how many commands in the agent's computer it lost. Before, only the chat said so. It never shows what those commands were.

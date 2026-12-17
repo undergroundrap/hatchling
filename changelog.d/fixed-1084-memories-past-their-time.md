@@ -1,1 +1,0 @@
-- **A memory kept for a set time is removed within an hour of its time being up, and when Hatchling starts** ([#1084](https://github.com/undergroundrap/hatchling/issues/1084)). Until now it was hidden, and removed only when recalled by its name or tag.
