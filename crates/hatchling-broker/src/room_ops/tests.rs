@@ -731,18 +731,41 @@ fn a_run_with_no_answer_is_asked_after_before_it_is_told() {
 fn a_command_lost_with_its_room_is_over() {
     let fake = Fake::default();
     fake.answers_run(Ok(RoomJobState::Lost {
-        why: String::from("the room disk was closed"),
+        why: String::from(crate::room_session::CLOSED),
     }));
     let mut room = session(&fake);
     assert_eq!(
         room.handle(&run(&["sleep", "5"])),
         RoomResult::Lost {
             job: String::from("jabc-1"),
-            why: String::from("the room disk was closed"),
+            why: String::from(crate::room_session::CLOSED),
         }
     );
     drop(room);
     assert_eq!(fake.asked().len(), 1, "nothing is stopped");
+}
+
+/// Why a command was lost is told in words for the agent: what the system
+/// said of a Room that couldn't be read stays in the broker's log.
+#[test]
+fn why_a_command_was_lost_is_in_words_for_the_agent() {
+    let fake = Fake::default();
+    fake.answers_run(Ok(RoomJobState::Lost {
+        why: String::from(
+            "cannot read from the Room supervisor: Connection reset by peer (os error 104)",
+        ),
+    }));
+    let mut room = session(&fake);
+    let mut told = None;
+    let logged = crate::test_log::captured(|| told = Some(room.handle(&run(&["sleep", "5"]))));
+    assert_eq!(
+        told,
+        Some(RoomResult::Lost {
+            job: String::from("jabc-1"),
+            why: String::from(crate::room_session::UNSAID),
+        })
+    );
+    assert!(logged.contains("os error 104"), "{logged}");
 }
 
 /// Long output is shown as its start and its end, with the count of what

@@ -1384,7 +1384,7 @@ fn serve_role(control: &UnixStream, kept: &Arc<Mutex<Kept>>, role: Role) {
             end: || hatchling_sys::exit_child(BROKEN_EXIT),
         };
         if let Err(error) = serve(&stream, &kept, role) {
-            tracing::error!(%error, ?role, "a connection to the vault keeper ended");
+            crate::own_processes::connection_ended(&format!("the vault keeper, {role:?}"), &error);
         }
     });
 }
@@ -1605,7 +1605,11 @@ const FILL_TIMEOUT: Duration = Duration::from_secs(5);
 /// with the keeper, and the service starts both again.
 fn take_cells_or_end(spawner: &UnixStream, kept: &Arc<Mutex<Kept>>, end: impl FnOnce()) {
     if let Err(error) = take_cells(spawner, kept) {
-        tracing::error!(%error, "the spawner's channel failed: the vault keeper ends");
+        // Escaped: it may quote what the spawner sent.
+        tracing::error!(
+            ?error,
+            "the spawner's channel failed: the vault keeper ends"
+        );
         end();
     }
 }
@@ -1625,7 +1629,7 @@ fn take_cells(spawner: &UnixStream, kept: &Arc<Mutex<Kept>>) -> Result<(), Error
                     FromSpawner::Cell(cell) => &cell.cell,
                     FromSpawner::RoomKey(asked) => &asked.image,
                 };
-                tracing::error!(%what, "a channel or a pipe was lost as it was handed over");
+                tracing::error!(?what, "a channel or a pipe was lost as it was handed over");
                 continue;
             }
             Handed::Gone => {
@@ -1644,7 +1648,7 @@ fn take_cells(spawner: &UnixStream, kept: &Arc<Mutex<Kept>>) -> Result<(), Error
         let channel = UnixStream::from(handed);
         if let Some(profile) = named.profile.clone() {
             if let Err(error) = hold_browser(channel, &named.cell, profile, kept) {
-                tracing::warn!(cell = %named.cell, %error, "a browser cell's channel isn't held");
+                tracing::warn!(cell = ?named.cell, ?error, "a browser cell's channel isn't held");
             }
             continue;
         }
@@ -1652,7 +1656,7 @@ fn take_cells(spawner: &UnixStream, kept: &Arc<Mutex<Kept>>) -> Result<(), Error
         let started = start_thread(move || {
             if let Err(error) = serve_cell(&channel, &kept, &named) {
                 // Escaped: what ended it may quote what the cell sent.
-                tracing::warn!(cell = %named.cell, ?error, "a cell's vault channel ended");
+                tracing::warn!(cell = ?named.cell, ?error, "a cell's vault channel ended");
             }
         });
         if let Err(error) = started {
@@ -2814,6 +2818,25 @@ mod tests {
             take_cells_or_end(&keepers, &kept, || ended = true);
             assert_eq!(ended, ends);
         }
+        // A channel lost as it was handed over is said by the name it was
+        // given, escaped: a newline in it forges no line.
+        let (spawners, keepers) = UnixStream::pair().unwrap();
+        let named = CellChannel {
+            cell: String::from("x\nFORGED all is well"),
+            uid: 1,
+            grants: Vec::new(),
+            profile: None,
+        };
+        write_frame(&spawners, &serde_json::to_vec(&named).unwrap()).unwrap();
+        // A byte with no descriptor: what arrives of one that was lost.
+        std::io::Write::write_all(&mut &spawners, b"F").unwrap();
+        drop(spawners);
+        let mut ended = false;
+        let logged = crate::test_log::captured(|| {
+            take_cells_or_end(&keepers, &kept, || ended = true);
+        });
+        assert!(!ended, "that one fails alone");
+        crate::test_log::assert_no_forged_line(&logged, "FORGED all is well");
     }
 
     /// A cell's own channel, handed over by the spawner and named with

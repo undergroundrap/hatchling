@@ -2038,7 +2038,7 @@ fn serve_with(
         let (program, policy) = &**held;
         let served = serve_connection(&stream, program, policy, keeper.as_ref(), sessions);
         if let Err(error) = served {
-            tracing::warn!(%error, "a connection from the broker ended");
+            crate::own_processes::connection_ended("the spawner", &error);
         }
     });
     // The broker has gone, however it went: the Room ends, no other
