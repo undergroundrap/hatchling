@@ -1895,6 +1895,14 @@ impl Spoiled {
     }
 }
 
+/// Puts a directory where the record of `id` is, so reading it fails.
+#[cfg(test)]
+pub(crate) fn block_record(root: &Path, id: &str) {
+    let path = root.join(entry_name(id));
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(path).unwrap();
+}
+
 /// Spoils the record of `id` in the store at `root`.
 #[cfg(test)]
 pub(crate) fn spoil_record(root: &Path, id: &str) -> Spoiled {

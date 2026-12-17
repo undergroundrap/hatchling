@@ -13,6 +13,11 @@ use crate::api_stream::Bus;
 /// 2026-12-17T13:30:00Z.
 const T0: i64 = 1_797_514_200;
 
+/// How long until they are told again, in seconds, written out: a wrong
+/// constant fails here.
+const WEEK: i64 = 604_800;
+const DAY: i64 = 86_400;
+
 const ONE: &str = "One thing you scheduled is on hold: it won't run until you look. Open the Schedule tab: Needs you says why, and you can run it again or mark it resolved.";
 
 fn at(second: i64) -> Timestamp {
@@ -96,9 +101,9 @@ fn a_held_schedule_is_told_of_at_the_first_look_and_each_week() {
     assert_eq!(look(&mut notice, T0), 1);
     assert_eq!(told(&bus), [ONE], "in Hatchling's words, never the task's");
     assert_eq!(look(&mut notice, T0 + 60), 1);
-    assert_eq!(look(&mut notice, T0 + AGAIN_SECS - 1), 1);
-    assert_eq!(look(&mut notice, T0 + AGAIN_SECS), 2);
-    assert_eq!(look(&mut notice, T0 + AGAIN_SECS + 60), 2);
+    assert_eq!(look(&mut notice, T0 + WEEK - 1), 1);
+    assert_eq!(look(&mut notice, T0 + WEEK), 2);
+    assert_eq!(look(&mut notice, T0 + WEEK + 60), 2);
     assert_eq!(look(&mut notice, T0), 3, "the clock was set back");
     let mut next = HeldNotice::default();
     assert_eq!(look(&mut next, T0 + 120), 4, "a broker started since");
@@ -108,7 +113,7 @@ fn a_held_schedule_is_told_of_at_the_first_look_and_each_week() {
             .mark_resolved("sch-a")
             .unwrap()
     );
-    assert_eq!(look(&mut next, T0 + 2 * AGAIN_SECS), 4);
+    assert_eq!(look(&mut next, T0 + 2 * WEEK), 4);
     assert_eq!(
         kept_in(&config.scheduler.owner_dir()).unwrap(),
         Count::default()
@@ -172,7 +177,7 @@ fn one_held_while_the_broker_runs_is_told_of_unless_it_was() {
     let two = words(2);
     assert_eq!(told(&bus), [two.unwrap()]);
     assert!(told(&bus).concat().starts_with("2 things you scheduled"));
-    notice.look(&config, &key, true, at(T0 + 120 + AGAIN_SECS));
+    notice.look(&config, &key, true, at(T0 + 120 + WEEK));
     assert_eq!(told(&bus).len(), 2);
 }
 
@@ -209,12 +214,12 @@ fn a_record_that_cannot_be_read_is_told_of() {
     notice.look(&config, &key, true, at(T0 + 120));
     notice.look(&config, &key, true, at(T0 + 180));
     assert_eq!(told(&bus), [STUCK]);
-    notice.look(&config, &key, true, at(T0 + 119 + STUCK_AGAIN_SECS));
+    notice.look(&config, &key, true, at(T0 + 119 + DAY));
     assert_eq!(told(&bus).len(), 1);
-    notice.look(&config, &key, true, at(T0 + 120 + STUCK_AGAIN_SECS));
+    notice.look(&config, &key, true, at(T0 + 120 + DAY));
     assert_eq!(told(&bus), [STUCK, STUCK]);
     whole.put_back();
-    let after = T0 + 180 + STUCK_AGAIN_SECS;
+    let after = T0 + 180 + DAY;
     notice.look(&config, &key, true, at(after));
     notice.look(&config, &key, true, at(after + 60));
     assert_eq!(told(&bus), [STUCK, STUCK, RUNS_AGAIN, ONE]);
@@ -257,13 +262,7 @@ fn schedules_that_cannot_fire_are_told_of() {
     looks(&mut notice, &config, &other, true, T0 + 3000);
     notice.look(&config, &key, true, at(T0 + 3600));
     assert_eq!(told(&bus), [STUCK, RUNS_AGAIN], "once a day");
-    looks(
-        &mut notice,
-        &config,
-        &other,
-        true,
-        T0 + 3600 + STUCK_AGAIN_SECS,
-    );
+    looks(&mut notice, &config, &other, true, T0 + 3600 + DAY);
     assert_eq!(told(&bus), [STUCK, RUNS_AGAIN, STUCK]);
     assert_eq!(
         crate::run_launcher::hold_in_flight(&config, &other),
@@ -337,4 +336,70 @@ fn a_count_that_does_not_read_is_unknown() {
         std::fs::write(dir.join(HELD_FILE), spoiled).unwrap();
         assert!(kept_in(&dir).is_err(), "{spoiled}");
     }
+}
+
+/// What was left in flight is held once, at start: after that, a fire in
+/// flight is this broker's own. One that can't be held leaves it to do, and
+/// no schedule fires until then, nor while a claim isn't saved.
+#[test]
+fn only_what_an_earlier_broker_left_is_held() {
+    use crate::run_launcher::{can_fire, left_held};
+    use hatchling_scheduler::OccurrenceState;
+    let config = config("left");
+    let key = MasterKey::generate().unwrap();
+    cut_short(&config, &key, &["sch-a"]);
+    put(&config, &key, "sch-a", OccurrenceState::Running);
+    let store = SealedScheduleStore::new(&config.scheduler.root, &key);
+    let other = MasterKey::generate().unwrap();
+    assert!(!left_held(false, &config, &other), "to be tried again");
+    assert!(left_held(true, &config, &key));
+    assert!(store.waiting().unwrap().held.is_empty(), "its own run");
+    assert!(left_held(false, &config, &key));
+    assert_eq!(store.waiting().unwrap().held.len(), 1);
+
+    assert!(can_fire(true, false));
+    assert!(!can_fire(false, false));
+    assert!(!can_fire(true, true));
+}
+
+/// One held while no app is attached is told of once one is, and one
+/// resolved and held again is told of again, not a week on.
+#[test]
+fn one_held_is_told_of_once_there_is_an_app_and_each_time() {
+    let config = config("again");
+    let key = MasterKey::generate().unwrap();
+    let mut notice = HeldNotice::default();
+    notice.look(&config, &key, true, at(T0));
+    cut_short(&config, &key, &["sch-a"]);
+    notice.look(&config, &key, true, at(T0 + 60));
+    let bus = Arc::new(Bus::starting_at(1));
+    crate::app_stream::stream(&config).attach(Arc::clone(&bus));
+    notice.look(&config, &key, true, at(T0 + 120));
+    notice.look(&config, &key, true, at(T0 + 120));
+    assert_eq!(told(&bus), [ONE], "once, the same second too");
+    let store = SealedScheduleStore::new(&config.scheduler.root, &key);
+    assert!(store.mark_resolved("sch-a").unwrap());
+    notice.look(&config, &key, true, at(T0 + 180));
+    put(
+        &config,
+        &key,
+        "sch-a",
+        hatchling_scheduler::OccurrenceState::Unknown { started: true },
+    );
+    notice.look(&config, &key, true, at(T0 + 240));
+    assert_eq!(told(&bus), [ONE, ONE]);
+}
+
+/// A record that can't be read for a reason that may be every record's is
+/// no count of damaged ones.
+#[test]
+fn a_backend_failure_is_not_one_damaged_record() {
+    let config = config("backend");
+    let key = MasterKey::generate().unwrap();
+    cut_short(&config, &key, &["sch-a"]);
+    let store = SealedScheduleStore::new(&config.scheduler.root, &key);
+    let _ = crate::schedule_ops::spoil_record(&config.scheduler.root, "sch-a");
+    assert_eq!(store.waiting().unwrap().damaged, 1);
+    crate::schedule_ops::block_record(&config.scheduler.root, "sch-a");
+    assert!(store.waiting().is_err());
 }

@@ -1676,7 +1676,7 @@ pub fn dispatch_forever<'scope, 'env>(
     // retries it, and none is run again on its own (WO-025). A hold that
     // fails is tried again before each tick, and none runs until it's done:
     // a fire left claimed or running would be skipped, saying nothing.
-    let mut settled = hold_in_flight(config, key).is_some();
+    let mut settled = left_held(false, config, key);
     // Hatchling's own background loops (WO-054), after the owner's
     // schedules on each tick: the memory loop (WO-058). The clock also
     // records the broker's uptime.
@@ -1688,7 +1688,7 @@ pub fn dispatch_forever<'scope, 'env>(
         // Past the owner's away setting, Hatchling pauses itself, once,
         // before the tick reads the pause (WO-070).
         crate::away::check(&config.scheduler, key, Timestamp::now());
-        settled = settled || hold_in_flight(config, key).is_some();
+        settled = left_held(settled, config, key);
         let ticked = settled.then(|| {
             dispatch_once(
                 &mut dispatcher,
@@ -1709,8 +1709,12 @@ pub fn dispatch_forever<'scope, 'env>(
             Err(error) => tracing::error!(%error, "scheduler tick failed"),
         }
         // Paused or not, the owner hears of what waits for them (#1281).
-        let able = settled && !dispatcher.unsettled();
-        held.look(config, key, able, Timestamp::now());
+        held.look(
+            config,
+            key,
+            can_fire(settled, dispatcher.unsettled()),
+            Timestamp::now(),
+        );
         match crate::background_ops::tick_once(
             &mut background,
             &config.scheduler,
@@ -1723,6 +1727,19 @@ pub fn dispatch_forever<'scope, 'env>(
             Err(error) => tracing::error!(%error, "background tick failed"),
         }
     }
+}
+
+/// Whether what an earlier broker left in flight is held: once it is,
+/// `settled`, it isn't looked for again, as what's in flight then is this
+/// broker's own.
+pub(crate) fn left_held(settled: bool, config: &Config, key: &dyn OpensStores) -> bool {
+    settled || hold_in_flight(config, key).is_some()
+}
+
+/// Whether a schedule that's due could fire: not before what was left in
+/// flight is held, nor while a claim's write is unsettled.
+pub(crate) const fn can_fire(settled: bool, unsettled: bool) -> bool {
+    settled && !unsettled
 }
 
 /// Marks the fires an earlier broker left in flight as of unknown outcome,
