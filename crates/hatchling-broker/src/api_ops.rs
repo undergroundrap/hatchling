@@ -19,6 +19,9 @@
 //! - **A caller with no grants** is refused every action, whatever the
 //!   owner holds: "the owner's whole set" is no bar when the owner holds
 //!   none, and a caller with nothing must not pass it.
+//! - **The event stream** follows the same rule ([`Shown`]): the chat,
+//!   the approvals and the rest are sent to a caller holding the owner's
+//!   whole set, and the activity feed to any.
 //! - **Schedules the API makes are the owner's** ([`Creator::Owner`]): a
 //!   cell can neither see nor cancel them.
 //!
@@ -252,6 +255,18 @@ impl<'a> Ops<'a> {
     #[must_use]
     pub fn owner_grants(&self) -> BTreeSet<ScheduleGrant> {
         held_grants(self.config)
+    }
+
+    /// Which of the stream's events `caller` is sent: every one for a
+    /// caller holding all the owner does, the activity for any other, one
+    /// with no grants among them whatever the owner holds.
+    #[must_use]
+    pub fn shown(&self, caller: &Caller) -> Shown {
+        if !caller.grants().is_empty() && caller.holds(&self.owner_grants()) {
+            Shown::Everything
+        } else {
+            Shown::Activity
+        }
     }
 
     /// A schedule op from `caller`: a list shows what their own grants
@@ -1107,8 +1122,8 @@ impl Ops<'_> {
     }
 
     /// Starts a new conversation on the local channel (WO-026): the next
-    /// run is given nothing said before it. Every app is told, in
-    /// Hatchling's words, where the new one starts. When the owner
+    /// run is given nothing said before it. Every app of the owner's is
+    /// told, in Hatchling's words, where the new one starts. When the owner
     /// started it for `idea`, one on their Ideas page that they started,
     /// the conversation is kept as that idea's; for any other id it is a
     /// new conversation like any.
@@ -1196,6 +1211,27 @@ impl Ops<'_> {
 /// What the app shows where a new conversation starts.
 pub const NEW_CONVERSATION: &str =
     "New conversation. The agent isn't given anything said before this.";
+
+/// Which of the stream's events a caller is sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shown {
+    /// Each one: the owner's, as each action on what they say is.
+    Everything,
+    /// The activity feed alone. A kind of event added later is the owner's
+    /// until it's named here.
+    Activity,
+}
+
+impl Shown {
+    /// Whether an event saying `body` is sent.
+    #[must_use]
+    pub const fn sends(self, body: &UiEventBody) -> bool {
+        match self {
+            Self::Everything => true,
+            Self::Activity => matches!(body, UiEventBody::Activity { .. }),
+        }
+    }
+}
 
 /// What `grants` let a caller do with schedules: delivering to the Feed
 /// and Ideas pages too, when the caller is the owner, whose pages they are.
@@ -2378,6 +2414,7 @@ mod tests {
                 "{action:?}"
             );
         }
+        assert_eq!(ops.shown(&caller(&[])), Shown::Activity);
     }
 
     #[test]
