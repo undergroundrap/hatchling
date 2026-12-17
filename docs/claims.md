@@ -32,11 +32,11 @@ The commands are for Linux. On Windows, run one that starts with `sudo` as `wsl 
 
 ## A restart doesn't lose what was done, or do it again
 
-**Check it:** send a message that takes a few steps, and restart the service while the agent works on it: `sudo systemctl restart hatchling`. Unlock the vault if it asks. The chat shows that the answer was cut off, what the run had already done, and how many commands it lost. Nothing starts again until you ask.
+**Check it:** send a message that takes a few steps, and restart the service while the agent works on it: `sudo systemctl restart hatchling`. Unlock the vault if it asks. The chat shows that the answer was cut off and how many commands it lost. Ask, and the agent is told what that run had done. Nothing starts again until you ask.
 
-**Behind it:** the Broker writes down each thing a run does outside itself as it happens, sealed. A schedule whose run was cut off waits for you, rather than running again.
+**Behind it:** the Broker writes down each thing a run does outside itself as it happens, sealed. A schedule whose run was cut off waits for you, rather than running again. It was tried [on a real install](evidence/restarts-with-a-room-job.md): the three programs the Broker needs killed in turn, then the service restarted, each with a command running.
 
-**Not covered:** a command that was still running is lost, and you're told so. If the disk is full as a run ends, its answer can be lost in a restart ([#1265](https://github.com/undergroundrap/hatchling/issues/1265)). It's tested by killing each program, not by cutting the power.
+**Not covered:** a command that was still running is lost, and you're told so. If the disk is full as a run ends, its answer can be lost in a restart ([#1265](https://github.com/undergroundrap/hatchling/issues/1265)). It hasn't been tried by cutting the power.
 
 ## Pause holds everything that runs without you
 
