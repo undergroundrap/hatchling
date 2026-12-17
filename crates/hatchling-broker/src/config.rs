@@ -3245,26 +3245,44 @@ mod tests {
                 Ok(_) | Err(_) => None,
             }
         };
-        for raw in ["store:app-token", "remove:x", "fetch:x", "nonsense", " , "] {
+        // Each case is named in words: a setting's value, or the reason
+        // quoting it, is never printed.
+        for (case, raw) in [
+            ("a store", "store:app-token"),
+            ("a remove", "remove:x"),
+            ("a fetch", "fetch:x"),
+            ("nonsense", "nonsense"),
+            ("commas alone", " , "),
+        ] {
             let (key, reason) = refused("HATCHLING_VAULT_GRANTS", raw).unwrap();
-            assert_eq!(key, "HATCHLING_VAULT_GRANTS", "{raw}");
+            assert_eq!(key, "HATCHLING_VAULT_GRANTS", "{case}");
             for said in ["unset this", "secret add", "HATCHLING_EGRESS_GRANTS"] {
-                assert!(reason.contains(said), "{raw}: {reason}");
+                assert!(reason.contains(said), "{case}: it doesn't say {said:?}");
             }
         }
-        for raw in ["vault:store:x", "memory:user:recall, vault:remove:x"] {
-            let (key, reason) = refused("HATCHLING_API_GRANTS", raw).unwrap();
-            assert_eq!(key, "HATCHLING_API_GRANTS", "{raw}");
-            assert!(reason.contains("retired"), "{raw}: {reason}");
-            assert!(reason.contains("remove it from here"), "{raw}: {reason}");
-        }
-        for (key, raw) in [
-            ("HATCHLING_VAULT_GRANTS", ""),
-            ("HATCHLING_VAULT_GRANTS", "  "),
-            ("HATCHLING_API_GRANTS", ""),
-            ("HATCHLING_API_GRANTS", "egress:vault:443"),
+        for (case, raw) in [
+            ("a vault label", "vault:store:x"),
+            ("one after another", "memory:user:recall, vault:remove:x"),
         ] {
-            assert_eq!(refused(key, raw), None, "{key}={raw:?}");
+            let (key, reason) = refused("HATCHLING_API_GRANTS", raw).unwrap();
+            assert_eq!(key, "HATCHLING_API_GRANTS", "{case}");
+            assert!(reason.contains("retired"), "{case}: not called retired");
+            assert!(
+                reason.contains("remove it from here"),
+                "{case}: not told to remove it"
+            );
+        }
+        for (case, key, raw) in [
+            ("vault grants empty", "HATCHLING_VAULT_GRANTS", ""),
+            ("vault grants blank", "HATCHLING_VAULT_GRANTS", "  "),
+            ("API grants empty", "HATCHLING_API_GRANTS", ""),
+            (
+                "a host named vault",
+                "HATCHLING_API_GRANTS",
+                "egress:vault:443",
+            ),
+        ] {
+            assert_eq!(refused(key, raw), None, "{case}");
         }
     }
 
