@@ -337,6 +337,9 @@ pub fn report(command: &Command, outcome: ScheduleResult) -> Result<Vec<String>,
                     ScheduleSpec::Cron { tz, .. } | ScheduleSpec::Once { tz, .. } => tz,
                 };
                 let next = match schedule.held {
+                    Some(held) if held.stopped && !held.started => {
+                        String::from("held: a run that asked for this was stopped")
+                    }
                     Some(held) if held.stopped => String::from(
                         "held: Hatchling stopped a run that tried to send a saved secret",
                     ),
@@ -655,6 +658,15 @@ mod tests {
                 .first()
                 .is_some_and(|line| line.contains("held:") && line.contains("isn't shown")),
             "{hidden:?}"
+        );
+        let mut asked = held_for(None, Some(true));
+        asked.held.as_mut().unwrap().started = false;
+        let asked = report(&Command::List, listed(vec![asked])).unwrap();
+        assert!(
+            asked
+                .first()
+                .is_some_and(|line| line.contains("held: a run that asked for this was stopped")),
+            "{asked:?}"
         );
         let stopped = report(&Command::List, listed(vec![held_for(None, Some(true))])).unwrap();
         assert!(

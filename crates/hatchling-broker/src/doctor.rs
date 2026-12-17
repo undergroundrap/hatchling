@@ -69,6 +69,14 @@ enum Finding {
     },
     /// Not checked, and why.
     Unchecked(String),
+    /// Something of the owner's that waits for them. Hatchling works, so it's
+    /// no problem: one would stop an update, which runs doctor first.
+    Waits {
+        /// What waits.
+        what: String,
+        /// What to do about it.
+        fix: String,
+    },
     /// Worth knowing, and not a problem: Hatchling works without it.
     Note {
         /// What there is to know.
@@ -172,6 +180,7 @@ pub fn doctor_main(args: &[String]) -> ExitCode {
         ),
         ("output gate", output_gate_said(&lookup)),
         ("decisions", decisions_said(&lookup)),
+        ("schedules", check_held(&lookup)),
         ("room disk", check_room_disk(&lookup)),
         (
             "the Room",
@@ -925,6 +934,47 @@ fn decisions_said(lookup: &dyn Fn(&str) -> Option<String>) -> Finding {
     }
 }
 
+/// Whether schedules are held for the owner, as the broker last kept it.
+fn check_held(lookup: &dyn Fn(&str) -> Option<String>) -> Finding {
+    let Some(root) =
+        lookup(env::HATCHLING_SCHEDULER_DIR.name).filter(|root| !root.trim().is_empty())
+    else {
+        return Finding::Fine(String::from("scheduling is off"));
+    };
+    held_said(crate::held_notice::kept_in(&crate::config::owner_dir_of(
+        Path::new(&root),
+    )))
+}
+
+/// What doctor says of `waiting`, how much does, or why that isn't known.
+fn held_said(waiting: std::io::Result<crate::held_notice::Count>) -> Finding {
+    match waiting {
+        Ok(count) if count.stuck => Finding::Waits {
+            what: String::from(
+                "none of your schedules runs: Hatchling can't read them, or can't save to them",
+            ),
+            fix: String::from(
+                "The service's log says why (journalctl -u hatchling). A full or read-only disk: make room, or mount it to write. A damaged record: restore a backup from before it, if you have one, which replaces everything since (docs/backup-and-reset.md)",
+            ),
+        },
+        Ok(crate::held_notice::Count { held: 0, .. }) => {
+            Finding::Fine(String::from("none is on hold"))
+        }
+        Ok(count) => Finding::Waits {
+            what: format!("{} on hold: not running until you look", count.held),
+            fix: String::from(
+                "Open the Schedule tab in the app: Needs you says why, and you can run each again or mark it resolved. `hatchling-broker schedule list`, run as yourself, names them",
+            ),
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Finding::Unchecked(String::from(
+                "not known: the broker says a minute after it starts. If it started before that, a full disk is the usual reason, and its log says (journalctl -u hatchling)",
+            ))
+        }
+        Err(error) => Finding::Unchecked(format!("whether any is on hold doesn't read: {error}")),
+    }
+}
+
 /// How the vault opens, and whether that needs the owner after a restart:
 /// its key file does it by itself; a code or a security key needs them
 /// (`sudo hatchling-broker unlock`). A vault waiting for that now is the
@@ -970,6 +1020,7 @@ fn check_vault(lookup: &dyn Fn(&str) -> Option<String>, machine: &Machine) -> Fi
         other @ (Finding::Fine(_)
         | Finding::Problem { .. }
         | Finding::Unchecked(_)
+        | Finding::Waits { .. }
         | Finding::Note { .. }) => other,
     }
 }
@@ -2038,6 +2089,7 @@ fn report(source: &str, checks: &[(&str, Finding)]) -> ExitCode {
 fn rendered(source: &str, checks: &[(&str, Finding)]) -> (String, usize) {
     let mut text = format!("Hatchling doctor, with the settings in {source}:\n\n");
     let mut problems = 0usize;
+    let mut waits = false;
     for (name, finding) in checks {
         let _ = match finding {
             Finding::Fine(seen) => writeln!(text, "  ok       {name:<14} {seen}"),
@@ -2049,6 +2101,14 @@ fn rendered(source: &str, checks: &[(&str, Finding)]) -> (String, usize) {
                     ""
                 )
             }
+            Finding::Waits { what, fix } => {
+                waits = true;
+                writeln!(
+                    text,
+                    "  WAITING  {name:<14} {what}\n{:26}for you: {fix}",
+                    ""
+                )
+            }
             Finding::Problem { what, fix } => {
                 problems = problems.saturating_add(1);
                 writeln!(text, "  PROBLEM  {name:<14} {what}\n{:26}fix: {fix}", "")
@@ -2056,6 +2116,10 @@ fn rendered(source: &str, checks: &[(&str, Finding)]) -> (String, usize) {
         };
     }
     let _ = match problems {
+        0 if waits => writeln!(
+            text,
+            "\nNothing found wrong, and something above waits for you."
+        ),
         0 => writeln!(text, "\nNothing found wrong."),
         1 => writeln!(text, "\n1 problem to fix."),
         many => writeln!(text, "\n{many} problems to fix."),
@@ -2305,6 +2369,7 @@ mod tests {
         match finding {
             Finding::Fine(what) => ("fine", what.clone()),
             Finding::Note { what, fix } => ("note", format!("{what} | {fix}")),
+            Finding::Waits { what, fix } => ("waits", format!("{what} | {fix}")),
             Finding::Problem { what, fix } => ("problem", format!("{what} | {fix}")),
             Finding::Unchecked(why) => ("unchecked", why.clone()),
         }
@@ -2489,6 +2554,54 @@ mod tests {
             "{words}"
         );
         assert_eq!(with(Some("perhaps")).0, "unchecked");
+    }
+
+    /// What waits: schedules held, and whether none can fire.
+    const fn count(held: usize, stuck: bool) -> crate::held_notice::Count {
+        crate::held_notice::Count { held, stuck }
+    }
+
+    /// Doctor reads the count the broker keeps, where the broker keeps it.
+    #[test]
+    fn held_schedules_wait_for_the_owner_and_an_unknown_count_is_said() {
+        assert_eq!(
+            held_said(Ok(count(0, false))),
+            Finding::Fine(String::from("none is on hold"))
+        );
+        // Told, and no problem: one would stop an update.
+        let dir = scratch("held-kept");
+        let mut scheduler = crate::config::SchedulerConfig::disabled();
+        scheduler.root = dir.join("schedules");
+        crate::held_notice::keep(&scheduler.owner_dir(), count(2, false)).unwrap();
+        let root = scheduler.root.display().to_string();
+        let held = check_held(&|_| Some(root.clone()));
+        let (text, problems) = rendered("here", &[("schedules", held)]);
+        assert_eq!(problems, 0);
+        let line = "  WAITING  schedules      2 on hold: not running until you look\n";
+        assert!(text.contains(line), "{text}");
+        assert!(text.contains("for you: Open the Schedule tab"), "{text}");
+        let end = "\nNothing found wrong, and something above waits for you.\n";
+        assert!(text.ends_with(end), "{text}");
+        let Finding::Waits { what, .. } = held_said(Ok(count(2, true))) else {
+            unreachable!("stuck, none fires");
+        };
+        assert_eq!(
+            what,
+            "none of your schedules runs: Hatchling can't read them, or can't save to them"
+        );
+        for (kind, said) in [
+            (std::io::ErrorKind::NotFound, "a minute after it starts"),
+            (std::io::ErrorKind::InvalidData, "doesn't read"),
+        ] {
+            let Finding::Unchecked(why) = held_said(Err(kind.into())) else {
+                unreachable!("not known");
+            };
+            assert!(why.contains(said), "{why}");
+        }
+        assert_eq!(
+            check_held(&|_| None),
+            Finding::Fine(String::from("scheduling is off"))
+        );
     }
 
     /// Decisions aren't kept where the scheduler is off, and doctor says
@@ -2755,13 +2868,19 @@ mod tests {
         };
         let fine = |finding: Finding| match finding {
             Finding::Fine(said) => said,
-            other @ (Finding::Problem { .. } | Finding::Unchecked(_) | Finding::Note { .. }) => {
+            other @ (Finding::Problem { .. }
+            | Finding::Unchecked(_)
+            | Finding::Waits { .. }
+            | Finding::Note { .. }) => {
                 format!("not fine: {other:?}")
             }
         };
         let fix = |finding: Finding| match finding {
             Finding::Problem { what, fix } => format!("{what} | {fix}"),
-            other @ (Finding::Fine(_) | Finding::Unchecked(_) | Finding::Note { .. }) => {
+            other @ (Finding::Fine(_)
+            | Finding::Unchecked(_)
+            | Finding::Waits { .. }
+            | Finding::Note { .. }) => {
                 format!("not a problem: {other:?}")
             }
         };
@@ -2965,7 +3084,10 @@ mod tests {
     fn problem(found: Finding) -> (String, String) {
         match found {
             Finding::Problem { what, fix } => (what, fix),
-            other @ (Finding::Fine(_) | Finding::Unchecked(_) | Finding::Note { .. }) => {
+            other @ (Finding::Fine(_)
+            | Finding::Unchecked(_)
+            | Finding::Waits { .. }
+            | Finding::Note { .. }) => {
                 assert_eq!(other, Finding::problem("", ""), "not a problem");
                 (String::new(), String::new())
             }
@@ -3026,7 +3148,9 @@ mod tests {
     /// What a note says, `what | fix`; anything else, that it isn't one.
     fn note_said(facts: &RoomFacts) -> String {
         match room_said(facts) {
-            Finding::Note { what, fix } => format!("{what} | {fix}"),
+            Finding::Note { what, fix } | Finding::Waits { what, fix } => {
+                format!("{what} | {fix}")
+            }
             other @ (Finding::Fine(_) | Finding::Unchecked(_) | Finding::Problem { .. }) => {
                 format!("not a note: {other:?}")
             }
@@ -3437,7 +3561,9 @@ mod tests {
                 assert!(!what.is_empty() && !fix.is_empty());
             }
             Finding::Unchecked(why) => assert_eq!(why, "", "cells are always checked"),
-            Finding::Note { what, .. } => assert_eq!(what, "", "cells are never a note"),
+            Finding::Note { what, .. } | Finding::Waits { what, .. } => {
+                assert_eq!(what, "", "cells are never a note");
+            }
         }
         // Its staging directory, randomly named, is gone.
         let left: Vec<_> = std::fs::read_dir(&temp)

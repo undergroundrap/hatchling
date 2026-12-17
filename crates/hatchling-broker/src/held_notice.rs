@@ -1,0 +1,246 @@
+//! Tells the owner of scheduled work that waits for them (#1281).
+//!
+//! A schedule whose last fire is of unknown outcome, or that a stopped run
+//! left held, doesn't fire until the owner looks. The app's Schedule tab
+//! shows it, but an owner who doesn't open it would only notice what
+//! stopped coming. So the broker says it in the chat, in its own words: at
+//! its first look after it starts, when one more is held, and each week
+//! while any is. It names no task, which an agent may have written. A run
+//! stopped for a secret is told of as it happens, so that hold waits for
+//! the week.
+//!
+//! When the schedules can't be read or written, as on a full disk or with
+//! one damaged record, none fires. A few looks in a row find that before
+//! it's told of, as one may be a passing error, and it's told of at most
+//! once a day. So is its end, as the last word in the chat would otherwise
+//! be that nothing runs.
+//!
+//! What waits is counted beside the owner's settings, where doctor, which
+//! can't open the sealed store, reads it.
+
+use std::collections::BTreeSet;
+use std::fs::{DirBuilder, OpenOptions};
+use std::io::{Read as _, Write as _};
+use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
+use std::path::Path;
+
+use hatchling_core::ui::{ChatAuthor, ChatMessage, UiEventBody};
+use hatchling_scheduler::Timestamp;
+use hatchling_vault::OpensStores;
+use serde::{Deserialize, Serialize};
+
+use crate::config::Config;
+use crate::schedule_ops::Waiting;
+
+/// The file in the owner directory that says how much waits.
+const HELD_FILE: &str = "held.json";
+
+/// The largest such file read.
+const MAX_FILE_BYTES: u64 = 256;
+
+/// How long after the owner was told they're told again.
+const AGAIN_SECS: i64 = 7 * 24 * 60 * 60;
+
+/// How many looks in a row find that no schedule can fire before the owner
+/// is told: one a minute.
+const STUCK_LOOKS: u8 = 3;
+
+/// How long after the owner was told that none can fire they're told again.
+const STUCK_AGAIN_SECS: i64 = 24 * 60 * 60;
+
+/// What they're told then.
+const STUCK: &str = "Nothing you scheduled is running: Hatchling can't read its schedules, or can't save to them. A full disk is the usual reason. `hatchling-broker doctor`, run as root, says what to do.";
+
+/// What they're told once it's over.
+const RUNS_AGAIN: &str = "What you scheduled can run again.";
+
+/// How much waits for the owner, as it's kept.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Count {
+    /// The schedules held.
+    pub(crate) held: usize,
+    /// Whether the schedules can't be read or written: then none fires.
+    pub(crate) stuck: bool,
+}
+
+/// What the owner was told of scheduled work, by this broker.
+#[derive(Debug, Default)]
+pub(crate) struct HeldNotice {
+    /// When they were last told, or nothing last waited, in Unix seconds.
+    last: Option<i64>,
+    /// The schedules held when they were last told, and since.
+    seen: BTreeSet<String>,
+    /// How many looks in a row found that none can fire.
+    stuck_looks: u8,
+    /// When they were last told of that.
+    stuck_last: Option<i64>,
+    /// Whether they were told of it, and not yet of its end.
+    alarmed: bool,
+    /// The count last kept.
+    kept: Option<Count>,
+}
+
+impl HeldNotice {
+    /// Looks at the owner's schedules at `now`: tells them of what waits
+    /// when it's time to, and keeps how much does. `able` is whether the
+    /// dispatcher could start a fire: not while what an earlier broker left
+    /// in flight isn't held, or a claim isn't saved.
+    pub(crate) fn look(
+        &mut self,
+        config: &Config,
+        key: &dyn OpensStores,
+        able: bool,
+        now: Timestamp,
+    ) {
+        if !config.scheduler.enabled() {
+            return;
+        }
+        let store = crate::SealedScheduleStore::new(&config.scheduler.root, key);
+        let (waiting, read) = match store.waiting() {
+            Ok(waiting) => (waiting, true),
+            Err(error) => {
+                tracing::error!(%error, "held schedules couldn't be looked at");
+                (Waiting::default(), false)
+            }
+        };
+        let count = Count {
+            held: waiting.held.len(),
+            stuck: !able || !read || waiting.damaged > 0,
+        };
+        self.keep(&config.scheduler.owner_dir(), count);
+        let now = now.as_second();
+        if count.stuck {
+            self.tell_stuck(config, now);
+        } else {
+            self.tell_held(config, waiting, now);
+        }
+    }
+
+    /// Tells the owner that no schedule can fire, when it's time to.
+    fn tell_stuck(&mut self, config: &Config, now: i64) {
+        self.stuck_looks = self.stuck_looks.saturating_add(1);
+        if self.stuck_looks >= STUCK_LOOKS
+            && is_time(self.stuck_last, now, STUCK_AGAIN_SECS)
+            && tell(config, STUCK)
+        {
+            self.stuck_last = Some(now);
+            self.alarmed = true;
+        }
+    }
+
+    /// Tells the owner of what's held in `waiting`, when it's time to, and
+    /// that schedules can fire again if they were told none could.
+    fn tell_held(&mut self, config: &Config, waiting: Waiting, now: i64) {
+        self.stuck_looks = 0;
+        if self.alarmed && tell(config, RUNS_AGAIN) {
+            self.alarmed = false;
+        }
+        let more = self.unseen(&waiting);
+        let told = words(waiting.held.len()).is_none_or(|text| {
+            let time = more || is_time(self.last, now, AGAIN_SECS);
+            time && tell(config, &text)
+        });
+        if told {
+            self.last = Some(now);
+        }
+        if told || !more {
+            self.seen = waiting.held.into_iter().map(|(id, _)| id).collect();
+        }
+    }
+
+    /// Keeps `count` in `dir`, unless it's the one there. One that can't be
+    /// kept leaves none: an old one could say nothing waits.
+    fn keep(&mut self, dir: &Path, count: Count) {
+        if self.kept == Some(count) {
+            return;
+        }
+        self.kept = match keep(dir, count) {
+            Ok(()) => Some(count),
+            Err(error) => {
+                tracing::warn!(%error, "how many schedules wait wasn't kept for doctor");
+                let _ = std::fs::remove_file(dir.join(HELD_FILE));
+                None
+            }
+        };
+    }
+
+    /// Whether a schedule is held that the owner doesn't know of.
+    fn unseen(&self, waiting: &Waiting) -> bool {
+        waiting
+            .held
+            .iter()
+            .any(|(id, said)| !said && !self.seen.contains(id))
+    }
+}
+
+/// Whether to tell at `now` what was told at `last`: the first time since
+/// the broker started, `again` seconds on, or after the clock was set back.
+fn is_time(last: Option<i64>, now: i64, again: i64) -> bool {
+    last.is_none_or(|last| now < last || now.saturating_sub(last) >= again)
+}
+
+/// What the owner is told of `held` schedules; nothing of none.
+fn words(held: usize) -> Option<String> {
+    let which = match held {
+        0 => return None,
+        1 => String::from("One thing you scheduled is on hold: it won't run until you look."),
+        held => format!("{held} things you scheduled are on hold: they won't run until you look."),
+    };
+    Some(format!(
+        "{which} Open the Schedule tab: Needs you says why, and you can run it again or mark it resolved."
+    ))
+}
+
+/// Says `text` in the owner's chat, as Hatchling. Whether an app could be
+/// told.
+fn tell(config: &Config, text: &str) -> bool {
+    match crate::approval::random_hex("held-") {
+        Ok(message_id) => {
+            crate::app_stream::stream(config).event(UiEventBody::ChatMessage(ChatMessage {
+                chat_id: String::from(crate::api_ops::LOCAL_CHAT),
+                message_id,
+                author: ChatAuthor::System,
+                run: None,
+                out_of_steps: false,
+                remembered: None,
+                text: text.to_owned(),
+            }))
+        }
+        Err(error) => {
+            tracing::warn!(%error, "the owner couldn't be told of held schedules");
+            false
+        }
+    }
+}
+
+/// Keeps `count` in `dir`, written whole beside and put in place.
+pub(crate) fn keep(dir: &Path, count: Count) -> std::io::Result<()> {
+    DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    let next = dir.join(format!("{HELD_FILE}.next"));
+    OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&next)?
+        .write_all(&serde_json::to_vec(&count)?)?;
+    std::fs::rename(&next, dir.join(HELD_FILE))
+}
+
+/// How much waits, as the broker last kept it in `dir`.
+///
+/// # Errors
+///
+/// Why it isn't known: none is kept ([`std::io::ErrorKind::NotFound`]), or
+/// what's there doesn't read.
+pub(crate) fn kept_in(dir: &Path) -> std::io::Result<Count> {
+    let mut text = Vec::new();
+    std::fs::File::open(dir.join(HELD_FILE))?
+        .take(MAX_FILE_BYTES)
+        .read_to_end(&mut text)?;
+    Ok(serde_json::from_slice(&text)?)
+}
+
+#[cfg(test)]
+mod tests;

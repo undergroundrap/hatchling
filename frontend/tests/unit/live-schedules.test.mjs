@@ -97,6 +97,8 @@ test('a listed schedule is read back in words, its own text only when the owner 
     assert.deepEqual([held.health, held.nextRun, held.recurring], ['errored', 'Held', false]);
     assert.match(held.lastRun, /waits for you/);
     const stopped = jobOf(summary('sch-5', { held: { due: 1, started: true, stopped: true } }));
+    const asked = jobOf(summary('sch-6', { held: { due: 1, started: false, stopped: true } }));
+    assert.equal(asked.lastRun, 'A run that asked for this was stopped: it waits for you');
     assert.deepEqual([stopped.health, stopped.nextRun], ['errored', 'Held']);
     assert.match(stopped.lastRun, /stopped a run that tried to send a saved secret/);
     assert.equal(jobOf(summary('sch-4', { next_due: 0 })).nextRun, 'Not scheduled');

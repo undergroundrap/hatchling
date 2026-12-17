@@ -121,6 +121,11 @@ pub mod held_check;
 pub mod held_keys;
 #[allow(
     clippy::redundant_pub_crate,
+    reason = "the scheduler's loop and doctor reach what is held"
+)]
+mod held_notice;
+#[allow(
+    clippy::redundant_pub_crate,
     reason = "`secret add` and the key prompts share the reader"
 )]
 mod hidden_input;

@@ -420,6 +420,39 @@ impl<'k> SealedScheduleStore<'k> {
             .collect()
     }
 
+    /// What waits for the owner: the schedules held, and how many records
+    /// can't be read. One damaged record stops every schedule, as the store
+    /// doesn't load with it ([`missing`]), but not this.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error`] on a backend failure.
+    pub(crate) fn waiting(&self) -> Result<Waiting, Error> {
+        let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+        let vault = self.vault()?;
+        let index: Vec<String> = read_json(&vault, INDEX)?.unwrap_or_default();
+        let mut waiting = Waiting::default();
+        for id in index {
+            let read = read_json::<Schedule>(&vault, &entry_name(&id))
+                .and_then(|stored| stored.ok_or_else(|| missing(&id)));
+            match read {
+                Ok(stored) => {
+                    let state = stored.ledger.occurrence.map(|fire| fire.state);
+                    if state.as_ref().is_some_and(held_state) {
+                        let said =
+                            matches!(state, Some(OccurrenceState::Stopped { started: true }));
+                        waiting.held.push((id, said));
+                    }
+                }
+                Err(error) if damaged(&error) => {
+                    waiting.damaged = waiting.damaged.saturating_add(1);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(waiting)
+    }
+
     /// The due time of the fire held for the owner on `id`, if it has one:
     /// of unknown outcome, or held for a stopped run.
     fn held_fire(vault: &SealedVault<'_>, id: &str) -> Result<Option<i64>, Error> {
@@ -699,6 +732,16 @@ fn missing(id: &str) -> Error {
     Error::ScheduleStore {
         reason: format!("schedule {id} is in the index but its record is missing"),
     }
+}
+
+/// What waits for the owner in the schedule store.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct Waiting {
+    /// Each schedule held, by its id, and whether the owner was told as it
+    /// happened: its own run stopped for a secret is.
+    pub(crate) held: Vec<(String, bool)>,
+    /// How many records can't be read.
+    pub(crate) damaged: usize,
 }
 
 /// The record of `id`, which the index names, for a hold or a resume. None,
@@ -1838,6 +1881,35 @@ const fn held_state(state: &OccurrenceState) -> bool {
         state,
         OccurrenceState::Unknown { .. } | OccurrenceState::Stopped { .. }
     )
+}
+
+/// A record as it was before [`spoil_record`].
+#[cfg(test)]
+pub(crate) struct Spoiled(std::path::PathBuf, Vec<u8>);
+
+#[cfg(test)]
+impl Spoiled {
+    /// Puts the record back.
+    pub(crate) fn put_back(self) {
+        std::fs::write(self.0, self.1).unwrap();
+    }
+}
+
+/// Puts a directory where the record of `id` is, so reading it fails.
+#[cfg(test)]
+pub(crate) fn block_record(root: &Path, id: &str) {
+    let path = root.join(entry_name(id));
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(path).unwrap();
+}
+
+/// Spoils the record of `id` in the store at `root`.
+#[cfg(test)]
+pub(crate) fn spoil_record(root: &Path, id: &str) -> Spoiled {
+    let path = root.join(entry_name(id));
+    let whole = std::fs::read(&path).unwrap();
+    std::fs::write(&path, "never sealed").unwrap();
+    Spoiled(path, whole)
 }
 
 #[cfg(test)]

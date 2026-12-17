@@ -183,10 +183,18 @@ function heldDetail(held: HeldFire): string {
     if (held.stopped === true)
         return held.started
             ? 'Hatchling stopped a run of this: it tried to send a saved secret. It won’t run again until you look. Run it again, or mark it resolved to let its schedule go on.'
-            : 'A run that asked for this was stopped: it tried to send a saved secret. This waits for you. Run it now, or mark it resolved to skip it.';
+            : 'A run that asked for this was stopped, by you or by Hatchling. This waits for you. Run it now, or mark it resolved to skip it.';
     return held.started
         ? 'A run was cut short when Hatchling stopped: what it did isn’t known. Look, then mark it resolved, or run it again.'
         : 'A run was due when Hatchling stopped, and didn’t start. Run it now, or mark it resolved to skip it.';
+}
+/** The same, on the schedule's card. */
+function heldBriefly(held: HeldFire): string {
+    if (held.stopped !== true)
+        return 'A run was cut short when Hatchling stopped: it waits for you';
+    return held.started
+        ? 'Hatchling stopped a run that tried to send a saved secret: it waits for you'
+        : 'A run that asked for this was stopped: it waits for you';
 }
 /** A listed schedule as the app's card shows it. */
 export function jobOf(summary: ScheduleSummary): ScheduledJob {
@@ -201,7 +209,7 @@ export function jobOf(summary: ScheduleSummary): ScheduledJob {
         event: '',
         goalId: null,
         health: summary.held ? 'errored' : 'ok',
-        lastRun: summary.held ? (summary.held.stopped === true ? 'Hatchling stopped a run that tried to send a saved secret: it waits for you' : 'A run was cut short when Hatchling stopped: it waits for you') : '—',
+        lastRun: summary.held ? heldBriefly(summary.held) : '—',
         nextRun: summary.held ? 'Held' : localTime(summary.next_due),
     };
 }
