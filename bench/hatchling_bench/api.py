@@ -388,7 +388,7 @@ class Api:
             body = self.next_event(min(2.0, max(0.1, deadline - time.monotonic())))
             if body is None:
                 continue
-            if body.get("kind") == "chat_message" and body.get("run"):
+            if body.get("kind") == "chat_message" and body.get("run") and body["run"] not in self.others:
                 run = run or body["run"]
             event = body.get("event", {}) if body.get("kind") == "activity" else {}
             if event.get("event") == "run_summary" and event.get("chat") and event.get("cell_id") not in self.ended \

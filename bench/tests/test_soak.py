@@ -218,6 +218,7 @@ class PretendApi:
         self.welcome = {"type": "welcome", "grants": [{"grant": "egress", "destination": "x"},
                                                       {"grant": "channel-send", "channel": "local"}]}
         self.schedules = {}
+        self.resolves = []
 
     def new_conversation(self):
         self.trial.conversations += 1
@@ -235,6 +236,10 @@ class PretendApi:
             made = f"s{len(self.schedules) + 1}"
             self.schedules[made] = op["when"]
             return {"outcome": {"result": "created", "id": made}}
+        if op["op"] == "resolve":
+            # Held a moment after the service is back, not at once.
+            self.resolves.append(op["id"])
+            return {"outcome": {"result": "resolved" if len(self.resolves) % 2 == 0 else "not_found"}}
         del self.schedules[op["id"]]
         self.trial.cancelled.append(op["id"])
         return {"outcome": {"result": "cancelled"}}
@@ -331,6 +336,8 @@ class Run(unittest.TestCase):
         record = self.soak(trial, rounds=60)
         # 12 operations a round, 2 more every 5th, and the schedule before.
         self.assertEqual((trial.restarts, record["restarted"]), (2, [126, 251]))
+        # The schedule each restart holds is let go on, asked for till it is.
+        self.assertEqual(trial.api.resolves, ["s1"] * 4)
         self.assertIn("restarted 2 times, the last after 251 operations", soak.report(record))
 
     def test_the_every_minute_schedule_is_cancelled_before_the_idle_stretch(self):

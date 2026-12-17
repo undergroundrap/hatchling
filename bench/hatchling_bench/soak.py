@@ -271,6 +271,7 @@ class Owner:
         self.done = collections.Counter()
         self.made = 0
         self.prompt = None
+        self.scheduled = None  # the every-minute schedule's id
 
     @property
     def operations(self):
@@ -351,8 +352,15 @@ class Owner:
         self.done["cancel"] += 1
 
     def restart(self):
+        """A restart, and the owner letting the every-minute schedule go on.
+        Its run is written down as over only at the next minute, so a
+        restart finds it going and holds it for them (WO-025): left so, the
+        rest of the soak would have no scheduled work."""
         self.trial.restart()
         self.done["restart"] += 1
+        if self.scheduled is not None:
+            promises.soon(lambda: self.trial.api.ask({"action": "manage_schedule", "op": {
+                "op": "resolve", "id": self.scheduled}}).get("outcome", {}).get("result") == "resolved")
 
     def round(self, number, rounds):
         """One round of `rounds`: most of it chats, as most of an owner's
@@ -496,11 +504,10 @@ def soak(trial, units, rounds, idle_minutes, say, wait=time.sleep):
     stopped = None
     started = time.monotonic()
     restarted = []
-    scheduled = None
     # Every other schedule is far off, so each run of one is this one's.
     trial.standin.watch = SCHEDULED
     try:
-        scheduled = owner.schedule(EVERY_MINUTE, cancel=False)
+        owner.scheduled = owner.schedule(EVERY_MINUTE, cancel=False)
     except (Broken, ApiError, Ended) as why:
         stopped = f"before the first round: {why}"
     samples = [(owner.operations, take(units, trial.control.state_dir, owner))]
@@ -533,7 +540,7 @@ def soak(trial, units, rounds, idle_minutes, say, wait=time.sleep):
     quiet = {}
     if stopped is None and idle_minutes:
         try:
-            owner.cancel(scheduled)
+            owner.cancel(owner.scheduled)
             quiet = idle(units, idle_minutes, wait)
         except (Broken, ApiError, Ended) as why:
             stopped = f"before the idle stretch: {why}"
