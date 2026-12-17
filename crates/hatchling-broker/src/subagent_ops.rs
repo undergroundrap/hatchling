@@ -205,6 +205,12 @@ fn child_config_with(
     child
 }
 
+/// What `read` gives, tried once more when it fails: what failed it can be
+/// another session's request.
+fn tried_twice<T, E>(read: impl Fn() -> Result<T, E>) -> Result<T, E> {
+    read().or_else(|_| read())
+}
+
 /// What a child's words, and its parent's about it, are checked against:
 /// the secrets its grants reached as it was spawned, then the session's as
 /// it ended, read when there's first a text to check.
@@ -226,6 +232,9 @@ impl<'a> Words<'a> {
     /// `text`, or what it reads as if it would expose a secret
     /// ([`WITHHELD`]) or can't be checked for one ([`UNCHECKED`]).
     fn checked(&self, text: String) -> String {
+        if text.is_empty() {
+            return text;
+        }
         if self.spawned.exposed_in(text.as_bytes()) {
             return String::from(WITHHELD);
         }
@@ -537,13 +546,9 @@ impl<'scope, 'env> Subagents<'scope, 'env> {
     }
 
     /// The session's secrets, read now: a child runs for a while, and one
-    /// may have been kept since it was spawned. A read that fails is tried
-    /// once more, since what failed it can be another session's request.
-    /// None: they can't be read.
+    /// may have been kept since it was spawned. None: they can't be read.
     fn secrets_now(&self) -> Option<SecretSet> {
-        let read = || crate::held_secrets(self.config, self.key);
-        read()
-            .or_else(|_| read())
+        tried_twice(|| crate::held_secrets(self.config, self.key))
             .inspect_err(|error| tracing::warn!(%error, "a subagent's words are withheld"))
             .ok()
     }
@@ -1143,6 +1148,30 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_read_is_tried_once_more() {
+        let left = std::cell::Cell::new(0_u32);
+        let tries = std::cell::Cell::new(0_u32);
+        let read = || {
+            tries.set(tries.get() + 1);
+            if left.get() == 0 {
+                return Ok("read");
+            }
+            left.set(left.get() - 1);
+            Err("refused")
+        };
+        for (failures, gives, takes) in [
+            (0, Ok("read"), 1),
+            (1, Ok("read"), 2),
+            (2, Err("refused"), 2),
+        ] {
+            left.set(failures);
+            tries.set(0);
+            assert_eq!(tried_twice(read), gives, "{failures}");
+            assert_eq!(tries.get(), takes, "{failures}");
+        }
+    }
+
+    #[test]
     fn a_childs_words_are_held_to_the_secrets_kept_by_its_end() {
         let none = || SecretSet::new(Vec::<Vec<u8>>::new());
         let reads = std::cell::Cell::new(0_u32);
@@ -1175,7 +1204,7 @@ mod tests {
             checked(none(), None, &["plain"]),
             ["[withheld: Hatchling couldn't check this for secrets]"]
         );
-        assert_eq!(checked(none(), None, &[]), Vec::<String>::new());
+        assert_eq!(checked(none(), None, &[""]), [""]);
         assert_eq!(reads.get(), 0, "nothing to check, nothing read");
     }
 
