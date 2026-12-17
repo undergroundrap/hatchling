@@ -1127,7 +1127,12 @@ mod tests {
         let key = MasterKey::generate().unwrap();
         let skills = Skills::load(&SkillConfig::disabled()).unwrap();
         for (name, grants, sent) in [
-            ("narrow", BTreeSet::new(), vec!["activity", "activity"]),
+            ("none", BTreeSet::new(), vec!["activity", "activity"]),
+            (
+                "some",
+                BTreeSet::from([goals()]),
+                vec!["activity", "activity"],
+            ),
             (
                 "owner",
                 crate::schedule_ops::held_grants(&config),
