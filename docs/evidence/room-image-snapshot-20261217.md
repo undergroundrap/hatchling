@@ -49,9 +49,25 @@ checks each index's signature against Debian's keyring. Node's archive is
 pinned to the hash in its `SHASUMS256.txt`, whose signature the review checked
 against its signer's key in `nodejs/release-keys`.
 
+## The released programs' build root
+
+`scripts/release-build.sh` builds the released programs in a Debian 12 root of
+its own, whose glibc has the same fix in `2.36-9+deb12u15`. The programs use
+the machine's glibc, not this one; the root moves so their SBOMs name the
+current package.
+
+| Pin in `scripts/release-build.sh` | Was | Now |
+|---|---|---|
+| `snapshot` | `20261207T000000Z` | `20261217T170000Z` |
+| `bookworm-security` `InRelease` | `ae07932d…` | `c52d9f9bbbd9fb4885c5e6f77c40109a09e70175d9872eb28b4f3dc5ff100e31` |
+| `libc6-dev` | `2.36-9+deb12u14` | `2.36-9+deb12u15` |
+
+Its `bookworm` index, `gcc-12`, `libgcc-12-dev` and binutils are the same in
+both snapshots, on amd64 and arm64. The method gives the old pins here too.
+
 ## The review
 
-A fresh-context review fetched everything again with a script of its own. Each
+A fresh-context review fetched everything for the image again with a script of its own. Each
 pin matched, the old ones among them. It found one fault, the date of Node's
 release in this record, which is corrected.
 
@@ -61,4 +77,5 @@ The sandbox can't build the image. The proof is CI on the pull request, which
 runs the `release` workflow because it changes `scripts/room-image.sh`: the
 supervisor built twice from the new snapshot's toolchain, the image built
 twice and compared byte for byte, mounted read-only through dm-verity with
-tampered and missing images refused, and the Windows setup built with it.
+tampered and missing images refused, the released programs built in their own
+root, and the Windows setup built with it.
