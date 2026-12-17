@@ -1,1 +1,0 @@
-- **The app's server lets go of a browser that stops reading** ([#1259](https://github.com/undergroundrap/hatchling/issues/1259)). `hatchling-host` gives each answer, and each message on the app's live channel, 30 seconds to be read, then closes the connection. An open app isn't affected.

@@ -1,1 +1,0 @@
-- **Messages waiting their turn while Hatchling answers are kept, and shown as not answered if it stops** ([#1193](https://github.com/undergroundrap/hatchling/issues/1193)). Until now they lived only in memory, and a stop lost them without a trace.

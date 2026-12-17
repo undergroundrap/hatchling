@@ -1,1 +1,0 @@
-- **A page of what Hatchling promises, each with a way to check it yourself** ([#531](https://github.com/undergroundrap/hatchling/issues/531)). [What Hatchling promises](https://github.com/undergroundrap/hatchling/blob/main/docs/claims.md) also says, under each, what it doesn't cover and what isn't proven yet.
