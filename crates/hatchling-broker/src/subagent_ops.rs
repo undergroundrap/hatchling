@@ -19,7 +19,8 @@
 //!   process.
 //! - **The report.** The parent gets a typed [`ChildReport`], never the
 //!   child's tool stream. An answer that would expose a secret the
-//!   child's grants reach is withheld whole.
+//!   child's grants reach, or the session's, is withheld whole, and so is
+//!   the reason a kill gives: the secrets are read again as the child ends.
 //! - **Accountability.** The brief's hash and the result's hash are both
 //!   recorded in the activity log, so data a parent smuggles through its
 //!   own child leaves a trail.
@@ -31,6 +32,7 @@
 //!   [`HeldHit`]: an agent in any of them caught sending a secret out ends
 //!   them all, each cell killed as the hit is recorded.
 
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::thread::Scope;
@@ -55,8 +57,11 @@ use crate::held_check::HeldHit;
 use crate::run_launcher::{CellRun, RunEnd, captured};
 use crate::{CellLauncher, Config, RunEnv, SchedulerConfig, held_grants};
 
-/// What a withheld answer reads as.
-pub const WITHHELD: &str = "[withheld: the child's answer would expose a secret its grants reach]";
+/// What a child's withheld words read as, or its parent's about it.
+pub const WITHHELD: &str = "[withheld: this would expose a secret Hatchling keeps]";
+
+/// What they read as when they can't be checked for one.
+const UNCHECKED: &str = "[withheld: Hatchling couldn't check this for secrets]";
 
 /// How often a wait checks on its child.
 const WAIT_POLL: Duration = Duration::from_millis(50);
@@ -200,12 +205,44 @@ fn child_config_with(
     child
 }
 
-/// `text`, or [`WITHHELD`] if it would expose one of `secrets`.
-fn withhold(text: String, secrets: &SecretSet) -> String {
-    if secrets.exposed_in(text.as_bytes()) {
-        String::from(WITHHELD)
-    } else {
-        text
+/// What `read` gives, tried once more when it fails: what failed it can be
+/// another session's request.
+fn tried_twice<T, E>(read: impl Fn() -> Result<T, E>) -> Result<T, E> {
+    read().or_else(|_| read())
+}
+
+/// What a child's words, and its parent's about it, are checked against:
+/// the secrets its grants reached as it was spawned, then the session's as
+/// it ended, read when there's first a text to check.
+pub(crate) struct Words<'a> {
+    spawned: &'a SecretSet,
+    read: &'a dyn Fn() -> Option<SecretSet>,
+    now: OnceCell<Option<SecretSet>>,
+}
+
+impl<'a> Words<'a> {
+    const fn new(spawned: &'a SecretSet, read: &'a dyn Fn() -> Option<SecretSet>) -> Self {
+        Self {
+            spawned,
+            read,
+            now: OnceCell::new(),
+        }
+    }
+
+    /// `text`, or what it reads as if it would expose a secret
+    /// ([`WITHHELD`]) or can't be checked for one ([`UNCHECKED`]).
+    fn checked(&self, text: String) -> String {
+        if text.is_empty() {
+            return text;
+        }
+        if self.spawned.exposed_in(text.as_bytes()) {
+            return String::from(WITHHELD);
+        }
+        match self.now.get_or_init(self.read) {
+            None => String::from(UNCHECKED),
+            Some(now) if now.exposed_in(text.as_bytes()) => String::from(WITHHELD),
+            Some(_) => text,
+        }
     }
 }
 
@@ -217,7 +254,7 @@ fn withhold(text: String, secrets: &SecretSet) -> String {
 /// budget counts. Anything else is a failure: a timeout, or a cell that
 /// failed or ended without a readable report, again at the whole budget.
 #[must_use]
-pub(crate) fn outcome_of(end: RunEnd, budget: u32, secrets: &SecretSet) -> (u32, ChildOutcome) {
+pub(crate) fn outcome_of(end: RunEnd, budget: u32, words: &Words<'_>) -> (u32, ChildOutcome) {
     let failed = |failure: ChildFailure, detail: &str| ChildOutcome::Failed {
         failure,
         detail: detail.to_owned(),
@@ -242,7 +279,7 @@ pub(crate) fn outcome_of(end: RunEnd, budget: u32, secrets: &SecretSet) -> (u32,
                     steps.min(budget),
                     ChildOutcome::Finished {
                         verdict,
-                        answer: withhold(answer, secrets),
+                        answer: words.checked(answer),
                         result_hash,
                     },
                 ),
@@ -254,7 +291,7 @@ pub(crate) fn outcome_of(end: RunEnd, budget: u32, secrets: &SecretSet) -> (u32,
                     budget,
                     ChildOutcome::Finished {
                         verdict: ChildVerdict::Ok,
-                        answer: withhold(text, secrets),
+                        answer: words.checked(text),
                         result_hash,
                     },
                 ),
@@ -303,7 +340,7 @@ pub(crate) fn outcome_of(end: RunEnd, budget: u32, secrets: &SecretSet) -> (u32,
 /// expose a secret, absent if unreadable) and that result's hash, which
 /// exists whenever the child wrote anything at all.
 #[must_use]
-pub fn partial_of(output: Vec<u8>, secrets: &SecretSet) -> (Option<String>, Option<String>) {
+pub(crate) fn partial_of(output: Vec<u8>, words: &Words<'_>) -> (Option<String>, Option<String>) {
     if output.is_empty() {
         return (None, None);
     }
@@ -311,7 +348,7 @@ pub fn partial_of(output: Vec<u8>, secrets: &SecretSet) -> (Option<String>, Opti
     let partial = captured(output)
         .ok()
         .filter(|text| !text.is_empty())
-        .map(|text| withhold(text, secrets));
+        .map(|text| words.checked(text));
     (partial, Some(hash))
 }
 
@@ -356,6 +393,7 @@ pub(crate) fn record(log: Option<&std::path::Path>, event: &ActivityEvent, what:
 struct Child<'scope> {
     run: CellRun<'scope>,
     budget: u32,
+    /// The secrets its grants reached as it was spawned.
     secrets: SecretSet,
 }
 
@@ -507,6 +545,14 @@ impl<'scope, 'env> Subagents<'scope, 'env> {
         })
     }
 
+    /// The session's secrets, read now: a child runs for a while, and one
+    /// may have been kept since it was spawned. None: they can't be read.
+    fn secrets_now(&self) -> Option<SecretSet> {
+        tried_twice(|| crate::held_secrets(self.config, self.key))
+            .inspect_err(|error| tracing::warn!(%error, "a subagent's words are withheld"))
+            .ok()
+    }
+
     fn wait(&mut self, child: &str) -> Result<SubagentResult, SubagentRefusal> {
         let mut entry = self
             .children
@@ -525,7 +571,10 @@ impl<'scope, 'env> Subagents<'scope, 'env> {
             }
             std::thread::sleep(WAIT_POLL);
         };
-        let (steps_spent, outcome) = outcome_of(end, entry.budget, &entry.secrets);
+        let (steps_spent, outcome) = {
+            let read = || self.secrets_now();
+            outcome_of(end, entry.budget, &Words::new(&entry.secrets, &read))
+        };
         self.record(child, steps_spent, &outcome);
         Ok(SubagentResult::Report(ChildReport {
             child: child.to_owned(),
@@ -542,14 +591,33 @@ impl<'scope, 'env> Subagents<'scope, 'env> {
             .children
             .remove(child)
             .ok_or(SubagentRefusal::UnknownChild)?;
-        Ok(SubagentResult::Report(self.killed(child, entry, reason)))
+        Ok(SubagentResult::Report(self.killed(
+            child,
+            entry,
+            Some(reason),
+        )))
     }
 
     /// Kills `entry` and records it: its partial result survives it.
-    fn killed(&mut self, child: &str, mut entry: Child<'scope>, reason: &str) -> ChildReport {
-        let (partial, partial_hash) = partial_of(entry.run.kill(), &entry.secrets);
+    /// `reason` is the parent's own words for it, or none when the
+    /// parent's run ended.
+    fn killed(
+        &mut self,
+        child: &str,
+        mut entry: Child<'scope>,
+        reason: Option<&str>,
+    ) -> ChildReport {
+        let output = entry.run.kill();
+        // A parent that's gone is given no report, and the log takes a
+        // partial result's hash alone: nothing is read for it.
+        let read = || reason.and_then(|_| self.secrets_now());
+        let words = Words::new(&entry.secrets, &read);
+        let (partial, partial_hash) = partial_of(output, &words);
         let outcome = ChildOutcome::Killed {
-            reason: reason.to_owned(),
+            reason: reason.map_or_else(
+                || ORPHANED.to_owned(),
+                |reason| words.checked(reason.to_owned()),
+            ),
             partial,
             partial_hash,
         };
@@ -602,7 +670,7 @@ impl Drop for Subagents<'_, '_> {
         // The orphan rule: no child outlives its parent.
         let children = std::mem::take(&mut self.children);
         for (child, entry) in children {
-            let _ = self.killed(&child, entry, ORPHANED);
+            let _ = self.killed(&child, entry, None);
         }
     }
 }
@@ -996,6 +1064,18 @@ mod tests {
         SecretSet::new([b"s3cr3t-value".to_vec()])
     }
 
+    /// Checked against `secrets()` from the child's start, with none kept
+    /// since.
+    fn outcome(end: RunEnd, budget: u32) -> (u32, ChildOutcome) {
+        let none = || Some(SecretSet::new(Vec::<Vec<u8>>::new()));
+        outcome_of(end, budget, &Words::new(&secrets(), &none))
+    }
+
+    fn partial(output: &[u8]) -> (Option<String>, Option<String>) {
+        let none = || Some(SecretSet::new(Vec::<Vec<u8>>::new()));
+        partial_of(output.to_vec(), &Words::new(&secrets(), &none))
+    }
+
     fn exited(code: i32, output: &str) -> RunEnd {
         RunEnd::Exited {
             code,
@@ -1016,7 +1096,7 @@ mod tests {
     fn a_childs_envelope_is_its_report() {
         let done = r#"{"status":"done","verdict":"partial","answer":"half","steps":3}"#;
         assert_eq!(
-            outcome_of(exited(0, done), 8, &secrets()),
+            outcome(exited(0, done), 8),
             (
                 3,
                 ChildOutcome::Finished {
@@ -1028,10 +1108,10 @@ mod tests {
         );
         // A child cannot claim more steps than it was given.
         let greedy = r#"{"status":"done","verdict":"ok","answer":"a","steps":99}"#;
-        assert_eq!(outcome_of(exited(0, greedy), 8, &secrets()).0, 8);
+        assert_eq!(outcome(exited(0, greedy), 8).0, 8);
         let failed = r#"{"status":"failed","failure":"budget_exhausted","steps":8}"#;
         assert_eq!(
-            outcome_of(exited(0, failed), 8, &secrets()),
+            outcome(exited(0, failed), 8),
             (
                 8,
                 ChildOutcome::Failed {
@@ -1041,13 +1121,13 @@ mod tests {
             )
         );
         let fewer = r#"{"status":"failed","failure":"budget_exhausted","steps":2}"#;
-        assert_eq!(outcome_of(exited(0, fewer), 8, &secrets()).0, 2);
+        assert_eq!(outcome(exited(0, fewer), 8).0, 2);
     }
 
     #[test]
     fn plain_output_is_the_answer_at_the_whole_budget() {
         assert_eq!(
-            outcome_of(exited(0, "  plain answer \n"), 5, &secrets()),
+            outcome(exited(0, "  plain answer \n"), 5),
             (5, finished("plain answer", "  plain answer \n"))
         );
     }
@@ -1056,23 +1136,81 @@ mod tests {
     fn an_answer_that_would_expose_a_secret_is_withheld_whole() {
         let leaky =
             r#"{"status":"done","verdict":"ok","answer":"the key is s3cr3t-value","steps":1}"#;
+        assert_eq!(outcome(exited(0, leaky), 4), (1, finished(WITHHELD, leaky)));
         assert_eq!(
-            outcome_of(exited(0, leaky), 4, &secrets()),
-            (1, finished(WITHHELD, leaky))
-        );
-        assert_eq!(
-            outcome_of(exited(0, "raw s3cr3t-value"), 4, &secrets()),
+            outcome(exited(0, "raw s3cr3t-value"), 4),
             (4, finished(WITHHELD, "raw s3cr3t-value"))
         );
         assert_eq!(
             WITHHELD,
-            "[withheld: the child's answer would expose a secret its grants reach]"
+            "[withheld: this would expose a secret Hatchling keeps]"
         );
     }
 
     #[test]
+    fn a_failed_read_is_tried_once_more() {
+        let left = std::cell::Cell::new(0_u32);
+        let tries = std::cell::Cell::new(0_u32);
+        let read = || {
+            tries.set(tries.get() + 1);
+            if left.get() == 0 {
+                return Ok("read");
+            }
+            left.set(left.get() - 1);
+            Err("refused")
+        };
+        for (failures, gives, takes) in [
+            (0, Ok("read"), 1),
+            (1, Ok("read"), 2),
+            (2, Err("refused"), 2),
+        ] {
+            left.set(failures);
+            tries.set(0);
+            assert_eq!(tried_twice(read), gives, "{failures}");
+            assert_eq!(tries.get(), takes, "{failures}");
+        }
+    }
+
+    #[test]
+    fn a_childs_words_are_held_to_the_secrets_kept_by_its_end() {
+        let none = || SecretSet::new(Vec::<Vec<u8>>::new());
+        let reads = std::cell::Cell::new(0_u32);
+        let checked = |spawned: SecretSet, now: Option<SecretSet>, texts: &[&str]| {
+            reads.set(0);
+            let now = std::cell::RefCell::new(now);
+            let read = || {
+                reads.set(reads.get() + 1);
+                now.borrow_mut().take()
+            };
+            let words = Words::new(&spawned, &read);
+            texts
+                .iter()
+                .map(|text| words.checked(String::from(*text)))
+                .collect::<Vec<_>>()
+        };
+        let said = "it said s3cr3t-value";
+        // Kept at its start: nothing more is read to know.
+        assert_eq!(checked(secrets(), None, &[said]), [WITHHELD]);
+        assert_eq!(reads.get(), 0);
+        // Kept since, and read once for all its words.
+        assert_eq!(
+            checked(none(), Some(secrets()), &["plain", said, "plain"]),
+            ["plain", WITHHELD, "plain"]
+        );
+        assert_eq!(reads.get(), 1);
+        assert_eq!(checked(none(), Some(none()), &[said]), [said]);
+        // Unread, they can't clear any text.
+        assert_eq!(
+            checked(none(), None, &["plain"]),
+            ["[withheld: Hatchling couldn't check this for secrets]"]
+        );
+        assert_eq!(checked(none(), None, &[""]), [""]);
+        assert_eq!(reads.get(), 0, "nothing to check, nothing read");
+    }
+
+    #[test]
     fn a_child_that_does_not_end_cleanly_is_a_typed_failure() {
-        let failure = |end: RunEnd| outcome_of(end, 6, &secrets());
+        let failure = |end: RunEnd| outcome(end, 6);
         assert_eq!(
             failure(exited(3, "anything")),
             (
@@ -1144,25 +1282,19 @@ mod tests {
 
     #[test]
     fn a_killed_childs_last_words_survive_it() {
-        assert_eq!(partial_of(Vec::new(), &secrets()), (None, None));
+        assert_eq!(partial(b""), (None, None));
         assert_eq!(
-            partial_of(b"halfway\n".to_vec(), &secrets()),
+            partial(b"halfway\n"),
             (
                 Some(String::from("halfway")),
                 Some(sha256_hex(b"halfway\n"))
             )
         );
         // Unreadable or blank, it still leaves its hash.
+        assert_eq!(partial(&[0xff]), (None, Some(sha256_hex(&[0xff]))));
+        assert_eq!(partial(b"  \n"), (None, Some(sha256_hex(b"  \n"))));
         assert_eq!(
-            partial_of(vec![0xff], &secrets()),
-            (None, Some(sha256_hex(&[0xff])))
-        );
-        assert_eq!(
-            partial_of(b"  \n".to_vec(), &secrets()),
-            (None, Some(sha256_hex(b"  \n")))
-        );
-        assert_eq!(
-            partial_of(b"s3cr3t-value".to_vec(), &secrets()),
+            partial(b"s3cr3t-value"),
             (
                 Some(String::from(WITHHELD)),
                 Some(sha256_hex(b"s3cr3t-value"))
