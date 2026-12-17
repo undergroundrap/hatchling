@@ -16,6 +16,8 @@ Each round is what an owner does, mostly chats:
 
 Every fifth round it forgets all that's remembered and clears the files handed over out of the Library, as an owner must before the Library fills. Every tenth round of the run's first third it restarts the service; after that it runs on without one, so the half that's judged sees what a service gathers, which a restart would empty. A schedule that fires every minute runs beside the owner's use. After the last round it's cancelled, and the install is left alone for ten minutes to measure what it costs by itself.
 
+The schedule's runs reach the model as the owner's do, and a soak in which fewer than one every two minutes did fails: scheduled work that only fails isn't what an owner has.
+
 The run stops, saying where, if an answer doesn't come, a service stops running, or it's told to stop (the workflow's time limit): the record so far is still written, marked as stopped.
 
 After each round it measures, as root:

@@ -257,6 +257,7 @@ FORGET_EVERY = 5
 # Slots the commands write into, overwritten in turn: the agent's computer
 # holds what an owner's agent keeps, not a new file for every command.
 SLOTS = 20
+SCHEDULED = "Soak schedule"
 FAR_OFF = {"every": "once", "at": "2099-01-01T09:00", "tz": "UTC"}
 
 
@@ -339,7 +340,7 @@ class Owner:
 
     def schedule(self, when=FAR_OFF, cancel=True):
         """A schedule made, and (as most are, in time) cancelled; its id."""
-        made = promises.schedule(self.trial.api, when, f"Soak schedule {self.next()}: say done.")
+        made = promises.schedule(self.trial.api, when, f"{SCHEDULED} {self.next()}: say done.")
         self.done["schedule"] += 1
         if cancel:
             self.cancel(made)
@@ -474,6 +475,17 @@ def idle(units, minutes, wait=time.sleep):
     return {measure: max(0, after[measure] - before[measure]) / minutes for measure in before if measure in after}
 
 
+def too_few(ran, seconds):
+    """Why a schedule due every minute for `seconds` didn't run as it
+    should, the model asked `ran` times by its runs, or None: at least one
+    in every two minutes, as a restart or a slow machine may miss one. A
+    soak whose scheduled work only fails measures the failing (its first
+    runs' did)."""
+    least = int(seconds // 120)
+    return None if ran >= least else (
+        f"the schedule due every minute asked the model {ran} times in {seconds:.0f}s, fewer than {least}")
+
+
 def soak(trial, units, rounds, idle_minutes, say, wait=time.sleep):
     """Plays `rounds` rounds of an owner's use, sampling after each, then
     leaves the install idle; the run's record, with what the judge found.
@@ -485,6 +497,8 @@ def soak(trial, units, rounds, idle_minutes, say, wait=time.sleep):
     started = time.monotonic()
     restarted = []
     scheduled = None
+    # Every other schedule is far off, so each run of one is this one's.
+    trial.standin.watch = SCHEDULED
     try:
         scheduled = owner.schedule(EVERY_MINUTE, cancel=False)
     except (Broken, ApiError, Ended) as why:
@@ -506,6 +520,8 @@ def soak(trial, units, rounds, idle_minutes, say, wait=time.sleep):
             break
         if number % 10 == 0:
             say(f"round {number} of {rounds}: {owner.operations} operations, {time.monotonic() - started:.0f}s")
+    if stopped is None:
+        stopped = too_few(trial.standin.watched, time.monotonic() - started)
     samples = filled(samples)
     counted = rates(samples, [m for m in samples[-1][1] if m.rsplit(" ", 1)[-1] in COUNTERS])
     rules = {measure: rule_for(measure) for measure in samples[-1][1]}
@@ -523,7 +539,7 @@ def soak(trial, units, rounds, idle_minutes, say, wait=time.sleep):
             stopped = f"before the idle stretch: {why}"
     return {
         "operations": dict(owner.done), "rounds": rounds, "seconds": round(time.monotonic() - started),
-        "samples": samples, "restarted": restarted, "stopped": stopped, "broken": broken, "known": known,
+        "scheduled": trial.standin.watched, "samples": samples, "restarted": restarted, "stopped": stopped, "broken": broken, "known": known,
         "idle per minute": quiet, "idle per day": {m: v * 1440 for m, v in quiet.items()},
     }
 
@@ -549,6 +565,8 @@ def report(record, before=None):
              + ", ".join(f"{n} {kind}" for kind, n in sorted(record["operations"].items()))]
     if record["stopped"]:
         lines.append(f"STOPPED {record['stopped']}")
+    if "scheduled" in record:
+        lines.append(f"its schedule's runs asked the model {record['scheduled']} times")
     if record.get("restarted"):
         lines.append(f"restarted {len(record['restarted'])} times, the last after {record['restarted'][-1]} "
                      "operations")

@@ -33,7 +33,8 @@ class Pretend(twin.Computer):
         self.library_files, self.library_folders = [], []
         self.chat = []
         self.skill_on = False
-        self.welcome = {"grants": [{"grant": "channel-send", "channel": "local"}]}
+        self.welcome = {"grants": [{"grant": "egress", "destination": "model"}, {"grant": "goals", "action": "query-goals"},
+                                    {"grant": "channel-send", "channel": "local"}]}
         self.schedules, self.missed, self.paused = {}, {}, False
         self.resumed_once = False
         self.events = collections.deque()
@@ -154,6 +155,7 @@ class Pretend(twin.Computer):
         if action["action"] == "manage_schedule":
             op = action["op"]
             if op["op"] == "create":
+                assert op["grants"] == [self.welcome["grants"][0], self.welcome["grants"][2]], op
                 if "no schedules" in self.faults:
                     return {"result": "schedule", "outcome": {"result": "error"}}
                 self.schedules["s1"] = op["task"]
@@ -283,6 +285,12 @@ class Promises(unittest.TestCase):
                 broken, said = tried([fault])
                 self.assertEqual(broken, promise if isinstance(promise, list) else [promise], said)
                 self.assertIn(why, said)
+
+    def test_a_schedule_is_given_what_its_run_needs(self):
+        for grants, why in [([{"grant": "egress", "destination": "model"}], "no channel to send on"),
+                            ([{"grant": "channel-send", "channel": "local"}], "no model's server to reach"), (None, "no channel")]:
+            with self.assertRaisesRegex(promises.Broken, why):
+                promises.schedule(mock.Mock(welcome={"grants": grants}), promises.EVERY_MINUTE, "Say so.")
 
     def test_what_both_waits_and_is_kept_is_broken_either_way(self):
         # Kept at once and waiting too: not kept as it was said, and not

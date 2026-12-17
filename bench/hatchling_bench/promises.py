@@ -294,13 +294,18 @@ def files_given(trial):
 
 def schedule(api, when, task):
     """A schedule the owner makes, to do `task` at `when`; its id."""
-    # A subset of the session's own: the channel grants its welcome named.
-    grants = [grant for grant in (api.welcome or {}).get("grants") or [] if grant.get("grant") == "channel-send"]
-    if not grants:
+    # As the app gives one, of those its welcome named: its answer's channel,
+    # and the model's server, without which each of its runs fails.
+    held = (api.welcome or {}).get("grants") or []
+    channels = [grant for grant in held if grant.get("grant") == "channel-send"]
+    reach = [grant for grant in held if grant.get("grant") == "egress"]
+    if not channels:
         raise Broken(f"the broker's welcome named no channel to send on: {api.welcome}")
+    if not reach:
+        raise Broken(f"the broker's welcome named no model's server to reach: {api.welcome}")
     made = api.ask({"action": "manage_schedule", "op": {
-        "op": "create", "when": when, "task": task, "grants": grants,
-        "channel": grants[0]["channel"]}}).get("outcome", {})
+        "op": "create", "when": when, "task": task, "grants": reach + channels,
+        "channel": channels[0]["channel"]}}).get("outcome", {})
     if made.get("result") != "created":
         raise Broken(f"a schedule wasn't made: {made}")
     return made["id"]

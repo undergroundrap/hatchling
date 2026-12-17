@@ -231,7 +231,7 @@ class PretendApi:
             return {"result": "library_file_removed", "id": action["id"]}
         op = action["op"]
         if op["op"] == "create":
-            assert op["grants"] == [{"grant": "channel-send", "channel": "local"}] and op["channel"] == "local"
+            assert op["grants"] == self.welcome["grants"] and op["channel"] == "local"
             made = f"s{len(self.schedules) + 1}"
             self.schedules[made] = op["when"]
             return {"outcome": {"result": "created", "id": made}}
@@ -250,6 +250,7 @@ class PretendTrial:
 
     def __init__(self, state_dir, leak=False, breaks_at=None):
         self.api = PretendApi(self)
+        self.standin = mock.Mock(watched=3, watch=None)
         self.control = mock.Mock(state_dir=state_dir)
         self.leak, self.breaks_at = leak, breaks_at
         self.said, self.conversations, self.restarts, self.memories = 0, 0, 0, []
@@ -340,6 +341,18 @@ class Run(unittest.TestCase):
         self.assertEqual(record["stopped"], None)
         self.assertEqual(trial.api.schedules, {})
         self.assertEqual(waited[0][-1], "s1", "the every-minute schedule, cancelled before")
+
+    def test_a_schedule_whose_runs_never_reach_the_model_fails_the_soak(self):
+        self.assertEqual([soak.too_few(*case) for case in [(0, 119), (1, 120), (30, 3600), (31, 3600)]], [None] * 4)
+        self.assertEqual(soak.too_few(29, 3600),
+                         "the schedule due every minute asked the model 29 times in 3600s, fewer than 30")
+        asked = []
+        with mock.patch.object(soak, "too_few", lambda ran, seconds: asked.append(ran) or "it never ran"):
+            trial = PretendTrial(self.state)
+            record = self.soak(trial, rounds=5)
+        self.assertEqual((asked, trial.standin.watch), ([3], "Soak schedule"))
+        self.assertEqual((record["stopped"], record["scheduled"]), ("it never ran", 3))
+        self.assertIn("its schedule's runs asked the model 3 times", soak.report(record))
 
     def test_a_disk_entry_made_during_the_run_held_nothing_before(self):
         samples = [(1, {"disk a": 5}), (2, {"disk a": 5, "disk b": 9, "memory": 3})]

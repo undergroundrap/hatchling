@@ -154,6 +154,9 @@ class Api:
         # Runs already over, by cell id: what trails them is never taken
         # for a later message's run.
         self.ended = set()
+        # Runs that aren't the chat's, by cell id: a schedule's answer comes
+        # into the chat a minute after its summary, and answers no message.
+        self.others = set()
         self.welcome = None
         # What the stream replayed as it connected: what the app would show.
         self.shown = []
@@ -184,9 +187,17 @@ class Api:
             n = struct.unpack(">I", _readn(self.sock, 4))[0]
             if n > MAX_FRAME:
                 raise ApiError(f"a frame of {n} bytes, more than {MAX_FRAME}")
-            return json.loads(_readn(self.sock, n))
+            frame = json.loads(_readn(self.sock, n))
         except socket.timeout:
             raise ApiError("a frame stalled partway") from None
+        self.note(frame)
+        return frame
+
+    def note(self, frame):
+        """Remembers the run a `frame` says is over, if it wasn't the chat's."""
+        event = (frame.get("body") or {}).get("event") or {}
+        if event.get("event") == "run_summary" and not event.get("chat"):
+            self.others.add(event.get("cell_id"))
 
     # -- connection -----------------------------------------------------
 
@@ -322,7 +333,7 @@ class Api:
             if not seen_mine:
                 continue
             if kind == "chat_message":
-                if body.get("run") in self.ended:
+                if body.get("run") in self.ended | self.others:
                     continue
                 if body.get("author") == "agent" and out["answer"] is None:
                     out.update(answer=body.get("text", ""), out_of_steps=bool(body.get("out_of_steps")),
