@@ -53,7 +53,7 @@ The release security checklist's [item 7](../release-security-checklist.md#7-egr
 | The output gate's audit log | `audit.log` in the redaction directory; review it with `hatchling-broker redactions list` | Each message redacted before it reached a person, and why |
 | Egress decisions | The operator socket's `egress` (the last 200) | Each request out: the cell, the destination and the verdict; never a body or a header |
 
-The activity log and the access log each move to an older copy at 16 MiB, the same name with `.1` after it, and the copy before that goes. So each holds at least its newest 16 MiB once it's that long. To keep either as evidence, or to delete it, take both files.
+The activity log and the access log each move to an older copy at 16 MiB, the same name with `.1` after it, and the copy before that goes. So each holds at least its newest 16 MiB once it's that long. To keep either as evidence, copy both files.
 
 ## Hardening checklist
 

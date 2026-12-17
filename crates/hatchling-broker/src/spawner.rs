@@ -2998,7 +2998,7 @@ fn serve_helper(
     if let Some((relay, handoff, keeper, named)) = relay {
         std::thread::spawn(move || {
             if let Err(reason) = relay_channels(&relay, &handoff, &keeper, &named) {
-                tracing::warn!(cell = %named.cell, %reason, "a cell's channels weren't passed on");
+                tracing::warn!(cell = ?named.cell, ?reason, "a cell's channels weren't passed on");
             }
         });
     }
