@@ -44,21 +44,20 @@ try's times are approximate.
 
 ## After the unlock
 
-For each of the four:
+For each of the four, Activity has one `run_interrupted` event with
+`"lost":1`, timed when it was unlocked, and nothing ran again.
 
-- the chat shows the owner's message again under *Hatchling stopped
-  before it answered the message below. It wasn't run again: send it again
-  if you still want it. Its run had a command running in its computer,
-  which stopped with it.*;
-- Activity has one `run_interrupted` event with `"lost":1`, timed when it
-  was unlocked;
-- nothing ran again.
+The chat showed the owner's message again under *Hatchling stopped before
+it answered the message below. It wasn't run again: send it again if you
+still want it. Its run had a command running in its computer, which
+stopped with it.* That was read after the first, second and fourth. The
+chat wasn't read between the third and the fourth.
 
-Asked about the command after the first three by its words, *answer from
-what you were told, without running anything*, the agent said it was
-lost, Hatchling having stopped the run. (It wasn't asked between the third
-and the fourth.) It added that the command had printed `started`: no
-receipt holds a command's output, so that part is the model's guess.
+Asked about the command after the first and the second by its words,
+*answer from what you were told, without running anything*, the agent said
+it was lost, Hatchling having stopped the run. It added that the command
+had printed `started`: no receipt holds a command's output, so that part
+is the model's guess.
 
 After the fourth, the file the agent had written before the restart held
 the same bytes, and the agent read it back with `cat`. The owner's two

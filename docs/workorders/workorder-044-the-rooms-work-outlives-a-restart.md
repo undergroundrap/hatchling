@@ -73,7 +73,7 @@ Filled in at close. As each slice lands:
 
 How each criterion is met:
 
-- **Killed mid-job:** `tests/spawner_ends.rs`, `a_run_cut_off_by_its_killed_spawner_is_a_receipt_at_the_next_start`, kills the real spawner under a run that has a Room command noted, and checks both the answer by name and the Activity event. Its command is noted, not run, as a Room takes root; the drill did it with a real one.
+- **Killed mid-job:** `tests/spawner_ends.rs`, `a_run_cut_off_by_its_killed_spawner_is_a_receipt_at_the_next_start`, kills the real spawner under a run that has a Room command noted, and checks both the state the store gives for its name and the Activity event; `room_ops`' tests, above, check what asking is answered from it. Its command is noted, not run, as a Room takes root; the drill did it with a real one.
 - **Survive and are bounded:** the same test and the drill; `conversation_store::tests::a_slot_never_holds_another_runs_record` lets the oldest exchange's record go past what a conversation holds, and `run_record::tests::past_its_entries_an_effect_is_counted_by_kind` and `past_its_bytes_an_effect_is_counted_by_kind` (core) bound each record.
 - **Each guard:** hand-breaks, all caught: 13 in [#1190](https://github.com/undergroundrap/hatchling/pull/1190), 34 in [#1194](https://github.com/undergroundrap/hatchling/pull/1194), 12 in [#1195](https://github.com/undergroundrap/hatchling/pull/1195) and 7 in [#1196](https://github.com/undergroundrap/hatchling/pull/1196). Each one's mutation run left no mutant missed (the one #1194's first run missed was caught once the run launcher's tests ran too).
 
