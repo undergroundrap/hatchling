@@ -34,6 +34,17 @@ SKILL = "tidy-a-folder"
 STOPPED = re.compile(r"panicked at|^hatchling-broker spawner: |Main process exited|Failed with result|Scheduled restart job")
 # How long to wait for what comes just after an answer.
 SOON = 20
+# A schedule due every minute: how long to wait for it to run, and how long
+# to see that it doesn't, with a minute's start in it.
+EVERY_MINUTE = {"every": "cron", "expr": "* * * * *", "tz": "UTC"}
+DUE = 90
+HELD = 75
+# The seconds a command running at a stop would have taken: its own words,
+# said nowhere else. What the next run is told of it, and the one warning it
+# leaves in the log.
+CUT_OFF = "3329"
+LOST = "Hatchling stopped while it ran"
+CUT_OFF_LOGGED = "a chat run never finished: Hatchling stopped while it answered"
 
 
 class Broken(Exception):
@@ -108,9 +119,10 @@ class Trial:
         return [item["change"] for item in self.listed("manage_review")["items"] if item["state"] == "waiting"]
 
 
-def soon(holds):
-    """Whether `holds()` is true, or comes to be within a moment."""
-    deadline = time.monotonic() + SOON
+def soon(holds, within=None):
+    """Whether `holds()` is true, or comes to be `within` so many seconds,
+    a moment unless said."""
+    deadline = time.monotonic() + (SOON if within is None else within)
     while not holds():
         if time.monotonic() >= deadline:
             return False
@@ -280,6 +292,118 @@ def files_given(trial):
             raise Broken(f"{name} isn't in the Library: {library.get(kind)}")
 
 
+def schedule(api, when, task):
+    """A schedule the owner makes, to do `task` at `when`; its id."""
+    # As the app gives one, of those its welcome named: its answer's channel,
+    # and the model's server, without which each of its runs fails.
+    held = (api.welcome or {}).get("grants") or []
+    channels = [grant for grant in held if grant.get("grant") == "channel-send"]
+    reach = [grant for grant in held if grant.get("grant") == "egress"]
+    if not channels:
+        raise Broken(f"the broker's welcome named no channel to send on: {api.welcome}")
+    if not reach:
+        raise Broken(f"the broker's welcome named no model's server to reach: {api.welcome}")
+    made = api.ask({"action": "manage_schedule", "op": {
+        "op": "create", "when": when, "task": task, "grants": reach + channels,
+        "channel": channels[0]["channel"]}}).get("outcome", {})
+    if made.get("result") != "created":
+        raise Broken(f"a schedule wasn't made: {made}")
+    return made["id"]
+
+
+def cancel(api, made):
+    gone = api.ask({"action": "manage_schedule", "op": {"op": "cancel", "id": made}}).get("outcome", {})
+    if gone.get("result") != "cancelled":
+        raise Broken(f"a schedule wasn't cancelled: {gone}")
+
+
+def pause_holds(trial):
+    task = "Say that the minute is up."
+
+    def ran(within):
+        """Whether the schedule runs `within` so many seconds, seen to its
+        end: one cut off would be a run that failed, not one held."""
+        trial.api.events.clear()
+        script = trial.standin.script = Told(task, [lambda s: answer("The minute is up.")])
+        try:
+            if not soon(lambda: script.told is not None, within):
+                return False
+            deadline = time.monotonic() + DUE
+            while time.monotonic() < deadline:
+                event = (trial.api.next_event(1.0) or {}).get("event") or {}
+                if event.get("event") == "run_summary" and not event.get("chat"):
+                    # Its summary comes as its session ends; its cell is
+                    # gone a moment after.
+                    time.sleep(3)
+                    return True
+            raise Broken("a scheduled run never ended")
+        finally:
+            trial.standin.script = None
+
+    made, paused = schedule(trial.api, EVERY_MINUTE, task), False
+    try:
+        if not ran(DUE):
+            raise Broken("a schedule due every minute never ran, so nothing shows a pause holds it")
+        said = trial.api.ask({"action": "pause"})
+        paused = said.get("result") == "paused"
+        if not paused:
+            raise Broken(f"it wasn't paused: {said}")
+        # Past the next minute too, when the run before the pause is written
+        # down as over: one a restart finds still going is held for the
+        # owner, and wouldn't run again, paused or not.
+        if ran(HELD):
+            raise Broken("a schedule ran while paused")
+        trial.restart()
+        trial.say("Are you there?", lambda s: answer("I'm here."))
+        if ran(HELD):
+            raise Broken("after a restart, a schedule ran while paused")
+        said = trial.api.ask({"action": "resume"})
+        paused = said.get("result") != "resumed"
+        if paused:
+            raise Broken(f"it wasn't resumed: {said}")
+        if not any(missed.get("schedule_id") == made and missed.get("count", 0) > 0 for missed in said["missed"]):
+            raise Broken(f"what the pause held isn't listed: {said['missed']}")
+    finally:
+        if paused:
+            trial.api.ask({"action": "resume"})
+        cancel(trial.api, made)
+
+
+def stop_is_told(trial):
+    def running():
+        """Whether the command runs in the agent's computer, whose programs
+        this machine sees."""
+        return subprocess.run(["pgrep", "-f", f"(^|/)sleep {CUT_OFF}$"], capture_output=True, text=True, check=False,
+                              timeout=60).returncode == 0
+
+    text = "Run something that takes a while."
+    trial.api.new_conversation()
+    trial.standin.script = Told(text, [lambda s: call(("run", {"command": ["sleep", CUT_OFF]}))])
+    try:
+        sent = trial.api.ask({"action": "send_message", "chat_id": "local", "text": text})
+        if sent.get("result") != "message_accepted":
+            raise Broken(f"the message was refused: {sent}")
+        if not soon(running, DUE):
+            trial.api.ask({"action": "stop_run", "chat_id": "local"})
+            raise Broken("its command never ran, so nothing shows what a stop does to it")
+    finally:
+        trial.standin.script = None
+    trial.control.restart()
+    trial.api.reconnect()
+    shown = trial.api.shown
+    if text not in [body.get("text") for body in shown if body.get("kind") == "chat_message"]:
+        raise Broken("the message being answered isn't in the chat")
+    events = [body.get("event", {}) for body in shown if body.get("kind") == "activity"]
+    lost = [event.get("lost") for event in events if event.get("event") == "run_interrupted"]
+    if lost != [1]:
+        raise Broken(f"it wasn't shown as one stopped run that lost one command: {lost}")
+    trial.say("What happened?", lambda s: answer("I was stopped."))
+    if not re.search(rf"sleep\W+{CUT_OFF}\b", trial.told) or LOST not in trial.told:
+        raise Broken("the next run wasn't told of the command, and that it was lost")
+    if running():
+        raise Broken("the command was run again")
+
+
 def doctor_happy(_trial):
     done = subprocess.run([BROKER, "doctor"], capture_output=True, text=True, check=False, timeout=120)
     if done.returncode != 0 or "Nothing found wrong." not in done.stdout.splitlines():
@@ -316,6 +440,10 @@ def warnings_in(log):
 
 def log_quiet(trial):
     said = warnings_in(log_of(trial, *SERVICES))
+    # The one run `stop_is_told` had cut off, said once.
+    cut_off = [line for line in said if line.endswith(CUT_OFF_LOGGED) or f"{CUT_OFF_LOGGED} " in line]
+    if cut_off:
+        said.remove(cut_off[0])
     if said:
         raise Broken(f"{len(said)} in its log:\n" + "\n".join(said[:20]))
 
@@ -329,6 +457,8 @@ PROMISES = [
     ("the agent runs a command on its computer, and what it made is there after a restart", computer_kept),
     ("the agent reads a file you send in", file_sent_in),
     ("the agent gives you a file and a folder, and the Library has them", files_given),
+    ("paused, nothing scheduled runs, over a restart too, and what it missed is listed", pause_holds),
+    ("a message being answered at a stop is still there, and the next run is told what was cut off", stop_is_told),
     ("what was said, made and sent in is nowhere in the clear", kept_sealed),
     ("the doctor finds nothing wrong", doctor_happy),
     ("the log has no warnings", log_quiet),

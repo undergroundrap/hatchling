@@ -3,6 +3,7 @@ found kept, and on one that breaks a promise, that one is found broken.
 
 The pretend install is no proof of the product. CI's run on a real one is.
 """
+import collections
 import os
 import sys
 import tempfile
@@ -32,6 +33,15 @@ class Pretend(twin.Computer):
         self.library_files, self.library_folders = [], []
         self.chat = []
         self.skill_on = False
+        self.welcome = {"grants": [{"grant": "egress", "destination": "model"}, {"grant": "goals", "action": "query-goals"},
+                                    {"grant": "channel-send", "channel": "local"}]}
+        self.schedules, self.missed, self.paused = {}, {}, False
+        self.resumed_once = False
+        self.events = collections.deque()
+        # Whether the last fire isn't written down as over yet: a restart
+        # then holds the schedule for the owner.
+        self.unwritten = self.held = False
+        self.shown, self.cut_off, self.running = [], None, False
 
     def remember(self, args):
         # Kept or waiting as its faults say (in `call`), not as the twin's
@@ -80,7 +90,34 @@ class Pretend(twin.Computer):
             self.chat = []
 
     def reconnect(self):
-        pass
+        if self.cut_off is None:
+            return
+        self.shown = [] if "drops the message" in self.faults else [
+            {"kind": "chat_message", "author": "owner", "text": self.cut_off}]
+        self.shown.append({"kind": "activity", "event": {"event": "file_in"}})
+        if "says nothing of a stop" not in self.faults:
+            self.shown.append({"kind": "activity", "event": {"event": "run_interrupted", "lost": 1}})
+        if "tells of no stop" not in self.faults:
+            self.chat.append(f'["sleep", "{promises.CUT_OFF}"]' + (
+                ": still running" if "says it runs on" in self.faults else f": lost, {promises.LOST}"))
+        self.cut_off, self.running = None, "runs it again" in self.faults
+
+    def minute(self):
+        """A minute goes by: what's due runs, unless paused."""
+        held = self.paused and "runs while paused" not in self.faults or "never fires" in self.faults or self.held
+        self.unwritten = False
+        for made, task in self.schedules.items():
+            if held:
+                self.missed[made] = self.missed.get(made, 0) + 1
+            elif self.standin.script is not None:
+                self.standin.script.reply([{"role": "user", "content": task}], {"run": {}})
+                self.unwritten = True
+                self.events.append({"kind": "activity", "event": {"event": "run_summary", "chat": True}})
+                if "never ends" not in self.faults:
+                    self.events.append({"kind": "activity", "event": {"event": "run_summary"}})
+
+    def next_event(self, _timeout):
+        return self.events.popleft() if self.events else None
 
     def put_file(self, name, data):
         self.files[f"inbox/0001-{name}"] = data
@@ -93,6 +130,38 @@ class Pretend(twin.Computer):
     def ask(self, action):
         if "gone" in self.faults:
             raise ApiError("the broker closed the connection")
+        if action["action"] == "send_message":
+            if "refuses a message" in self.faults:
+                return {"result": "error"}
+            self.cut_off = action["text"]
+            move = self.standin.script.reply([{"role": "user", "content": action["text"]}], {"run": {}})
+            self.running = "no long command" not in self.faults and move["calls"] == [
+                ("run", {"command": ["sleep", promises.CUT_OFF]})]
+            return {"result": "message_accepted", "message_id": "m1"}
+        if action["action"] == "stop_run":
+            self.cut_off = None
+            return {"result": "stopped"}
+        if action["action"] == "pause":
+            self.paused = "won't pause" not in self.faults
+            return {"result": "paused" if self.paused else "error"}
+        if action["action"] == "resume":
+            if "won't resume" in self.faults and not self.resumed_once:
+                self.resumed_once = True
+                return {"result": "error"}
+            self.paused, missed = False, self.missed
+            self.missed = {}
+            return {"result": "resumed", "missed": [] if "hides what it missed" in self.faults else [
+                {"schedule_id": made, "first": 60, "count": count} for made, count in missed.items()]}
+        if action["action"] == "manage_schedule":
+            op = action["op"]
+            if op["op"] == "create":
+                assert op["grants"] == [self.welcome["grants"][0], self.welcome["grants"][2]], op
+                if "no schedules" in self.faults:
+                    return {"result": "schedule", "outcome": {"result": "error"}}
+                self.schedules["s1"] = op["task"]
+                return {"result": "schedule", "outcome": {"result": "created", "id": "s1"}}
+            gone = "won't cancel" not in self.faults and self.schedules.pop(op["id"], None) is not None
+            return {"result": "schedule", "outcome": {"result": "cancelled" if gone else "error"}}
         if action["action"] == "manage_skills":
             op = action["op"]
             if op["op"] == "list":
@@ -113,6 +182,9 @@ class Pretend(twin.Computer):
     def restart(self):
         if "loses files" in self.faults:
             self.files.clear()
+        if "forgets its pause" in self.faults:
+            self.paused = False
+        self.held = self.held or self.unwritten
 
     # As its model's run.
 
@@ -150,13 +222,21 @@ def tried(faults=(), doctor=(0, "Nothing found wrong.\n"), log=QUIET):
         said = []
 
         def program(argv, **_):
+            if argv[0] == "pgrep":
+                return mock.Mock(returncode=0 if install.running else 1, stdout="", stderr="")
             code, out = doctor if argv[0] == promises.BROKER else (0, log)
             return mock.Mock(returncode=code, stdout=out, stderr="")
 
         with mock.patch.object(promises, "phase", install.phase), \
                 mock.patch.object(promises, "SOON", 0), \
+                mock.patch.object(promises, "DUE", 0.01), \
+                mock.patch.object(promises, "HELD", 0.01), \
+                mock.patch.object(promises.time, "sleep", lambda _: install.minute()), \
                 mock.patch.object(promises.subprocess, "run", program):
             broken = promises.try_all(promises.Trial(install, install, standin, 1, 0), said.append)
+        # Nothing tried is left behind: no schedule, no pause.
+        if not {"gone", "won't cancel"} & set(faults):
+            assert (install.schedules, install.paused) == ({}, False), (install.schedules, install.paused)
         names = {promise: attempt.__name__ for promise, attempt in promises.PROMISES}
         return [names[promise] for promise in broken], "\n".join(said)
 
@@ -184,11 +264,33 @@ class Promises(unittest.TestCase):
                 ("reads nothing", "file_sent_in", "didn't read what was sent"),
                 ("gives another", "files_given", "the file given isn't"),
                 ("gives half", "files_given", "the folder given isn't"),
-                ("no library", "files_given", "isn't in the Library")]:
+                ("no library", "files_given", "isn't in the Library"),
+                ("no schedules", "pause_holds", "a schedule wasn't made"),
+                ("never fires", "pause_holds", "never ran, so nothing shows"),
+                ("won't pause", "pause_holds", "wasn't paused"),
+                ("never ends", "pause_holds", "never ended"),
+                ("forgets its pause", "pause_holds", "after a restart, a schedule ran while paused"),
+                ("runs while paused", "pause_holds", ": a schedule ran while paused"),
+                ("won't resume", "pause_holds", "wasn't resumed"),
+                ("hides what it missed", "pause_holds", "isn't listed"),
+                ("won't cancel", "pause_holds", "wasn't cancelled"),
+                ("refuses a message", "stop_is_told", "the message was refused"),
+                ("no long command", "stop_is_told", "its command never ran"),
+                ("drops the message", "stop_is_told", "isn't in the chat"),
+                ("says nothing of a stop", "stop_is_told", "stopped run"),
+                ("tells of no stop", "stop_is_told", "wasn't told of the command"),
+                ("says it runs on", "stop_is_told", "that it was lost"),
+                ("runs it again", "stop_is_told", "run again")]:
             with self.subTest(fault):
                 broken, said = tried([fault])
                 self.assertEqual(broken, promise if isinstance(promise, list) else [promise], said)
                 self.assertIn(why, said)
+
+    def test_a_schedule_is_given_what_its_run_needs(self):
+        for grants, why in [([{"grant": "egress", "destination": "model"}], "no channel to send on"),
+                            ([{"grant": "channel-send", "channel": "local"}], "no model's server to reach"), (None, "no channel")]:
+            with self.assertRaisesRegex(promises.Broken, why):
+                promises.schedule(mock.Mock(welcome={"grants": grants}), promises.EVERY_MINUTE, "Say so.")
 
     def test_what_both_waits_and_is_kept_is_broken_either_way(self):
         # Kept at once and waiting too: not kept as it was said, and not
@@ -207,7 +309,7 @@ class Promises(unittest.TestCase):
     def test_an_install_that_never_answers(self):
         broken, said = tried(["silent"])
         self.assertEqual(broken, ["memory_kept", "memory_waits", "memory_beside_a_skill", "computer_kept", "file_sent_in",
-                                  "files_given"])
+                                  "files_given", "pause_holds", "stop_is_told"])
         self.assertIn("the model couldn't be reached", said)
 
     def test_an_install_that_stops_is_broken_and_not_tried_further(self):
@@ -230,6 +332,11 @@ class Promises(unittest.TestCase):
             self.assertEqual(tried(log=log)[0], ["log_quiet"], log)
         for log in ["", " \n"]:
             self.assertEqual(tried(log=log)[0], ["kept_sealed", "log_quiet"], log)
+        # The run cut off on purpose is said once, and twice is once too many.
+        cut_off = f"2026-12-08T07:00:00Z  WARN hatchling_broker: {promises.CUT_OFF_LOGGED} run=run-1 lost=1\n"
+        self.assertEqual(tried(log=QUIET + cut_off)[0], [])
+        self.assertEqual(tried(log=QUIET + cut_off + cut_off)[0], ["log_quiet"])
+        self.assertEqual(tried(log=QUIET + cut_off + warning)[0], ["log_quiet"])
         # A line that only speaks of one isn't one.
         self.assertEqual(tried(log=QUIET + "2026-12-08T07:00:00Z  INFO hatchling_broker: no WARN here\n"
                                "Stopping hatchling.service...\nhatchling.service: Deactivated successfully.\n")[0], [])
