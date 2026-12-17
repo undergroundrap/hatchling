@@ -1709,7 +1709,8 @@ pub fn dispatch_forever<'scope, 'env>(
             Err(error) => tracing::error!(%error, "scheduler tick failed"),
         }
         // Paused or not, the owner hears of what waits for them (#1281).
-        held.look(config, key, settled, Timestamp::now());
+        let able = settled && !dispatcher.unsettled();
+        held.look(config, key, able, Timestamp::now());
         match crate::background_ops::tick_once(
             &mut background,
             &config.scheduler,

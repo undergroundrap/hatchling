@@ -968,7 +968,7 @@ fn held_said(waiting: std::io::Result<crate::held_notice::Count>) -> Finding {
         },
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             Finding::Unchecked(String::from(
-                "not known: the broker says a minute after it starts. If it started before that, its log says why (journalctl -u hatchling)",
+                "not known: the broker says a minute after it starts. If it started before that, a full disk is the usual reason, and its log says (journalctl -u hatchling)",
             ))
         }
         Err(error) => Finding::Unchecked(format!("whether any is on hold doesn't read: {error}")),

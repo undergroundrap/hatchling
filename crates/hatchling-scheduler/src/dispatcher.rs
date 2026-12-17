@@ -606,6 +606,13 @@ impl<R: Run> Dispatcher<R> {
         self.active.len()
     }
 
+    /// Whether a claim's write failed and isn't settled: until it is, no
+    /// schedule fires.
+    #[must_use]
+    pub fn unsettled(&self) -> bool {
+        !self.uncertain.is_empty()
+    }
+
     /// Runs one tick at `now`. See the module docs for what it does.
     ///
     /// # Errors
@@ -644,7 +651,7 @@ impl<R: Run> Dispatcher<R> {
         let schedules = services.store.load()?;
         self.settle(&schedules, services, &mut report);
         for schedule in &schedules {
-            if !self.uncertain.is_empty() {
+            if self.unsettled() {
                 // A claim that may have landed stops every fire until a
                 // write settles it.
                 break;
@@ -2288,6 +2295,7 @@ mod tests {
         let report = dispatcher.tick(due_at(), &services).unwrap();
         assert!(report.paused.is_empty());
         assert_eq!(dispatcher.uncertain.len(), 1, "kept while its write fails");
+        assert!(dispatcher.unsettled());
         let healthy = One {
             schedule: RefCell::new(Some(claimed)),
             ..One::default()
@@ -2299,6 +2307,7 @@ mod tests {
         let report = dispatcher.tick(due_at(), &services).unwrap();
         assert_eq!(report.paused, [String::from("sch-1")]);
         assert!(dispatcher.uncertain.is_empty());
+        assert!(!dispatcher.unsettled());
         let stored = healthy.load().unwrap().into_iter().next().unwrap();
         let Some(Occurrence {
             state:

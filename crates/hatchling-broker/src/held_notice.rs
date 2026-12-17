@@ -7,8 +7,13 @@
 //! its first look after it starts, when one more is held, and each week
 //! while any is. It names no task, which an agent may have written. A run
 //! stopped for a secret is told of as it happens, so that hold waits for
-//! the week. When the schedules can't be read or changed, one damaged
-//! record among them, none fires: that's told of the same way.
+//! the week.
+//!
+//! When the schedules can't be read or written, as on a full disk or with
+//! one damaged record, none fires. A few looks in a row find that before
+//! it's told of, as one may be a passing error, and it's told of at most
+//! once a day. So is its end, as the last word in the chat would otherwise
+//! be that nothing runs.
 //!
 //! What waits is counted beside the owner's settings, where doctor, which
 //! can't open the sealed store, reads it.
@@ -36,13 +41,26 @@ const MAX_FILE_BYTES: u64 = 256;
 /// How long after the owner was told they're told again.
 const AGAIN_SECS: i64 = 7 * 24 * 60 * 60;
 
+/// How many looks in a row find that no schedule can fire before the owner
+/// is told: one a minute.
+const STUCK_LOOKS: u8 = 3;
+
+/// How long after the owner was told that none can fire they're told again.
+const STUCK_AGAIN_SECS: i64 = 24 * 60 * 60;
+
+/// What they're told then.
+const STUCK: &str = "Nothing you scheduled is running: Hatchling can't read its schedules, or can't save to them. A full disk is the usual reason. `hatchling-broker doctor`, run as root, says what to do.";
+
+/// What they're told once it's over.
+const RUNS_AGAIN: &str = "What you scheduled can run again.";
+
 /// How much waits for the owner, as it's kept.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Count {
     /// The schedules held.
     pub(crate) held: usize,
-    /// Whether the schedules can't be read or changed: then none fires.
+    /// Whether the schedules can't be read or written: then none fires.
     pub(crate) stuck: bool,
 }
 
@@ -53,22 +71,26 @@ pub(crate) struct HeldNotice {
     last: Option<i64>,
     /// The schedules held when they were last told, and since.
     seen: BTreeSet<String>,
-    /// Whether they were stuck then.
-    stuck: bool,
+    /// How many looks in a row found that none can fire.
+    stuck_looks: u8,
+    /// When they were last told of that.
+    stuck_last: Option<i64>,
+    /// Whether they were told of it, and not yet of its end.
+    alarmed: bool,
     /// The count last kept.
     kept: Option<Count>,
 }
 
 impl HeldNotice {
     /// Looks at the owner's schedules at `now`: tells them of what waits
-    /// when it's time to, and keeps how much does. `settled` is whether
-    /// what an earlier broker left in flight is held, before which none
-    /// fires.
+    /// when it's time to, and keeps how much does. `able` is whether the
+    /// dispatcher could start a fire: not while what an earlier broker left
+    /// in flight isn't held, or a claim isn't saved.
     pub(crate) fn look(
         &mut self,
         config: &Config,
         key: &dyn OpensStores,
-        settled: bool,
+        able: bool,
         now: Timestamp,
     ) {
         if !config.scheduler.enabled() {
@@ -84,29 +106,46 @@ impl HeldNotice {
         };
         let count = Count {
             held: waiting.held.len(),
-            stuck: !settled || !read || waiting.damaged > 0,
+            stuck: !able || !read || waiting.damaged > 0,
         };
         self.keep(&config.scheduler.owner_dir(), count);
         let now = now.as_second();
-        let more = if count.stuck {
-            !self.stuck
+        if count.stuck {
+            self.tell_stuck(config, now);
         } else {
-            self.unseen(&waiting)
-        };
-        let told = words(count).is_none_or(|text| {
-            let time = more || self.is_time(now);
+            self.tell_held(config, waiting, now);
+        }
+    }
+
+    /// Tells the owner that no schedule can fire, when it's time to.
+    fn tell_stuck(&mut self, config: &Config, now: i64) {
+        self.stuck_looks = self.stuck_looks.saturating_add(1);
+        if self.stuck_looks >= STUCK_LOOKS
+            && is_time(self.stuck_last, now, STUCK_AGAIN_SECS)
+            && tell(config, STUCK)
+        {
+            self.stuck_last = Some(now);
+            self.alarmed = true;
+        }
+    }
+
+    /// Tells the owner of what's held in `waiting`, when it's time to, and
+    /// that schedules can fire again if they were told none could.
+    fn tell_held(&mut self, config: &Config, waiting: Waiting, now: i64) {
+        self.stuck_looks = 0;
+        if self.alarmed && tell(config, RUNS_AGAIN) {
+            self.alarmed = false;
+        }
+        let more = self.unseen(&waiting);
+        let told = words(waiting.held.len()).is_none_or(|text| {
+            let time = more || is_time(self.last, now, AGAIN_SECS);
             time && tell(config, &text)
         });
         if told {
             self.last = Some(now);
         }
         if told || !more {
-            self.stuck = count.stuck;
-            // While they're stuck, the owner is told of that alone: what's
-            // held is told of after.
-            if !count.stuck {
-                self.seen = waiting.held.into_iter().map(|(id, _)| id).collect();
-            }
+            self.seen = waiting.held.into_iter().map(|(id, _)| id).collect();
         }
     }
 
@@ -133,23 +172,17 @@ impl HeldNotice {
             .iter()
             .any(|(id, said)| !said && !self.seen.contains(id))
     }
-
-    /// Whether to tell at `now`: the first time since the broker started,
-    /// a week since the last, or after the clock was set back.
-    fn is_time(&self, now: i64) -> bool {
-        self.last
-            .is_none_or(|last| now < last || now.saturating_sub(last) >= AGAIN_SECS)
-    }
 }
 
-/// What the owner is told of `count`; nothing when nothing waits.
-fn words(count: Count) -> Option<String> {
-    if count.stuck {
-        return Some(String::from(
-            "Nothing you scheduled is running: Hatchling can't read its schedules, or can't save to them. `hatchling-broker doctor`, run as root, says what to do.",
-        ));
-    }
-    let which = match count.held {
+/// Whether to tell at `now` what was told at `last`: the first time since
+/// the broker started, `again` seconds on, or after the clock was set back.
+fn is_time(last: Option<i64>, now: i64, again: i64) -> bool {
+    last.is_none_or(|last| now < last || now.saturating_sub(last) >= again)
+}
+
+/// What the owner is told of `held` schedules; nothing of none.
+fn words(held: usize) -> Option<String> {
+    let which = match held {
         0 => return None,
         1 => String::from("One thing you scheduled is on hold: it won't run until you look."),
         held => format!("{held} things you scheduled are on hold: they won't run until you look."),

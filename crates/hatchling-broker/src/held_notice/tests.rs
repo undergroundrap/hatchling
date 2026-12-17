@@ -169,18 +169,22 @@ fn one_held_while_the_broker_runs_is_told_of_unless_it_was() {
     );
     notice.look(&config, &key, true, at(T0 + 120));
     notice.look(&config, &key, true, at(T0 + 180));
-    let two = words(Count {
-        held: 2,
-        stuck: false,
-    });
+    let two = words(2);
     assert_eq!(told(&bus), [two.unwrap()]);
     assert!(told(&bus).concat().starts_with("2 things you scheduled"));
     notice.look(&config, &key, true, at(T0 + 120 + AGAIN_SECS));
     assert_eq!(told(&bus).len(), 2);
 }
 
-/// A record that can't be read stops every schedule: it's told of as it
-/// happens, again a week on, and what's held once it reads again.
+/// Looks as often as tells of being stuck, a minute apart, from `from`.
+fn looks(notice: &mut HeldNotice, config: &Config, key: &MasterKey, able: bool, from: i64) {
+    for minute in 0..i64::from(STUCK_LOOKS) {
+        notice.look(config, key, able, at(from + minute * 60));
+    }
+}
+
+/// A record that can't be read stops every schedule: it's told of once a
+/// few looks find it, again a day on, and as it ends, with what's held.
 #[test]
 fn a_record_that_cannot_be_read_is_told_of() {
     let config = config("damaged");
@@ -188,38 +192,38 @@ fn a_record_that_cannot_be_read_is_told_of() {
     let bus = Arc::new(Bus::starting_at(1));
     crate::app_stream::stream(&config).attach(Arc::clone(&bus));
     let mut notice = HeldNotice::default();
-    notice.look(&config, &key, true, at(T0));
+    notice.look(&config, &key, true, at(T0 - 60));
     cut_short(&config, &key, &["sch-a", "sch-b"]);
     let store = SealedScheduleStore::new(&config.scheduler.root, &key);
     assert!(store.mark_resolved("sch-b").unwrap());
     let whole = crate::schedule_ops::spoil_record(&config.scheduler.root, "sch-b");
     assert!(store.load().is_err(), "none fires");
+    notice.look(&config, &key, true, at(T0));
     notice.look(&config, &key, true, at(T0 + 60));
-    notice.look(&config, &key, true, at(T0 + 120));
-    let said = told(&bus);
-    assert_eq!(said.len(), 1, "{said:?}");
-    assert!(said.concat().contains("Nothing you scheduled is running"));
+    assert!(told(&bus).is_empty(), "it may pass");
     let count = Count {
         held: 1,
         stuck: true,
     };
     assert_eq!(kept_in(&config.scheduler.owner_dir()).unwrap(), count);
-    notice.look(&config, &key, true, at(T0 + 60 + AGAIN_SECS));
-    assert_eq!(told(&bus).len(), 2);
+    notice.look(&config, &key, true, at(T0 + 120));
+    notice.look(&config, &key, true, at(T0 + 180));
+    assert_eq!(told(&bus), [STUCK]);
+    notice.look(&config, &key, true, at(T0 + 119 + STUCK_AGAIN_SECS));
+    assert_eq!(told(&bus).len(), 1);
+    notice.look(&config, &key, true, at(T0 + 120 + STUCK_AGAIN_SECS));
+    assert_eq!(told(&bus), [STUCK, STUCK]);
     whole.put_back();
-    notice.look(&config, &key, true, at(T0 + 120 + AGAIN_SECS));
-    assert_eq!(told(&bus).len(), 3);
-    assert!(
-        told(&bus)
-            .last()
-            .unwrap()
-            .starts_with("One thing you scheduled")
-    );
+    let after = T0 + 180 + STUCK_AGAIN_SECS;
+    notice.look(&config, &key, true, at(after));
+    notice.look(&config, &key, true, at(after + 60));
+    assert_eq!(told(&bus), [STUCK, STUCK, RUNS_AGAIN, ONE]);
 }
 
-/// A store that can't be read, or whose fires in flight couldn't be held,
-/// is told of and counted: an old count could say nothing waits. And the
-/// hold says it failed, to be tried again.
+/// A store that can't be read, or written, is counted at once, as an old
+/// count could say nothing waits, and told of. One that comes and goes is
+/// told of once a day at most, and not for one bad look. And a hold that
+/// failed says so, to be tried again.
 #[test]
 fn schedules_that_cannot_fire_are_told_of() {
     let config = config("unread");
@@ -237,13 +241,30 @@ fn schedules_that_cannot_fire_are_told_of() {
         held: 0,
         stuck: true,
     };
-    notice.look(&config, &key, false, at(T0 + 60));
-    assert_eq!((kept(), told(&bus).len()), (stuck, 1));
-    notice.look(&config, &key, true, at(T0 + 120));
-    assert_eq!((kept(), told(&bus).len()), (Count::default(), 1));
     let other = MasterKey::generate().unwrap();
-    notice.look(&config, &other, true, at(T0 + 180));
-    assert_eq!((kept(), told(&bus).len()), (stuck, 2));
+    for minute in 1..20 {
+        let passing = if minute % 2 == 0 { &key } else { &other };
+        notice.look(&config, passing, true, at(T0 + minute * 60));
+    }
+    assert_eq!(kept(), stuck);
+    assert!(told(&bus).is_empty(), "each passed");
+    notice.look(&config, &key, true, at(T0 + 1200));
+    assert_eq!(kept(), Count::default());
+
+    looks(&mut notice, &config, &key, false, T0 + 1800);
+    assert_eq!((kept(), told(&bus)), (stuck, vec![STUCK.to_owned()]));
+    notice.look(&config, &key, true, at(T0 + 2400));
+    looks(&mut notice, &config, &other, true, T0 + 3000);
+    notice.look(&config, &key, true, at(T0 + 3600));
+    assert_eq!(told(&bus), [STUCK, RUNS_AGAIN], "once a day");
+    looks(
+        &mut notice,
+        &config,
+        &other,
+        true,
+        T0 + 3600 + STUCK_AGAIN_SECS,
+    );
+    assert_eq!(told(&bus), [STUCK, RUNS_AGAIN, STUCK]);
     assert_eq!(
         crate::run_launcher::hold_in_flight(&config, &other),
         None,
