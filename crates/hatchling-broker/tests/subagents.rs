@@ -572,8 +572,9 @@ fn an_answer_that_would_expose_a_secret_never_reaches_the_parent() {
     let report = parent.wait(&told);
     assert!(answer(&report).contains("vault-leak="), "{report:?}");
     // No child can read a secret, but one can be told what another stored
-    // under a name its grants reach. This one is running before the secret
-    // is stored: what's looked for is read again as it ends.
+    // under a name its grants reach. These two are running before the secret
+    // is stored: what's looked for is read again as each ends.
+    let waited = parent.spawned("vault-leak", 2, vec![vault("app-token")]);
     let early = parent.spawned(
         "vault-leak hang:vault-store:old-token",
         2,
@@ -598,6 +599,8 @@ fn an_answer_that_would_expose_a_secret_never_reaches_the_parent() {
     );
     let child = parent.spawned("vault-leak", 2, vec![vault("app-token")]);
     let report = parent.wait(&child);
+    assert_eq!(answer(&report), hatchling_broker::WITHHELD);
+    let report = parent.wait(&waited);
     assert_eq!(answer(&report), hatchling_broker::WITHHELD);
     let killed = parent.report(SubagentOp::Kill {
         child: early,
