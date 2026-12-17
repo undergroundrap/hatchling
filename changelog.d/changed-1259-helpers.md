@@ -1,0 +1,1 @@
+- **What a helper agent wrote is checked for secrets as it ends** ([#1259](https://github.com/undergroundrap/hatchling/issues/1259)): its answer, what it had written when it was stopped, and the reason the agent gave for stopping it, against the secrets Hatchling keeps by then. If they can't be read, the words are withheld.

@@ -572,8 +572,24 @@ fn an_answer_that_would_expose_a_secret_never_reaches_the_parent() {
     let report = parent.wait(&told);
     assert!(answer(&report).contains("vault-leak="), "{report:?}");
     // No child can read a secret, but one can be told what another stored
-    // under a name its grants reach. The gate reads what they reach when
-    // the child is spawned, so the secret is stored first.
+    // under a name its grants reach. This one is running before the secret
+    // is stored: what's looked for is read again as it ends.
+    let early = parent.spawned(
+        "vault-leak hang:vault-store:old-token",
+        2,
+        vec![vault("app-token")],
+    );
+    // It asks for a store it isn't granted once its words are written.
+    let deadline = Instant::now() + RUN_DEADLINE;
+    while !hatchling_broker::vault_access::read_log(&config.vault.root)
+        .unwrap()
+        .0
+        .iter()
+        .any(|access| access.names == ["old-token"])
+    {
+        assert!(Instant::now() < deadline, "the child never wrote");
+        std::thread::sleep(Duration::from_millis(20));
+    }
     let storing = parent.spawned("vault-store:app-token", 2, vec![vault("app-token")]);
     let report = parent.wait(&storing);
     assert!(
@@ -583,6 +599,22 @@ fn an_answer_that_would_expose_a_secret_never_reaches_the_parent() {
     let child = parent.spawned("vault-leak", 2, vec![vault("app-token")]);
     let report = parent.wait(&child);
     assert_eq!(answer(&report), hatchling_broker::WITHHELD);
+    let killed = parent.report(SubagentOp::Kill {
+        child: early,
+        reason: String::from("it said the-value-this-run-was-told"),
+    });
+    let ChildOutcome::Killed {
+        reason, partial, ..
+    } = &killed.outcome
+    else {
+        unreachable!("not killed: {killed:?}");
+    };
+    assert_eq!(reason, hatchling_broker::WITHHELD);
+    assert_eq!(partial.as_deref(), Some(hatchling_broker::WITHHELD));
+    assert!(events(&config).iter().any(|event| matches!(
+        &event.kind,
+        SubagentEvent::Killed { reason, .. } if reason == hatchling_broker::WITHHELD
+    )));
     // The hash of what it really returned is still on the record.
     let ChildOutcome::Finished { result_hash, .. } = &report.outcome else {
         unreachable!();
