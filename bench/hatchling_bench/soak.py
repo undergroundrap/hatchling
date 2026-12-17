@@ -353,9 +353,9 @@ class Owner:
 
     def restart(self):
         """A restart, and the owner letting the every-minute schedule go on.
-        Its run is written down as over only at the next minute, so a
-        restart finds it going and holds it for them (WO-025): left so, the
-        rest of the soak would have no scheduled work."""
+        A restart that finds its run still going holds it for them (WO-025):
+        left so, the rest of the soak would have no scheduled work. Most
+        often the run is over and nothing is held, and this waits in vain."""
         self.trial.restart()
         self.done["restart"] += 1
         if self.scheduled is not None:

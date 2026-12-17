@@ -348,9 +348,9 @@ def pause_holds(trial):
         paused = said.get("result") == "paused"
         if not paused:
             raise Broken(f"it wasn't paused: {said}")
-        # Past the next minute too, when the run before the pause is written
-        # down as over: one a restart finds still going is held for the
-        # owner, and wouldn't run again, paused or not.
+        # Long enough too for the run before the pause to be over: one a
+        # restart finds still going is held for the owner, and wouldn't run
+        # again, paused or not.
         if ran(HELD):
             raise Broken("a schedule ran while paused")
         trial.restart()

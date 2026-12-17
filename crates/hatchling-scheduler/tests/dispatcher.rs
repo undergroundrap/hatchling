@@ -216,6 +216,9 @@ impl Store for MemStore {
     }
 
     fn hooks(&self) -> Result<Vec<Hook>, String> {
+        if self.fails("hooks") {
+            return Err(String::from("the disk failed"));
+        }
         Ok(self.hooks.borrow().clone())
     }
 
@@ -385,6 +388,15 @@ impl World {
 
     /// A tick with these events observed outside the dispatcher.
     fn tick_with(&mut self, now: &str, events: &[HookSource]) -> TickReport {
+        self.try_tick_with(now, events).unwrap()
+    }
+
+    /// A tick the store may fail.
+    fn try_tick(&mut self, now: &str) -> Result<TickReport, String> {
+        self.try_tick_with(now, &[])
+    }
+
+    fn try_tick_with(&mut self, now: &str, events: &[HookSource]) -> Result<TickReport, String> {
         let services = Services {
             store: &self.store,
             launcher: &self.launcher,
@@ -395,7 +407,25 @@ impl World {
             paused: self.paused,
             pauses: 0,
         };
-        self.dispatcher.tick(ts(now), &services).unwrap()
+        self.dispatcher.tick(ts(now), &services)
+    }
+
+    /// A look between ticks, as the broker takes it.
+    fn gather(&mut self, now: &str) -> TickReport {
+        if !self.dispatcher.poll() {
+            return TickReport::default();
+        }
+        let services = Services {
+            store: &self.store,
+            launcher: &self.launcher,
+            delivery: &self.delivery,
+            held: &self.held,
+            events: &[],
+            authenticated: &self.authenticated,
+            paused: self.paused,
+            pauses: 0,
+        };
+        self.dispatcher.gather(ts(now), &services).unwrap()
     }
 
     fn requests(&self) -> Vec<RunRequest> {
@@ -514,7 +544,7 @@ fn the_dispatcher_debugs_its_run_count() {
     let mut world = World::new();
     assert_eq!(
         format!("{:?}", world.dispatcher),
-        "Dispatcher { active: 0, uncertain: 0 }"
+        "Dispatcher { active: 0, uncertain: 0, finished: 0 }"
     );
     schedule(
         &world.store,
@@ -525,7 +555,7 @@ fn the_dispatcher_debugs_its_run_count() {
     world.tick("2026-09-21T13:00:00Z");
     assert_eq!(
         format!("{:?}", world.dispatcher),
-        "Dispatcher { active: 1, uncertain: 0 }"
+        "Dispatcher { active: 1, uncertain: 0, finished: 0 }"
     );
 }
 
@@ -1675,4 +1705,105 @@ fn a_stopped_hook_run_holds_its_hook() {
         .filter(|request| request.schedule_id == stopped)
         .count();
     assert_eq!(runs, 1, "a held hook ran again");
+}
+
+/// The world with an hourly schedule, `s`, a hook on its finishing, and its
+/// run started at 13:00.
+fn running_s() -> World {
+    let mut world = World::new();
+    schedule(
+        &world.store,
+        "s",
+        cron("0 * * * *", "UTC"),
+        "2026-09-21T12:00:00Z",
+    );
+    world.hook("hk-on-s", finished("s"), vec![send("local")]);
+    assert_eq!(
+        world.tick("2026-09-21T13:00:00Z").launched,
+        [(String::from("s"), false)]
+    );
+    world
+}
+
+/// A run that ended is stored and delivered, and its hook started, between
+/// ticks: a restart before the next one loses and holds nothing, and its
+/// schedule still fires (#1281).
+#[test]
+fn a_run_that_ended_before_a_restart_holds_nothing() {
+    let mut world = running_s();
+    let hooked = [(String::from("hk-on-s"), false)];
+    let none = TickReport::default();
+    assert!(!world.dispatcher.poll(), "still running");
+    assert_eq!(world.gather("2026-09-21T13:00:09Z"), none);
+    world.launcher.run(0).finish(Ok("stretch"));
+    let report = world.gather("2026-09-21T13:00:10Z");
+    assert_eq!(report.delivered, ["s"]);
+    assert_eq!(report.launched, hooked);
+    assert_eq!(world.gather("2026-09-21T13:00:11Z"), none, "taken once");
+    world.launcher.run(1).finish(Ok("noted"));
+    let report = world.tick("2026-09-21T13:01:00Z");
+    assert!(report.launched.is_empty(), "started once: {report:?}");
+
+    world.tick("2026-09-21T14:00:00Z");
+    world.launcher.run(2).finish(Ok("stretch again"));
+    assert_eq!(world.gather("2026-09-21T14:00:10Z").delivered, ["s"]);
+    world.dispatcher = Dispatcher::default();
+    assert_eq!(world.store.hold_in_flight().unwrap(), Vec::<String>::new());
+    assert_eq!(
+        world.tick("2026-09-21T15:00:00Z").launched,
+        [(String::from("s"), false)]
+    );
+}
+
+/// Between ticks too, a run that ended while paused or away starts no hook,
+/// then or later. Paused, its answer waits; away, it's delivered.
+#[test]
+fn a_run_that_ends_while_paused_starts_no_hook_between_ticks() {
+    for (paused, delivered) in [(Pause::On, 0), (Pause::Away, 1)] {
+        let mut world = running_s();
+        world.paused = paused;
+        world.launcher.run(0).finish(Ok("done"));
+        let report = world.gather("2026-09-21T13:00:10Z");
+        assert_eq!(report.delivered.len(), delivered, "{report:?}");
+        assert!(report.launched.is_empty(), "{report:?}");
+        assert_eq!(world.dispatcher.active(), 0, "stored");
+        world.paused = Pause::Off;
+        let report = world.tick("2026-09-21T13:01:00Z");
+        assert_eq!(report.delivered.len(), 1 - delivered, "{report:?}");
+        assert!(report.launched.is_empty(), "{report:?}");
+    }
+}
+
+/// What the store doesn't take between ticks is done on the tick: the
+/// result, and the hook on its finishing. What it did take is reported.
+#[test]
+fn a_run_that_ends_as_the_store_fails_is_taken_on_the_tick() {
+    for (role, delivered) in [("record", 0), ("hooks", 1)] {
+        let mut world = running_s();
+        world.launcher.run(0).finish(Ok("done"));
+        *world.store.fail_next.borrow_mut() = Some(role);
+        let between = world.gather("2026-09-21T13:00:10Z");
+        assert_eq!(between.delivered.len(), delivered, "{role}");
+        let report = world.tick("2026-09-21T13:01:00Z");
+        let mut launched = between.launched;
+        launched.extend(report.launched);
+        assert_eq!(launched, [(String::from("hk-on-s"), false)], "{role}");
+        assert_eq!(world.delivery.delivered.borrow().len(), 1, "{role}");
+    }
+}
+
+/// While the store can't list the hooks, a schedule's finishing waits once,
+/// however often it finishes: its hook starts once.
+#[test]
+fn a_run_that_finishes_again_is_owed_its_hook_once() {
+    let mut world = running_s();
+    world.launcher.run(0).finish(Ok("one"));
+    *world.store.fail_next.borrow_mut() = Some("hooks");
+    world.gather("2026-09-21T13:00:10Z");
+    *world.store.fail_next.borrow_mut() = Some("hooks");
+    assert!(world.try_tick("2026-09-21T14:00:00Z").is_err());
+    world.launcher.run(1).finish(Ok("two"));
+    let report = world.gather("2026-09-21T14:00:10Z");
+    assert_eq!(report.launched, [(String::from("hk-on-s"), false)]);
+    assert!(report.skipped.is_empty(), "{report:?}");
 }

@@ -6,10 +6,15 @@
 //! in. The broker ticks it with the real ones; tests tick it with fakes
 //! and a fake clock.
 //!
+//! Between ticks, [`Dispatcher::poll`] sees a run end, and
+//! [`Dispatcher::gather`] does at once what the tick would with it: stores
+//! and delivers its result, and starts the hooks on its finishing. So a
+//! restart before the next tick loses none of it (#1281).
+//!
 //! One tick:
 //!
 //! 1. **Finished runs are stored, then delivered** (WO-025). Each run
-//!    that has finished since the last tick has its result stored in its
+//!    that has finished since the last look has its result stored in its
 //!    schedule's record first; one the store can't take yet stays in
 //!    memory and is tried again. Then every stored result is delivered
 //!    from the store to its schedule's channel, if the creator still
@@ -539,6 +544,9 @@ pub struct Dispatcher<R> {
     /// it was missed, and the owner's pauses as it was claimed: settled the
     /// next tick (WO-025), as the pause's if one began since (WO-070).
     uncertain: HashMap<String, (Timestamp, bool, u64)>,
+    /// The schedule runs that finished and whose hooks haven't started yet,
+    /// each once, however long the store can't list the hooks.
+    finished: Vec<HookSource>,
 }
 
 impl<R> Default for Dispatcher<R> {
@@ -546,6 +554,7 @@ impl<R> Default for Dispatcher<R> {
         Self {
             active: HashMap::new(),
             uncertain: HashMap::new(),
+            finished: Vec::new(),
         }
     }
 }
@@ -555,6 +564,7 @@ impl<R> std::fmt::Debug for Dispatcher<R> {
         f.debug_struct("Dispatcher")
             .field("active", &self.active.len())
             .field("uncertain", &self.uncertain.len())
+            .field("finished", &self.finished.len())
             .finish()
     }
 }
@@ -631,19 +641,15 @@ impl<R: Run> Dispatcher<R> {
         D: Delivery,
     {
         let mut report = TickReport::default();
-        let finished = self.store_finished(services, &mut report);
+        self.poll();
+        self.store_ended(services, &mut report);
+        self.forget_finished(services.paused);
         // What finished is delivered before anything fires, so a schedule
         // whose last fire just ended can claim its next one.
         deliver_stored(services, &mut report)?;
         // Paused, no fire, settled claim or hook starts a run (WO-070): the
         // owner's resume moves each schedule on from then.
         if services.paused == Pause::On {
-            for source in &finished {
-                tracing::info!(
-                    ?source,
-                    "a run ended while paused: no hook on its ending starts, then or later"
-                );
-            }
             self.settle_paused(services, &mut report);
             return Ok(report);
         }
@@ -682,48 +688,125 @@ impl<R: Run> Dispatcher<R> {
                 events.push(event.clone());
             }
         }
-        events.extend(finished);
-        if !events.is_empty() {
-            let hooks = services.store.hooks()?;
-            for event in &events {
-                for hook in hooks.iter().filter(|hook| hook.source == *event) {
-                    if hook.held {
-                        tracing::warn!(hook = %hook.id, "a run it fired was stopped for a secret: held until the owner resolves it");
-                        report.held.push(hook.id.clone());
-                        continue;
-                    }
-                    self.start(
-                        &Start {
-                            id: &hook.id,
-                            task: &hook.task,
-                            grants: &hook.grants,
-                            channel: &hook.channel,
-                            due: now,
-                            missed: false,
-                            depth: 0,
-                            event: Some(event.clone()),
-                            space: None,
-                            feed: None,
-                            kind: Kind::Hook,
-                            keeps_running: false,
-                        },
-                        services,
-                        &mut report,
-                    );
+        self.start_hooks(now, events, services, &mut report)?;
+        Ok(report)
+    }
+
+    /// Starts each hook on `events`, and on what finished. A store that
+    /// can't say which hooks there are leaves what finished for the next
+    /// look.
+    fn start_hooks<S: Store, L: Launcher<Run = R>, D: Delivery>(
+        &mut self,
+        now: Timestamp,
+        mut events: Vec<HookSource>,
+        services: &Services<'_, S, L, D>,
+        report: &mut TickReport,
+    ) -> Result<(), S::Error> {
+        if events.is_empty() && self.finished.is_empty() {
+            return Ok(());
+        }
+        let hooks = services.store.hooks()?;
+        events.append(&mut self.finished);
+        for event in &events {
+            for hook in hooks.iter().filter(|hook| hook.source == *event) {
+                if hook.held {
+                    tracing::warn!(hook = %hook.id, "a run it fired was stopped for a secret: held until the owner resolves it");
+                    report.held.push(hook.id.clone());
+                    continue;
                 }
+                self.start(
+                    &Start {
+                        id: &hook.id,
+                        task: &hook.task,
+                        grants: &hook.grants,
+                        channel: &hook.channel,
+                        due: now,
+                        missed: false,
+                        depth: 0,
+                        event: Some(event.clone()),
+                        space: None,
+                        feed: None,
+                        kind: Kind::Hook,
+                        keeps_running: false,
+                    },
+                    services,
+                    report,
+                );
             }
+        }
+        Ok(())
+    }
+
+    /// While `paused`, or away, no hook on a run's finishing starts, then
+    /// or later.
+    fn forget_finished(&mut self, paused: Pause) {
+        if paused == Pause::Off {
+            return;
+        }
+        for source in std::mem::take(&mut self.finished) {
+            tracing::info!(
+                ?source,
+                "a run ended while paused: no hook on its ending starts, then or later"
+            );
+        }
+    }
+
+    /// Whether a run ended since the last look. It asks the runs alone,
+    /// not the store, so it's cheap to ask often; [`gather`](Self::gather)
+    /// takes what it saw.
+    pub fn poll(&mut self) -> bool {
+        let running = self.running();
+        for source in self.take_ended() {
+            if !self.finished.contains(&source) {
+                self.finished.push(source);
+            }
+        }
+        self.running() < running
+    }
+
+    /// Between ticks, once [`poll`](Self::poll) saw a run end: stores and
+    /// delivers what ended, and starts the hooks on its finishing, so a
+    /// restart before the next tick loses nothing and finds no fire of
+    /// unknown outcome (#1281). No schedule fires. What the store doesn't
+    /// take is tried again on the tick.
+    ///
+    /// # Errors
+    ///
+    /// Returns the store's error if the schedules cannot be loaded: what's
+    /// left is done on a later look.
+    pub fn gather<S, L, D>(
+        &mut self,
+        now: Timestamp,
+        services: &Services<'_, S, L, D>,
+    ) -> Result<TickReport, S::Error>
+    where
+        S: Store,
+        L: Launcher<Run = R>,
+        D: Delivery,
+    {
+        let mut report = TickReport::default();
+        self.store_ended(services, &mut report);
+        self.forget_finished(services.paused);
+        deliver_stored(services, &mut report)?;
+        // What was delivered is reported all the same.
+        if let Err(error) = self.start_hooks(now, Vec::new(), services, &mut report) {
+            tracing::error!(%error, "the hooks on a run's finishing wait for the next tick");
         }
         Ok(report)
     }
 
-    /// Takes what ended, stores it ([`store_ended`](Self::store_ended)),
-    /// and returns the events that asserts: one
-    /// [`HookSource::ScheduleRunFinished`] per schedule run that ended.
-    fn store_finished<S: Store, L, D: Delivery>(
-        &mut self,
-        services: &Services<'_, S, L, D>,
-        report: &mut TickReport,
-    ) -> Vec<HookSource> {
+    /// How many runs haven't ended, as far as was last looked.
+    fn running(&self) -> usize {
+        self.active
+            .values()
+            .filter(|active| active.ended.is_none())
+            .count()
+    }
+
+    /// Takes what each run that ended came to, and returns the events that
+    /// asserts: one [`HookSource::ScheduleRunFinished`] per schedule run
+    /// that finished.
+    fn take_ended(&mut self) -> Vec<HookSource> {
         let mut events = Vec::new();
         for (id, active) in &mut self.active {
             if active.ended.is_some() {
@@ -758,7 +841,6 @@ impl<R: Run> Dispatcher<R> {
                 });
             }
         }
-        self.store_ended(services, report);
         events
     }
 
@@ -1833,8 +1915,9 @@ mod tests {
         dispatcher.fire(&claimed, due_at(), due_at(), &services, &mut report);
         assert_eq!(report.skipped, [String::from("sch-1")]);
         assert_eq!(report.launched.len(), 1);
-        // store_finished: the run's result goes into the record.
-        let events = dispatcher.store_finished(&services, &mut report);
+        // take_ended and store_ended: the run's result goes into the record.
+        let events = dispatcher.take_ended();
+        dispatcher.store_ended(&services, &mut report);
         assert_eq!(events.len(), 1);
         assert_eq!(dispatcher.active(), 0);
         let stored = store.load().unwrap().into_iter().next().unwrap();
@@ -2097,7 +2180,8 @@ mod tests {
         let mut dispatcher = Dispatcher::<PausedRun>::default();
         let mut report = TickReport::default();
         dispatcher.fire(&hourly(), due_at(), due_at(), &services, &mut report);
-        let events = dispatcher.store_finished(&services, &mut report);
+        let events = dispatcher.take_ended();
+        dispatcher.store_ended(&services, &mut report);
         assert!(events.is_empty(), "{events:?}");
         let stored = store.load().unwrap().into_iter().next().unwrap();
         assert!(matches!(
