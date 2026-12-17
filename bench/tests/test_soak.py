@@ -218,6 +218,7 @@ class PretendApi:
         self.welcome = {"type": "welcome", "grants": [{"grant": "egress", "destination": "x"},
                                                       {"grant": "channel-send", "channel": "local"}]}
         self.schedules = {}
+        self.resolves = []
 
     def new_conversation(self):
         self.trial.conversations += 1
@@ -231,10 +232,14 @@ class PretendApi:
             return {"result": "library_file_removed", "id": action["id"]}
         op = action["op"]
         if op["op"] == "create":
-            assert op["grants"] == [{"grant": "channel-send", "channel": "local"}] and op["channel"] == "local"
+            assert op["grants"] == self.welcome["grants"] and op["channel"] == "local"
             made = f"s{len(self.schedules) + 1}"
             self.schedules[made] = op["when"]
             return {"outcome": {"result": "created", "id": made}}
+        if op["op"] == "resolve":
+            # Held a moment after the service is back, not at once.
+            self.resolves.append(op["id"])
+            return {"outcome": {"result": "resolved" if len(self.resolves) % 2 == 0 else "not_found"}}
         del self.schedules[op["id"]]
         self.trial.cancelled.append(op["id"])
         return {"outcome": {"result": "cancelled"}}
@@ -250,6 +255,7 @@ class PretendTrial:
 
     def __init__(self, state_dir, leak=False, breaks_at=None):
         self.api = PretendApi(self)
+        self.standin = mock.Mock(watched=3, watch=None)
         self.control = mock.Mock(state_dir=state_dir)
         self.leak, self.breaks_at = leak, breaks_at
         self.said, self.conversations, self.restarts, self.memories = 0, 0, 0, []
@@ -330,6 +336,8 @@ class Run(unittest.TestCase):
         record = self.soak(trial, rounds=60)
         # 12 operations a round, 2 more every 5th, and the schedule before.
         self.assertEqual((trial.restarts, record["restarted"]), (2, [126, 251]))
+        # The schedule each restart holds is let go on, asked for till it is.
+        self.assertEqual(trial.api.resolves, ["s1"] * 4)
         self.assertIn("restarted 2 times, the last after 251 operations", soak.report(record))
 
     def test_the_every_minute_schedule_is_cancelled_before_the_idle_stretch(self):
@@ -340,6 +348,18 @@ class Run(unittest.TestCase):
         self.assertEqual(record["stopped"], None)
         self.assertEqual(trial.api.schedules, {})
         self.assertEqual(waited[0][-1], "s1", "the every-minute schedule, cancelled before")
+
+    def test_a_schedule_whose_runs_never_reach_the_model_fails_the_soak(self):
+        self.assertEqual([soak.too_few(*case) for case in [(0, 119), (1, 120), (30, 3600), (31, 3600)]], [None] * 4)
+        self.assertEqual(soak.too_few(29, 3600),
+                         "the schedule due every minute asked the model 29 times in 3600s, fewer than 30")
+        asked = []
+        with mock.patch.object(soak, "too_few", lambda ran, seconds: asked.append(ran) or "it never ran"):
+            trial = PretendTrial(self.state)
+            record = self.soak(trial, rounds=5)
+        self.assertEqual((asked, trial.standin.watch), ([3], "Soak schedule"))
+        self.assertEqual((record["stopped"], record["scheduled"]), ("it never ran", 3))
+        self.assertIn("its schedule's runs asked the model 3 times", soak.report(record))
 
     def test_a_disk_entry_made_during_the_run_held_nothing_before(self):
         samples = [(1, {"disk a": 5}), (2, {"disk a": 5, "disk b": 9, "memory": 3})]
@@ -383,6 +403,22 @@ class Run(unittest.TestCase):
         self.assertEqual((log.allowed, log.most, log.known), (4 << 20, 32 << 20, None))
         self.assertEqual(soak.rule_for("disk vault").most, 33 << 20)
         self.assertEqual(soak.KNOWN, {})
+
+    def test_the_trace_store_may_fill_with_the_schedules_runs_and_no_more(self):
+        trace = "disk schedules.trace"
+        rules = {trace: soak.rule_for(trace)}
+        # As CI's first soak whose schedule ran: KiB after so many operations.
+        seen = [(1, 8), (126, 180), (251, 288), (376, 444), (501, 548), (626, 708), (750, 1348), (874, 1452),
+                (998, 1616), (1122, 1720), (1246, 1876), (1370, 1980), (1494, 2084), (1618, 2252), (1742, 2356), (1866, 2516)]
+        self.assertEqual(soak.judge([(ops, {trace: kib << 10}) for ops, kib in seen], rules), [])
+        # The chats' runs kept too: full at 200 runs early on, then level.
+        full = [(ops, {trace: (kib + min(40 * ops, 10 << 10)) << 10}) for ops, kib in seen]
+        [(measure, why)] = soak.judge(full, rules)
+        self.assertEqual(measure, trace)
+        self.assertIn("over its limit of 8.0 MiB", why)
+        # Removed runs whose files stay, a little for each operation.
+        [(_, why)] = soak.judge([(ops, {trace: (kib + 2.5 * ops) * 1024}) for ops, kib in seen], rules)
+        self.assertIn("kept growing", why)
 
     def test_an_audit_log_is_measured_with_its_older_copy(self):
         moved = {"disk schedules.activity": 100, "disk schedules.activity.1": 16 << 20, "disk vault": 5}

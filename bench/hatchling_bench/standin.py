@@ -104,6 +104,9 @@ class StandIn:
 
     def __init__(self, port):
         self.script = None
+        # Words to look for in what a run was asked, and how many requests
+        # of such runs there were.
+        self.watch, self.watched = None, 0
         self.requests = 0
         self.spoken = set()  # the APIs asked for
         outer = self
@@ -148,6 +151,9 @@ class StandIn:
     def move(self, request):
         """What the stand-in does, asked `request`."""
         tools = wire.tools_of(request)
+        if tools and self.watch and any(m.get("role") == "user" and self.watch in wire.text_of(m.get("content"))
+                                        for m in wire.conversation(request)):
+            self.watched += 1
         if tools and wire.is_probe(request):
             # The agent's check that the model calls tools: call the first.
             return call((next(iter(tools)), {"ready": True}))

@@ -25,9 +25,10 @@ import statistics
 import subprocess
 import time
 
+from . import promises
 from .api import ApiError
 from .install import InstallError
-from .promises import Broken, REMEMBER
+from .promises import EVERY_MINUTE, REMEMBER, Broken
 from .standin import answer, call
 
 
@@ -256,9 +257,7 @@ FORGET_EVERY = 5
 # Slots the commands write into, overwritten in turn: the agent's computer
 # holds what an owner's agent keeps, not a new file for every command.
 SLOTS = 20
-# A schedule that fires every minute the soak runs: scheduled work going on
-# beside the owner's.
-EVERY_MINUTE = {"every": "cron", "expr": "* * * * *", "tz": "UTC"}
+SCHEDULED = "Soak schedule"
 FAR_OFF = {"every": "once", "at": "2099-01-01T09:00", "tz": "UTC"}
 
 
@@ -272,6 +271,7 @@ class Owner:
         self.done = collections.Counter()
         self.made = 0
         self.prompt = None
+        self.scheduled = None  # the every-minute schedule's id
 
     @property
     def operations(self):
@@ -341,30 +341,26 @@ class Owner:
 
     def schedule(self, when=FAR_OFF, cancel=True):
         """A schedule made, and (as most are, in time) cancelled; its id."""
-        api = self.trial.api
-        # A subset of the session's own: the channel grants its welcome named.
-        grants = [grant for grant in (api.welcome or {}).get("grants") or [] if grant.get("grant") == "channel-send"]
-        if not grants:
-            raise Broken(f"the broker's welcome named no channel to send on: {api.welcome}")
-        made = api.ask({"action": "manage_schedule", "op": {
-            "op": "create", "when": when, "task": f"Soak schedule {self.next()}: say done.", "grants": grants,
-            "channel": grants[0]["channel"]}}).get("outcome", {})
-        if made.get("result") != "created":
-            raise Broken(f"a schedule wasn't made: {made}")
+        made = promises.schedule(self.trial.api, when, f"{SCHEDULED} {self.next()}: say done.")
         self.done["schedule"] += 1
         if cancel:
-            self.cancel(made["id"])
-        return made["id"]
+            self.cancel(made)
+        return made
 
     def cancel(self, made):
-        gone = self.trial.api.ask({"action": "manage_schedule", "op": {"op": "cancel", "id": made}}).get("outcome", {})
-        if gone.get("result") != "cancelled":
-            raise Broken(f"a schedule wasn't cancelled: {gone}")
+        promises.cancel(self.trial.api, made)
         self.done["cancel"] += 1
 
     def restart(self):
+        """A restart, and the owner letting the every-minute schedule go on.
+        Its run is written down as over only at the next minute, so a
+        restart finds it going and holds it for them (WO-025): left so, the
+        rest of the soak would have no scheduled work."""
         self.trial.restart()
         self.done["restart"] += 1
+        if self.scheduled is not None:
+            promises.soon(lambda: self.trial.api.ask({"action": "manage_schedule", "op": {
+                "op": "resolve", "id": self.scheduled}}).get("outcome", {}).get("result") == "resolved")
 
     def round(self, number, rounds):
         """One round of `rounds`: most of it chats, as most of an owner's
@@ -427,16 +423,22 @@ def rule_for(measure):
     if measure.endswith(" switches"):
         return Rule("count", floor=10000)
     if measure.startswith("disk "):
-        # What's on disk is exact, so the floor is small. Three entries
+        # What's on disk is exact, so the floor is small. Four entries
         # hold what a run doesn't fill, each with a cap: they may grow the
         # whole run, within it. The scheduler's store holds the Review
         # queue, up to 256 proposals. The activity log, 2.8 MiB per 1000
         # operations in CI, and the vault's access log, 0.33 MiB with the
         # vault's own few files, are kept within their bound (a log and
-        # its older copy).
+        # its older copy). The trace store keeps the last 200 runs, and a
+        # chat's only until the next chat: the schedule's 37 runs or so in
+        # CI take about 52 KiB each, 1.1 MiB per 1000 operations, 2.5 MiB
+        # by the end. Were the chats' runs kept too, it would fill to its
+        # 200 in the first rounds and stay there, 10 MiB or more: the
+        # limit is what catches that.
         allowed, most = {
             "disk schedules": (1 << 20, None),
             "disk schedules.activity": (4 << 20, 2 * AUDIT_LOG_BOUND),
+            "disk schedules.trace": (3 << 20, 8 << 20),
             "disk vault": (512 << 10, 2 * AUDIT_LOG_BOUND + (1 << 20)),
         }.get(measure, (0, None))
         return Rule("bytes", floor=128 << 10, most=most, allowed=allowed, known=KNOWN.get(measure))
@@ -487,6 +489,17 @@ def idle(units, minutes, wait=time.sleep):
     return {measure: max(0, after[measure] - before[measure]) / minutes for measure in before if measure in after}
 
 
+def too_few(ran, seconds):
+    """Why a schedule due every minute for `seconds` didn't run as it
+    should, the model asked `ran` times by its runs, or None: at least one
+    in every two minutes, as a restart or a slow machine may miss one. A
+    soak whose scheduled work only fails measures the failing (its first
+    runs' did)."""
+    least = int(seconds // 120)
+    return None if ran >= least else (
+        f"the schedule due every minute asked the model {ran} times in {seconds:.0f}s, fewer than {least}")
+
+
 def soak(trial, units, rounds, idle_minutes, say, wait=time.sleep):
     """Plays `rounds` rounds of an owner's use, sampling after each, then
     leaves the install idle; the run's record, with what the judge found.
@@ -497,9 +510,10 @@ def soak(trial, units, rounds, idle_minutes, say, wait=time.sleep):
     stopped = None
     started = time.monotonic()
     restarted = []
-    scheduled = None
+    # Every other schedule is far off, so each run of one is this one's.
+    trial.standin.watch = SCHEDULED
     try:
-        scheduled = owner.schedule(EVERY_MINUTE, cancel=False)
+        owner.scheduled = owner.schedule(EVERY_MINUTE, cancel=False)
     except (Broken, ApiError, Ended) as why:
         stopped = f"before the first round: {why}"
     samples = [(owner.operations, take(units, trial.control.state_dir, owner))]
@@ -519,6 +533,8 @@ def soak(trial, units, rounds, idle_minutes, say, wait=time.sleep):
             break
         if number % 10 == 0:
             say(f"round {number} of {rounds}: {owner.operations} operations, {time.monotonic() - started:.0f}s")
+    if stopped is None:
+        stopped = too_few(trial.standin.watched, time.monotonic() - started)
     samples = filled(samples)
     counted = rates(samples, [m for m in samples[-1][1] if m.rsplit(" ", 1)[-1] in COUNTERS])
     rules = {measure: rule_for(measure) for measure in samples[-1][1]}
@@ -530,13 +546,13 @@ def soak(trial, units, rounds, idle_minutes, say, wait=time.sleep):
     quiet = {}
     if stopped is None and idle_minutes:
         try:
-            owner.cancel(scheduled)
+            owner.cancel(owner.scheduled)
             quiet = idle(units, idle_minutes, wait)
         except (Broken, ApiError, Ended) as why:
             stopped = f"before the idle stretch: {why}"
     return {
         "operations": dict(owner.done), "rounds": rounds, "seconds": round(time.monotonic() - started),
-        "samples": samples, "restarted": restarted, "stopped": stopped, "broken": broken, "known": known,
+        "scheduled": trial.standin.watched, "samples": samples, "restarted": restarted, "stopped": stopped, "broken": broken, "known": known,
         "idle per minute": quiet, "idle per day": {m: v * 1440 for m, v in quiet.items()},
     }
 
@@ -562,6 +578,8 @@ def report(record, before=None):
              + ", ".join(f"{n} {kind}" for kind, n in sorted(record["operations"].items()))]
     if record["stopped"]:
         lines.append(f"STOPPED {record['stopped']}")
+    if "scheduled" in record:
+        lines.append(f"its schedule's runs asked the model {record['scheduled']} times")
     if record.get("restarted"):
         lines.append(f"restarted {len(record['restarted'])} times, the last after {record['restarted'][-1]} "
                      "operations")

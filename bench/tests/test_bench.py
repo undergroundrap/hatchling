@@ -285,6 +285,24 @@ class Trace(unittest.TestCase):
         self.assertTrue(tracing.schema_problems({"n": True}, {"properties": {"n": {"type": "integer"}}}))
 
 
+class Watched(unittest.TestCase):
+    def test_the_stand_in_counts_the_runs_asked_what_its_told_to_watch_for(self):
+        server = StandIn(0)
+        try:
+            tools = [{"type": "function", "function": {"name": "run", "parameters": {}}}]
+            asked = [{"role": "system", "content": "Be brief."}, {"role": "user", "content": "Soak schedule 1: say done."}]
+            server.move({"messages": asked, "tools": tools})
+            self.assertEqual(server.watched, 0, "nothing to watch for yet")
+            server.watch = "Soak schedule"
+            server.move({"messages": asked, "tools": tools})
+            server.move({"messages": asked})  # no tools: not a run's step
+            server.move({"messages": [{"role": "user", "content": "Hello."},
+                                      {"role": "assistant", "content": "Soak schedule 1: say done."}], "tools": tools})
+            self.assertEqual(server.watched, 1)
+        finally:
+            server.close()
+
+
 class StandInServer(unittest.TestCase):
     def setUp(self):
         self.server = StandIn(0)
@@ -397,13 +415,15 @@ class Fakes(unittest.TestCase):
         body = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks)
         self.assertEqual(tracing.parse_reply(body.encode())["calls"], [("read", "{\"path\":1}"), ("write", "{}")])
 
-    def chat(self, events, ended=()):
+    def chat(self, events, ended=(), others=()):
         from hatchling_bench.api import Api
         api = Api.__new__(Api)
         api.AFTER_ANSWER = api.AFTER_SUMMARY = 0.3
         api.SETTLED = 0.1
         api.events = collections.deque(events)
-        api.ended = set(ended)
+        api.ended, api.others = set(ended), set()
+        for frame in others:
+            api.note(frame)
         api.ask = lambda action: {"result": "message_accepted", "message_id": "mine"}
         api.receive = lambda timeout: None
         return api, api.chat("Do it.", wait=1)
@@ -426,6 +446,14 @@ class Fakes(unittest.TestCase):
                              ended={"run-z"})
         self.assertEqual((out["answer"], out["run"], out["summary"]["cell_id"]), ("new answer", "run-b", "run-b"))
         self.assertIn("run-b", api.ended)
+
+    def test_a_schedules_answer_isnt_the_chats(self):
+        # Its run's summary came a minute before its answer.
+        over = {"type": "event", "body": {"kind": "activity", "event": {
+            "event": "run_summary", "chat": False, "cell_id": "run-s"}}}
+        api, out = self.chat([self.MINE, self.said("The minute is up.", run="run-s"), self.said("new answer"), self.summary()],
+                             others=[over, {"type": "event", "body": self.summary("run-a")}, {"type": "pong"}])
+        self.assertEqual((out["answer"], out["run"], api.others), ("new answer", "run-b", {"run-s"}))
 
     def test_a_summary_of_another_cell_after_the_answer_isnt_its_summary(self):
         api, out = self.chat([self.MINE, self.said("new answer"), self.summary("run-c")])
