@@ -420,6 +420,39 @@ impl<'k> SealedScheduleStore<'k> {
             .collect()
     }
 
+    /// What waits for the owner: the schedules held, and how many records
+    /// can't be read. One damaged record stops every schedule, as the store
+    /// doesn't load with it ([`missing`]), but not this.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error`] on a backend failure.
+    pub(crate) fn waiting(&self) -> Result<Waiting, Error> {
+        let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+        let vault = self.vault()?;
+        let index: Vec<String> = read_json(&vault, INDEX)?.unwrap_or_default();
+        let mut waiting = Waiting::default();
+        for id in index {
+            let read = read_json::<Schedule>(&vault, &entry_name(&id))
+                .and_then(|stored| stored.ok_or_else(|| missing(&id)));
+            match read {
+                Ok(stored) => {
+                    let state = stored.ledger.occurrence.map(|fire| fire.state);
+                    if state.as_ref().is_some_and(held_state) {
+                        let said =
+                            matches!(state, Some(OccurrenceState::Stopped { started: true }));
+                        waiting.held.push((id, said));
+                    }
+                }
+                Err(error) if damaged(&error) => {
+                    waiting.damaged = waiting.damaged.saturating_add(1);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(waiting)
+    }
+
     /// The due time of the fire held for the owner on `id`, if it has one:
     /// of unknown outcome, or held for a stopped run.
     fn held_fire(vault: &SealedVault<'_>, id: &str) -> Result<Option<i64>, Error> {
@@ -699,6 +732,16 @@ fn missing(id: &str) -> Error {
     Error::ScheduleStore {
         reason: format!("schedule {id} is in the index but its record is missing"),
     }
+}
+
+/// What waits for the owner in the schedule store.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct Waiting {
+    /// Each schedule held, by its id, and whether the owner was told as it
+    /// happened: its own run stopped for a secret is.
+    pub(crate) held: Vec<(String, bool)>,
+    /// How many records can't be read.
+    pub(crate) damaged: usize,
 }
 
 /// The record of `id`, which the index names, for a hold or a resume. None,
@@ -1831,15 +1874,6 @@ pub fn dispatch_once<L: Launcher>(
     )
 }
 
-/// Whether `schedule` is held for the owner, and won't fire until they look.
-pub(crate) fn is_held(schedule: &Schedule) -> bool {
-    schedule
-        .ledger
-        .occurrence
-        .as_ref()
-        .is_some_and(|fire| held_state(&fire.state))
-}
-
 /// Whether a fire in `state` is held for the owner: of unknown outcome, or
 /// its run stopped for a secret.
 const fn held_state(state: &OccurrenceState) -> bool {
@@ -1847,6 +1881,12 @@ const fn held_state(state: &OccurrenceState) -> bool {
         state,
         OccurrenceState::Unknown { .. } | OccurrenceState::Stopped { .. }
     )
+}
+
+/// Spoils the record of `id` in the store at `root`.
+#[cfg(test)]
+pub(crate) fn spoil_record(root: &Path, id: &str) {
+    std::fs::write(root.join(entry_name(id)), "never sealed").unwrap();
 }
 
 #[cfg(test)]

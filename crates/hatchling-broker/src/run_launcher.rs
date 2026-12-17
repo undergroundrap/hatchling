@@ -1674,8 +1674,9 @@ pub fn dispatch_forever<'scope, 'env>(
     // Fires an earlier broker left claimed or running are of unknown
     // outcome now: each holds its schedule until the owner resolves or
     // retries it, and none is run again on its own (WO-025). A hold that
-    // fails leaves them claimed or running, which the dispatcher skips.
-    hold_in_flight(config, key);
+    // fails is tried again before each tick, and none runs until it's done:
+    // a fire left claimed or running would be skipped, saying nothing.
+    let mut settled = hold_in_flight(config, key).is_some();
     // Hatchling's own background loops (WO-054), after the owner's
     // schedules on each tick: the memory loop (WO-058). The clock also
     // records the broker's uptime.
@@ -1687,15 +1688,20 @@ pub fn dispatch_forever<'scope, 'env>(
         // Past the owner's away setting, Hatchling pauses itself, once,
         // before the tick reads the pause (WO-070).
         crate::away::check(&config.scheduler, key, Timestamp::now());
-        match dispatch_once(
-            &mut dispatcher,
-            config,
-            key,
-            hub,
-            &launcher,
-            Timestamp::now(),
-        ) {
-            Ok(report) => {
+        settled = settled || hold_in_flight(config, key).is_some();
+        let ticked = settled.then(|| {
+            dispatch_once(
+                &mut dispatcher,
+                config,
+                key,
+                hub,
+                &launcher,
+                Timestamp::now(),
+            )
+        });
+        match ticked.transpose() {
+            Ok(None) => {}
+            Ok(Some(report)) => {
                 // The owner's app shows each run start and end.
                 crate::app_stream::stream(config).tell(&report);
                 tracing::debug!(?report, "scheduler tick");
@@ -1721,19 +1727,19 @@ pub fn dispatch_forever<'scope, 'env>(
 }
 
 /// Marks the fires an earlier broker left in flight as of unknown outcome,
-/// and says which.
-pub fn hold_in_flight(config: &Config, key: &dyn OpensStores) -> Vec<String> {
+/// and says which: none when it couldn't, and it's to be tried again.
+pub fn hold_in_flight(config: &Config, key: &dyn OpensStores) -> Option<Vec<String>> {
     use hatchling_scheduler::Store as _;
     match crate::SealedScheduleStore::new(&config.scheduler.root, key).hold_in_flight() {
         Ok(held) => {
             for id in &held {
                 tracing::warn!(schedule = %id, "a fire left in flight by an earlier broker: outcome unknown, held for the owner");
             }
-            held
+            Some(held)
         }
         Err(error) => {
             tracing::error!(%error, "fires left in flight could not be held");
-            Vec::new()
+            None
         }
     }
 }

@@ -946,15 +946,25 @@ fn check_held(lookup: &dyn Fn(&str) -> Option<String>) -> Finding {
     )))
 }
 
-/// What doctor says of `held`, how many schedules are, or why that isn't
-/// known.
-fn held_said(held: std::io::Result<usize>) -> Finding {
-    match held {
-        Ok(0) => Finding::Fine(String::from("none is on hold")),
-        Ok(held) => Finding::Waits {
-            what: format!("{held} on hold: not running again until you look"),
+/// What doctor says of `waiting`, how much does, or why that isn't known.
+fn held_said(waiting: std::io::Result<crate::held_notice::Count>) -> Finding {
+    match waiting {
+        Ok(count) if count.damaged > 0 => Finding::Waits {
+            what: format!(
+                "none of your schedules runs: {} of them can't be read",
+                count.damaged
+            ),
             fix: String::from(
-                "Open Scheduled work in the app: Needs you says why, and you can run each again or mark it resolved",
+                "Restore a backup from before it (docs/backup-and-reset.md), or ask in an issue: the service's log names the schedule",
+            ),
+        },
+        Ok(crate::held_notice::Count { held: 0, .. }) => {
+            Finding::Fine(String::from("none is on hold"))
+        }
+        Ok(count) => Finding::Waits {
+            what: format!("{} on hold: not running until you look", count.held),
+            fix: String::from(
+                "Open the Schedule tab in the app: Needs you says why, and you can run each again or mark it resolved. `hatchling-broker schedule list` names them",
             ),
         },
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Finding::Unchecked(
@@ -2545,22 +2555,36 @@ mod tests {
         assert_eq!(with(Some("perhaps")).0, "unchecked");
     }
 
-    /// Decisions aren't kept where the scheduler is off, and doctor says
-    /// so (WO-037).
+    /// What waits: schedules held, and records that can't be read.
+    const fn count(held: usize, damaged: usize) -> crate::held_notice::Count {
+        crate::held_notice::Count { held, damaged }
+    }
+
+    /// Doctor reads the count the broker keeps, where the broker keeps it.
     #[test]
     fn held_schedules_wait_for_the_owner_and_an_unknown_count_is_said() {
         assert_eq!(
-            held_said(Ok(0)),
+            held_said(Ok(count(0, 0))),
             Finding::Fine(String::from("none is on hold"))
         );
         // Told, and no problem: one would stop an update.
-        let (text, problems) = rendered("here", &[("schedules", held_said(Ok(2)))]);
+        let dir = scratch("held-kept");
+        let mut scheduler = crate::config::SchedulerConfig::disabled();
+        scheduler.root = dir.join("schedules");
+        crate::held_notice::keep(&scheduler.owner_dir(), count(2, 0)).unwrap();
+        let root = scheduler.root.display().to_string();
+        let held = check_held(&|_| Some(root.clone()));
+        let (text, problems) = rendered("here", &[("schedules", held)]);
         assert_eq!(problems, 0);
-        let line = "  WAITING  schedules      2 on hold: not running again until you look\n";
+        let line = "  WAITING  schedules      2 on hold: not running until you look\n";
         assert!(text.contains(line), "{text}");
-        assert!(text.contains("for you: Open Scheduled work"), "{text}");
+        assert!(text.contains("for you: Open the Schedule tab"), "{text}");
         let end = "\nNothing found wrong, and something above waits for you.\n";
         assert!(text.ends_with(end), "{text}");
+        let Finding::Waits { what, .. } = held_said(Ok(count(2, 1))) else {
+            unreachable!("a record that can't be read stops them all");
+        };
+        assert_eq!(what, "none of your schedules runs: 1 of them can't be read");
         for (kind, said) in [
             (std::io::ErrorKind::NotFound, "a minute after it starts"),
             (std::io::ErrorKind::InvalidData, "doesn't read"),
@@ -2576,6 +2600,8 @@ mod tests {
         );
     }
 
+    /// Decisions aren't kept where the scheduler is off, and doctor says
+    /// so (WO-037).
     #[test]
     fn decisions_not_kept_are_said() {
         let none = |_: &str| None;

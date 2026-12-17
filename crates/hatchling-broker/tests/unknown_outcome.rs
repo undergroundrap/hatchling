@@ -297,7 +297,7 @@ fn a_fire_in_flight_when_the_broker_is_killed_is_held_as_unknown() {
             .collect::<Vec<_>>()
     });
     assert_eq!(
-        hatchling_broker::run_launcher::hold_in_flight(&config, &key),
+        hatchling_broker::run_launcher::hold_in_flight(&config, &key).unwrap(),
         ["sch-hang"],
         "the store held: {before:?}"
     );
@@ -395,7 +395,7 @@ fn a_fire_claimed_when_the_broker_is_killed_is_held_as_not_started() {
         Some(OccurrenceState::Claimed)
     );
     assert_eq!(
-        hatchling_broker::run_launcher::hold_in_flight(&config, &key),
+        hatchling_broker::run_launcher::hold_in_flight(&config, &key).unwrap(),
         ["sch-hang"]
     );
     let fire = stored_fire(&config, &key).unwrap();

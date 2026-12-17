@@ -4,6 +4,8 @@ use std::sync::Arc;
 use hatchling_core::{ScheduleGrant, ScheduleSpec};
 use hatchling_vault::MasterKey;
 
+use hatchling_scheduler::Store as _;
+
 use super::*;
 use crate::SealedScheduleStore;
 use crate::api_stream::Bus;
@@ -11,7 +13,7 @@ use crate::api_stream::Bus;
 /// 2026-12-17T13:30:00Z.
 const T0: i64 = 1_797_514_200;
 
-const ONE: &str = "One of your schedules is on hold: it won't run again until you look. Open Scheduled work: Needs you says why, and you can run it again or mark it resolved.";
+const ONE: &str = "One thing you scheduled is on hold: it won't run until you look. Open the Schedule tab: Needs you says why, and you can run it again or mark it resolved.";
 
 fn at(second: i64) -> Timestamp {
     Timestamp::from_second(second).unwrap()
@@ -107,26 +109,119 @@ fn a_held_schedule_is_told_of_at_the_first_look_and_each_week() {
             .unwrap()
     );
     assert_eq!(look(&mut next, T0 + 2 * AGAIN_SECS), 4);
-    assert_eq!(kept_in(&config.scheduler.owner_dir()).unwrap(), 0);
+    assert_eq!(
+        kept_in(&config.scheduler.owner_dir()).unwrap(),
+        Count::default()
+    );
 }
 
-/// One held while the broker runs, as a run stopped for a secret is, was
-/// told of as it happened: it's told of again a week on.
+/// Puts the schedule `id` in `state`.
+fn put(config: &Config, key: &MasterKey, id: &str, state: hatchling_scheduler::OccurrenceState) {
+    let store = SealedScheduleStore::new(&config.scheduler.root, key);
+    let mut schedule = store
+        .load()
+        .unwrap()
+        .into_iter()
+        .find(|schedule| schedule.id == id)
+        .unwrap();
+    assert!(store.remove(id).unwrap());
+    schedule.ledger.occurrence = Some(hatchling_scheduler::Occurrence {
+        due: T0,
+        missed: false,
+        state,
+    });
+    assert!(store.insert(&schedule).unwrap());
+}
+
+/// One held while the broker runs is told of at the next look, as a
+/// follow-up its stopped run left is; a run stopped for a secret was told
+/// of as it happened, and is told of again a week on.
 #[test]
-fn one_held_while_the_broker_runs_is_told_of_a_week_on() {
+fn one_held_while_the_broker_runs_is_told_of_unless_it_was() {
+    use hatchling_scheduler::OccurrenceState;
     let config = config("later");
     let key = MasterKey::generate().unwrap();
     let bus = Arc::new(Bus::starting_at(1));
     crate::app_stream::stream(&config).attach(Arc::clone(&bus));
     let mut notice = HeldNotice::default();
     notice.look(&config, &key, at(T0)).unwrap();
-    cut_short(&config, &key, &["sch-a", "sch-b"]);
-    notice.look(&config, &key, at(T0 + 60)).unwrap();
     assert!(told(&bus).is_empty());
-    assert_eq!(kept_in(&config.scheduler.owner_dir()).unwrap(), 2);
-    notice.look(&config, &key, at(T0 + AGAIN_SECS)).unwrap();
-    assert_eq!(told(&bus), [words(2)]);
-    assert!(words(2).starts_with("2 of your schedules are on hold: they"));
+    cut_short(&config, &key, &["sch-a", "sch-b"]);
+    let store = SealedScheduleStore::new(&config.scheduler.root, &key);
+    assert!(store.mark_resolved("sch-a").unwrap());
+    assert!(store.mark_resolved("sch-b").unwrap());
+
+    put(
+        &config,
+        &key,
+        "sch-a",
+        OccurrenceState::Stopped { started: true },
+    );
+    notice.look(&config, &key, at(T0 + 60)).unwrap();
+    assert!(told(&bus).is_empty(), "told as it was stopped");
+    assert_eq!(kept_in(&config.scheduler.owner_dir()).unwrap().held, 1);
+
+    put(
+        &config,
+        &key,
+        "sch-b",
+        OccurrenceState::Stopped { started: false },
+    );
+    notice.look(&config, &key, at(T0 + 120)).unwrap();
+    notice.look(&config, &key, at(T0 + 180)).unwrap();
+    let two = words(Count {
+        held: 2,
+        damaged: 0,
+    });
+    assert_eq!(told(&bus), [two.unwrap()]);
+    assert!(told(&bus).concat().starts_with("2 things you scheduled"));
+    notice
+        .look(&config, &key, at(T0 + 120 + AGAIN_SECS))
+        .unwrap();
+    assert_eq!(told(&bus).len(), 2);
+}
+
+/// A record that can't be read stops every schedule, so it's told of as it
+/// happens, and the held ones are still counted.
+#[test]
+fn a_record_that_cannot_be_read_is_told_of() {
+    let config = config("damaged");
+    let key = MasterKey::generate().unwrap();
+    cut_short(&config, &key, &["sch-a", "sch-b"]);
+    let bus = Arc::new(Bus::starting_at(1));
+    crate::app_stream::stream(&config).attach(Arc::clone(&bus));
+    let mut notice = HeldNotice::default();
+    notice.look(&config, &key, at(T0)).unwrap();
+    crate::schedule_ops::spoil_record(&config.scheduler.root, "sch-b");
+    let store = SealedScheduleStore::new(&config.scheduler.root, &key);
+    assert!(store.load().is_err(), "none fires");
+    notice.look(&config, &key, at(T0 + 60)).unwrap();
+    notice.look(&config, &key, at(T0 + 120)).unwrap();
+    let said = told(&bus);
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(said.concat().contains("Nothing you scheduled is running"));
+    let count = Count {
+        held: 1,
+        damaged: 1,
+    };
+    assert_eq!(kept_in(&config.scheduler.owner_dir()).unwrap(), count);
+}
+
+/// A store that can't be read leaves no count: an old one could say none
+/// is held.
+#[test]
+fn a_store_that_cannot_be_read_leaves_no_count() {
+    let config = config("unread");
+    let key = MasterKey::generate().unwrap();
+    cut_short(&config, &key, &["sch-a"]);
+    let mut notice = HeldNotice::default();
+    notice.look(&config, &key, at(T0)).unwrap();
+    assert_eq!(kept_in(&config.scheduler.owner_dir()).unwrap().held, 1);
+    let other = MasterKey::generate().unwrap();
+    assert!(notice.look(&config, &other, at(T0 + 60)).is_err());
+    assert!(kept_in(&config.scheduler.owner_dir()).is_err());
+    notice.look(&config, &key, at(T0 + 120)).unwrap();
+    assert_eq!(kept_in(&config.scheduler.owner_dir()).unwrap().held, 1);
 }
 
 /// With no app to tell, it isn't taken as told: the next look tells it.
@@ -162,9 +257,13 @@ fn a_count_that_does_not_read_is_unknown() {
         kept_in(&dir).unwrap_err().kind(),
         std::io::ErrorKind::NotFound
     );
-    keep(&dir, 3).unwrap();
-    assert_eq!(kept_in(&dir).unwrap(), 3);
-    for spoiled in ["", "{}", "{\"held\":-1}"] {
+    let count = Count {
+        held: 3,
+        damaged: 0,
+    };
+    keep(&dir, count).unwrap();
+    assert_eq!(kept_in(&dir).unwrap(), count);
+    for spoiled in ["", "{}", "{\"held\":1}", "{\"held\":-1,\"damaged\":0}"] {
         std::fs::write(dir.join(HELD_FILE), spoiled).unwrap();
         assert!(kept_in(&dir).is_err(), "{spoiled}");
     }
