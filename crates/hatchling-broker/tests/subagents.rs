@@ -571,6 +571,10 @@ fn a_child_that_times_out_or_fails_is_a_typed_failure_and_the_parent_carries_on(
     parent.close();
 }
 
+/// A child's answer holding a secret its grants reach is withheld whole.
+/// With no keeper, as here, its gate looks for the names its own grants
+/// reach (an egress destination's credential); with one, for the keeper's
+/// scan set, which `keeper.rs` tests.
 #[test]
 fn an_answer_that_would_expose_a_secret_never_reaches_the_parent() {
     if !guard_cell_available().unwrap() {

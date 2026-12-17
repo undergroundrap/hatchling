@@ -822,7 +822,8 @@ impl From<WireSpec> for ScheduleSpec {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "grant", deny_unknown_fields)]
 pub enum ScheduleGrant {
-    /// A vault grant: `action` on the secret `name`.
+    /// A vault grant: `action` on the secret `name`. Retired (#1282):
+    /// read only so a schedule stored with one loads; no one holds one.
     #[serde(rename = "vault")]
     Vault {
         /// The vault action (`fetch`, `store`, `remove`).

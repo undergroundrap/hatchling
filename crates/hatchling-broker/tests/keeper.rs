@@ -432,13 +432,25 @@ fn a_cell_that_asks_the_keeper_for_a_secret_is_answered_nothing() {
     write_frame(&spawner, named.to_string().as_bytes()).unwrap();
     hatchling_sys::net::send_fd(spawner.as_fd(), theirs.as_fd()).unwrap();
     drop(theirs);
+    // Held, for fills, until the cell sends anything.
+    channel
+        .set_read_timeout(Some(Duration::from_millis(300)))
+        .unwrap();
+    let held = hatchling_core::framing::read_frame_or_eof(&channel);
+    assert!(held.is_err(), "the channel wasn't held: {held:?}");
+    channel
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
     write_frame(&channel, br#"{"kind":"vault","op":"fetch","name":"token"}"#).unwrap();
+    // Unanswered: it ends, the keeper closing it on what it didn't read.
+    let answered = hatchling_core::framing::read_frame_or_eof(&channel);
     assert!(
-        matches!(
-            hatchling_core::framing::read_frame_or_eof(&channel),
-            Ok(None)
-        ),
-        "the channel ends, unanswered"
+        !matches!(answered, Ok(Some(_))),
+        "the cell was answered: {answered:?}"
+    );
+    assert!(
+        write_frame(&channel, b"{}").is_err(),
+        "the keeper still holds the channel"
     );
     assert_eq!(std::fs::read(vault.join("token")).unwrap(), before);
     assert!(!vault.join("keeper-released").exists());
@@ -498,7 +510,7 @@ fn the_keeper_holds_the_sign_ins_and_hands_the_broker_no_key_to_them() {
         .set_read_timeout(Some(Duration::from_secs(10)))
         .unwrap();
     let named = serde_json::json!({
-        "cell": "browser-1", "uid": 7, "grants": [], "profile": "profile-1",
+        "cell": "browser-1", "uid": 7, "profile": "profile-1",
     });
     write_frame(&spawner, named.to_string().as_bytes()).unwrap();
     hatchling_sys::net::send_fd(spawner.as_fd(), theirs.as_fd()).unwrap();

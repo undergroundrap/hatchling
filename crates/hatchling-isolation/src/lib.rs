@@ -296,10 +296,10 @@ pub struct CellSpec {
     /// ([`Cell::connection`]). Unlike an endpoint, nothing outside the
     /// cell can reach it: no other process holds an end.
     pub connection: bool,
-    /// Whether the program gets a second such channel, for its vault ops
-    /// alone: open in the program at the descriptor [`VAULT_FD_VAR`]
-    /// names, while the owner takes the other end
-    /// ([`Cell::vault_channel`]) and hands it to whoever answers vault ops
+    /// Whether the program gets a second such channel, a browser's for
+    /// its sign-in fills: open in the program at the descriptor
+    /// [`VAULT_FD_VAR`] names, while the owner takes the other end
+    /// ([`Cell::vault_channel`]) and hands it to the vault keeper
     /// (WO-031), never to the one its connection reaches.
     pub vault_channel: bool,
     /// Further host directories the cell sees, in order.

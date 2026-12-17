@@ -296,12 +296,11 @@ fn write_json<T: serde::Serialize>(
 
 /// The secrets a gate looks for, as it looks for them.
 ///
-/// With a keeper, that's what the keeper's scan gives: what a cell has
-/// stored, and the channel accounts' credentials
+/// With a keeper, that's what the keeper's scan gives: what a cell stored
+/// before v46, and the channel accounts' credentials
 /// ([`crate::keeper::Keeper::scan`]). With none, it's the broker's own read
-/// of every secret `config` names: the vault secrets its grants name, the
-/// channel accounts' secrets, and each granted egress destination's
-/// credential.
+/// of every secret `config` names: the channel accounts' secrets and each
+/// granted egress destination's credential.
 ///
 /// The vault has no list op, by design, so that read is the union of every
 /// secret the configuration names. A name with nothing stored under it

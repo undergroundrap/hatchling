@@ -581,7 +581,7 @@ pub enum ToolUse {
     Subagent,
     /// Ran a skill.
     Skill,
-    /// Used the vault.
+    /// Used the vault: in a record from before v46, as no tool does now.
     Vault,
     /// Built, delivered or worked on an artifact or an idea for one.
     Artifact,

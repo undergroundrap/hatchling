@@ -81,8 +81,8 @@ pub(crate) const OPERATOR_REFUSES: &str = "the operator refuses this site: this 
 const POLL: Duration = Duration::from_millis(200);
 
 /// The vault secret holding the search provider's key. The egress
-/// authority reads it for search; no vault grant may name it, so no cell
-/// can, and the vault keeper releases it to no one else.
+/// authority reads it for search; no cell can ask for it, and the vault
+/// keeper releases it to no one else.
 pub const SEARCH_KEY: &str = "search-brave";
 
 /// The most search results a session remembers, to tell the owner which

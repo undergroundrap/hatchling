@@ -25,7 +25,7 @@ How well your vault is protected depends on what you've set up:
 
 ### The Keeper
 
-The Keeper guards your secrets: your API keys and saved sign-ins. It's a separate program, running as its own user where Windows Setup or the installer set Hatchling up; run by hand, not as root, the Keeper and the Broker run as you, and `sudo hatchling-broker doctor` says so. Secrets are sealed on disk. Each secret it hands over, each vault request on a cell's line to it and each check of a text goes in a log. Past 64 alike in an hour, the rest share one line that counts them. To read it, run `sudo hatchling-broker vault-audit log`, or on Windows, `wsl -d hatchling-wsl -u root -- hatchling-broker vault-audit log`. Listing, adding or deleting a saved sign-in isn't logged there.
+The Keeper guards your secrets: your API keys and saved sign-ins. It's a separate program, running as its own user where Windows Setup or the installer set Hatchling up; run by hand, not as root, the Keeper and the Broker run as you, and `sudo hatchling-broker doctor` says so. Secrets are sealed on disk. Each secret it hands over and each check of a text goes in a log. Past 64 alike in an hour, the rest share one line that counts them. To read it, run `sudo hatchling-broker vault-audit log`, or on Windows, `wsl -d hatchling-wsl -u root -- hatchling-broker vault-audit log`. Listing, adding or deleting a saved sign-in isn't logged there.
 
 No cell can ask the vault for a secret and read it, whatever it's been granted. The agent can use a key without seeing it: at most its cell holds a stand-in, and the real key is put in at the boundary, after the request has left the cell.
 

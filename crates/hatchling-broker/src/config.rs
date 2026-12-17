@@ -47,7 +47,7 @@ pub struct Config {
     pub channels: Vec<String>,
     /// Channel accounts: which vault secret each account of a
     /// credentialed channel authenticates with. The broker alone loads
-    /// them; no vault grant may name one, so no cell op can reach it.
+    /// them; no cell asks the vault for anything, so none can reach one.
     pub channel_accounts: Vec<ChannelAccountSpec>,
     /// The local channel's ingress socket: where the local user
     /// injects messages and reads the agent's replies. `None` leaves the
@@ -433,8 +433,8 @@ impl VaultConfig {
 /// authenticates with.
 ///
 /// The secret is custody-only: the broker loads it when it builds a
-/// session's channels, and config parsing refuses any vault grant that
-/// names it, so the cell can neither overwrite nor remove it.
+/// session's channels, and no cell asks the vault for anything, so none
+/// can overwrite or remove it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChannelAccountSpec {
     /// The channel id.
@@ -1489,7 +1489,7 @@ fn parse_scheduler(
     for dir in [&root, &runs, &usage, &trace, &owner] {
         if dir.starts_with(vault_root) || vault_root.starts_with(dir) {
             return Err(invalid(format!(
-                "scheduler dir {} overlaps the vault root {}: a vault grant could reach it",
+                "scheduler dir {} overlaps the vault root {}: a run could reach it",
                 dir.display(),
                 vault_root.display()
             )));

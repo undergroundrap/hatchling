@@ -9511,7 +9511,7 @@
       "oneOf": [
         {
           "additionalProperties": false,
-          "description": "A vault grant: `action` on the secret `name`.",
+          "description": "A vault grant: `action` on the secret `name`. Retired (#1282):\nread only so a schedule stored with one loads; no one holds one.",
           "properties": {
             "action": {
               "description": "The vault action (`fetch`, `store`, `remove`).",
@@ -15605,7 +15605,7 @@
         },
         {
           "const": "vault",
-          "description": "Used the vault.",
+          "description": "Used the vault: in a record from before v46, as no tool does now.",
           "type": "string"
         },
         {

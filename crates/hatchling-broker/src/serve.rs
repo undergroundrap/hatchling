@@ -1600,10 +1600,9 @@ fn credential_fetcher(
     move |destination: &str| {
         // Map destination to vault secret name. The authorization is
         // the egress destination grant `handle_egress_op` checked
-        // before we get here (and the proxy's allowlist), not a vault
-        // grant: this is the broker's own read, and no vault grant may
-        // name the secret. The sealed vault borrows the broker's store
-        // keys.
+        // before we get here (and the proxy's allowlist): this is the
+        // broker's own read, and no cell asks the vault for anything.
+        // The sealed vault borrows the broker's store keys.
         let name = destination_to_secret_name(destination)
             .parse::<SecretName>()
             .ok()?;
@@ -1628,11 +1627,10 @@ fn credential_fetcher(
 /// The credential fetcher maps a destination to the vault secret name
 /// holding its credential. v0.1 uses a fixed mapping: the destination
 /// `host:port` maps to a secret named `egress-{host}-{port}` with
-/// non-alphanumeric characters replaced. No vault grant is involved: the
-/// broker reads the secret itself, after `handle_egress_op` has checked
-/// the peer's *egress destination* grant and the proxy its allowlist.
-/// Config parsing refuses any vault grant that names such a secret, so
-/// the cell cannot reach it through the vault ops.
+/// non-alphanumeric characters replaced. The broker reads the secret
+/// itself, after `handle_egress_op` has checked the peer's *egress
+/// destination* grant and the proxy its allowlist. No cell asks the vault
+/// for anything (#1282), so none can reach it.
 ///
 /// # Errors
 ///

@@ -112,6 +112,18 @@ fn skill_config(skills_dir: &Path) -> io::Result<SkillConfig> {
 /// enabled those named in `enable` as found, then runs the real pipeline
 /// on a background thread and returns the handshaken client.
 fn spawn_session(root: &Path, skills: SkillConfig, enable: &[&str]) -> io::Result<UnixStream> {
+    spawn_session_as(root, skills, enable, "cell-01")
+}
+
+/// [`spawn_session`], the session's cell named `cell`: one a test marks
+/// the conversation of, which no other test's session may touch, as the
+/// marks are the process's.
+fn spawn_session_as(
+    root: &Path,
+    skills: SkillConfig,
+    enable: &[&str],
+    cell: &str,
+) -> io::Result<UnixStream> {
     let vault_root = root.join("vault");
     let config = Config {
         socket: "/tmp/hatchling-test-skill-session-dummy.sock"
@@ -161,7 +173,7 @@ fn spawn_session(root: &Path, skills: SkillConfig, enable: &[&str]) -> io::Resul
     });
     let hello = AgentMessage::Hello {
         v: hatchling_core::PROTOCOL_VERSION,
-        cell_id: String::from("cell-01"),
+        cell_id: cell.to_owned(),
     };
     let payload = serde_json::to_vec(&hello)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
@@ -425,6 +437,18 @@ fn held_each(skills: &[hatchling_core::SkillEntry]) {
     }
 }
 
+/// The cell the list-read test's session is in: its own, as the marks on
+/// a run's conversation are the process's, and another test's session
+/// reading from outside in a shared cell would mark this one's.
+const LIST_READ: &str = "cell-list-read";
+
+/// The list-read test's session over `skills_dir`, the three skills it
+/// lists enabled.
+fn listing(root: &Path, skills_dir: &Path) -> io::Result<UnixStream> {
+    let enabled = ["notes", "echo", "bare"];
+    spawn_session_as(root, skill_config(skills_dir)?, &enabled, LIST_READ)
+}
+
 /// The session lists only the skills the owner enabled, and reads an
 /// enabled playbook, or a file it lists, fenced and labelled with its
 /// signer; checked against its signed hash at the read, not only at load.
@@ -433,21 +457,16 @@ fn a_session_lists_and_reads_only_what_the_owner_enabled() {
     let root = test_root("list-read").unwrap();
     let skills_dir = root.join("skills");
     let package = lay_out(&skills_dir).unwrap();
-    let client = spawn_session(
-        &root,
-        skill_config(&skills_dir).unwrap(),
-        &["notes", "echo", "bare"],
-    )
-    .unwrap();
+    let client = listing(&root, &skills_dir).unwrap();
 
     // Listed: the three enabled, by name; the one waiting isn't. The run
     // told of them is still clean: their signer's words are held, and a
     // memory they say waits (WO-069, #1078).
-    hatchling_broker::conversation_taint::began("cell-01", false, false);
+    hatchling_broker::conversation_taint::began(LIST_READ, false, false);
     let SkillResult::Listed { skills, more } = ask(&client, SkillOp::List).unwrap() else {
         unreachable!("not a list")
     };
-    assert!(hatchling_broker::conversation_taint::clean("cell-01"));
+    assert!(hatchling_broker::conversation_taint::clean(LIST_READ));
     held_each(&skills);
     assert_eq!(more, 0);
     let names: Vec<(&str, bool, bool, usize)> = skills

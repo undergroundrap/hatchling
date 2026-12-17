@@ -158,7 +158,6 @@ fn a_scheduled_runs_cell_asks_the_spawner_for_no_vault_channel() {
     });
     assert_eq!(specs.len(), 2);
     for spec in &specs {
-        assert_eq!(spec.get("vault_grants"), None, "{spec}");
         assert!(
             spec.get("sign_ins_for")
                 .is_none_or(serde_json::Value::is_null),

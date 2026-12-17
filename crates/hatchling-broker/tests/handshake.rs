@@ -223,8 +223,8 @@ fn post_handshake_garbage_frame_closes_session() {
     let reply = read_broker_message(&stream).unwrap();
     assert!(matches!(reply, BrokerMessage::Welcome { .. }));
 
-    // A frame that is not a valid vault op is a session protocol
-    // violation: the session ends without answering.
+    // A frame that is no valid op is a session protocol violation: the
+    // session ends without answering.
     write_frame(&stream, b"{}").unwrap();
     assert_silent_close(&mut stream, "post-handshake frame").unwrap();
 }

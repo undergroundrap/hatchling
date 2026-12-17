@@ -350,7 +350,7 @@ impl HarnessKind {
     }
 
     /// The vault secret holding its vendor key: the egress authority
-    /// reads it for the harness's relay, and no vault grant may name it.
+    /// reads it for the harness's relay, and no cell can ask for it.
     #[must_use]
     pub const fn secret_name(self) -> &'static str {
         match self {
@@ -1950,8 +1950,8 @@ pub(crate) fn parse_tools(raw: Option<&str>, networked: bool) -> Result<Vec<Tool
 ///
 /// Each key is the vault secret [`secret_name`] names, read with the
 /// broker's own keys and logged as the broker's read before it is used
-/// ([`crate::secrets::Secrets::broker_read`]). No vault grant may
-/// name it.
+/// ([`crate::secrets::Secrets::broker_read`]). No cell can ask for
+/// it.
 #[must_use]
 pub fn vault_keys<'a>(config: &'a Config, key: &'a dyn OpensStores) -> VaultKeys<'a> {
     vault_keys_through(crate::keeper::keeper(), config, key)

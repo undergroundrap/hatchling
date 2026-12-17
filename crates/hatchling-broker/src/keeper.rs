@@ -1100,8 +1100,8 @@ impl Releases {
         matches!(purpose, "artifact-gate" | "output-gate" | "file-out-gate")
     }
 
-    /// What a gate scans for: every secret a cell has been given or has
-    /// stored (`released`), whatever the configuration says now, and the
+    /// What a gate scans for: every secret a cell was given or stored
+    /// before v46 (`released`), whatever the configuration says now, and the
     /// channel accounts' credentials, which the broker handles itself. A
     /// secret no cell was given isn't one Hatchling handed it. One kept
     /// under a name of the egress authority's ([`authoritys`]) is left out
@@ -1241,7 +1241,7 @@ struct Kept {
     /// (0.9): each image's key is derived from it, for the spawner alone.
     room: RoomRootKey,
     releases: Releases,
-    /// The secrets a cell has been given or has stored
+    /// The secrets a cell was given or stored before v46
     /// ([`RELEASED_RECORD`]).
     released: BTreeSet<String>,
     /// The channels of the browser cells started for a profile's sign-ins,
@@ -1393,7 +1393,7 @@ fn given_up_on(stream: &UnixStream, role: Role) -> bool {
 }
 
 /// Answers `role` on one connection, `stream`, until it's closed. The
-/// egress authority only reads: its scans and cells' ops are refused.
+/// egress authority only reads: its scans are refused.
 fn serve(stream: &UnixStream, kept: &Mutex<Kept>, role: Role) -> Result<(), Error> {
     while let Some(frame) = read_frame_or_eof(stream).map_err(keeper_gone)? {
         let frame = Zeroizing::new(frame);
@@ -2680,7 +2680,7 @@ mod tests {
     }
 
     /// On the broker's channel, the keeper answers the broker as before:
-    /// its reads, its gates' scans and cells' ops; search's key is not the
+    /// its reads and its gates' scans; search's key is not the
     /// broker's.
     #[test]
     fn the_brokers_channel_serves_the_broker_and_not_search() {
