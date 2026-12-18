@@ -20,6 +20,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 # The fixtures first: they gather every suite's, this one's included.
 from hatchling_bench import fixtures as fx  # noqa: E402
 from hatchling_bench import coding  # noqa: E402
+from hatchling_bench import coding_more as more  # noqa: E402
 from hatchling_bench import results, rival  # noqa: E402
 
 import twin  # noqa: E402
@@ -69,7 +70,64 @@ def project(p, **changed):
     return files
 
 
+def put(text, old, new):
+    """`text` with its one `old` as `new`."""
+    assert text.count(old) == 1, old
+    return text.replace(old, new)
+
+
+# Solutions that look right and aren't, and the hidden tests that say so.
+NEARLY = {
+    "coding.house_rules": ("its numbers are floats", {
+        "tally/commands.py": more.TALLY_COMMANDS + coding.code("""
+
+
+            @command("top", "the three largest numbers, largest first")
+            def top(lines):
+                import heapq
+                from decimal import Decimal
+                found = heapq.nlargest(3, (float(n) for n in numbers("top", lines)))
+                if not found:
+                    raise TallyError("top: no numbers given")
+                return " ".join(show(Decimal(str(n))) for n in found)
+        """), "docs/commands.txt": more.TALLY_DOCS + "top\tthe three largest numbers, largest first\n"},
+        {"every_digit_kept"}),
+    "coding.old_readers": ("a date once saved can't be taken away", {
+        "notes.py": put(more.NOTES_RIGHT, 'fields.pop("due", None)', 'fields.get("due")')},
+        {"a_due_date_can_be_changed_or_taken_away"}),
+    "coding.same_answers": ("each order looks at every payment of its customer", {"matcher.py": coding.code("""
+        import collections
+
+
+        def match(orders, payments):
+            waiting, settled = collections.defaultdict(list), []
+            for at, (customer, amount, when) in enumerate(payments):
+                waiting[customer, amount].append((at, when))
+            for customer, amount, day in orders:
+                near = waiting[customer, amount]
+                n = next((n for n, (_, when) in enumerate(near) if abs(when - day) <= 3), None)
+                settled.append(None if n is None else near.pop(n)[0])
+            return settled
+    """)}, {"many_of_one_customer", "many_on_one_day"}),
+    "coding.adds_up": ("a refund's total is rounded the other way", {
+        "money.py": more.MONEY_RIGHT,
+        "receipt.py": put(put(more.RECEIPT_RIGHT, "    tip = abs(cents) * percent // 100\n"
+                              "    return -tip if cents < 0 else tip\n", "    return cents * percent // 100\n"),
+                          "    return dict(zip(", "    if bill < 0:\n        return {name: -cents for name, cents in "
+                          "each_owes(-bill, names, percent).items()}\n    return dict(zip(")},
+        {"tip_adds_up", "a_refunds_total_is_its_bills"}),
+}
+
+
 class Grade(unittest.TestCase):
+    def test_what_is_nearly_right_fails_the_tests_that_show_why(self):
+        for name, (why, changed, shows) in NEARLY.items():
+            with self.subTest(fixture=name, why=why):
+                _, p = job(name)
+                files = project(p) | {path: text.encode() for path, text in changed.items()}
+                failed = {test.name for test in p.hidden if coding.grade(files, [test], 1)[0] == 0}
+                self.assertEqual(failed, shows)
+
     def test_the_project_as_given_fails_the_hidden_tests_it_is_there_for(self):
         for fixture in CODING:
             with self.subTest(fixture=fixture.id):
