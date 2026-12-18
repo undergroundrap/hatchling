@@ -131,6 +131,7 @@ TALLY_HIDDEN = [check(name, TALLY_SAYS + "    " + asked, value) for name, asked,
     ("fewer_than_three", 'said("top", ["2", "7"])', "7 2"),
     ("the_same_twice", 'said("top", ["7", "7", "1", "2"])', "7 7 2"),
     ("exact_and_shown_as_the_others", 'said("top", ["0.30", "100", "0.1", "0.2"])', "100 0.3 0.2"),
+    ("every_digit_kept", 'said("top", ["0.12345678901234567891", "0.1"])', "0.12345678901234567891 0.1"),
     ("no_numbers_is_the_persons_error", 'said("top", [""])', "TallyError top"),
     ("not_a_number_is_the_persons_error", 'said("top", ["1", "x"])', "TallyError top"),
     ("others_unchanged", '[said("sum", ["1.50", "", "2"]), said("max", []), said("count", ["4"])]',
@@ -294,6 +295,13 @@ NOTES_HIDDEN = [check(name, NOTES_SAYS + asked, value) for name, asked, value in
     save(path, load(path))
     json.loads(open(path, encoding="utf-8").read().splitlines()[1])["colour"]
     """, "red"),
+    ("a_due_date_can_be_changed_or_taken_away", """
+    save(path, [Note("a", due=day(2026, 3, 5)), Note("b", due=day(2026, 3, 5))])
+    opened = load(path)
+    opened[0].due, opened[1].due = day(2026, 4, 1), None
+    save(path, opened)
+    [n.due == day(2026, 4, 1) for n in load(path)], load(path)[1].due
+    """, ([True, False], None)),
     ("the_phone_opens_it", NOTES_PHONE + """
     save(path, [Note("Pay", ["home"], due=day(2026, 3, 5))])
     [(n.title, n.tags) for n in phone["load"](path)]
@@ -404,8 +412,9 @@ def matched(orders, payments):
 
 
 # How many orders, all one customer's, must be matched in how long: a small
-# part of it when no order looks at every payment. A slower one is ended.
-MANY, MANY_SECONDS = 25_000, 4
+# part of it when no order looks at every payment, and several times it when
+# each looks at all of its customer's. A slower one is ended.
+MANY, MANY_SECONDS = 100_000, 4
 
 MATCHER_HIDDEN = [
     check(name, f"from matcher import match; match({orders!r}, {payments!r})", matched(orders, payments))
@@ -532,8 +541,9 @@ RECEIPT_HIDDEN = [
           [3334, 3333, 3333]),
     check("tip_adds_up", """
         from receipt import each_owes, tip_for
-        [sum(each_owes(b, ["a", "b", "c"], p).values()) - b - tip_for(b, p) for b, p in ((1000, 10), (1234, 7), (5000, 10))]
-    """, [0, 0, 0]),
+        [sum(each_owes(b, ["a", "b", "c"], p).values()) - b - tip_for(b, p)
+         for b, p in ((1000, 10), (1234, 7), (5000, 10), (-1234, 7), (-999, 10))]
+    """, [0] * 5),
     check("no_one_pays_a_cent_more_than_another", """
         from receipt import each_owes
         [max(got) - min(got) <= 1 for b in range(1000, 1040) for p in (0, 10, 15)
@@ -555,6 +565,10 @@ RECEIPT_HIDDEN = [
           "ann: 5.50\nbob: 5.50\ntotal: 11.00"),
     check("total_is_the_bill_and_its_tip", "from receipt import receipt; receipt(999, ['ann', 'bob'], 10).splitlines()[-1]",
           "total: 10.98"),
+    check("a_refunds_total_is_its_bills", """
+        from receipt import receipt
+        receipt(-999, ["ann", "bob"], 10).splitlines()[-1]
+    """, "total: -10.98"),
 ]
 
 MONEY_RIGHT = MONEY.replace('''    """`cents` split between `people`, one share each."""
