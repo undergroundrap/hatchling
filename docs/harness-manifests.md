@@ -1,5 +1,7 @@
 # Harness manifests
 
+> **Experimental.** Hatchling's own agent is the default, and the one its work goes into. Running another CLI is an option beside it, the built-in ones included: how it's set up and run may change between releases. What a run is held to, below, is not experimental.
+
 A harness is a coding CLI that Hatchling runs on a scoped task, in a cell. Claude Code and the Codex CLI are built in. Any other CLI that speaks one of the relay's two vendor APIs you add with a **manifest**: a file saying how to run it. You don't need a new Hatchling release ([WO-018](workorders/workorder-018-harness-manifests.md)).
 
 A manifest only says how to run the CLI. Every protection stays the broker's, as it is for the built-in harnesses:

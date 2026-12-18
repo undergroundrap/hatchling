@@ -50,7 +50,7 @@ The full model, what it deliberately doesn't cover, and the gaps our own pre-lau
 | | |
 | --- | --- |
 | **Your model** | Any OpenAI-compatible chat-completions endpoint: Ollama, llama.cpp, LM Studio and vLLM locally, or a hosted API. The agent never holds a key: the broker adds it to the request on the way out. |
-| **Coding harnesses** | Claude Code and Codex CLI, pinned to a SHA-256 and verified before they run, inside cells, with only the tools you approve: **[approved tools](docs/approved-tools.md)**. Add another CLI, OpenCode for one, by a manifest: **[harness manifests](docs/harness-manifests.md)**. |
+| **Coding harnesses** (experimental) | Beside Hatchling's own agent, which is the default: Claude Code and Codex CLI, pinned to a SHA-256 and verified before they run, inside cells, with only the tools you approve: **[approved tools](docs/approved-tools.md)**. Add another CLI, OpenCode for one, by a manifest: **[harness manifests](docs/harness-manifests.md)**. |
 | **Chat** | Each message you send on the local chat is answered by the agent in a fresh cell, holding your API client's grants and nothing more; one you send while it works joins that answer. It's given the conversation so far, as the broker recorded it: what you said, and what you were shown. |
 | **Scheduling** | Cron or one-off tasks in explicit IANA timezones; each schedule runs with exactly the grants it was created with. |
 | **Memory and goals** | Broker-owned durable memory and goal tracking, paged so no reply outgrows its frame. |
