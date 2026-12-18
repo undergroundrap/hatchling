@@ -1,5 +1,7 @@
 # Approved tools
 
+> Approved tools are for [coding harnesses](harness-manifests.md), which are **experimental**. Hatchling's own agent, the default, doesn't use them.
+
 A coding CLI (Claude Code, the Codex CLI) with a vendor API runs in a CLI cell, and it runs programs there: a shell, git, ripgrep, the coreutils. Those programs are the **approved tools**, and nothing else is in the cell. Hatchling doesn't pick or bundle them: you approve each one, and Hatchling makes sure the cell runs the program you approved and can't change it ([WO-019](workorders/workorder-019-approved-tools.md)).
 
 ## What approving a tool means
