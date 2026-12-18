@@ -56,6 +56,9 @@ SCORED = {
     "memory": (2, ("memory",), 3),
     # A draft (#1108): run on cheap models before it's pinned.
     "recall": (0, ("recall",), 3),
+    # A draft (#590): fixed projects graded by hidden tests, for the
+    # head-to-head on tasks.
+    "coding": (0, ("coding",), 3),
 }
 
 # Each published version's fingerprints and number of jobs, as its scores

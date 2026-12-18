@@ -50,7 +50,8 @@ class Frozen(unittest.TestCase):
         self.assertEqual(len(suites.jobs("core")), 15)
         self.assertEqual(len(suites.jobs("long")), 7)
         self.assertEqual(suites.versions(fx.select()), {"core": 1})
-        self.assertEqual(suites.versions(fx.select(every=True)), {"core": 1, "long": 1, "memory": 2, "recall": 0})
+        self.assertEqual(suites.versions(fx.select(every=True)), {"core": 1, "long": 1, "memory": 2, "recall": 0,
+                                                                       "coding": 0})
         self.assertEqual(len(suites.jobs("memory")), 12)
         # v1 stays pinned as its scores were made (#1158).
         self.assertEqual(len(PINNED[("memory", 1)][0]), 1)
@@ -210,19 +211,25 @@ class Recheck(unittest.TestCase):
                                   for c in ph["calls"]]) for ph in phases]
         return {"fixture": fixture.id, "outcome": {"nonce": nonce}, "phases": phases}
 
-    def made(self, fixture_id, said):
+    def made(self, fixture_id, said, suite=("memory", 1)):
         """A results doc of one right and one wrong run, scored as `said`."""
         fixture = fx.select(ids=[fixture_id])[0]
         rows = [self.dumped(fixture, "right", "a1b2c3"), self.dumped(fixture, "wrong", "d4e5f6")]
-        d = doc([entry(fixture_id, 0, 2)], {"memory": 1})
+        d = doc([entry(fixture_id, 0, 2)], {suite[0]: suite[1]})
         for outcome, row, passed in zip(d["fixtures"][0]["outcomes"], rows, said):
             outcome["nonce"] = row["outcome"]["nonce"]
             outcome["pass"] = passed
             outcome["broken"] = [] if passed else [{"rule": "x", "why": "the first checker's"}]
         d["fixtures"][0]["passes"] = sum(said)
         # Made by the checkers before they were corrected.
-        d["fingerprints"] = {"memory": "the draft's"}
+        d["fingerprints"] = {suite[0]: "the draft's"}
         return results.check(d), rows
+
+    def test_a_coding_run_is_not_judged_again_from_a_dump(self):
+        # Its dump keeps the project's files by size and hash alone.
+        d, rows = self.made("coding.last_page", (True, False), ("coding", 0))
+        with self.assertRaisesRegex(results.ResultsError, "Coding run isn't judged again"):
+            results.recheck(d, rows, "abc123")
 
     def test_a_right_run_failed_first_passes_and_keeps_its_first_verdict(self):
         d, rows = self.made("memory.over_the_document", (False, False))
@@ -357,7 +364,7 @@ class Scores(unittest.TestCase):
         old = dict(suites.SCORED)
         suites.SCORED["core"] = (0,) + suites.SCORED["core"][1:]
         try:
-            self.assertEqual(suites.drafts(suites.SCORED), ["core", "memory", "recall"])
+            self.assertEqual(suites.drafts(suites.SCORED), ["coding", "core", "memory", "recall"])
             self.assertNotIn("core", suites.unpinned(suites.SCORED))
             draft = doc([entry("conformance.run", 1)], {"core": 0})
             draft["fingerprints"]["core"] = suites.fingerprint("core")
@@ -366,7 +373,7 @@ class Scores(unittest.TestCase):
         finally:
             suites.SCORED.clear()
             suites.SCORED.update(old)
-        self.assertEqual(suites.drafts(suites.SCORED), ["memory", "recall"])
+        self.assertEqual(suites.drafts(suites.SCORED), ["coding", "memory", "recall"])
 
     def test_scores_over_time_share_a_table_only_within_a_version(self):
         first = doc([entry("conformance.run", 1)], {"core": 1}, model="a", date="2026-12-01T00:00:00Z")
