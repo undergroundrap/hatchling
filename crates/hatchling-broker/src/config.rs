@@ -3121,7 +3121,7 @@ mod tests {
         assert!(
             matches!(&err, Error::InvalidConfig { key: "HATCHLING_SKILL_TRUST_ROOT", reason }
                 if reason.contains("HATCHLING_SKILL_TRUST_ROOTS")),
-            "{err:?}"
+            "a lone trust root is refused, naming the setting that lists them"
         );
         vars.remove("HATCHLING_SKILL_TRUST_ROOT");
         vars.insert("HATCHLING_SKILLS_DIR", "/srv/skills");
@@ -3207,11 +3207,12 @@ mod tests {
             ("mail:work=s,mail:work=t", "twice"),
         ] {
             let reason = account_error(raw, &["mail"]);
-            assert!(refused_for(reason.as_deref(), why), "{raw}: {reason:?}");
+            // Named by what it's refused for: the account names a secret.
+            assert!(refused_for(reason.as_deref(), why), "refused for its {why}");
         }
         let too_long = format!("mail:{}=s", "a".repeat(MAX_ACCOUNT_LABEL + 1));
         let reason = account_error(&too_long, &["mail"]);
-        assert!(refused_for(reason.as_deref(), "label"), "{reason:?}");
+        assert!(refused_for(reason.as_deref(), "label"), "a label too long");
         assert_eq!(MAX_ACCOUNT_LABEL, 32);
         // One label on two channels is two accounts.
         assert_eq!(
@@ -3304,12 +3305,18 @@ mod tests {
     fn two_destinations_that_would_share_a_credential_are_refused() {
         let reason = egress_conflict("", "api.example.com:443, api-example.com:443")
             .expect("a shared credential name is refused");
+        // Named in words: the reason quotes the settings it refused.
         assert!(
-            reason.contains("\"api.example.com:443\"")
-                && reason.contains("\"api-example.com:443\"")
-                && reason.contains("egress-api-example-com-443"),
-            // Named in words: the reason quotes the settings it refused.
-            "the refusal names both destinations and the credential they would share"
+            reason.contains("\"api.example.com:443\""),
+            "the refusal names the first destination"
+        );
+        assert!(
+            reason.contains("\"api-example.com:443\""),
+            "the refusal names the second destination"
+        );
+        assert!(
+            reason.contains("egress-api-example-com-443"),
+            "the refusal names the credential the two would share"
         );
         // Across a grant and the allowlist, and through a prefix.
         assert!(egress_conflict("api.example:443", "public:api-example:443").is_some());
@@ -4209,7 +4216,7 @@ mod skill_config_tests {
             assert_eq!(key, "HATCHLING_SKILL_GRANTS");
             assert!(
                 reason.contains("Settings > Skills") && reason.contains("HATCHLING_HARNESS_GRANTS"),
-                "{reason}"
+                "the refusal points to Settings and to the harness grants"
             );
         }
     }
