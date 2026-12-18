@@ -167,9 +167,10 @@ def as_nobody(args):
     """`args` as the hidden tests are run when the harness runs as root: as
     nobody, in a PID namespace of their own, so the agent's code never runs
     as root and nothing it starts outlives the grade (to read the next
-    job's hidden tests)."""
+    job's hidden tests). Its folders anyone may write are its own, and it
+    has no network: nothing it leaves, or sends, reaches the next job."""
     if as_root():
-        return signed_in.pid_namespace(args, NOBODY, NOBODY)
+        return signed_in.pid_namespace(args, NOBODY, NOBODY, network=False)
     return list(args)
 
 
@@ -208,7 +209,9 @@ def grade(files, hidden, total):
     """How many of the `total` hidden tests pass on the project `files`,
     and what the run said when not all did: (passed, said). A skipped
     test, an expected failure and an unexpected success don't pass."""
-    work = tempfile.mkdtemp(prefix="graded-")
+    # As root, where no one else can steer it from, and nobody can't
+    # write: not the shared temporary folder, which the tests don't see.
+    work = tempfile.mkdtemp(prefix="graded-", dir=signed_in.jobs_folder() if as_root() else None)
     try:
         root = os.path.join(work, "project")
         os.makedirs(root)
@@ -223,6 +226,8 @@ def grade(files, hidden, total):
         with open(runner, "w", encoding="utf-8") as out:
             out.write(RUNNER)
         readable(work)
+        # Nobody passes through to the project; no one else lists it.
+        os.chmod(work, 0o711)
         token = f"graded-{secrets.token_hex(8)}:"
         env = {"PATH": os.environ.get("PATH", ""), "LANG": "C.UTF-8"}
         try:

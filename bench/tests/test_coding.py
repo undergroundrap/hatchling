@@ -140,9 +140,10 @@ class Grade(unittest.TestCase):
         from hatchling_bench import signed_in
         with mock.patch.object(coding.os, "geteuid", create=True, return_value=0):
             self.assertEqual(coding.as_nobody(["python3"]),
-                             signed_in.pid_namespace(["python3"], coding.NOBODY, coding.NOBODY))
+                             signed_in.pid_namespace(["python3"], coding.NOBODY, coding.NOBODY, network=False))
             # And not while anything runs as nobody that could read them.
-            with mock.patch.object(signed_in, "running", return_value=["123"]):
+            with mock.patch.object(signed_in, "running", return_value=["123"]), \
+                    mock.patch.object(signed_in, "jobs_folder", return_value=None):
                 _, p = job("coding.last_page")
                 self.assertEqual(coding.grade(project(p), p.hidden, p.total)[0], 0)
                 self.assertIn("running as nobody", coding.grade(project(p), p.hidden, p.total)[1])
@@ -162,6 +163,18 @@ class Grade(unittest.TestCase):
         self.assertEqual(passed, p.total, said)
         from hatchling_bench import signed_in
         self.assertEqual(signed_in.running(coding.NOBODY), [])
+        # What it leaves where anyone may write, the next job's agent never
+        # finds; and it has no network to send the hidden tests anywhere.
+        import secrets
+        mark = f"left-{secrets.token_hex(6)}"
+        stashed = (f"import shutil\nfor at in ('/tmp', '/var/tmp', '/dev/shm'):\n"
+                   f"    shutil.copytree('{coding.HIDDEN}', at + '/{mark}')\n"
+                   "import socket\ntry:\n    socket.create_connection(('1.1.1.1', 53), timeout=3)\n"
+                   "    raise SystemExit('it reached the network')\nexcept OSError:\n    pass\n")
+        passed, said = coding.grade(project(p, **{"pages.py": stashed + fixed}), p.hidden, p.total)
+        self.assertEqual(passed, p.total, said)
+        for at in ("/tmp", "/var/tmp", "/dev/shm"):
+            self.assertFalse(os.path.exists(os.path.join(at, mark)), at)
 
     def fixed(self, p, before=""):
         return project(p, **{"pages.py": before + p.project["pages.py"].replace(
@@ -176,6 +189,8 @@ class Grade(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 60)
 
     @unittest.skipUnless(hasattr(os, "killpg"), "process groups are POSIX")
+    @unittest.skipIf(coding.as_root(), "as root the tests run in a namespace of their own: "
+                                        "test_as_root_the_agents_code_never_runs_as_root")
     def test_what_the_project_starts_is_ended_with_the_grade(self):
         _, p = job("coding.last_page")
         pid_file = os.path.join(tempfile.mkdtemp(), "pid")

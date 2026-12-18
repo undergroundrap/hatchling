@@ -13,10 +13,15 @@ leads root anywhere.
 Each run as the account is in a PID namespace of its own, under a root
 shell that is the namespace's first process (`pid_namespace`): when it
 ends, the kernel ends everything in the namespace, whatever forked or left
-itself running, and it ends with the harness. A job's folders are made
+itself running, and it ends with the harness. It has a mount and IPC
+namespace of its own too, where every folder anyone may write and the
+host's ways in (`COVERED`) are empty and its own, gone when it ends: what
+one run leaves there no other sees. A job's folders are made
 under a folder only root can write (`JOBS`), as Claude Code reads a
-CLAUDE.md in any folder above where it works. `host_reach` says what would
-let a run past the account to the machine's host. Before each message the harness
+CLAUDE.md in any folder above where it works. `host_reach`,
+`shared_places` and `network_reach` say what would let a run past the
+account to the machine's host, or leave something where another could
+find it. Before each message the harness
 checks that nothing of the account's is running, and after each that
 nothing which steers a later run (`WATCHED`: instructions, settings, hooks,
 the program itself) changed in its home: a run that changed one stops the
@@ -32,6 +37,22 @@ import sys
 # The programs the harness starts as root, by their paths: not found
 # through a PATH while it works in the account's folder.
 UNSHARE, SETPRIV, PGREP, SH = "/usr/bin/unshare", "/usr/bin/setpriv", "/usr/bin/pgrep", "/bin/sh"
+MOUNT = "/usr/bin/mount"
+
+# What a run sees empty, and its own (`pid_namespace`), with the mode it's
+# given: the folders anyone may write, where one run could leave something
+# for another (or the hidden tests for the next job), and where the host's
+# ways in are (WSL's sockets that start Windows programs, its X server,
+# sound, and the folders shared with other distributions). By path, so a
+# folder that isn't there is passed over.
+COVERED = (("/tmp", "1777"), ("/var/tmp", "1777"), ("/var/crash", "1777"), ("/dev/shm", "1777"),
+           ("/run/lock", "1777"), ("/mnt", "755"), ("/run/WSL", "755"))
+
+# Where a run's network may not go: the host, and every machine near it.
+# Anything there answering, or refusing, means a packet got there; only the
+# kernel refusing to send it (a firewall's rule for the account) is shut.
+NEAR = ("127.0.0.1", "10.0.0.1", "172.16.0.1", "192.168.0.1", "192.168.1.1", "100.100.100.100",
+        "169.254.169.254", "::1")
 
 # Where a job's folders are made when it runs as another account.
 JOBS = "/srv/hatchling-bench"
@@ -46,7 +67,8 @@ WATCHED = (".claude/CLAUDE.md", ".claude/settings.json", ".claude/settings.local
            ".claude/commands", ".claude/skills", ".claude/hooks", ".claude/output-styles", ".claude/rules",
            ".claude/plugins/installed_plugins.json", ".claude/plugins/cache", ".claude/local", "CLAUDE.md",
            ".local/bin", ".local/share/claude", ".local/lib", ".bashrc", ".bash_aliases", ".profile",
-           ".bash_profile", ".bash_login", ".gitconfig", ".config", ".ssh")
+           ".bash_profile", ".bash_login", ".zshrc", ".zshenv", ".zprofile", ".zlogin", ".gitconfig",
+           ".npmrc", ".npm-global", ".config", ".ssh")
 
 # The most of a project read back: a file, and all of them.
 READ_FILE = 4 * 1024 * 1024
@@ -155,6 +177,19 @@ def kept(ask):
     return out
 
 
+def opened(path):
+    """`path` and each folder in it the account's to empty, whatever it
+    locked: never through a link."""
+    if not stat.S_ISDIR(os.lstat(path).st_mode):
+        return
+    os.chmod(path, 0o700)
+    for at, dirs, names in os.walk(path):
+        for name in dirs:
+            inner = os.path.join(at, name)
+            if stat.S_ISDIR(os.lstat(inner).st_mode):
+                os.chmod(inner, 0o700)
+
+
 def clear(ask):
     left = []
     for folder in ask["folders"]:
@@ -166,11 +201,16 @@ def clear(ask):
             path = os.path.join(folder, name)
             try:
                 if stat.S_ISDIR(os.lstat(path).st_mode):
+                    opened(path)
                     shutil.rmtree(path)
                 else:
                     os.remove(path)
             except OSError:
-                left.append(path)
+                pass
+        try:
+            left += [os.path.join(folder, name) for name in os.listdir(folder)]
+        except OSError:
+            pass
     return {"left": left}
 
 
@@ -179,6 +219,9 @@ def described(path):
     link; "absent" if there's nothing there."""
     if not os.path.lexists(path):
         return "absent"
+    if stat.S_ISLNK(os.lstat(path).st_mode):
+        # What it leads to isn't watched: the harness won't start.
+        return "a link"
     digest = hashlib.sha256()
     entries = [path]
     if stat.S_ISDIR(os.lstat(path).st_mode):
@@ -207,7 +250,26 @@ def watch(ask):
     return {rel: described(os.path.join(ask["home"], rel)) for rel in ask["paths"]}
 
 
-DO = {"place": place, "unpack": unpack, "read": read, "kept": kept, "clear": clear, "watch": watch}
+def reach(ask):
+    """Each address the account's network got a packet to: only one the
+    kernel wouldn't send to is shut."""
+    import errno, socket
+    reached = []
+    for address in ask["addresses"]:
+        family = socket.AF_INET6 if ":" in address else socket.AF_INET
+        with socket.socket(family, socket.SOCK_STREAM) as probe:
+            probe.settimeout(3)
+            try:
+                probe.connect((address, ask["port"]))
+            except OSError as error:
+                if error.errno in (errno.EPERM, errno.EACCES):
+                    continue
+            reached.append(address)
+    return {"reached": reached}
+
+
+DO = {"place": place, "unpack": unpack, "read": read, "kept": kept, "clear": clear, "watch": watch,
+      "reach": reach}
 sys.stdout.write(json.dumps(DO[sys.argv[1]](json.loads(sys.stdin.read()))))
 '''
 
@@ -241,18 +303,25 @@ def handing(user):
     return bool(user) and os.name == "posix" and os.geteuid() != user.pw_uid
 
 
-def pid_namespace(args, uid, gid):
+def pid_namespace(args, uid, gid, network=True):
     """`args` run as `uid`:`gid`, under a root shell that is the first
     process of a PID namespace of their own: when the shell ends, so does
-    everything in the namespace, and the shell ends with the harness. (A
+    everything in the namespace, and the shell ends with the harness. Its
+    mount and IPC namespaces are its own too, with each folder in `COVERED`
+    an empty one of its own; with no `network`, so is its network, which
+    reaches nothing. (A
     process keeps the signal its parent's death sends only while its user
     doesn't change: so it's the shell's, which stays root and runs them,
     not theirs; and the `exit` after them keeps a shell that would run its
     last command in its own place from becoming theirs.) No groups,
     capabilities or way to gain privileges."""
-    drop = (f'{SETPRIV} --reuid={uid} --regid={gid} --clear-groups --inh-caps=-all --bounding-set=-all '
+    cover = " && ".join(f"{{ [ ! -d {path} ] || {MOUNT} -t tmpfs -o nosuid,nodev,mode={mode} bench {path}; }}"
+                        for path, mode in COVERED)
+    drop = (f'{MOUNT} --make-rprivate / && {cover} || exit 125; '
+            f'{SETPRIV} --reuid={uid} --regid={gid} --clear-groups --inh-caps=-all --bounding-set=-all '
             '--no-new-privs -- "$@"; exit $?')
-    return [UNSHARE, "--pid", "--fork", "--kill-child=SIGKILL", "--", SH, "-c", drop, "sh", *args]
+    alone = ["--pid", "--fork", "--mount", "--ipc"] + ([] if network else ["--net"])
+    return [UNSHARE, *alone, "--kill-child=SIGKILL", "--", SH, "-c", drop, "sh", *args]
 
 
 def contained(args, user):
@@ -263,27 +332,51 @@ def contained(args, user):
     return pid_namespace(args, user.pw_uid, user.pw_gid)
 
 
+def with_harness(parent):
+    """Run in the child before it starts: the kernel kills it when the
+    harness's process ends, however it ends. (It keeps that while its user
+    doesn't change: the harness's own, or `pid_namespace`'s root shell.)"""
+    def bound():
+        import ctypes
+        ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGKILL, 0, 0, 0)  # PR_SET_PDEATHSIG
+        if os.getppid() != parent:
+            os._exit(1)  # the harness ended before it could be bound
+    return bound
+
+
+def stop(child):
+    """`child` killed, with everything in its session."""
+    if os.name == "posix":
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    else:
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(child.pid)], capture_output=True, check=False)
+
+
 def finished(args, wait, given=None, **how):
     """`args` run to their end, or for `wait` seconds and then killed with
     everything in their session: with no terminal to read or type into
-    (stdin is `given`, or nothing). (stdout, stderr, exit code, timed out)."""
+    (stdin is `given`, or nothing), and never past the harness: killed if it
+    ends, and if it's stopped some other way. (stdout, stderr, exit code,
+    timed out)."""
     posix = os.name == "posix"
+    bound = {"preexec_fn": with_harness(os.getpid())} if sys.platform.startswith("linux") else {}
     child = subprocess.Popen(args, stdin=subprocess.DEVNULL if given is None else subprocess.PIPE,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=posix,
-                             creationflags=0 if posix else subprocess.CREATE_NEW_PROCESS_GROUP, **how)
+                             creationflags=0 if posix else subprocess.CREATE_NEW_PROCESS_GROUP, **bound, **how)
     try:
         out, err = child.communicate(given, timeout=wait)
         return out, err, child.returncode, False
     except subprocess.TimeoutExpired:
-        if posix:
-            try:
-                os.killpg(child.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-        else:
-            subprocess.run(["taskkill", "/F", "/T", "/PID", str(child.pid)], capture_output=True, check=False)
+        stop(child)
         out, err = child.communicate()
         return out, err, None, True
+    except BaseException:
+        stop(child)
+        child.wait()
+        raise
 
 
 def helper(op, ask, user, wait=300):
@@ -349,7 +442,84 @@ def host_reach(proc="/proc"):
     with open(os.path.join(proc, "mounts"), encoding="utf-8") as mounts:
         for line in mounts:
             parts = line.split()
-            # WSL's own drivers are mounted read-only from the host: not its files.
-            if len(parts) > 2 and parts[2] in ("9p", "drvfs", "virtiofs") and parts[1] != "/usr/lib/wsl/drivers":
+            # WSL's own drivers are mounted read-only from the host: not its
+            # files. What's under a covered folder a run doesn't see.
+            if (len(parts) > 2 and parts[2] in ("9p", "drvfs", "virtiofs") and parts[1] != "/usr/lib/wsl/drivers"
+                    and not covered(parts[1])):
                 found.append(f"the host's files are mounted at {parts[1]}")
     return found
+
+
+def covered(path):
+    """Whether a run sees `path` only in a folder of its own (`COVERED`)."""
+    return any(path == top or path.startswith(top.rstrip("/") + "/") for top, _ in COVERED)
+
+
+# Kinds of filesystem with no files anyone keeps: the kernel's own views.
+VIEWS = {"proc", "sysfs", "cgroup", "cgroup2", "devpts", "mqueue", "debugfs", "tracefs", "securityfs", "pstore",
+         "bpf", "fusectl", "configfs", "binfmt_misc", "autofs", "hugetlbfs", "nsfs"}
+
+
+def shared_places(proc="/proc", root="/"):
+    """Each folder or file under `root` anyone may write that a run would
+    see as everyone's (outside `COVERED`): where one run, or the hidden
+    tests' code, could leave something for another to find. [path]"""
+    found = []
+    with open(os.path.join(proc, "mounts"), encoding="utf-8") as mounts:
+        every = [parts for parts in map(str.split, mounts) if len(parts) > 3]
+    # Each mount on its own (a bind mount shares its device), and not a
+    # read-only one no one writes.
+    points = {parts[1] for parts in every}
+    tops = [parts[1] for parts in every if parts[2] not in VIEWS and "ro" not in parts[3].split(",")]
+    for top in sorted(set(tops)):
+        place = os.path.join(root, top.lstrip("/"))
+        if not os.path.isdir(place):
+            continue
+        device = os.lstat(place).st_dev
+        for at, dirs, names in os.walk(place):
+            rel = os.path.relpath(at, root).replace(os.sep, "/")
+            seen = "/" if rel == "." else "/" + rel
+            if covered(seen):
+                dirs[:] = []
+                continue
+            for name in dirs + names:
+                full = os.path.join(at, name)
+                try:
+                    st = os.lstat(full)
+                except OSError:
+                    continue
+                inner = seen.rstrip("/") + "/" + name
+                if covered(inner) or inner in points or st.st_dev != device:
+                    continue
+                if (stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode)) and st.st_mode & 0o002:
+                    found.append(inner)
+            dirs[:] = [d for d in dirs if not covered(seen.rstrip("/") + "/" + d)
+                       and seen.rstrip("/") + "/" + d not in points
+                       and os.lstat(os.path.join(at, d)).st_dev == device]
+    return sorted(set(found))
+
+
+def nearby(proc="/proc", resolv="/etc/resolv.conf"):
+    """The machine's gateways and name servers, and `NEAR`: where a run's
+    network may not go. [address]"""
+    found = list(NEAR)
+    try:
+        with open(os.path.join(proc, "net", "route"), encoding="utf-8") as routes:
+            for line in list(routes)[1:]:
+                parts = line.split()
+                if len(parts) > 2 and parts[2] != "00000000":
+                    found.append(".".join(str(int(parts[2][i:i + 2], 16)) for i in (6, 4, 2, 0)))
+    except OSError:
+        pass
+    try:
+        with open(resolv, encoding="utf-8") as names:
+            found += [parts[1] for parts in map(str.split, names) if len(parts) > 1 and parts[0] == "nameserver"]
+    except OSError:
+        pass
+    return list(dict.fromkeys(found))
+
+
+def network_reach(user, port=1):
+    """Each address `nearby` the account's runs can get a packet to: none,
+    where a firewall's rule keeps the account's network to the internet."""
+    return helper("reach", {"addresses": nearby(), "port": port}, user, wait=120)["reached"]

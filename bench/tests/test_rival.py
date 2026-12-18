@@ -562,6 +562,57 @@ class SignedIn(unittest.TestCase):
         self.assertIsNone(stopped)
         self.assertEqual(len(entries[0]["outcomes"]), 2)
 
+    def test_a_folder_the_account_locked_is_emptied_all_the_same(self):
+        cc = self.signed_in()
+        cc.begin()
+        locked = os.path.join(cc.path("project"), "locked")
+        os.makedirs(os.path.join(locked, "inner"))
+        with open(os.path.join(locked, "inner", "notes"), "w", encoding="utf-8") as out:
+            out.write("for a later job")
+        os.chmod(os.path.join(locked, "inner"), 0o000)
+        os.chmod(locked, 0o500)
+        root = cc.root
+        cc.end()
+        self.assertFalse(os.path.lexists(root))
+
+    def test_what_cant_be_emptied_stops_the_head_to_head(self):
+        from unittest import mock
+        cc = self.signed_in()
+        cc.begin()
+        root = cc.root
+        self.addCleanup(lambda: __import__("shutil").rmtree(root, ignore_errors=True))
+        with mock.patch.object(cc, "helper", return_value={"left": [os.path.join(root, "project", "x")]}):
+            with self.assertRaisesRegex(signed_in.Uncontained, "weren't emptied"):
+                cc.end()
+        self.assertIsNone(cc.root)
+        cc.begin()
+        root = cc.root
+        with mock.patch.object(cc, "helper", side_effect=signed_in.HelperFailed("the clear failed")):
+            with self.assertRaisesRegex(signed_in.Uncontained, "the clear failed"):
+                cc.end()
+
+    def test_a_job_that_fails_to_begin_leaves_nothing(self):
+        import glob
+        import tempfile
+        from unittest import mock
+        fixture = fx.select(ids=["memory.after_restart"])[0]
+        cc = self.signed_in()
+        before = set(glob.glob(os.path.join(tempfile.gettempdir(), "rival-*")))
+        with mock.patch.object(cc, "watch", side_effect=signed_in.HelperFailed("the watch failed")):
+            entries, _, stopped = rival.run_all(cc, [fixture], 1, 1.0, lambda: "a1b2c3", lambda _: None)
+        self.assertEqual((entries, stopped), ([], "the watch failed"))
+        self.assertEqual(set(glob.glob(os.path.join(tempfile.gettempdir(), "rival-*"))), before)
+
+    def test_a_watched_path_that_is_a_link_stops_it_before_it_starts(self):
+        elsewhere = os.path.join(self.home, "dotfiles")
+        os.makedirs(elsewhere)
+        with open(os.path.join(elsewhere, "bashrc"), "w", encoding="utf-8") as out:
+            out.write("# mine\n")
+        os.symlink(os.path.join(elsewhere, "bashrc"), os.path.join(self.home, ".bashrc"))
+        cc = self.signed_in()
+        with self.assertRaisesRegex(signed_in.Uncontained, r"\.bashrc in the account's home is a link"):
+            cc.begin()
+
     def test_a_files_mode_is_part_of_what_steers_a_run(self):
         rc = os.path.join(self.home, ".bashrc")
         with open(rc, "w", encoding="utf-8") as out:
@@ -586,7 +637,7 @@ class SignedIn(unittest.TestCase):
         from unittest import mock
         cc = rival.ClaudeCode(["claude"], "m", user=self.other)
         with mock.patch.object(signed_in, "loose", return_value=[]), mock.patch("os.chown") as chown, \
-                mock.patch.object(cc, "watch", return_value={}), mock.patch.object(cc, "helper"), \
+                mock.patch.object(cc, "watch", return_value={}), mock.patch.object(cc, "helper", return_value={"left": []}), \
                 mock.patch.object(signed_in, "jobs_folder", return_value=None) as jobs:
             cc.begin([("pointer", "Warehouse bay 3: red crates.")])
             jobs.assert_called_once_with()
@@ -595,15 +646,24 @@ class SignedIn(unittest.TestCase):
                 modes = {name: os.stat(cc.path(*name.split("/"))).st_mode & 0o777
                          for name in ("", "config", "config/settings.json")}
             finally:
+                # What the clear (stood in for here) would have emptied.
+                os.remove(cc.path("memory", "MEMORY.md"))
                 cc.end()
         self.assertEqual(handed, [(name, (4242, 4243), {"follow_symlinks": False})
                                   for name in ("project", "memory", os.path.join("memory", "MEMORY.md"))])
         self.assertEqual(modes, {"": 0o755, "config": 0o755, "config/settings.json": 0o644})
-        drop = ('/usr/bin/setpriv --reuid=4242 --regid=4243 --clear-groups --inh-caps=-all --bounding-set=-all '
+        cover = " && ".join(
+            f"{{ [ ! -d {path} ] || /usr/bin/mount -t tmpfs -o nosuid,nodev,mode={mode} bench {path}; }}"
+            for path, mode in (("/tmp", "1777"), ("/var/tmp", "1777"), ("/var/crash", "1777"), ("/dev/shm", "1777"),
+                               ("/run/lock", "1777"), ("/mnt", "755"), ("/run/WSL", "755")))
+        drop = (f'/usr/bin/mount --make-rprivate / && {cover} || exit 125; '
+                '/usr/bin/setpriv --reuid=4242 --regid=4243 --clear-groups --inh-caps=-all --bounding-set=-all '
                 '--no-new-privs -- "$@"; exit $?')
         self.assertEqual(signed_in.contained(["claude", "-p"], self.other), [
-            "/usr/bin/unshare", "--pid", "--fork", "--kill-child=SIGKILL", "--", "/bin/sh", "-c", drop, "sh",
-            "claude", "-p"])
+            "/usr/bin/unshare", "--pid", "--fork", "--mount", "--ipc", "--kill-child=SIGKILL", "--", "/bin/sh",
+            "-c", drop, "sh", "claude", "-p"])
+        self.assertEqual(signed_in.pid_namespace(["t"], 1, 2, network=False)[1:7],
+                         ["--pid", "--fork", "--mount", "--ipc", "--net", "--kill-child=SIGKILL"])
         self.assertEqual(signed_in.contained(["claude"], self.user), ["claude"])
         self.assertEqual(signed_in.contained(["claude"], None), ["claude"])
 
@@ -700,9 +760,10 @@ class SignedIn(unittest.TestCase):
             with open(os.path.join(misc, "WSLInterop"), "w", encoding="utf-8") as out:
                 out.write("enabled\ninterpreter /init\n")
             with open(os.path.join(proc, "mounts"), "a", encoding="utf-8") as out:
-                out.write("C:\\ /mnt/c 9p rw 0 0\n")
+                # Under /mnt a run sees an empty folder of its own.
+                out.write("C:\\ /mnt/c 9p rw 0 0\nhost /host virtiofs rw 0 0\n")
             self.assertEqual(signed_in.host_reach(proc), ["WSL interop is on: a run could start Windows programs",
-                                                         "the host's files are mounted at /mnt/c"])
+                                                         "the host's files are mounted at /host"])
         from unittest import mock
         from hatchling_bench.__main__ import main
         with mock.patch.object(signed_in, "handing", return_value=True), \
@@ -710,6 +771,17 @@ class SignedIn(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "mounted at /mnt/c"):
                 main(["rival", "--claude", "claude", "--model", "m", "--out", "x.json", "--spend-limit", "1",
                       "--as-user", self.me.pw_name])
+        given = ["rival", "--claude", "claude", "--model", "m", "--out", "x.json", "--spend-limit", "1",
+                 "--as-user", self.me.pw_name]
+        with mock.patch.object(signed_in, "handing", return_value=True), \
+                mock.patch.object(signed_in, "host_reach", return_value=[]), \
+                mock.patch.object(signed_in, "shared_places", return_value=["/srv/open"]):
+            with self.assertRaisesRegex(SystemExit, "/srv/open"):
+                main(given)
+            with mock.patch.object(signed_in, "shared_places", return_value=[]), \
+                    mock.patch.object(signed_in, "network_reach", return_value=["172.20.240.1"]):
+                with self.assertRaisesRegex(SystemExit, "172.20.240.1.*firewall"):
+                    main(given)
 
     def test_only_an_account_not_root_that_the_harness_may_run_as(self):
         with self.assertRaisesRegex(ValueError, "isn't run as root"):
@@ -739,6 +811,134 @@ class SignedIn(unittest.TestCase):
                   "--as-user", "root"])
 
 
+def gone(pid, tries=50):
+    """Whether `pid` ended (or is only waiting to be reaped) within a while."""
+    import time
+    for _ in range(tries):
+        try:
+            with open(f"/proc/{pid}/stat", encoding="utf-8") as state:
+                if state.read().rsplit(") ", 1)[1][0] == "Z":
+                    return True
+        except FileNotFoundError:
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def noted(path, tries=100):
+    """The pid written to `path`, once it is."""
+    import time
+    for _ in range(tries):
+        try:
+            with open(path, encoding="utf-8") as got:
+                text = got.read()
+            if text:
+                return int(text)
+        except FileNotFoundError:
+            pass
+        time.sleep(0.1)
+    raise AssertionError(f"nothing was written to {path}")
+
+
+BENCH = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def harness(args):
+    """A harness of its own, running `args` with `signed_in.finished`, as
+    the head-to-head does: what to kill to see what outlives it."""
+    import subprocess
+    script = ("import sys; sys.path.insert(0, sys.argv[1]); import json; "
+              "from hatchling_bench import signed_in; signed_in.finished(json.loads(sys.argv[2]), 300)")
+    return subprocess.Popen([sys.executable, "-I", "-c", script, BENCH, json.dumps(args)],
+                            stdin=subprocess.DEVNULL)
+
+
+class Finished(unittest.TestCase):
+    """What a run is started with: it never outlives the harness."""
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the kernel's parent-death signal is Linux's")
+    def test_what_it_runs_ends_when_the_harness_is_killed(self):
+        import signal
+        import tempfile
+        with tempfile.TemporaryDirectory() as scratch:
+            pid = os.path.join(scratch, "pid")
+            run = harness([sys.executable, "-c",
+                           f"import os, time; open({pid!r}, 'w').write(str(os.getpid())); time.sleep(300)"])
+            child = noted(pid)
+            os.kill(run.pid, signal.SIGKILL)
+            run.wait()
+            self.assertTrue(gone(child), "what the harness ran outlived it")
+
+    @unittest.skipUnless(hasattr(os, "killpg"), "process groups are POSIX")
+    def test_what_it_runs_is_stopped_when_the_harness_is_interrupted(self):
+        import subprocess
+        import tempfile
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as scratch:
+            pid = os.path.join(scratch, "pid")
+            args = [sys.executable, "-c", f"import os, time; open({pid!r}, 'w').write(str(os.getpid())); "
+                                          "time.sleep(300)"]
+
+            def interrupted(child, *_, **__):
+                noted(pid)
+                raise KeyboardInterrupt
+
+            with mock.patch.object(subprocess.Popen, "communicate", interrupted):
+                with self.assertRaises(KeyboardInterrupt):
+                    signed_in.finished(args, 300)
+            self.assertTrue(gone(noted(pid)), "what the harness ran outlived its interruption")
+
+
+class Shared(unittest.TestCase):
+    """What would let a run past the account, or leave something for another."""
+
+    def test_a_place_anyone_may_write_is_found_unless_a_run_sees_it_as_its_own(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as scratch:
+            proc, root = os.path.join(scratch, "proc"), os.path.join(scratch, "root")
+            os.makedirs(proc)
+            with open(os.path.join(proc, "mounts"), "w", encoding="utf-8") as out:
+                out.write("/dev/sdc / ext4 rw 0 0\nproc /proc proc rw 0 0\n/dev/sdd /ro ext4 ro 0 0\n")
+            for path, mode in (("tmp", 0o1777), ("mnt/wslg", 0o777), ("srv/open", 0o777), ("srv/closed", 0o755),
+                               (".cache", 0o777), ("ro/open", 0o777), ("proc/open", 0o777)):
+                os.makedirs(os.path.join(root, path), exist_ok=True)
+                os.chmod(os.path.join(root, path), mode)
+            with open(os.path.join(root, "srv", "everyones"), "w", encoding="utf-8"):
+                pass
+            os.chmod(os.path.join(root, "srv", "everyones"), 0o666)
+            os.symlink("/tmp", os.path.join(root, "srv", "link"))
+            self.assertEqual(signed_in.shared_places(proc, root), ["/.cache", "/srv/everyones", "/srv/open"])
+
+    def test_the_host_and_machines_near_it_are_where_a_run_may_not_reach(self):
+        import socket
+        import tempfile
+        with tempfile.TemporaryDirectory() as scratch:
+            os.makedirs(os.path.join(scratch, "net"))
+            with open(os.path.join(scratch, "net", "route"), "w", encoding="utf-8") as out:
+                out.write("Iface\tDestination\tGateway\teth0\neth0\t00000000\t01F014AC\n"
+                          "eth0\t00F014AC\t00000000\n")
+            resolv = os.path.join(scratch, "resolv.conf")
+            with open(resolv, "w", encoding="utf-8") as out:
+                out.write("# a comment\nnameserver 10.255.255.254\nsearch example\n")
+            near = signed_in.nearby(scratch, resolv)
+        self.assertEqual(near[-2:], ["172.20.240.1", "10.255.255.254"])
+        self.assertIn("127.0.0.1", near)
+        self.assertIn("192.168.0.1", near)
+        # Anything that answers is reached; only what the kernel won't send to isn't.
+        with socket.socket() as listening:
+            listening.bind(("127.0.0.1", 0))
+            listening.listen()
+            port = listening.getsockname()[1]
+            me = signed_in.account(pwd_name())
+            self.assertEqual(signed_in.helper("reach", {"addresses": ["127.0.0.1"], "port": port}, me),
+                             {"reached": ["127.0.0.1"]})
+
+
+def pwd_name():
+    import pwd
+    return pwd.getpwuid(os.geteuid()).pw_name
+
+
 @unittest.skipUnless(os.name == "posix" and os.geteuid() == 0 and os.environ.get("HATCHLING_BENCH_ACCOUNT"),
                      "as root, with an account to run as in HATCHLING_BENCH_ACCOUNT")
 class RootSignedIn(unittest.TestCase):
@@ -749,8 +949,9 @@ class RootSignedIn(unittest.TestCase):
         import shutil
         import tempfile
         self.user = signed_in.account(os.environ["HATCHLING_BENCH_ACCOUNT"])
-        # Where the account can read the stand-in, as it can't the harness.
-        self.shared = tempfile.mkdtemp(prefix="fake-")
+        # Where the account can read the stand-in, as it can't the harness
+        # (not /tmp, which a run sees as its own, empty).
+        self.shared = tempfile.mkdtemp(prefix="fake-", dir=signed_in.jobs_folder())
         os.chmod(self.shared, 0o755)
         self.fake = shutil.copy(FAKE, self.shared)
         os.chmod(self.fake, 0o644)
@@ -795,17 +996,16 @@ class RootSignedIn(unittest.TestCase):
             self.assertEqual(os.listdir(scratch), ["secret.md"])
 
     def test_nothing_it_starts_outlives_the_harness_or_a_run_past_its_wait(self):
-        import subprocess
         import time
-        child = subprocess.Popen(signed_in.contained(["sh", "-c", "setsid sleep 300 & sleep 300"], self.user),
-                                 stdin=subprocess.DEVNULL)
+        run = harness(signed_in.contained(["sh", "-c", "setsid sleep 300 & sleep 300"], self.user))
         for _ in range(50):
             if signed_in.loose(self.user):
                 break
             time.sleep(0.1)
-        # The harness gone (its unshare), not what it started.
-        child.kill()
-        child.wait()
+        self.assertNotEqual(signed_in.loose(self.user), [])
+        # The harness itself killed, as it could be any time.
+        run.kill()
+        run.wait()
         for _ in range(50):
             if not signed_in.loose(self.user):
                 break
@@ -815,6 +1015,24 @@ class RootSignedIn(unittest.TestCase):
             signed_in.contained(["sh", "-c", "setsid sleep 300 & sleep 300"], self.user), 2)
         self.assertEqual((code, timed_out), (None, True))
         self.assertEqual(signed_in.loose(self.user), [])
+
+    def test_a_run_sees_no_way_to_the_host_and_leaves_nothing_where_another_could_look(self):
+        import secrets
+        mark = f"left-{secrets.token_hex(6)}"
+        seen = self.as_account(f"touch /tmp/{mark} /var/tmp/{mark} /dev/shm/{mark}; "
+                               "ls -A /mnt /run/WSL /tmp/.X11-unix 2>&1; "
+                               "python3 -I -c \"import socket; s = socket.socket(socket.AF_UNIX); "
+                               "s.connect('/run/WSL/2_interop')\" 2>&1 | tail -1", "/")
+        said = seen.stdout.decode()
+        self.assertNotIn("interop", said.replace("/run/WSL/2_interop", ""))
+        self.assertNotIn("PulseServer", said)
+        self.assertNotIn("wslg", said)
+        self.assertIn("No such file", said)
+        for folder in ("/tmp", "/var/tmp", "/dev/shm"):
+            self.assertFalse(os.path.exists(os.path.join(folder, mark)), folder)
+
+    def test_the_accounts_network_reaches_nothing_near_the_machine(self):
+        self.assertEqual(signed_in.network_reach(self.user), [])
 
     def test_nothing_a_run_starts_outlives_it(self):
         line = json.dumps({"type": "result", "result": "ok", "total_cost_usd": 0, "session_id": "s"})

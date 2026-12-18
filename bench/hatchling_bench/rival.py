@@ -191,6 +191,10 @@ class ClaudeCode:
                 os.chown(path, self.user.pw_uid, self.user.pw_gid, follow_symlinks=False)
         if self.user and self.watched is None:
             self.watched = self.watch()
+            linked = sorted(rel for rel, held in self.watched.items() if held == "a link")
+            if linked:
+                raise Uncontained(f"{', '.join(linked)} in the account's home is a link: what it leads to "
+                                  "wouldn't be watched")
         self.session = None
 
     def path(self, *parts):
@@ -242,19 +246,26 @@ class ClaudeCode:
         if not self.root:
             return
         if self.user:
+            why = None
             try:
-                self.helper("clear", {"folders": [self.path("project"), self.path("memory")]})
-            except (signed_in.HelperFailed, Uncontained):
-                pass
+                left = self.helper("clear", {"folders": [self.path("project"), self.path("memory")]})["left"]
+                if left:
+                    why = f"{len(left)} of what it wrote, as {left[0]}"
+            except (signed_in.HelperFailed, Uncontained) as error:
+                why = str(error)
             shutil.rmtree(self.path("config"), ignore_errors=True)
             for name in ("project", "memory", ""):
                 try:
                     os.rmdir(self.path(name))
                 except OSError:
-                    pass  # what's left stays where the account can't reach root's
+                    why = why or f"its folder {self.path(name)}"
+            root, self.root = self.root, None
+            if why:
+                # A later job could read it: the head-to-head stops.
+                raise Uncontained(f"the job's folders under {root} weren't emptied: {why}")
         else:
             shutil.rmtree(self.root, ignore_errors=True)
-        self.root = None
+            self.root = None
 
     def environment(self):
         env = {name: os.environ[name] for name in PASSED if name in os.environ}
@@ -390,8 +401,8 @@ def run_job(rival, fixture, nonce):
     params = fixture.make(nonce)
     phases = []
     rival.shell = bool(params.get("archive"))
-    rival.begin(params.get("seed") or ())
     try:
+        rival.begin(params.get("seed") or ())
         for name, data in params.uploads:
             params.placed[name] = rival.place(name, data)
         for number, step in enumerate(params.steps):

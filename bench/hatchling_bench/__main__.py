@@ -441,6 +441,15 @@ def cmd_rival(args):
         reach = signed_in.host_reach()
         if reach:
             raise SystemExit("--as-user: run it where the account can't reach the host: " + "; ".join(reach))
+        shared = signed_in.shared_places()
+        if shared:
+            raise SystemExit("--as-user: anyone may write these, so one run could leave something there for "
+                             "another: " + ", ".join(shared[:10]))
+        near = signed_in.network_reach(user)
+        if near:
+            raise SystemExit("--as-user: the account's network reaches the host or a machine near it ("
+                             + ", ".join(near) + "): keep it to the internet with a firewall rule for it "
+                             "(docs/bench.md)")
     cc = rival.ClaudeCode(shlex.split(args.claude), args.model, wait=args.wait, user=user)
     version = cc.version()
     chosen = rival.jobs(args.suite, args.fixture)
