@@ -386,14 +386,14 @@ class Spend(unittest.TestCase):
             return json.dumps({"choices": [{"message": {"content": "Hi."}}], **said}).encode()
         kept = [(200, probe, reply(provider="Probed")), (429, request, reply(provider="Refused")),
                 (200, request, reply(provider="A")), (200, request, reply(provider="B")),
-                (200, request, reply(provider="A")), (200, request, reply()), (None, request, None)]
+                (200, request, reply(provider="A")), (200, request, reply()), (200, None, None), (None, request, None)]
         api = Api.__new__(Api)
         api.served = collections.Counter()
         api.ask = lambda action: {"result": "trace", "calls": [
-            {"position": n, "status": status} for n, (status, _, _) in enumerate(kept)]}
+            {"position": n, "status": status, "kept": reply is not None} for n, (status, _, reply) in enumerate(kept)]}
         api._call_body = lambda run, position, side: kept[position][1 if side == "request" else 2]
         api.trace("run")
-        self.assertEqual(api.hosts(), {"A": 2, "B": 1, "not said": 1})
+        self.assertEqual(api.hosts(), {"A": 2, "B": 1, "not said": 2})
         self.assertEqual(api.hosts(), {}, "each run's own")
 
     def test_the_table_names_the_hosts_when_any_is_said(self):

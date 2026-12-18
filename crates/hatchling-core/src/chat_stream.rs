@@ -109,6 +109,9 @@ struct Reply {
     usage: Option<Value>,
     /// The tier it ran at, which its count is priced by.
     service_tier: Option<Value>,
+    /// Who served it, as a relay that passes calls on to others names them
+    /// (`OpenRouter`).
+    provider: Option<String>,
     /// Whether it said `[DONE]`.
     done: bool,
 }
@@ -191,6 +194,13 @@ impl Reply {
         }
         if let Some(tier) = chunk.get("service_tier").filter(|tier| !tier.is_null()) {
             self.service_tier = Some(tier.clone());
+        }
+        if self.provider.is_none() {
+            self.provider = chunk
+                .get("provider")
+                .and_then(Value::as_str)
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned);
         }
         let first = chunk
             .get("choices")
@@ -357,6 +367,9 @@ impl Reply {
         if let Some(tier) = self.service_tier {
             reply.insert(String::from("service_tier"), tier);
         }
+        if let Some(provider) = self.provider {
+            reply.insert(String::from("provider"), Value::from(provider));
+        }
         Ok(Value::Object(reply))
     }
 }
@@ -488,6 +501,38 @@ mod tests {
         let reply = assemble(&body).unwrap();
         assert_eq!(reply.get("service_tier"), Some(&json!("fast")));
         assert_eq!(first(&reply, "message/content"), "Hi");
+    }
+
+    /// Who a relay says served the stream is kept, as the first chunk that
+    /// names them does; none is made up, and only a name counts.
+    #[test]
+    fn who_served_a_stream_is_kept() {
+        let chunk = |provider: Value| json!({"provider": provider, "choices": [{"index": 0, "delta": {"content": "Hi"}, "finish_reason": "stop"}]});
+        for (said, kept) in [
+            (vec![json!("A host"), json!("Another")], Some("A host")),
+            (
+                vec![Value::Null, json!(""), json!("A host")],
+                Some("A host"),
+            ),
+            (vec![json!({"name": "x"}), json!(7)], None),
+            (vec![Value::Null], None),
+        ] {
+            let chunks: Vec<Value> = said.iter().cloned().map(chunk).collect();
+            let reply = assemble(&sent(&chunks)).unwrap();
+            assert_eq!(
+                reply.get("provider"),
+                kept.map(Value::from).as_ref(),
+                "{said:?}"
+            );
+        }
+        let unnamed =
+            json!({"choices": [{"index": 0, "delta": {"content": "Hi"}, "finish_reason": "stop"}]});
+        assert!(
+            assemble(&sent(&[unnamed]))
+                .unwrap()
+                .get("provider")
+                .is_none()
+        );
     }
 
     /// A choice other than the first, and anything after `[DONE]`, are

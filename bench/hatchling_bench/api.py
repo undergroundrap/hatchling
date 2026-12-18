@@ -435,7 +435,9 @@ class Api:
             call["request_read"] = wanted
             call["probe"] = probing and is_probe(call["request"])
             probing = call["probe"]
-            if call["reply"] and not call["probe"] and 200 <= (call.get("status") or 0) < 300:
+            # One whose bodies weren't kept was still answered, by a host
+            # not said.
+            if not call["probe"] and 200 <= (call.get("status") or 0) < 300:
                 self.served[wire.host(call["reply"]) or "not said"] += 1
         return calls
 
