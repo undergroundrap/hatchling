@@ -167,18 +167,8 @@ python3 -m hatchling_bench versus cc.json hatchling-memory-v2.json
   - **Nothing a run starts outlives it, or the harness.** Each run is started by a root shell that is the first process of PID, mount and IPC namespaces of its own, with no terminal, groups or way to gain privileges, and the kernel kills it if the harness's process ends. Before each message nothing of the account's may be running.
   - **A run leaves nothing where another looks.** In its namespace, every folder anyone may write (`/tmp`, `/var/tmp`, `/dev/shm`, `/run/lock`, `/var/crash`) is an empty one of its own, gone when it ends. The harness won't start where anyone may write anywhere else. The account's home carries over between jobs, as Hatchling's workspace does, and after each message a change to what steers a later run there (instructions, settings, hooks, plugins, the program itself, shell startup files) stops the head-to-head; so does a watched path that is a link.
   - **The hidden tests** are graded as `nobody` the same way, with no network, and not while anything else runs as `nobody`.
-  - **No way to the host.** A run sees `/mnt` and `/run/WSL` empty, so WSL's sockets that start Windows programs, its X server and its sound aren't there. The harness won't start with WSL interop on or the host's files mounted, or while the account's network reaches the host or a machine near it: keep it to the internet with a firewall rule for the account, such as this nftables table (`/etc/nftables.conf`, loaded at boot by `nftables.service`), where `10.255.255.254` is WSL's DNS:
-
-    ```
-    table inet hatchling_bench {
-      chain out {
-        type filter hook output priority 0; policy accept;
-        meta skuid 1000 ip daddr 10.255.255.254 meta l4proto { tcp, udp } th dport 53 accept
-        meta skuid 1000 ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/3 } drop
-        meta skuid 1000 meta nfproto ipv6 ip6 daddr != 2000::/3 drop
-      }
-    }
-    ```
+  - **No way to the host's programs or files.** A run sees `/mnt` and `/run/WSL` empty, so WSL's sockets that start Windows programs, its X server and its sound aren't there. The harness won't start with WSL interop on or the host's files mounted.
+  - **The network isn't fenced.** A run can reach the internet, and whatever near the machine answers on it (the host through WSL's gateway, the local network). The jobs bring nothing from outside, such as a web page or a stranger's file, that could steer a run there. What the account's network reached, as the account, is said when it starts and kept with the results (`network_reaches`). Fencing it in, with a private network whose only way out is to the model's API, is [#1308](https://github.com/undergroundrap/hatchling/issues/1308), for when a job brings something from outside.
   - Run it on a machine given to it (its own Linux distribution, say), with the harness where the account can't read it. `RootSignedIn` in `bench/tests/test_rival.py` tries all of this as a real account there (`HATCHLING_BENCH_ACCOUNT`).
 - **It's paid for,** so `--spend-limit` is required: no message is sent once the runs have cost it, and they stop when a run doesn't say what it cost. A message past its wait is stopped with whatever it started. The results file is written after every run, so a run paid for isn't lost if the harness stops.
 - **What its memory held is kept with each run,** with what it was refused, so a memory it didn't keep can be told apart from one it didn't find.

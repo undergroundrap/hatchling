@@ -445,11 +445,13 @@ def cmd_rival(args):
         if shared:
             raise SystemExit("--as-user: anyone may write these, so one run could leave something there for "
                              "another: " + ", ".join(shared[:10]))
+        # Not fenced: the jobs bring nothing from outside to steer a run
+        # there. What it could reach is said, and kept with the results.
         near = signed_in.network_reach(user)
         if near:
-            raise SystemExit("--as-user: the account's network reaches the host or a machine near it ("
-                             + ", ".join(near) + "): keep it to the internet with a firewall rule for it "
-                             "(docs/bench.md)")
+            say("NOTE: the account's network reaches the host or a machine near it (" + ", ".join(near) + ")")
+    else:
+        near = None
     cc = rival.ClaudeCode(shlex.split(args.claude), args.model, wait=args.wait, user=user)
     version = cc.version()
     chosen = rival.jobs(args.suite, args.fixture)
@@ -458,6 +460,8 @@ def cmd_rival(args):
     doc = {"kind": "head-to-head", "harness": "claude-code", "harness_version": version, "model": args.model,
            # On a subscription, its cost is what the runs would cost at the API's prices.
            "paid_by": "subscription" if user else "key",
+           # Run as another account: what near the machine its network reached.
+           "network_reaches": near,
            "date": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "harness_commit": harness_commit(),
            "rules": sorted(rival.OUTCOME), "tools": list(cc.tools), "withheld": list(rival.WITHHELD),
            # A Coding job's runs also have Bash (`ClaudeCode.shell`).

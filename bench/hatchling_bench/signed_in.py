@@ -520,6 +520,7 @@ def nearby(proc="/proc", resolv="/etc/resolv.conf"):
 
 
 def network_reach(user, port=1):
-    """Each address `nearby` the account's runs can get a packet to: none,
-    where a firewall's rule keeps the account's network to the internet."""
+    """Each address `nearby` the account's runs can get a packet to. The
+    harness doesn't fence the network (the jobs bring nothing from outside
+    to steer a run there): this is said, and kept with the results."""
     return helper("reach", {"addresses": nearby(), "port": port}, user, wait=120)["reached"]

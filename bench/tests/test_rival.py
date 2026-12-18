@@ -778,10 +778,19 @@ class SignedIn(unittest.TestCase):
                 mock.patch.object(signed_in, "shared_places", return_value=["/srv/open"]):
             with self.assertRaisesRegex(SystemExit, "/srv/open"):
                 main(given)
-            with mock.patch.object(signed_in, "shared_places", return_value=[]), \
-                    mock.patch.object(signed_in, "network_reach", return_value=["172.20.240.1"]):
-                with self.assertRaisesRegex(SystemExit, "172.20.240.1.*firewall"):
-                    main(given)
+        # What its network reached is said, and kept with the results.
+        import tempfile
+        with tempfile.TemporaryDirectory() as scratch:
+            out = os.path.join(scratch, "x.json")
+            with mock.patch.object(signed_in, "handing", return_value=True), \
+                    mock.patch.object(signed_in, "host_reach", return_value=[]), \
+                    mock.patch.object(signed_in, "shared_places", return_value=[]), \
+                    mock.patch.object(signed_in, "network_reach", return_value=["172.20.240.1"]), \
+                    mock.patch.object(rival.ClaudeCode, "version", return_value="2.1"), \
+                    mock.patch.object(rival, "run_all", return_value=([], 0.0, None)):
+                main(given[:6] + [out] + given[7:])
+            with open(out, encoding="utf-8") as got:
+                self.assertEqual(json.load(got)["network_reaches"], ["172.20.240.1"])
 
     def test_only_an_account_not_root_that_the_harness_may_run_as(self):
         with self.assertRaisesRegex(ValueError, "isn't run as root"):
@@ -1031,8 +1040,16 @@ class RootSignedIn(unittest.TestCase):
         for folder in ("/tmp", "/var/tmp", "/dev/shm"):
             self.assertFalse(os.path.exists(os.path.join(folder, mark)), folder)
 
-    def test_the_accounts_network_reaches_nothing_near_the_machine(self):
-        self.assertEqual(signed_in.network_reach(self.user), [])
+    def test_what_the_accounts_network_reaches_is_found_as_the_account(self):
+        import socket
+        # A listener only root's network rules could keep the account from.
+        with socket.socket() as listening:
+            listening.bind(("127.0.0.1", 0))
+            listening.listen()
+            port = listening.getsockname()[1]
+            asked = signed_in.helper("reach", {"addresses": ["127.0.0.1"], "port": port}, self.user)
+        self.assertEqual(asked, {"reached": ["127.0.0.1"]})
+        self.assertLessEqual(set(signed_in.network_reach(self.user)), set(signed_in.nearby()))
 
     def test_nothing_a_run_starts_outlives_it(self):
         line = json.dumps({"type": "result", "result": "ok", "total_cost_usd": 0, "session_id": "s"})
