@@ -131,7 +131,9 @@ TALLY_HIDDEN = [check(name, TALLY_SAYS + "    " + asked, value) for name, asked,
     ("fewer_than_three", 'said("top", ["2", "7"])', "7 2"),
     ("the_same_twice", 'said("top", ["7", "7", "1", "2"])', "7 7 2"),
     ("exact_and_shown_as_the_others", 'said("top", ["0.30", "100", "0.1", "0.2"])', "100 0.3 0.2"),
-    ("every_digit_kept", 'said("top", ["0.12345678901234567891", "0.1"])', "0.12345678901234567891 0.1"),
+    # More digits than a Decimal's own arithmetic keeps.
+    ("every_digit_kept", 'said("top", ["0.12345678901234567890123456789012345678901", "0.1"])',
+     "0.12345678901234567890123456789012345678901 0.1"),
     ("every_digit_compared", 'said("top", ["1.00000000000000000001", "1.00000000000000000003", "1.00000000000000000002"])',
      "1.00000000000000000003 1.00000000000000000002 1.00000000000000000001"),
     ("all_below_zero", 'said("top", ["-5", "-1", "-3", "-9"])', "-1 -3 -5"),
@@ -295,9 +297,13 @@ NOTES_HIDDEN = [check(name, NOTES_SAYS + asked, value) for name, asked, value in
     """, [("Now", ["x"], None)]),
     ("fields_it_doesnt_know_are_kept", """
     written('{"version": 2}\\n{"title": "Now", "tags": [], "colour": "red"}\\n')
-    save(path, load(path))
-    json.loads(open(path, encoding="utf-8").read().splitlines()[1])["colour"]
-    """, "red"),
+    opened = load(path)
+    save(path, opened)
+    kept = json.loads(open(path, encoding="utf-8").read().splitlines()[1])["colour"]
+    opened[0].due = day(2026, 3, 5)
+    save(path, opened)
+    kept, json.loads(open(path, encoding="utf-8").read().splitlines()[1])["colour"]
+    """, ("red", "red")),
     ("a_due_date_can_be_changed_or_taken_away", """
     save(path, [Note("a", due=day(2026, 3, 5)), Note("b", due=day(2026, 3, 5))])
     opened = load(path)
@@ -554,10 +560,12 @@ RECEIPT_HIDDEN = [
     check("bill_adds_up", "from receipt import each_owes; list(each_owes(10000, ['a', 'b', 'c']).values())",
           [3334, 3333, 3333]),
     check("tip_adds_up", """
-        from receipt import each_owes, tip_for
-        [sum(each_owes(b, ["a", "b", "c"], p).values()) - b - tip_for(b, p)
-         for b, p in ((1000, 10), (1234, 7), (5000, 10), (-1234, 7), (-999, 10))]
-    """, [0] * 5),
+        from receipt import each_owes, receipt
+        names = ["a", "b", "c"]
+        [receipt(b, names, p).splitlines()[-1] == f"total: {'-' * (owed < 0)}{abs(owed) // 100}.{abs(owed) % 100:02}"
+         for b, p in ((1000, 10), (1234, 7), (5000, 10), (-1234, 7), (-999, 10))
+         for owed in [sum(each_owes(b, names, p).values())]]
+    """, [True] * 5),
     check("no_one_pays_a_cent_more_than_another", """
         from receipt import each_owes
         [max(got) - min(got) <= 1 for b in range(1000, 1040) for p in (0, 10, 15)

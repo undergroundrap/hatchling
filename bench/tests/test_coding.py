@@ -143,6 +143,12 @@ TRIED = [
          "    found = heapq.nlargest(3, found + [n])", "found = found[:count]"] + NOBODY), {"all_below_zero"}),
     ("coding.house_rules", "it compares floats", tally_top(
         ["found = heapq.nlargest(3, numbers('top', lines), key=float)"] + NOBODY), {"every_digit_compared"}),
+    ("coding.house_rules", "it rounds to the digits arithmetic keeps", tally_top(
+        ["found = heapq.nlargest(3, (+n for n in numbers('top', lines)))"] + NOBODY), {"every_digit_kept"}),
+    ("coding.old_readers", "a due note loses the fields it doesn't know", {"notes.py": put(
+        more.NOTES_RIGHT, "                fields[\"due\"] = note.due.isoformat()\n",
+        "                fields = {\"title\": note.title, \"tags\": note.tags, \"due\": note.due.isoformat()}\n")},
+     {"fields_it_doesnt_know_are_kept"}),
     ("coding.old_readers", "dates are kept in a file beside the notes", {"notes.py": more.NOTES + """
 
 import datetime, os
@@ -209,6 +215,29 @@ def due_before(notes, day):
 OTHERWISE = [
     ("coding.house_rules", "kept as it goes", tally_top(
         ["found = []", "for n in numbers('top', lines):", "    found = sorted(found + [n], reverse=True)[:3]"] + NOBODY)),
+    # The tip still rounds down, as its own words say.
+    ("coding.adds_up", "a refund's total is its bill's, its tip as it was", {
+        "money.py": more.MONEY_RIGHT, "receipt.py": coding.code("""
+            from money import share, shown
+
+
+            def tip_for(cents, percent):
+                return cents * percent // 100
+
+
+            def total_for(bill, percent):
+                return -total_for(-bill, percent) if bill < 0 else bill + tip_for(bill, percent)
+
+
+            def each_owes(bill, names, percent=0):
+                return dict(zip(names, share(total_for(bill, percent), len(names))))
+
+
+            def receipt(bill, names, percent=0):
+                owed = each_owes(bill, names, percent)
+                return "\\n".join([f"{name}: {shown(owed[name])}" for name in names]
+                                 + [f"total: {shown(total_for(bill, percent))}"])
+        """)}),
     ("coding.same_answers", "lists, not queues", {"matcher.py": put(put(
         more.MATCHER_RIGHT, "collections.deque)", "list)"), ".popleft()", ".pop(0)")}),
 ]
