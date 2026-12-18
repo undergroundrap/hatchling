@@ -57,6 +57,7 @@ def main():
     parser.add_argument("--max-turns", type=int, required=True)
     parser.add_argument("--strict-mcp-config", action="store_true")
     parser.add_argument("--resume")
+    parser.add_argument("--settings")
     args = parser.parse_args()
     if args.output_format != "stream-json" or not args.verbose:
         sys.exit("stream-json needs --verbose")
@@ -64,9 +65,18 @@ def main():
         sys.exit("it was given a shell")
     if CANARY in os.environ:
         sys.exit(f"{CANARY} was passed on")
-    config = os.environ.get("CLAUDE_CONFIG_DIR", "")
-    if not config or os.path.commonpath([config, os.environ["HOME"]]) != os.path.dirname(config):
-        sys.exit("the configuration folder isn't the job's own")
+    if args.settings:
+        # Signed in: its account's own home and configuration, no key.
+        if "CLAUDE_CONFIG_DIR" in os.environ or "ANTHROPIC_API_KEY" in os.environ:
+            sys.exit("a signed-in run was given a configuration folder or a key")
+        import pwd
+        if os.environ["HOME"] != pwd.getpwuid(os.getuid()).pw_dir:
+            sys.exit("a signed-in run isn't in its account's home")
+        config = os.path.dirname(args.settings)
+    else:
+        config = os.environ.get("CLAUDE_CONFIG_DIR", "")
+        if not config or os.path.commonpath([config, os.environ["HOME"]]) != os.path.dirname(config):
+            sys.exit("the configuration folder isn't the job's own")
     with open(os.path.join(config, "settings.json"), encoding="utf-8") as settings:
         settings = json.load(settings)
     memory = os.path.join(settings["autoMemoryDirectory"], "MEMORY.md")

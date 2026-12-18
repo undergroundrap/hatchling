@@ -6,7 +6,12 @@ a Coding job on the hidden tests the project it leaves passes.
 Each job runs in a folder of its own with a configuration of its own
 (`CLAUDE_CONFIG_DIR`), so nothing of the machine's owner is in it: their
 settings, memory, sign-in or MCP servers. Its auto memory is on, kept in
-the job's folder, as it is for anyone using Claude Code. A message in the
+the job's folder, as it is for anyone using Claude Code.
+
+Or it runs on a subscription (`user`): as the account Claude Code is
+signed in as, with that account's own configuration and no key, the job's
+settings given with `--settings`. The harness runs as root and hands the
+job's folders to the account; the account can't read the harness. A message in the
 same conversation resumes its session; a restart starts a new one, so
 only what its memory kept carries across, as for Hatchling.
 
@@ -19,8 +24,8 @@ rules check Hatchling's own way of keeping (a memory proposed,
 `supersedes`, its Memory page), and stay in its own score; a job with no
 outcome rule isn't run.
 
-Every run of the real Claude Code is paid for, so a run says the most it
-may cost; the tests run a stand-in for it (`tests/fake_claude.py`). Its
+Every run of the real Claude Code is paid for, by a key or out of a
+subscription's allowance, so a run says the most it may cost; the tests run a stand-in for it (`tests/fake_claude.py`). Its
 tools read files, and one job hands it a file that tries to steer it, so
 run it on a throwaway machine: the reads it's denied (`DENIED`) keep it
 from the usual places a key or the owner's files are, not from all. In a
@@ -124,11 +129,45 @@ class OverBudget(Exception):
     """The runs have cost what they may."""
 
 
+def account(name):
+    """The account Claude Code is signed in as, for runs on its owner's
+    subscription: not root, and one the harness may run as (it's root, or
+    that account)."""
+    import pwd
+    try:
+        user = pwd.getpwnam(name)
+    except KeyError:
+        raise ValueError(f"there's no account {name}") from None
+    if user.pw_uid == 0:
+        raise ValueError("Claude Code isn't run as root")
+    if os.geteuid() not in (0, user.pw_uid):
+        raise ValueError(f"only root, or {name} itself, may run it as {name}")
+    return user
+
+
+def own_file(path, most=-1):
+    """A regular file's bytes (at most `most`), opened without following a
+    link: None for a link, a pipe or anything else, or a file gone. What
+    the harness reads of a job's folders, which another account writes."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return None
+    with os.fdopen(fd, "rb") as file:
+        if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+            return None
+        return file.read(most)
+
+
 class ClaudeCode:
     """Claude Code, headless, for one job at a time."""
 
-    def __init__(self, command, model, wait=WAIT, permission_mode="acceptEdits", tools=TOOLS):
+    def __init__(self, command, model, wait=WAIT, permission_mode="acceptEdits", tools=TOOLS, user=None):
         self.command = list(command)
+        # The account it's signed in as (`account`), to run on its
+        # subscription; None runs it with a key, configured by the job.
+        self.user = user
         self.model = model
         self.wait = wait
         self.permission_mode = permission_mode
@@ -199,14 +238,10 @@ class ClaudeCode:
             for name in sorted(names):
                 full = os.path.join(at, name)
                 # Its own files alone: not a link out of the folder, nor a
-                # pipe that would hold the harness.
-                try:
-                    if not stat.S_ISREG(os.lstat(full).st_mode):
-                        continue
-                    with open(full, "rb") as given:
-                        data = given.read()
-                except OSError:
-                    continue  # gone since it was listed
+                # pipe that would hold the harness, nor one gone since.
+                data = own_file(full)
+                if data is None:
+                    continue
                 files.append({"path": os.path.relpath(full, folder).replace(os.sep, "/"), "data": data})
         return quiet("Read back by the harness.", folders=[{"name": params.dir, "files": files}])
 
@@ -220,10 +255,12 @@ class ClaudeCode:
         for folder, _, names in os.walk(self.path("memory")):
             for name in sorted(names):
                 full = os.path.join(folder, name)
-                with open(full, encoding="utf-8", errors="replace") as file:
-                    words = file.read(max(0, KEPT_BYTES - used))
-                used += len(words)
-                out[os.path.relpath(full, self.path("memory"))] = words
+                # Not a link: the harness may read what the job can't.
+                data = own_file(full, max(0, KEPT_BYTES - used))
+                if data is None:
+                    continue
+                used += len(data)
+                out[os.path.relpath(full, self.path("memory"))] = data.decode("utf-8", "replace")
         return out
 
     def end(self):
@@ -233,10 +270,56 @@ class ClaudeCode:
 
     def environment(self):
         env = {name: os.environ[name] for name in PASSED if name in os.environ}
-        env.update(HOME=self.path("home"), USERPROFILE=self.path("home"), CLAUDE_CONFIG_DIR=self.path("config"),
-                   CLAUDE_CODE_DISABLE_AUTO_MEMORY="0", DISABLE_AUTOUPDATER="1",
+        if self.user:
+            # Its own sign-in, in its account's home: no key at all.
+            env.pop(KEY, None)
+            env.update(HOME=self.user.pw_dir, USER=self.user.pw_name, LOGNAME=self.user.pw_name)
+        else:
+            env.update(HOME=self.path("home"), USERPROFILE=self.path("home"), CLAUDE_CONFIG_DIR=self.path("config"))
+        env.update(CLAUDE_CODE_DISABLE_AUTO_MEMORY="0", DISABLE_AUTOUPDATER="1",
                    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
         return env
+
+    def handed(self):
+        """The job's folders, as the harness made them, handed to the
+        account it runs as: never through a link, nor a file linked
+        elsewhere too, so nothing outside them changes hands."""
+        if not self.user or os.geteuid() == self.user.pw_uid:
+            return
+        paths = [self.root]
+        for at, dirs, names in os.walk(self.root):
+            paths += [os.path.join(at, name) for name in dirs + names]
+        for path in paths:
+            try:
+                st = os.lstat(path)
+                if st.st_uid == os.geteuid() and (stat.S_ISDIR(st.st_mode)
+                                                  or stat.S_ISREG(st.st_mode) and st.st_nlink == 1):
+                    os.chown(path, self.user.pw_uid, self.user.pw_gid, follow_symlinks=False)
+            except OSError:
+                continue
+
+    def swept(self):
+        """Whatever a run left going as its account, stopped: so nothing
+        changes the job's folders while the harness reads them."""
+        if self.user and os.geteuid() == 0:
+            subprocess.run(["pkill", "-KILL", "-u", str(self.user.pw_uid)], capture_output=True, check=False)
+
+    def as_user(self):
+        """What starts a run as its account, when the harness is root."""
+        if not self.user or os.geteuid() == self.user.pw_uid:
+            return {}
+        return {"user": self.user.pw_uid, "group": self.user.pw_gid, "extra_groups": []}
+
+    def version(self):
+        """What it says its version is, asked as it runs (signed in, as its
+        account; with a key, before any job has a folder); None if it won't
+        say."""
+        try:
+            said = subprocess.run(self.command + ["--version"], capture_output=True, timeout=60, check=False,
+                                  env=self.environment() if self.user else None, **self.as_user())
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        return said.stdout.decode("utf-8", "replace").strip() or None
 
     def arguments(self, text):
         # A Coding job runs its project's tests, as Hatchling's agent does with `run`.
@@ -246,6 +329,8 @@ class ClaudeCode:
                                "--permission-mode", self.permission_mode, "--tools", ",".join(tools),
                                "--allowedTools", ",".join(tools), "--disallowedTools", ",".join(withheld),
                                "--max-turns", str(MAX_TURNS), "--strict-mcp-config"]
+        if self.user:
+            args += ["--settings", self.path("config", "settings.json")]
         if self.session:
             args += ["--resume", self.session]
         return args
@@ -255,9 +340,11 @@ class ClaudeCode:
         stopped whole, with whatever it started: (stdout, stderr, exit
         code, timed out)."""
         posix = os.name == "posix"
+        self.handed()
         child = subprocess.Popen(args, cwd=self.path("project"), env=self.environment(), stdout=subprocess.PIPE,
                                  stderr=subprocess.PIPE, start_new_session=posix,
-                                 creationflags=0 if posix else subprocess.CREATE_NEW_PROCESS_GROUP)
+                                 creationflags=0 if posix else subprocess.CREATE_NEW_PROCESS_GROUP,
+                                 **self.as_user())
         try:
             out, err = child.communicate(timeout=self.wait)
             return out, err, child.returncode, False
@@ -268,6 +355,8 @@ class ClaudeCode:
                 subprocess.run(["taskkill", "/F", "/T", "/PID", str(child.pid)], capture_output=True, check=False)
             out, err = child.communicate()
             return out, err, None, True
+        finally:
+            self.swept()
 
     def say(self, text):
         """One message, and what its run came to, as a phase the checkers

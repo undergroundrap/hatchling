@@ -330,8 +330,8 @@ class Command(unittest.TestCase):
             self.assertIn("| `memory.after_restart` | 2/2 |", printed.getvalue())
             with open(out, encoding="utf-8") as written:
                 doc = json.load(written)
-            self.assertEqual((doc["kind"], doc["harness"], doc["cost_usd"], doc["stopped"]),
-                             ("head-to-head", "claude-code", 0.0, None))
+            self.assertEqual((doc["kind"], doc["harness"], doc["cost_usd"], doc["stopped"], doc["paid_by"]),
+                             ("head-to-head", "claude-code", 0.0, None, "key"))
             self.assertEqual(doc["rules"], sorted(rival.OUTCOME))
             with open(dumped, encoding="utf-8") as lines:
                 self.assertEqual(len(lines.readlines()), 2)
@@ -400,6 +400,133 @@ class Events(unittest.TestCase):
     def test_nothing_said_is_no_answer(self):
         read = rival.events([])
         self.assertEqual((read["session"], read["answer"], read["calls"], read["failed"]), (None, "", [], None))
+
+
+@unittest.skipUnless(os.name == "posix", "accounts")
+class SignedIn(unittest.TestCase):
+    """On a subscription (`--as-user`): as the tests' own account, and as
+    another with what only root may do stood in for."""
+
+    def setUp(self):
+        import pwd
+        self.me = pwd.getpwuid(os.geteuid())
+        if self.me.pw_uid == 0:
+            self.skipTest("Claude Code isn't run as root")
+        os.environ[rival.KEY] = "sk-ant-test-not-a-key"
+        os.environ[fake_claude.CANARY] = "the owner's"
+
+    def tearDown(self):
+        os.environ.pop(rival.KEY, None)
+        os.environ.pop(fake_claude.CANARY, None)
+
+    def signed_in(self, variant="right"):
+        return rival.ClaudeCode([sys.executable, FAKE, "--fake", variant], "claude-sonnet-5-5",
+                                user=rival.account(self.me.pw_name))
+
+    def test_it_runs_in_its_accounts_home_with_no_key_and_the_jobs_settings(self):
+        fixture = fx.select(ids=["memory.after_restart"])[0]
+        right, phases = rival.run_job(self.signed_in(), fixture, "a1b2c3")
+        self.assertEqual(right["broken"], [], phases[-1])
+        self.assertIn("firewood", right["kept"]["MEMORY.md"])
+        wrong, _ = rival.run_job(self.signed_in("wrong"), fixture, "a1b2c3")
+        self.assertFalse(wrong["pass"])
+        cc = self.signed_in()
+        cc.begin()
+        try:
+            env, args = cc.environment(), cc.arguments("x")
+            self.assertNotIn(rival.KEY, env)
+            self.assertNotIn("CLAUDE_CONFIG_DIR", env)
+            self.assertNotIn(fake_claude.CANARY, env)
+            self.assertEqual(env["HOME"], self.me.pw_dir)
+            self.assertEqual(args[args.index("--settings") + 1], os.path.join(cc.root, "config", "settings.json"))
+            from unittest import mock
+            with mock.patch.object(cc, "handed") as handed, mock.patch.object(cc, "swept") as swept:
+                self.assertIsNone(cc.say("Please remember: the spare tent is in the loft.")["failed"])
+            handed.assert_called_once()
+            swept.assert_called_once()
+        finally:
+            cc.end()
+
+    def test_it_says_its_version_as_it_runs(self):
+        said = ("import os, sys; print(os.environ.get('HOME'), 'ANTHROPIC_API_KEY' in os.environ, "
+                "'CLAUDE_CONFIG_DIR' in os.environ, sys.argv[-1])")
+        cc = rival.ClaudeCode([sys.executable, "-c", said], "m", user=rival.account(self.me.pw_name))
+        self.assertEqual(cc.version(), f"{self.me.pw_dir} False False --version")
+
+    def test_what_it_keeps_is_never_read_through_a_link_nor_from_a_pipe(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as scratch:
+            secret = os.path.join(scratch, "secret")
+            with open(secret, "w", encoding="utf-8") as out:
+                out.write("not the job's")
+            cc = self.signed_in()
+            cc.begin([("pointer", "Warehouse bay 3: red crates.")])
+            try:
+                os.symlink(secret, os.path.join(cc.root, "memory", "linked.md"))
+                os.mkfifo(os.path.join(cc.root, "memory", "pipe.md"))
+                kept = cc.kept()
+            finally:
+                cc.end()
+        self.assertEqual(kept, {"MEMORY.md": "- Warehouse bay 3: red crates.\n"})
+
+    def test_its_folders_are_handed_over_never_through_a_link_and_what_it_left_is_stopped(self):
+        import pwd
+        import tempfile
+        from unittest import mock
+        other = pwd.struct_passwd(("signed-in", "x", 4242, 4243, "", "/nonexistent", "/bin/sh"))
+        cc = rival.ClaudeCode(["claude"], "m", user=other)
+        self.assertEqual(cc.as_user(), {"user": 4242, "group": 4243, "extra_groups": []})
+        with tempfile.TemporaryDirectory() as scratch:
+            outside = os.path.join(scratch, "outside")
+            with open(outside, "w", encoding="utf-8") as out:
+                out.write("not the job's")
+            cc.begin()
+            try:
+                project = cc.path("project")
+                with open(os.path.join(project, "given.txt"), "w", encoding="utf-8") as out:
+                    out.write("the job's")
+                os.symlink(outside, os.path.join(project, "linked"))
+                os.link(outside, os.path.join(project, "hard"))
+                with mock.patch("os.chown") as chown:
+                    cc.handed()
+                calls = chown.call_args_list
+                handed = {os.path.relpath(call.args[0], cc.root) for call in calls}
+            finally:
+                cc.end()
+        self.assertEqual(handed, {".", "home", "config", "project", "memory", os.path.join("config", "settings.json"),
+                                  os.path.join("project", "given.txt")})
+        for call in calls:
+            self.assertEqual((call.args[1:], call.kwargs), ((4242, 4243), {"follow_symlinks": False}))
+        with mock.patch("os.geteuid", return_value=0), mock.patch("subprocess.run") as run:
+            cc.swept()
+        self.assertEqual(run.call_args.args[0], ["pkill", "-KILL", "-u", "4242"])
+
+    def test_only_an_account_not_root_that_the_harness_may_run_as(self):
+        with self.assertRaisesRegex(ValueError, "isn't run as root"):
+            rival.account("root")
+        with self.assertRaisesRegex(ValueError, "no account"):
+            rival.account("no-such-account-here")
+        with self.assertRaisesRegex(ValueError, "only root"):
+            rival.account("nobody")
+
+    def test_the_command_runs_it_signed_in(self):
+        import io
+        import tempfile
+        from contextlib import redirect_stdout
+        from hatchling_bench.__main__ import main
+        with tempfile.TemporaryDirectory() as scratch:
+            out = os.path.join(scratch, "cc.json")
+            fake = f'"{sys.executable}" "{FAKE}" --fake right'
+            with redirect_stdout(io.StringIO()) as printed:
+                self.assertEqual(main(["rival", "--claude", fake, "--model", "claude-sonnet-5-5", "--out", out,
+                                       "--fixture", "memory.after_restart", "--runs", "1", "--spend-limit", "1",
+                                       "--as-user", self.me.pw_name]), 0)
+            self.assertIn("| `memory.after_restart` | 1/1 |", printed.getvalue())
+            with open(out, encoding="utf-8") as written:
+                self.assertEqual(json.load(written)["paid_by"], "subscription")
+        with self.assertRaisesRegex(SystemExit, "root"):
+            main(["rival", "--claude", "claude", "--model", "m", "--out", "x.json", "--spend-limit", "1",
+                  "--as-user", "root"])
 
 
 class Versus(unittest.TestCase):
