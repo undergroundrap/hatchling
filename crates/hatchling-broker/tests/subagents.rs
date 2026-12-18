@@ -594,6 +594,8 @@ fn an_answer_that_would_expose_a_secret_never_reaches_the_parent() {
     let bytes = [7u8; 32];
     let key = MasterKey::from_bytes(bytes);
     seed(&config, &key);
+    // Goals are opened with the keys a broker publishes as it starts.
+    hatchling_broker::held_keys::publish(Box::new(MasterKey::generate().unwrap()));
     let parent = Parent::open(&config, key, RUN_DEADLINE);
     // While the vault keeps no such secret, the same words reach the
     // parent: the gate withholds for the secret, not for their shape.
@@ -621,13 +623,11 @@ fn an_answer_that_would_expose_a_secret_never_reaches_the_parent() {
             &Secret::new(TOLD.as_bytes().to_vec()).unwrap(),
         )
         .unwrap();
-    // Where its grants reach no such secret, the same words still reach it.
+    // What's looked for as a child ends is the session's: a child granted
+    // only where no secret is kept is checked for the parent's too.
     let keyless = parent.spawned("leak", 2, vec![egress(KEYLESS)]);
     let report = parent.wait(&keyless);
-    assert!(
-        answer(&report).contains(&format!("leak={TOLD}")),
-        "{report:?}"
-    );
+    assert_eq!(answer(&report), hatchling_broker::WITHHELD);
     let child = parent.spawned("leak", 2, vec![egress(KEYED)]);
     let report = parent.wait(&child);
     assert_eq!(answer(&report), hatchling_broker::WITHHELD);
@@ -712,13 +712,11 @@ fn when_the_parent_goes_away_its_children_are_reaped_and_recorded() {
     let config = config(&base);
     let key = MasterKey::generate().unwrap();
     seed(&config, &key);
+    // Goals are opened with the keys a broker publishes as it starts.
+    hatchling_broker::held_keys::publish(Box::new(MasterKey::generate().unwrap()));
     let parent = Parent::open(&config, key, RUN_DEADLINE);
     let first = parent.spawned("hang", 2, Vec::new());
-    let second = parent.spawned(
-        "hang:goal-create",
-        2,
-        vec![egress(KEYED), goals("goal-create")],
-    );
+    let second = parent.spawned("hang:goal-create", 2, vec![goals("goal-create")]);
     until_a_goal_is_kept(&config);
     // The session ends with both running, well inside their own bound.
     // (A child killed before it wrote anything leaves no partial result:
@@ -734,7 +732,8 @@ fn when_the_parent_goes_away_its_children_are_reaped_and_recorded() {
         )));
     }
     // No one is given what they wrote, so the session's secrets aren't
-    // read to check it.
+    // read to check it: the parent's egress grant names one, and no child's
+    // does.
     let accesses = hatchling_broker::vault_access::read_log(&config.vault.root)
         .unwrap()
         .0;
