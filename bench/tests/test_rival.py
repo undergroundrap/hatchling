@@ -637,6 +637,7 @@ class Events(unittest.TestCase):
                 ("it never started", [], 127, "before any reply", None),
                 ("a reply after the error", [error, reply, well], 0, None, 1),
                 ("an error it went on from", [reply, error, well], 0, None, 1),
+                ("it answered after the error, then ended badly", [reply, error, well], 1, None, 1),
                 ("its own request was wrong", [reply, dict(paid, api_error_status=400)], 1, None, 1),
                 ("its own request, named unknown", [reply, dict(error, error="unknown"), dict(paid, api_error_status=400)], 1,
                  None, 1),
