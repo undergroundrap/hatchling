@@ -3207,7 +3207,7 @@ mod tests {
             ("mail:work=s,mail:work=t", "twice"),
         ] {
             let reason = account_error(raw, &["mail"]);
-            // Named by what it's refused for: the account names a secret.
+            // Named by what it's refused for: some accounts name a secret.
             assert!(refused_for(reason.as_deref(), why), "refused for its {why}");
         }
         let too_long = format!("mail:{}=s", "a".repeat(MAX_ACCOUNT_LABEL + 1));
@@ -4211,7 +4211,7 @@ mod skill_config_tests {
         for set in ["notes:fs.read", "claude-code:code"] {
             let refused = refuse_retired_grants(Some(String::from(set))).unwrap_err();
             let Error::InvalidConfig { key, reason } = refused else {
-                unreachable!("{refused:?}")
+                unreachable!("the retired grants setting is refused as a setting's value")
             };
             assert_eq!(key, "HATCHLING_SKILL_GRANTS");
             assert!(
