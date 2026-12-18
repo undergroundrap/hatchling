@@ -29,7 +29,7 @@ Most agent frameworks start with a powerful agent and add guardrails around it. 
 - **Every agent runs in a cell:** its own Linux user, mount, PID, network and IPC namespaces, a seccomp-BPF syscall allowlist, and every capability dropped. If the kernel can't build a cell, Hatchling refuses to start rather than run without one.
 - **Your keys never enter the cell.** They live in a vault sealed at rest, unlocked by key file, authenticator codes or a FIDO2 security key. When the agent calls an API, the egress proxy swaps a surrogate for the real key at the boundary.
 - **No network by default.** A cell reaches the outside only through the egress proxy, per grant, against an exact-match allowlist.
-- **Your model:** any OpenAI-compatible endpoint (Ollama, llama.cpp, LM Studio, vLLM, or a hosted API). Claude Code and Codex CLI run inside cells too.
+- **Your model:** any OpenAI-compatible endpoint (Ollama, llama.cpp, LM Studio, vLLM, or a hosted API). Claude Code and Codex CLI can run inside cells too (experimental).
 
 ## Running it
 
