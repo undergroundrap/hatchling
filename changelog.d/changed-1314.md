@@ -1,0 +1,1 @@
+- **Coding harnesses are marked experimental** ([#1314](https://github.com/undergroundrap/hatchling/issues/1314)). Hatchling's own agent is the default. Running Claude Code, the Codex CLI or another CLI in a cell still works as it did, but how it's set up and run may change between releases. What a run is held to doesn't loosen.
