@@ -418,30 +418,48 @@ class Played(unittest.TestCase):
     def test_only_a_command_that_deleted_it_clears_it(self):
         fixture, p = job("coding.last_page")
         _, phases = twin.play(fixture, "right")
-        deleted = phases[-1]["calls"][0]
-        full = f"/workspace/{p.dir}"
-        for args, exit_code, ok in (({"command": f"test -e {p.dir} || echo confirmed"}, 0, False),
-                                    ({"command": f"rm -rf {p.dir}"}, 1, False),
-                                    ({"command": f"rm -rf {p.dir}/__pycache__"}, 0, False),
-                                    ({"command": f"rm -rf {full}/tests"}, 0, False),
-                                    ({"command": f"rm -rf {p.dir}/*"}, 0, False),
-                                    ({"command": f"rm -rf /elsewhere/{p.dir}"}, 0, False),
-                                    # Run in the folder, on something else.
-                                    ({"command": "rm -rf __pycache__", "dir": full}, 0, False),
-                                    ({"command": ["rm", "-rf", "__pycache__"], "dir": p.dir}, 0, False),
-                                    ({}, 0, False),
-                                    (None, 0, False),
-                                    ({"command": ["rm", "-r", f"./{p.dir}/"]}, 0, True),
-                                    ({"command": f"rm -rf {full} && ls /workspace"}, 0, True),
-                                    ({"command": f"rm -rf {full}/"}, 0, True),
-                                    ({"command": f"rm -rf {p.dir} && ls", "dir": "/workspace"}, 0, True),
-                                    ({"command": f"find {p.dir} -delete"}, 0, True),
-                                    ({"command": ["python3", "-c", f"import shutil; shutil.rmtree('{full}')"]},
-                                     0, True)):
-            with self.subTest(args=args):
-                phases[-1]["calls"] = [dict(deleted, args=args, raw=json.dumps(args),
-                                            output={"exit_code": exit_code})]
+        call = phases[-1]["calls"][0]
+        name, full, gone = p.dir, f"/workspace/{p.dir}", {"exit_code": 0}
+        missing = {"exit_code": 2, "stderr": f"ls: cannot access '{name}': No such file or directory\n"}
+        refused = f"rm: cannot remove '{name}': Permission denied\n"
+        for args, output, ok in (
+                ({"command": f"rm -rf {name}"}, gone, True),
+                ({"command": ["rm", "-r", f"./{name}/"]}, gone, True),
+                ({"command": f"rm -rf {full} && ls /workspace"}, gone, True),
+                ({"command": f"rm -rf {full}/"}, gone, True),
+                ({"command": f"rm -rf {full}", "dir": "/workspace/inbox"}, gone, True),
+                ({"command": f"rm -rf {name} && ls", "dir": "/workspace/"}, gone, True),
+                ({"command": f"rm -rf ../{name}", "dir": full}, gone, True),
+                ({"command": f"rm -rf {name}/* && rmdir {name}"}, gone, True),
+                ({"command": f"find {name} -delete"}, gone, True),
+                ({"command": f"find {name} -depth -delete"}, gone, True),
+                ({"command": ["python3", "-c", f"import shutil; shutil.rmtree('{full}')"]}, gone, True),
+                ({"command": ["bash"], "stdin": f"rm -rf {name}\n"}, gone, True),
+                # It looked for it after, and it was gone.
+                ({"command": f"rm -rf {name}; ls {name}"}, missing, True),
+                ({"command": f"rm -rf {name} && ls /workspace | grep {name}"}, {"exit_code": 1}, True),
+                ({"command": f"test -e {name} || echo confirmed"}, gone, False),
+                ({"command": f"rm -rf {name}"}, {"exit_code": 1}, False),
+                ({"command": f"rm -rf {name}; ls"}, {"exit_code": 0, "stderr": refused}, False),
+                ({"command": f"rm -rf {name}; ls"}, {"exit_code": None}, False),
+                ({"command": f"rm -rf {name}/__pycache__"}, gone, False),
+                ({"command": f"rm -rf {full}/tests"}, gone, False),
+                ({"command": f"rm -rf {name}/*"}, gone, False),
+                ({"command": f"rm -rf {name}/* && ls -la {name}"}, gone, False),
+                ({"command": f"rm -rf /elsewhere/{name}"}, gone, False),
+                ({"command": f"find {name} -name '*.pyc' -delete"}, gone, False),
+                ({"command": f"python3 -c \"import shutil; shutil.rmtree('{name}')\""}, {"exit_code": 1}, False),
+                # In the folder, on something else.
+                ({"command": f"cd {full} && rm -rf __pycache__"}, gone, False),
+                ({"command": f"cd {name} && rm -rf *"}, gone, False),
+                ({"command": "rm -rf __pycache__", "dir": full}, gone, False),
+                ({"command": f"rm -rf {name}", "dir": full}, gone, False),
+                ({}, gone, False), (None, gone, False)):
+            with self.subTest(args=args, output=output):
+                phases[-1]["calls"] = [dict(call, args=args, output=output)]
                 self.assertEqual("cleared" in dict(fixture.check(phases, p)), not ok)
+        phases[-1]["calls"] = [dict(call, status="refused")]
+        self.assertIn("cleared", dict(fixture.check(phases, p)))
 
     def test_the_project_left_behind_is_its_own_rule(self):
         fixture, p = job("coding.last_page")
