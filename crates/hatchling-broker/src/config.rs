@@ -3308,7 +3308,8 @@ mod tests {
             reason.contains("\"api.example.com:443\"")
                 && reason.contains("\"api-example.com:443\"")
                 && reason.contains("egress-api-example-com-443"),
-            "{reason}"
+            // Named in words: the reason quotes the settings it refused.
+            "the refusal names both destinations and the credential they would share"
         );
         // Across a grant and the allowlist, and through a prefix.
         assert!(egress_conflict("api.example:443", "public:api-example:443").is_some());
