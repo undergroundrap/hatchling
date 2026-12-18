@@ -1,0 +1,1 @@
+- **A Coding run no longer loses its point on the clean-up** ([#1320](https://github.com/undergroundrap/hatchling/issues/1320)). Deleting the project afterwards is the harness's step, not the task's. Whether a delete was seen is now said under the results table instead. The head-to-head never counted it.

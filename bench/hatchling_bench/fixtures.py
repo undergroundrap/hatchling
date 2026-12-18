@@ -1132,8 +1132,9 @@ FIXTURES += RECALL
 
 # The Coding suite's draft: fixed projects graded by hidden tests (#590).
 from .coding import CODING  # noqa: E402
+from .coding_more import MORE  # noqa: E402
 
-FIXTURES += CODING
+FIXTURES += CODING + MORE
 
 SUITES = sorted({f.suite for f in FIXTURES})
 # Core v1: what a run takes when it names no suite or fixture. Its 15 jobs

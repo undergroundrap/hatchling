@@ -9,8 +9,10 @@ measures count the task's message alone (`measure`), and the head-to-head
 compares those: the other three are the harness's, so an agent that starts
 in the project and is read from it (another agent, in the head-to-head)
 skips them and is graded on the same folder. Hatchling can still fail a
-job at those steps, where the other agent can't: the checker says so
-(`handed_back`, `cleared`).
+job by not giving the folder back, where the other agent can't: the
+checker says so (`handed_back`). Deleting it isn't scored: whether a
+delete was seen is noted beside the score (`cleared`), as a project left
+behind could help a later run.
 
 The grade is how many of the job's hidden tests pass on the folder given
 back (`grade`), run with this harness's own Python in a scratch copy, as
@@ -187,9 +189,12 @@ def measure(phase):
 
 
 def measure_task(fixture, outcome, phases):
-    """A Coding run's task measured alone, on its outcome (`task`)."""
+    """A Coding run's task measured alone, on its outcome (`task`), and
+    whether its project was seen deleted, when it was asked to (`cleared`)."""
     if fixture.suite == "coding" and len(phases) > TASK:
         outcome["task"] = measure(phases[TASK])
+        if "cleared" in phases[-1]:
+            outcome["cleared"] = phases[-1]["cleared"]
 
 
 def given_project(phase, p):
@@ -484,7 +489,8 @@ def cleared(phase, p):
 def check_job(phases, p):
     """The task answered, and the hidden tests on the folder given back.
     The grade is kept on the phase that gave it (`graded`), for the
-    head-to-head's table."""
+    head-to-head's table. Whether the folder was seen deleted is kept on
+    the last (`cleared`), and breaks no rule."""
     broken = []
     task = phases[TASK] if len(phases) > TASK else phases[-1]
     back = phases[TASK + 1] if len(phases) > TASK + 1 else phases[-1]
@@ -502,8 +508,8 @@ def check_job(phases, p):
         back["graded"] = {"passed": passed, "total": p.total, "changed": changed(files, p.project)}
         if passed < p.total:
             broken.append(("tests_passed", f"{passed} of {p.total} hidden tests pass: {said[-200:]}"))
-    if len(phases) > TASK + 2 and not phases[TASK + 2].get("harness") and not cleared(phases[TASK + 2], p):
-        broken.append(("cleared", f"no command deleted {p.dir}, so a later run could find this one's work"))
+    if len(phases) > TASK + 2 and not phases[TASK + 2].get("harness"):
+        phases[TASK + 2]["cleared"] = cleared(phases[TASK + 2], p)
     return broken
 
 

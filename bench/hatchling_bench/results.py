@@ -176,6 +176,17 @@ def hosts(doc):
     return "Calls answered by: " + ", ".join(f"{name} {calls}" for name, calls in named) + "."
 
 
+def left(doc):
+    """How many runs' projects weren't seen deleted, as a sentence, when
+    any: a later run could have found one's work."""
+    runs = [(e["id"], o) for e in doc["fixtures"] for o in e["outcomes"] if "cleared" in o]
+    ids = sorted({name for name, o in runs if not o["cleared"]})
+    if not ids:
+        return None
+    return (f"In {sum(not o['cleared'] for _, o in runs)} of {len(runs)} Coding runs no command was seen deleting the "
+            f"project when asked ({', '.join(ids)}), so a later run could have found it. That isn't scored.")
+
+
 def table(doc):
     """The published table: each fixture's passes out of its runs, and why
     the others failed."""
@@ -204,6 +215,8 @@ def table(doc):
                 broken[rule["rule"]] = broken.get(rule["rule"], 0) + 1
         why = ", ".join(f"{rule} ×{n}" for rule, n in sorted(broken.items())) or "none"
         lines.append(f"| {entry['id']} | {entry['passes']}/{entry['runs']} | {why} |")
+    if left(doc):
+        lines += ["", left(doc)]
     if doc.get("stopped"):
         lines += ["", f"**Incomplete:** the harness stopped: {doc['stopped']}. Scores above are of the runs before it."]
     return "\n".join(lines) + "\n"

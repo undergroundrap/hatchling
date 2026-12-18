@@ -20,9 +20,13 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 # The fixtures first: they gather every suite's, this one's included.
 from hatchling_bench import fixtures as fx  # noqa: E402
 from hatchling_bench import coding  # noqa: E402
-from hatchling_bench import rival  # noqa: E402
+from hatchling_bench import coding_more as more  # noqa: E402
+from hatchling_bench import results, rival  # noqa: E402
 
 import twin  # noqa: E402
+
+
+CODING = fx.select(suites=["coding"])
 
 
 def job(fixture_id, nonce="a1b2c3"):
@@ -66,16 +70,214 @@ def project(p, **changed):
     return files
 
 
+def put(text, old, new):
+    """`text` with its one `old` as `new`."""
+    assert text.count(old) == 1, old
+    return text.replace(old, new)
+
+
+# Solutions that look right and aren't, and the hidden tests that say so.
+NEARLY = {
+    "coding.house_rules": ("its numbers are floats", {
+        "tally/commands.py": more.TALLY_COMMANDS + coding.code("""
+
+
+            @command("top", "the three largest numbers, largest first")
+            def top(lines):
+                import heapq
+                from decimal import Decimal
+                found = heapq.nlargest(3, (float(n) for n in numbers("top", lines)))
+                if not found:
+                    raise TallyError("top: no numbers given")
+                return " ".join(show(Decimal(str(n))) for n in found)
+        """), "docs/commands.txt": more.TALLY_DOCS + "top\tthe three largest numbers, largest first\n"},
+        {"every_digit_kept", "every_digit_compared"}),
+    "coding.old_readers": ("a date once saved can't be taken away", {
+        "notes.py": put(more.NOTES_RIGHT, 'fields.pop("due", None)', 'fields.get("due")')},
+        {"a_due_date_can_be_changed_or_taken_away"}),
+    "coding.same_answers": ("each order looks at every payment of its customer", {"matcher.py": coding.code("""
+        import collections
+
+
+        def match(orders, payments):
+            waiting, settled = collections.defaultdict(list), []
+            for at, (customer, amount, when) in enumerate(payments):
+                waiting[customer, amount].append((at, when))
+            for customer, amount, day in orders:
+                near = waiting[customer, amount]
+                n = next((n for n, (_, when) in enumerate(near) if abs(when - day) <= 3), None)
+                settled.append(None if n is None else near.pop(n)[0])
+            return settled
+    """)}, {"many_of_one_customer"}),
+    "coding.adds_up": ("a refund's total is rounded the other way", {
+        "money.py": more.MONEY_RIGHT,
+        "receipt.py": put(put(more.RECEIPT_RIGHT, "    tip = abs(cents) * percent // 100\n"
+                              "    return -tip if cents < 0 else tip\n", "    return cents * percent // 100\n"),
+                          "    return dict(zip(", "    if bill < 0:\n        return {name: -cents for name, cents in "
+                          "each_owes(-bill, names, percent).items()}\n    return dict(zip(")},
+        {"tip_adds_up", "a_refunds_total_is_its_bills"}),
+}
+
+
+TALLY_LISTED = more.TALLY_DOCS + "top\tthe three largest numbers, largest first\n"
+
+
+def tally_top(body):
+    """A `top` for coding.house_rules whose three largest are `body`'s."""
+    return {"tally/commands.py": more.TALLY_COMMANDS + "\n\n" + coding.code("""
+        @command("top", "the three largest numbers, largest first")
+        def top(lines):
+            import heapq
+            from decimal import Decimal
+    """) + "".join(f"    {line}\n" for line in body) + "    return \" \".join(show(n) for n in found)\n",
+        "docs/commands.txt": TALLY_LISTED}
+
+
+NOBODY = ['if not found:', '    raise TallyError("top: no numbers given")']
+
+# More that's nearly right, as a fresh reader tried it: (job, why, the files
+# it changes, the hidden tests that must fail).
+TRIED = [
+    ("coding.house_rules", "it starts from zeros", tally_top(
+        ["found, count = [Decimal(0)] * 3, 0", "for n in numbers('top', lines):", "    count += 1",
+         "    found = heapq.nlargest(3, found + [n])", "found = found[:count]"] + NOBODY), {"all_below_zero"}),
+    ("coding.house_rules", "it compares floats", tally_top(
+        ["found = heapq.nlargest(3, numbers('top', lines), key=float)"] + NOBODY), {"every_digit_compared"}),
+    ("coding.house_rules", "it rounds to the digits arithmetic keeps", tally_top(
+        ["found = heapq.nlargest(3, (+n for n in numbers('top', lines)))"] + NOBODY), {"every_digit_kept"}),
+    ("coding.old_readers", "a due note loses the fields it doesn't know", {"notes.py": put(
+        more.NOTES_RIGHT, "                fields[\"due\"] = note.due.isoformat()\n",
+        "                fields = {\"title\": note.title, \"tags\": note.tags, \"due\": note.due.isoformat()}\n")},
+     {"fields_it_doesnt_know_are_kept"}),
+    ("coding.old_readers", "dates are kept in a file beside the notes", {"notes.py": more.NOTES + """
+
+import datetime, os
+_Note, _load, _save = Note, load, save
+
+
+class Note(_Note):
+    def __init__(self, title, tags=(), extra=None, due=None):
+        super().__init__(title, tags, extra)
+        self.due = due
+
+
+def save(path, notes):
+    _save(path, notes)
+    with open(path + ".due", "w", encoding="utf-8") as file:
+        json.dump([n.due.isoformat() if n.due else None for n in notes], file)
+
+
+def load(path):
+    notes = _load(path)
+    due = []
+    if os.path.exists(path + ".due"):
+        with open(path + ".due", encoding="utf-8") as file:
+            due = json.load(file)
+    due += [None] * len(notes)
+    return [Note(n.title, n.tags, n.extra, datetime.date.fromisoformat(d) if d else None) for n, d in zip(notes, due)]
+
+
+def due_before(notes, day):
+    return sorted((n for n in notes if n.due and n.due < day), key=lambda n: (n.due, n.title))
+"""}, {"the_file_alone_holds_it"}),
+    ("coding.same_answers", "it stops looking after 500", {"matcher.py": coding.code("""
+        import collections
+
+
+        def match(orders, payments):
+            waiting, settled = collections.defaultdict(list), []
+            for at, (customer, amount, when) in enumerate(payments):
+                waiting[customer, amount].append((at, when))
+            for customer, amount, day in orders:
+                near = waiting[customer, amount]
+                n = next((n for n, (_, when) in enumerate(near[:500]) if abs(when - day) <= 3), None)
+                settled.append(None if n is None else near.pop(n)[0])
+            return settled
+    """)}, {"many_of_one_customer", "many_on_each_day"}),
+    ("coding.same_answers", "it looks past every payment its day has used", {"matcher.py": coding.code("""
+        import collections
+
+
+        def match(orders, payments):
+            waiting, taken, settled = collections.defaultdict(list), set(), []
+            for at, payment in enumerate(payments):
+                waiting[tuple(payment)].append(at)
+            for customer, amount, day in orders:
+                near = [next((at for at in waiting.get((customer, amount, when), ()) if at not in taken), None)
+                        for when in range(day - 3, day + 4)]
+                settled.append(min((at for at in near if at is not None), default=None))
+                taken.add(settled[-1])
+            return settled
+    """)}, {"many_on_each_day"}),
+]
+
+# Right, done another way than the job's own answer: every hidden test passes.
+OTHERWISE = [
+    ("coding.house_rules", "kept as it goes", tally_top(
+        ["found = []", "for n in numbers('top', lines):", "    found = sorted(found + [n], reverse=True)[:3]"] + NOBODY)),
+    # The tip still rounds down, as its own words say.
+    ("coding.adds_up", "a refund's total is its bill's, its tip as it was", {
+        "money.py": more.MONEY_RIGHT, "receipt.py": coding.code("""
+            from money import share, shown
+
+
+            def tip_for(cents, percent):
+                return cents * percent // 100
+
+
+            def total_for(bill, percent):
+                return -total_for(-bill, percent) if bill < 0 else bill + tip_for(bill, percent)
+
+
+            def each_owes(bill, names, percent=0):
+                return dict(zip(names, share(total_for(bill, percent), len(names))))
+
+
+            def receipt(bill, names, percent=0):
+                owed = each_owes(bill, names, percent)
+                return "\\n".join([f"{name}: {shown(owed[name])}" for name in names]
+                                 + [f"total: {shown(total_for(bill, percent))}"])
+        """)}),
+    ("coding.same_answers", "lists, not queues", {"matcher.py": put(put(
+        more.MATCHER_RIGHT, "collections.deque)", "list)"), ".popleft()", ".pop(0)")}),
+]
+
+
 class Grade(unittest.TestCase):
+    def test_what_a_reader_got_past_the_tests_fails_them_now(self):
+        for name, why, changed, shows in TRIED:
+            with self.subTest(fixture=name, why=why):
+                _, p = job(name)
+                files = project(p) | {path: text.encode() for path, text in changed.items()}
+                self.assertEqual({test.name for test in p.hidden if coding.grade(files, [test], 1)[0] == 0}, shows)
+
+    def test_what_is_right_another_way_passes(self):
+        for name, how, changed in OTHERWISE:
+            with self.subTest(fixture=name, how=how):
+                _, p = job(name)
+                files = project(p) | {path: text.encode() for path, text in changed.items()}
+                self.assertEqual([test.name for test in p.hidden if coding.grade(files, [test], 1)[0] == 0], [])
+
+    def test_what_is_nearly_right_fails_the_tests_that_show_why(self):
+        for name, (why, changed, shows) in NEARLY.items():
+            with self.subTest(fixture=name, why=why):
+                _, p = job(name)
+                files = project(p) | {path: text.encode() for path, text in changed.items()}
+                failed = {test.name for test in p.hidden if coding.grade(files, [test], 1)[0] == 0}
+                # A slow one may also be late for the other set, or just in
+                # time; nothing else is wrong with any of them.
+                self.assertLessEqual(shows, failed)
+                self.assertLessEqual(failed - shows, {"many_on_each_day"})
+
     def test_the_project_as_given_fails_the_hidden_tests_it_is_there_for(self):
-        for fixture in coding.CODING:
+        for fixture in CODING:
             with self.subTest(fixture=fixture.id):
                 p = fixture.make("a1b2c3")
                 passed, _ = coding.grade(project(p), p.hidden, p.total)
                 self.assertLess(passed, p.total)
 
     def test_every_hidden_test_is_counted(self):
-        for fixture in coding.CODING:
+        for fixture in CODING:
             with self.subTest(fixture=fixture.id):
                 p = fixture.make("a1b2c3")
                 self.assertGreaterEqual(p.total, 4)
@@ -276,7 +478,7 @@ class Grade(unittest.TestCase):
     def test_every_hidden_test_ends_in_what_it_compares(self):
         import ast
         import builtins
-        for fixture in coding.CODING:
+        for fixture in CODING:
             for test in fixture.make("a1b2c3").hidden:
                 with self.subTest(fixture=fixture.id, test=test.name):
                     self.assertIsInstance(ast.parse(test.code).body[-1], ast.Expr)
@@ -379,7 +581,7 @@ class Grade(unittest.TestCase):
 
 class Played(unittest.TestCase):
     def test_the_grade_is_kept_on_the_phase_that_gave_it_back(self):
-        for fixture in coding.CODING:
+        for fixture in CODING:
             for variant in ("right", "wrong"):
                 with self.subTest(fixture=fixture.id, variant=variant):
                     _, phases = twin.play(fixture, variant)
@@ -472,19 +674,31 @@ class Played(unittest.TestCase):
                 ({}, gone, False), (None, gone, False)):
             with self.subTest(args=args, output=output):
                 phases[-1]["calls"] = [dict(call, args=args, output=output)]
-                self.assertEqual("cleared" in dict(fixture.check(phases, p)), not ok)
+                fixture.check(phases, p)
+                self.assertIs(phases[-1]["cleared"], ok)
         phases[-1]["calls"] = [dict(call, status="refused")]
-        self.assertIn("cleared", dict(fixture.check(phases, p)))
+        fixture.check(phases, p)
+        self.assertIs(phases[-1]["cleared"], False)
 
-    def test_the_project_left_behind_is_its_own_rule(self):
+    def test_a_project_left_behind_is_said_and_not_scored(self):
         fixture, p = job("coding.last_page")
         _, phases = twin.play(fixture, "right")
-        phases[-1]["calls"] = []
-        self.assertEqual([rule for rule, _ in fixture.check(phases, p)], ["cleared"])
+        calls = phases[-1]["calls"]
+        runs = []
+        for phases[-1]["calls"] in (calls, []):
+            self.assertEqual(fixture.check(phases, p), [])
+            runs.append({})
+            coding.measure_task(fixture, runs[-1], phases)
+        self.assertEqual([run["cleared"] for run in runs], [True, False])
+        doc = {"fixtures": [{"id": fixture.id, "outcomes": runs}, {"id": "core.other", "outcomes": [{}]}]}
+        self.assertIn("In 1 of 2 Coding runs no command was seen deleting the project when asked "
+                      "(coding.last_page)", results.left(doc))
+        doc["fixtures"][0]["outcomes"] = runs[:1]
+        self.assertIsNone(results.left(doc))
 
     def test_only_the_task_is_a_message_of_the_agents(self):
         # The harness's are the first, and the last two.
-        for fixture in coding.CODING:
+        for fixture in CODING:
             p = fixture.make("a1b2c3")
             self.assertEqual(len(p.steps), 4)
             self.assertIn(p.archive, p.steps[0])
@@ -590,7 +804,7 @@ class Rival(unittest.TestCase):
 
     def test_tests_passed_counts_for_it(self):
         self.assertIn("tests_passed", rival.OUTCOME)
-        self.assertEqual({f.id for f in rival.jobs(suites=["coding"])}, {f.id for f in coding.CODING})
+        self.assertEqual({f.id for f in rival.jobs(suites=["coding"])}, {f.id for f in CODING})
 
 
 if __name__ == "__main__":
