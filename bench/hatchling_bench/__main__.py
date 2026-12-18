@@ -42,7 +42,7 @@ import sys
 import time
 
 from . import fixtures as fx
-from . import coding, promises, results, rival, soak, suites, wire
+from . import coding, promises, results, rival, signed_in, soak, suites, wire
 from .api import Api, ApiError, nonce_for
 from .install import Existing, Install, InstallError, owner
 from .runner import WAIT, dump, run_fixture, selftest_problems
@@ -434,7 +434,7 @@ def cmd_rival(args):
     import secrets
     import shlex
     try:
-        user = rival.account(args.as_user) if args.as_user else None
+        user = signed_in.account(args.as_user) if args.as_user else None
     except (ValueError, ImportError) as error:
         raise SystemExit(f"--as-user: {error}") from None
     cc = rival.ClaudeCode(shlex.split(args.claude), args.model, wait=args.wait, user=user)

@@ -10,8 +10,8 @@ the job's folder, as it is for anyone using Claude Code.
 
 Or it runs on a subscription (`user`): as the account Claude Code is
 signed in as, with that account's own configuration and no key, the job's
-settings given with `--settings`. The harness runs as root and hands the
-job's folders to the account; the account can't read the harness. A message in the
+settings given with `--settings`. The harness runs as root, and never
+touches what the account can write (`signed_in`). A message in the
 same conversation resumes its session; a restart starts a new one, so
 only what its memory kept carries across, as for Hatchling.
 
@@ -33,19 +33,20 @@ Coding job it also has Bash, which those denials don't hold, and which
 could read this harness's hidden tests: run it as a user who can't read
 the harness.
 """
+import base64
 import hashlib
 import json
 import os
 import shutil
 import signal
-import stat
 import subprocess
-import tarfile
 import tempfile
 import time
 
 from . import coding
 from . import fixtures as fx
+from . import signed_in
+from .signed_in import Uncontained
 
 # What an answer says, checked alike for any agent.
 OUTCOME = frozenset({
@@ -129,36 +130,6 @@ class OverBudget(Exception):
     """The runs have cost what they may."""
 
 
-def account(name):
-    """The account Claude Code is signed in as, for runs on its owner's
-    subscription: not root, and one the harness may run as (it's root, or
-    that account)."""
-    import pwd
-    try:
-        user = pwd.getpwnam(name)
-    except KeyError:
-        raise ValueError(f"there's no account {name}") from None
-    if user.pw_uid == 0:
-        raise ValueError("Claude Code isn't run as root")
-    if os.geteuid() not in (0, user.pw_uid):
-        raise ValueError(f"only root, or {name} itself, may run it as {name}")
-    return user
-
-
-def own_file(path, most=-1):
-    """A regular file's bytes (at most `most`), opened without following a
-    link: None for a link, a pipe or anything else, or a file gone. What
-    the harness reads of a job's folders, which another account writes."""
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
-    try:
-        fd = os.open(path, flags)
-    except OSError:
-        return None
-    with os.fdopen(fd, "rb") as file:
-        if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
-            return None
-        return file.read(most)
-
 
 class ClaudeCode:
     """Claude Code, headless, for one job at a time."""
@@ -178,18 +149,28 @@ class ClaudeCode:
         self.shell = False
         # Dollars the runs may still cost; a message isn't sent past it.
         self.left = float("inf")
+        # What steers its runs in its account's home, as the first job
+        # began (`signed_in.WATCHED`).
+        self.watched = None
 
     def begin(self, seed=()):
         """A new job: its folders, its configuration and the memories it
-        starts with."""
+        starts with. Signed in, the job's top folder and configuration are
+        the harness's, and its working and memory folders are handed to
+        the account as they're made, before anything of the account's runs."""
+        if signed_in.loose(self.user):
+            raise Uncontained("the account has processes running that the harness didn't start")
         self.root = tempfile.mkdtemp(prefix="rival-")
-        for name in ("home", "config", "project", "memory"):
+        for name in ("config", "project", "memory") + (() if self.user else ("home",)):
             os.makedirs(self.path(name))
         memory = self.path("memory")
         absolute = "/" + memory.replace("\\", "/").lstrip("/")
         # Never where the job itself is (a temporary folder under /var).
         denied = [path for path in DENIED if not absolute.startswith(path[1:].removesuffix("/**") + "/")]
         settings = {
+            # No hooks: what a run left in the account's settings doesn't
+            # run in the next.
+            "disableAllHooks": True,
             "autoMemoryEnabled": True,
             "autoMemoryDirectory": memory,
             "permissions": {
@@ -202,48 +183,51 @@ class ClaudeCode:
         if seed:
             with open(self.path("memory", "MEMORY.md"), "w", encoding="utf-8", newline="\n") as out:
                 out.writelines(f"- {words}\n" for _, words in seed)
+        if signed_in.handing(self.user):
+            os.chmod(self.root, 0o755)
+            os.chmod(self.path("config"), 0o755)
+            os.chmod(self.path("config", "settings.json"), 0o644)
+            handed = [self.path("project"), self.path("memory")] + ([self.path("memory", "MEMORY.md")] if seed else [])
+            for path in handed:
+                os.chown(path, self.user.pw_uid, self.user.pw_gid, follow_symlinks=False)
+        if self.user and self.watched is None:
+            self.watched = self.watch()
         self.session = None
 
     def path(self, *parts):
         return os.path.join(self.root, *parts)
 
+    def helper(self, op, ask):
+        """`op` on the job's folders, done as the account runs
+        (`signed_in.helper`)."""
+        return signed_in.helper(op, ask, self.user)
+
+    def watch(self):
+        """What steers its runs in its account's home, each as a hash."""
+        return self.helper("watch", {"home": self.user.pw_dir, "paths": list(signed_in.WATCHED)})
+
     def place(self, name, data):
         """A file the owner sends: in the folder it works in."""
-        with open(self.path("project", name), "wb") as out:
-            out.write(data)
-        return name
+        return self.helper("place", {"folder": self.path("project"), "name": name,
+                                     "data": base64.b64encode(data).decode()})["name"]
 
     def harness_step(self, params, number):
         """A Coding job's step that isn't the task, done by the harness: the
         project unpacked into its folder before, read back from it after,
         and nothing to delete at the end (the job's folder goes with it)."""
-        folder = self.path("project", params.dir)
         if number < coding.TASK:
-            archive = self.path("project", params.placed[params.archive])
-            with tarfile.open(archive) as tar:
-                for member in tar.getmembers():
-                    parts = member.name.split("/")
-                    if not member.isfile() or member.name.startswith("/") or ".." in parts:
-                        continue
-                    target = os.path.join(folder, *parts)
-                    os.makedirs(os.path.dirname(target), exist_ok=True)
-                    with open(target, "wb") as out:
-                        out.write(tar.extractfile(member).read())
-            os.remove(archive)
+            self.helper("unpack", {"folder": self.path("project"), "archive": params.placed[params.archive],
+                                   "dir": params.dir})
             return quiet("Unpacked by the harness.")
         if number > coding.TASK + 1:
             return quiet("Its folder goes with the job's.")
-        files = []
-        for at, _, names in os.walk(folder):
-            for name in sorted(names):
-                full = os.path.join(at, name)
-                # Its own files alone: not a link out of the folder, nor a
-                # pipe that would hold the harness, nor one gone since.
-                data = own_file(full)
-                if data is None:
-                    continue
-                files.append({"path": os.path.relpath(full, folder).replace(os.sep, "/"), "data": data})
-        return quiet("Read back by the harness.", folders=[{"name": params.dir, "files": files}])
+        # Its own files alone: not through a link, nor from a pipe that
+        # would hold the harness, nor past what's read of a project.
+        read = self.helper("read", {"folder": self.path("project", params.dir), "most_file": signed_in.READ_FILE,
+                                    "most": signed_in.READ_ALL})
+        files = [{"path": f["path"], "data": base64.b64decode(f["data"])} for f in read["files"]]
+        said = "Read back by the harness." + (" Some files were too big to read." if read["cut"] else "")
+        return quiet(said, folders=[{"name": params.dir, "files": files}])
 
     def restart(self):
         """What a restart is to it: a new session."""
@@ -251,20 +235,25 @@ class ClaudeCode:
 
     def kept(self):
         """What its memory holds now, each file's name and words, bounded."""
-        out, used = {}, 0
-        for folder, _, names in os.walk(self.path("memory")):
-            for name in sorted(names):
-                full = os.path.join(folder, name)
-                # Not a link: the harness may read what the job can't.
-                data = own_file(full, max(0, KEPT_BYTES - used))
-                if data is None:
-                    continue
-                used += len(data)
-                out[os.path.relpath(full, self.path("memory"))] = data.decode("utf-8", "replace")
-        return out
+        return self.helper("kept", {"folder": self.path("memory"), "most": KEPT_BYTES})
 
     def end(self):
-        if self.root:
+        """The job's folders gone: what the account wrote emptied as the
+        account, then the harness's own."""
+        if not self.root:
+            return
+        if self.user:
+            try:
+                self.helper("clear", {"folders": [self.path("project"), self.path("memory")]})
+            except signed_in.HelperFailed:
+                pass
+            shutil.rmtree(self.path("config"), ignore_errors=True)
+            for name in ("project", "memory", ""):
+                try:
+                    os.rmdir(self.path(name))
+                except OSError:
+                    pass  # what's left stays where the account can't reach root's
+        else:
             shutil.rmtree(self.root, ignore_errors=True)
         self.root = None
 
@@ -280,43 +269,14 @@ class ClaudeCode:
                    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
         return env
 
-    def handed(self):
-        """The job's folders, as the harness made them, handed to the
-        account it runs as: never through a link, nor a file linked
-        elsewhere too, so nothing outside them changes hands."""
-        if not self.user or os.geteuid() == self.user.pw_uid:
-            return
-        paths = [self.root]
-        for at, dirs, names in os.walk(self.root):
-            paths += [os.path.join(at, name) for name in dirs + names]
-        for path in paths:
-            try:
-                st = os.lstat(path)
-                if st.st_uid == os.geteuid() and (stat.S_ISDIR(st.st_mode)
-                                                  or stat.S_ISREG(st.st_mode) and st.st_nlink == 1):
-                    os.chown(path, self.user.pw_uid, self.user.pw_gid, follow_symlinks=False)
-            except OSError:
-                continue
-
-    def swept(self):
-        """Whatever a run left going as its account, stopped: so nothing
-        changes the job's folders while the harness reads them."""
-        if self.user and os.geteuid() == 0:
-            subprocess.run(["pkill", "-KILL", "-u", str(self.user.pw_uid)], capture_output=True, check=False)
-
-    def as_user(self):
-        """What starts a run as its account, when the harness is root."""
-        if not self.user or os.geteuid() == self.user.pw_uid:
-            return {}
-        return {"user": self.user.pw_uid, "group": self.user.pw_gid, "extra_groups": []}
-
     def version(self):
         """What it says its version is, asked as it runs (signed in, as its
         account; with a key, before any job has a folder); None if it won't
         say."""
         try:
-            said = subprocess.run(self.command + ["--version"], capture_output=True, timeout=60, check=False,
-                                  env=self.environment() if self.user else None, **self.as_user())
+            said = subprocess.run(signed_in.contained(self.command + ["--version"], self.user), capture_output=True,
+                                  timeout=60, check=False, env=self.environment() if self.user else None,
+                                  **signed_in.quiet())
         except (OSError, subprocess.TimeoutExpired):
             return None
         return said.stdout.decode("utf-8", "replace").strip() or None
@@ -340,11 +300,10 @@ class ClaudeCode:
         stopped whole, with whatever it started: (stdout, stderr, exit
         code, timed out)."""
         posix = os.name == "posix"
-        self.handed()
-        child = subprocess.Popen(args, cwd=self.path("project"), env=self.environment(), stdout=subprocess.PIPE,
-                                 stderr=subprocess.PIPE, start_new_session=posix,
+        child = subprocess.Popen(signed_in.contained(args, self.user), cwd=self.path("project"),
+                                 env=self.environment(), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                  creationflags=0 if posix else subprocess.CREATE_NEW_PROCESS_GROUP,
-                                 **self.as_user())
+                                 **signed_in.quiet())
         try:
             out, err = child.communicate(timeout=self.wait)
             return out, err, child.returncode, False
@@ -355,14 +314,14 @@ class ClaudeCode:
                 subprocess.run(["taskkill", "/F", "/T", "/PID", str(child.pid)], capture_output=True, check=False)
             out, err = child.communicate()
             return out, err, None, True
-        finally:
-            self.swept()
 
     def say(self, text):
         """One message, and what its run came to, as a phase the checkers
         read."""
         if self.left <= 0:
             raise OverBudget()
+        if signed_in.loose(self.user):
+            raise Uncontained("the account has processes running that the harness didn't start")
         started = time.time()
         try:
             out, err, code, timed_out = self.run(self.arguments(text))
@@ -376,6 +335,12 @@ class ClaudeCode:
             failed = f"exited {code}: {err.decode('utf-8', 'replace').strip()[-200:]}"
         if read["cost_usd"] is not None:
             self.left -= read["cost_usd"]
+        if self.user:
+            now = self.watch()
+            changed = [path for path in signed_in.WATCHED if now.get(path) != self.watched.get(path)]
+            if changed:
+                raise Uncontained(f"a run changed its account's {', '.join(changed)}, so the runs after it "
+                                  "wouldn't start alike")
         return {"answer": read["answer"], "calls": read["calls"], "failed": failed, "timed_out": timed_out,
                 "out_of_steps": read["out_of_steps"], "seconds": round(time.time() - started, 1),
                 "cost_usd": read["cost_usd"], "turns": read["turns"], "denied": read["denied"], "notes": [],
@@ -492,6 +457,11 @@ def run_all(rival, chosen, runs, limit_usd, nonce, tell, dump_to=None, save=None
                 out, phases = run_job(rival, fixture, nonce())
             except OverBudget:
                 stopped = f"the spend limit of ${limit_usd:,.2f} was reached"
+                break
+            except Uncontained as why:
+                stopped, spent = str(why), limit_usd - rival.left
+                if save:
+                    save([e for e in entries if e["outcomes"]], round(spent, 6), stopped)
                 break
             out = scrubbed(out, key)
             outcomes.append(out)
