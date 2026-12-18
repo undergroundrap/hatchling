@@ -373,6 +373,9 @@ class Spend(unittest.TestCase):
                            (json.dumps(says).encode(), None), (stream(piece), None),
                            (json.dumps(dict(says, provider="")).encode(), None),
                            (json.dumps(dict(says, provider={"name": "x"})).encode(), None),
+                           (json.dumps(dict(says, provider="A\n\x1b[2J host")).encode(), "A[2J host"),
+                           (json.dumps(dict(says, provider="\n ")).encode(), None),
+                           (json.dumps(dict(says, provider="x" * 999)).encode(), "x" * 80),
                            (b"", None), (None, None)):
             with self.subTest(body=body):
                 self.assertEqual(wire.host(body), name)
@@ -404,7 +407,8 @@ class Spend(unittest.TestCase):
                    "calls_per_turn": [1, 0], "invalid_arguments": 0, "out_of_steps": False}
         for each, said in (([{}, {}], None), ([{"hosts": {"not said": 4}}, {}], None),
                            ([{"hosts": {"B": 1, "A": 2}}, {"hosts": {"A": 3}}], "Calls answered by: A 5, B 1."),
-                           ([{"hosts": {"A": 2, "not said": 1}}], "Calls answered by: A 2, not said 1.")):
+                           ([{"hosts": {"A": 2, "not said": 1}}], "Calls answered by: A 2, not said 1."),
+                           ([{"hosts": {"A|`*[b](c)": 1}}], r"Calls answered by: A\|\`\*\[b\](c) 1.")):
             with self.subTest(each=each):
                 doc["fixtures"] = [results.fixture_entry(fx.FIXTURES[0], [dict(outcome, **h) for h in each])]
                 table = results.table(results.check(doc))

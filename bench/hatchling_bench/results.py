@@ -12,6 +12,7 @@ neither, and ran their first.
 import copy
 import datetime
 import json
+import re
 
 FORMAT = 1
 CONFIGURATION = {
@@ -170,7 +171,9 @@ def hosts(doc):
             served[name] = served.get(name, 0) + calls
     if not set(served) - {"not said"}:
         return None
-    return "Calls answered by: " + ", ".join(f"{name} {n}" for name, n in sorted(served.items())) + "."
+    # A server's own words, in a Markdown document.
+    named = [(re.sub(r"([\\`*_|<>\[\]])", r"\\\1", name), calls) for name, calls in sorted(served.items())]
+    return "Calls answered by: " + ", ".join(f"{name} {calls}" for name, calls in named) + "."
 
 
 def table(doc):

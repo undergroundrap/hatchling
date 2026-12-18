@@ -255,6 +255,9 @@ def _reached(functions):
                    if isinstance(v, types.ModuleType) and v.__name__.startswith(PACKAGE)]
         cells = dict(zip(fn.__code__.co_freevars, (c.cell_contents for c in fn.__closure__ or ())))
         for name in sorted(names):
+            if name == "__file__":
+                # Where this copy of the harness is, not part of a job.
+                continue
             if name in cells:
                 reached = [(key, cells[name])]
             else:

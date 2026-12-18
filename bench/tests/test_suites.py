@@ -7,7 +7,10 @@ only within one.
 import ast
 import functools
 import os
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -124,6 +127,16 @@ class Fingerprint(unittest.TestCase):
                         globals()[swap] = old
                 finally:
                     early.check = check
+
+    def test_where_the_harness_is_is_not_a_change(self):
+        here = os.path.dirname(os.path.abspath(suites.__file__))
+        said = ("import sys; sys.path.insert(0, sys.argv[1]); from hatchling_bench import fixtures, suites; "
+                "print(*(n + '=' + suites.fingerprint(n) for n in sorted(suites.SCORED)))")
+        with tempfile.TemporaryDirectory() as folder:
+            shutil.copytree(here, os.path.join(folder, "hatchling_bench"), ignore=shutil.ignore_patterns("__pycache__"))
+            there = subprocess.run([sys.executable, "-B", "-c", said, folder], capture_output=True, text=True,
+                                   check=True, timeout=60).stdout
+        self.assertEqual(there.split(), [f"{n}={suites.fingerprint(n)}" for n in sorted(suites.SCORED)])
 
     def test_comments_and_docstrings_are_not_a_change(self):
         plain = "def f(x):\n    return x + 1\n"

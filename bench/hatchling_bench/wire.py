@@ -158,15 +158,22 @@ def parse_reply(body):
     return _streamed_chat(events)
 
 
+# How much of a host's name is kept.
+HOST_SAID = 80
+
+
 def host(body):
     """Who served a reply, as a service that passes calls on to others
-    names them in it (OpenRouter's `provider`); None when it doesn't say."""
+    names them in it (OpenRouter's `provider`): what of it prints, in
+    part. None when it doesn't say."""
     if body is None:
         return None
     whole = parse_json(body)
     for said in [whole] if isinstance(whole, dict) else _events(body):
-        if isinstance(said.get("provider"), str) and said["provider"]:
-            return said["provider"]
+        name = said.get("provider")
+        name = "".join(c for c in name if c.isprintable()).strip()[:HOST_SAID] if isinstance(name, str) else ""
+        if name:
+            return name
     return None
 
 
