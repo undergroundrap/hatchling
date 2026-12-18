@@ -4,6 +4,7 @@ what a paid one may cost.
 
     python3 -m unittest discover -s bench/tests -v
 """
+import collections
 import json
 import os
 import re
@@ -362,6 +363,53 @@ class Spend(unittest.TestCase):
         del doc["cost_usd"], outcome["tokens"]
         self.assertNotIn("cost", results.table(results.check(doc)))
 
+    def test_a_reply_names_the_host_that_served_it(self):
+        def stream(*events):
+            return "".join(f"data: {json.dumps(e)}\n\n" for e in events).encode() + b"data: [DONE]\n\n"
+        says = {"choices": [{"message": {"content": '"provider": "Elsewhere"'}}]}
+        piece = {"choices": [{"delta": {"content": '"provider": "Elsewhere"'}}]}
+        for body, name in ((json.dumps(dict(says, provider="Fireworks")).encode(), "Fireworks"),
+                           (stream(piece, dict(piece, provider="Fireworks")), "Fireworks"),
+                           (json.dumps(says).encode(), None), (stream(piece), None),
+                           (json.dumps(dict(says, provider="")).encode(), None),
+                           (json.dumps(dict(says, provider={"name": "x"})).encode(), None),
+                           (b"", None), (None, None)):
+            with self.subTest(body=body):
+                self.assertEqual(wire.host(body), name)
+
+    def test_the_calls_each_host_answered_are_counted_until_asked(self):
+        from hatchling_bench.api import Api
+        request = json.dumps(twin.wire_request("chat", [{"role": "user", "content": "x"}], {})).encode()
+        probe = json.dumps({"tool_choice": "required"}).encode()
+
+        def reply(**said):
+            return json.dumps({"choices": [{"message": {"content": "Hi."}}], **said}).encode()
+        kept = [(200, probe, reply(provider="Probed")), (429, request, reply(provider="Refused")),
+                (200, request, reply(provider="A")), (200, request, reply(provider="B")),
+                (200, request, reply(provider="A")), (200, request, reply()), (None, request, None)]
+        api = Api.__new__(Api)
+        api.served = collections.Counter()
+        api.ask = lambda action: {"result": "trace", "calls": [
+            {"position": n, "status": status} for n, (status, _, _) in enumerate(kept)]}
+        api._call_body = lambda run, position, side: kept[position][1 if side == "request" else 2]
+        api.trace("run")
+        self.assertEqual(api.hosts(), {"A": 2, "B": 1, "not said": 1})
+        self.assertEqual(api.hosts(), {}, "each run's own")
+
+    def test_the_table_names_the_hosts_when_any_is_said(self):
+        doc = results.new({"model": "m", "provider_model_id": "m", "server": "openrouter", "endpoint": "openrouter",
+                           "context_window": None, "thinking": "default", "fits_machine": None},
+                          {"version": "v"}, None, 2, "models", "openrouter")
+        outcome = {"pass": True, "broken": [], "seconds": 1.0, "model_calls": 2, "tool_calls": 1,
+                   "calls_per_turn": [1, 0], "invalid_arguments": 0, "out_of_steps": False}
+        for each, said in (([{}, {}], None), ([{"hosts": {"not said": 4}}, {}], None),
+                           ([{"hosts": {"B": 1, "A": 2}}, {"hosts": {"A": 3}}], "Calls answered by: A 5, B 1."),
+                           ([{"hosts": {"A": 2, "not said": 1}}], "Calls answered by: A 2, not said 1.")):
+            with self.subTest(each=each):
+                doc["fixtures"] = [results.fixture_entry(fx.FIXTURES[0], [dict(outcome, **h) for h in each])]
+                table = results.table(results.check(doc))
+                self.assertIn(said, table) if said else self.assertNotIn("answered by", table)
+
     def test_a_run_counts_its_replies_tokens_and_not_the_probes(self):
         _, phases = twin.play(fx.FIXTURES[0], "right")
         self.assertEqual(phases[0]["tokens"], {"input": 200, "cached": 0, "output": 32})
@@ -447,6 +495,9 @@ class Runs(unittest.TestCase):
             def spent(self):
                 return said.pop(0)
 
+            def hosts(self):
+                return {"A host": 1}
+
             def close(self):
                 pass
 
@@ -479,6 +530,10 @@ class Runs(unittest.TestCase):
         self.assertIn("the spend limit of $1.00 was reached", doc["stopped"])
         self.assertEqual(doc["cost_usd"], 1.0)
         self.assertEqual(doc["fixtures"][0]["outcomes"][0]["cost_usd"], 0.4)
+
+    def test_each_run_keeps_the_hosts_that_answered_it(self):
+        _, doc, *_ = self.run_with([0] * 5, runs=2)
+        self.assertEqual([o["hosts"] for e in doc["fixtures"] for o in e["outcomes"]], [{"A host": 1}] * 4)
 
     def test_under_the_limit_every_run_is_counted_at_its_own_cost(self):
         code, doc, ran, _ = self.run_with([0, 100_000, 300_000, 300_000, 999_999], runs=2)

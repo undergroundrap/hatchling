@@ -281,6 +281,7 @@ def cmd_run(args):
                 settle(api, control, fixture, fixture.settings)
                 while len(outcomes) < (args.runs or suites.runs(fixture)):
                     outcome, phases = run_fixture(api, control, fixture, wait=args.wait, nonce=prepare(api, fixture))
+                    outcome["hosts"] = api.hosts()
                     coding.measure_task(fixture, outcome, phases)
                     tidy(api, fixture, outcome)
                     if args.dump:

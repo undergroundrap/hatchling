@@ -158,6 +158,18 @@ def parse_reply(body):
     return _streamed_chat(events)
 
 
+def host(body):
+    """Who served a reply, as a service that passes calls on to others
+    names them in it (OpenRouter's `provider`); None when it doesn't say."""
+    if body is None:
+        return None
+    whole = parse_json(body)
+    for said in [whole] if isinstance(whole, dict) else _events(body):
+        if isinstance(said.get("provider"), str) and said["provider"]:
+            return said["provider"]
+    return None
+
+
 def _events(body):
     """Each event's `data` in a stream, those that are JSON objects."""
     out = []

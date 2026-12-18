@@ -161,6 +161,18 @@ def cost(doc):
             f"{read['input']:,} tokens{share}, and wrote {read['output']:,}.")
 
 
+def hosts(doc):
+    """Which hosts answered the runs' calls, as a sentence, when the
+    replies name any: one model's hosts may serve different copies of it."""
+    served = {}
+    for outcome in (o for e in doc["fixtures"] for o in e["outcomes"]):
+        for name, calls in (outcome.get("hosts") or {}).items():
+            served[name] = served.get(name, 0) + calls
+    if not set(served) - {"not said"}:
+        return None
+    return "Calls answered by: " + ", ".join(f"{name} {n}" for name, n in sorted(served.items())) + "."
+
+
 def table(doc):
     """The published table: each fixture's passes out of its runs, and why
     the others failed."""
@@ -171,6 +183,8 @@ def table(doc):
              ""]
     if cost(doc):
         lines += [cost(doc), ""]
+    if hosts(doc):
+        lines += [hosts(doc), ""]
     from .suites import scores
     said = [f"{key}: {passes}/{runs}" + ("" if of in (None, ran) else f" ({ran} of its {of} jobs)")
             for key, (passes, runs, ran, of) in sorted(scores(doc).items())]

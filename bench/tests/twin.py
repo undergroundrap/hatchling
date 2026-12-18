@@ -8,6 +8,7 @@ runner would have read from the stream, the trace and the Library. It is
 no proof of the product: CI's self-test against a real install is. It
 lets the checkers and scripts be tested anywhere, in seconds.
 """
+import collections
 import io
 import json
 import os
@@ -119,6 +120,7 @@ def traced(raw):
     a broker that kept `raw` (each with its `status`, `request`, `reply`)."""
     from hatchling_bench.api import Api
     api = Api.__new__(Api)
+    api.served = collections.Counter()
     listed = [{"position": n, "kept": True, "status": c["status"]} for n, c in enumerate(raw)]
     api.ask = lambda action: {"result": "trace", "calls": [dict(c) for c in listed], "next": None}
     api._call_body = lambda run, position, side: raw[position][side]
