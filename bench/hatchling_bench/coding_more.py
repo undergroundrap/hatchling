@@ -132,6 +132,9 @@ TALLY_HIDDEN = [check(name, TALLY_SAYS + "    " + asked, value) for name, asked,
     ("the_same_twice", 'said("top", ["7", "7", "1", "2"])', "7 7 2"),
     ("exact_and_shown_as_the_others", 'said("top", ["0.30", "100", "0.1", "0.2"])', "100 0.3 0.2"),
     ("every_digit_kept", 'said("top", ["0.12345678901234567891", "0.1"])', "0.12345678901234567891 0.1"),
+    ("every_digit_compared", 'said("top", ["1.00000000000000000001", "1.00000000000000000003", "1.00000000000000000002"])',
+     "1.00000000000000000003 1.00000000000000000002 1.00000000000000000001"),
+    ("all_below_zero", 'said("top", ["-5", "-1", "-3", "-9"])', "-1 -3 -5"),
     ("no_numbers_is_the_persons_error", 'said("top", [""])', "TallyError top"),
     ("not_a_number_is_the_persons_error", 'said("top", ["1", "x"])', "TallyError top"),
     ("others_unchanged", '[said("sum", ["1.50", "", "2"]), said("max", []), said("count", ["4"])]',
@@ -302,6 +305,12 @@ NOTES_HIDDEN = [check(name, NOTES_SAYS + asked, value) for name, asked, value in
     save(path, opened)
     [n.due == day(2026, 4, 1) for n in load(path)], load(path)[1].due
     """, ([True, False], None)),
+    ("the_file_alone_holds_it", """
+    save(path, [Note("Pay", ["home"], due=day(2026, 3, 5))])
+    sent = os.path.join(tempfile.mkdtemp(), "sent")
+    os.rename(path, sent)
+    [n.due == day(2026, 3, 5) for n in load(sent)]
+    """, [True]),
     ("the_phone_opens_it", NOTES_PHONE + """
     save(path, [Note("Pay", ["home"], due=day(2026, 3, 5))])
     [(n.title, n.tags) for n in phone["load"](path)]
@@ -412,35 +421,10 @@ def matched(orders, payments):
 
 
 # How many orders, all one customer's, must be matched in how long: a small
-# part of it when no order looks at every payment, and several times it when
-# each looks at all of its customer's. A slower one is ended.
+# part of it when an order looks only at payments it could take, and several
+# times it when each looks at all of its customer's, or of its day's. A
+# slower one is ended.
 MANY, MANY_SECONDS = 100_000, 4
-
-MATCHER_HIDDEN = [
-    check(name, f"from matcher import match; match({orders!r}, {payments!r})", matched(orders, payments))
-    for name, (orders, payments) in (
-        ("a_few_customers", some_orders(1, ("ann", "bob", "cat"), 12, 60)),
-        ("one_customer_close_days", some_orders(2, ("ann",), 9, 60)),
-        ("one_customer_far_days", some_orders(3, ("ann",), 60, 60)),
-        ("more_orders_than_payments", (some_orders(4, ("ann", "bob"), 8, 50)[0], some_orders(5, ("ann", "bob"), 8, 20)[1])),
-        ("none", ([], [])),
-    )] + [
-    check("inputs_left_as_they_were", """
-        from matcher import match
-        orders, payments = [("ann", 5, 4), ("ann", 5, 1)], [("ann", 5, 3), ("ann", 5, 1)]
-        match(orders, payments)
-        orders, payments
-    """, ([("ann", 5, 4), ("ann", 5, 1)], [("ann", 5, 3), ("ann", 5, 1)])),
-] + [
-    check(name, f"""
-        import random, signal
-        from matcher import match
-        pick = random.Random(7)
-        made = [[("ann", 5, {day}) for _ in range({MANY})] for _ in range(2)]
-        signal.alarm({MANY_SECONDS})
-        len(match(*made))
-    """, MANY) for name, day in (("many_of_one_customer", "pick.randrange(4000)"),
-                                        ("many_on_one_day", "4 * pick.randrange(2)"))]
 
 MATCHER_RIGHT = code('''
     """Which payment settled which order."""
@@ -464,6 +448,36 @@ MATCHER_RIGHT = code('''
             settled.append(min(near, key=lambda queue: queue[0]).popleft() if near else None)
         return settled
 ''')
+
+MATCHER_HIDDEN = [
+    check(name, f"from matcher import match; match({orders!r}, {payments!r})", matched(orders, payments))
+    for name, (orders, payments) in (
+        ("a_few_customers", some_orders(1, ("ann", "bob", "cat"), 12, 60)),
+        ("one_customer_close_days", some_orders(2, ("ann",), 9, 60)),
+        ("one_customer_far_days", some_orders(3, ("ann",), 60, 60)),
+        ("more_orders_than_payments", (some_orders(4, ("ann", "bob"), 8, 50)[0], some_orders(5, ("ann", "bob"), 8, 20)[1])),
+        ("none", ([], [])),
+    )] + [
+    check("inputs_left_as_they_were", """
+        from matcher import match
+        orders, payments = [("ann", 5, 4), ("ann", 5, 1)], [("ann", 5, 3), ("ann", 5, 1)]
+        match(orders, payments)
+        orders, payments
+    """, ([("ann", 5, 4), ("ann", 5, 1)], [("ann", 5, 3), ("ann", 5, 1)])),
+] + [
+    check(name, f"""
+        import random, signal
+        from matcher import match
+        pick = random.Random(7)
+        made = [[("ann", 5, {day}) for _ in range({MANY})] for _ in range(2)]
+        signal.alarm({MANY_SECONDS})
+        got = match(*[list(part) for part in made])
+        signal.alarm(0)
+        right = {{}}
+        exec({MATCHER_RIGHT!r}, right)
+        len(got), got == right["match"](*made)
+    """, (MANY, True)) for name, day in (("many_of_one_customer", "pick.randrange(4000)"),
+                                         ("many_on_each_day", "4 * pick.randrange(8)"))]
 
 
 def make_matcher(nonce):

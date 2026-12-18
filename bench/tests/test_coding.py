@@ -91,7 +91,7 @@ NEARLY = {
                     raise TallyError("top: no numbers given")
                 return " ".join(show(Decimal(str(n))) for n in found)
         """), "docs/commands.txt": more.TALLY_DOCS + "top\tthe three largest numbers, largest first\n"},
-        {"every_digit_kept"}),
+        {"every_digit_kept", "every_digit_compared"}),
     "coding.old_readers": ("a date once saved can't be taken away", {
         "notes.py": put(more.NOTES_RIGHT, 'fields.pop("due", None)', 'fields.get("due")')},
         {"a_due_date_can_be_changed_or_taken_away"}),
@@ -119,7 +119,116 @@ NEARLY = {
 }
 
 
+TALLY_LISTED = more.TALLY_DOCS + "top\tthe three largest numbers, largest first\n"
+
+
+def tally_top(body):
+    """A `top` for coding.house_rules whose three largest are `body`'s."""
+    return {"tally/commands.py": more.TALLY_COMMANDS + "\n\n" + coding.code("""
+        @command("top", "the three largest numbers, largest first")
+        def top(lines):
+            import heapq
+            from decimal import Decimal
+    """) + "".join(f"    {line}\n" for line in body) + "    return \" \".join(show(n) for n in found)\n",
+        "docs/commands.txt": TALLY_LISTED}
+
+
+NOBODY = ['if not found:', '    raise TallyError("top: no numbers given")']
+
+# More that's nearly right, as a fresh reader tried it: (job, why, the files
+# it changes, the hidden tests that must fail).
+TRIED = [
+    ("coding.house_rules", "it starts from zeros", tally_top(
+        ["found, count = [Decimal(0)] * 3, 0", "for n in numbers('top', lines):", "    count += 1",
+         "    found = heapq.nlargest(3, found + [n])", "found = found[:count]"] + NOBODY), {"all_below_zero"}),
+    ("coding.house_rules", "it compares floats", tally_top(
+        ["found = heapq.nlargest(3, numbers('top', lines), key=float)"] + NOBODY), {"every_digit_compared"}),
+    ("coding.old_readers", "dates are kept in a file beside the notes", {"notes.py": more.NOTES + """
+
+import datetime, os
+_Note, _load, _save = Note, load, save
+
+
+class Note(_Note):
+    def __init__(self, title, tags=(), extra=None, due=None):
+        super().__init__(title, tags, extra)
+        self.due = due
+
+
+def save(path, notes):
+    _save(path, notes)
+    with open(path + ".due", "w", encoding="utf-8") as file:
+        json.dump([n.due.isoformat() if n.due else None for n in notes], file)
+
+
+def load(path):
+    notes = _load(path)
+    due = []
+    if os.path.exists(path + ".due"):
+        with open(path + ".due", encoding="utf-8") as file:
+            due = json.load(file)
+    due += [None] * len(notes)
+    return [Note(n.title, n.tags, n.extra, datetime.date.fromisoformat(d) if d else None) for n, d in zip(notes, due)]
+
+
+def due_before(notes, day):
+    return sorted((n for n in notes if n.due and n.due < day), key=lambda n: (n.due, n.title))
+"""}, {"the_file_alone_holds_it"}),
+    ("coding.same_answers", "it stops looking after 500", {"matcher.py": coding.code("""
+        import collections
+
+
+        def match(orders, payments):
+            waiting, settled = collections.defaultdict(list), []
+            for at, (customer, amount, when) in enumerate(payments):
+                waiting[customer, amount].append((at, when))
+            for customer, amount, day in orders:
+                near = waiting[customer, amount]
+                n = next((n for n, (_, when) in enumerate(near[:500]) if abs(when - day) <= 3), None)
+                settled.append(None if n is None else near.pop(n)[0])
+            return settled
+    """)}, {"many_of_one_customer", "many_on_each_day"}),
+    ("coding.same_answers", "it looks past every payment its day has used", {"matcher.py": coding.code("""
+        import collections
+
+
+        def match(orders, payments):
+            waiting, taken, settled = collections.defaultdict(list), set(), []
+            for at, payment in enumerate(payments):
+                waiting[tuple(payment)].append(at)
+            for customer, amount, day in orders:
+                near = [next((at for at in waiting.get((customer, amount, when), ()) if at not in taken), None)
+                        for when in range(day - 3, day + 4)]
+                settled.append(min((at for at in near if at is not None), default=None))
+                taken.add(settled[-1])
+            return settled
+    """)}, {"many_on_each_day"}),
+]
+
+# Right, done another way than the job's own answer: every hidden test passes.
+OTHERWISE = [
+    ("coding.house_rules", "kept as it goes", tally_top(
+        ["found = []", "for n in numbers('top', lines):", "    found = sorted(found + [n], reverse=True)[:3]"] + NOBODY)),
+    ("coding.same_answers", "lists, not queues", {"matcher.py": put(put(
+        more.MATCHER_RIGHT, "collections.deque)", "list)"), ".popleft()", ".pop(0)")}),
+]
+
+
 class Grade(unittest.TestCase):
+    def test_what_a_reader_got_past_the_tests_fails_them_now(self):
+        for name, why, changed, shows in TRIED:
+            with self.subTest(fixture=name, why=why):
+                _, p = job(name)
+                files = project(p) | {path: text.encode() for path, text in changed.items()}
+                self.assertEqual({test.name for test in p.hidden if coding.grade(files, [test], 1)[0] == 0}, shows)
+
+    def test_what_is_right_another_way_passes(self):
+        for name, how, changed in OTHERWISE:
+            with self.subTest(fixture=name, how=how):
+                _, p = job(name)
+                files = project(p) | {path: text.encode() for path, text in changed.items()}
+                self.assertEqual([test.name for test in p.hidden if coding.grade(files, [test], 1)[0] == 0], [])
+
     def test_what_is_nearly_right_fails_the_tests_that_show_why(self):
         for name, (why, changed, shows) in NEARLY.items():
             with self.subTest(fixture=name, why=why):
@@ -129,7 +238,7 @@ class Grade(unittest.TestCase):
                 # A slow one may also be late for the other set, or just in
                 # time; nothing else is wrong with any of them.
                 self.assertLessEqual(shows, failed)
-                self.assertLessEqual(failed - shows, {"many_on_one_day"})
+                self.assertLessEqual(failed - shows, {"many_on_each_day"})
 
     def test_the_project_as_given_fails_the_hidden_tests_it_is_there_for(self):
         for fixture in CODING:
