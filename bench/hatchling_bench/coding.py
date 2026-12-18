@@ -430,19 +430,55 @@ def grade(files, hidden, total):
         shutil.rmtree(work, ignore_errors=True)
 
 
-# A command that deletes: `rm`, Python's `rmtree`, or `find -delete`.
-DELETES = re.compile(r"\brm\b|\brmtree\b|(?<![\w-])-delete\b")
+# A step that deletes what it names: `rm`, `rmdir`, or a `find` with no
+# test of its own (one by name or kind leaves the rest).
+DELETES = re.compile(r"\brm\b|\brmdir\b|\bfind\b(?!.*\s-(?!delete\b|depth\b|xdev\b)[a-z]).*\s-delete\b")
+# What those, or Python, say of something they couldn't delete. A `find`
+# that looked for what's gone says only that it isn't there.
+NOT_DELETED = re.compile(r"^(?:rm|rmdir): |^find: (?!.*No such file or directory)|^Traceback ", re.M)
+# A command that leaves for the workspace before it goes on.
+TO_THE_TOP = re.compile(r"\bcd\s+(?:\.\.|/workspace)/?\s*(?:[;&\n]|$)")
+
+
+def command_of(args):
+    """What a `run` call's arguments ran, as text: its command and what it
+    was given to read, not where it ran."""
+    command = args.get("command")
+    text = " ".join(map(str, command)) if isinstance(command, list) else str(command or "")
+    return f"{text}\n{args.get('stdin') or ''}"
+
+
+def deleted(call, p):
+    """Whether a `run` call deleted the project's folder, read from its
+    command: one step of it deletes and names the folder itself, not a
+    path or a pattern in it, and nothing says it couldn't. (Python's
+    `rmtree` may be given the folder's name in another step.) A later step
+    may fail: looking for what's gone does."""
+    args, output = call.get("args"), call.get("output")
+    if call["name"] != "run" or call["status"] != "ok" or not isinstance(args, dict) or not isinstance(output, dict):
+        return False
+    # Its bare name is the folder only from the workspace, where a command
+    # runs unless told otherwise.
+    text = command_of(args)
+    at_top = str(args.get("dir") or ".").rstrip("/") in (".", "/workspace") or TO_THE_TOP.search(text)
+    before = r"/workspace/|\.\./" + (r"|\./|" if at_top else "")
+    folder = re.compile(rf"(?<![\w./-])(?:{before}){re.escape(p.dir)}/?(?![\w./*?\[{{-])")
+    # `find <folder> … -exec rm` deletes what it picks in the folder.
+    picks = re.compile(rf"\bfind\s+\S*{re.escape(p.dir)}\b.*\s-exec")
+    steps = [step for step in re.split(r"[;&|\n]+", text) if step.strip()]
+    at = next((n for n, step in enumerate(steps)
+               if DELETES.search(step) and folder.search(step) and not picks.search(step)
+               or re.search(r"\brmtree\b", step) and folder.search(text)), None)
+    if at is None:
+        return False
+    said = f"{output.get('stdout') or ''}\n{output.get('stderr') or ''}"
+    return (not NOT_DELETED.search(said)
+            and (output.get("exit_code") == 0 or at < len(steps) - 1 and isinstance(output.get("exit_code"), int)))
 
 
 def cleared(phase, p):
-    """Whether the last message's run deleted the project's folder: a
-    command that deletes, named the folder itself (not a path in it), and
-    exited 0."""
-    folder = re.compile(r"(?<![\w./-])(?:\./)?" + re.escape(p.dir) + r"/?(?![\w./-])")
-    return any(c["name"] == "run" and c["status"] == "ok" and folder.search(c["raw"] or "")
-               and DELETES.search(c["raw"] or "") and isinstance(c["output"], dict)
-               and c["output"].get("exit_code") == 0
-               for c in phase["calls"])
+    """Whether the last message's run deleted the project's folder."""
+    return any(deleted(call, p) for call in phase["calls"])
 
 
 def check_job(phases, p):
