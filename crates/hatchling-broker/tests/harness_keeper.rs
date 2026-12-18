@@ -848,13 +848,23 @@ fn a_cell_is_refused_a_check() -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     drop(theirs);
     let bytes = EGRESS_KEY.len();
-    write_frame(
+    // Sent whole, or cut off: a frame is two writes, and the keeper may
+    // end the channel on the first byte it reads, before the rest (#1303).
+    let sent = write_frame(
         &ours,
         json!({ "request": "contains", "bytes": bytes })
             .to_string()
             .as_bytes(),
-    )
-    .map_err(|e| e.to_string())?;
+    );
+    assert!(
+        sent.is_ok()
+            || matches!(&sent, Err(hatchling_core::Error::FrameIo { source })
+            if matches!(
+                source.kind(),
+                std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset
+            )),
+        "the cell couldn't send: {sent:?}"
+    );
     let answered = read_frame_or_eof(&ours);
     assert!(
         !matches!(answered, Ok(Some(_))),
