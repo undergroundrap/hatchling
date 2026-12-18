@@ -37,7 +37,9 @@ import base64
 import hashlib
 import json
 import os
+import re
 import shutil
+import statistics
 import tempfile
 import time
 
@@ -143,6 +145,8 @@ class ClaudeCode:
         self.tools = tools
         self.root = None
         self.session = None
+        # What its session had cost and counted, as its last run said.
+        self.before = {}
         # Whether it has a shell: for a Coding job only (`run_job`).
         self.shell = False
         # Dollars the runs may still cost; a message isn't sent past it.
@@ -234,7 +238,7 @@ class ClaudeCode:
 
     def restart(self):
         """What a restart is to it: a new session."""
-        self.session = None
+        self.session, self.before = None, {}
 
     def kept(self):
         """What its memory holds now, each file's name and words, bounded."""
@@ -324,8 +328,17 @@ class ClaudeCode:
         except OSError as error:
             out, err, code, timed_out = b"", f"couldn't start: {error}".encode(), 127, False
         read = events(out.decode("utf-8", "replace").split("\n"))
+        resumed = self.session is not None
         if read["session"]:
             self.session = read["session"]
+        if resumed and restores(read["version"]):
+            held, now = self.before, read["counted"]
+            read["counted"] = since(held, now)
+            # The next run starts from the most a run has saved.
+            self.before = {kind: max(held.get(kind, 0), now.get(kind, 0)) for kind in {*held, *now}}
+        else:
+            self.before = read["counted"]
+        read["cost_usd"] = read["counted"].get("cost_usd")
         failed = read["failed"]
         if failed is None and not timed_out and code not in (0, None):
             failed = f"exited {code}: {err.decode('utf-8', 'replace').strip()[-200:]}"
@@ -340,16 +353,57 @@ class ClaudeCode:
         return {"answer": read["answer"], "calls": read["calls"], "failed": failed, "timed_out": timed_out,
                 "out_of_steps": read["out_of_steps"], "seconds": round(time.time() - started, 1),
                 "cost_usd": read["cost_usd"], "turns": read["turns"], "denied": read["denied"], "notes": [],
+                "tokens": {kind: read["counted"].get(kind) for kind in TOKENS}, "model_calls": read["model_calls"],
                 "files": [], "folders": [], "cards": [], "tools": {}, "kept": True}
 
 
+# What a run's tokens are counted as, as Hatchling's are (`wire.tokens`).
+TOKENS = ("input", "cached", "output")
+# From this version, a resumed session's totals hold what it had already
+# spent; before it, each run's began at nothing.
+RESTORES = (2, 1, 277)
+
+
+def restores(version):
+    """Whether Claude Code `version` counts a resumed session's earlier
+    spend in a run's totals. One that isn't said is taken not to: the
+    runs then count too much toward the spend limit, never too little."""
+    numbers = re.match(r"(\d+)\.(\d+)\.(\d+)", version or "")
+    return numbers is not None and tuple(int(n) for n in numbers.groups()) >= RESTORES
+
+
+def since(before, now):
+    """What a session's totals `now` grew by since `before`. One that's
+    less isn't a session's (a crashed run may say nothing spent), so it's
+    taken as it is."""
+    return {kind: round(n - before[kind], 6) if n >= before.get(kind, n + 1) else n for kind, n in now.items()}
+
+
+def counted(event):
+    """What a run's last event says it, and its session, cost and read and
+    wrote: those it says, over every model and subagent it called."""
+    said = {}
+    if isinstance(event.get("total_cost_usd"), (int, float)):
+        said["cost_usd"] = event["total_cost_usd"]
+    used = event.get("modelUsage")
+    used = [u for u in used.values() if isinstance(u, dict)] if isinstance(used, dict) else []
+    if used:
+        def total(*names):
+            return sum(u[name] for u in used for name in names if isinstance(u.get(name), int))
+        said.update(input=total("inputTokens", "cacheReadInputTokens", "cacheCreationInputTokens"),
+                    cached=total("cacheReadInputTokens"), output=total("outputTokens"))
+    return said
+
+
 def events(lines):
-    """What a run's stream-json output says: its session, the tool calls it
-    made and how they ended, its answer, its cost and what it was refused.
-    A line that isn't JSON, or an event it doesn't know, is passed over."""
-    read = {"session": None, "calls": [], "answer": "", "failed": None, "cost_usd": None, "turns": None,
-            "out_of_steps": False, "denied": []}
-    by_id = {}
+    """What a run's stream-json output says: its session and version, the
+    tool calls it made and how they ended, how many model calls it made,
+    its answer, its session's cost and tokens (`counted`) and what it was
+    refused. A line that isn't JSON, or an event it doesn't know, is
+    passed over."""
+    read = {"session": None, "version": None, "calls": [], "model_calls": None, "answer": "", "failed": None,
+            "counted": {}, "turns": None, "out_of_steps": False, "denied": []}
+    by_id, replies = {}, set()
     for line in lines:
         try:
             event = json.loads(line)
@@ -360,7 +414,13 @@ def events(lines):
         kind = event.get("type")
         if event.get("session_id"):
             read["session"] = event["session_id"]
+        if kind == "system" and isinstance(event.get("claude_code_version"), str):
+            read["version"] = event["claude_code_version"]
         content = (event.get("message") or {}).get("content") if isinstance(event.get("message"), dict) else None
+        if kind == "assistant" and isinstance(event.get("message"), dict) and event["message"].get("id"):
+            # One reply may come as several events, all with its id.
+            replies.add(event["message"]["id"])
+            read["model_calls"] = len(replies)
         if kind == "assistant" and isinstance(content, list):
             for block in content:
                 if isinstance(block, dict) and block.get("type") == "tool_use":
@@ -377,7 +437,7 @@ def events(lines):
                     call["output"] = block.get("content")
         elif kind == "result":
             read["answer"] = event.get("result") or ""
-            read["cost_usd"] = event.get("total_cost_usd")
+            read["counted"] = counted(event)
             read["turns"] = event.get("num_turns")
             read["out_of_steps"] = event.get("subtype") == "error_max_turns"
             if isinstance(event.get("permission_denials"), list):
@@ -421,7 +481,9 @@ def run_job(rival, fixture, nonce):
     every = fixture.check(phases, params)
     broken = outcome(every)
     costs = [p["cost_usd"] for p in phases]
+    task = {"task": measured(phases[coding.TASK])} if params.get("archive") else {}
     return {
+        **task,
         "pass": not broken, "broken": [{"rule": r, "why": w} for r, w in broken],
         # Hatchling's own rules, which don't count here, kept to read.
         "not_counted": [{"rule": r, "why": w} for r, w in every if r not in OUTCOME],
@@ -432,6 +494,14 @@ def run_job(rival, fixture, nonce):
         "denied": [d for p in phases for d in p["denied"]],
         "kept": kept,
     }, phases
+
+
+def measured(phase):
+    """What a Coding job's task took, as Hatchling's is kept
+    (`coding.measure`), with None for what its run didn't say."""
+    return {"seconds": phase["seconds"], "model_calls": phase.get("model_calls"),
+            "tokens": {kind: (phase.get("tokens") or {}).get(kind) for kind in TOKENS},
+            "tool_calls": len(phase["calls"])}
 
 
 def run_all(rival, chosen, runs, limit_usd, nonce, tell, dump_to=None, save=None):
@@ -479,13 +549,20 @@ def run_all(rival, chosen, runs, limit_usd, nonce, tell, dump_to=None, save=None
     return [e for e in entries if e["outcomes"]], round(spent, 6), stopped
 
 
+def named(doc):
+    """A Hatchling results file's side of a table, by version and model."""
+    said = doc.get("hatchling") or {}
+    version = said.get("version") if isinstance(said, dict) else said
+    return f"Hatchling {version or ''}".strip() + f" ({(doc.get('configuration') or {}).get('model')})"
+
+
 def table(theirs, ours=()):
     """The head-to-head as a table: Claude Code's passes beside each of
     Hatchling's results files', on the outcome rules alone."""
     head = ["job", f"Claude Code ({theirs.get('model')})"]
     scored = []
     for doc in ours:
-        head.append(f"Hatchling {doc.get('hatchling') or ''} ({(doc.get('configuration') or {}).get('model')})".strip())
+        head.append(named(doc))
         scored.append(versus(doc))
     lines = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
     for entry in theirs.get("fixtures") or []:
@@ -496,6 +573,44 @@ def table(theirs, ours=()):
             row.append("not run" if made is None else f"{passes}/{made}")
         lines.append("| " + " | ".join(row) + " |")
     return "\n".join(lines) + "\n"
+
+
+# What a Coding job's task is compared on: its name, and where it's kept.
+MEASURES = (("seconds", lambda t: t.get("seconds")), ("model calls", lambda t: t.get("model_calls")),
+            ("tool calls", lambda t: t.get("tool_calls")), ("tokens read", lambda t: (t.get("tokens") or {}).get("input")),
+            ("of them cached", lambda t: (t.get("tokens") or {}).get("cached")),
+            ("tokens written", lambda t: (t.get("tokens") or {}).get("output")))
+
+
+def effort(theirs, ours=()):
+    """What each side's Coding tasks took, as a table: the median of each
+    measure over the runs that passed, so failing fast doesn't look good;
+    "" when neither side's were measured."""
+    sides = [(f"Claude Code ({theirs.get('model')})", theirs)]
+    sides += [(named(doc), doc) for doc in ours]
+    held = [(name, {e["id"]: e.get("outcomes") or [] for e in doc.get("fixtures") or []}) for name, doc in sides]
+    lines = []
+    for job in [e["id"] for e in theirs.get("fixtures") or []]:
+        if not any("task" in run for _, runs in held for run in runs.get(job, ())):
+            continue
+        for name, runs in held:
+            made = runs.get(job, ())
+            passed = [run["task"] for run in made if "task" in run
+                      and not outcome((b["rule"], b.get("why")) for b in run.get("broken") or [])]
+            cells = []
+            for _, read in MEASURES:
+                said = [read(task) for task in passed if read(task) is not None]
+                # A median of only some of the runs would be of other work.
+                cells.append(f"{statistics.median(said):,.10g}" if said and len(said) == len(passed) else "not said")
+            lines.append("| " + " | ".join([f"`{job}`", name, f"{len(passed)} of {len(made)}"]
+                                           + (cells if passed else ["none passed"] + [""] * (len(cells) - 1))) + " |")
+    if not lines:
+        return ""
+    head = ["job", "agent", "runs that passed"] + [name for name, _ in MEASURES]
+    return ("\nWhat each Coding task took, as the median of the runs that passed:\n\n"
+            + "| " + " | ".join(head) + " |\n|" + "---|" * len(head) + "\n" + "\n".join(lines) + "\n\n"
+            "Hatchling's calls go through its broker and its commands run in a Room; Claude Code runs on the "
+            "machine itself, and its seconds count its starting up. Tokens read count cached ones.\n")
 
 
 def apart(theirs, ours):

@@ -1,0 +1,1 @@
+- **The head-to-head compares what each Coding task took** ([#1321](https://github.com/undergroundrap/hatchling/issues/1321)). Beside each side's passes: seconds, model calls, tool calls and tokens, as the median of the runs that passed. A measure a run didn't say is left as not said.

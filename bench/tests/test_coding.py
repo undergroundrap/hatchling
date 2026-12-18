@@ -585,6 +585,7 @@ class Rival(unittest.TestCase):
         self.assertEqual(len(phases), 4)
         # Nothing was changed, so the hidden tests it's there for fail.
         self.assertEqual([b["rule"] for b in outcome["broken"]], ["tests_passed"])
+        self.assertEqual(outcome["task"], rival.measured(phases[coding.TASK]))
 
     def test_it_has_a_shell_for_a_coding_job_alone(self):
         tools = lambda claude: claude.arguments("x")[claude.arguments("x").index("--tools") + 1].split(",")

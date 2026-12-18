@@ -486,7 +486,7 @@ def cmd_rival(args):
     entries, spent, stopped = rival.run_all(cc, chosen, args.runs, args.spend_limit, lambda: secrets.token_hex(3),
                                             say, args.dump, save)
     save(entries, spent, stopped)
-    sys.stdout.write(rival.table(doc))
+    sys.stdout.write(rival.table(doc) + rival.effort(doc))
     if stopped:
         say(f"hatchling_bench: stopped early: {stopped}")
     return 0
@@ -504,7 +504,7 @@ def cmd_versus(args):
             raise SystemExit(f"{path} was judged by other checkers than {args.file} ({', '.join(gap)}): "
                              f"judge it again with this harness first (`recheck`), or set it beside a head-to-head "
                              f"of its own version")
-    sys.stdout.write(rival.table(doc, ours))
+    sys.stdout.write(rival.table(doc, ours) + rival.effort(doc, ours))
     return 0
 
 
