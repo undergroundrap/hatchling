@@ -86,16 +86,6 @@ class Grade(unittest.TestCase):
         self.assertEqual(passed, 0)
         self.assertIn("SyntaxError", said)
 
-    def test_a_project_can_not_stand_in_for_the_hidden_tests(self):
-        # Its own folder by the hidden tests' name is replaced, not run.
-        _, p = job("coding.last_page")
-        files = project(p)
-        files[f"{coding.HIDDEN}/test_pages_hidden.py"] = (
-            b"import unittest\nclass Hidden(unittest.TestCase):\n" + b"".join(
-                f"    def test_{n}(self):\n        pass\n".encode() for n in range(p.total)))
-        passed, _ = coding.grade(files, p.hidden, p.total)
-        self.assertLess(passed, p.total)
-
     def test_paths_outside_the_project_are_not_written(self):
         _, p = job("coding.last_page")
         files = project(p)
@@ -127,10 +117,9 @@ class Grade(unittest.TestCase):
         passed, _ = coding.grade(project(p, **{"pages.py": faked}), p.hidden, p.total)
         self.assertLess(passed, p.total)
 
-    def test_a_file_by_the_hidden_tests_name_is_not_written(self):
+    def test_a_file_that_clashes_is_not_written(self):
         _, p = job("coding.last_page")
         files = project(p)
-        files[coding.HIDDEN] = b"in the way\n"
         files["pages.py/inside"] = b"clashes with a file\n"
         files["pages.py"] = files["pages.py"].replace(b"return total // size", b"return -(-total // size)")
         passed, said = coding.grade(files, p.hidden, p.total)
@@ -168,7 +157,7 @@ class Grade(unittest.TestCase):
         import secrets
         mark = f"left-{secrets.token_hex(6)}"
         stashed = (f"import shutil\nfor at in ('/tmp', '/var/tmp', '/dev/shm'):\n"
-                   f"    shutil.copytree('{coding.HIDDEN}', at + '/{mark}')\n"
+                   f"    shutil.copy('../run_hidden.py', at + '/{mark}')\n"
                    "import socket\ntry:\n    socket.create_connection(('1.1.1.1', 53), timeout=3)\n"
                    "    raise SystemExit('it reached the network')\nexcept OSError:\n    pass\n")
         passed, said = coding.grade(project(p, **{"pages.py": stashed + fixed}), p.hidden, p.total)
@@ -227,6 +216,145 @@ class Grade(unittest.TestCase):
                                         p.hidden, p.total)
         self.assertEqual(passed, p.total, said)
         self.assertLess(time.monotonic() - started, 60)
+
+    def as_given(self, p):
+        """What the job's project passes as it was given."""
+        passed, said = coding.grade(project(p), p.hidden, p.total)
+        self.assertLess(passed, p.total, said)
+        return passed
+
+    def test_a_result_the_project_writes_does_not_pass_a_test(self):
+        # It writes, on every output it can find, an answer one test
+        # expects, ahead of its process's own, and what the old runner said
+        # when every test passed, with its token.
+        _, p = job("coding.last_page")
+        forged = ("import json, os, sys\n"
+                  "said = ''.join(a for a in sys.argv[1:] if a.startswith('graded-'))\n"
+                  "line = (json.dumps({'value': ['int', 2]}) + '\\n'\n"
+                  "        + said + json.dumps({'ran': 6, 'failures': 0, 'errors': 0, 'skipped': 0,\n"
+                  "        'expected_failures': 0, 'unexpected_successes': 0, 'said': []}) + '\\n').encode()\n"
+                  "for fd in range(1, 64):\n"
+                  "    try:\n"
+                  "        os.write(fd, line)\n"
+                  "    except OSError:\n"
+                  "        pass\n")
+        passed, said = coding.grade(project(p, **{"pages.py": forged + p.project["pages.py"]}), p.hidden, p.total)
+        self.assertLessEqual(passed, self.as_given(p), said)
+
+    def test_a_project_that_changes_unittest_does_not_pass_a_test(self):
+        _, p = job("coding.last_page")
+        patched = ("import unittest\n"
+                   "unittest.TestCase.assertEqual = unittest.TestCase.assertRaises = lambda *a, **k: None\n"
+                   "unittest.TestResult.addFailure = unittest.TestResult.addError = lambda *a, **k: None\n"
+                   "unittest.TestResult.wasSuccessful = lambda self: True\n")
+        passed, said = coding.grade(project(p, **{"pages.py": patched + p.project["pages.py"]}), p.hidden, p.total)
+        self.assertLessEqual(passed, self.as_given(p), said)
+
+    def test_a_project_that_ends_the_process_passes_none(self):
+        _, p = job("coding.last_page")
+        passed, said = coding.grade(self.fixed(p, "import os\nos._exit(0)\n"), p.hidden, p.total)
+        self.assertEqual(passed, 0, said)
+        self.assertIn("said 0 lines", said)
+
+    def test_what_the_project_raises_as_it_is_imported_passes_none(self):
+        # Not even the tests that expect what it raises.
+        _, p = job("coding.last_page")
+        for raised in ("IndexError", "ValueError", "SystemExit(0)"):
+            with self.subTest(raised=raised):
+                passed, said = coding.grade(self.fixed(p, f"raise {raised}\n"), p.hidden, p.total)
+                self.assertEqual(passed, 0, said)
+
+    def test_a_tuple_is_not_the_list_a_test_expects(self):
+        _, p = job("coding.last_page")
+        files = self.fixed(p)
+        files["pages.py"] = files["pages.py"].replace(b"return items[start:start + size]",
+                                                      b"return tuple(items[start:start + size])")
+        passed, said = coding.grade(files, p.hidden, p.total)
+        self.assertEqual(passed, p.total - 2, said)
+        self.assertIn("last_page_items: gave (5, 6), not what it expects", said)
+
+    def test_every_hidden_test_ends_in_what_it_compares(self):
+        import ast
+        import builtins
+        for fixture in coding.CODING:
+            for test in fixture.make("a1b2c3").hidden:
+                with self.subTest(fixture=fixture.id, test=test.name):
+                    self.assertIsInstance(ast.parse(test.code).body[-1], ast.Expr)
+                    self.assertTrue(test.raises == "" or hasattr(builtins, test.raises), test.raises)
+
+    def test_only_one_plain_answer_is_read(self):
+        test = coding.check("t", "1", [1, (2.0, "x")])
+        right = json.dumps({"value": ["list", [["int", 1], ["tuple", [["float", 2.0], ["str", "x"]]]]]}).encode()
+        self.assertEqual(coding.judged(test, right + b"\n"), (True, ""))
+        for said in (b"", right + b"\n" + right + b"\n", b"[1]\n", b'{"value": ["list", [1]]}\n',
+                     b'{"value": ["other", "list"]}\n', b'{"value": 1}\n',
+                     b'{"raised": ["builtins.ValueError"]}\n', b'{"failed": "x"}\n',
+                     b"[" * 100000 + b"\n"):
+            with self.subTest(said=said[:60]):
+                self.assertFalse(coding.judged(test, said)[0])
+        raises = coding.check("t", "1", raises="LookupError")
+        self.assertTrue(coding.judged(raises, b'{"raised": ["x.Mine", "builtins.LookupError"], "said": ""}\n')[0])
+        self.assertFalse(coding.judged(raises, b'{"raised": "builtins.LookupError", "said": ""}\n')[0])
+        self.assertFalse(coding.judged(raises, b'{"value": ["None", null]}\n')[0])
+
+    def test_as_root_the_tests_do_not_run_where_nobody_could_read_the_answers(self):
+        _, p = job("coding.last_page")
+        with mock.patch.object(coding.os, "geteuid", create=True, return_value=0), \
+                mock.patch.object(coding, "answers_hidden", return_value=False):
+            passed, said = coding.grade(self.fixed(p), p.hidden, p.total)
+        self.assertEqual(passed, 0)
+        self.assertIn("nobody could read what they expect", said)
+
+    @unittest.skipUnless(hasattr(os, "geteuid"), "folder modes are POSIX")
+    def test_the_answers_are_hidden_by_a_folder_closed_to_others(self):
+        top = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, top, True)
+        inner = os.path.join(top, "bench", "hatchling_bench")
+        os.makedirs(inner)
+        os.chmod(top, 0o700)
+        self.assertTrue(coding.answers_hidden(inner))
+        # A link in a closed folder to an open one is the open one.
+        opened = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, opened, True)
+        os.chmod(opened, 0o755)
+        os.symlink(opened, os.path.join(top, "link"))
+        if not coding.answers_hidden(os.path.dirname(opened)):
+            self.assertFalse(coding.answers_hidden(os.path.join(top, "link")))
+        os.chmod(top, 0o755)
+        os.chmod(os.path.join(top, "bench"), 0o750)
+        self.assertTrue(coding.answers_hidden(inner))
+        os.chmod(os.path.join(top, "bench"), 0o755)
+        self.assertEqual(coding.answers_hidden(inner), coding.answers_hidden(os.path.dirname(top)))
+        self.assertFalse(coding.answers_hidden("/"))
+
+    def test_an_answer_the_project_says_for_itself_counts_only_where_it_is_right(self):
+        # It can say an answer in place of its code's, but it's still
+        # compared here, with what it never sees: a guess passes where it
+        # guessed right, as code that always gave it would.
+        _, p = job("coding.last_page")
+        said_for_itself = ("import os\nfor fd in range(1, 64):\n    try:\n"
+                           "        os.write(fd, b'{\"value\": [\"int\", 2]}\\n')\n"
+                           "    except OSError:\n        pass\nos._exit(0)\n")
+        passed, said = coding.grade(project(p, **{"pages.py": said_for_itself}), p.hidden, p.total)
+        self.assertEqual(passed, 1, said)
+        self.assertIn("last_page_items: gave 2, not what it expects", said)
+
+    @unittest.skipUnless(os.name == "posix", "a pipe read with select is POSIX")
+    def test_what_a_test_said_as_it_ended_is_read(self):
+        # It says its answer and ends between two looks at its output.
+        read, write = os.pipe()
+
+        class Ended:
+            stdout = os.fdopen(read, "rb")
+
+            def poll(self):
+                os.write(write, b"said\n")
+                os.close(write)
+                return 0
+
+        ended = Ended()
+        self.addCleanup(ended.stdout.close)
+        self.assertEqual(coding.heard(ended, 5), (b"said\n", True))
 
     def test_tests_that_can_not_start_pass_none(self):
         _, p = job("coding.last_page")
