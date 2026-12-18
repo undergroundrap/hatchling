@@ -181,13 +181,21 @@ def unpack_command(p, placed):
 
 def measure(phase):
     """What one message's run took, as a run's totals count it; None for
-    what's read from its trace when that wasn't all kept."""
-    summary, kept = phase.get("summary") or {}, phase.get("kept", True)
-    return {"seconds": round(phase.get("seconds") or 0, 1), "model_calls": summary.get("model_calls"),
-            "output_tokens": summary.get("output_tokens"),
-            "tokens": {kind: (phase.get("tokens") or {}).get(kind, 0) if kept else None
-                       for kind in ("input", "cached", "output")},
-            "tool_calls": len(phase.get("calls") or []) if kept else None}
+    what isn't known: what's read from its trace when that wasn't all kept,
+    its tokens when its replies didn't say them or some weren't read, and
+    all but its time when it handed work to a subagent, whose calls are
+    another run's."""
+    summary, kept, calls = phase.get("summary") or {}, phase.get("kept", True), phase.get("calls") or []
+    tokens, replies = phase.get("tokens") or {}, phase.get("replies")
+    alone = not any(call.get("name") == "spawn_subagent" for call in calls)
+    # The capability probe is counted as a call and isn't one of the replies.
+    read = replies is None or (summary.get("model_calls") or 0) <= replies + 1
+    # Every reply read something.
+    counted = kept and alone and read and tokens.get("input")
+    return {"seconds": round(phase.get("seconds") or 0, 1), "model_calls": summary.get("model_calls") if alone else None,
+            "output_tokens": summary.get("output_tokens") if alone else None,
+            "tokens": {kind: tokens.get(kind, 0) if counted else None for kind in ("input", "cached", "output")},
+            "tool_calls": len(calls) if kept and alone else None}
 
 
 def measure_task(fixture, outcome, phases):

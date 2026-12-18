@@ -78,9 +78,11 @@ WITHHELD = ("Bash", "WebFetch", "WebSearch", "Task")
 # Where it may not read: where a key or the owner's files usually are.
 DENIED = ("//proc/**", "//sys/**", "//etc/**", "//root/**", "//home/**", "//Users/**", "//var/**")
 
-# How long one message's run may take, in seconds, and how many turns.
+# How long one message's run may take, in seconds, when its job doesn't ask
+# for longer (`run_job`), and how many turns: as many as a chat with
+# Hatchling has steps (`CHAT_MAX_STEPS`), so neither is cut off sooner.
 WAIT = 900
-MAX_TURNS = 40
+MAX_TURNS = 200
 
 # What it's given of the harness's environment: what a program needs to
 # start, and the key it's paid for with. Nothing else of the owner's.
@@ -141,6 +143,8 @@ class ClaudeCode:
         self.user = user
         self.model = model
         self.wait = wait
+        # How long this job's messages may take (`run_job`).
+        self.allowed = wait
         self.permission_mode = permission_mode
         self.tools = tools
         self.root = None
@@ -312,7 +316,7 @@ class ClaudeCode:
         """Runs `args` in its own process group, so a run past its wait is
         stopped whole, with whatever it started: (stdout, stderr, exit
         code, timed out)."""
-        return signed_in.finished(signed_in.contained(args, self.user), self.wait, cwd=self.path("project"),
+        return signed_in.finished(signed_in.contained(args, self.user), self.allowed, cwd=self.path("project"),
                                   env=self.environment())
 
     def say(self, text):
@@ -330,7 +334,8 @@ class ClaudeCode:
         # Its own time, not the harness's checks after it.
         took = round(time.time() - started, 1)
         read = events(out.decode("utf-8", "replace").split("\n"))
-        resumed = self.session is not None
+        # One it says is another session has spent nothing before.
+        resumed = self.session is not None and read["session"] in (None, self.session)
         if read["session"]:
             self.session = read["session"]
         if resumed and restores(read["version"]):
@@ -348,6 +353,9 @@ class ClaudeCode:
             failed = f"exited {code}: {err.decode('utf-8', 'replace').strip()[-200:]}"
         if read["cost_usd"] is not None:
             self.left -= read["cost_usd"]
+        away = read["away"] if failed is not None and not timed_out else None
+        if failed is not None and not timed_out and not read["model_calls"] and not any(read["counted"].values()):
+            away = away or "before any reply"
         if self.user:
             now = self.watch()
             changed = [path for path in signed_in.WATCHED if now.get(path) != self.watched.get(path)]
@@ -355,7 +363,7 @@ class ClaudeCode:
                 raise Uncontained(f"a run changed its account's {', '.join(changed)}, so the runs after it "
                                   "wouldn't start alike")
         return {"answer": read["answer"], "calls": read["calls"], "failed": failed, "timed_out": timed_out,
-                "out_of_steps": read["out_of_steps"], "seconds": took,
+                "away": away, "out_of_steps": read["out_of_steps"], "seconds": took,
                 "cost_usd": read["cost_usd"], "turns": read["turns"], "denied": read["denied"], "notes": [],
                 "tokens": {kind: read["counted"].get(kind) for kind in TOKENS}, "model_calls": read["model_calls"],
                 "files": [], "folders": [], "cards": [], "tools": {}, "kept": True}
@@ -363,6 +371,11 @@ class ClaudeCode:
 
 # What a run's tokens are counted as, as Hatchling's are (`wire.tokens`).
 TOKENS = ("input", "cached", "output")
+# What ends a run that isn't the agent's doing: its sign-in, its allowance
+# or its provider, as Claude Code names them and as their HTTP statuses.
+AWAY = ("authentication_failed", "oauth_org_not_allowed", "account_on_hold", "verification_required", "billing_error",
+        "rate_limit", "overloaded", "model_not_found", "server_error", "cloud_credential_error")
+AWAY_STATUSES = (401, 402, 403, 404, 408, 429)
 # From this version, a resumed session's totals hold what it had already
 # spent; before it, each run's began at nothing.
 RESTORES = (2, 1, 277)
@@ -402,11 +415,11 @@ def counted(event):
 def events(lines):
     """What a run's stream-json output says: its session and version, the
     tool calls it made and how they ended, how many model calls it made,
-    its answer, its session's cost and tokens (`counted`) and what it was
-    refused. A line that isn't JSON, or an event it doesn't know, is
+    its answer, its session's cost and tokens (`counted`), what it was
+    refused, and why it was turned away if that ended it (`away`). A line that isn't JSON, or an event it doesn't know, is
     passed over."""
     read = {"session": None, "version": None, "calls": [], "model_calls": None, "answer": "", "failed": None,
-            "counted": {}, "turns": None, "out_of_steps": False, "denied": []}
+            "counted": {}, "turns": None, "out_of_steps": False, "denied": [], "away": None}
     by_id, replies = {}, set()
     for line in lines:
         try:
@@ -421,8 +434,13 @@ def events(lines):
         if kind == "system" and isinstance(event.get("claude_code_version"), str):
             read["version"] = event["claude_code_version"]
         content = (event.get("message") or {}).get("content") if isinstance(event.get("message"), dict) else None
-        if kind == "assistant" and isinstance(event.get("message"), dict) and event["message"].get("id"):
-            # One reply may come as several events, all with its id.
+        if kind == "assistant":
+            # The last one says how the run ended.
+            read["away"] = event.get("error") if event.get("error") in AWAY else None
+        if (kind == "assistant" and isinstance(event.get("message"), dict) and event["message"].get("id")
+                and event["message"].get("model") != "<synthetic>"):
+            # One reply may come as several events, all with its id. One
+            # Claude Code wrote itself, to say an error, is no model's.
             replies.add(event["message"]["id"])
             read["model_calls"] = len(replies)
         if kind == "assistant" and isinstance(content, list):
@@ -450,8 +468,13 @@ def events(lines):
             read["out_of_steps"] = event.get("subtype") == "error_max_turns"
             if isinstance(event.get("permission_denials"), list):
                 read["denied"] = event["permission_denials"]
+            status = event.get("api_error_status")
             if event.get("is_error"):
                 read["failed"] = str(event.get("result") or event.get("subtype") or "an error")
+                if isinstance(status, int) and (status in AWAY_STATUSES or status >= 500):
+                    read["away"] = read["away"] or f"HTTP {status}"
+            else:
+                read["away"] = None
     return read
 
 
@@ -469,6 +492,8 @@ def run_job(rival, fixture, nonce):
     params = fixture.make(nonce)
     phases = []
     rival.shell = bool(params.get("archive"))
+    # As long as Hatchling's runs of it have (`runner.run_fixture`).
+    rival.allowed = max(rival.wait, fixture.wait or 0)
     try:
         rival.begin(params.get("seed") or ())
         for name, data in params.uploads:
@@ -517,8 +542,10 @@ def run_all(rival, chosen, runs, limit_usd, nonce, tell, dump_to=None, save=None
     runs' cost reaches `limit_usd`: [{id, suite, outcomes}], what they cost,
     and why they stopped early, or None. A message isn't sent once they
     have, and a run whose cost wasn't said stops them: a spend that can't
-    be counted can't be held to a limit. `save` is given the runs so far
-    after each, so a crash keeps what was paid for."""
+    be counted can't be held to a limit. One that was turned away (no
+    allowance left, or its provider down) stops them too and isn't counted:
+    that isn't the agent failing. `save` is given the runs so far after
+    each, so a crash keeps what was paid for."""
     from . import suites
     entries, spent, stopped = [], 0.0, None
     key = os.environ.get(KEY)
@@ -529,24 +556,29 @@ def run_all(rival, chosen, runs, limit_usd, nonce, tell, dump_to=None, save=None
         for _ in range(runs or suites.SCORED[fixture.suite][2]):
             try:
                 out, phases = run_job(rival, fixture, nonce())
-            except OverBudget:
-                stopped = f"the spend limit of ${limit_usd:,.2f} was reached"
-                break
-            except (Uncontained, signed_in.HelperFailed) as why:
+            except (OverBudget, Uncontained, signed_in.HelperFailed) as why:
+                # What the run that stopped them had cost is spent too.
                 stopped, spent = str(why), limit_usd - rival.left
+                if isinstance(why, OverBudget):
+                    stopped = f"the spend limit of ${limit_usd:,.2f} was reached"
                 if save:
                     save([e for e in entries if e["outcomes"]], round(spent, 6), stopped)
                 break
             out = scrubbed(out, key)
-            outcomes.append(out)
-            tell(f"{fixture.id}: {'pass' if out['pass'] else 'FAIL ' + ', '.join(b['rule'] for b in out['broken'])}"
-                 f" (${out['cost_usd'] if out['cost_usd'] is not None else '?'}, {out['seconds']}s)")
+            away = next((p for p in phases if p.get("away")), None)
+            if away:
+                tell(scrubbed(f"{fixture.id}: not counted, turned away: {away['failed']}", key))
+                stopped = f"Claude Code was turned away ({away['away']}), so that run isn't counted"
+            else:
+                outcomes.append(out)
+                tell(f"{fixture.id}: {'pass' if out['pass'] else 'FAIL ' + ', '.join(b['rule'] for b in out['broken'])}"
+                     f" (${out['cost_usd'] if out['cost_usd'] is not None else '?'}, {out['seconds']}s)")
             if dump_to:
                 with open(dump_to, "a", encoding="utf-8") as dumped:
                     dumped.write(json.dumps(scrubbed({"fixture": fixture.id, "nonce": out["nonce"],
                                                       "phases": [described(p) for p in phases]}, key)) + "\n")
             spent = limit_usd - rival.left
-            if out["cost_usd"] is None:
+            if out["cost_usd"] is None and not stopped:
                 stopped = "a run's cost wasn't said, so the spend can't be held to the limit"
             if save:
                 save([e for e in entries if e["outcomes"]], round(spent, 6), stopped)
@@ -561,7 +593,9 @@ def named(doc):
     """A Hatchling results file's side of a table, by version and model."""
     said = doc.get("hatchling") or {}
     version = said.get("version") if isinstance(said, dict) else said
-    return f"Hatchling {version or ''}".strip() + f" ({(doc.get('configuration') or {}).get('model')})"
+    # As its broker says it: its name and release, then lines on the build.
+    version = (version or "").split("\n")[0].removeprefix("hatchling-broker ")
+    return f"Hatchling {version}".strip() + f" ({(doc.get('configuration') or {}).get('model')})"
 
 
 def table(theirs, ours=()):
@@ -603,6 +637,9 @@ def effort(theirs, ours=()):
             continue
         for name, runs in held:
             made = runs.get(job, ())
+            if not made:
+                lines.append("| " + " | ".join([f"`{job}`", name, "not run"] + [""] * len(MEASURES)) + " |")
+                continue
             # A run from before tasks were measured passed all the same.
             passed = [run.get("task") or {} for run in made
                       if not outcome((b["rule"], b.get("why")) for b in run.get("broken") or [])]
@@ -615,11 +652,15 @@ def effort(theirs, ours=()):
                                            + (cells if passed else ["none passed"] + [""] * (len(cells) - 1))) + " |")
     if not lines:
         return ""
+    from . import results
+    left = [f"\n{named(doc)}: {results.left(doc)}\n" for doc in ours if results.left(doc)]
     head = ["job", "agent", "runs that passed"] + [name for name, _ in MEASURES]
     return ("\nWhat each Coding task took, as the median of the runs that passed:\n\n"
             + "| " + " | ".join(head) + " |\n|" + "---|" * len(head) + "\n" + "\n".join(lines) + "\n\n"
             "Hatchling's calls go through its broker and its commands run in a Room; Claude Code runs on the "
-            "machine itself, and its seconds count its starting up. Tokens read count cached ones.\n")
+            "machine itself, and its seconds count its starting up. Tokens read count cached ones, and "
+            "Hatchling's count its reading again the message that handed it the project, which Claude Code "
+            "starts in.\n" + "".join(left))
 
 
 def apart(theirs, ours):

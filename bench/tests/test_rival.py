@@ -247,6 +247,8 @@ class Runs(unittest.TestCase):
 class Spend(unittest.TestCase):
     class Costing:
         """Plays a job without a model, each message costing `each`."""
+        wait = 900
+
         def __init__(self, each):
             self.each, self.said, self.left = each, 0, 0.0
 
@@ -324,6 +326,56 @@ class Spend(unittest.TestCase):
         finally:
             cc.end()
 
+    def test_what_the_run_that_met_the_limit_cost_is_spent(self):
+        costing, saved = self.Costing(0.6), []
+        chosen = fx.select(ids=["memory.after_restart"])
+        self.assertGreater(len([s for s in chosen[0].make("a1b2c3").steps if s != "restart"]), 1)
+        entries, spent, stopped = rival.run_all(costing, chosen, 5, 0.5, lambda: "a1b2c3", lambda *_: None, None,
+                                                lambda *done: saved.append(done))
+        # Its first message met the limit, so its second was never sent.
+        self.assertEqual((entries, spent), ([], 0.6))
+        self.assertIn("spend limit", stopped)
+        self.assertEqual(saved, [([], 0.6, stopped)])
+
+    def test_a_run_turned_away_isnt_counted_and_stops_them(self):
+        for away, cost in (("rate_limit", 0.2), ("before any reply", None)):
+            with self.subTest(away=away):
+                costing, told = self.Costing(0.1), []
+                say = costing.say
+
+                def turned(text):
+                    if costing.said < 2:
+                        return say(text)
+                    costing.left -= cost or 0
+                    return dict(say(text), cost_usd=cost, failed="You've hit your limit", away=away)
+                costing.say = turned
+                entries, spent, stopped = rival.run_all(costing, fx.select(ids=["memory.found_among_many"]), 5, 1.0,
+                                                        lambda: "a1b2c3", told.append)
+                self.assertEqual(len(entries[0]["outcomes"]), 2)
+                self.assertAlmostEqual(spent, 0.3 + (cost or 0))
+                self.assertEqual(stopped, f"Claude Code was turned away ({away}), so that run isn't counted")
+                self.assertIn("not counted, turned away: You've hit your limit", told[-1])
+
+    def test_a_job_has_as_long_and_as_many_turns_as_hatchlings(self):
+        for job, wait, allowed in (("coding.last_page", 900, 1800), ("coding.last_page", 2400, 2400),
+                                   ("memory.found_among_many", 900, 900)):
+            with self.subTest(job=job, wait=wait):
+                fixture = fx.select(ids=[job])[0]
+                cc, had, finished = rival.ClaudeCode(["claude"], "m", wait=wait), [], rival.signed_in.finished
+
+                def ran(args, limit, *more, **given):
+                    # The harness's own steps run as they do.
+                    if "--max-turns" not in args:
+                        return finished(args, limit, *more, **given)
+                    had.append(limit)
+                    return b"", b"", 0, False
+                with mock.patch.object(rival.signed_in, "finished", ran):
+                    rival.run_job(cc, fixture, "a1b2c3")
+                self.assertEqual(set(had), {allowed})
+        config = os.path.join(HERE, "..", "..", "crates", "hatchling-agent", "src", "config.rs")
+        with open(config, encoding="utf-8") as agent:
+            self.assertIn(f"pub const CHAT_MAX_STEPS: u32 = {rival.MAX_TURNS};", agent.read())
+
     def test_a_cost_not_said_stops_them(self):
         entries, spent, stopped = self.played(None, 1.0)
         self.assertEqual(len(entries[0]["outcomes"]), 1)
@@ -341,7 +393,7 @@ class Effort(unittest.TestCase):
 
     def rows(self, theirs, *ours):
         doc = {"model": "m", "fixtures": [{"id": "coding.last_page", "outcomes": theirs}]}
-        mine = [{"hatchling": {"version": "0.13.0"}, "configuration": {"model": "m"},
+        mine = [{"hatchling": {"version": "hatchling-broker 0.13.0\ncommit abc1234\nbuilt as release"}, "configuration": {"model": "m"},
                  "fixtures": [{"id": "coding.last_page", "outcomes": runs}]} for runs in ours]
         said = rival.effort(doc, mine)
         return [[cell.strip() for cell in line.strip("|").split("|")] for line in said.splitlines()
@@ -355,6 +407,17 @@ class Effort(unittest.TestCase):
             ["`coding.last_page`", "Claude Code (m)", "3 of 4", "20", "4", "6", "50,000", "48,000", "900"],
             ["`coding.last_page`", "Hatchling 0.13.0 (m)", "1 of 2", "7", "4", "6", "50,000", "48,000", "600"]])
         self.assertIn("Claude Code runs on the machine itself", said)
+
+    def test_a_job_one_side_never_ran_says_so(self):
+        doc = {"model": "m", "fixtures": [{"id": "coding.last_page", "outcomes": [self.run_of(5.0, 300)]}]}
+        said = rival.effort(doc, [{"hatchling": {"version": None}, "configuration": {"model": "m"}, "fixtures": []}])
+        self.assertIn("| `coding.last_page` | Hatchling (m) | not run |  |", said)
+
+    def test_projects_left_behind_are_said(self):
+        _, said = self.rows([self.run_of(5.0, 300)], [dict(self.run_of(7.0, 600), cleared=False)])
+        self.assertIn("\nHatchling 0.13.0 (m): In 1 of 1 Coding runs no command was seen deleting the project", said)
+        _, said = self.rows([self.run_of(5.0, 300)], [dict(self.run_of(7.0, 600), cleared=True)])
+        self.assertNotIn("deleting", said)
 
     def test_a_side_that_never_passed_has_no_figures(self):
         rows, _ = self.rows([self.run_of(1.0, 1, ["tests_passed"])], [self.run_of(7.0, 600)])
@@ -535,6 +598,40 @@ class Events(unittest.TestCase):
         self.assertEqual(rival.events([json.dumps(zeroed)])["counted"], {})
         self.assertEqual(rival.events([json.dumps(dict(told, total_cost_usd=0, modelUsage={}))])["counted"],
                          {"cost_usd": 0})
+
+    def test_a_run_that_says_another_session_is_counted_whole(self):
+        cc, _ = self.said("2.1.330", [(0.3, 30)])
+        cc.run = lambda args: ("\n".join(json.dumps(e) for e in (
+            {"type": "system", "subtype": "init", "session_id": "s2", "claude_code_version": "2.1.330"},
+            {"type": "result", "result": "x", "total_cost_usd": 0.4})).encode(), b"", 0, False)
+        self.assertEqual(cc.say("hello")["cost_usd"], 0.4)
+
+    def test_a_run_turned_away_says_so(self):
+        reply = {"type": "assistant", "message": {"id": "m1", "model": "claude-opus-5-5", "content": []}}
+        error = {"type": "assistant", "error": "rate_limit", "message": {"id": "e1", "model": "<synthetic>", "content": []}}
+        ended = {"type": "result", "is_error": True, "result": "You've hit your limit", "total_cost_usd": 0}
+        paid = dict(ended, total_cost_usd=0.2, modelUsage={"a": {"inputTokens": 3, "outputTokens": 5}})
+        well = {"type": "result", "result": "x", "total_cost_usd": 0.2}
+        for why, said, code, away, calls in (
+                ("its first call", [error, ended], 1, "rate_limit", None),
+                ("partway", [reply, error, paid], 1, "rate_limit", 1),
+                ("by its status alone", [reply, dict(paid, api_error_status=529)], 1, "HTTP 529", 1),
+                ("no reason given", [ended], 1, "before any reply", None),
+                ("it never started", [], 127, "before any reply", None),
+                ("a reply after the error", [error, reply, well], 0, None, 1),
+                ("an error it went on from", [reply, error, well], 0, None, 1),
+                ("its own request was wrong", [reply, dict(paid, api_error_status=400)], 1, None, 1),
+                ("out of turns", [reply, dict(paid, subtype="error_max_turns", result=None)], 1, None, 1)):
+            with self.subTest(why=why):
+                cc = claude("right")
+                cc.begin()
+                self.addCleanup(cc.end)
+                cc.run = lambda args: ("\n".join(map(json.dumps, said)).encode(), b"", code, False)
+                phase = cc.say("hello")
+                self.assertEqual((phase["away"], phase["model_calls"]), (away, calls))
+        # One past its wait had its chance.
+        cc.run = lambda args: (b"", b"", None, True)
+        self.assertIsNone(cc.say("hello")["away"])
 
     def test_a_new_session_counts_from_nothing(self):
         cc, _ = self.said("2.1.330", [(0.3, 30)])
