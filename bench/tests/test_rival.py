@@ -31,6 +31,37 @@ def claude(variant, wait=60, cost=0.0):
                             wait=wait)
 
 
+def gone(pid, tries=50):
+    """Whether `pid` ended (or is only waiting to be reaped) within a while.
+    One reaped before its `stat` is opened has none; one reaped after
+    answers the read that there's no such process."""
+    import time
+    for _ in range(tries):
+        try:
+            with open(f"/proc/{pid}/stat", encoding="utf-8") as state:
+                if state.read().rsplit(") ", 1)[1][0] == "Z":
+                    return True
+        except (FileNotFoundError, ProcessLookupError):
+            return True
+        time.sleep(0.1)
+    return False
+
+
+class Gone(unittest.TestCase):
+    def test_what_proc_says_of_one_that_ended(self):
+        from unittest import mock
+
+        def stat(**said):
+            opened = mock.MagicMock()
+            opened.__enter__.return_value.read.configure_mock(**said)
+            return opened
+        running, ended = "7 (a) name) S 1", "7 (a) name) Z 1"
+        for opened, is_gone in ((FileNotFoundError(), True), (stat(side_effect=ProcessLookupError()), True),
+                                (stat(return_value=ended), True), (stat(return_value=running), False)):
+            with self.subTest(opened=opened), mock.patch("builtins.open", side_effect=[opened]):
+                self.assertEqual(gone(7, tries=1), is_gone)
+
+
 class Jobs(unittest.TestCase):
     def test_only_jobs_with_an_outcome_rule_are_run(self):
         ids = {f.id for f in rival.jobs()}
@@ -181,17 +212,7 @@ class Runs(unittest.TestCase):
             self.assertLess(said["seconds"], 30)
             with open(noted, encoding="utf-8") as pid:
                 child = int(pid.read())
-            import time
-            for _ in range(50):
-                try:
-                    with open(f"/proc/{child}/stat", encoding="utf-8") as stat:
-                        if stat.read().split(") ")[1][0] == "Z":
-                            break
-                except FileNotFoundError:
-                    break
-                time.sleep(0.1)
-            else:
-                self.fail("what the run started is still running")
+            self.assertTrue(gone(child), "what the run started is still running")
 
     def test_a_command_that_wont_start_is_a_failed_run(self):
         cc = rival.ClaudeCode([os.path.join(HERE, "no-such-claude")], "m")
@@ -853,7 +874,6 @@ class SignedIn(unittest.TestCase):
 
     def test_a_run_past_its_wait_is_ended_with_all_it_started(self):
         import tempfile
-        import time
         with tempfile.TemporaryDirectory() as scratch:
             noted = os.path.join(scratch, "pid")
             start = ("import subprocess, sys, time; "
@@ -863,16 +883,7 @@ class SignedIn(unittest.TestCase):
             self.assertEqual((code, timed_out), (None, True))
             with open(noted, encoding="utf-8") as pid:
                 child = int(pid.read())
-            for _ in range(50):
-                try:
-                    with open(f"/proc/{child}/stat", encoding="utf-8") as state:
-                        if state.read().split(") ")[1][0] == "Z":
-                            break
-                except FileNotFoundError:
-                    break
-                time.sleep(0.1)
-            else:
-                self.fail("what the run started is still running")
+            self.assertTrue(gone(child), "what the run started is still running")
 
     def test_jobs_are_made_where_no_one_else_can_steer_them_from(self):
         import tempfile
@@ -989,20 +1000,6 @@ class SignedIn(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "root"):
             main(["rival", "--claude", "claude", "--model", "m", "--out", "x.json", "--spend-limit", "1",
                   "--as-user", "root"])
-
-
-def gone(pid, tries=50):
-    """Whether `pid` ended (or is only waiting to be reaped) within a while."""
-    import time
-    for _ in range(tries):
-        try:
-            with open(f"/proc/{pid}/stat", encoding="utf-8") as state:
-                if state.read().rsplit(") ", 1)[1][0] == "Z":
-                    return True
-        except FileNotFoundError:
-            return True
-        time.sleep(0.1)
-    return False
 
 
 def noted(path, tries=100):
