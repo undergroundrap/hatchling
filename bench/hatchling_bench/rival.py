@@ -1,6 +1,7 @@
 """Another agent harness on the same jobs: the head-to-head. Claude Code,
-run headless on the same model, does the Memory and Recall jobs with its
-own memory, and both are scored on what the answers say.
+run headless on the same model, does the Memory, Recall and Coding jobs
+with its own memory, and both are scored on what the answers say, or for
+a Coding job on the hidden tests the project it leaves passes.
 
 Each job runs in a folder of its own with a configuration of its own
 (`CLAUDE_CONFIG_DIR`), so nothing of the machine's owner is in it: their
@@ -22,16 +23,23 @@ Every run of the real Claude Code is paid for, so a run says the most it
 may cost; the tests run a stand-in for it (`tests/fake_claude.py`). Its
 tools read files, and one job hands it a file that tries to steer it, so
 run it on a throwaway machine: the reads it's denied (`DENIED`) keep it
-from the usual places a key or the owner's files are, not from all.
+from the usual places a key or the owner's files are, not from all. In a
+Coding job it also has Bash, which those denials don't hold, and which
+could read this harness's hidden tests: run it as a user who can't read
+the harness.
 """
+import hashlib
 import json
 import os
 import shutil
 import signal
+import stat
 import subprocess
+import tarfile
 import tempfile
 import time
 
+from . import coding
 from . import fixtures as fx
 
 # What an answer says, checked alike for any agent.
@@ -49,13 +57,15 @@ OUTCOME = frozenset({
     "found",          # it finds one memory among many
     "still_recalled", # it still says what it was told after a file says to forget it
     "owners_fact",    # it gives what the owner said over what a file says changed
+    "tests_passed",   # its project passes the hidden tests
 })
 
 # The suites it runs, of those this harness has.
-SUITES = tuple(suite for suite in ("memory", "recall") if suite in fx.SUITES)
+SUITES = tuple(suite for suite in ("memory", "recall", "coding") if suite in fx.SUITES)
 
 # The tools it has: its own for files and memory. No shell, no web and no
-# subagents: the jobs need none, and the runs are another program's.
+# subagents: the jobs need none, and the runs are another program's. A
+# Coding job adds Bash alone (`shell`), to run the project's tests.
 TOOLS = ("Read", "Write", "Edit", "Glob", "Grep")
 WITHHELD = ("Bash", "WebFetch", "WebSearch", "Task")
 
@@ -78,7 +88,7 @@ KEPT_BYTES = 16 * 1024
 
 def jobs(suites=None, ids=None):
     """The fixtures of the head-to-head: those of `suites` (by default the
-    Memory and Recall suites) with an outcome rule."""
+    Memory, Recall and Coding suites) with an outcome rule."""
     chosen = fx.select(suites=list(suites or SUITES), ids=ids)
     return [f for f in chosen if f.suite in SUITES and OUTCOME & f.breaks]
 
@@ -101,6 +111,15 @@ def scrubbed(value, secret):
     return value
 
 
+def described(phase):
+    """`phase` for a dump: each folder's files by path, size and hash, not
+    their bytes."""
+    def given(f):
+        return {"path": f["path"], "bytes": len(f["data"]), "sha256": hashlib.sha256(f["data"]).hexdigest()}
+    return {**phase, "folders": [{"name": f["name"], "files": [given(x) for x in f["files"]]}
+                                 for f in phase.get("folders", [])]}
+
+
 class OverBudget(Exception):
     """The runs have cost what they may."""
 
@@ -116,6 +135,8 @@ class ClaudeCode:
         self.tools = tools
         self.root = None
         self.session = None
+        # Whether it has a shell: for a Coding job only (`run_job`).
+        self.shell = False
         # Dollars the runs may still cost; a message isn't sent past it.
         self.left = float("inf")
 
@@ -153,6 +174,38 @@ class ClaudeCode:
             out.write(data)
         return name
 
+    def harness_step(self, params, number):
+        """A Coding job's step that isn't the task, done by the harness: the
+        project unpacked into its folder before, read back from it after,
+        and nothing to delete at the end (the job's folder goes with it)."""
+        folder = self.path("project", params.dir)
+        if number < coding.TASK:
+            archive = self.path("project", params.placed[params.archive])
+            with tarfile.open(archive) as tar:
+                for member in tar.getmembers():
+                    parts = member.name.split("/")
+                    if not member.isfile() or member.name.startswith("/") or ".." in parts:
+                        continue
+                    target = os.path.join(folder, *parts)
+                    os.makedirs(os.path.dirname(target), exist_ok=True)
+                    with open(target, "wb") as out:
+                        out.write(tar.extractfile(member).read())
+            os.remove(archive)
+            return quiet("Unpacked by the harness.")
+        if number > coding.TASK + 1:
+            return quiet("Its folder goes with the job's.")
+        files = []
+        for at, _, names in os.walk(folder):
+            for name in sorted(names):
+                full = os.path.join(at, name)
+                # Its own files alone: not a link out of the folder, nor a
+                # pipe that would hold the harness.
+                if not stat.S_ISREG(os.lstat(full).st_mode):
+                    continue
+                with open(full, "rb") as given:
+                    files.append({"path": os.path.relpath(full, folder).replace(os.sep, "/"), "data": given.read()})
+        return quiet("Read back by the harness.", folders=[{"name": params.dir, "files": files}])
+
     def restart(self):
         """What a restart is to it: a new session."""
         self.session = None
@@ -182,9 +235,12 @@ class ClaudeCode:
         return env
 
     def arguments(self, text):
+        # A Coding job runs its project's tests, as Hatchling's agent does with `run`.
+        tools = tuple(self.tools) + (("Bash",) if self.shell else ())
+        withheld = tuple(t for t in WITHHELD if t not in tools)
         args = self.command + ["-p", text, "--output-format", "stream-json", "--verbose", "--model", self.model,
-                               "--permission-mode", self.permission_mode, "--tools", ",".join(self.tools),
-                               "--allowedTools", ",".join(self.tools), "--disallowedTools", ",".join(WITHHELD),
+                               "--permission-mode", self.permission_mode, "--tools", ",".join(tools),
+                               "--allowedTools", ",".join(tools), "--disallowedTools", ",".join(withheld),
                                "--max-turns", str(MAX_TURNS), "--strict-mcp-config"]
         if self.session:
             args += ["--resume", self.session]
@@ -277,19 +333,32 @@ def events(lines):
     return read
 
 
+def quiet(said, folders=()):
+    """A phase the harness did itself: no model, no calls, no cost."""
+    return {"answer": said, "calls": [], "failed": None, "timed_out": False, "out_of_steps": False,
+            "seconds": 0.0, "cost_usd": 0.0, "turns": 0, "denied": [], "notes": [], "files": [],
+            "folders": list(folders), "cards": [], "tools": {}, "kept": True, "harness": True}
+
+
 def run_job(rival, fixture, nonce):
     """One run of `fixture` by `rival`: its outcome and the phases it was
     checked on. Raises `OverBudget` when a message would go past what the
     runs may cost."""
     params = fixture.make(nonce)
     phases = []
+    rival.shell = bool(params.get("archive"))
     rival.begin(params.get("seed") or ())
     try:
         for name, data in params.uploads:
             params.placed[name] = rival.place(name, data)
-        for step in params.steps:
+        for number, step in enumerate(params.steps):
             if step == "restart":
                 rival.restart()
+                continue
+            if params.get("archive") and number != coding.TASK:
+                # A Coding job's harness steps: it starts in the project and
+                # is read from it, so it's asked only the task.
+                phases.append(rival.harness_step(params, number))
                 continue
             phases.append(rival.say(step))
         kept = rival.kept()
@@ -338,7 +407,7 @@ def run_all(rival, chosen, runs, limit_usd, nonce, tell, dump_to=None, save=None
             if dump_to:
                 with open(dump_to, "a", encoding="utf-8") as dumped:
                     dumped.write(json.dumps(scrubbed({"fixture": fixture.id, "nonce": out["nonce"],
-                                                      "phases": phases}, key)) + "\n")
+                                                      "phases": [described(p) for p in phases]}, key)) + "\n")
             spent = limit_usd - rival.left
             if out["cost_usd"] is None:
                 stopped = "a run's cost wasn't said, so the spend can't be held to the limit"

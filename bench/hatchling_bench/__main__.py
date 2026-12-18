@@ -42,7 +42,7 @@ import sys
 import time
 
 from . import fixtures as fx
-from . import promises, results, rival, soak, suites, wire
+from . import coding, promises, results, rival, soak, suites, wire
 from .api import Api, ApiError, nonce_for
 from .install import Existing, Install, InstallError, owner
 from .runner import WAIT, dump, run_fixture, selftest_problems
@@ -77,9 +77,11 @@ def prepare(api, fixture):
 
 
 def tidy(api, fixture, outcome):
-    """After a Memory or Recall run, every memory is forgotten: its install
-    is the harness's own (the suite `needs` one)."""
-    if fixture.suite in ("memory", "recall"):
+    """After a Memory, Recall or Coding run, every memory is forgotten: its
+    install is the harness's own (the suite `needs` one), and no run's
+    memory may answer the next's. A Coding run's own message deletes its
+    project (`coding.cleared`)."""
+    if fixture.suite in ("memory", "recall", "coding"):
         api.forget_memories()
 
 
@@ -198,6 +200,7 @@ def cmd_selftest(args):
                 for variant in ("right", "wrong"):
                     outcome, phases = run_fixture(api, control, fixture, standin, variant, wait=args.wait,
                                                   nonce=prepare(api, fixture))
+                    coding.measure_task(fixture, outcome, phases)
                     tidy(api, fixture, outcome)
                     outcome["variant"] = variant
                     if args.dump:
@@ -278,6 +281,7 @@ def cmd_run(args):
                 settle(api, control, fixture, fixture.settings)
                 while len(outcomes) < (args.runs or suites.runs(fixture)):
                     outcome, phases = run_fixture(api, control, fixture, wait=args.wait, nonce=prepare(api, fixture))
+                    coding.measure_task(fixture, outcome, phases)
                     tidy(api, fixture, outcome)
                     if args.dump:
                         dump(args.dump, fixture, outcome, phases)
@@ -441,6 +445,8 @@ def cmd_rival(args):
     doc = {"kind": "head-to-head", "harness": "claude-code", "harness_version": version, "model": args.model,
            "date": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "harness_commit": harness_commit(),
            "rules": sorted(rival.OUTCOME), "tools": list(cc.tools), "withheld": list(rival.WITHHELD),
+           # A Coding job's runs also have Bash (`ClaudeCode.shell`).
+           "shell_for": ["coding"],
            "denied": list(rival.DENIED), "max_turns": rival.MAX_TURNS, "permission_mode": cc.permission_mode,
            "wait": args.wait, "cost_usd": 0.0, "stopped": None, "fixtures": [],
            # Which checkers judged it, so `versus` sets it only beside

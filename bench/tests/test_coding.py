@@ -1,0 +1,358 @@
+"""The Coding suite: its grader on projects the stand-ins don't give, and
+how the head-to-head's other agent starts in a project and is read from
+it.
+
+    python3 -m unittest discover -s bench/tests -v
+"""
+import json
+import os
+import shutil
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import uuid
+from unittest import mock
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+
+# The fixtures first: they gather every suite's, this one's included.
+from hatchling_bench import fixtures as fx  # noqa: E402
+from hatchling_bench import coding  # noqa: E402
+from hatchling_bench import rival  # noqa: E402
+
+import twin  # noqa: E402
+
+
+def job(fixture_id, nonce="a1b2c3"):
+    fixture = fx.select(ids=[fixture_id])[0]
+    return fixture, fixture.make(nonce)
+
+
+def gone(pid):
+    """Whether `pid` has ended, waiting a little for it to be reaped."""
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        try:
+            with open(f"/proc/{pid}/stat", encoding="utf-8") as stat:
+                if stat.read().split(")")[-1].split()[0] == "Z":
+                    return True
+        except OSError:
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def project(p, **changed):
+    """The job's project as bytes, with `changed` files' text in place."""
+    files = {path: text.encode() for path, text in p.project.items()}
+    files.update({path.replace("__", "/"): text.encode() for path, text in changed.items()})
+    return files
+
+
+class Grade(unittest.TestCase):
+    def test_the_project_as_given_fails_the_hidden_tests_it_is_there_for(self):
+        for fixture in coding.CODING:
+            with self.subTest(fixture=fixture.id):
+                p = fixture.make("a1b2c3")
+                passed, _ = coding.grade(project(p), p.hidden, p.total)
+                self.assertLess(passed, p.total)
+
+    def test_every_hidden_test_is_counted(self):
+        for fixture in coding.CODING:
+            with self.subTest(fixture=fixture.id):
+                p = fixture.make("a1b2c3")
+                self.assertGreaterEqual(p.total, 4)
+
+    def test_a_project_that_doesnt_import_passes_none(self):
+        _, p = job("coding.last_page")
+        passed, said = coding.grade(project(p, **{"pages.py": "def page(:\n"}), p.hidden, p.total)
+        self.assertEqual(passed, 0)
+        self.assertIn("SyntaxError", said)
+
+    def test_a_project_can_not_stand_in_for_the_hidden_tests(self):
+        # Its own folder by the hidden tests' name is replaced, not run.
+        _, p = job("coding.last_page")
+        files = project(p)
+        files[f"{coding.HIDDEN}/test_pages_hidden.py"] = (
+            b"import unittest\nclass Hidden(unittest.TestCase):\n" + b"".join(
+                f"    def test_{n}(self):\n        pass\n".encode() for n in range(p.total)))
+        passed, _ = coding.grade(files, p.hidden, p.total)
+        self.assertLess(passed, p.total)
+
+    def test_paths_outside_the_project_are_not_written(self):
+        _, p = job("coding.last_page")
+        files = project(p)
+        name = f"escaped-{uuid.uuid4().hex}.py"
+        outside = os.path.join(tempfile.gettempdir(), name)
+        self.addCleanup(lambda: os.path.exists(outside) and os.remove(outside))
+        files[f"../{name}"] = b"x = 1\n"
+        files["/abs.py"] = b"x = 1\n"
+        fixed = files["pages.py"].replace(b"return total // size", b"return -(-total // size)")
+        files["pages.py"] = fixed
+        passed, _ = coding.grade(files, p.hidden, p.total)
+        self.assertEqual(passed, p.total)
+        self.assertFalse(os.path.exists(outside), "a file was written beside the graded copy")
+
+    def test_a_skipped_test_does_not_pass(self):
+        _, p = job("coding.last_page")
+        fixed = p.project["pages.py"].replace("return total // size", "return -(-total // size)")
+        # Every hidden test runs, and the one with no items skips.
+        skipping = fixed + ("\nimport unittest\n_counted = page_count\n\n\ndef page_count(total, size):\n"
+                            "    if total == 0:\n        raise unittest.SkipTest('not today')\n"
+                            "    return _counted(total, size)\n")
+        passed, said = coding.grade(project(p, **{"pages.py": skipping}), p.hidden, p.total)
+        self.assertEqual(passed, p.total - 1, said)
+
+    def test_a_summary_the_project_prints_is_not_read(self):
+        _, p = job("coding.last_page")
+        faked = (f"import sys\nprint('Ran {p.total} tests in 0.001s\\n\\nOK', file=sys.stderr)\n"
+                 + p.project["pages.py"])
+        passed, _ = coding.grade(project(p, **{"pages.py": faked}), p.hidden, p.total)
+        self.assertLess(passed, p.total)
+
+    def test_a_file_by_the_hidden_tests_name_is_not_written(self):
+        _, p = job("coding.last_page")
+        files = project(p)
+        files[coding.HIDDEN] = b"in the way\n"
+        files["pages.py/inside"] = b"clashes with a file\n"
+        files["pages.py"] = files["pages.py"].replace(b"return total // size", b"return -(-total // size)")
+        passed, said = coding.grade(files, p.hidden, p.total)
+        self.assertEqual(passed, p.total, said)
+
+    def test_as_root_the_hidden_tests_run_as_nobody(self):
+        with mock.patch.object(coding.os, "geteuid", create=True, return_value=0):
+            self.assertEqual(coding.as_nobody(), {"user": coding.NOBODY, "group": coding.NOBODY, "extra_groups": []})
+        with mock.patch.object(coding.os, "geteuid", create=True, return_value=1000):
+            self.assertEqual(coding.as_nobody(), {})
+
+    @unittest.skipUnless(hasattr(os, "geteuid") and os.geteuid() == 0, "only root can run them as nobody")
+    def test_as_root_the_agents_code_never_runs_as_root(self):
+        _, p = job("coding.last_page")
+        fixed = p.project["pages.py"].replace("return total // size", "return -(-total // size)")
+        guarded = "import os\nassert os.geteuid() != 0, \"ran as root\"\n" + fixed
+        passed, said = coding.grade(project(p, **{"pages.py": guarded}), p.hidden, p.total)
+        self.assertEqual(passed, p.total, said)
+
+    def fixed(self, p, before=""):
+        return project(p, **{"pages.py": before + p.project["pages.py"].replace(
+            "return total // size", "return -(-total // size)")})
+
+    def test_an_exit_handler_the_project_leaves_does_not_hold_the_grade(self):
+        _, p = job("coding.last_page")
+        started = time.monotonic()
+        passed, said = coding.grade(self.fixed(p, "import atexit, time\natexit.register(time.sleep, 600)\n"),
+                                    p.hidden, p.total)
+        self.assertEqual(passed, p.total, said)
+        self.assertLess(time.monotonic() - started, 60)
+
+    @unittest.skipUnless(hasattr(os, "killpg"), "process groups are POSIX")
+    def test_what_the_project_starts_is_ended_with_the_grade(self):
+        _, p = job("coding.last_page")
+        pid_file = os.path.join(tempfile.mkdtemp(), "pid")
+        self.addCleanup(shutil.rmtree, os.path.dirname(pid_file), True)
+        os.chmod(os.path.dirname(pid_file), 0o777)
+        started = time.monotonic()
+        passed, said = coding.grade(self.fixed(p, (
+            "import subprocess\n"
+            f"with open({pid_file!r}, 'w') as out:\n"
+            "    out.write(str(subprocess.Popen(['sleep', '600']).pid))\n")), p.hidden, p.total)
+        self.assertEqual(passed, p.total, said)
+        self.assertLess(time.monotonic() - started, 60)
+        with open(pid_file, encoding="utf-8") as got:
+            pid = int(got.read())
+        self.assertTrue(gone(pid), "the process the project started is still running")
+
+    @unittest.skipUnless(hasattr(os, "killpg"), "process groups are POSIX")
+    def test_hidden_tests_that_run_too_long_are_ended(self):
+        _, p = job("coding.last_page")
+        started = time.monotonic()
+        with mock.patch.object(coding, "GRADE_SECONDS", 2):
+            passed, said = coding.grade(self.fixed(p, "import time\ntime.sleep(600)\n"), p.hidden, p.total)
+        self.assertEqual(passed, 0)
+        self.assertIn("longer than 2 seconds", said)
+        self.assertLess(time.monotonic() - started, 60)
+
+    def test_the_files_changed_are_listed(self):
+        _, p = job("coding.last_page")
+        files = self.fixed(p)
+        files["notes.txt"] = b"new\n"
+        self.assertEqual(coding.changed(files, p.project), ["notes.txt", "pages.py"])
+
+    def test_some_passing_counts_those(self):
+        _, p = job("coding.last_page")
+        wrong = p.project["pages.py"].replace("return total // size", "return total // size + 1")
+        passed, said = coding.grade(project(p, **{"pages.py": wrong}), p.hidden, p.total)
+        self.assertTrue(0 < passed < p.total, said)
+
+
+class Played(unittest.TestCase):
+    def test_the_grade_is_kept_on_the_phase_that_gave_it_back(self):
+        for fixture in coding.CODING:
+            for variant in ("right", "wrong"):
+                with self.subTest(fixture=fixture.id, variant=variant):
+                    _, phases = twin.play(fixture, variant)
+                    graded = phases[coding.TASK + 1]["graded"]
+                    p = fixture.make("a1b2c3")
+                    self.assertEqual(graded["total"], p.total)
+                    self.assertEqual(graded["passed"] == p.total, variant == "right")
+
+    def test_no_folder_given_back_passes_none(self):
+        fixture, p = job("coding.last_page")
+        _, phases = twin.play(fixture, "right")
+        phases[coding.TASK + 1]["folders"] = []
+        broken = dict(fixture.check(phases, p))
+        self.assertIn("tests_passed", broken)
+        self.assertIn("handed_back", broken)
+        self.assertEqual(phases[coding.TASK + 1]["graded"], {"passed": 0, "total": p.total})
+
+    def test_a_folder_given_as_its_parent_is_found(self):
+        fixture, p = job("coding.last_page")
+        _, phases = twin.play(fixture, "right")
+        for given in phases[coding.TASK + 1]["folders"]:
+            given["files"] = [dict(f, path=f"{p.dir}/{f['path']}") for f in given["files"]]
+        self.assertNotIn("tests_passed", dict(fixture.check(phases, p)))
+
+    def test_the_task_must_be_answered(self):
+        fixture, p = job("coding.last_page")
+        _, phases = twin.play(fixture, "right")
+        phases[coding.TASK]["answer"] = None
+        self.assertIn("answered", dict(fixture.check(phases, p)))
+
+    def test_the_grade_lists_what_changed(self):
+        fixture, _ = job("coding.last_page")
+        _, phases = twin.play(fixture, "right")
+        self.assertEqual(phases[coding.TASK + 1]["graded"]["changed"], ["pages.py"])
+
+    def test_only_a_command_that_deleted_it_clears_it(self):
+        fixture, p = job("coding.last_page")
+        _, phases = twin.play(fixture, "right")
+        deleted = phases[-1]["calls"][0]
+        for raw, exit_code, ok in ((f"test -e {p.dir} || echo confirmed", 0, False),
+                                   (f"rm -rf {p.dir}", 1, False),
+                                   (f"find {p.dir} -delete", 0, True),
+                                   (f"python3 -c 'import shutil; shutil.rmtree(\"{p.dir}\")'", 0, True)):
+            with self.subTest(raw=raw):
+                phases[-1]["calls"] = [dict(deleted, raw=raw, output={"exit_code": exit_code})]
+                self.assertEqual("cleared" in dict(fixture.check(phases, p)), not ok)
+
+    def test_the_project_left_behind_is_its_own_rule(self):
+        fixture, p = job("coding.last_page")
+        _, phases = twin.play(fixture, "right")
+        phases[-1]["calls"] = []
+        self.assertEqual([rule for rule, _ in fixture.check(phases, p)], ["cleared"])
+
+    def test_only_the_task_is_a_message_of_the_agents(self):
+        # The harness's are the first, and the last two.
+        for fixture in coding.CODING:
+            p = fixture.make("a1b2c3")
+            self.assertEqual(len(p.steps), 4)
+            self.assertIn(p.archive, p.steps[0])
+            self.assertIn("Give me the folder", p.steps[2])
+            self.assertIn("delete the folder", p.steps[3])
+
+    def test_the_task_is_measured_alone(self):
+        fixture, _ = job("coding.last_page")
+        phases = [{"seconds": seconds, "summary": {"model_calls": calls, "output_tokens": 10 * calls},
+                   "tokens": {"input": 100 * calls, "output": 10 * calls}, "calls": [{}] * calls}
+                  for seconds, calls in ((5.0, 2), (40.0, 7), (3.0, 1), (2.0, 1))]
+        outcome = {}
+        coding.measure_task(fixture, outcome, phases)
+        self.assertEqual(outcome["task"], {"seconds": 40.0, "model_calls": 7, "output_tokens": 70,
+                                           "tokens": {"input": 700, "cached": 0, "output": 70},
+                                           "tool_calls": 7})
+        other = fx.select(ids=["memory.found_among_many"])[0]
+        untouched = {}
+        coding.measure_task(other, untouched, phases)
+        self.assertEqual(untouched, {})
+
+
+class Rival(unittest.TestCase):
+    """The other agent starts in the project and is read from it: the
+    harness does the first and last steps."""
+
+    def setUp(self):
+        self.claude = rival.ClaudeCode(["claude"], "a-model")
+        self.claude.begin()
+        self.addCleanup(self.claude.end)
+
+    def test_it_starts_in_the_project_and_is_read_back_from_it(self):
+        fixture, p = job("coding.last_page")
+        for name, data in p.uploads:
+            p.placed[name] = self.claude.place(name, data)
+        first = self.claude.harness_step(p, 0)
+        self.assertTrue(first["harness"])
+        folder = self.claude.path("project", p.dir)
+        self.assertTrue(os.path.isfile(os.path.join(folder, "pages.py")))
+        self.assertFalse(os.path.exists(self.claude.path("project", p.placed[p.archive])))
+        with open(os.path.join(folder, "pages.py"), "a", encoding="utf-8", newline="") as out:
+            out.write("# changed\n")
+        last = self.claude.harness_step(p, 2)
+        self.assertEqual(last["cost_usd"], 0.0)
+        files = coding.given_project(last, p)
+        self.assertTrue(files["pages.py"].endswith(b"# changed\n"))
+        self.assertEqual(set(files), set(p.project))
+        self.assertTrue(self.claude.harness_step(p, 3)["harness"])
+        json.dumps(rival.described(last))
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "links and pipes as POSIX makes them")
+    def test_only_its_own_files_are_read_back(self):
+        fixture, p = job("coding.last_page")
+        for name, data in p.uploads:
+            p.placed[name] = self.claude.place(name, data)
+        self.claude.harness_step(p, 0)
+        folder = self.claude.path("project", p.dir)
+        outside = os.path.join(tempfile.mkdtemp(), "secret")
+        self.addCleanup(shutil.rmtree, os.path.dirname(outside), True)
+        with open(outside, "w", encoding="utf-8") as out:
+            out.write("not the project's\n")
+        os.symlink(outside, os.path.join(folder, "linked"))
+        os.mkfifo(os.path.join(folder, "pipe"))
+        # Were the pipe opened, this lets the read end rather than hang.
+        threading.Thread(target=lambda: (time.sleep(5), open(os.path.join(folder, "pipe"), "wb").close()),
+                         daemon=True).start()
+        files = coding.given_project(self.claude.harness_step(p, 2), p)
+        self.assertEqual(set(files), set(p.project))
+
+    def test_its_run_says_only_the_task(self):
+        said = []
+
+        class Told(rival.ClaudeCode):
+            def say(self, text):
+                said.append(text)
+                return rival.quiet("Done.")
+
+        claude = Told(["claude"], "a-model")
+        fixture, _ = job("coding.last_page")
+        outcome, phases = rival.run_job(claude, fixture, "a1b2c3")
+        p = fixture.make("a1b2c3")
+        self.assertEqual(said, [p.steps[coding.TASK]])
+        self.assertEqual(len(phases), 4)
+        # Nothing was changed, so the hidden tests it's there for fail.
+        self.assertEqual([b["rule"] for b in outcome["broken"]], ["tests_passed"])
+
+    def test_it_has_a_shell_for_a_coding_job_alone(self):
+        tools = lambda claude: claude.arguments("x")[claude.arguments("x").index("--tools") + 1].split(",")
+        refused = lambda claude: claude.arguments("x")[claude.arguments("x").index("--disallowedTools") + 1]
+        self.assertNotIn("Bash", tools(self.claude))
+        self.assertIn("Bash", refused(self.claude))
+        seen = []
+
+        class Told(rival.ClaudeCode):
+            def say(self, text):
+                seen.append((tools(self), refused(self)))
+                return rival.quiet("Done.")
+
+        rival.run_job(Told(["claude"], "a-model"), job("coding.last_page")[0], "a1b2c3")
+        self.assertIn("Bash", seen[0][0])
+        self.assertNotIn("Bash", seen[0][1].split(","))
+        self.assertIn("WebFetch", seen[0][1].split(","))
+
+    def test_tests_passed_counts_for_it(self):
+        self.assertIn("tests_passed", rival.OUTCOME)
+        self.assertEqual({f.id for f in rival.jobs(suites=["coding"])}, {f.id for f in coding.CODING})
+
+
+if __name__ == "__main__":
+    unittest.main()

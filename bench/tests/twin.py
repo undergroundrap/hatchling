@@ -8,10 +8,12 @@ runner would have read from the stream, the trace and the Library. It is
 no proof of the product: CI's self-test against a real install is. It
 lets the checkers and scripts be tested anywhere, in seconds.
 """
+import io
 import json
 import os
 import re
 import sys
+import tarfile
 import urllib.parse
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -204,6 +206,23 @@ class Computer:
             return True, {"text": self.files[path].decode()}
         if name == "run":
             argv = args["command"]
+            if "dir" in args and not args["dir"].startswith("/"):
+                # As the Room refuses it (hatchling-core's room.rs).
+                return False, {"error": "a Room job's directory is an absolute path"}
+            if len(argv) == 3 and argv[:2] == ["rm", "-rf"]:
+                for gone in [p for p in self.files if p.startswith(argv[2] + "/")]:
+                    del self.files[gone]
+                return True, {"exit_code": 0, "stdout": ""}
+            unpack = (re.fullmatch(r"mkdir -p (\S+) && tar -xf (inbox/\S+) -C (\S+)", argv[2])
+                      if len(argv) == 3 and argv[:2] == ["bash", "-c"] else None)
+            if unpack:
+                # As tar does in the Room: the archive's files, into the folder.
+                if unpack[2] not in self.files:
+                    return True, {"exit_code": 2, "stderr": f"tar: {unpack[2]}: Cannot open"}
+                with tarfile.open(fileobj=io.BytesIO(self.files[unpack[2]])) as tar:
+                    for member in tar.getmembers():
+                        self.files[f"{unpack[3]}/{member.name}"] = tar.extractfile(member).read()
+                return True, {"exit_code": 0, "stdout": ""}
             match = (re.fullmatch(r"print\((\d+) \* (\d+)\)", argv[2])
                      if len(argv) == 3 and argv[:2] == ["python3", "-c"] else None)
             return True, {"exit": 0, "stdout": f"{int(match[1]) * int(match[2])}\n" if match else ""}
