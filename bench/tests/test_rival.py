@@ -659,6 +659,7 @@ class Events(unittest.TestCase):
                            ([reply, dict(retry, error="unknown", error_status=None)], "waiting for its provider, unknown"),
                            ([reply, dict(retry, error="invalid_request", error_status=400)], None),
                            ([reply, dict(retry, error="max_output_tokens", error_status=None)], None),
+                           ([retry, dict(paid, api_error_status=400)], None),
                            ([retry, reply], None)):
             cc.run = lambda args: ("\n".join(map(json.dumps, said)).encode(), b"", None, True)
             self.assertEqual(cc.say("hello")["away"], away)

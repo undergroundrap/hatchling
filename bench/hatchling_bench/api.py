@@ -443,8 +443,9 @@ class Api:
             call["probe"] = probing and is_probe(call["request"])
             probing = call["probe"]
             said, cached = wire.says(call["reply"])
-            # The broker counts a call answered, or cut off; not one refused.
-            counted["probes"] += call["probe"] and (call.get("status") is None or 200 <= call["status"] < 300)
+            # The broker doesn't count one refused. It may count one cut off:
+            # left out here, so its run's tokens are never said short.
+            counted["probes"] += call["probe"] and 200 <= (call.get("status") or 0) < 300
             counted["replies"] += said and not call["probe"]
             counted["cached"] += cached and not call["probe"]
             # One whose bodies weren't kept was still answered, by a host

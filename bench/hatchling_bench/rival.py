@@ -487,7 +487,7 @@ def events(lines):
                     call["status"] = "error" if block.get("is_error") else "ok"
                     call["output"] = block.get("content")
         elif kind == "result":
-            read["answer"] = event.get("result") or ""
+            read["answer"], read["waiting"] = event.get("result") or "", None
             now = counted(event)
             # A run that crashed may end in totals of nothing: what it said
             # before stands, or what it cost isn't known.

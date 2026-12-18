@@ -410,8 +410,8 @@ class Spend(unittest.TestCase):
             return json.dumps({"choices": [{"message": {"content": "Hi."}}], "usage": usage}).encode()
         for why, kept, counted in (
                 ("a probe's own don't count", [(probe, reply(cached)), (request, reply(said)), (request, reply(None))], (1, 1, 0)),
-                ("a probe refused wasn't a call counted, one cut off may be",
-                 [(probe, b"{}", 429), (probe, None, None), (probe, reply(said)), (request, reply(said))], (2, 1, 0)),
+                ("a probe refused or cut off isn't taken for a call counted",
+                 [(probe, b"{}", 429), (probe, None, None), (probe, reply(said)), (request, reply(said))], (1, 1, 0)),
                 ("one that says its cache", [(request, reply(said)), (request, reply(cached))], (0, 2, 1)),
                 ("none kept", [(request, None)], (0, 0, 0))):
             with self.subTest(why=why):
