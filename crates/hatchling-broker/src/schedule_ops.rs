@@ -1201,7 +1201,9 @@ fn list_parked(config: &Config, key: &dyn OpensStores, after: Option<&str>) -> S
 /// One page of the schedules `caller`, holding `grants`, may see.
 ///
 /// Those are the ones it reaches ([`Creator::reaches`]) whose every
-/// grant it holds, in id order, after `after`. Nothing says how many others exist. A page is bounded as every
+/// grant it holds, in id order, after `after`. Nothing says how many others
+/// exist. A vault grant is one nobody holds ([`retired`]), so it neither
+/// hides a schedule that has one nor is shown. A page is bounded as every
 /// multi-item reply is ([`hatchling_memory::paging`]), so it always fits a
 /// frame.
 #[must_use]
@@ -1225,7 +1227,10 @@ pub fn list_schedules(
     let mut visible: Vec<ScheduleSummary> = schedules
         .iter()
         .filter(|schedule| caller.reaches(schedule.creator))
-        .filter(|schedule| schedule.grants.iter().all(|grant| grants.contains(grant)))
+        .filter(|schedule| {
+            let mut asked = schedule.grants.iter().filter(|grant| !retired(grant));
+            asked.all(|grant| grants.contains(grant))
+        })
         .filter(|schedule| after.is_none_or(|after| schedule.id.as_str() > after))
         .map(summary)
         .collect();
@@ -1257,8 +1262,14 @@ fn page_of(mut visible: Vec<ScheduleSummary>, budget_bytes: usize) -> ScheduleRe
     }
 }
 
+/// Whether `grant` is one no run is given any more: the vault's (#1282). A
+/// schedule stored with one before still runs, without it.
+const fn retired(grant: &ScheduleGrant) -> bool {
+    matches!(grant, ScheduleGrant::Vault { .. })
+}
+
 /// What a list shows of `schedule`: its task text only if the owner wrote
-/// it.
+/// it, and no grant that's [`retired`].
 fn summary(schedule: &Schedule) -> ScheduleSummary {
     ScheduleSummary {
         id: schedule.id.clone(),
@@ -1269,7 +1280,12 @@ fn summary(schedule: &Schedule) -> ScheduleSummary {
         },
         when: schedule.when.clone(),
         channel: schedule.channel.clone(),
-        grants: schedule.grants.clone(),
+        grants: schedule
+            .grants
+            .iter()
+            .filter(|grant| !retired(grant))
+            .cloned()
+            .collect(),
         next_due: schedule.next_due,
         task: schedule.task_shown.then(|| schedule.task.clone()),
         keeps_running: schedule.keeps_running,

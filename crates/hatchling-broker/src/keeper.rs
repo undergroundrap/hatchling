@@ -109,7 +109,8 @@ pub const KEEPER_USER: &str = "hatchling-keeper";
 ///
 /// It holds the name of every secret a cell has been given or has stored.
 /// It is sealed in the secrets store under that store's key, so only the
-/// keeper writes it, and no grant may name it.
+/// keeper writes it. It outlives the grants that let a cell store one
+/// (#1282): what was stored then is still scanned for.
 pub const RELEASED_RECORD: &str = "keeper-released";
 
 /// The setting that names the keeper's end of the socket pair.
@@ -1055,7 +1056,6 @@ struct Releases {
     search: BTreeSet<String>,
     harness: BTreeSet<String>,
     accounts: BTreeSet<String>,
-    held: BTreeSet<String>,
 }
 
 impl Releases {
@@ -1079,7 +1079,6 @@ impl Releases {
                 .iter()
                 .map(|account| account.secret.as_str().to_owned())
                 .collect(),
-            held: crate::artifact_ops::held_secret_names(config),
         }
     }
 
@@ -1103,21 +1102,35 @@ impl Releases {
         matches!(purpose, "artifact-gate" | "output-gate" | "file-out-gate")
     }
 
-    /// What a gate scans for: the held secrets a cell has been given or
-    /// has stored (`released`), and the channel accounts' credentials,
-    /// which the broker handles itself. A held secret no cell was given
-    /// isn't one Hatchling handed it. The egress destinations' credentials
-    /// are the egress authority's alone (WO-017, step 2), so a scan never
-    /// hands the broker one. That is what a scan knows, not all a cell can
-    /// know: the same value in a file it can read isn't looked for here,
-    /// and only the harness's check ([`Keeper::contains`]) covers that.
+    /// What a gate scans for: every secret a cell has been given or has
+    /// stored (`released`), whatever the configuration says now, and the
+    /// channel accounts' credentials, which the broker handles itself. A
+    /// secret no cell was given isn't one Hatchling handed it. One kept
+    /// under a name of the egress authority's ([`authoritys`]) is left out
+    /// though a cell once stored it: the owner may have put a real key there
+    /// since, and a scan would hand it to the broker. That is what a scan
+    /// knows, not all a cell can know: the same value in a file it can read
+    /// isn't looked for here, and only the harness's check
+    /// ([`Keeper::contains`]) covers that.
     fn scan_set(&self, released: &BTreeSet<String>) -> Vec<SecretName> {
-        self.held
+        released
             .iter()
-            .filter(|name| released.contains(*name) || self.accounts.contains(*name))
+            .filter(|name| !authoritys(name))
+            .chain(&self.accounts)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
             .filter_map(|name| name.parse().ok())
             .collect()
     }
+}
+
+/// Whether `name` is one only the egress authority reads (WO-017, step 2):
+/// an egress destination's credential, a vendor's key or search's, whether
+/// or not what it's for is set up now.
+pub(crate) fn authoritys(name: &str) -> bool {
+    name.starts_with("egress-")
+        || name.starts_with("harness-")
+        || name == crate::web_ops::SEARCH_KEY
 }
 
 /// The keeper: `hatchling-broker vault-keeper`.
@@ -2483,6 +2496,44 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    /// A gate scans for the broker's own credentials, and for what a cell
+    /// has had, granted today or not (#1282): never for one the egress
+    /// authority alone may read, set up today or not.
+    #[test]
+    fn a_gate_scans_for_what_the_record_names_and_never_for_the_authoritys() {
+        let mut config = crate::api_auth::tests::owner_config(None);
+        config.channel_accounts = vec![crate::ChannelAccountSpec {
+            channel: String::from("mail"),
+            label: String::from("work"),
+            secret: "mail-work".parse().unwrap(),
+        }];
+        let rules = Releases::of(&config, BTreeSet::new());
+        let scanned = |released: &[&str]| -> Vec<String> {
+            let released = released.iter().map(|name| (*name).to_owned()).collect();
+            rules
+                .scan_set(&released)
+                .iter()
+                .map(|name| name.as_str().to_owned())
+                .collect()
+        };
+        assert_eq!(scanned(&[]), ["mail-work"]);
+        for theirs in [
+            "egress-api-example-com-443",
+            "harness-claude-code",
+            "search-brave",
+        ] {
+            assert_eq!(scanned(&["token", theirs]), ["mail-work", "token"]);
+            assert!(authoritys(theirs));
+        }
+        // The names the configuration makes are the ones left out.
+        assert!(authoritys(&crate::serve::destination_to_secret_name("a:1")));
+        assert!(authoritys(&crate::harness::secret_name("mine")));
+        assert_eq!(
+            scanned(&["kept-before", "mail-work"]),
+            ["kept-before", "mail-work"]
+        );
+    }
+
     /// Each purpose reads only the names the configuration gives it, and
     /// an unknown purpose reads nothing.
     #[test]
@@ -2533,22 +2584,6 @@ mod tests {
             assert!(!broker(gate, &["token"]));
         }
         assert!(!Releases::scans("egress"));
-        // A gate scans for the broker's own credentials, and for a held
-        // secret only once a cell has had it.
-        let scanned = |released: &[&str]| -> Vec<String> {
-            let released = released.iter().map(|name| (*name).to_owned()).collect();
-            rules
-                .scan_set(&released)
-                .iter()
-                .map(|name| name.as_str().to_owned())
-                .collect()
-        };
-        // Never an egress credential: the authority's alone.
-        assert_eq!(scanned(&[]), ["mail-work"]);
-        assert_eq!(
-            scanned(&["token", "harness-claude-code"]),
-            ["mail-work", "token"]
-        );
         assert!(!broker("scan", &["token"]));
         assert!(authority("egress", &[]));
         assert_eq!(

@@ -12,7 +12,7 @@ hatchling_core::declare_environment! {
     SUDO_UID: ("set by sudo", "Who ran sudo: a root broker's owner when HATCHLING_OWNER_UID is unset."),
     HATCHLING_VAULT_DIR: ("required", "Absolute root of the sealed credential vault."),
     HATCHLING_VAULT_KEY_FILE: ("optional", "Master-key file; defaults to an owner-only sibling keys directory."),
-    HATCHLING_VAULT_GRANTS: ("optional; default none", "Comma-separated permitted vault action:name grants."),
+    HATCHLING_VAULT_GRANTS: ("obsolete; must be unset", "Retired: an agent can't store, remove or read a secret. Keep keys with `secret add`."),
     HATCHLING_VAULT_KEYRING: ("optional", "Absolute vault keyring path, instead of a bare master key."),
     HATCHLING_VAULT_KEK_FILE: ("optional", "Absolute file wrapping-key path for the keyring's file tier."),
     HATCHLING_REQUIRE_HARDWARE_KEY: ("optional; default false", "Require the keyring's hardware-key tier."),

@@ -967,7 +967,7 @@ impl Config {
                 ),
             });
         }
-        let vault_grants = parse_grants(get(env::HATCHLING_VAULT_GRANTS.name))?;
+        refuse_retired_vault_grants(&get)?;
         // The master-key file defaults to a dedicated 0700 directory
         // sibling to the vault root (see
         // [`VaultConfig::default_key_file`]): never *inside* the vault
@@ -995,20 +995,18 @@ impl Config {
         let egress_allowlist = get(env::HATCHLING_EGRESS_ALLOWLIST.name).unwrap_or_default();
         let egress_grants = parse_egress_grants(get(env::HATCHLING_EGRESS_GRANTS.name))?;
         // The broker reads each egress destination's credential from the
-        // vault: no grant may name one, and no two may share one.
-        refuse_egress_secret_conflicts(&vault_grants, &egress_grants, &egress_allowlist)?;
+        // vault, and no two may share one.
+        refuse_shared_egress_secrets(&egress_grants, &egress_allowlist)?;
         // Channels: comma-separated ids. The local channel is always
         // available; an empty list means only local. Unknown ids fail
         // at registry construction, not here — the error needs the
         // registry's knowledge of what exists.
         let channels = parse_channels(get(env::HATCHLING_CHANNELS.name))?;
         // Channel accounts: `channel:label=secret-name`, comma-separated.
-        // Checked against the channel list and the vault grants here, so
-        // a secret a cell could reach fails the broker at startup.
+        // Checked against the channel list here, at startup.
         let channel_accounts = parse_channel_accounts(
             get(env::HATCHLING_CHANNEL_ACCOUNTS.name).as_deref(),
             &channels,
-            &vault_grants,
         )?;
         // Channel ingress: an absolute socket path, outside the directory
         // the cell mounts, for the local channel.
@@ -1050,7 +1048,7 @@ impl Config {
             vault: VaultConfig {
                 root: vault_dir,
                 key_file,
-                grants: vault_grants,
+                grants: Vec::new(),
             },
             egress: EgressConfig {
                 allowlist: EgressAllowlist::new(egress_allowlist),
@@ -1699,14 +1697,11 @@ const MAX_ACCOUNT_LABEL: usize = 32;
 /// Parses the channel accounts: comma-separated `channel:label=secret`.
 ///
 /// Fail-closed: the channel must be configured, the label must be
-/// 1–[`MAX_ACCOUNT_LABEL`] of `a-z0-9-`, a (channel, label) pair may
-/// appear once, and the secret must be named by no vault grant — a
-/// granted name would let the cell store over or remove the credential
-/// the broker holds in custody.
+/// 1–[`MAX_ACCOUNT_LABEL`] of `a-z0-9-`, and a (channel, label) pair may
+/// appear once.
 fn parse_channel_accounts(
     raw: Option<&str>,
     channels: &[String],
-    vault_grants: &[VaultGrant],
 ) -> Result<Vec<ChannelAccountSpec>, Error> {
     let mut accounts: Vec<ChannelAccountSpec> = Vec::new();
     for entry in raw.into_iter().flat_map(|raw| raw.split(',')) {
@@ -1739,11 +1734,6 @@ fn parse_channel_accounts(
             .trim()
             .parse()
             .map_err(|_| invalid("the secret is not a valid secret name"))?;
-        if vault_grants.iter().any(|grant| grant.name == secret) {
-            return Err(invalid(
-                "a vault grant names the secret, so the cell could reach it",
-            ));
-        }
         if accounts
             .iter()
             .any(|account| account.channel == channel && account.label == label)
@@ -1777,6 +1767,41 @@ fn refuse_retired_grants(raw: Option<String>) -> Result<(), Error> {
         });
     }
     Ok(())
+}
+
+/// Vault grants are retired: no cell asks for a secret to be stored,
+/// removed or read (#1282). The setting that gave them, and a `vault:`
+/// label among the API's grants, are refused by name rather than ignored,
+/// saying what to do instead.
+///
+/// # Errors
+///
+/// Returns [`Error::InvalidConfig`] when either gives one.
+fn refuse_retired_vault_grants(get: &impl Fn(&str) -> Option<String>) -> Result<(), Error> {
+    if get(env::HATCHLING_VAULT_GRANTS.name).is_some_and(|raw| !raw.trim().is_empty()) {
+        return Err(Error::InvalidConfig {
+            key: "HATCHLING_VAULT_GRANTS",
+            reason: String::from(
+                "retired: an agent can't store, remove or read a secret; unset this. Keep a key \
+                 yourself with `hatchling-broker secret add`. One an agent uses goes through \
+                 HATCHLING_EGRESS_GRANTS, where it's added on the way out and the agent never \
+                 holds it",
+            ),
+        });
+    }
+    let api = get(env::HATCHLING_API_GRANTS.name).unwrap_or_default();
+    let label = api
+        .split(',')
+        .map(str::trim)
+        .find(|label| label.starts_with("vault:"));
+    label.map_or(Ok(()), |label| {
+        Err(Error::InvalidConfig {
+            key: "HATCHLING_API_GRANTS",
+            reason: format!(
+                "{label:?} is retired with HATCHLING_VAULT_GRANTS: remove it from here"
+            ),
+        })
+    })
 }
 
 /// Parses skill configuration from environment.
@@ -1852,45 +1877,6 @@ fn parse_skills(
         trust_roots_file,
         enablements,
     })
-}
-
-/// Parses the grant list: `action:name` entries separated by commas.
-///
-/// Missing or blank means no grants — deny-by-default. A malformed entry
-/// fails closed: a typo'd grant must never silently become a missing
-/// grant, in either direction. No grant may name a real CLI harness's
-/// vendor key.
-fn parse_grants(raw: Option<String>) -> Result<Vec<VaultGrant>, Error> {
-    let Some(raw) = raw else {
-        return Ok(Vec::new());
-    };
-    if raw.trim().is_empty() {
-        return Ok(Vec::new());
-    }
-    raw.split(',')
-        .map(|entry| {
-            let entry = entry.trim();
-            let invalid = |reason: String| Error::InvalidConfig {
-                key: "HATCHLING_VAULT_GRANTS",
-                reason: format!("grant {entry:?}: {reason}"),
-            };
-            let (action, name) = entry
-                .split_once(':')
-                .ok_or_else(|| invalid(String::from("expected 'action:name'")))?;
-            // `?` maps core parse failures onto `InvalidConfig` for this
-            // key via the `From` impl: grant parsing is the only place
-            // these variants can arise in the broker.
-            let action: VaultAction = action.trim().parse()?;
-            if action == VaultAction::Fetch {
-                return Err(invalid(String::from(
-                    "a cell can no longer read a secret. Remove this grant: a key an agent uses goes through HATCHLING_EGRESS_GRANTS, where the broker adds it on the way out and the agent never holds it",
-                )));
-            }
-            let name: SecretName = name.trim().parse()?;
-            Ok(VaultGrant { action, name })
-        })
-        .collect::<Result<_, _>>()
-        .and_then(refuse_harness_secret_grants)
 }
 
 /// The default connection cap.
@@ -2029,57 +2015,6 @@ fn parse_socket_mode(raw: &str) -> Result<u32, Error> {
     Ok(mode)
 }
 
-/// Refuses any vault grant that names a broker-held egress credential
-/// .
-///
-/// The broker reads an egress destination's credential from the vault
-/// secret [`destination_to_secret_name`](crate::serve::destination_to_secret_name)
-/// gives for it. A vault grant naming that secret would let the cell
-/// store over it (replacement) or remove it (destruction) through the
-/// vault ops, so any grant action on it fails startup — as refuses it for channel accounts.
-///
-/// Protected are the secrets of every destination the operator named:
-/// each egress grant and each allowlist entry. The broker only reads a
-/// credential for a destination on both, so this is a superset of what
-/// it can read. The names come from the broker's own lookup mapping,
-/// never a copy of it: that mapping is lossy (`api.example:443` and
-/// `api-example:443` share `egress-api-example-443`), and the check
-/// must protect exactly the names the lookup reads.
-fn refuse_egress_secret_grants(
-    vault_grants: &[VaultGrant],
-    egress_grants: &[String],
-    allowlist_raw: &str,
-) -> Result<(), Error> {
-    for destination in configured_destinations(egress_grants, allowlist_raw) {
-        let secret = crate::serve::destination_to_secret_name(destination);
-        if let Some(grant) = vault_grants
-            .iter()
-            .find(|grant| grant.name.as_str() == secret)
-        {
-            return Err(Error::InvalidConfig {
-                key: "HATCHLING_VAULT_GRANTS",
-                reason: format!(
-                    "grant {}:{} names the credential the broker holds for egress destination {destination:?}",
-                    grant.action,
-                    grant.name.as_str()
-                ),
-            });
-        }
-    }
-    Ok(())
-}
-
-/// The checks on the vault secrets that hold egress credentials: no vault
-/// grant may name one, and no two destinations may share one.
-fn refuse_egress_secret_conflicts(
-    vault_grants: &[VaultGrant],
-    egress_grants: &[String],
-    allowlist_raw: &str,
-) -> Result<(), Error> {
-    refuse_egress_secret_grants(vault_grants, egress_grants, allowlist_raw)?;
-    refuse_shared_egress_secrets(egress_grants, allowlist_raw)
-}
-
 /// Every egress destination the operator named: each egress grant, and
 /// each allowlist entry without its `public:`, `local:`,
 /// `local-keyless:` or `internal:` prefix. The credential lookup maps the bare
@@ -2141,55 +2076,6 @@ fn refuse_shared_egress_secrets(
         }
     }
     Ok(())
-}
-
-/// Refuses a vault grant naming a harness's vendor key: the
-/// broker reads it for the harness's relay, and a grant would hand it to
-/// the agent's cell, defeating the surrogate. Other grants pass through.
-fn refuse_harness_secret_grants(vault_grants: Vec<VaultGrant>) -> Result<Vec<VaultGrant>, Error> {
-    for kind in crate::harness::HarnessKind::ALL {
-        if let Some(grant) = vault_grants
-            .iter()
-            .find(|grant| grant.name.as_str() == kind.secret_name())
-        {
-            return Err(Error::InvalidConfig {
-                key: "HATCHLING_VAULT_GRANTS",
-                reason: format!(
-                    "grant {}:{} names the vendor key the broker holds for the {} harness",
-                    grant.action,
-                    grant.name.as_str(),
-                    kind.name()
-                ),
-            });
-        }
-    }
-    if let Some(grant) = vault_grants
-        .iter()
-        .find(|grant| grant.name.as_str() == crate::web_ops::SEARCH_KEY)
-    {
-        return Err(Error::InvalidConfig {
-            key: "HATCHLING_VAULT_GRANTS",
-            reason: format!(
-                "grant {}:{} names the search provider's key, which only the egress authority reads",
-                grant.action,
-                grant.name.as_str()
-            ),
-        });
-    }
-    if let Some(grant) = vault_grants
-        .iter()
-        .find(|grant| grant.name.as_str() == crate::keeper::RELEASED_RECORD)
-    {
-        return Err(Error::InvalidConfig {
-            key: "HATCHLING_VAULT_GRANTS",
-            reason: format!(
-                "grant {}:{} names the vault keeper's record of what it has released",
-                grant.action,
-                grant.name.as_str()
-            ),
-        });
-    }
-    Ok(vault_grants)
 }
 
 /// Parses the egress destination grants: comma-separated `host:port`.
@@ -2680,10 +2566,6 @@ mod tests {
             ("HATCHLING_BROKER_SOCKET", "/tmp/hatchling-test/broker.sock"),
             ("HATCHLING_AGENT_UID", "1000"),
             ("HATCHLING_VAULT_DIR", "/tmp/hatchling-test/vault"),
-            (
-                "HATCHLING_VAULT_GRANTS",
-                "store:app-token,store:notes,remove:old-key",
-            ),
         ])
     }
 
@@ -3273,21 +3155,16 @@ mod tests {
         );
     }
 
-    fn accounts(
-        raw: &str,
-        channels: &[&str],
-        grants: &str,
-    ) -> Result<Vec<ChannelAccountSpec>, Error> {
+    fn accounts(raw: &str, channels: &[&str]) -> Result<Vec<ChannelAccountSpec>, Error> {
         let channels: Vec<String> = channels.iter().map(|c| (*c).to_owned()).collect();
-        let grants = parse_grants(Some(grants.to_owned())).unwrap();
-        parse_channel_accounts(Some(raw), &channels, &grants)
+        parse_channel_accounts(Some(raw), &channels)
     }
 
     /// The accounts-config refusal's reason, or `None` for anything
     /// else — including a parse that wrongly succeeded, whose `Debug`
     /// would otherwise contain words like `label` and `secret`.
-    fn account_error(raw: &str, channels: &[&str], grants: &str) -> Option<String> {
-        match accounts(raw, channels, grants) {
+    fn account_error(raw: &str, channels: &[&str]) -> Option<String> {
+        match accounts(raw, channels) {
             Err(Error::InvalidConfig {
                 key: "HATCHLING_CHANNEL_ACCOUNTS",
                 reason,
@@ -3305,7 +3182,6 @@ mod tests {
         let parsed = accounts(
             " mail:work=mail-work , mail:personal-2=mail-home,,chat:bot=chat-bot ",
             &["local", "mail", "chat"],
-            "store:app-token",
         )
         .unwrap();
         let triples: Vec<(&str, &str, &str)> = parsed
@@ -3321,49 +3197,17 @@ mod tests {
             ]
         );
         assert!(
-            parse_channel_accounts(None, &[], &[]).unwrap().is_empty(),
+            parse_channel_accounts(None, &[]).unwrap().is_empty(),
             "no key means no accounts"
         );
-        assert!(accounts("  ", &["mail"], "").unwrap().is_empty());
+        assert!(accounts("  ", &["mail"]).unwrap().is_empty());
         let label = "a".repeat(MAX_ACCOUNT_LABEL);
         assert_eq!(
-            accounts(&format!("mail:{label}=s"), &["mail"], "")
+            accounts(&format!("mail:{label}=s"), &["mail"])
                 .unwrap()
                 .len(),
             1,
             "a label at the bound is accepted"
-        );
-    }
-
-    #[test]
-    fn a_channel_account_secret_no_grant_may_name() {
-        // Every grant action on the custody secret fails startup: store
-        // and remove would let the cell replace or destroy it.
-        for grant in ["store:mail-work", "remove:mail-work"] {
-            let reason = account_error("mail:work=mail-work", &["mail"], grant);
-            assert!(
-                refused_for(reason.as_deref(), "vault grant"),
-                "{grant}: {reason:?}"
-            );
-        }
-        // Parsing refuses a fetch grant first; one that got past it is
-        // refused here too.
-        let fetch = VaultGrant {
-            action: VaultAction::Fetch,
-            name: "mail-work".parse().unwrap(),
-        };
-        let refused = parse_channel_accounts(
-            Some("mail:work=mail-work"),
-            &[String::from("mail")],
-            &[fetch],
-        );
-        assert!(
-            matches!(
-                &refused,
-                Err(Error::InvalidConfig { key: "HATCHLING_CHANNEL_ACCOUNTS", reason })
-                    if reason.contains("vault grant")
-            ),
-            "a vault grant on a channel's secret must be refused"
         );
     }
 
@@ -3380,16 +3224,16 @@ mod tests {
             ("mail:work=../etc", "secret name"),
             ("mail:work=s,mail:work=t", "twice"),
         ] {
-            let reason = account_error(raw, &["mail"], "");
+            let reason = account_error(raw, &["mail"]);
             assert!(refused_for(reason.as_deref(), why), "{raw}: {reason:?}");
         }
         let too_long = format!("mail:{}=s", "a".repeat(MAX_ACCOUNT_LABEL + 1));
-        let reason = account_error(&too_long, &["mail"], "");
+        let reason = account_error(&too_long, &["mail"]);
         assert!(refused_for(reason.as_deref(), "label"), "{reason:?}");
         assert_eq!(MAX_ACCOUNT_LABEL, 32);
         // One label on two channels is two accounts.
         assert_eq!(
-            accounts("mail:work=s,chat:work=t", &["mail", "chat"], "")
+            accounts("mail:work=s,chat:work=t", &["mail", "chat"])
                 .unwrap()
                 .len(),
             2
@@ -3403,121 +3247,61 @@ mod tests {
         vars.insert("HATCHLING_CHANNEL_ACCOUNTS", "mail:work=mail-work");
         let config = Config::parse(lookup(&vars)).unwrap();
         assert_eq!(config.channel_accounts.len(), 1);
-        vars.insert("HATCHLING_VAULT_GRANTS", "store:mail-work");
-        let err = Config::parse(lookup(&vars)).unwrap_err();
-        assert!(
-            matches!(
-                err,
-                Error::InvalidConfig {
-                    key: "HATCHLING_CHANNEL_ACCOUNTS",
-                    ..
-                }
-            ),
-            "{err:?}"
-        );
     }
 
-    /// The vault-grants refusal for `vault_grants` against the egress
-    /// grants and allowlist, or `None` if parsing did not refuse with
-    /// `HATCHLING_VAULT_GRANTS`.
-    fn egress_overlap(vault_grants: &str, egress_grants: &str, allowlist: &str) -> Option<String> {
-        let mut vars = valid_vars();
-        vars.insert("HATCHLING_VAULT_GRANTS", vault_grants);
-        vars.insert("HATCHLING_EGRESS_GRANTS", egress_grants);
-        vars.insert("HATCHLING_EGRESS_ALLOWLIST", allowlist);
-        match Config::parse(lookup(&vars)) {
-            Err(Error::InvalidConfig {
-                key: "HATCHLING_VAULT_GRANTS",
-                reason,
-            }) => Some(reason),
-            Ok(_) | Err(_) => None,
+    /// No cell asks for a secret to be stored, removed or read (#1282): a
+    /// vault grant stops the start, whatever it says, and so does the label
+    /// an API caller was given one by. Each refusal names its own setting
+    /// and says what to do. One left blank gives nothing, and isn't refused.
+    #[test]
+    fn a_vault_grant_left_in_the_settings_stops_the_start_saying_what_to_do() {
+        let refused = |key: &'static str, raw: &'static str| {
+            let mut vars = valid_vars();
+            vars.insert(key, raw);
+            match Config::parse(lookup(&vars)) {
+                Err(Error::InvalidConfig { key, reason }) => Some((key, reason)),
+                Ok(_) | Err(_) => None,
+            }
+        };
+        // Each case is named in words: a setting's value, or the reason
+        // quoting it, is never printed.
+        for (case, raw) in [
+            ("a store", "store:app-token"),
+            ("a remove", "remove:x"),
+            ("a fetch", "fetch:x"),
+            ("nonsense", "nonsense"),
+            ("commas alone", " , "),
+        ] {
+            let (key, reason) = refused("HATCHLING_VAULT_GRANTS", raw).unwrap();
+            assert_eq!(key, "HATCHLING_VAULT_GRANTS", "{case}");
+            for said in ["unset this", "secret add", "HATCHLING_EGRESS_GRANTS"] {
+                assert!(reason.contains(said), "{case}: it doesn't say {said:?}");
+            }
         }
-    }
-
-    fn refuses(reason: Option<&str>, grant: &str) -> bool {
-        reason.is_some_and(|reason| {
-            reason.contains(&format!("grant {grant} names the credential"))
-                && reason.contains("\"api.example.com:443\"")
-        })
-    }
-
-    #[test]
-    fn a_fetch_grant_on_an_egress_credential_is_refused() {
-        // Parsing refuses a fetch grant first; one that got past it still
-        // can't name a credential the broker holds.
-        let grant = VaultGrant {
-            action: VaultAction::Fetch,
-            name: "egress-api-example-com-443".parse().unwrap(),
-        };
-        let refused = refuse_egress_secret_grants(
-            &[grant],
-            &[String::from("api.example.com:443")],
-            "api.example.com:443",
-        );
-        let reason = match refused {
-            Err(Error::InvalidConfig {
-                key: "HATCHLING_VAULT_GRANTS",
-                reason,
-            }) => Some(reason),
-            Ok(()) | Err(_) => None,
-        };
-        assert!(
-            refuses(reason.as_deref(), "fetch:egress-api-example-com-443"),
-            "{reason:?}"
-        );
-    }
-
-    #[test]
-    fn a_store_grant_on_an_egress_credential_is_refused() {
-        // Store would let the cell replace the credential.
-        let reason = egress_overlap(
-            "store:egress-api-example-com-443",
-            "api.example.com:443",
-            "api.example.com:443",
-        );
-        assert!(
-            refuses(reason.as_deref(), "store:egress-api-example-com-443"),
-            "{reason:?}"
-        );
-    }
-
-    #[test]
-    fn a_remove_grant_on_an_egress_credential_is_refused() {
-        // Remove would let the cell destroy the credential.
-        let reason = egress_overlap(
-            "remove:egress-api-example-com-443",
-            "api.example.com:443",
-            "api.example.com:443",
-        );
-        assert!(
-            refuses(reason.as_deref(), "remove:egress-api-example-com-443"),
-            "{reason:?}"
-        );
-    }
-
-    #[test]
-    fn a_prefixed_allowlist_entry_protects_the_name_the_lookup_reads() {
-        // `local:localhost:11434` is looked up as `egress-localhost-11434`;
-        // mapping it with its prefix would protect a name nothing reads.
-        assert!(
-            egress_overlap("store:egress-localhost-11434", "", "local:localhost:11434").is_some()
-        );
-        assert!(
-            egress_overlap(
-                "store:egress-api-example-com-443",
-                "",
-                "public:api.example.com:443"
-            )
-            .is_some()
-        );
-        assert!(
-            egress_overlap(
-                "store:egress-localhost-11434",
-                "",
-                "local-keyless:localhost:11434"
-            )
-            .is_some()
-        );
+        for (case, raw) in [
+            ("a vault label", "vault:store:x"),
+            ("one after another", "memory:user:recall, vault:remove:x"),
+        ] {
+            let (key, reason) = refused("HATCHLING_API_GRANTS", raw).unwrap();
+            assert_eq!(key, "HATCHLING_API_GRANTS", "{case}");
+            assert!(reason.contains("retired"), "{case}: not called retired");
+            assert!(
+                reason.contains("remove it from here"),
+                "{case}: not told to remove it"
+            );
+        }
+        for (case, key, raw) in [
+            ("vault grants empty", "HATCHLING_VAULT_GRANTS", ""),
+            ("vault grants blank", "HATCHLING_VAULT_GRANTS", "  "),
+            ("API grants empty", "HATCHLING_API_GRANTS", ""),
+            (
+                "a host named vault",
+                "HATCHLING_API_GRANTS",
+                "egress:vault:443",
+            ),
+        ] {
+            assert_eq!(refused(key, raw), None, "{case}");
+        }
     }
 
     /// The reason a config is refused for its egress destinations, if it is.
@@ -3631,80 +3415,6 @@ mod tests {
             ),
             "{refused:?}"
         );
-    }
-
-    #[test]
-    fn refuse_egress_secret_conflicts_runs_both_checks() {
-        let store = |name: &str| VaultGrant {
-            action: VaultAction::Store,
-            name: name.parse().unwrap(),
-        };
-        assert!(refuse_egress_secret_conflicts(&[], &[], "a.example:443").is_ok());
-        assert!(
-            refuse_egress_secret_conflicts(&[store("egress-a-example-443")], &[], "a.example:443")
-                .is_err()
-        );
-        assert!(refuse_egress_secret_conflicts(&[], &[], "a.example:443, a-example:443").is_err());
-    }
-
-    #[test]
-    fn every_configured_destination_is_protected_by_the_lookup_mapping() {
-        let refused = |vault: &str, grants: &str, allowlist: &str| {
-            egress_overlap(vault, grants, allowlist).is_some()
-        };
-        // A destination named only as an egress grant, or only on the
-        // allowlist, is protected either way.
-        assert!(refused(
-            "store:egress-api-example-com-443",
-            "api.example.com:443",
-            ""
-        ));
-        assert!(refused(
-            "store:egress-api-example-com-443",
-            "",
-            "other.example.com:80, api.example.com:443"
-        ));
-        // Later entries are checked too, not only the first.
-        assert!(refused(
-            "store:app-token,remove:egress-b-example-com-80",
-            "a.example.com:443,b.example.com:80",
-            ""
-        ));
-        // The mapping is the broker's own, lossy one: a grant on the
-        // shared name is refused for either destination that maps to it.
-        assert_eq!(
-            crate::serve::destination_to_secret_name("api-example:443"),
-            crate::serve::destination_to_secret_name("api.example:443")
-        );
-        assert!(refused(
-            "store:egress-api-example-443",
-            "api-example:443",
-            ""
-        ));
-        assert!(refused(
-            "store:egress-api-example-443",
-            "api.example:443",
-            ""
-        ));
-    }
-
-    #[test]
-    fn an_egress_destination_without_an_overlapping_grant_still_configures() {
-        // The legitimate path: vault grants on other names, egress
-        // granted and allowlisted — parsing succeeds and keeps both.
-        let mut vars = valid_vars();
-        vars.insert(
-            "HATCHLING_VAULT_GRANTS",
-            "store:app-token,store:egress-note,store:egress-other-example-com-443",
-        );
-        vars.insert("HATCHLING_EGRESS_GRANTS", "api.example.com:443");
-        vars.insert("HATCHLING_EGRESS_ALLOWLIST", "api.example.com:443");
-        let config = Config::parse(lookup(&vars)).unwrap();
-        assert_eq!(config.egress.grants, ["api.example.com:443"]);
-        assert_eq!(config.egress.allowlist.raw(), "api.example.com:443");
-        assert_eq!(config.vault.grants.len(), 3);
-        // No egress configured at all: every vault grant stands.
-        assert!(refuse_egress_secret_grants(&config.vault.grants, &[], "").is_ok());
     }
 
     fn ingress(raw: &str, channels: &[&str]) -> Result<Option<SocketPath>, Error> {
@@ -3831,7 +3541,6 @@ mod tests {
             config.vault.key_file,
             Path::new("/tmp/hatchling-test/vault.key/key")
         );
-        assert_eq!(config.vault.grants.len(), 3);
     }
 
     #[test]
@@ -4298,123 +4007,6 @@ mod tests {
         vars.insert("HATCHLING_VAULT_DIR", "relative/vault");
         let err = Config::parse(lookup(&vars)).unwrap_err();
         assert!(matches!(err, Error::InvalidConfig { key, .. } if key == "HATCHLING_VAULT_DIR"),);
-    }
-
-    #[test]
-    fn missing_grants_mean_deny_everything() {
-        // Deny-by-default: no grant config is not an error, it is an
-        // empty grant set. Every vault op will be denied.
-        let mut vars = valid_vars();
-        vars.remove("HATCHLING_VAULT_GRANTS");
-        let config = Config::parse(lookup(&vars)).unwrap();
-        assert!(config.vault.grants.is_empty());
-    }
-
-    #[test]
-    fn no_vault_grant_may_name_a_harness_vendor_key() {
-        let grant = |action, name: &str| VaultGrant {
-            action,
-            name: name.parse().unwrap(),
-        };
-        assert_eq!(refuse_harness_secret_grants(Vec::new()).unwrap(), []);
-        let others = vec![grant(VaultAction::Store, "harness-claude")];
-        assert_eq!(
-            refuse_harness_secret_grants(others.clone()).unwrap(),
-            others
-        );
-        for (action, name, harness) in [
-            (VaultAction::Store, "harness-claude-code", "claude-code"),
-            (VaultAction::Remove, "harness-codex-cli", "codex-cli"),
-        ] {
-            let refused = refuse_harness_secret_grants(vec![
-                grant(VaultAction::Store, "app-token"),
-                grant(action, name),
-            ]);
-            assert!(
-                matches!(
-                    &refused,
-                    Err(Error::InvalidConfig { key: "HATCHLING_VAULT_GRANTS", reason })
-                        if *reason == format!(
-                            "grant {action}:{name} names the vendor key the broker holds \
-                             for the {harness} harness"
-                        )
-                ),
-                "{refused:?}"
-            );
-        }
-        let record = refuse_harness_secret_grants(vec![grant(
-            VaultAction::Store,
-            crate::keeper::RELEASED_RECORD,
-        )]);
-        assert!(matches!(
-            &record,
-            Err(Error::InvalidConfig { key: "HATCHLING_VAULT_GRANTS", reason })
-                if reason.contains("record of what it has released")
-        ));
-    }
-
-    #[test]
-    fn grants_parse_action_and_name_exactly() {
-        // Grants are exact (action, name) pairs: no wildcards, no
-        // prefixes. A store grant says nothing about remove.
-        let vars = valid_vars();
-        let config = Config::parse(lookup(&vars)).unwrap();
-        let grants = &config.vault.grants;
-        assert!(grants.contains(&VaultGrant {
-            action: VaultAction::Store,
-            name: "app-token".parse().unwrap(),
-        }));
-        assert!(grants.contains(&VaultGrant {
-            action: VaultAction::Remove,
-            name: "old-key".parse().unwrap(),
-        }));
-        assert!(!grants.contains(&VaultGrant {
-            action: VaultAction::Remove,
-            name: "app-token".parse().unwrap(),
-        }));
-    }
-
-    /// No cell reads a secret, so a fetch grant stops startup, wherever it
-    /// stands in the list, and the refusal says where a key goes instead.
-    #[test]
-    fn a_fetch_grant_stops_startup_and_points_to_the_egress_grants() {
-        for raw in ["fetch:x", "store:app-token,fetch:x"] {
-            let mut vars = valid_vars();
-            vars.insert("HATCHLING_VAULT_GRANTS", raw);
-            let refused = Config::parse(lookup(&vars)).map(|config| config.vault.grants);
-            assert!(
-                matches!(
-                    &refused,
-                    Err(Error::InvalidConfig { key: "HATCHLING_VAULT_GRANTS", reason })
-                        if reason.contains("a cell can no longer read a secret")
-                            && reason.contains("HATCHLING_EGRESS_GRANTS")
-                ),
-                "{raw}: {refused:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn malformed_grants_fail_closed() {
-        // A typo'd grant must fail startup, never silently become a
-        // missing (or extra) grant.
-        for raw in [
-            "store",            // no colon
-            "list:app-token",   // unknown action
-            "store:../escape",  // invalid name
-            "store:",           // empty name
-            ":app-token",       // empty action
-            "store:app-token,", // trailing comma
-            "store:app:token",  // name with colon
-        ] {
-            let mut vars = valid_vars();
-            vars.insert("HATCHLING_VAULT_GRANTS", raw);
-            let err = Config::parse(lookup(&vars)).unwrap_err();
-            assert!(
-                matches!(err, Error::InvalidConfig { key, .. } if key == "HATCHLING_VAULT_GRANTS"),
-                "grant {raw:?} should be rejected"
-            );
-        }
     }
 
     /// `parse_egress_grants` returns the parsed destinations verbatim.
@@ -4979,16 +4571,6 @@ mod web_config_tests {
                 key: "HATCHLING_SEARCH_LOG",
                 ..
             })
-        ));
-        let grant = super::VaultGrant {
-            action: hatchling_core::VaultAction::Store,
-            name: crate::web_ops::SEARCH_KEY.parse().unwrap(),
-        };
-        let refused = super::refuse_harness_secret_grants(vec![grant]);
-        assert!(matches!(
-            &refused,
-            Err(Error::InvalidConfig { key: "HATCHLING_VAULT_GRANTS", reason })
-                if reason.contains("search provider's key")
         ));
     }
 
