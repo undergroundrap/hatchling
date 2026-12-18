@@ -160,6 +160,8 @@ class Api:
         self.others = set()
         # Model calls answered, by the host each reply names (`hosts`).
         self.served = collections.Counter()
+        # What the replies of each run traced said they counted (`trace`).
+        self.counted = {}
         self.welcome = None
         # What the stream replayed as it connected: what the app would show.
         self.shown = []
@@ -412,7 +414,11 @@ class Api:
         return outcome["runs"]
 
     def trace(self, run):
-        """Each model call of `run`: its place, status, its reply body, and
+        """What the replies of `run` said they counted is kept in `counted`:
+        how many were the capability probe's, how many of the others said
+        their tokens, and whether any said what came from a cache.
+
+        Each model call of `run`: its place, status, its reply body, and
         the request bodies of its first call (the tools offered) and last
         (the whole exchange), as the broker forwarded them; None where not
         kept or not read."""
@@ -427,6 +433,7 @@ class Api:
         # The requests read: the first calls up to the first that isn't the
         # capability probe (which offers only the probe's tool), and the last.
         probing = True
+        counted = self.counted[run] = {"probes": 0, "replies": 0, "cached": False}
         for index, call in enumerate(calls):
             kept = call.get("kept", True)
             call["reply"] = self._call_body(run, call["position"], "reply") if kept else None
@@ -435,6 +442,10 @@ class Api:
             call["request_read"] = wanted
             call["probe"] = probing and is_probe(call["request"])
             probing = call["probe"]
+            said, cached = wire.says(call["reply"])
+            counted["probes"] += call["probe"]
+            counted["replies"] += said and not call["probe"]
+            counted["cached"] |= cached and not call["probe"]
             # One whose bodies weren't kept was still answered, by a host
             # not said.
             if not call["probe"] and 200 <= (call.get("status") or 0) < 300:

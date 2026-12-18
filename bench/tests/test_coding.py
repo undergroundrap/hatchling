@@ -710,27 +710,32 @@ class Played(unittest.TestCase):
         phases = [{"seconds": seconds, "summary": {"model_calls": calls, "output_tokens": 10 * calls},
                    "tokens": {"input": 100 * calls, "output": 10 * calls}, "calls": [{}] * calls}
                   for seconds, calls in ((5.0, 2), (40.0, 7), (3.0, 1), (2.0, 1))]
-        outcome = {}
-        coding.measure_task(fixture, outcome, phases)
+        outcome, phases[coding.TASK]["run"] = {}, "chat@2"
+        counted = {"chat@1": {"probes": 0, "replies": 0, "cached": False},
+                   "chat@2": {"probes": 0, "replies": 7, "cached": True}}
+        coding.measure_task(fixture, outcome, phases, counted)
         self.assertEqual(outcome["task"], {"seconds": 40.0, "model_calls": 7, "output_tokens": 70,
                                            "tokens": {"input": 700, "cached": 0, "output": 70},
                                            "tool_calls": 7})
         # A trace that wasn't all kept says nothing of what was in it.
-        coding.measure_task(fixture, outcome, [dict(phase, kept=False) for phase in phases])
+        coding.measure_task(fixture, outcome, [dict(phase, kept=False) for phase in phases], counted)
         self.assertEqual(outcome["task"], {"seconds": 40.0, "model_calls": 7, "output_tokens": 70, "tool_calls": None,
                                            "tokens": {"input": None, "cached": None, "output": None}})
         # What it isn't known to have read and written isn't made up.
-        ran = {"seconds": 9.0, "summary": {"model_calls": 5, "output_tokens": 50}, "replies": 5, "kept": True,
+        ran = {"seconds": 9.0, "summary": {"model_calls": 5, "output_tokens": 50}, "kept": True,
                "tokens": {"input": 500, "cached": 400, "output": 50}, "calls": [{"name": "run"}] * 3}
         known, unknown = dict(ran["tokens"]), {"input": None, "cached": None, "output": None}
-        for why, changed, tokens, calls, used in (
-                ("all of it read", {}, known, 5, 3),
-                ("the check of the model is a call too", {"replies": 4}, known, 5, 3),
-                ("two replies weren't read", {"replies": 3}, unknown, 5, 3),
-                ("its replies said no usage", {"tokens": {"input": 0, "cached": 0, "output": 0}}, unknown, 5, 3),
-                ("a subagent did some", {"calls": [{"name": "run"}, {"name": "spawn_subagent"}]}, unknown, None, None)):
+        for why, changed, said, tokens, calls, used in (
+                ("every reply said", {}, (0, 5, True), known, 5, 3),
+                ("the check of the model is a call too", {}, (1, 4, True), known, 5, 3),
+                ("one reply didn't say", {}, (0, 4, True), unknown, 5, 3),
+                ("one didn't, after the check", {}, (1, 3, True), unknown, 5, 3),
+                ("none said what was cached", {}, (0, 5, False), dict(known, cached=None), 5, 3),
+                ("no call was counted", {"summary": None}, (0, 0, False), unknown, None, 3),
+                ("a subagent did some", {"calls": [{"name": "run"}, {"name": "spawn_subagent"}]}, (0, 5, True), unknown,
+                 None, None)):
             with self.subTest(why=why):
-                took = coding.measure({**ran, **changed})
+                took = coding.measure({**ran, **changed}, dict(zip(("probes", "replies", "cached"), said)))
                 self.assertEqual((took["tokens"], took["model_calls"], took["tool_calls"]), (tokens, calls, used))
         other = fx.select(ids=["memory.found_among_many"])[0]
         untouched = {}

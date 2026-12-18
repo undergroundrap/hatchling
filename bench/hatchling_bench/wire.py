@@ -303,6 +303,20 @@ def tokens(usage):
             "cached": read + detail("input_tokens_details"), "output": count(usage.get("output_tokens"))}
 
 
+def says(body):
+    """Whether a reply's body says what it read and wrote, and whether it
+    says how much of that came from the provider's cache: a stream cut off
+    before its end says the first of neither."""
+    usage = (parse_reply(body) or {}).get("usage")
+    if not isinstance(usage, dict) or not tokens(usage)["input"]:
+        return False, False
+    kinds = {event.get("type") for event in _events(body)}
+    if "message_start" in kinds and "message_stop" not in kinds:
+        return False, False
+    details = [usage.get(name) for name in ("prompt_tokens_details", "input_tokens_details")]
+    return True, "cache_read_input_tokens" in usage or any(isinstance(d, dict) and "cached_tokens" in d for d in details)
+
+
 # -- the stand-in's replies ------------------------------------------------
 
 

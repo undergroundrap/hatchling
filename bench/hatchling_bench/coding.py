@@ -179,30 +179,31 @@ def unpack_command(p, placed):
                           f"-C {shlex.quote(p.dir)}"]
 
 
-def measure(phase):
+def measure(phase, counted=None):
     """What one message's run took, as a run's totals count it; None for
     what isn't known: what's read from its trace when that wasn't all kept,
-    its tokens when its replies didn't say them or some weren't read, and
+    its tokens unless a reply said them for every call the run made, and
     all but its time when it handed work to a subagent, whose calls are
-    another run's."""
+    another run's. `counted` is what its replies said (`Api.counted`)."""
     summary, kept, calls = phase.get("summary") or {}, phase.get("kept", True), phase.get("calls") or []
-    tokens, replies = phase.get("tokens") or {}, phase.get("replies")
+    tokens, counted = phase.get("tokens") or {}, counted or {"probes": 0, "replies": 0, "cached": False}
     alone = not any(call.get("name") == "spawn_subagent" for call in calls)
-    # The capability probe is counted as a call and isn't one of the replies.
-    read = replies is None or (summary.get("model_calls") or 0) <= replies + 1
-    # Every reply read something.
-    counted = kept and alone and read and tokens.get("input")
+    # The broker counts the capability probe as a call, and a reply cut off.
+    said = 0 < (summary.get("model_calls") or 0) <= counted["replies"] + counted["probes"]
+    known = {kind: kept and alone and said for kind in ("input", "cached", "output")}
+    known["cached"] = known["cached"] and counted["cached"]
     return {"seconds": round(phase.get("seconds") or 0, 1), "model_calls": summary.get("model_calls") if alone else None,
             "output_tokens": summary.get("output_tokens") if alone else None,
-            "tokens": {kind: tokens.get(kind, 0) if counted else None for kind in ("input", "cached", "output")},
+            "tokens": {kind: tokens.get(kind, 0) if known[kind] else None for kind in known},
             "tool_calls": len(calls) if kept and alone else None}
 
 
-def measure_task(fixture, outcome, phases):
+def measure_task(fixture, outcome, phases, counted=None):
     """A Coding run's task measured alone, on its outcome (`task`), and
-    whether its project was seen deleted, when it was asked to (`cleared`)."""
+    whether its project was seen deleted, when it was asked to (`cleared`).
+    `counted` is what each run's replies said, by run (`Api.counted`)."""
     if fixture.suite == "coding" and len(phases) > TASK:
-        outcome["task"] = measure(phases[TASK])
+        outcome["task"] = measure(phases[TASK], (counted or {}).get(phases[TASK].get("run")))
         if "cleared" in phases[-1]:
             outcome["cleared"] = phases[-1]["cleared"]
 

@@ -353,11 +353,12 @@ class Spend(unittest.TestCase):
                                                         lambda: "a1b2c3", told.append)
                 self.assertEqual(len(entries[0]["outcomes"]), 2)
                 self.assertAlmostEqual(spent, 0.3 + (cost or 0))
-                self.assertEqual(stopped, f"Claude Code was turned away ({away}), so that run isn't counted")
+                self.assertEqual(stopped, f"Claude Code was turned away ({away}), so that run isn't counted" + (
+                    "" if cost else "; it didn't say what it cost, so more was spent than is counted"))
                 self.assertIn("not counted, turned away: You've hit your limit", told[-1])
 
     def test_a_job_has_as_long_and_as_many_turns_as_hatchlings(self):
-        for job, wait, allowed in (("coding.last_page", 900, 1800), ("coding.last_page", 2400, 2400),
+        for job, wait, allowed in (("coding.last_page", 900, 1800), ("coding.last_page", 2400, 1800),
                                    ("memory.found_among_many", 900, 900)):
             with self.subTest(job=job, wait=wait):
                 fixture = fx.select(ids=[job])[0]
@@ -372,9 +373,14 @@ class Spend(unittest.TestCase):
                 with mock.patch.object(rival.signed_in, "finished", ran):
                     rival.run_job(cc, fixture, "a1b2c3")
                 self.assertEqual(set(had), {allowed})
-        config = os.path.join(HERE, "..", "..", "crates", "hatchling-agent", "src", "config.rs")
-        with open(config, encoding="utf-8") as agent:
-            self.assertIn(f"pub const CHAT_MAX_STEPS: u32 = {rival.MAX_TURNS};", agent.read())
+        crates = os.path.join(HERE, "..", "..", "crates")
+        for path, kept in (
+                (("hatchling-agent", "src", "config.rs"), f"CHAT_MAX_STEPS: u32 = {rival.MAX_TURNS};"),
+                (("hatchling-broker", "src", "run_launcher.rs"),
+                 f"CHAT_RUN_TIMEOUT: Duration = Duration::from_secs({rival.LONGEST // 60} * 60);"),
+                (("hatchling-broker", "src", "run_launcher.rs"), "CHAT_RUN_TOKENS: u64 = 2_000_000;")):
+            with open(os.path.join(crates, *path), encoding="utf-8") as code:
+                self.assertIn(f"pub const {kept}", code.read())
 
     def test_a_cost_not_said_stops_them(self):
         entries, spent, stopped = self.played(None, 1.0)
@@ -413,6 +419,14 @@ class Effort(unittest.TestCase):
         said = rival.effort(doc, [{"hatchling": {"version": None}, "configuration": {"model": "m"}, "fixtures": []}])
         self.assertIn("| `coding.last_page` | Hatchling (m) | not run |  |", said)
 
+    def test_a_job_the_head_to_head_never_came_to_says_so(self):
+        ran = {"id": "coding.last_page", "outcomes": [self.run_of(5.0, 300)]}
+        doc = {"model": "m", "jobs": ["coding.last_page", "coding.adds_up"], "fixtures": [ran]}
+        mine = [{"hatchling": {"version": "0.13.0"}, "configuration": {"model": "m"},
+                 "fixtures": [ran, dict(ran, id="coding.adds_up")]}]
+        self.assertIn("| `coding.adds_up` | not run | 1/1 |", rival.table(doc, mine))
+        self.assertIn("| `coding.adds_up` | Claude Code (m) | not run |", rival.effort(doc, mine))
+
     def test_projects_left_behind_are_said(self):
         _, said = self.rows([self.run_of(5.0, 300)], [dict(self.run_of(7.0, 600), cleared=False)])
         self.assertIn("\nHatchling 0.13.0 (m): In 1 of 1 Coding runs no command was seen deleting the project", said)
@@ -436,7 +450,7 @@ class Effort(unittest.TestCase):
         import tempfile
         from contextlib import redirect_stdout
         from hatchling_bench import __main__ as bench
-        doc = {"kind": "head-to-head", "model": "m", "fingerprints": {},
+        doc = {"kind": "head-to-head", "model": "m", "fingerprints": {}, "stopped": "the spend limit was reached",
                "fixtures": [{"id": "coding.last_page", "outcomes": [self.run_of(5.0, 300)]}]}
         with tempfile.TemporaryDirectory() as scratch:
             path = os.path.join(scratch, "cc.json")
@@ -445,6 +459,7 @@ class Effort(unittest.TestCase):
             with redirect_stdout(io.StringIO()) as printed:
                 self.assertEqual(bench.main(["versus", path]), 0)
         self.assertIn("| `coding.last_page` | Claude Code (m) | 1 of 1 | 5 |", printed.getvalue())
+        self.assertIn("stopped early: the spend limit was reached", printed.getvalue())
 
     def test_nothing_measured_is_no_table(self):
         self.assertEqual(self.rows([{"pass": True, "broken": []}])[1], "")
@@ -486,6 +501,7 @@ class Command(unittest.TestCase):
             self.assertEqual((doc["kind"], doc["harness"], doc["cost_usd"], doc["stopped"], doc["paid_by"]),
                              ("head-to-head", "claude-code", 0.0, None, "key"))
             self.assertEqual(doc["rules"], sorted(rival.OUTCOME))
+            self.assertEqual(doc["jobs"], ["memory.after_restart"])
             with open(dumped, encoding="utf-8") as lines:
                 self.assertEqual(len(lines.readlines()), 2)
             self.assertEqual(doc["fingerprints"], {"memory": suites.fingerprint("memory")})
@@ -612,6 +628,7 @@ class Events(unittest.TestCase):
         ended = {"type": "result", "is_error": True, "result": "You've hit your limit", "total_cost_usd": 0}
         paid = dict(ended, total_cost_usd=0.2, modelUsage={"a": {"inputTokens": 3, "outputTokens": 5}})
         well = {"type": "result", "result": "x", "total_cost_usd": 0.2}
+        retry = {"type": "system", "subtype": "api_retry", "attempt": 1, "error_status": 529, "error": "overloaded"}
         for why, said, code, away, calls in (
                 ("its first call", [error, ended], 1, "rate_limit", None),
                 ("partway", [reply, error, paid], 1, "rate_limit", 1),
@@ -621,6 +638,8 @@ class Events(unittest.TestCase):
                 ("a reply after the error", [error, reply, well], 0, None, 1),
                 ("an error it went on from", [reply, error, well], 0, None, 1),
                 ("its own request was wrong", [reply, dict(paid, api_error_status=400)], 1, None, 1),
+                ("its connection was lost", [reply, dict(error, error="unknown"), paid], 1, "unknown", 1),
+                ("it asked again and was answered", [retry, reply, dict(paid, subtype="error_max_turns")], 1, None, 1),
                 ("out of turns", [reply, dict(paid, subtype="error_max_turns", result=None)], 1, None, 1)):
             with self.subTest(why=why):
                 cc = claude("right")
@@ -629,8 +648,14 @@ class Events(unittest.TestCase):
                 cc.run = lambda args: ("\n".join(map(json.dumps, said)).encode(), b"", code, False)
                 phase = cc.say("hello")
                 self.assertEqual((phase["away"], phase["model_calls"]), (away, calls))
-        # One past its wait had its chance.
-        cc.run = lambda args: (b"", b"", None, True)
+        # One past its wait had its chance, unless it ended waiting to ask.
+        for said, away in (([reply], None), ([reply, retry], "waiting for its provider, overloaded"),
+                           ([retry, reply], None)):
+            cc.run = lambda args: ("\n".join(map(json.dumps, said)).encode(), b"", None, True)
+            self.assertEqual(cc.say("hello")["away"], away)
+        # A later message may end on what the session had come to.
+        cc.session = "s1"
+        cc.run = lambda args: (json.dumps(dict(ended, result="Prompt is too long")).encode(), b"", 1, False)
         self.assertIsNone(cc.say("hello")["away"])
 
     def test_a_new_session_counts_from_nothing(self):

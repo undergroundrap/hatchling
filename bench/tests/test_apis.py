@@ -391,13 +391,55 @@ class Spend(unittest.TestCase):
                 (200, request, reply(provider="A")), (200, request, reply(provider="B")),
                 (200, request, reply(provider="A")), (200, request, reply()), (200, None, None), (None, request, None)]
         api = Api.__new__(Api)
-        api.served = collections.Counter()
+        api.served, api.counted = collections.Counter(), {}
         api.ask = lambda action: {"result": "trace", "calls": [
             {"position": n, "status": status, "kept": reply is not None} for n, (status, _, reply) in enumerate(kept)]}
         api._call_body = lambda run, position, side: kept[position][1 if side == "request" else 2]
         api.trace("run")
         self.assertEqual(api.hosts(), {"A": 2, "B": 1, "not said": 2})
         self.assertEqual(api.hosts(), {}, "each run's own")
+        self.assertEqual(api.counted, {"run": {"probes": 1, "replies": 0, "cached": False}})
+
+    def test_what_a_runs_replies_said_they_counted_is_kept(self):
+        from hatchling_bench.api import Api
+        request = json.dumps(twin.wire_request("chat", [{"role": "user", "content": "x"}], {})).encode()
+        probe, said = json.dumps({"tool_choice": "required"}).encode(), {"prompt_tokens": 9, "completion_tokens": 2}
+        cached = dict(said, prompt_tokens_details={"cached_tokens": 0})
+
+        def reply(usage):
+            return json.dumps({"choices": [{"message": {"content": "Hi."}}], "usage": usage}).encode()
+        for why, kept, counted in (
+                ("a probe's own don't count", [(probe, reply(cached)), (request, reply(said)), (request, reply(None))], (1, 1, False)),
+                ("one that says its cache", [(request, reply(said)), (request, reply(cached))], (0, 2, True)),
+                ("none kept", [(request, None)], (0, 0, False))):
+            with self.subTest(why=why):
+                api = Api.__new__(Api)
+                api.served, api.counted = collections.Counter(), {}
+                api.ask = lambda action: {"result": "trace", "calls": [
+                    {"position": n, "status": 200, "kept": body is not None} for n, (_, body) in enumerate(kept)]}
+                api._call_body = lambda run, position, side: kept[position][0 if side == "request" else 1]
+                api.trace("run")
+                self.assertEqual(tuple(api.counted["run"].values()), counted)
+
+    def test_a_reply_says_its_tokens_or_doesnt(self):
+        def stream(*events):
+            return "".join(f"data: {json.dumps(e)}\n\n" for e in events).encode()
+        piece, usage = {"choices": [{"delta": {"content": "Hi"}}]}, {"prompt_tokens": 9, "completion_tokens": 2}
+        start = {"type": "message_start", "message": {"usage": {"input_tokens": 9, "cache_read_input_tokens": 0,
+                                                                "output_tokens": 1}}}
+        for why, body, says in (
+                ("whole", stream(piece, dict(piece, usage=usage)), (True, False)),
+                ("cut off before its usage", stream(piece), (False, False)),
+                ("its cache too", stream(dict(piece, usage=dict(usage, prompt_tokens_details={"cached_tokens": 4}))), (True, True)),
+                ("details that don't say it", stream(dict(piece, usage=dict(usage, prompt_tokens_details={}))), (True, False)),
+                ("a message", stream(start, {"type": "message_stop"}), (True, True)),
+                ("a message cut off", stream(start), (False, False)),
+                ("a response", stream({"type": "response.completed", "response": {
+                    "output": [], "usage": {"input_tokens": 9, "input_tokens_details": {"cached_tokens": 0}}}}), (True, True)),
+                ("nothing read", stream(dict(piece, usage={"prompt_tokens": 0})), (False, False)),
+                ("no reply", None, (False, False)), ("not one", b"<html>", (False, False))):
+            with self.subTest(why=why):
+                self.assertEqual(wire.says(body), says)
 
     def test_the_table_names_the_hosts_when_any_is_said(self):
         doc = results.new({"model": "m", "provider_model_id": "m", "server": "openrouter", "endpoint": "openrouter",
