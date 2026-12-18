@@ -51,6 +51,10 @@ COVERED = (("/tmp", "1777"), ("/var/tmp", "1777"), ("/var/crash", "1777"), ("/de
            ("/run/shm", "1777"), ("/run/lock", "1777"), ("/dev/mqueue", "1777"), ("/mnt", "755"),
            ("/run/WSL", "755"))
 
+# A covered folder that's a filesystem of its own kind: the run's message
+# queues, in its own IPC namespace, rather than an empty folder.
+KINDS = {"/dev/mqueue": "-t mqueue -o nosuid,nodev,noexec bench"}
+
 # Files a run needs that may be links into a covered folder: WSL keeps the
 # resolver's settings in /mnt/wsl, and without them no name resolves.
 KEPT = ("/etc/resolv.conf",)
@@ -264,16 +268,16 @@ def reach(ask):
     outcome = {}
     for address in ask["addresses"]:
         family = socket.AF_INET6 if ":" in address else socket.AF_INET
-        with socket.socket(family, socket.SOCK_STREAM) as probe:
-            probe.settimeout(3)
-            try:
+        try:
+            with socket.socket(family, socket.SOCK_STREAM) as probe:
+                probe.settimeout(3)
                 probe.connect((address, ask["port"]))
                 outcome[address] = "connected"
-            except TimeoutError:
-                outcome[address] = "no answer"
-            except OSError as error:
-                outcome[address] = ("refused" if error.errno == errno.ECONNREFUSED
-                                    else errno.errorcode.get(error.errno, str(error.errno)))
+        except TimeoutError:
+            outcome[address] = "no answer"
+        except OSError as error:
+            outcome[address] = ("refused" if error.errno == errno.ECONNREFUSED
+                                else errno.errorcode.get(error.errno, type(error).__name__))
     return {"outcome": outcome}
 
 
@@ -323,16 +327,17 @@ def pid_namespace(args, uid, gid, network=True):
     doesn't change: so it's the shell's, which stays root and runs them,
     not theirs; and the `exit` after them keeps a shell that would run its
     last command in its own place from becoming theirs.) No groups,
-    capabilities or way to gain privileges."""
-    cover = " && ".join(f"{{ [ ! -d {path} ] || {MOUNT} -t tmpfs -o nosuid,nodev,mode={mode} bench {path}; }}"
-                        for path, mode in COVERED)
+    capabilities or way to gain privileges, and umask 022 whatever the
+    harness's: what they make, no other account may change."""
+    kind = {path: KINDS.get(path, f"-t tmpfs -o nosuid,nodev,mode={mode} bench") for path, mode in COVERED}
+    cover = " && ".join(f"{{ [ ! -d {path} ] || {MOUNT} {kind[path]} {path}; }}" for path, _ in COVERED)
     # A file it needs whose real place is in a covered folder is read
     # before the folder is covered, and put back in the run's own.
     keep = carried()
     save = "".join(f'k{n}="$(cat {shlex.quote(real)})" || exit 125; ' for n, real in enumerate(keep))
     put = "".join(f" && ( umask 022 && mkdir -p {shlex.quote(os.path.dirname(real))} && "
                   f"printf '%s\\n' \"$k{n}\" > {shlex.quote(real)} )" for n, real in enumerate(keep))
-    drop = (f'{save}{MOUNT} --make-rprivate / && {cover}{put} || exit 125; '
+    drop = (f'{save}{MOUNT} --make-rprivate / && {cover}{put} || exit 125; umask 022; '
             f'{SETPRIV} --reuid={uid} --regid={gid} --clear-groups --inh-caps=-all --bounding-set=-all '
             '--no-new-privs -- "$@"; exit $?')
     alone = ["--pid", "--fork", "--mount", "--ipc"] + ([] if network else ["--net"])
@@ -446,8 +451,9 @@ def jobs_folder(path=None, owner=0, top="/"):
 
 def host_reach(proc="/proc"):
     """What would let a run past its account to the machine's host: WSL's
-    way to start Windows programs, the host's files mounted, or an X server
-    on the run's network (WSLg's shares the host's clipboard). [what]"""
+    way to start Windows programs, the host's files mounted, or anything
+    listening on an abstract socket, which the run's network shares (WSLg's
+    X server is one, and shares the host's clipboard). [what]"""
     found = []
     misc = os.path.join(proc, "sys", "fs", "binfmt_misc")
     for name in sorted(os.listdir(misc)) if os.path.isdir(misc) else []:
@@ -463,14 +469,16 @@ def host_reach(proc="/proc"):
             if (len(parts) > 2 and parts[2] in ("9p", "drvfs", "virtiofs") and parts[1] != "/usr/lib/wsl/drivers"
                     and not covered(parts[1])):
                 found.append(f"the host's files are mounted at {parts[1]}")
-    # An abstract socket is the network's, not a folder's: covering
-    # /tmp/.X11-unix doesn't hide an X server listening on one.
+    # An abstract socket is the network's, not a folder's, and has no
+    # permissions: covering /tmp/.X11-unix doesn't hide an X server or a
+    # session bus listening on one, and anyone on the network may connect.
     unix = os.path.join(proc, "net", "unix")
-    with open(unix, encoding="utf-8") if os.path.isfile(unix) else open(os.devnull, encoding="utf-8") as sockets:
-        for line in sockets:
-            parts = line.split()
-            if len(parts) > 7 and parts[3] == "00010000" and parts[7].startswith("@/tmp/.X11-unix/"):
-                found.append(f"an X server listens at {parts[7]}, where a run could reach it")
+    if os.path.isfile(unix):
+        with open(unix, encoding="utf-8", errors="backslashreplace") as sockets:
+            for line in sockets:
+                parts = line.split()
+                if len(parts) > 7 and parts[3] == "00010000" and parts[7].startswith("@"):
+                    found.append(f"something listens on the abstract socket {parts[7]}, where a run could reach it")
     return found
 
 

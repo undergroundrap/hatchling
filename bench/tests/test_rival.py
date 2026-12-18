@@ -654,11 +654,13 @@ class SignedIn(unittest.TestCase):
                                   for name in ("project", "memory", os.path.join("memory", "MEMORY.md"))])
         self.assertEqual(modes, {"": 0o755, "config": 0o755, "config/settings.json": 0o644})
         cover = " && ".join(
-            f"{{ [ ! -d {path} ] || /usr/bin/mount -t tmpfs -o nosuid,nodev,mode={mode} bench {path}; }}"
+            f"{{ [ ! -d {path} ] || /usr/bin/mount "
+            + ("-t mqueue -o nosuid,nodev,noexec bench" if path == "/dev/mqueue"
+               else f"-t tmpfs -o nosuid,nodev,mode={mode} bench") + f" {path}; }}"
             for path, mode in (("/tmp", "1777"), ("/var/tmp", "1777"), ("/var/crash", "1777"), ("/dev/shm", "1777"),
                                ("/run/shm", "1777"), ("/run/lock", "1777"), ("/dev/mqueue", "1777"), ("/mnt", "755"),
                                ("/run/WSL", "755")))
-        drop = (f'/usr/bin/mount --make-rprivate / && {cover} || exit 125; '
+        drop = (f'/usr/bin/mount --make-rprivate / && {cover} || exit 125; umask 022; '
                 '/usr/bin/setpriv --reuid=4242 --regid=4243 --clear-groups --inh-caps=-all --bounding-set=-all '
                 '--no-new-privs -- "$@"; exit $?')
         with mock.patch.object(signed_in, "carried", return_value=[]):
@@ -773,15 +775,20 @@ class SignedIn(unittest.TestCase):
                 out.write("C:\\ /mnt/c 9p rw 0 0\nhost /host virtiofs rw 0 0\n")
             self.assertEqual(signed_in.host_reach(proc), ["WSL interop is on: a run could start Windows programs",
                                                          "the host's files are mounted at /host"])
-            # An X server listening on an abstract socket; a connected one isn't listening.
+            # Listening on an abstract socket, whatever it is; not one that's
+            # connected, unbound, or listening at a file (the file has permissions).
             os.makedirs(os.path.join(proc, "net"))
-            with open(os.path.join(proc, "net", "unix"), "w", encoding="utf-8") as out:
-                out.write("Num       RefCount Protocol Flags    Type St Inode Path\n"
-                          "0000: 00000003 00000000 00000000 0001 03 32486943 @c384b9/bus/systemd-logind/system\n"
-                          "0000: 00000003 00000000 00000000 0001 03 32486945 @/tmp/.X11-unix/X1\n"
-                          "0000: 00000002 00000000 00010000 0001 01 32486944 @/tmp/.X11-unix/X0\n")
+            with open(os.path.join(proc, "net", "unix"), "wb") as out:
+                out.write(b"Num       RefCount Protocol Flags    Type St Inode Path\n"
+                          b"0000: 00000003 00000000 00000000 0001 03 32486943 @c384b9/bus/systemd-logind/system\n"
+                          b"0000: 00000003 00000000 00000000 0001 03 32486945 @/tmp/.X11-unix/X1\n"
+                          b"0000: 00000002 00000000 00010000 0001 01 32486944 @/tmp/.X11-unix/X0\n"
+                          b"0000: 00000002 00000000 00010000 0001 01 32486946 /tmp/.X11-unix/X0\n"
+                          b"0000: 00000002 00000000 00000000 0001 01 32486947\n"
+                          b"0000: 00000002 00000000 00010000 0001 01 32486948 @/tmp/dbus-\xff\n")
             self.assertEqual(signed_in.host_reach(proc)[2:],
-                             ["an X server listens at @/tmp/.X11-unix/X0, where a run could reach it"])
+                             ["something listens on the abstract socket @/tmp/.X11-unix/X0, where a run could reach it",
+                              "something listens on the abstract socket @/tmp/dbus-\\xff, where a run could reach it"])
         from unittest import mock
         from hatchling_bench.__main__ import main
         with mock.patch.object(signed_in, "handing", return_value=True), \
@@ -1083,7 +1090,10 @@ class RootSignedIn(unittest.TestCase):
     def test_a_run_sees_no_way_to_the_host_and_leaves_nothing_where_another_could_look(self):
         import secrets
         mark = f"left-{secrets.token_hex(6)}"
-        seen = self.as_account(f"touch /tmp/{mark} /var/tmp/{mark} /dev/shm/{mark} /run/shm/{mark} /dev/mqueue/{mark}; "
+        folders = [f for f in ("/tmp", "/var/tmp", "/dev/shm", "/run/shm", "/dev/mqueue") if os.path.isdir(f)]
+        self.assertIn("/dev/mqueue", folders)
+        seen = self.as_account("touch " + " ".join(f"{f}/{mark}" for f in folders) + "; "
+                               "stat -f -c %T /dev/mqueue; "
                                "ls -A /mnt /run/WSL /tmp/.X11-unix 2>&1; "
                                "python3 -I -c \"import socket; s = socket.socket(socket.AF_UNIX); "
                                "s.connect('/run/WSL/2_interop')\" 2>&1 | tail -1", "/")
@@ -1092,7 +1102,10 @@ class RootSignedIn(unittest.TestCase):
         self.assertNotIn("PulseServer", said)
         self.assertNotIn("wslg", said)
         self.assertIn("No such file", said)
-        for folder in ("/tmp", "/var/tmp", "/dev/shm", "/run/shm", "/dev/mqueue"):
+        # The run's own queues: a filesystem of their kind, not an empty
+        # folder. (The one on top: findmnt would list the machine's under it.)
+        self.assertEqual(said.splitlines()[0], "mqueue", said)
+        for folder in folders:
             self.assertFalse(os.path.exists(os.path.join(folder, mark)), folder)
 
     def test_a_run_still_has_the_resolvers_settings_and_cant_change_them(self):
