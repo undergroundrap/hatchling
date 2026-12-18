@@ -448,8 +448,9 @@ def cmd_rival(args):
         # Not fenced: the jobs bring nothing from outside to steer a run
         # there. What it could reach is said, and kept with the results.
         near = signed_in.network_reach(user)
-        if near:
-            say("NOTE: the account's network reaches the host or a machine near it (" + ", ".join(near) + ")")
+        answered = [address for address, came in near.items() if came == "answered"]
+        if answered:
+            say("NOTE: on the account's network, the host or a machine near it answers (" + ", ".join(answered) + ")")
     else:
         near = None
     cc = rival.ClaudeCode(shlex.split(args.claude), args.model, wait=args.wait, user=user)
@@ -460,7 +461,7 @@ def cmd_rival(args):
     doc = {"kind": "head-to-head", "harness": "claude-code", "harness_version": version, "model": args.model,
            # On a subscription, its cost is what the runs would cost at the API's prices.
            "paid_by": "subscription" if user else "key",
-           # Run as another account: what near the machine its network reached.
+           # Run as another account: what came back from each address near the machine.
            "network_reaches": near,
            "date": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "harness_commit": harness_commit(),
            "rules": sorted(rival.OUTCOME), "tools": list(cc.tools), "withheld": list(rival.WITHHELD),

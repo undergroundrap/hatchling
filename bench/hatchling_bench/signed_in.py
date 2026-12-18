@@ -251,21 +251,23 @@ def watch(ask):
 
 
 def reach(ask):
-    """Each address the account's network got a packet to: only one the
-    kernel wouldn't send to is shut."""
+    """What came back from each address, tried from the account's network:
+    "answered" (it took the connection or refused it, so a machine is
+    there), "no answer" in 3 s, or "unreachable" (the kernel wouldn't send)."""
     import errno, socket
-    reached = []
+    outcome = {}
     for address in ask["addresses"]:
         family = socket.AF_INET6 if ":" in address else socket.AF_INET
         with socket.socket(family, socket.SOCK_STREAM) as probe:
             probe.settimeout(3)
             try:
                 probe.connect((address, ask["port"]))
+                outcome[address] = "answered"
+            except TimeoutError:
+                outcome[address] = "no answer"
             except OSError as error:
-                if error.errno in (errno.EPERM, errno.EACCES):
-                    continue
-            reached.append(address)
-    return {"reached": reached}
+                outcome[address] = "answered" if error.errno == errno.ECONNREFUSED else "unreachable"
+    return {"outcome": outcome}
 
 
 DO = {"place": place, "unpack": unpack, "read": read, "kept": kept, "clear": clear, "watch": watch,
@@ -520,7 +522,8 @@ def nearby(proc="/proc", resolv="/etc/resolv.conf"):
 
 
 def network_reach(user, port=1):
-    """Each address `nearby` the account's runs can get a packet to. The
-    harness doesn't fence the network (the jobs bring nothing from outside
-    to steer a run there): this is said, and kept with the results."""
-    return helper("reach", {"addresses": nearby(), "port": port}, user, wait=120)["reached"]
+    """What came back from each address `nearby`, tried as the account (see
+    the helper's `reach`). The harness doesn't fence the network (the jobs
+    bring nothing from outside to steer a run there): what answered is
+    said, and all of it kept with the results."""
+    return helper("reach", {"addresses": nearby(), "port": port}, user, wait=120)["outcome"]
