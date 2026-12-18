@@ -441,7 +441,17 @@ fn a_cell_that_asks_the_keeper_for_a_secret_is_answered_nothing() {
     channel
         .set_read_timeout(Some(Duration::from_secs(10)))
         .unwrap();
-    write_frame(&channel, br#"{"kind":"vault","op":"fetch","name":"token"}"#).unwrap();
+    // Sent whole, or cut off: a frame is two writes, and the keeper may
+    // end the channel on the first byte it reads, before the rest (#1303).
+    match write_frame(&channel, br#"{"kind":"vault","op":"fetch","name":"token"}"#) {
+        Ok(()) => {}
+        Err(hatchling_core::Error::FrameIo { source })
+            if matches!(
+                source.kind(),
+                io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
+            ) => {}
+        Err(other) => panic!("the cell couldn't send: {other:?}"),
+    }
     // Unanswered: it ends, the keeper closing it on what it didn't read.
     let answered = hatchling_core::framing::read_frame_or_eof(&channel);
     assert!(
