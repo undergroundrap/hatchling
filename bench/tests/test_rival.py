@@ -562,12 +562,34 @@ class SignedIn(unittest.TestCase):
         self.assertIsNone(stopped)
         self.assertEqual(len(entries[0]["outcomes"]), 2)
 
+    def test_a_files_mode_is_part_of_what_steers_a_run(self):
+        rc = os.path.join(self.home, ".bashrc")
+        with open(rc, "w", encoding="utf-8") as out:
+            out.write("# the same words\n")
+        cc = self.signed_in()
+        before = cc.watch()
+        os.chmod(rc, 0o777)
+        after = cc.watch()
+        self.assertNotEqual(before[".bashrc"], after[".bashrc"])
+        self.assertEqual({k: v for k, v in before.items() if k != ".bashrc"},
+                         {k: v for k, v in after.items() if k != ".bashrc"})
+
+    def test_what_the_harness_couldnt_do_as_the_account_stops_the_runs(self):
+        from unittest import mock
+        fixture = fx.select(ids=["memory.after_restart"])[0]
+        cc = self.signed_in()
+        with mock.patch.object(cc, "say", side_effect=signed_in.HelperFailed("the harness's read failed")):
+            entries, _, stopped = rival.run_all(cc, [fixture], 1, 1.0, lambda: "a1b2c3", lambda _: None)
+        self.assertEqual((entries, stopped), ([], "the harness's read failed"))
+
     def test_as_another_account_it_is_handed_its_folders_alone_and_runs_alone(self):
         from unittest import mock
         cc = rival.ClaudeCode(["claude"], "m", user=self.other)
         with mock.patch.object(signed_in, "loose", return_value=[]), mock.patch("os.chown") as chown, \
-                mock.patch.object(cc, "watch", return_value={}), mock.patch.object(cc, "helper"):
+                mock.patch.object(cc, "watch", return_value={}), mock.patch.object(cc, "helper"), \
+                mock.patch.object(signed_in, "jobs_folder", return_value=None) as jobs:
             cc.begin([("pointer", "Warehouse bay 3: red crates.")])
+            jobs.assert_called_once_with()
             try:
                 handed = [(os.path.relpath(c.args[0], cc.root), c.args[1:], c.kwargs) for c in chown.call_args_list]
                 modes = {name: os.stat(cc.path(*name.split("/"))).st_mode & 0o777
@@ -577,9 +599,11 @@ class SignedIn(unittest.TestCase):
         self.assertEqual(handed, [(name, (4242, 4243), {"follow_symlinks": False})
                                   for name in ("project", "memory", os.path.join("memory", "MEMORY.md"))])
         self.assertEqual(modes, {"": 0o755, "config": 0o755, "config/settings.json": 0o644})
+        drop = ('/usr/bin/setpriv --reuid=4242 --regid=4243 --clear-groups --inh-caps=-all --bounding-set=-all '
+                '--no-new-privs -- "$@"; exit $?')
         self.assertEqual(signed_in.contained(["claude", "-p"], self.other), [
-            "unshare", "--pid", "--fork", "--kill-child=SIGKILL", "--", "setpriv", "--reuid=4242", "--regid=4243",
-            "--clear-groups", "--inh-caps=-all", "--bounding-set=-all", "--no-new-privs", "--", "claude", "-p"])
+            "/usr/bin/unshare", "--pid", "--fork", "--kill-child=SIGKILL", "--", "/bin/sh", "-c", drop, "sh",
+            "claude", "-p"])
         self.assertEqual(signed_in.contained(["claude"], self.user), ["claude"])
         self.assertEqual(signed_in.contained(["claude"], None), ["claude"])
 
@@ -588,7 +612,7 @@ class SignedIn(unittest.TestCase):
         with mock.patch("os.geteuid", return_value=0), mock.patch("subprocess.run") as run:
             run.return_value.stdout = b"123\n456\n"
             self.assertEqual(signed_in.loose(self.other), ["123", "456"])
-        self.assertEqual(run.call_args.args[0], ["pgrep", "-u", "4242"])
+        self.assertEqual(run.call_args.args[0], ["/usr/bin/pgrep", "-u", "4242"])
         self.assertEqual(signed_in.loose(self.user), [])
         cc = rival.ClaudeCode(["claude"], "m", user=self.other)
         with mock.patch.object(signed_in, "loose", return_value=["123"]):
@@ -596,17 +620,96 @@ class SignedIn(unittest.TestCase):
                 cc.begin()
             with self.assertRaisesRegex(signed_in.Uncontained, "processes"):
                 cc.say("hello")
+            with self.assertRaisesRegex(signed_in.Uncontained, "processes"):
+                signed_in.helper("kept", {"folder": "x", "most": 1}, self.other)
 
     def test_what_the_harness_does_as_it_is_given_none_of_the_harness_environment(self):
         from unittest import mock
-        with mock.patch("subprocess.run") as run:
-            run.return_value.returncode, run.return_value.stdout = 0, b"{}"
+        with mock.patch.object(signed_in, "loose", return_value=[]), \
+                mock.patch.object(signed_in, "finished", return_value=(b"{}", b"", 0, False)) as run:
             self.assertEqual(signed_in.helper("kept", {"folder": "x", "most": 1}, self.other), {})
-        given = run.call_args.kwargs
-        self.assertNotIn(rival.KEY, given["env"])
-        self.assertNotIn(fake_claude.CANARY, given["env"])
-        self.assertEqual(run.call_args.args[0][:2], ["unshare", "--pid"])
-        self.assertTrue(given["start_new_session"])
+            given = run.call_args.kwargs
+            self.assertNotIn(rival.KEY, given["env"])
+            self.assertNotIn(fake_claude.CANARY, given["env"])
+            self.assertEqual(run.call_args.args[0][:2], ["/usr/bin/unshare", "--pid"])
+            for said, why in (((b"", b"no", 1, False), "failed: no"), ((b"", b"", None, True), "longer than"),
+                              ((b"[", b"", 0, False), "something else")):
+                run.return_value = said
+                with self.assertRaisesRegex(signed_in.HelperFailed, why):
+                    signed_in.helper("kept", {"folder": "x", "most": 1}, self.other)
+
+    def test_a_run_past_its_wait_is_ended_with_all_it_started(self):
+        import tempfile
+        import time
+        with tempfile.TemporaryDirectory() as scratch:
+            noted = os.path.join(scratch, "pid")
+            start = ("import subprocess, sys, time; "
+                     "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
+                     f"open({noted!r}, 'w').write(str(child.pid)); time.sleep(60)")
+            out, err, code, timed_out = signed_in.finished([sys.executable, "-c", start], 2)
+            self.assertEqual((code, timed_out), (None, True))
+            with open(noted, encoding="utf-8") as pid:
+                child = int(pid.read())
+            for _ in range(50):
+                try:
+                    with open(f"/proc/{child}/stat", encoding="utf-8") as state:
+                        if state.read().split(") ")[1][0] == "Z":
+                            break
+                except FileNotFoundError:
+                    break
+                time.sleep(0.1)
+            else:
+                self.fail("what the run started is still running")
+
+    def test_jobs_are_made_where_no_one_else_can_steer_them_from(self):
+        import tempfile
+        # Checked up to a folder of the test's: as root, up to / (`RootSignedIn`).
+        with tempfile.TemporaryDirectory() as top:
+            mine = os.path.join(top, "mine")
+            os.mkdir(mine, 0o700)
+            jobs = os.path.join(mine, "jobs")
+            self.assertEqual(signed_in.jobs_folder(jobs, owner=os.geteuid(), top=mine), jobs)
+            self.assertEqual(os.stat(jobs).st_mode & 0o777, 0o755)
+            os.chmod(mine, 0o777)
+            with self.assertRaisesRegex(signed_in.Uncontained, "isn't root's alone"):
+                signed_in.jobs_folder(jobs, owner=os.geteuid(), top=mine)
+            os.chmod(mine, 0o700)
+            # Under a folder anyone may write, as /tmp.
+            shared = os.path.join(mine, "shared")
+            os.mkdir(shared)
+            os.chmod(shared, 0o1777)
+            with self.assertRaisesRegex(signed_in.Uncontained, "isn't root's alone"):
+                signed_in.jobs_folder(os.path.join(shared, "jobs"), owner=os.geteuid(), top=mine)
+            # Or through a link.
+            os.symlink(mine, os.path.join(top, "link"))
+            with self.assertRaisesRegex(signed_in.Uncontained, "isn't root's alone"):
+                signed_in.jobs_folder(os.path.join(top, "link", "jobs"), owner=os.geteuid(), top=top)
+
+    def test_it_wont_run_where_a_run_could_reach_the_host(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as proc:
+            misc = os.path.join(proc, "sys", "fs", "binfmt_misc")
+            os.makedirs(misc)
+            mounts = ("/dev/sdc / ext4 rw 0 0\ndrivers /usr/lib/wsl/drivers 9p ro 0 0\n"
+                      "none /mnt/wsl tmpfs rw 0 0\n")
+            with open(os.path.join(proc, "mounts"), "w", encoding="utf-8") as out:
+                out.write(mounts)
+            with open(os.path.join(misc, "WSLInterop"), "w", encoding="utf-8") as out:
+                out.write("disabled\ninterpreter /init\n")
+            self.assertEqual(signed_in.host_reach(proc), [])
+            with open(os.path.join(misc, "WSLInterop"), "w", encoding="utf-8") as out:
+                out.write("enabled\ninterpreter /init\n")
+            with open(os.path.join(proc, "mounts"), "a", encoding="utf-8") as out:
+                out.write("C:\\ /mnt/c 9p rw 0 0\n")
+            self.assertEqual(signed_in.host_reach(proc), ["WSL interop is on: a run could start Windows programs",
+                                                         "the host's files are mounted at /mnt/c"])
+        from unittest import mock
+        from hatchling_bench.__main__ import main
+        with mock.patch.object(signed_in, "handing", return_value=True), \
+                mock.patch.object(signed_in, "host_reach", return_value=["the host's files are mounted at /mnt/c"]):
+            with self.assertRaisesRegex(SystemExit, "mounted at /mnt/c"):
+                main(["rival", "--claude", "claude", "--model", "m", "--out", "x.json", "--spend-limit", "1",
+                      "--as-user", self.me.pw_name])
 
     def test_only_an_account_not_root_that_the_harness_may_run_as(self):
         with self.assertRaisesRegex(ValueError, "isn't run as root"):
@@ -678,7 +781,7 @@ class RootSignedIn(unittest.TestCase):
             cc = rival.ClaudeCode(["true"], "m", user=self.user)
             cc.begin([("pointer", "Warehouse bay 3: red crates.")])
             try:
-                for swap in ("mv memory gone", "rm -rf memory", f"ln -sfn {scratch} config"):
+                for swap in ("mv memory gone", "rm -rf memory", "mv config gone", "touch planted"):
                     self.assertNotEqual(self.as_account(swap, cc.root).returncode, 0, swap)
                 self.assertTrue(os.path.isdir(cc.path("memory")) and not os.path.islink(cc.path("memory")))
                 self.as_account(f"echo '- mine' > memory/MEMORY.md; ln -s {secret} memory/linked.md; "
@@ -686,9 +789,32 @@ class RootSignedIn(unittest.TestCase):
                 self.assertEqual(cc.kept(), {"MEMORY.md": "- mine\n"})
                 self.assertEqual(os.stat(secret).st_uid, 0)
                 self.assertEqual(os.stat(cc.root).st_uid, 0)
+                self.assertEqual(os.path.dirname(cc.root), signed_in.JOBS)
             finally:
                 cc.end()
             self.assertEqual(os.listdir(scratch), ["secret.md"])
+
+    def test_nothing_it_starts_outlives_the_harness_or_a_run_past_its_wait(self):
+        import subprocess
+        import time
+        child = subprocess.Popen(signed_in.contained(["sh", "-c", "setsid sleep 300 & sleep 300"], self.user),
+                                 stdin=subprocess.DEVNULL)
+        for _ in range(50):
+            if signed_in.loose(self.user):
+                break
+            time.sleep(0.1)
+        # The harness gone (its unshare), not what it started.
+        child.kill()
+        child.wait()
+        for _ in range(50):
+            if not signed_in.loose(self.user):
+                break
+            time.sleep(0.1)
+        self.assertEqual(signed_in.loose(self.user), [])
+        out, _, code, timed_out = signed_in.finished(
+            signed_in.contained(["sh", "-c", "setsid sleep 300 & sleep 300"], self.user), 2)
+        self.assertEqual((code, timed_out), (None, True))
+        self.assertEqual(signed_in.loose(self.user), [])
 
     def test_nothing_a_run_starts_outlives_it(self):
         line = json.dumps({"type": "result", "result": "ok", "total_cost_usd": 0, "session_id": "s"})

@@ -136,11 +136,18 @@ class Grade(unittest.TestCase):
         passed, said = coding.grade(files, p.hidden, p.total)
         self.assertEqual(passed, p.total, said)
 
-    def test_as_root_the_hidden_tests_run_as_nobody(self):
+    def test_as_root_the_hidden_tests_run_as_nobody_and_nothing_they_start_outlives_them(self):
+        from hatchling_bench import signed_in
         with mock.patch.object(coding.os, "geteuid", create=True, return_value=0):
-            self.assertEqual(coding.as_nobody(), {"user": coding.NOBODY, "group": coding.NOBODY, "extra_groups": []})
+            self.assertEqual(coding.as_nobody(["python3"]),
+                             signed_in.pid_namespace(["python3"], coding.NOBODY, coding.NOBODY))
+            # And not while anything runs as nobody that could read them.
+            with mock.patch.object(signed_in, "running", return_value=["123"]):
+                _, p = job("coding.last_page")
+                self.assertEqual(coding.grade(project(p), p.hidden, p.total)[0], 0)
+                self.assertIn("running as nobody", coding.grade(project(p), p.hidden, p.total)[1])
         with mock.patch.object(coding.os, "geteuid", create=True, return_value=1000):
-            self.assertEqual(coding.as_nobody(), {})
+            self.assertEqual(coding.as_nobody(["python3"]), ["python3"])
 
     @unittest.skipUnless(hasattr(os, "geteuid") and os.geteuid() == 0, "only root can run them as nobody")
     def test_as_root_the_agents_code_never_runs_as_root(self):
@@ -149,6 +156,12 @@ class Grade(unittest.TestCase):
         guarded = "import os\nassert os.geteuid() != 0, \"ran as root\"\n" + fixed
         passed, said = coding.grade(project(p, **{"pages.py": guarded}), p.hidden, p.total)
         self.assertEqual(passed, p.total, said)
+        # What it leaves running ends with the grade.
+        left = "import subprocess\nsubprocess.Popen(['setsid', 'sleep', '300'])\n" + fixed
+        passed, said = coding.grade(project(p, **{"pages.py": left}), p.hidden, p.total)
+        self.assertEqual(passed, p.total, said)
+        from hatchling_bench import signed_in
+        self.assertEqual(signed_in.running(coding.NOBODY), [])
 
     def fixed(self, p, before=""):
         return project(p, **{"pages.py": before + p.project["pages.py"].replace(

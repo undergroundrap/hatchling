@@ -38,8 +38,6 @@ import hashlib
 import json
 import os
 import shutil
-import signal
-import subprocess
 import tempfile
 import time
 
@@ -160,7 +158,8 @@ class ClaudeCode:
         the account as they're made, before anything of the account's runs."""
         if signed_in.loose(self.user):
             raise Uncontained("the account has processes running that the harness didn't start")
-        self.root = tempfile.mkdtemp(prefix="rival-")
+        under = signed_in.jobs_folder() if signed_in.handing(self.user) else None
+        self.root = tempfile.mkdtemp(prefix="rival-", dir=under)
         for name in ("config", "project", "memory") + (() if self.user else ("home",)):
             os.makedirs(self.path(name))
         memory = self.path("memory")
@@ -245,7 +244,7 @@ class ClaudeCode:
         if self.user:
             try:
                 self.helper("clear", {"folders": [self.path("project"), self.path("memory")]})
-            except signed_in.HelperFailed:
+            except (signed_in.HelperFailed, Uncontained):
                 pass
             shutil.rmtree(self.path("config"), ignore_errors=True)
             for name in ("project", "memory", ""):
@@ -274,12 +273,11 @@ class ClaudeCode:
         account; with a key, before any job has a folder); None if it won't
         say."""
         try:
-            said = subprocess.run(signed_in.contained(self.command + ["--version"], self.user), capture_output=True,
-                                  timeout=60, check=False, env=self.environment() if self.user else None,
-                                  **signed_in.quiet())
-        except (OSError, subprocess.TimeoutExpired):
+            out, _, _, _ = signed_in.finished(signed_in.contained(self.command + ["--version"], self.user), 60,
+                                              env=self.environment() if self.user else None)
+        except OSError:
             return None
-        return said.stdout.decode("utf-8", "replace").strip() or None
+        return out.decode("utf-8", "replace").strip() or None
 
     def arguments(self, text):
         # A Coding job runs its project's tests, as Hatchling's agent does with `run`.
@@ -299,21 +297,8 @@ class ClaudeCode:
         """Runs `args` in its own process group, so a run past its wait is
         stopped whole, with whatever it started: (stdout, stderr, exit
         code, timed out)."""
-        posix = os.name == "posix"
-        child = subprocess.Popen(signed_in.contained(args, self.user), cwd=self.path("project"),
-                                 env=self.environment(), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                 creationflags=0 if posix else subprocess.CREATE_NEW_PROCESS_GROUP,
-                                 **signed_in.quiet())
-        try:
-            out, err = child.communicate(timeout=self.wait)
-            return out, err, child.returncode, False
-        except subprocess.TimeoutExpired:
-            if posix:
-                os.killpg(child.pid, signal.SIGKILL)
-            else:
-                subprocess.run(["taskkill", "/F", "/T", "/PID", str(child.pid)], capture_output=True, check=False)
-            out, err = child.communicate()
-            return out, err, None, True
+        return signed_in.finished(signed_in.contained(args, self.user), self.wait, cwd=self.path("project"),
+                                  env=self.environment())
 
     def say(self, text):
         """One message, and what its run came to, as a phase the checkers
@@ -458,7 +443,7 @@ def run_all(rival, chosen, runs, limit_usd, nonce, tell, dump_to=None, save=None
             except OverBudget:
                 stopped = f"the spend limit of ${limit_usd:,.2f} was reached"
                 break
-            except Uncontained as why:
+            except (Uncontained, signed_in.HelperFailed) as why:
                 stopped, spent = str(why), limit_usd - rival.left
                 if save:
                     save([e for e in entries if e["outcomes"]], round(spent, 6), stopped)

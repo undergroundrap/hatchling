@@ -437,6 +437,10 @@ def cmd_rival(args):
         user = signed_in.account(args.as_user) if args.as_user else None
     except (ValueError, ImportError) as error:
         raise SystemExit(f"--as-user: {error}") from None
+    if signed_in.handing(user):
+        reach = signed_in.host_reach()
+        if reach:
+            raise SystemExit("--as-user: run it where the account can't reach the host: " + "; ".join(reach))
     cc = rival.ClaudeCode(shlex.split(args.claude), args.model, wait=args.wait, user=user)
     version = cc.version()
     chosen = rival.jobs(args.suite, args.fixture)

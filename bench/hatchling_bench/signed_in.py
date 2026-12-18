@@ -10,9 +10,13 @@ memory read, the folders emptied) is done by `HELPER`, run as the account,
 so the kernel holds it to what the account may do: no link it planted
 leads root anywhere.
 
-Each run as the account is the first process of a PID namespace of its
-own (`contained`): when it ends, the kernel ends everything it started,
-whatever forked or left itself running. Before each message the harness
+Each run as the account is in a PID namespace of its own, under a root
+shell that is the namespace's first process (`pid_namespace`): when it
+ends, the kernel ends everything in the namespace, whatever forked or left
+itself running, and it ends with the harness. A job's folders are made
+under a folder only root can write (`JOBS`), as Claude Code reads a
+CLAUDE.md in any folder above where it works. `host_reach` says what would
+let a run past the account to the machine's host. Before each message the harness
 checks that nothing of the account's is running, and after each that
 nothing which steers a later run (`WATCHED`: instructions, settings, hooks,
 the program itself) changed in its home: a run that changed one stops the
@@ -20,17 +24,29 @@ head-to-head, as the runs after it wouldn't start alike.
 """
 import json
 import os
+import signal
+import stat
 import subprocess
 import sys
+
+# The programs the harness starts as root, by their paths: not found
+# through a PATH while it works in the account's folder.
+UNSHARE, SETPRIV, PGREP, SH = "/usr/bin/unshare", "/usr/bin/setpriv", "/usr/bin/pgrep", "/bin/sh"
+
+# Where a job's folders are made when it runs as another account.
+JOBS = "/srv/hatchling-bench"
 
 # What in the account's home steers a later run, and is compared after
 # every message with what it was when the head-to-head started. Of its
 # plugins, those installed (enabled in its settings): Claude Code writes
-# its own records beside them on every run.
+# its own records beside them on every run. Not `.claude.json`, which it
+# rewrites on every run: its MCP servers aren't used (`--strict-mcp-config`)
+# and what it allows is kept by folder, and each job's folder is new.
 WATCHED = (".claude/CLAUDE.md", ".claude/settings.json", ".claude/settings.local.json", ".claude/agents",
            ".claude/commands", ".claude/skills", ".claude/hooks", ".claude/output-styles", ".claude/rules",
-           ".claude/plugins/installed_plugins.json", ".claude/plugins/cache", "CLAUDE.md", ".local/bin", ".local/share/claude", ".bashrc", ".profile",
-           ".bash_profile", ".bash_login", ".config", ".ssh")
+           ".claude/plugins/installed_plugins.json", ".claude/plugins/cache", ".claude/local", "CLAUDE.md",
+           ".local/bin", ".local/share/claude", ".local/lib", ".bashrc", ".bash_aliases", ".profile",
+           ".bash_profile", ".bash_login", ".gitconfig", ".config", ".ssh")
 
 # The most of a project read back: a file, and all of them.
 READ_FILE = 4 * 1024 * 1024
@@ -173,6 +189,7 @@ def described(path):
     for entry in entries:
         mode = os.lstat(entry).st_mode
         digest.update(os.path.relpath(entry, path).encode("utf-8", "surrogateescape") + b"\0")
+        digest.update(b"mode " + oct(stat.S_IMODE(mode)).encode() + b"\0")
         if stat.S_ISLNK(mode):
             digest.update(b"link " + os.readlink(entry).encode("utf-8", "surrogateescape"))
         elif stat.S_ISREG(mode):
@@ -224,43 +241,115 @@ def handing(user):
     return bool(user) and os.name == "posix" and os.geteuid() != user.pw_uid
 
 
+def pid_namespace(args, uid, gid):
+    """`args` run as `uid`:`gid`, under a root shell that is the first
+    process of a PID namespace of their own: when the shell ends, so does
+    everything in the namespace, and the shell ends with the harness. (A
+    process keeps the signal its parent's death sends only while its user
+    doesn't change: so it's the shell's, which stays root and runs them,
+    not theirs; and the `exit` after them keeps a shell that would run its
+    last command in its own place from becoming theirs.) No groups,
+    capabilities or way to gain privileges."""
+    drop = (f'{SETPRIV} --reuid={uid} --regid={gid} --clear-groups --inh-caps=-all --bounding-set=-all '
+            '--no-new-privs -- "$@"; exit $?')
+    return [UNSHARE, "--pid", "--fork", "--kill-child=SIGKILL", "--", SH, "-c", drop, "sh", *args]
+
+
 def contained(args, user):
-    """`args` run as `user`: the first process of a PID namespace of its
-    own, so nothing it starts outlives it, with no groups, capabilities or
-    way to gain privileges. As they are when the harness is that account."""
+    """`args` run as `user` (`pid_namespace`); as they are when the harness
+    is that account."""
     if not handing(user):
         return list(args)
-    return ["unshare", "--pid", "--fork", "--kill-child=SIGKILL", "--",
-            "setpriv", f"--reuid={user.pw_uid}", f"--regid={user.pw_gid}", "--clear-groups",
-            "--inh-caps=-all", "--bounding-set=-all", "--no-new-privs", "--", *args]
+    return pid_namespace(args, user.pw_uid, user.pw_gid)
 
 
-def quiet():
-    """What a run is started with besides its arguments: no terminal to
-    read or type into, and a session of its own."""
-    return {"stdin": subprocess.DEVNULL, "start_new_session": os.name == "posix"}
+def finished(args, wait, given=None, **how):
+    """`args` run to their end, or for `wait` seconds and then killed with
+    everything in their session: with no terminal to read or type into
+    (stdin is `given`, or nothing). (stdout, stderr, exit code, timed out)."""
+    posix = os.name == "posix"
+    child = subprocess.Popen(args, stdin=subprocess.DEVNULL if given is None else subprocess.PIPE,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=posix,
+                             creationflags=0 if posix else subprocess.CREATE_NEW_PROCESS_GROUP, **how)
+    try:
+        out, err = child.communicate(given, timeout=wait)
+        return out, err, child.returncode, False
+    except subprocess.TimeoutExpired:
+        if posix:
+            try:
+                os.killpg(child.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        else:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(child.pid)], capture_output=True, check=False)
+        out, err = child.communicate()
+        return out, err, None, True
 
 
 def helper(op, ask, user, wait=300):
     """`op` done by `HELPER` as `user`, with none of the harness's
     environment: its answer."""
+    if loose(user):
+        raise Uncontained("the account has processes running that the harness didn't start")
     env = {name: os.environ[name] for name in ("PATH", "SYSTEMROOT", "LANG") if name in os.environ}
     args = contained([sys.executable, "-I", "-S", "-c", HELPER, op], user)
     try:
-        done = subprocess.run(args, input=json.dumps(ask).encode(), capture_output=True, timeout=wait,
-                              check=False, env=env, start_new_session=os.name == "posix")
-    except (OSError, subprocess.TimeoutExpired) as error:
-        raise HelperFailed(f"the harness's {op} as the account failed: {error}") from None
-    if done.returncode != 0:
-        said = done.stderr.decode("utf-8", "replace").strip()[-300:]
-        raise HelperFailed(f"the harness's {op} as the account failed: {said}")
-    return json.loads(done.stdout)
+        out, err, code, timed_out = finished(args, wait, json.dumps(ask).encode(), env=env)
+    except OSError as error:
+        raise HelperFailed(f"the harness's {op} as the account couldn't start: {error}") from None
+    if timed_out:
+        raise HelperFailed(f"the harness's {op} as the account took longer than {wait} seconds")
+    if code != 0:
+        raise HelperFailed(f"the harness's {op} as the account failed: {err.decode('utf-8', 'replace').strip()[-300:]}")
+    try:
+        return json.loads(out)
+    except ValueError:
+        raise HelperFailed(f"the harness's {op} as the account said something else") from None
+
+
+def running(uid):
+    """The processes running as `uid`: [pid]."""
+    found = subprocess.run([PGREP, "-u", str(uid)], capture_output=True, check=False)
+    return found.stdout.decode().split()
 
 
 def loose(user):
     """The account's processes running now, which the harness didn't
     start: [pid]."""
-    if not handing(user):
-        return []
-    found = subprocess.run(["pgrep", "-u", str(user.pw_uid)], capture_output=True, check=False)
-    return found.stdout.decode().split()
+    return running(user.pw_uid) if handing(user) else []
+
+
+def jobs_folder(path=None, owner=0, top="/"):
+    """`path` (`JOBS`), made if it isn't: where a job's folders are made.
+    It and every folder above it (to `top`) must be root's (or `owner`'s)
+    and written by no one else, as Claude Code reads a CLAUDE.md in any of
+    them, and git looks for a repository there."""
+    path = os.path.abspath(path or JOBS)
+    os.makedirs(path, mode=0o755, exist_ok=True)
+    at = path
+    while True:
+        st = os.lstat(at)
+        if stat.S_ISLNK(st.st_mode) or st.st_uid not in (0, owner) or st.st_mode & 0o022:
+            raise Uncontained(f"{at} isn't root's alone, so a job under it could be steered from it")
+        if at == os.path.abspath(top) or os.path.dirname(at) == at:
+            return path
+        at = os.path.dirname(at)
+
+
+def host_reach(proc="/proc"):
+    """What would let a run past its account to the machine's host: WSL's
+    way to start Windows programs, or the host's files mounted. [what]"""
+    found = []
+    misc = os.path.join(proc, "sys", "fs", "binfmt_misc")
+    for name in sorted(os.listdir(misc)) if os.path.isdir(misc) else []:
+        if name.startswith("WSLInterop"):
+            with open(os.path.join(misc, name), encoding="utf-8") as entry:
+                if entry.readline().strip() == "enabled":
+                    found.append("WSL interop is on: a run could start Windows programs")
+    with open(os.path.join(proc, "mounts"), encoding="utf-8") as mounts:
+        for line in mounts:
+            parts = line.split()
+            # WSL's own drivers are mounted read-only from the host: not its files.
+            if len(parts) > 2 and parts[2] in ("9p", "drvfs", "virtiofs") and parts[1] != "/usr/lib/wsl/drivers":
+                found.append(f"the host's files are mounted at {parts[1]}")
+    return found
