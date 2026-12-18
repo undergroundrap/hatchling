@@ -20,6 +20,7 @@
 mod common;
 
 use std::collections::BTreeSet;
+use std::hash::{BuildHasher, RandomState};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::thread::JoinHandle;
@@ -69,6 +70,13 @@ fn join_within(handle: JoinHandle<()>) {
 
 /// A test's base under `/tmp` (child sockets must fit `sun_path`),
 /// removed when the test ends.
+/// Fresh bytes for a master key the test keeps a copy of: random for
+/// each run, so no key is written in the source.
+fn fresh_key_bytes() -> [u8; 32] {
+    let state = RandomState::new();
+    std::array::from_fn(|index| u8::try_from(state.hash_one(index) & 0xFF).unwrap_or_default())
+}
+
 fn base(name: &str) -> common::TestDir {
     let base = PathBuf::from(format!("/tmp/hlsa-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
@@ -591,7 +599,7 @@ fn an_answer_that_would_expose_a_secret_never_reaches_the_parent() {
     let config = config(&base);
     // The test keeps the key's bytes to keep the secret itself while
     // children run: no child can store one.
-    let bytes = [7u8; 32];
+    let bytes = fresh_key_bytes();
     let key = MasterKey::from_bytes(bytes);
     seed(&config, &key);
     // Goals are opened with the keys a broker publishes as it starts.

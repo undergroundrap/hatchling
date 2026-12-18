@@ -10,6 +10,7 @@
 //! Reads carry a timeout so a broker regression fails the test instead
 //! of hanging the suite.
 
+use std::hash::{BuildHasher, RandomState};
 use std::io::{self, Read};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
@@ -19,6 +20,13 @@ use hatchling_broker::{Config, EgressConfig, VaultConfig, serve_connection};
 use hatchling_core::framing::{read_frame, write_frame};
 use hatchling_core::{AgentMessage, BrokerMessage, LogLevel, PeerUid, SocketPath};
 use hatchling_vault::{MasterKey, SealedVault, Secret};
+
+/// Fresh bytes for a master key the test keeps a copy of: random for
+/// each run, so no key is written in the source.
+fn fresh_key_bytes() -> [u8; 32] {
+    let state = RandomState::new();
+    std::array::from_fn(|index| u8::try_from(state.hash_one(index) & 0xFF).unwrap_or_default())
+}
 
 fn real_uid() -> u32 {
     rustix::process::getuid().as_raw()
@@ -111,7 +119,7 @@ const RETIRED: [&[u8]; 3] = [
 fn a_vault_request_ends_the_session_and_leaves_the_vault_as_it_was() {
     for (index, frame) in RETIRED.iter().enumerate() {
         // A test's own key: the session gets one copy, the test another.
-        let master = [7u8; 32];
+        let master = fresh_key_bytes();
         let held = MasterKey::from_bytes(master);
         let (mut client, root) = spawn_session_keyed(
             &format!("retired-{index}"),
