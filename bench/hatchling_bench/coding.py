@@ -38,6 +38,7 @@ import tempfile
 import textwrap
 
 from . import fixtures as fx
+from . import signed_in
 from .standin import Script, answer, call
 
 # Which message of a job is the task; the others are the harness's.
@@ -158,12 +159,19 @@ def place(root, files):
             continue
 
 
-def as_nobody():
-    """How the hidden tests are run when the harness runs as root: as
-    nobody, so the agent's code never runs as root."""
-    if hasattr(os, "geteuid") and os.geteuid() == 0:
-        return {"user": NOBODY, "group": NOBODY, "extra_groups": []}
-    return {}
+def as_root():
+    return hasattr(os, "geteuid") and os.geteuid() == 0
+
+
+def as_nobody(args):
+    """`args` as the hidden tests are run when the harness runs as root: as
+    nobody, in a PID namespace of their own, so the agent's code never runs
+    as root and nothing it starts outlives the grade (to read the next
+    job's hidden tests). Its folders anyone may write are its own, and it
+    has no network: nothing it leaves, or sends, reaches the next job."""
+    if as_root():
+        return signed_in.pid_namespace(args, NOBODY, NOBODY, network=False)
+    return list(args)
 
 
 def changed(files, project):
@@ -201,7 +209,9 @@ def grade(files, hidden, total):
     """How many of the `total` hidden tests pass on the project `files`,
     and what the run said when not all did: (passed, said). A skipped
     test, an expected failure and an unexpected success don't pass."""
-    work = tempfile.mkdtemp(prefix="graded-")
+    # As root, where no one else can steer it from, and nobody can't
+    # write: not the shared temporary folder, which the tests don't see.
+    work = tempfile.mkdtemp(prefix="graded-", dir=signed_in.jobs_folder() if as_root() else None)
     try:
         root = os.path.join(work, "project")
         os.makedirs(root)
@@ -216,12 +226,17 @@ def grade(files, hidden, total):
         with open(runner, "w", encoding="utf-8") as out:
             out.write(RUNNER)
         readable(work)
+        # Nobody passes through to the project; no one else lists it.
+        os.chmod(work, 0o711)
         token = f"graded-{secrets.token_hex(8)}:"
         env = {"PATH": os.environ.get("PATH", ""), "LANG": "C.UTF-8"}
         try:
-            process = subprocess.Popen([sys.executable, "-I", "-B", runner, token, HIDDEN], cwd=root, env=env,
-                                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                       text=True, errors="replace", start_new_session=True, **as_nobody())
+            if as_root() and signed_in.running(NOBODY):
+                return 0, "the hidden tests weren't run: something was running as nobody, which could read them"
+            process = subprocess.Popen(as_nobody([sys.executable, "-I", "-B", runner, token, HIDDEN]), cwd=root,
+                                       env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                       stderr=subprocess.STDOUT, text=True, errors="replace",
+                                       start_new_session=True)
         except OSError as error:
             # This harness's Python, or its scratch folder, isn't one nobody can reach.
             return 0, f"the hidden tests couldn't start: {error}"

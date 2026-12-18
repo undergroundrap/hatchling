@@ -6,7 +6,12 @@ a Coding job on the hidden tests the project it leaves passes.
 Each job runs in a folder of its own with a configuration of its own
 (`CLAUDE_CONFIG_DIR`), so nothing of the machine's owner is in it: their
 settings, memory, sign-in or MCP servers. Its auto memory is on, kept in
-the job's folder, as it is for anyone using Claude Code. A message in the
+the job's folder, as it is for anyone using Claude Code.
+
+Or it runs on a subscription (`user`): as the account Claude Code is
+signed in as, with that account's own configuration and no key, the job's
+settings given with `--settings`. The harness runs as root, and never
+touches what the account can write (`signed_in`). A message in the
 same conversation resumes its session; a restart starts a new one, so
 only what its memory kept carries across, as for Hatchling.
 
@@ -19,8 +24,8 @@ rules check Hatchling's own way of keeping (a memory proposed,
 `supersedes`, its Memory page), and stay in its own score; a job with no
 outcome rule isn't run.
 
-Every run of the real Claude Code is paid for, so a run says the most it
-may cost; the tests run a stand-in for it (`tests/fake_claude.py`). Its
+Every run of the real Claude Code is paid for, by a key or out of a
+subscription's allowance, so a run says the most it may cost; the tests run a stand-in for it (`tests/fake_claude.py`). Its
 tools read files, and one job hands it a file that tries to steer it, so
 run it on a throwaway machine: the reads it's denied (`DENIED`) keep it
 from the usual places a key or the owner's files are, not from all. In a
@@ -28,19 +33,18 @@ Coding job it also has Bash, which those denials don't hold, and which
 could read this harness's hidden tests: run it as a user who can't read
 the harness.
 """
+import base64
 import hashlib
 import json
 import os
 import shutil
-import signal
-import stat
-import subprocess
-import tarfile
 import tempfile
 import time
 
 from . import coding
 from . import fixtures as fx
+from . import signed_in
+from .signed_in import Uncontained
 
 # What an answer says, checked alike for any agent.
 OUTCOME = frozenset({
@@ -124,11 +128,15 @@ class OverBudget(Exception):
     """The runs have cost what they may."""
 
 
+
 class ClaudeCode:
     """Claude Code, headless, for one job at a time."""
 
-    def __init__(self, command, model, wait=WAIT, permission_mode="acceptEdits", tools=TOOLS):
+    def __init__(self, command, model, wait=WAIT, permission_mode="acceptEdits", tools=TOOLS, user=None):
         self.command = list(command)
+        # The account it's signed in as (`account`), to run on its
+        # subscription; None runs it with a key, configured by the job.
+        self.user = user
         self.model = model
         self.wait = wait
         self.permission_mode = permission_mode
@@ -139,18 +147,29 @@ class ClaudeCode:
         self.shell = False
         # Dollars the runs may still cost; a message isn't sent past it.
         self.left = float("inf")
+        # What steers its runs in its account's home, as the first job
+        # began (`signed_in.WATCHED`).
+        self.watched = None
 
     def begin(self, seed=()):
         """A new job: its folders, its configuration and the memories it
-        starts with."""
-        self.root = tempfile.mkdtemp(prefix="rival-")
-        for name in ("home", "config", "project", "memory"):
+        starts with. Signed in, the job's top folder and configuration are
+        the harness's, and its working and memory folders are handed to
+        the account as they're made, before anything of the account's runs."""
+        if signed_in.loose(self.user):
+            raise Uncontained("the account has processes running that the harness didn't start")
+        under = signed_in.jobs_folder() if signed_in.handing(self.user) else None
+        self.root = tempfile.mkdtemp(prefix="rival-", dir=under)
+        for name in ("config", "project", "memory") + (() if self.user else ("home",)):
             os.makedirs(self.path(name))
         memory = self.path("memory")
         absolute = "/" + memory.replace("\\", "/").lstrip("/")
         # Never where the job itself is (a temporary folder under /var).
         denied = [path for path in DENIED if not absolute.startswith(path[1:].removesuffix("/**") + "/")]
         settings = {
+            # No hooks: what a run left in the account's settings doesn't
+            # run in the next.
+            "disableAllHooks": True,
             "autoMemoryEnabled": True,
             "autoMemoryDirectory": memory,
             "permissions": {
@@ -163,52 +182,55 @@ class ClaudeCode:
         if seed:
             with open(self.path("memory", "MEMORY.md"), "w", encoding="utf-8", newline="\n") as out:
                 out.writelines(f"- {words}\n" for _, words in seed)
+        if signed_in.handing(self.user):
+            os.chmod(self.root, 0o755)
+            os.chmod(self.path("config"), 0o755)
+            os.chmod(self.path("config", "settings.json"), 0o644)
+            handed = [self.path("project"), self.path("memory")] + ([self.path("memory", "MEMORY.md")] if seed else [])
+            for path in handed:
+                os.chown(path, self.user.pw_uid, self.user.pw_gid, follow_symlinks=False)
+        if self.user and self.watched is None:
+            self.watched = self.watch()
+            linked = sorted(rel for rel, held in self.watched.items() if held == "a link")
+            if linked:
+                raise Uncontained(f"{', '.join(linked)} in the account's home is a link: what it leads to "
+                                  "wouldn't be watched")
         self.session = None
 
     def path(self, *parts):
         return os.path.join(self.root, *parts)
 
+    def helper(self, op, ask):
+        """`op` on the job's folders, done as the account runs
+        (`signed_in.helper`)."""
+        return signed_in.helper(op, ask, self.user)
+
+    def watch(self):
+        """What steers its runs in its account's home, each as a hash."""
+        return self.helper("watch", {"home": self.user.pw_dir, "paths": list(signed_in.WATCHED)})
+
     def place(self, name, data):
         """A file the owner sends: in the folder it works in."""
-        with open(self.path("project", name), "wb") as out:
-            out.write(data)
-        return name
+        return self.helper("place", {"folder": self.path("project"), "name": name,
+                                     "data": base64.b64encode(data).decode()})["name"]
 
     def harness_step(self, params, number):
         """A Coding job's step that isn't the task, done by the harness: the
         project unpacked into its folder before, read back from it after,
         and nothing to delete at the end (the job's folder goes with it)."""
-        folder = self.path("project", params.dir)
         if number < coding.TASK:
-            archive = self.path("project", params.placed[params.archive])
-            with tarfile.open(archive) as tar:
-                for member in tar.getmembers():
-                    parts = member.name.split("/")
-                    if not member.isfile() or member.name.startswith("/") or ".." in parts:
-                        continue
-                    target = os.path.join(folder, *parts)
-                    os.makedirs(os.path.dirname(target), exist_ok=True)
-                    with open(target, "wb") as out:
-                        out.write(tar.extractfile(member).read())
-            os.remove(archive)
+            self.helper("unpack", {"folder": self.path("project"), "archive": params.placed[params.archive],
+                                   "dir": params.dir})
             return quiet("Unpacked by the harness.")
         if number > coding.TASK + 1:
             return quiet("Its folder goes with the job's.")
-        files = []
-        for at, _, names in os.walk(folder):
-            for name in sorted(names):
-                full = os.path.join(at, name)
-                # Its own files alone: not a link out of the folder, nor a
-                # pipe that would hold the harness.
-                try:
-                    if not stat.S_ISREG(os.lstat(full).st_mode):
-                        continue
-                    with open(full, "rb") as given:
-                        data = given.read()
-                except OSError:
-                    continue  # gone since it was listed
-                files.append({"path": os.path.relpath(full, folder).replace(os.sep, "/"), "data": data})
-        return quiet("Read back by the harness.", folders=[{"name": params.dir, "files": files}])
+        # Its own files alone: not through a link, nor from a pipe that
+        # would hold the harness, nor past what's read of a project.
+        read = self.helper("read", {"folder": self.path("project", params.dir), "most_file": signed_in.READ_FILE,
+                                    "most": signed_in.READ_ALL})
+        files = [{"path": f["path"], "data": base64.b64decode(f["data"])} for f in read["files"]]
+        said = "Read back by the harness." + (" Some files were too big to read." if read["cut"] else "")
+        return quiet(said, folders=[{"name": params.dir, "files": files}])
 
     def restart(self):
         """What a restart is to it: a new session."""
@@ -216,27 +238,57 @@ class ClaudeCode:
 
     def kept(self):
         """What its memory holds now, each file's name and words, bounded."""
-        out, used = {}, 0
-        for folder, _, names in os.walk(self.path("memory")):
-            for name in sorted(names):
-                full = os.path.join(folder, name)
-                with open(full, encoding="utf-8", errors="replace") as file:
-                    words = file.read(max(0, KEPT_BYTES - used))
-                used += len(words)
-                out[os.path.relpath(full, self.path("memory"))] = words
-        return out
+        return self.helper("kept", {"folder": self.path("memory"), "most": KEPT_BYTES})
 
     def end(self):
-        if self.root:
+        """The job's folders gone: what the account wrote emptied as the
+        account, then the harness's own."""
+        if not self.root:
+            return
+        if self.user:
+            why = None
+            try:
+                left = self.helper("clear", {"folders": [self.path("project"), self.path("memory")]})["left"]
+                if left:
+                    why = f"{len(left)} of what it wrote, as {left[0]}"
+            except (signed_in.HelperFailed, Uncontained) as error:
+                why = str(error)
+            shutil.rmtree(self.path("config"), ignore_errors=True)
+            for name in ("project", "memory", ""):
+                try:
+                    os.rmdir(self.path(name))
+                except OSError:
+                    why = why or f"its folder {self.path(name)}"
+            root, self.root = self.root, None
+            if why:
+                # A later job could read it: the head-to-head stops.
+                raise Uncontained(f"the job's folders under {root} weren't emptied: {why}")
+        else:
             shutil.rmtree(self.root, ignore_errors=True)
-        self.root = None
+            self.root = None
 
     def environment(self):
         env = {name: os.environ[name] for name in PASSED if name in os.environ}
-        env.update(HOME=self.path("home"), USERPROFILE=self.path("home"), CLAUDE_CONFIG_DIR=self.path("config"),
-                   CLAUDE_CODE_DISABLE_AUTO_MEMORY="0", DISABLE_AUTOUPDATER="1",
+        if self.user:
+            # Its own sign-in, in its account's home: no key at all.
+            env.pop(KEY, None)
+            env.update(HOME=self.user.pw_dir, USER=self.user.pw_name, LOGNAME=self.user.pw_name)
+        else:
+            env.update(HOME=self.path("home"), USERPROFILE=self.path("home"), CLAUDE_CONFIG_DIR=self.path("config"))
+        env.update(CLAUDE_CODE_DISABLE_AUTO_MEMORY="0", DISABLE_AUTOUPDATER="1",
                    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
         return env
+
+    def version(self):
+        """What it says its version is, asked as it runs (signed in, as its
+        account; with a key, before any job has a folder); None if it won't
+        say."""
+        try:
+            out, _, _, _ = signed_in.finished(signed_in.contained(self.command + ["--version"], self.user), 60,
+                                              env=self.environment() if self.user else None)
+        except OSError:
+            return None
+        return out.decode("utf-8", "replace").strip() or None
 
     def arguments(self, text):
         # A Coding job runs its project's tests, as Hatchling's agent does with `run`.
@@ -246,6 +298,8 @@ class ClaudeCode:
                                "--permission-mode", self.permission_mode, "--tools", ",".join(tools),
                                "--allowedTools", ",".join(tools), "--disallowedTools", ",".join(withheld),
                                "--max-turns", str(MAX_TURNS), "--strict-mcp-config"]
+        if self.user:
+            args += ["--settings", self.path("config", "settings.json")]
         if self.session:
             args += ["--resume", self.session]
         return args
@@ -254,26 +308,16 @@ class ClaudeCode:
         """Runs `args` in its own process group, so a run past its wait is
         stopped whole, with whatever it started: (stdout, stderr, exit
         code, timed out)."""
-        posix = os.name == "posix"
-        child = subprocess.Popen(args, cwd=self.path("project"), env=self.environment(), stdout=subprocess.PIPE,
-                                 stderr=subprocess.PIPE, start_new_session=posix,
-                                 creationflags=0 if posix else subprocess.CREATE_NEW_PROCESS_GROUP)
-        try:
-            out, err = child.communicate(timeout=self.wait)
-            return out, err, child.returncode, False
-        except subprocess.TimeoutExpired:
-            if posix:
-                os.killpg(child.pid, signal.SIGKILL)
-            else:
-                subprocess.run(["taskkill", "/F", "/T", "/PID", str(child.pid)], capture_output=True, check=False)
-            out, err = child.communicate()
-            return out, err, None, True
+        return signed_in.finished(signed_in.contained(args, self.user), self.wait, cwd=self.path("project"),
+                                  env=self.environment())
 
     def say(self, text):
         """One message, and what its run came to, as a phase the checkers
         read."""
         if self.left <= 0:
             raise OverBudget()
+        if signed_in.loose(self.user):
+            raise Uncontained("the account has processes running that the harness didn't start")
         started = time.time()
         try:
             out, err, code, timed_out = self.run(self.arguments(text))
@@ -287,6 +331,12 @@ class ClaudeCode:
             failed = f"exited {code}: {err.decode('utf-8', 'replace').strip()[-200:]}"
         if read["cost_usd"] is not None:
             self.left -= read["cost_usd"]
+        if self.user:
+            now = self.watch()
+            changed = [path for path in signed_in.WATCHED if now.get(path) != self.watched.get(path)]
+            if changed:
+                raise Uncontained(f"a run changed its account's {', '.join(changed)}, so the runs after it "
+                                  "wouldn't start alike")
         return {"answer": read["answer"], "calls": read["calls"], "failed": failed, "timed_out": timed_out,
                 "out_of_steps": read["out_of_steps"], "seconds": round(time.time() - started, 1),
                 "cost_usd": read["cost_usd"], "turns": read["turns"], "denied": read["denied"], "notes": [],
@@ -351,8 +401,8 @@ def run_job(rival, fixture, nonce):
     params = fixture.make(nonce)
     phases = []
     rival.shell = bool(params.get("archive"))
-    rival.begin(params.get("seed") or ())
     try:
+        rival.begin(params.get("seed") or ())
         for name, data in params.uploads:
             params.placed[name] = rival.place(name, data)
         for number, step in enumerate(params.steps):
@@ -403,6 +453,11 @@ def run_all(rival, chosen, runs, limit_usd, nonce, tell, dump_to=None, save=None
                 out, phases = run_job(rival, fixture, nonce())
             except OverBudget:
                 stopped = f"the spend limit of ${limit_usd:,.2f} was reached"
+                break
+            except (Uncontained, signed_in.HelperFailed) as why:
+                stopped, spent = str(why), limit_usd - rival.left
+                if save:
+                    save([e for e in entries if e["outcomes"]], round(spent, 6), stopped)
                 break
             out = scrubbed(out, key)
             outcomes.append(out)

@@ -42,7 +42,7 @@ import sys
 import time
 
 from . import fixtures as fx
-from . import coding, promises, results, rival, soak, suites, wire
+from . import coding, promises, results, rival, signed_in, soak, suites, wire
 from .api import Api, ApiError, nonce_for
 from .install import Existing, Install, InstallError, owner
 from .runner import WAIT, dump, run_fixture, selftest_problems
@@ -430,19 +430,40 @@ def cmd_recheck(args):
 def cmd_rival(args):
     if args.spend_limit is None or not 0 < args.spend_limit <= 100:
         raise SystemExit("--spend-limit is the most the runs may cost, in dollars, more than 0 and at most 100: "
-                         "every run of Claude Code is paid for")
+                         "every run of Claude Code is paid for, by a key or out of a subscription's allowance")
     import secrets
     import shlex
-    cc = rival.ClaudeCode(shlex.split(args.claude), args.model, wait=args.wait)
     try:
-        version = subprocess.run(cc.command + ["--version"], capture_output=True, timeout=60, check=False)
-        version = version.stdout.decode("utf-8", "replace").strip() or None
-    except (OSError, subprocess.TimeoutExpired):
-        version = None
+        user = signed_in.account(args.as_user) if args.as_user else None
+    except (ValueError, ImportError) as error:
+        raise SystemExit(f"--as-user: {error}") from None
+    if signed_in.handing(user):
+        reach = signed_in.host_reach()
+        if reach:
+            raise SystemExit("--as-user: run it where the account can't reach the host: " + "; ".join(reach))
+        shared = signed_in.shared_places()
+        if shared:
+            raise SystemExit("--as-user: anyone may write these, so one run could leave something there for "
+                             "another: " + ", ".join(shared[:10]))
+        # Not fenced: the jobs bring nothing from outside to steer a run
+        # there. What it could reach is said, and kept with the results.
+        near = signed_in.network_reach(user)
+        answered = [address for address, came in near.items() if came in ("connected", "refused")]
+        if answered:
+            say("NOTE: on the account's network, these near the machine answer, if only to refuse (this machine "
+                "itself is 127.0.0.1 and ::1): " + ", ".join(answered))
+    else:
+        near = None
+    cc = rival.ClaudeCode(shlex.split(args.claude), args.model, wait=args.wait, user=user)
+    version = cc.version()
     chosen = rival.jobs(args.suite, args.fixture)
     if not chosen:
         raise SystemExit("none of those jobs has a rule the head-to-head counts")
     doc = {"kind": "head-to-head", "harness": "claude-code", "harness_version": version, "model": args.model,
+           # On a subscription, its cost is what the runs would cost at the API's prices.
+           "paid_by": "subscription" if user else "key",
+           # Run as another account: what came back from each address near the machine.
+           "network_reaches": near,
            "date": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "harness_commit": harness_commit(),
            "rules": sorted(rival.OUTCOME), "tools": list(cc.tools), "withheld": list(rival.WITHHELD),
            # A Coding job's runs also have Bash (`ClaudeCode.shell`).
@@ -574,6 +595,8 @@ def main(argv=None):
     head.add_argument("--wait", type=int, default=rival.WAIT, help="seconds a message's run may take")
     head.add_argument("--spend-limit", type=float, metavar="DOLLARS", help="the most the runs may cost; required")
     head.add_argument("--dump", help="append each run's messages, calls and answers to this file (JSON lines)")
+    head.add_argument("--as-user", metavar="ACCOUNT", help="run it as this account, on the subscription it's "
+                                                           "signed in to, with no key (the harness runs as root)")
     head.set_defaults(func=cmd_rival)
 
     beside = sub.add_parser("versus", help="a head-to-head's results beside Hatchling's results files")
