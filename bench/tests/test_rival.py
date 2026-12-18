@@ -657,12 +657,19 @@ class SignedIn(unittest.TestCase):
             f"{{ [ ! -d {path} ] || /usr/bin/mount -t tmpfs -o nosuid,nodev,mode={mode} bench {path}; }}"
             for path, mode in (("/tmp", "1777"), ("/var/tmp", "1777"), ("/var/crash", "1777"), ("/dev/shm", "1777"),
                                ("/run/lock", "1777"), ("/mnt", "755"), ("/run/WSL", "755")))
-        drop = (f'/usr/bin/mount --make-rprivate / && {cover} || exit 125; '
+        drop = (f'umask 022 && /usr/bin/mount --make-rprivate / && {cover} || exit 125; '
                 '/usr/bin/setpriv --reuid=4242 --regid=4243 --clear-groups --inh-caps=-all --bounding-set=-all '
                 '--no-new-privs -- "$@"; exit $?')
-        self.assertEqual(signed_in.contained(["claude", "-p"], self.other), [
-            "/usr/bin/unshare", "--pid", "--fork", "--mount", "--ipc", "--kill-child=SIGKILL", "--", "/bin/sh",
-            "-c", drop, "sh", "claude", "-p"])
+        with mock.patch.object(signed_in, "carried", return_value=[]):
+            self.assertEqual(signed_in.contained(["claude", "-p"], self.other), [
+                "/usr/bin/unshare", "--pid", "--fork", "--mount", "--ipc", "--kill-child=SIGKILL", "--", "/bin/sh",
+                "-c", drop, "sh", "claude", "-p"])
+        # A file it needs that lives in a covered folder is read before, and put back after.
+        with mock.patch.object(signed_in, "carried", return_value=["/mnt/wsl/resolv.conf"]):
+            kept = signed_in.contained(["claude"], self.other)[9]
+        self.assertTrue(kept.startswith('k0="$(cat /mnt/wsl/resolv.conf)" || exit 125; umask 022 && '), kept)
+        self.assertIn(f"{cover} && mkdir -p /mnt/wsl && printf '%s\\n' \"$k0\" > /mnt/wsl/resolv.conf || exit 125; ",
+                      kept)
         self.assertEqual(signed_in.pid_namespace(["t"], 1, 2, network=False)[1:7],
                          ["--pid", "--fork", "--mount", "--ipc", "--net", "--kill-child=SIGKILL"])
         self.assertEqual(signed_in.contained(["claude"], self.user), ["claude"])
@@ -963,6 +970,20 @@ class Shared(unittest.TestCase):
                                                         "port": full.getsockname()[1]}, me),
                              {"outcome": {"127.0.0.1": "no answer"}})
 
+    @unittest.skipUnless(os.path.isdir("/tmp"), "a covered folder to keep a file in")
+    def test_only_a_file_whose_real_place_is_covered_is_carried(self):
+        import tempfile
+        with tempfile.TemporaryDirectory(dir="/tmp") as covered:
+            real = os.path.join(covered, "resolv.conf")
+            with open(real, "w", encoding="utf-8") as out:
+                out.write("nameserver 10.255.255.254\n")
+            link = os.path.join(covered, "link")
+            os.symlink(real, link)
+            # By its link or by itself, once; not a missing one, nor one
+            # outside the covered folders (the machine's own, never written).
+            self.assertEqual(signed_in.carried((link, real, os.path.join(covered, "gone"), os.path.abspath(__file__))),
+                             [os.path.realpath(real)])
+
 
 def pwd_name():
     import pwd
@@ -1060,6 +1081,18 @@ class RootSignedIn(unittest.TestCase):
         self.assertIn("No such file", said)
         for folder in ("/tmp", "/var/tmp", "/dev/shm"):
             self.assertFalse(os.path.exists(os.path.join(folder, mark)), folder)
+
+    def test_a_run_still_has_the_resolvers_settings_and_cant_change_them(self):
+        # WSL links them into /mnt/wsl, which a run sees only as its own:
+        # without them no name resolves, and the model can't be reached.
+        with open("/etc/resolv.conf", encoding="utf-8") as host:
+            settings = host.read()
+        seen = self.as_account("cat /etc/resolv.conf; echo x >> /etc/resolv.conf 2>/dev/null && echo WROTE", "/")
+        said = seen.stdout.decode()
+        self.assertIn("nameserver", said)
+        self.assertEqual(said.strip(), settings.strip())
+        with open("/etc/resolv.conf", encoding="utf-8") as host:
+            self.assertEqual(host.read(), settings)
 
     def test_what_the_accounts_network_reaches_is_found_as_the_account(self):
         import socket
