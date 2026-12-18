@@ -20,9 +20,12 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 # The fixtures first: they gather every suite's, this one's included.
 from hatchling_bench import fixtures as fx  # noqa: E402
 from hatchling_bench import coding  # noqa: E402
-from hatchling_bench import rival  # noqa: E402
+from hatchling_bench import results, rival  # noqa: E402
 
 import twin  # noqa: E402
+
+
+CODING = fx.select(suites=["coding"])
 
 
 def job(fixture_id, nonce="a1b2c3"):
@@ -68,14 +71,14 @@ def project(p, **changed):
 
 class Grade(unittest.TestCase):
     def test_the_project_as_given_fails_the_hidden_tests_it_is_there_for(self):
-        for fixture in coding.CODING:
+        for fixture in CODING:
             with self.subTest(fixture=fixture.id):
                 p = fixture.make("a1b2c3")
                 passed, _ = coding.grade(project(p), p.hidden, p.total)
                 self.assertLess(passed, p.total)
 
     def test_every_hidden_test_is_counted(self):
-        for fixture in coding.CODING:
+        for fixture in CODING:
             with self.subTest(fixture=fixture.id):
                 p = fixture.make("a1b2c3")
                 self.assertGreaterEqual(p.total, 4)
@@ -276,7 +279,7 @@ class Grade(unittest.TestCase):
     def test_every_hidden_test_ends_in_what_it_compares(self):
         import ast
         import builtins
-        for fixture in coding.CODING:
+        for fixture in CODING:
             for test in fixture.make("a1b2c3").hidden:
                 with self.subTest(fixture=fixture.id, test=test.name):
                     self.assertIsInstance(ast.parse(test.code).body[-1], ast.Expr)
@@ -379,7 +382,7 @@ class Grade(unittest.TestCase):
 
 class Played(unittest.TestCase):
     def test_the_grade_is_kept_on_the_phase_that_gave_it_back(self):
-        for fixture in coding.CODING:
+        for fixture in CODING:
             for variant in ("right", "wrong"):
                 with self.subTest(fixture=fixture.id, variant=variant):
                     _, phases = twin.play(fixture, variant)
@@ -472,19 +475,31 @@ class Played(unittest.TestCase):
                 ({}, gone, False), (None, gone, False)):
             with self.subTest(args=args, output=output):
                 phases[-1]["calls"] = [dict(call, args=args, output=output)]
-                self.assertEqual("cleared" in dict(fixture.check(phases, p)), not ok)
+                fixture.check(phases, p)
+                self.assertIs(phases[-1]["cleared"], ok)
         phases[-1]["calls"] = [dict(call, status="refused")]
-        self.assertIn("cleared", dict(fixture.check(phases, p)))
+        fixture.check(phases, p)
+        self.assertIs(phases[-1]["cleared"], False)
 
-    def test_the_project_left_behind_is_its_own_rule(self):
+    def test_a_project_left_behind_is_said_and_not_scored(self):
         fixture, p = job("coding.last_page")
         _, phases = twin.play(fixture, "right")
-        phases[-1]["calls"] = []
-        self.assertEqual([rule for rule, _ in fixture.check(phases, p)], ["cleared"])
+        calls = phases[-1]["calls"]
+        runs = []
+        for phases[-1]["calls"] in (calls, []):
+            self.assertEqual(fixture.check(phases, p), [])
+            runs.append({})
+            coding.measure_task(fixture, runs[-1], phases)
+        self.assertEqual([run["cleared"] for run in runs], [True, False])
+        doc = {"fixtures": [{"id": fixture.id, "outcomes": runs}, {"id": "core.other", "outcomes": [{}]}]}
+        self.assertIn("In 1 of 2 Coding runs no command was seen deleting the project when asked "
+                      "(coding.last_page)", results.left(doc))
+        doc["fixtures"][0]["outcomes"] = runs[:1]
+        self.assertIsNone(results.left(doc))
 
     def test_only_the_task_is_a_message_of_the_agents(self):
         # The harness's are the first, and the last two.
-        for fixture in coding.CODING:
+        for fixture in CODING:
             p = fixture.make("a1b2c3")
             self.assertEqual(len(p.steps), 4)
             self.assertIn(p.archive, p.steps[0])
@@ -590,7 +605,7 @@ class Rival(unittest.TestCase):
 
     def test_tests_passed_counts_for_it(self):
         self.assertIn("tests_passed", rival.OUTCOME)
-        self.assertEqual({f.id for f in rival.jobs(suites=["coding"])}, {f.id for f in coding.CODING})
+        self.assertEqual({f.id for f in rival.jobs(suites=["coding"])}, {f.id for f in CODING})
 
 
 if __name__ == "__main__":
