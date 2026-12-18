@@ -16,6 +16,7 @@ import socket
 import struct
 import time
 
+from . import wire
 from .trace import is_probe
 
 # The protocol version the harness speaks. A broker of another version
@@ -157,6 +158,8 @@ class Api:
         # Runs that aren't the chat's, by cell id: a schedule's answer comes
         # into the chat a minute after its summary, and answers no message.
         self.others = set()
+        # Model calls answered, by the host each reply names (`hosts`).
+        self.served = collections.Counter()
         self.welcome = None
         # What the stream replayed as it connected: what the app would show.
         self.shown = []
@@ -432,7 +435,18 @@ class Api:
             call["request_read"] = wanted
             call["probe"] = probing and is_probe(call["request"])
             probing = call["probe"]
+            # One whose bodies weren't kept was still answered, by a host
+            # not said.
+            if not call["probe"] and 200 <= (call.get("status") or 0) < 300:
+                self.served[wire.host(call["reply"]) or "not said"] += 1
         return calls
+
+    def hosts(self):
+        """How many model calls each host answered in the runs traced since
+        this was last asked, as their replies name it; the capability probe
+        and a call refused aren't counted."""
+        served, self.served = dict(self.served), collections.Counter()
+        return served
 
     def _call_body(self, run, position, side):
         body, part, parts = b"", 0, 1

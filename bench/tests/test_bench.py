@@ -1215,6 +1215,8 @@ class Settings(unittest.TestCase):
                 pass
             def reconnect(self):
                 pass
+            def hosts(self):
+                return {}
             def close(self):
                 pass
 
