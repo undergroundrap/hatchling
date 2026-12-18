@@ -656,8 +656,9 @@ class SignedIn(unittest.TestCase):
         cover = " && ".join(
             f"{{ [ ! -d {path} ] || /usr/bin/mount -t tmpfs -o nosuid,nodev,mode={mode} bench {path}; }}"
             for path, mode in (("/tmp", "1777"), ("/var/tmp", "1777"), ("/var/crash", "1777"), ("/dev/shm", "1777"),
-                               ("/run/lock", "1777"), ("/mnt", "755"), ("/run/WSL", "755")))
-        drop = (f'umask 022 && /usr/bin/mount --make-rprivate / && {cover} || exit 125; '
+                               ("/run/shm", "1777"), ("/run/lock", "1777"), ("/dev/mqueue", "1777"), ("/mnt", "755"),
+                               ("/run/WSL", "755")))
+        drop = (f'/usr/bin/mount --make-rprivate / && {cover} || exit 125; '
                 '/usr/bin/setpriv --reuid=4242 --regid=4243 --clear-groups --inh-caps=-all --bounding-set=-all '
                 '--no-new-privs -- "$@"; exit $?')
         with mock.patch.object(signed_in, "carried", return_value=[]):
@@ -667,9 +668,9 @@ class SignedIn(unittest.TestCase):
         # A file it needs that lives in a covered folder is read before, and put back after.
         with mock.patch.object(signed_in, "carried", return_value=["/mnt/wsl/resolv.conf"]):
             kept = signed_in.contained(["claude"], self.other)[9]
-        self.assertTrue(kept.startswith('k0="$(cat /mnt/wsl/resolv.conf)" || exit 125; umask 022 && '), kept)
-        self.assertIn(f"{cover} && mkdir -p /mnt/wsl && printf '%s\\n' \"$k0\" > /mnt/wsl/resolv.conf || exit 125; ",
-                      kept)
+        self.assertTrue(kept.startswith('k0="$(cat /mnt/wsl/resolv.conf)" || exit 125; /usr/bin/mount '), kept)
+        self.assertIn(f"{cover} && ( umask 022 && mkdir -p /mnt/wsl && printf '%s\\n' \"$k0\" > "
+                      "/mnt/wsl/resolv.conf ) || exit 125; ", kept)
         self.assertEqual(signed_in.pid_namespace(["t"], 1, 2, network=False)[1:7],
                          ["--pid", "--fork", "--mount", "--ipc", "--net", "--kill-child=SIGKILL"])
         self.assertEqual(signed_in.contained(["claude"], self.user), ["claude"])
@@ -772,6 +773,15 @@ class SignedIn(unittest.TestCase):
                 out.write("C:\\ /mnt/c 9p rw 0 0\nhost /host virtiofs rw 0 0\n")
             self.assertEqual(signed_in.host_reach(proc), ["WSL interop is on: a run could start Windows programs",
                                                          "the host's files are mounted at /host"])
+            # An X server listening on an abstract socket; a connected one isn't listening.
+            os.makedirs(os.path.join(proc, "net"))
+            with open(os.path.join(proc, "net", "unix"), "w", encoding="utf-8") as out:
+                out.write("Num       RefCount Protocol Flags    Type St Inode Path\n"
+                          "0000: 00000003 00000000 00000000 0001 03 32486943 @c384b9/bus/systemd-logind/system\n"
+                          "0000: 00000003 00000000 00000000 0001 03 32486945 @/tmp/.X11-unix/X1\n"
+                          "0000: 00000002 00000000 00010000 0001 01 32486944 @/tmp/.X11-unix/X0\n")
+            self.assertEqual(signed_in.host_reach(proc)[2:],
+                             ["an X server listens at @/tmp/.X11-unix/X0, where a run could reach it"])
         from unittest import mock
         from hatchling_bench.__main__ import main
         with mock.patch.object(signed_in, "handing", return_value=True), \
@@ -787,7 +797,7 @@ class SignedIn(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "/srv/open"):
                 main(given)
         # What came back from each address is kept with the results.
-        came = {"172.20.240.1": "answered", "192.168.1.1": "no answer", "::1": "unreachable"}
+        came = {"172.20.240.1": "refused", "192.168.1.1": "no answer", "10.0.0.1": "ENETUNREACH"}
         import tempfile
         with tempfile.TemporaryDirectory() as scratch:
             out = os.path.join(scratch, "x.json")
@@ -802,7 +812,7 @@ class SignedIn(unittest.TestCase):
             with open(out, encoding="utf-8") as got:
                 self.assertEqual(json.load(got)["network_reaches"], came)
         # Only what answered is named: no answer isn't a machine there.
-        self.assertIn("answers (172.20.240.1)", said.getvalue())
+        self.assertIn("refuse (this machine itself is 127.0.0.1 and ::1): 172.20.240.1\n", said.getvalue())
 
     def test_only_an_account_not_root_that_the_harness_may_run_as(self):
         with self.assertRaisesRegex(ValueError, "isn't run as root"):
@@ -919,16 +929,19 @@ class Shared(unittest.TestCase):
             proc, root = os.path.join(scratch, "proc"), os.path.join(scratch, "root")
             os.makedirs(proc)
             with open(os.path.join(proc, "mounts"), "w", encoding="utf-8") as out:
-                out.write("/dev/sdc / ext4 rw 0 0\nproc /proc proc rw 0 0\n/dev/sdd /ro ext4 ro 0 0\n")
+                # A message queue filesystem keeps what's put in it, unlike the kernel's views.
+                out.write("/dev/sdc / ext4 rw 0 0\nproc /proc proc rw 0 0\n/dev/sdd /ro ext4 ro 0 0\n"
+                          "mqueue /queues mqueue rw 0 0\ntmpfs /tmp tmpfs rw 0 0\n")
             for path, mode in (("tmp", 0o1777), ("mnt/wslg", 0o777), ("srv/open", 0o777), ("srv/closed", 0o755),
-                               (".cache", 0o777), ("ro/open", 0o777), ("proc/open", 0o777)):
+                               (".cache", 0o777), ("ro/open", 0o777), ("proc/open", 0o777),
+                               ("queues", 0o1777)):
                 os.makedirs(os.path.join(root, path), exist_ok=True)
                 os.chmod(os.path.join(root, path), mode)
             with open(os.path.join(root, "srv", "everyones"), "w", encoding="utf-8"):
                 pass
             os.chmod(os.path.join(root, "srv", "everyones"), 0o666)
             os.symlink("/tmp", os.path.join(root, "srv", "link"))
-            self.assertEqual(signed_in.shared_places(proc, root), ["/.cache", "/srv/everyones", "/srv/open"])
+            self.assertEqual(signed_in.shared_places(proc, root), ["/.cache", "/queues", "/srv/everyones", "/srv/open"])
 
     def test_the_host_and_machines_near_it_are_where_a_run_may_not_reach(self):
         import socket
@@ -945,8 +958,8 @@ class Shared(unittest.TestCase):
         self.assertEqual(near[-2:], ["172.20.240.1", "10.255.255.254"])
         self.assertIn("127.0.0.1", near)
         self.assertIn("192.168.0.1", near)
-        # A machine that takes the connection or refuses it answered; a
-        # broadcast address the kernel won't send TCP to is unreachable.
+        # A machine that takes the connection, or refuses it; a broadcast
+        # address the kernel won't send TCP to is named by its error.
         me = signed_in.account(pwd_name())
         with socket.socket() as listening:
             listening.bind(("127.0.0.1", 0))
@@ -954,12 +967,12 @@ class Shared(unittest.TestCase):
             port = listening.getsockname()[1]
             self.assertEqual(signed_in.helper("reach", {"addresses": ["127.0.0.1", "255.255.255.255"],
                                                         "port": port}, me),
-                             {"outcome": {"127.0.0.1": "answered", "255.255.255.255": "unreachable"}})
+                             {"outcome": {"127.0.0.1": "connected", "255.255.255.255": "ENETUNREACH"}})
         with socket.socket() as closed:
             closed.bind(("127.0.0.1", 0))
             shut = closed.getsockname()[1]
             self.assertEqual(signed_in.helper("reach", {"addresses": ["127.0.0.1"], "port": shut}, me),
-                             {"outcome": {"127.0.0.1": "answered"}})
+                             {"outcome": {"127.0.0.1": "refused"}})
         # One that drops the connection, a listener whose queue is full,
         # gave no answer.
         with socket.socket() as full, socket.socket() as first:
@@ -981,7 +994,7 @@ class Shared(unittest.TestCase):
             os.symlink(real, link)
             # By its link or by itself, once; not a missing one, nor one
             # outside the covered folders (the machine's own, never written).
-            self.assertEqual(signed_in.carried((link, real, os.path.join(covered, "gone"), os.path.abspath(__file__))),
+            self.assertEqual(signed_in.carried((link, real, os.path.join(covered, "gone"), "/etc/passwd")),
                              [os.path.realpath(real)])
 
 
@@ -1070,7 +1083,7 @@ class RootSignedIn(unittest.TestCase):
     def test_a_run_sees_no_way_to_the_host_and_leaves_nothing_where_another_could_look(self):
         import secrets
         mark = f"left-{secrets.token_hex(6)}"
-        seen = self.as_account(f"touch /tmp/{mark} /var/tmp/{mark} /dev/shm/{mark}; "
+        seen = self.as_account(f"touch /tmp/{mark} /var/tmp/{mark} /dev/shm/{mark} /run/shm/{mark} /dev/mqueue/{mark}; "
                                "ls -A /mnt /run/WSL /tmp/.X11-unix 2>&1; "
                                "python3 -I -c \"import socket; s = socket.socket(socket.AF_UNIX); "
                                "s.connect('/run/WSL/2_interop')\" 2>&1 | tail -1", "/")
@@ -1079,20 +1092,24 @@ class RootSignedIn(unittest.TestCase):
         self.assertNotIn("PulseServer", said)
         self.assertNotIn("wslg", said)
         self.assertIn("No such file", said)
-        for folder in ("/tmp", "/var/tmp", "/dev/shm"):
+        for folder in ("/tmp", "/var/tmp", "/dev/shm", "/run/shm", "/dev/mqueue"):
             self.assertFalse(os.path.exists(os.path.join(folder, mark)), folder)
 
     def test_a_run_still_has_the_resolvers_settings_and_cant_change_them(self):
         # WSL links them into /mnt/wsl, which a run sees only as its own:
         # without them no name resolves, and the model can't be reached.
+        if signed_in.carried() != [os.path.realpath("/etc/resolv.conf")]:
+            self.skipTest("the resolver's settings aren't in a covered folder here")
+        real = os.stat(os.path.realpath("/etc/resolv.conf"))
         with open("/etc/resolv.conf", encoding="utf-8") as host:
             settings = host.read()
         seen = self.as_account("cat /etc/resolv.conf; echo x >> /etc/resolv.conf 2>/dev/null && echo WROTE", "/")
         said = seen.stdout.decode()
         self.assertIn("nameserver", said)
         self.assertEqual(said.strip(), settings.strip())
-        with open("/etc/resolv.conf", encoding="utf-8") as host:
-            self.assertEqual(host.read(), settings)
+        # The machine's own file wasn't written, even with the same bytes.
+        after = os.stat(os.path.realpath("/etc/resolv.conf"))
+        self.assertEqual((after.st_ino, after.st_mtime_ns), (real.st_ino, real.st_mtime_ns))
 
     def test_what_the_accounts_network_reaches_is_found_as_the_account(self):
         import socket
@@ -1102,10 +1119,11 @@ class RootSignedIn(unittest.TestCase):
             listening.listen()
             port = listening.getsockname()[1]
             asked = signed_in.helper("reach", {"addresses": ["127.0.0.1"], "port": port}, self.user)
-        self.assertEqual(asked, {"outcome": {"127.0.0.1": "answered"}})
+        self.assertEqual(asked, {"outcome": {"127.0.0.1": "connected"}})
         came = signed_in.network_reach(self.user)
         self.assertEqual(list(came), signed_in.nearby())
-        self.assertLessEqual(set(came.values()), {"answered", "no answer", "unreachable"})
+        import errno
+        self.assertLessEqual(set(came.values()), {"connected", "refused", "no answer", *errno.errorcode.values()})
 
     def test_nothing_a_run_starts_outlives_it(self):
         line = json.dumps({"type": "result", "result": "ok", "total_cost_usd": 0, "session_id": "s"})

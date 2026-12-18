@@ -15,8 +15,9 @@ shell that is the namespace's first process (`pid_namespace`): when it
 ends, the kernel ends everything in the namespace, whatever forked or left
 itself running, and it ends with the harness. It has a mount and IPC
 namespace of its own too, where every folder anyone may write and the
-host's ways in (`COVERED`) are empty and its own, gone when it ends: what
-one run leaves there no other sees. A job's folders are made
+host's ways in (`COVERED`) are its own and empty (but for a copy of a
+file it needs, `carried`), gone when it ends: what one run leaves there no
+other sees. A job's folders are made
 under a folder only root can write (`JOBS`), as Claude Code reads a
 CLAUDE.md in any folder above where it works. `host_reach`,
 `shared_places` and `network_reach` say what would let a run past the
@@ -47,7 +48,8 @@ MOUNT = "/usr/bin/mount"
 # sound, and the folders shared with other distributions). By path, so a
 # folder that isn't there is passed over.
 COVERED = (("/tmp", "1777"), ("/var/tmp", "1777"), ("/var/crash", "1777"), ("/dev/shm", "1777"),
-           ("/run/lock", "1777"), ("/mnt", "755"), ("/run/WSL", "755"))
+           ("/run/shm", "1777"), ("/run/lock", "1777"), ("/dev/mqueue", "1777"), ("/mnt", "755"),
+           ("/run/WSL", "755"))
 
 # Files a run needs that may be links into a covered folder: WSL keeps the
 # resolver's settings in /mnt/wsl, and without them no name resolves.
@@ -256,8 +258,8 @@ def watch(ask):
 
 def reach(ask):
     """What came back from each address, tried from the account's network:
-    "answered" (it took the connection or refused it, so a machine is
-    there), "no answer" in 3 s, or "unreachable" (the kernel wouldn't send)."""
+    "connected", "refused" (by a machine there, or a rule on the way),
+    "no answer" in 3 s, or the error's name (ENETUNREACH, EHOSTUNREACH...)."""
     import errno, socket
     outcome = {}
     for address in ask["addresses"]:
@@ -266,11 +268,12 @@ def reach(ask):
             probe.settimeout(3)
             try:
                 probe.connect((address, ask["port"]))
-                outcome[address] = "answered"
+                outcome[address] = "connected"
             except TimeoutError:
                 outcome[address] = "no answer"
             except OSError as error:
-                outcome[address] = "answered" if error.errno == errno.ECONNREFUSED else "unreachable"
+                outcome[address] = ("refused" if error.errno == errno.ECONNREFUSED
+                                    else errno.errorcode.get(error.errno, str(error.errno)))
     return {"outcome": outcome}
 
 
@@ -327,9 +330,9 @@ def pid_namespace(args, uid, gid, network=True):
     # before the folder is covered, and put back in the run's own.
     keep = carried()
     save = "".join(f'k{n}="$(cat {shlex.quote(real)})" || exit 125; ' for n, real in enumerate(keep))
-    put = "".join(f" && mkdir -p {shlex.quote(os.path.dirname(real))} && printf '%s\\n' \"$k{n}\" > {shlex.quote(real)}"
-                  for n, real in enumerate(keep))
-    drop = (f'{save}umask 022 && {MOUNT} --make-rprivate / && {cover}{put} || exit 125; '
+    put = "".join(f" && ( umask 022 && mkdir -p {shlex.quote(os.path.dirname(real))} && "
+                  f"printf '%s\\n' \"$k{n}\" > {shlex.quote(real)} )" for n, real in enumerate(keep))
+    drop = (f'{save}{MOUNT} --make-rprivate / && {cover}{put} || exit 125; '
             f'{SETPRIV} --reuid={uid} --regid={gid} --clear-groups --inh-caps=-all --bounding-set=-all '
             '--no-new-privs -- "$@"; exit $?')
     alone = ["--pid", "--fork", "--mount", "--ipc"] + ([] if network else ["--net"])
@@ -443,7 +446,8 @@ def jobs_folder(path=None, owner=0, top="/"):
 
 def host_reach(proc="/proc"):
     """What would let a run past its account to the machine's host: WSL's
-    way to start Windows programs, or the host's files mounted. [what]"""
+    way to start Windows programs, the host's files mounted, or an X server
+    on the run's network (WSLg's shares the host's clipboard). [what]"""
     found = []
     misc = os.path.join(proc, "sys", "fs", "binfmt_misc")
     for name in sorted(os.listdir(misc)) if os.path.isdir(misc) else []:
@@ -459,6 +463,14 @@ def host_reach(proc="/proc"):
             if (len(parts) > 2 and parts[2] in ("9p", "drvfs", "virtiofs") and parts[1] != "/usr/lib/wsl/drivers"
                     and not covered(parts[1])):
                 found.append(f"the host's files are mounted at {parts[1]}")
+    # An abstract socket is the network's, not a folder's: covering
+    # /tmp/.X11-unix doesn't hide an X server listening on one.
+    unix = os.path.join(proc, "net", "unix")
+    with open(unix, encoding="utf-8") if os.path.isfile(unix) else open(os.devnull, encoding="utf-8") as sockets:
+        for line in sockets:
+            parts = line.split()
+            if len(parts) > 7 and parts[3] == "00010000" and parts[7].startswith("@/tmp/.X11-unix/"):
+                found.append(f"an X server listens at {parts[7]}, where a run could reach it")
     return found
 
 
@@ -476,7 +488,7 @@ def carried(kept=KEPT):
 
 
 # Kinds of filesystem with no files anyone keeps: the kernel's own views.
-VIEWS = {"proc", "sysfs", "cgroup", "cgroup2", "devpts", "mqueue", "debugfs", "tracefs", "securityfs", "pstore",
+VIEWS = {"proc", "sysfs", "cgroup", "cgroup2", "devpts", "debugfs", "tracefs", "securityfs", "pstore",
          "bpf", "fusectl", "configfs", "binfmt_misc", "autofs", "hugetlbfs", "nsfs"}
 
 
@@ -495,6 +507,9 @@ def shared_places(proc="/proc", root="/"):
         place = os.path.join(root, top.lstrip("/"))
         if not os.path.isdir(place):
             continue
+        # The mount's own top: a folder of its own is everyone's too.
+        if not covered(top) and os.lstat(place).st_mode & 0o002:
+            found.append(top)
         device = os.lstat(place).st_dev
         for at, dirs, names in os.walk(place):
             rel = os.path.relpath(at, root).replace(os.sep, "/")
@@ -542,6 +557,6 @@ def nearby(proc="/proc", resolv="/etc/resolv.conf"):
 def network_reach(user, port=1):
     """What came back from each address `nearby`, tried as the account (see
     the helper's `reach`). The harness doesn't fence the network (the jobs
-    bring nothing from outside to steer a run there): what answered is
-    said, and all of it kept with the results."""
+    bring nothing from outside to steer a run there): what connected or
+    refused is said, and all of it kept with the results."""
     return helper("reach", {"addresses": nearby(), "port": port}, user, wait=120)["outcome"]

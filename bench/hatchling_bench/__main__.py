@@ -448,9 +448,10 @@ def cmd_rival(args):
         # Not fenced: the jobs bring nothing from outside to steer a run
         # there. What it could reach is said, and kept with the results.
         near = signed_in.network_reach(user)
-        answered = [address for address, came in near.items() if came == "answered"]
+        answered = [address for address, came in near.items() if came in ("connected", "refused")]
         if answered:
-            say("NOTE: on the account's network, the host or a machine near it answers (" + ", ".join(answered) + ")")
+            say("NOTE: on the account's network, these near the machine answer, if only to refuse (this machine "
+                "itself is 127.0.0.1 and ::1): " + ", ".join(answered))
     else:
         near = None
     cc = rival.ClaudeCode(shlex.split(args.claude), args.model, wait=args.wait, user=user)
