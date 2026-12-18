@@ -24,10 +24,12 @@ import subprocess
 import sys
 
 # What in the account's home steers a later run, and is compared after
-# every message with what it was when the head-to-head started.
+# every message with what it was when the head-to-head started. Of its
+# plugins, those installed (enabled in its settings): Claude Code writes
+# its own records beside them on every run.
 WATCHED = (".claude/CLAUDE.md", ".claude/settings.json", ".claude/settings.local.json", ".claude/agents",
            ".claude/commands", ".claude/skills", ".claude/hooks", ".claude/output-styles", ".claude/rules",
-           ".claude/plugins", "CLAUDE.md", ".local/bin", ".local/share/claude", ".bashrc", ".profile",
+           ".claude/plugins/installed_plugins.json", ".claude/plugins/cache", "CLAUDE.md", ".local/bin", ".local/share/claude", ".bashrc", ".profile",
            ".bash_profile", ".bash_login", ".config", ".ssh")
 
 # The most of a project read back: a file, and all of them.
