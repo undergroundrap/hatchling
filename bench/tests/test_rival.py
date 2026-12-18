@@ -7,7 +7,9 @@ import io
 import json
 import os
 import sys
+import time
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
@@ -341,6 +343,25 @@ class Effort(unittest.TestCase):
         rows, _ = self.rows([self.run_of(1.0, 5, model_calls=None), self.run_of(3.0, 5)])
         self.assertEqual(rows[0][3:6], ["2", "not said", "6"])
 
+    def test_a_side_from_before_tasks_were_measured_still_passed(self):
+        rows, _ = self.rows([{"pass": True, "broken": []}] * 3, [self.run_of(7.0, 600)])
+        self.assertEqual(rows[0][2:], ["3 of 3"] + ["not said"] * 6)
+
+    def test_the_command_prints_it(self):
+        import io
+        import tempfile
+        from contextlib import redirect_stdout
+        from hatchling_bench import __main__ as bench
+        doc = {"kind": "head-to-head", "model": "m", "fingerprints": {},
+               "fixtures": [{"id": "coding.last_page", "outcomes": [self.run_of(5.0, 300)]}]}
+        with tempfile.TemporaryDirectory() as scratch:
+            path = os.path.join(scratch, "cc.json")
+            with open(path, "w", encoding="utf-8") as out:
+                json.dump(doc, out)
+            with redirect_stdout(io.StringIO()) as printed:
+                self.assertEqual(bench.main(["versus", path]), 0)
+        self.assertIn("| `coding.last_page` | Claude Code (m) | 1 of 1 | 5 |", printed.getvalue())
+
     def test_nothing_measured_is_no_table(self):
         self.assertEqual(self.rows([{"pass": True, "broken": []}])[1], "")
 
@@ -446,15 +467,17 @@ class Events(unittest.TestCase):
         self.assertEqual((read["version"], read["model_calls"]), ("2.1.300", 2))
         self.assertEqual(read["counted"], {"cost_usd": 0.5, "input": 126, "cached": 100, "output": 9})
 
-    def said(self, version, totals):
+    def said(self, version, totals, ended=()):
         """What each message of one session came to, its runs saying
-        `totals`, (cost, tokens written), by a Claude Code of `version`."""
+        `totals`, (cost, tokens written), by a Claude Code of `version`,
+        and ending as `ended` says, (exit code, timed out), or well."""
         cc = claude("right")
         cc.left = 10.0
         replies = [[{"type": "system", "subtype": "init", "session_id": "s1", "claude_code_version": version},
                     {"type": "result", "result": "x", "total_cost_usd": cost,
                      "modelUsage": {"a": {"inputTokens": 0, "outputTokens": wrote}}}] for cost, wrote in totals]
-        cc.run = lambda args: ("\n".join(json.dumps(e) for e in replies.pop(0)).encode(), b"", 0, False)
+        ended = list(ended) or [(0, False)] * len(totals)
+        cc.run = lambda args: ("\n".join(json.dumps(e) for e in replies.pop(0)).encode(), b"", *ended.pop(0))
         cc.begin()
         self.addCleanup(cc.end)
         phases = [cc.say("hello") for _ in totals]
@@ -472,15 +495,40 @@ class Events(unittest.TestCase):
             with self.subTest(version=version):
                 self.assertEqual(self.said(version, totals)[1], totals)
 
-    def test_a_crashed_runs_totals_dont_count_the_session_again(self):
-        self.assertEqual(self.said("2.1.330", [(0.3, 30), (0.0, 0), (0.4, 35)])[1], [(0.3, 30), (0.0, 0), (0.1, 5)])
+    def test_a_run_that_ended_badly_isnt_taken_as_saved(self):
+        # Its totals may be in the session's or not: never counted too little.
+        for ended in ((1, False), (None, True)):
+            with self.subTest(ended=ended):
+                cc, each = self.said("2.1.330", [(0.3, 30), (0.5, 50)], [ended, (0, False)])
+                self.assertEqual(each, [(0.3, 30), (0.5, 50)])
+                self.assertAlmostEqual(cc.left, 9.2)
+
+    def test_totals_a_crash_zeroed_arent_a_cost_of_nothing(self):
+        used = {"a": {"inputTokens": 3, "outputTokens": 5}}
+        zeroed = {"type": "result", "is_error": True, "subtype": "error_during_execution", "total_cost_usd": 0,
+                  "modelUsage": {"a": {"inputTokens": 0, "outputTokens": 0}}}
+        told = {"type": "result", "result": "x", "total_cost_usd": 0.5, "modelUsage": used}
+        self.assertEqual(rival.events(map(json.dumps, (told, zeroed)))["counted"],
+                         {"cost_usd": 0.5, "input": 3, "cached": 0, "output": 5})
+        # Nothing said before it: the cost isn't known, which stops the runs.
+        self.assertEqual(rival.events([json.dumps(zeroed)])["counted"], {})
+        self.assertEqual(rival.events([json.dumps(dict(told, total_cost_usd=0, modelUsage={}))])["counted"],
+                         {"cost_usd": 0})
 
     def test_a_new_session_counts_from_nothing(self):
         cc, _ = self.said("2.1.330", [(0.3, 30)])
         cc.restart()
-        cc.run = lambda args: (json.dumps({"type": "result", "result": "x", "total_cost_usd": 0.4}).encode(), b"", 0, False)
-        self.assertEqual(cc.say("hello")["cost_usd"], 0.4)
-        self.assertEqual(cc.before, {"cost_usd": 0.4})
+        self.assertEqual((cc.session, cc.before), (None, {}))
+
+    def test_a_message_says_its_calls_and_its_own_time(self):
+        cc = claude("right")
+        cc.user, cc.watch = "someone", lambda: time.sleep(0.6) or {}
+        cc.watched, cc.root = {}, "unused"
+        cc.run = lambda args: (json.dumps({"type": "assistant", "message": {"id": "m1", "content": []}}).encode(), b"", 0, False)
+        with mock.patch.object(rival.signed_in, "loose", lambda user: False):
+            phase = cc.say("hello")
+        self.assertEqual(phase["model_calls"], 1)
+        self.assertLess(phase["seconds"], 0.5)
 
     def test_a_line_separator_in_an_answer_doesnt_split_its_line(self):
         # Claude Code writes JSON as JavaScript does, U+2028 unescaped.

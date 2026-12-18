@@ -577,6 +577,10 @@ class Played(unittest.TestCase):
         self.assertEqual(outcome["task"], {"seconds": 40.0, "model_calls": 7, "output_tokens": 70,
                                            "tokens": {"input": 700, "cached": 0, "output": 70},
                                            "tool_calls": 7})
+        # A trace that wasn't all kept says nothing of what was in it.
+        coding.measure_task(fixture, outcome, [dict(phase, kept=False) for phase in phases])
+        self.assertEqual(outcome["task"], {"seconds": 40.0, "model_calls": 7, "output_tokens": 70, "tool_calls": None,
+                                           "tokens": {"input": None, "cached": None, "output": None}})
         other = fx.select(ids=["memory.found_among_many"])[0]
         untouched = {}
         coding.measure_task(other, untouched, phases)
@@ -636,7 +640,7 @@ class Rival(unittest.TestCase):
         class Told(rival.ClaudeCode):
             def say(self, text):
                 said.append(text)
-                return rival.quiet("Done.")
+                return dict(rival.quiet("Done."), seconds=7.5, model_calls=3)
 
         claude = Told(["claude"], "a-model")
         fixture, _ = job("coding.last_page")
@@ -646,7 +650,7 @@ class Rival(unittest.TestCase):
         self.assertEqual(len(phases), 4)
         # Nothing was changed, so the hidden tests it's there for fail.
         self.assertEqual([b["rule"] for b in outcome["broken"]], ["tests_passed"])
-        self.assertEqual(outcome["task"], rival.measured(phases[coding.TASK]))
+        self.assertEqual((outcome["task"]["seconds"], outcome["task"]["model_calls"]), (7.5, 3))
 
     def test_it_has_a_shell_for_a_coding_job_alone(self):
         tools = lambda claude: claude.arguments("x")[claude.arguments("x").index("--tools") + 1].split(",")

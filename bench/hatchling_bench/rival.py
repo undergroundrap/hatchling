@@ -327,6 +327,8 @@ class ClaudeCode:
             out, err, code, timed_out = self.run(self.arguments(text))
         except OSError as error:
             out, err, code, timed_out = b"", f"couldn't start: {error}".encode(), 127, False
+        # Its own time, not the harness's checks after it.
+        took = round(time.time() - started, 1)
         read = events(out.decode("utf-8", "replace").split("\n"))
         resumed = self.session is not None
         if read["session"]:
@@ -334,10 +336,12 @@ class ClaudeCode:
         if resumed and restores(read["version"]):
             held, now = self.before, read["counted"]
             read["counted"] = since(held, now)
-            # The next run starts from the most a run has saved.
-            self.before = {kind: max(held.get(kind, 0), now.get(kind, 0)) for kind in {*held, *now}}
         else:
-            self.before = read["counted"]
+            held, now = {}, read["counted"]
+        if code == 0 and not timed_out:
+            # A session's totals are saved when its run ends well; after one
+            # that didn't, the next may count some of it again, never less.
+            self.before = {**held, **now}
         read["cost_usd"] = read["counted"].get("cost_usd")
         failed = read["failed"]
         if failed is None and not timed_out and code not in (0, None):
@@ -351,7 +355,7 @@ class ClaudeCode:
                 raise Uncontained(f"a run changed its account's {', '.join(changed)}, so the runs after it "
                                   "wouldn't start alike")
         return {"answer": read["answer"], "calls": read["calls"], "failed": failed, "timed_out": timed_out,
-                "out_of_steps": read["out_of_steps"], "seconds": round(time.time() - started, 1),
+                "out_of_steps": read["out_of_steps"], "seconds": took,
                 "cost_usd": read["cost_usd"], "turns": read["turns"], "denied": read["denied"], "notes": [],
                 "tokens": {kind: read["counted"].get(kind) for kind in TOKENS}, "model_calls": read["model_calls"],
                 "files": [], "folders": [], "cards": [], "tools": {}, "kept": True}
@@ -380,8 +384,8 @@ def since(before, now):
 
 
 def counted(event):
-    """What a run's last event says it, and its session, cost and read and
-    wrote: those it says, over every model and subagent it called."""
+    """What a run's `result` event says it, and its session, cost and read
+    and wrote: those it says, over every model and subagent it called."""
     said = {}
     if isinstance(event.get("total_cost_usd"), (int, float)):
         said["cost_usd"] = event["total_cost_usd"]
@@ -437,7 +441,11 @@ def events(lines):
                     call["output"] = block.get("content")
         elif kind == "result":
             read["answer"] = event.get("result") or ""
-            read["counted"] = counted(event)
+            now = counted(event)
+            # A run that crashed may end in totals of nothing: what it said
+            # before stands, or what it cost isn't known.
+            if any(now.values()) or not (event.get("is_error") or any(read["counted"].values())):
+                read["counted"] = now
             read["turns"] = event.get("num_turns")
             read["out_of_steps"] = event.get("subtype") == "error_max_turns"
             if isinstance(event.get("permission_denials"), list):
@@ -595,8 +603,9 @@ def effort(theirs, ours=()):
             continue
         for name, runs in held:
             made = runs.get(job, ())
-            passed = [run["task"] for run in made if "task" in run
-                      and not outcome((b["rule"], b.get("why")) for b in run.get("broken") or [])]
+            # A run from before tasks were measured passed all the same.
+            passed = [run.get("task") or {} for run in made
+                      if not outcome((b["rule"], b.get("why")) for b in run.get("broken") or [])]
             cells = []
             for _, read in MEASURES:
                 said = [read(task) for task in passed if read(task) is not None]

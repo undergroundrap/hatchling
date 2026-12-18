@@ -180,12 +180,14 @@ def unpack_command(p, placed):
 
 
 def measure(phase):
-    """What one message's run took, as a run's totals count it."""
-    summary = phase.get("summary") or {}
+    """What one message's run took, as a run's totals count it; None for
+    what's read from its trace when that wasn't all kept."""
+    summary, kept = phase.get("summary") or {}, phase.get("kept", True)
     return {"seconds": round(phase.get("seconds") or 0, 1), "model_calls": summary.get("model_calls"),
             "output_tokens": summary.get("output_tokens"),
-            "tokens": {kind: (phase.get("tokens") or {}).get(kind, 0) for kind in ("input", "cached", "output")},
-            "tool_calls": len(phase.get("calls") or [])}
+            "tokens": {kind: (phase.get("tokens") or {}).get(kind, 0) if kept else None
+                       for kind in ("input", "cached", "output")},
+            "tool_calls": len(phase.get("calls") or []) if kept else None}
 
 
 def measure_task(fixture, outcome, phases):
