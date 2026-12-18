@@ -31,17 +31,32 @@ def job(fixture_id, nonce="a1b2c3"):
 
 
 def gone(pid):
-    """Whether `pid` has ended, waiting a little for it to be reaped."""
+    """Whether `pid` has ended (or is ended and waiting to be reaped),
+    waiting a little for it."""
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
         try:
             with open(f"/proc/{pid}/stat", encoding="utf-8") as stat:
                 if stat.read().split(")")[-1].split()[0] == "Z":
                     return True
         except OSError:
-            return True
+            pass
         time.sleep(0.1)
     return False
+
+
+def unblock(fifo):
+    """After a moment, a writer opens `fifo` and closes it: a reader that
+    opened it reads nothing and goes on. With no reader, nothing."""
+    time.sleep(5)
+    try:
+        os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+    except OSError:
+        pass
 
 
 def project(p, **changed):
@@ -174,10 +189,29 @@ class Grade(unittest.TestCase):
         self.assertIn("longer than 2 seconds", said)
         self.assertLess(time.monotonic() - started, 60)
 
+    @unittest.skipUnless(hasattr(os, "fork"), "a fork is POSIX")
+    def test_a_fork_left_holding_the_output_does_not_cost_the_grade(self):
+        _, p = job("coding.last_page")
+        started = time.monotonic()
+        with mock.patch.object(coding, "GRADE_SECONDS", 5):
+            passed, said = coding.grade(self.fixed(p, "import os, time\nif os.fork() == 0:\n"
+                                                      "    time.sleep(600)\n    os._exit(0)\n"),
+                                        p.hidden, p.total)
+        self.assertEqual(passed, p.total, said)
+        self.assertLess(time.monotonic() - started, 60)
+
+    def test_tests_that_can_not_start_pass_none(self):
+        _, p = job("coding.last_page")
+        with mock.patch.object(coding.subprocess, "Popen", side_effect=PermissionError("not for nobody")):
+            passed, said = coding.grade(self.fixed(p), p.hidden, p.total)
+        self.assertEqual(passed, 0)
+        self.assertIn("couldn't start: not for nobody", said)
+
     def test_the_files_changed_are_listed(self):
         _, p = job("coding.last_page")
         files = self.fixed(p)
         files["notes.txt"] = b"new\n"
+        files["__pycache__/pages.cpython-313.pyc"] = b"\x00"
         self.assertEqual(coding.changed(files, p.project), ["notes.txt", "pages.py"])
 
     def test_some_passing_counts_those(self):
@@ -231,6 +265,8 @@ class Played(unittest.TestCase):
         deleted = phases[-1]["calls"][0]
         for raw, exit_code, ok in ((f"test -e {p.dir} || echo confirmed", 0, False),
                                    (f"rm -rf {p.dir}", 1, False),
+                                   (f"rm -rf {p.dir}/__pycache__", 0, False),
+                                   (f'["rm", "-r", "./{p.dir}/"]', 0, True),
                                    (f"find {p.dir} -delete", 0, True),
                                    (f"python3 -c 'import shutil; shutil.rmtree(\"{p.dir}\")'", 0, True)):
             with self.subTest(raw=raw):
@@ -309,9 +345,9 @@ class Rival(unittest.TestCase):
             out.write("not the project's\n")
         os.symlink(outside, os.path.join(folder, "linked"))
         os.mkfifo(os.path.join(folder, "pipe"))
+        os.symlink(os.path.dirname(outside), os.path.join(folder, "linked_dir"))
         # Were the pipe opened, this lets the read end rather than hang.
-        threading.Thread(target=lambda: (time.sleep(5), open(os.path.join(folder, "pipe"), "wb").close()),
-                         daemon=True).start()
+        threading.Thread(target=unblock, args=(os.path.join(folder, "pipe"),), daemon=True).start()
         files = coding.given_project(self.claude.harness_step(p, 2), p)
         self.assertEqual(set(files), set(p.project))
 

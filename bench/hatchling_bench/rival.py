@@ -200,10 +200,14 @@ class ClaudeCode:
                 full = os.path.join(at, name)
                 # Its own files alone: not a link out of the folder, nor a
                 # pipe that would hold the harness.
-                if not stat.S_ISREG(os.lstat(full).st_mode):
-                    continue
-                with open(full, "rb") as given:
-                    files.append({"path": os.path.relpath(full, folder).replace(os.sep, "/"), "data": given.read()})
+                try:
+                    if not stat.S_ISREG(os.lstat(full).st_mode):
+                        continue
+                    with open(full, "rb") as given:
+                        data = given.read()
+                except OSError:
+                    continue  # gone since it was listed
+                files.append({"path": os.path.relpath(full, folder).replace(os.sep, "/"), "data": data})
         return quiet("Read back by the harness.", folders=[{"name": params.dir, "files": files}])
 
     def restart(self):

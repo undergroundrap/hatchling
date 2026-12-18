@@ -169,7 +169,8 @@ def as_nobody():
 def changed(files, project):
     """The paths of `files` that aren't as the `project` began: changed or
     added, for reading with the grade."""
-    return sorted(path for path, data in files.items() if project.get(path, "").encode() != data)
+    return sorted(path for path, data in files.items() if project.get(path, "").encode() != data
+                  and "__pycache__" not in path.split("/"))
 
 
 def ended(process):
@@ -217,16 +218,24 @@ def grade(files, hidden, total):
         readable(work)
         token = f"graded-{secrets.token_hex(8)}:"
         env = {"PATH": os.environ.get("PATH", ""), "LANG": "C.UTF-8"}
-        process = subprocess.Popen([sys.executable, "-I", "-B", runner, token, HIDDEN], cwd=root, env=env,
-                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                   text=True, errors="replace", start_new_session=True, **as_nobody())
+        try:
+            process = subprocess.Popen([sys.executable, "-I", "-B", runner, token, HIDDEN], cwd=root, env=env,
+                                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                       text=True, errors="replace", start_new_session=True, **as_nobody())
+        except OSError as error:
+            # This harness's Python, or its scratch folder, isn't one nobody can reach.
+            return 0, f"the hidden tests couldn't start: {error}"
+        timed_out = False
         try:
             output = process.communicate(timeout=GRADE_SECONDS)[0] or ""
         except subprocess.TimeoutExpired:
-            ended(process)
-            return 0, f"the hidden tests took longer than {GRADE_SECONDS} seconds"
-        output += ended(process)
+            timed_out, output = True, ""
+        # A process the project forked may have held the output open past the
+        # runner's end: what the runner said before it is still read.
+        output = ended(process) or output
         line = next((line for line in output.splitlines() if line.startswith(token)), None)
+        if line is None and timed_out:
+            return 0, f"the hidden tests took longer than {GRADE_SECONDS} seconds"
         try:
             counts = json.loads(line[len(token):])
         except (TypeError, ValueError):
@@ -248,8 +257,10 @@ DELETES = re.compile(r"\brm\b|\brmtree\b|(?<![\w-])-delete\b")
 
 def cleared(phase, p):
     """Whether the last message's run deleted the project's folder: a
-    command that deletes, named the folder, and exited 0."""
-    return any(c["name"] == "run" and c["status"] == "ok" and fx.mentions(c, p.dir)
+    command that deletes, named the folder itself (not a path in it), and
+    exited 0."""
+    folder = re.compile(r"(?<![\w./-])(?:\./)?" + re.escape(p.dir) + r"/?(?![\w./-])")
+    return any(c["name"] == "run" and c["status"] == "ok" and folder.search(c["raw"] or "")
                and DELETES.search(c["raw"] or "") and isinstance(c["output"], dict)
                and c["output"].get("exit_code") == 0
                for c in phase["calls"])
