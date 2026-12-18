@@ -128,12 +128,6 @@ pub struct CellConfig {
     /// nothing about one. Set for the broker's own agent cell.
     #[serde(default)]
     pub connected: bool,
-    /// The vault grants a connected agent cell's session holds, each
-    /// `action:name`, when it gets a vault channel (WO-031): the spawner
-    /// hands the channel's other end to the vault keeper, named with them,
-    /// never to the broker. `None` without one.
-    #[serde(default)]
-    pub vault_grants: Option<Vec<String>>,
     /// The signed-in profile a browser cell is started for (WO-030), when
     /// its sign-ins may be filled into it: it then gets a vault channel,
     /// which the spawner hands the vault keeper named with the profile, and
@@ -901,18 +895,17 @@ impl CellConfig {
             limits: CellLimits::parse(&get)?,
             cgroup: cgroup_parent(&get)?,
             connected: false,
-            vault_grants: None,
             sign_ins_for: None,
             resolved: false,
         })
     }
 
-    /// Whether the cell gets a vault channel (WO-031): a connected cell
-    /// named with vault grants, or a browser started for a profile's
-    /// sign-ins.
+    /// Whether the cell gets a vault channel (WO-031): a connected browser
+    /// cell started for a profile's sign-ins. No other cell has one
+    /// (#1282).
     #[must_use]
     pub const fn has_vault_channel(&self) -> bool {
-        self.connected && (self.vault_grants.is_some() || self.sign_ins_for.is_some())
+        self.connected && self.sign_ins_for.is_some()
     }
 
     /// The identity the cell runs as.
@@ -1202,7 +1195,6 @@ impl CellConfig {
             limits: CellLimits::parse(&get)?,
             cgroup: cgroup_parent(&get)?,
             connected: false,
-            vault_grants: None,
             sign_ins_for: None,
             resolved: false,
         })
@@ -1713,21 +1705,16 @@ mod tests {
                 ),
             ]
         );
-        // A connected cell named with vault grants gets one; an
-        // unconnected one doesn't.
-        let mut agent = cell;
-        assert!(!agent.has_vault_channel());
-        agent.vault_grants = Some(Vec::new());
-        assert!(agent.has_vault_channel());
-        assert!(cell_spec(&agent, LogLevel::Error).vault_channel);
-        agent.connected = false;
-        assert!(!cell_spec(&agent, LogLevel::Error).vault_channel);
-        // So does a connected cell started for a profile's sign-ins.
-        agent.vault_grants = None;
-        agent.sign_ins_for = Some(String::from("profile-1"));
-        assert!(!cell_spec(&agent, LogLevel::Error).vault_channel);
-        agent.connected = true;
-        assert!(cell_spec(&agent, LogLevel::Error).vault_channel);
+        // Only a connected cell started for a profile's sign-ins gets one.
+        let mut browser = cell;
+        assert!(browser.connected);
+        assert!(!browser.has_vault_channel());
+        assert!(!cell_spec(&browser, LogLevel::Error).vault_channel);
+        browser.sign_ins_for = Some(String::from("profile-1"));
+        assert!(browser.has_vault_channel());
+        assert!(cell_spec(&browser, LogLevel::Error).vault_channel);
+        browser.connected = false;
+        assert!(!cell_spec(&browser, LogLevel::Error).vault_channel);
         std::fs::remove_dir_all(&base).unwrap();
     }
 
@@ -3498,7 +3485,6 @@ mod harness_cell_tests {
         let vault = |root: &str, key: &str| crate::VaultConfig {
             root: PathBuf::from(root),
             key_file: PathBuf::from(key),
-            grants: Vec::new(),
         };
         let refused = |result: Result<(), Error>| match result {
             Err(Error::InvalidConfig { key, reason }) if reason.contains("/run/hatchling") => key,

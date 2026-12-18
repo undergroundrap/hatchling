@@ -231,7 +231,6 @@ fn a_seat_runs_as_a_scheduled_run_reaching_only_its_model() {
         "/run/broker.sock".parse().unwrap(),
     );
     assert!(seat.scheduler.followup.is_none());
-    assert!(seat.vault.grants.is_empty());
     assert!(seat.memory.grants.is_empty());
     assert_eq!(seat.egress.grants, [String::from("localhost:11434")]);
     assert!(seat.goals.grants.is_empty());

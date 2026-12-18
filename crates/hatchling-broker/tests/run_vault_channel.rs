@@ -1,5 +1,6 @@
-//! A scheduled run's cell names its vault grants to the spawner, which
-//! hands the cell's vault channel to the keeper with them (WO-031).
+//! A scheduled run's cell asks the spawner for no vault channel: only a
+//! browser cell, which signs in, gets one (#1282). A schedule stored
+//! with a vault grant from before then reaches its run without it.
 //!
 //! A test binary of its own: the spawner a broker starts its cells through
 //! is process-wide, and one installed here would take every other test's
@@ -27,9 +28,9 @@ use common::mapped_agent_uid;
 use hatchling_broker::spawner::{Spawner, install};
 use hatchling_broker::{
     CellLauncher, Config, EgressConfig, GoalsConfig, MemoryConfig, RunEnv, SchedulerConfig,
-    SpaceConfig, VaultConfig, VaultGrant, WebConfig,
+    SpaceConfig, VaultConfig, WebConfig,
 };
-use hatchling_core::{LogLevel, PeerUid, ScheduleGrant, VaultAction};
+use hatchling_core::{LogLevel, PeerUid, ScheduleGrant};
 use hatchling_scheduler::{Launcher as _, RunRequest, Timestamp};
 use hatchling_vault::MasterKey;
 
@@ -41,8 +42,8 @@ fn base(name: &str) -> common::TestDir {
     common::TestDir::guard(base)
 }
 
-/// A broker whose vault grants are `vault_grants`, to store.
-fn config(base: &Path, vault_grants: &[&str]) -> Config {
+/// A broker with a vault, which no cell is granted.
+fn config(base: &Path) -> Config {
     let vault_root = base.join("vault");
     Config {
         socket: "/tmp/hatchling-test-vaultchan-dummy/broker.sock"
@@ -59,13 +60,6 @@ fn config(base: &Path, vault_grants: &[&str]) -> Config {
         vault: VaultConfig {
             key_file: VaultConfig::default_key_file(&vault_root),
             root: vault_root,
-            grants: vault_grants
-                .iter()
-                .map(|name| VaultGrant {
-                    action: VaultAction::Store,
-                    name: name.parse().unwrap(),
-                })
-                .collect(),
         },
         egress: EgressConfig {
             allowlist: hatchling_broker::EgressAllowlist::default(),
@@ -131,18 +125,17 @@ fn specs_asked_for(control: &UnixStream, count: usize) -> Vec<serde_json::Value>
 }
 
 /// Under a spawner that hands vault channels to the keeper, a run's cell
-/// names exactly the vault grants its session holds: the run's own, as the
-/// operator still grants them, and not the operator's other grants. A run
-/// that holds none still gets a vault channel, naming none.
+/// still asks for none: its spec names no vault grants and no browser
+/// profile, even for a schedule stored with a vault grant from before.
 #[test]
-fn a_scheduled_runs_cell_names_its_vault_grants_to_the_spawner() {
+fn a_scheduled_runs_cell_asks_the_spawner_for_no_vault_channel() {
     let (ours, control) = UnixStream::pair().unwrap();
     install(Spawner::handing_vaults(ours)).unwrap();
     control
         .set_read_timeout(Some(Duration::from_secs(30)))
         .unwrap();
     let base = base("grants");
-    let config = config(&base, &["app-token", "other-token"]);
+    let config = config(&base);
     let key = MasterKey::generate().unwrap();
     let env = RunEnv {
         spawner: common::spawner(),
@@ -152,26 +145,23 @@ fn a_scheduled_runs_cell_names_its_vault_grants_to_the_spawner() {
         timeout: Duration::from_secs(60),
         chat_timeout: Duration::from_secs(60),
     };
-    let vault = ScheduleGrant::Vault {
+    let retired = ScheduleGrant::Vault {
         action: String::from("store"),
         name: String::from("app-token"),
     };
     let specs = std::thread::scope(|scope| {
         let launcher = CellLauncher::new(scope, &config, &key, env);
         let asked = scope.spawn(|| specs_asked_for(&control, 2));
-        assert!(launcher.launch(request("holds", vec![vault])).is_err());
+        assert!(launcher.launch(request("holds", vec![retired])).is_err());
         assert!(launcher.launch(request("holds-none", Vec::new())).is_err());
         asked.join().unwrap()
     });
-    let [holds, holds_none] = <[serde_json::Value; 2]>::try_from(specs).unwrap();
-    assert_eq!(
-        holds.get("vault_grants"),
-        Some(&serde_json::json!(["store:app-token"])),
-        "{holds}"
-    );
-    assert_eq!(
-        holds_none.get("vault_grants"),
-        Some(&serde_json::json!([])),
-        "{holds_none}"
-    );
+    assert_eq!(specs.len(), 2);
+    for spec in &specs {
+        assert!(
+            spec.get("sign_ins_for")
+                .is_none_or(serde_json::Value::is_null),
+            "{spec}"
+        );
+    }
 }

@@ -1994,9 +1994,9 @@ fn refused(reason: &str) -> BrowserResult {
 mod tests {
     use std::time::Instant;
 
+    use hatchling_core::ApprovalRefusal;
     use hatchling_core::browser::PageSnapshot;
     use hatchling_core::ui::Decision;
-    use hatchling_core::{ApprovalRefusal, VaultAction};
     use hatchling_vault::{MasterKey, SealedVault, Secret};
 
     use super::*;
@@ -5864,9 +5864,10 @@ mod tests {
             .unwrap();
         let mut config = web_config("browser-secret");
         config.vault.root = root.clone();
-        config.vault.grants = vec![crate::VaultGrant {
-            action: VaultAction::Store,
-            name: "token".parse().unwrap(),
+        config.channel_accounts = vec![crate::ChannelAccountSpec {
+            channel: String::from("mail"),
+            label: String::from("work"),
+            secret: "token".parse().unwrap(),
         }];
         let keys = MasterKey::generate().unwrap();
         SealedVault::open(&root, &keys)

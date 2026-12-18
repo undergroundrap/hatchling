@@ -12,7 +12,7 @@
 use std::marker::PhantomData;
 use std::os::unix::net::UnixStream;
 
-use crate::{BrokerAddress, CapabilityName, Config, Error, egress, handshake, skill, vault};
+use crate::{BrokerAddress, CapabilityName, Config, Error, egress, handshake, skill};
 use hatchling_core::peer_credentials;
 
 /// Marker: configuration loaded, preconditions not yet checked.
@@ -44,10 +44,8 @@ pub struct PeerAuthorized;
 
 /// Marker: the broker handshake completed.
 ///
-/// The cell is fully online. Post-handshake traffic goes through the
-/// vault methods ([`vault_store`](Cell::vault_store),
-/// [`vault_remove`](Cell::vault_remove));
-/// the raw handle is [`broker`](Cell::broker).
+/// The cell is fully online. Post-handshake traffic goes through its
+/// session methods; the raw handle is [`broker`](Cell::broker).
 #[derive(Debug)]
 pub struct Ready;
 
@@ -65,9 +63,6 @@ pub struct Cell<State> {
     config: Config,
     /// The open broker connection, if this state has one.
     broker: Option<UnixStream>,
-    /// The cell's own vault channel, to the vault keeper, when it was
-    /// given one: adopted with the broker connection (WO-031).
-    vault: Option<UnixStream>,
     /// Lifecycle marker. Zero-sized; exists only at compile time.
     state: PhantomData<State>,
 }
@@ -79,7 +74,6 @@ impl Cell<Configured> {
         Self {
             config,
             broker: None,
-            vault: None,
             state: PhantomData,
         }
     }
@@ -103,7 +97,6 @@ impl Cell<Configured> {
             return Ok(Cell {
                 config: self.config,
                 broker: None,
-                vault: None,
                 state: PhantomData,
             });
         };
@@ -123,7 +116,6 @@ impl Cell<Configured> {
         Ok(Cell {
             config: self.config,
             broker: None,
-            vault: None,
             state: PhantomData,
         })
     }
@@ -160,15 +152,6 @@ impl<State> Cell<State> {
             .as_ref()
             .expect("broker connection missing on a connected cell")
     }
-
-    /// Where this cell's vault ops go: its own vault channel, to the vault
-    /// keeper, when it was given one; else its broker connection.
-    const fn vault_channel(&self) -> &UnixStream {
-        match &self.vault {
-            Some(vault) => vault,
-            None => self.connection(),
-        }
-    }
 }
 
 impl Cell<PreconditionsChecked> {
@@ -199,23 +182,9 @@ impl Cell<PreconditionsChecked> {
                     reason: source.to_string(),
                 })?,
         };
-        // Its vault channel, when it was given one, is adopted the same way.
-        let vault = self
-            .config
-            .vault_fd
-            .map(|fd| {
-                hatchling_sys::net::inherited_unix_stream(fd).map_err(|source| {
-                    Error::BrokerConnection {
-                        fd,
-                        reason: source.to_string(),
-                    }
-                })
-            })
-            .transpose()?;
         Ok(Cell {
             config: self.config,
             broker: Some(stream),
-            vault,
             state: PhantomData,
         })
     }
@@ -243,14 +212,6 @@ impl Cell<BrokerConnected> {
         if actual != expected {
             return Err(Error::BrokerUnauthorized { expected, actual });
         }
-        // The vault channel was made with the connection, by the same
-        // maker: its peer is held to the same uid.
-        if let Some(vault) = &self.vault {
-            let actual = peer_credentials(vault)?.uid();
-            if actual != expected {
-                return Err(Error::BrokerUnauthorized { expected, actual });
-            }
-        }
         tracing::info!(
             broker_uid = %actual,
             broker_pid = %credentials.pid(),
@@ -259,7 +220,6 @@ impl Cell<BrokerConnected> {
         Ok(Cell {
             config: self.config,
             broker: self.broker,
-            vault: self.vault,
             state: PhantomData,
         })
     }
@@ -282,7 +242,6 @@ impl Cell<PeerAuthorized> {
         Ok(Cell {
             config: self.config,
             broker: self.broker,
-            vault: self.vault,
             state: PhantomData,
         })
     }
@@ -339,38 +298,11 @@ pub(crate) const REPEATED: &str = "You kept making calls that fail the same way,
 
 impl Cell<Ready> {
     /// Returns the open broker connection. Post-handshake traffic goes
-    /// through the vault methods below; the raw handle remains for
+    /// through the session methods below; the raw handle remains for
     /// future protocol extensions.
     #[must_use]
     pub const fn broker(&self) -> &UnixStream {
         self.connection()
-    }
-
-    /// Stores `secret` under `name` in the broker-mediated vault,
-    /// replacing any existing value.
-    ///
-    /// The broker checks its grant set for (`store`, `name`) before
-    /// touching the vault; without a grant the op is denied.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::InvalidSecretName`] or [`Error::SecretTooLarge`]
-    /// before any I/O, [`Error::VaultDenied`] if the broker holds no
-    /// grant, [`Error::VaultFailed`] on a broker-side backend failure,
-    /// [`Error::VaultIo`] on transport failure, or
-    /// [`Error::VaultProtocol`] on a malformed broker reply.
-    pub fn vault_store(&self, name: &str, secret: &[u8]) -> Result<(), Error> {
-        vault::store(self.vault_channel(), name, secret)
-    }
-
-    /// Removes the secret stored under `name` from the broker-mediated
-    /// vault. Idempotent: removing a missing secret succeeds.
-    ///
-    /// # Errors
-    ///
-    /// Same as [`vault_store`](Self::vault_store).
-    pub fn vault_remove(&self, name: &str) -> Result<(), Error> {
-        vault::remove(self.vault_channel(), name)
     }
 
     /// Runs the skill with the exact id `skill` (`name@version`) on
@@ -831,7 +763,6 @@ mod tests {
             run_tools: None,
             run_deadline: None,
             run_token_budget: None,
-            vault_fd: None,
         }
     }
 
@@ -882,62 +813,6 @@ mod tests {
         assert!(
             matches!(&err, Error::BrokerConnection { fd, .. } if *fd == i32::MAX - 1),
             "{err:?}"
-        );
-    }
-
-    /// A cell given a vault channel adopts it with its connection, holds
-    /// its peer to the broker's uid, and sends its vault ops there, not to
-    /// its broker; a cell without one sends them on its connection. A vault
-    /// descriptor that isn't a connection is refused.
-    #[test]
-    fn a_cells_vault_ops_go_to_its_vault_channel() {
-        use std::io::{Read as _, Write as _};
-        let me = PeerUid::from_kernel(rustix::process::getuid().as_raw());
-        let adopted = |vault: Option<i32>| {
-            let (broker, agent) = UnixStream::pair().unwrap();
-            let mut config = config_with_socket("/no/such/dir-xyz/broker.sock");
-            config.broker = BrokerAddress::Connection(handed(agent));
-            config.vault_fd = vault;
-            config.broker_uid = me;
-            let cell = Cell::new(config)
-                .check_preconditions()
-                .and_then(Cell::connect_broker)
-                .and_then(Cell::authorize);
-            (broker, cell)
-        };
-        let said = |cell: &Cell<PeerAuthorized>| {
-            let mut channel = cell.vault_channel();
-            channel.write_all(b"v").unwrap();
-        };
-        let (keeper, vault) = UnixStream::pair().unwrap();
-        // A vault op sent elsewhere must fail this test, not hang it.
-        keeper
-            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
-            .unwrap();
-        let (broker, cell) = adopted(Some(handed(vault)));
-        // Held while the broker's end is read: a dropped cell is its end.
-        let cell = cell.unwrap();
-        said(&cell);
-        let mut heard = [0u8; 1];
-        (&keeper)
-            .read_exact(&mut heard)
-            .expect("the keeper's end heard no vault op");
-        assert_eq!(&heard, b"v", "the keeper's end hears the vault op");
-        broker.set_nonblocking(true).unwrap();
-        assert_eq!(
-            (&broker).read(&mut heard).unwrap_err().kind(),
-            ErrorKind::WouldBlock,
-            "the broker heard a vault op"
-        );
-        drop(cell);
-        let (broker, cell) = adopted(None);
-        said(&cell.unwrap());
-        (&broker).read_exact(&mut heard).unwrap();
-        assert_eq!(&heard, b"v", "without a vault channel, the broker hears it");
-        let (_broker, cell) = adopted(Some(i32::MAX - 1));
-        assert!(
-            matches!(cell, Err(Error::BrokerConnection { fd, .. }) if fd == i32::MAX - 1),
-            "a vault descriptor that isn't a connection"
         );
     }
 

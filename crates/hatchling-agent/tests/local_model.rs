@@ -23,7 +23,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use common::{BrokerBehavior, FixtureBroker};
-use hatchling_agent::{Cell, Config, Error, LogLevel, PeerUid, Ready, VaultAction};
+use hatchling_agent::{Cell, Config, Error, LogLevel, PeerUid, Ready};
 use hatchling_core::run_failure::RunFailure;
 use hatchling_model::ProviderConfig;
 use hatchling_prompt::probe::PROBE_TOOL;
@@ -183,23 +183,18 @@ fn probe_reply() -> String {
 }
 
 /// The real broker, with the local endpoint at `port` allowlisted as
-/// keyless and granted, and `api-key` storable.
+/// keyless and granted.
 fn local_broker(name: &str, port: u16) -> FixtureBroker {
     budgeted_broker(name, port, None)
 }
 
 /// [`local_broker`], its session held to `run_tokens`, as a run's is.
 fn budgeted_broker(name: &str, port: u16, run_tokens: Option<u64>) -> FixtureBroker {
-    let grant = |action, name: &str| hatchling_broker::VaultGrant {
-        action,
-        name: name.parse().unwrap(),
-    };
     FixtureBroker::spawn(
         name,
-        BrokerBehavior::EgressWithVault {
+        BrokerBehavior::EgressRun {
             allowlist: format!("local-keyless:localhost:{port}"),
             grants: vec![format!("localhost:{port}")],
-            vault: vec![grant(VaultAction::Store, "api-key")],
             run_tokens,
         },
     )
@@ -263,7 +258,6 @@ fn ready_cell_speaking(
         run_tools: None,
         run_deadline: None,
         run_token_budget: None,
-        vault_fd: None,
     };
     Cell::new(config)
         .check_preconditions()
@@ -514,7 +508,6 @@ fn a_task_runs_end_to_end_against_a_local_endpoint() {
     ]);
     let broker = local_broker("local-e2e", server.port);
     let cell = ready_cell(&broker);
-    cell.vault_store("api-key", b"super-secret").unwrap();
 
     let result = cell
         .run_task(

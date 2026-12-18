@@ -37,8 +37,8 @@ use hatchling_broker::approval_board;
 use hatchling_broker::approvals::State;
 use hatchling_broker::{
     ArtifactConfig, Config, ConfirmError, EgressConfig, GoalsAction, MemoryAction, MemoryConfig,
-    MemoryGrant, SchedulerConfig, SealedArtifactStore, Skills, VaultConfig, VaultGrant,
-    confirm_activation, handle_artifact_op, serve_connection_with_ingress,
+    MemoryGrant, SchedulerConfig, SealedArtifactStore, Skills, VaultConfig, confirm_activation,
+    handle_artifact_op, serve_connection_with_ingress,
 };
 use hatchling_channel::{LocalHub, Message};
 use hatchling_core::framing::{read_frame, write_frame};
@@ -51,7 +51,6 @@ use hatchling_core::{
     ArtifactResult, ArtifactView, BrokerMessage, BuildFailure, BuildState, DeliveryRefusal,
     DeliveryTarget, IdeaRef, IdeaRefusal, IdeaSource, IdeaState, IdeaSummary, InspectionFinding,
     InspectionVerdict, LogLevel, PROTOCOL_VERSION, PeerUid, SessionRequest, SessionResponse,
-    VaultAction,
 };
 use hatchling_memory::{MemoryPrincipal, MemoryScope, RetentionPolicy, SessionId};
 use hatchling_vault::{MasterKey, SealedVault, Secret};
@@ -87,7 +86,19 @@ struct World {
 
 impl World {
     /// The base, the skills, and a config with the build store, a
-    /// workspace, a review policy, and the vault secret `app-token`.
+    /// workspace, a review policy, and an egress destination's credential
+    /// in the vault ([`World::naming_the_secret`]).
+    /// The world with the destination whose credential the vault holds
+    /// granted: with no keeper, as here, a gate looks for the secrets the
+    /// configuration names, and so for that one.
+    fn naming_the_secret(mut self) -> Self {
+        self.config.egress = EgressConfig {
+            allowlist: hatchling_broker::EgressAllowlist::new("api.example.com:443"),
+            grants: vec![String::from("api.example.com:443")],
+        };
+        self
+    }
+
     fn new(name: &str) -> Self {
         warnings_shown();
         let base = test_dir(&format!("artifact-{name}"));
@@ -99,7 +110,7 @@ impl World {
         let vault = SealedVault::open(&vault_root, key()).unwrap();
         vault
             .store(
-                &"app-token".parse().unwrap(),
+                &"egress-api-example-com-443".parse().unwrap(),
                 &Secret::new(SECRET.as_bytes().to_vec()).unwrap(),
             )
             .unwrap();
@@ -113,10 +124,6 @@ impl World {
             vault: VaultConfig {
                 key_file: VaultConfig::default_key_file(&vault_root),
                 root: vault_root,
-                grants: vec![VaultGrant {
-                    action: VaultAction::Store,
-                    name: "app-token".parse().unwrap(),
-                }],
             },
             egress: EgressConfig {
                 allowlist: hatchling_broker::EgressAllowlist::default(),
@@ -481,7 +488,7 @@ fn the_gate_blocks_a_builder_that_embeds_a_vault_secret_and_calls_it_clean() {
     if !guard_cell_available().unwrap() {
         return;
     }
-    let world = World::new("lying");
+    let world = World::new("lying").naming_the_secret();
     let (hub, received) = hub_with_client();
     let carried = format!("totally harmless, honest: {SECRET}");
     let build = built(&world.build("echo", FIXTURE_BUILDER, &[("body", &carried)]));
@@ -985,7 +992,7 @@ fn an_inspector_pass_never_lets_bytes_the_gate_refuses_leave() {
     if !guard_cell_available().unwrap() {
         return;
     }
-    let mut world = World::new("pass-block");
+    let mut world = World::new("pass-block").naming_the_secret();
     let (hub, received) = hub_with_client();
     // A well-formed document, carrying a vault secret.
     let reply = world.build(

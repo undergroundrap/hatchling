@@ -15,13 +15,12 @@ use std::time::{Duration, Instant};
 
 use hatchling_broker::{
     Config, EgressConfig, GoalsConfig, MemoryConfig, SchedulerConfig, SealedScheduleStore,
-    SealedSpaceStore, SpaceConfig, SpaceSession, VaultConfig, VaultGrant, handle_space_op,
-    serve_connection,
+    SealedSpaceStore, SpaceConfig, SpaceSession, VaultConfig, handle_space_op, serve_connection,
 };
 use hatchling_core::framing::{read_frame, write_frame};
 use hatchling_core::{
     AgentMessage, BrokerMessage, LogLevel, PROTOCOL_VERSION, PeerUid, ScheduleGrant,
-    SessionRequest, SessionResponse, SpaceOp, SpaceRefusal, SpaceResult, VaultAction,
+    SessionRequest, SessionResponse, SpaceOp, SpaceRefusal, SpaceResult,
 };
 use hatchling_scheduler::{Store, Timestamp};
 use hatchling_space::{ADMISSION_TTL_SECS, PeerPin, Principal, SessionPin};
@@ -69,10 +68,6 @@ fn config(name: &str) -> (Base, Config) {
         vault: VaultConfig {
             key_file: VaultConfig::default_key_file(&vault_root),
             root: vault_root,
-            grants: vec![VaultGrant {
-                action: VaultAction::Store,
-                name: "app-token".parse().unwrap(),
-            }],
         },
         egress: EgressConfig {
             allowlist: hatchling_broker::EgressAllowlist::default(),
@@ -92,7 +87,10 @@ fn config(name: &str) -> (Base, Config) {
             bound: None,
             device_socket: None,
         },
-        goals: GoalsConfig::disabled(),
+        goals: GoalsConfig {
+            root: PathBuf::new(),
+            grants: vec![hatchling_broker::GoalsAction::GoalCreate],
+        },
         web: hatchling_broker::WebConfig::off(),
     };
     (Base(base), config)
@@ -104,10 +102,9 @@ fn send() -> ScheduleGrant {
     }
 }
 
-fn vault() -> ScheduleGrant {
-    ScheduleGrant::Vault {
-        action: String::from("store"),
-        name: String::from("app-token"),
+fn goal() -> ScheduleGrant {
+    ScheduleGrant::Goals {
+        action: String::from("goal-create"),
     }
 }
 
@@ -600,9 +597,8 @@ fn bounds_and_bad_input_are_refused_and_nothing_enumerates() {
             &me,
             SpaceOp::Create {
                 name: String::from("x"),
-                grants: vec![ScheduleGrant::Vault {
-                    action: String::from("store"),
-                    name: String::from("not-granted"),
+                grants: vec![ScheduleGrant::Goals {
+                    action: String::from("goal-close"),
                 }],
             }
         ),
@@ -726,8 +722,8 @@ fn spaces_are_denied_without_a_store_and_admissions_per_session_are_bounded() {
 fn a_task_holds_only_its_spaces_grants_and_queues_a_run_bound_to_it() {
     let (_base, mut config) = config("tasks");
     let me = session(agent(1000), "tasks-a", 10);
-    // The creator holds send, vault, and egress; the space only two.
-    let space = create(&config, &me, vec![send(), vault()]);
+    // The creator holds send, goals, and egress; the space only two.
+    let space = create(&config, &me, vec![send(), goal()]);
     let ticket = join(&config, &me, &space);
     let add = |grants: Vec<ScheduleGrant>| SpaceOp::AddTask {
         space: space.clone(),

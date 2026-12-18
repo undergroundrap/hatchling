@@ -5,22 +5,21 @@
 //! account's credential, the gates' scan of held secrets) go through
 //! [`Secrets::broker_read`], which names what each read is for and
 //! records it in the vault's access log before releasing anything: a read
-//! that can't be recorded releases nothing. A cell session's vault ops
-//! come here too ([`handle_vault_op`]), checked against the cell's grants
-//! and recorded the same way.
+//! that can't be recorded releases nothing. No cell asks for anything in
+//! the vault (#1282).
 //!
 //! This is the seam the keeper runs behind. With one running, as on every
 //! install, it holds the secrets store's key in a process of its own, and
-//! these reads and a cell's ops are answered there. A broker with no keeper,
+//! these reads are answered there. A broker with no keeper,
 //! as in a test, runs them here over the keys it was handed.
 
 use std::path::Path;
 
-use hatchling_core::{CellId, SecretName, VaultOp, VaultResult, decode_secret};
+use hatchling_core::SecretName;
 use hatchling_vault::{OpensStores, SealedVault, Secret};
 
+use crate::Error;
 use crate::vault_access::{Caller, Outcome};
-use crate::{Error, VaultConfig};
 
 /// The secrets store, opened with the broker's keys.
 #[derive(Debug, Clone, Copy)]
@@ -109,229 +108,6 @@ impl<'k> Secrets<'k> {
             })
             .collect()
     }
-}
-
-/// Authorizes and executes one vault op, producing the reply.
-///
-/// The grant check fires before the vault is touched: an op the broker
-/// holds no grant for never reaches the filesystem, so ungranted names
-/// cannot be probed for existence. Denials and invalid names both answer
-/// `Denied` — the agent learns nothing beyond "no".
-///
-/// The vault itself is opened here, after name validation and grant
-/// authorization: opening (which creates the root when absent) is a
-/// filesystem side effect, and it happens only for ops the peer is
-/// allowed to perform.
-///
-/// Backend failures (filesystem errors, oversize values) collapse to the
-/// opaque `VaultError` reply: the session survives them, and the agent
-/// learns that the op failed, not why. Only malformed request bytes
-/// (undecodable base64) end the session — those are protocol violations.
-/// Either way the op is in the access log, as failed, when the vault is
-/// served here. With a keeper running, an op that comes this way is
-/// refused, and the refusal is in the broker's log, not the access log.
-///
-/// # Errors
-///
-/// Returns [`Error::SessionProtocol`] if the op's secret payload is not
-/// valid base64, or [`Error::Vault`] if the vault root cannot be opened.
-pub(crate) fn handle_vault_op(
-    vault_config: &VaultConfig,
-    key: &dyn OpensStores,
-    op: &VaultOp,
-    cell_id: &CellId,
-    uid: u32,
-) -> Result<VaultResult, Error> {
-    vault_op_through(crate::keeper::keeper(), vault_config, key, op, cell_id, uid)
-}
-
-/// As [`handle_vault_op`], where `keeper` says whether a vault keeper
-/// runs. When one does, a cell's vault ops are the keeper's alone, on the
-/// cell's own vault channel (WO-031): one sent to the broker is denied,
-/// and the broker reads no secret for it.
-///
-/// # Errors
-///
-/// As [`handle_vault_op`].
-pub(crate) fn vault_op_through(
-    keeper: Option<&crate::keeper::Keeper>,
-    vault_config: &VaultConfig,
-    key: &dyn OpensStores,
-    op: &VaultOp,
-    cell_id: &CellId,
-    uid: u32,
-) -> Result<VaultResult, Error> {
-    if keeper.is_some() {
-        tracing::warn!(cell_id = %cell_id, "a vault op sent to the broker: denied, it is the keeper's");
-        return Ok(VaultResult::Denied);
-    }
-    recorded_vault_op(vault_config, key, op, cell_id, uid, &mut |_| true)
-}
-
-/// Does a cell's vault op and records it, whatever came of it: an op that
-/// fails, however it fails, leaves a line. `release` is told the name a
-/// granted store is about to write, and says whether it may
-/// ([`vault_op_result`]): the keeper's record of what cells have had.
-///
-/// # Errors
-///
-/// As [`handle_vault_op`], once the op is in the log.
-pub(crate) fn recorded_vault_op(
-    vault_config: &VaultConfig,
-    key: &dyn OpensStores,
-    op: &VaultOp,
-    cell_id: &CellId,
-    uid: u32,
-    release: &mut dyn FnMut(&SecretName) -> bool,
-) -> Result<VaultResult, Error> {
-    let done = vault_op_result(vault_config, key, op, cell_id, release);
-    // Every access is recorded. One that went ahead but cannot be
-    // recorded fails closed: no secret leaves unlogged.
-    let outcome = match &done {
-        Ok(VaultResult::Fetched { .. } | VaultResult::Stored | VaultResult::Removed) => {
-            Outcome::Allowed
-        }
-        Ok(VaultResult::NotFound) => Outcome::NotFound,
-        Ok(VaultResult::Denied) => Outcome::Denied,
-        Ok(VaultResult::VaultError) | Err(_) => Outcome::Failed,
-    };
-    let name = op.name().parse::<SecretName>().map_or_else(
-        |_| String::from("(not a secret name)"),
-        |name| name.as_str().to_owned(),
-    );
-    let caller = Caller::Session {
-        uid,
-        cell: cell_id.to_string(),
-    };
-    let recorded = crate::vault_access::record(
-        &vault_config.root,
-        caller,
-        &op.action().to_string(),
-        vec![name],
-        outcome,
-    );
-    if let Err(error) = &recorded {
-        tracing::error!(%error, "vault op not recorded");
-    }
-    let result = done?;
-    if recorded.is_err() && outcome == Outcome::Allowed {
-        tracing::error!("a vault op that went ahead wasn't recorded: answered as failed");
-        return Ok(VaultResult::VaultError);
-    }
-    Ok(result)
-}
-
-/// The vault op's result, before it is recorded.
-///
-/// `release` is asked, once a granted store's value has been read and the
-/// vault is open, just before it's written: `false` fails the store. It's
-/// here and not before the op, so a store that can't go ahead says nothing
-/// was released. It's before the write, so a crash between the two leaves
-/// a name scanned for, never a value a cell stored that no scan looks for.
-pub(crate) fn vault_op_result(
-    vault_config: &VaultConfig,
-    key: &dyn OpensStores,
-    op: &VaultOp,
-    cell_id: &CellId,
-    release: &mut dyn FnMut(&SecretName) -> bool,
-) -> Result<VaultResult, Error> {
-    // Defense in depth: the agent's bytes are untrusted even though the
-    // agent validates names client-side. A name that fails parsing can
-    // never match a grant, so it is denied like any other ungranted op.
-    let Ok(name) = op.name().parse::<SecretName>() else {
-        tracing::warn!(
-            cell_id = %cell_id,
-            action = %op.action(),
-            "vault op with invalid secret name"
-        );
-        return Ok(VaultResult::Denied);
-    };
-    // Whatever a grant says: a secret's plaintext reaches no cell. A
-    // config can't grant this, and this holds if one ever gets through.
-    if matches!(op, VaultOp::Fetch { .. }) {
-        tracing::warn!(
-            cell_id = %cell_id,
-            secret_name = name.as_str(),
-            "denied vault op: no cell may read a secret"
-        );
-        return Ok(VaultResult::Denied);
-    }
-    let granted = vault_config
-        .grants
-        .iter()
-        .any(|grant| grant.action == op.action() && grant.name == name);
-    if !granted {
-        tracing::warn!(
-            cell_id = %cell_id,
-            action = %op.action(),
-            secret_name = name.as_str(),
-            "denied vault op: no grant"
-        );
-        return Ok(VaultResult::Denied);
-    }
-
-    // Authorized: only now may the vault be opened (and its root
-    // created). The `0700`/owner validation runs on every op, so a
-    // store tampered with mid-session fails closed on the next op.
-    // The sealed vault borrows the broker's store keys: bytes
-    // on disk are ciphertext, and plaintext never touches the store.
-    let vault =
-        SealedVault::open(&vault_config.root, key).map_err(|source| Error::Vault { source })?;
-
-    let result = match op {
-        VaultOp::Store { secret_b64, .. } => {
-            // `?` maps undecodable base64 to `SessionProtocol` via the
-            // `From` impl: malformed request bytes end the session.
-            let bytes = decode_secret(secret_b64.as_str())?;
-            let Ok(secret) = Secret::new(bytes) else {
-                return Ok(VaultResult::VaultError);
-            };
-            if !release(&name) {
-                return Ok(VaultResult::VaultError);
-            }
-            match vault.store(&name, &secret) {
-                Ok(()) => {
-                    tracing::info!(
-                        cell_id = %cell_id,
-                        secret_name = name.as_str(),
-                        "stored secret"
-                    );
-                    VaultResult::Stored
-                }
-                Err(source) => {
-                    tracing::error!(
-                        cell_id = %cell_id,
-                        secret_name = name.as_str(),
-                        %source,
-                        "vault store failed"
-                    );
-                    VaultResult::VaultError
-                }
-            }
-        }
-        VaultOp::Fetch { .. } => VaultResult::Denied,
-        VaultOp::Remove { .. } => match vault.remove(&name) {
-            Ok(()) => {
-                tracing::info!(
-                    cell_id = %cell_id,
-                    secret_name = name.as_str(),
-                    "removed secret"
-                );
-                VaultResult::Removed
-            }
-            Err(hatchling_vault::Error::NotFound { .. }) => VaultResult::NotFound,
-            Err(source) => {
-                tracing::error!(
-                    cell_id = %cell_id,
-                    secret_name = name.as_str(),
-                    %source,
-                    "vault remove failed"
-                );
-                VaultResult::VaultError
-            }
-        },
-    };
-    Ok(result)
 }
 
 #[cfg(test)]

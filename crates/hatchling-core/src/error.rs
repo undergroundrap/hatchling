@@ -26,10 +26,6 @@ pub enum Error {
     #[error("invalid secret name: {0}")]
     InvalidSecretName(String),
 
-    /// A vault action failed to parse. The enclosed string says why.
-    #[error("invalid vault action: {0}")]
-    InvalidVaultAction(String),
-
     /// A secret payload was not valid base64. The enclosed string says why.
     #[error("invalid secret encoding: {0}")]
     InvalidSecretEncoding(String),

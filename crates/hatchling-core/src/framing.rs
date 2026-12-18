@@ -15,6 +15,10 @@ use crate::Error;
 /// path; a peer speaking anything else is a protocol violation, not a
 /// negotiation.
 ///
+/// v46 retires the vault session (#1282): a cell asks for nothing in the
+/// vault, so `SessionRequest::Vault`, `SessionResponse::Vault`, `VaultOp`,
+/// `VaultResult` and `VaultAction` are gone, and a `vault` frame is an
+/// unknown kind that ends the session.
 /// v45 lets the owner mark a schedule they created to keep running while
 /// Hatchling is paused for their being away (`ScheduleOp::KeepRunning`,
 /// answered `ScheduleResult::KeepsRunning`, WO-070), and a listing says
@@ -143,7 +147,7 @@ use crate::Error;
 /// (`EgressOp` / `EgressResult`). v2 adds the post-handshake vault
 /// session (`VaultOp` / `VaultResult`). v1 peers fail closed at the
 /// version check, in both directions.
-pub const PROTOCOL_VERSION: u16 = 45;
+pub const PROTOCOL_VERSION: u16 = 46;
 
 /// Largest single frame accepted, in bytes. Bounds allocation against a
 /// malicious or broken peer before any heap grows.

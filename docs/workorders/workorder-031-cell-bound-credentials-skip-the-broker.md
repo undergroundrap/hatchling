@@ -1,6 +1,7 @@
 # WO-031: Cell-bound credentials skip the broker
 
 **Status:** DONE. Every acceptance criterion is met (see Evidence). A cell's `vault:store` is shown with real processes rather than end to end, because no shipped tool stores a secret yet (the owner's call, 2026-10-29).
+**Later:** since session protocol v46 (#1282), no cell asks the vault for anything. Agent cells have no vault channel and no vault grants; only a browser cell keeps its channel, for its sign-ins. What follows describes the design as it was built.
 **Area:** `crates/hatchling-broker` (the keeper, the spawner, `browser_credentials`, `browser_ops`, the vault ops), `crates/hatchling-agent`, `crates/hatchling-browser` if the browser cell's controller changes, `docs/arch/`
 **Issue:** [#227](https://github.com/undergroundrap/hatchling/issues/227)
 **Trust boundary:** yes

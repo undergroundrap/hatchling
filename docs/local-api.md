@@ -283,7 +283,7 @@ The API's caller grants (`HATCHLING_API_GRANTS`) are written as labels: `kind:fi
 | `channel-send:local` | `{"grant":"channel-send","channel":"local"}` |
 <!-- grant-labels:end -->
 
-`vault:` is retired: an agent can't store, remove or read a secret. One left in `HATCHLING_API_GRANTS` stops the start, saying to remove it, and a new schedule that asks for one is refused. A schedule made before that has one still runs, and is listed, without it.
+`vault:` is retired (#1282): an agent can't store, remove or read a secret, and its JSON grant is read only so a schedule stored with one loads. One left in `HATCHLING_API_GRANTS` stops the start, saying to remove it, and a new schedule that asks for one is refused. A schedule made before that has one still runs, and is listed, without it.
 
 ## Schedules
 

@@ -2938,7 +2938,7 @@ impl Tool for SpawnSubagentTool<'_> {
     }
 
     fn description(&self) -> &'static str {
-        "Delegate a self-contained task to a child agent that runs in its own sandbox. Its budget (model turns, 1 to 32) comes out of yours and is spent whether or not the child uses it. It gets only the capabilities you list, each one you hold, written like vault:fetch:NAME or egress:HOST:PORT. Returns the child's id: take its result with subagent_result."
+        "Delegate a self-contained task to a child agent that runs in its own sandbox. Its budget (model turns, 1 to 32) comes out of yours and is spent whether or not the child uses it. It gets only the capabilities you list, each one you hold, written like egress:HOST:PORT or memory:SCOPE:ACTION. Returns the child's id: take its result with subagent_result."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -3458,7 +3458,7 @@ mod tests {
         assert_eq!(spawn.name(), "spawn_subagent");
         assert_eq!(
             spawn.description(),
-            "Delegate a self-contained task to a child agent that runs in its own sandbox. Its budget (model turns, 1 to 32) comes out of yours and is spent whether or not the child uses it. It gets only the capabilities you list, each one you hold, written like vault:fetch:NAME or egress:HOST:PORT. Returns the child's id: take its result with subagent_result."
+            "Delegate a self-contained task to a child agent that runs in its own sandbox. Its budget (model turns, 1 to 32) comes out of yours and is spent whether or not the child uses it. It gets only the capabilities you list, each one you hold, written like egress:HOST:PORT or memory:SCOPE:ACTION. Returns the child's id: take its result with subagent_result."
         );
         assert_eq!(
             spawn.parameters_schema(),
@@ -3514,7 +3514,7 @@ mod tests {
 
     #[test]
     fn a_spawn_spends_from_the_runs_own_ledger_and_hands_the_child_its_model() {
-        let (agent, broker) = scripted(vec![spawned(3, &["vault:store:k", "egress:m:443"])]);
+        let (agent, broker) = scripted(vec![spawned(3, &["memory:user:recall", "egress:m:443"])]);
         let ledger = Arc::new(StepLedger::new(10));
         let children = Children::default();
         let tool = SpawnSubagentTool::new(
@@ -3524,13 +3524,15 @@ mod tests {
             Some(grant("egress:m:443")),
         );
         let output = tool
-            .execute(json!({"task": "summarize", "budget": 3, "capabilities": ["vault:store:k"]}))
+            .execute(
+                json!({"task": "summarize", "budget": 3, "capabilities": ["memory:user:recall"]}),
+            )
             .unwrap();
         assert!(
             matches!(&output, ToolOutput::Ok(value) if *value == json!({
                 "child": "run-1",
                 "budget": 3,
-                "capabilities": ["vault:store:k", "egress:m:443"],
+                "capabilities": ["memory:user:recall", "egress:m:443"],
                 "brief_hash": "h",
             })),
             "{output:?}"
@@ -3540,7 +3542,7 @@ mod tests {
         drop(agent);
         assert_eq!(
             broker.join().unwrap(),
-            [spawn_request(3, &["vault:store:k", "egress:m:443"])]
+            [spawn_request(3, &["memory:user:recall", "egress:m:443"])]
         );
         // The model grant is not added twice.
         let (agent, broker) = scripted(vec![spawned(1, &["egress:m:443"])]);

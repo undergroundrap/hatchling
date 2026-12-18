@@ -2447,10 +2447,6 @@ mod tests {
         let dir = scratch("list-retired");
         let mut config = owner_config(Some(&dir.0.join("schedules").to_string_lossy()));
         config.goals.grants = vec![GoalsAction::QueryGoals];
-        config.vault.grants = vec![crate::VaultGrant {
-            action: hatchling_core::VaultAction::Store,
-            name: "x".parse().unwrap(),
-        }];
         let key = MasterKey::generate().unwrap();
         let skills = Skills::load(&SkillConfig::disabled()).unwrap();
         let ops = Ops::new(&config, &key, &skills, None, Arc::new(Bus::starting_at(1)));
@@ -2460,12 +2456,28 @@ mod tests {
             action: String::from("store"),
             name: String::from("x"),
         });
-        let made = ops.handle(
-            &caller(&before),
-            &create(before.clone()),
-            &mut Replies::default(),
-        );
-        assert_eq!(made.1, ApiOutcome::Served);
+        // Stored as it was made: no one can make one now.
+        let made = hatchling_scheduler::Schedule {
+            id: String::from("sch-retired"),
+            when: ScheduleSpec::Cron {
+                expr: String::from("0 8 * * *"),
+                tz: String::from("UTC"),
+            },
+            task: String::from("t"),
+            grants: before,
+            channel: String::from("local"),
+            next_due: 42,
+            depth: 0,
+            space: None,
+            feed: None,
+            creator: Creator::Owner,
+            task_shown: false,
+            keeps_running: false,
+            asked_by: None,
+            ledger: hatchling_scheduler::Ledger::default(),
+        };
+        let store = crate::SealedScheduleStore::new(&config.scheduler.root, &key);
+        assert!(store.insert(&made).unwrap());
         let list = UiAction::ManageSchedule {
             op: ScheduleOp::List { after: None },
         };

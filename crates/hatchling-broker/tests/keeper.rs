@@ -410,13 +410,12 @@ fn a_gate_scans_only_for_what_a_cell_has_had() {
 }
 
 /// No cell stores, removes or reads a secret (#1282): the real keeper
-/// denies each on a cell's channel, even one the spawner named with grants
-/// for it, records it, and leaves the vault and its record as they were.
+/// holds a browser cell's channel for its sign-ins alone. A cell that asks
+/// for a secret on it is answered nothing, its channel ends, and the vault
+/// and its record are as they were.
 #[test]
-fn no_grant_a_cells_channel_is_named_with_lets_it_into_the_vault() {
+fn a_cell_that_asks_the_keeper_for_a_secret_is_answered_nothing() {
     use hatchling_broker::keeper::Keeper;
-    use hatchling_core::SecretB64;
-    use hatchling_core::messages::{SessionRequest, SessionResponse, VaultOp, VaultResult};
     let dir = scratch("cell-channels").unwrap();
     let vault = sealed_vault(&dir, &[("token", "t0ken-value")]).unwrap();
     let before = std::fs::read(vault.join("token")).unwrap();
@@ -426,36 +425,36 @@ fn no_grant_a_cells_channel_is_named_with_lets_it_into_the_vault() {
         .set_read_timeout(Some(Duration::from_secs(10)))
         .unwrap();
     let named = serde_json::json!({
-        "cell": "run-a",
+        "cell": "browser-a",
         "uid": 7,
-        "grants": ["store:token", "remove:token", "fetch:token"],
+        "profile": "profile-1",
     });
     write_frame(&spawner, named.to_string().as_bytes()).unwrap();
     hatchling_sys::net::send_fd(spawner.as_fd(), theirs.as_fd()).unwrap();
-    let name = || String::from("token");
-    for op in [
-        VaultOp::Store {
-            name: name(),
-            secret_b64: SecretB64::encode(b"another"),
-        },
-        VaultOp::Remove { name: name() },
-        VaultOp::Fetch { name: name() },
-    ] {
-        let action = op.action();
-        let request = serde_json::to_vec(&SessionRequest::Vault(op)).unwrap();
-        write_frame(&channel, &request).unwrap();
-        let reply = read_frame(&channel).unwrap();
-        let answer = serde_json::from_slice(&reply).unwrap();
-        assert!(
-            matches!(answer, SessionResponse::Vault(VaultResult::Denied)),
-            "a cell's {action}"
-        );
-    }
+    drop(theirs);
+    // Held, for fills, until the cell sends anything.
+    channel
+        .set_read_timeout(Some(Duration::from_millis(300)))
+        .unwrap();
+    let held = hatchling_core::framing::read_frame_or_eof(&channel);
+    assert!(held.is_err(), "the channel wasn't held: {held:?}");
+    channel
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    write_frame(&channel, br#"{"kind":"vault","op":"fetch","name":"token"}"#).unwrap();
+    // Unanswered: it ends, the keeper closing it on what it didn't read.
+    let answered = hatchling_core::framing::read_frame_or_eof(&channel);
+    assert!(
+        !matches!(answered, Ok(Some(_))),
+        "the cell was answered: {answered:?}"
+    );
+    assert!(
+        write_frame(&channel, b"{}").is_err(),
+        "the keeper still holds the channel"
+    );
     assert_eq!(std::fs::read(vault.join("token")).unwrap(), before);
     assert!(!vault.join("keeper-released").exists());
     assert!(keeper.scan("output-gate").unwrap().is_empty());
-    let log = std::fs::read_to_string(vault.join(".access.log")).unwrap();
-    assert!(log.matches("run-a").count() >= 3, "{log}");
     drop(keeper);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -511,7 +510,7 @@ fn the_keeper_holds_the_sign_ins_and_hands_the_broker_no_key_to_them() {
         .set_read_timeout(Some(Duration::from_secs(10)))
         .unwrap();
     let named = serde_json::json!({
-        "cell": "browser-1", "uid": 7, "grants": [], "profile": "profile-1",
+        "cell": "browser-1", "uid": 7, "profile": "profile-1",
     });
     write_frame(&spawner, named.to_string().as_bytes()).unwrap();
     hatchling_sys::net::send_fd(spawner.as_fd(), theirs.as_fd()).unwrap();

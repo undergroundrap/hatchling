@@ -127,8 +127,7 @@ pub fn query(stream: &UnixStream, op: &QueryOp) -> Result<QueryPage, Error> {
             action: query_name(op).to_owned(),
         }),
         SessionResponse::Query(QueryResult::QueryError) => Err(Error::GoalsFailed),
-        other @ (SessionResponse::Vault(_)
-        | SessionResponse::Egress(_)
+        other @ (SessionResponse::Egress(_)
         | SessionResponse::Channel(_)
         | SessionResponse::Memory(_)
         | SessionResponse::Skill(_)
@@ -227,8 +226,7 @@ fn unexpected(op: &GoalsOp, done: &Done) -> Error {
 fn write(stream: &UnixStream, op: &GoalsOp) -> Result<GoalsResult, Error> {
     match exchange(stream, &SessionRequest::Goals(op.clone()))? {
         SessionResponse::Goals(result) => Ok(result),
-        other @ (SessionResponse::Vault(_)
-        | SessionResponse::Egress(_)
+        other @ (SessionResponse::Egress(_)
         | SessionResponse::Channel(_)
         | SessionResponse::Memory(_)
         | SessionResponse::Skill(_)

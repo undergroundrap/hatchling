@@ -4,7 +4,7 @@
 /** The frontend protocol version this build speaks. */
 export const UI_SCHEMA_VERSION = 49;
 /** The broker session protocol version the schema was generated at. */
-export const SESSION_PROTOCOL_VERSION = 45;
+export const SESSION_PROTOCOL_VERSION = 46;
 /** The mismatch sentence when this frontend is the newer side. */
 export const INCOMPATIBLE_FRONTEND_NEWER = 'frontend v{frontend} needs broker ≥ v{frontend}; broker is v{backend} — restart the broker to update';
 /** The mismatch sentence when the backend is the newer side. */
@@ -4346,42 +4346,17 @@ export type ScheduleSummary = {
     readonly when: ScheduleSpec;
 };
 /**
- * A post-handshake session request: a vault op, an egress op, or a
- * channel op.
+ * A post-handshake session request: an egress op, a channel op, and so
+ * on, one kind per family.
  *
- * v4 unifies the session vocabulary. The `kind` tag discriminates:
- * `vault` frames carry a [`VaultOp`], `egress` frames carry an
- * [`EgressOp`], `channel` frames carry a [`ChannelOp`]. Unknown kinds
- * are protocol violations — the session ends, unknown traffic is never
- * acted on.
+ * The `kind` tag discriminates: `egress` frames carry an [`EgressOp`],
+ * `channel` frames carry a [`ChannelOp`]. Unknown kinds, `vault` among
+ * them since v46, are protocol violations: the session ends, unknown
+ * traffic is never acted on.
  *
  * Public because the session protocol is a cross-crate contract.
  */
 export type SessionRequest = {
-    readonly kind: 'vault';
-} & ({
-    /**
-     * Validated [`SecretName`](crate::SecretName), as a string.
-     */
-    readonly name: string;
-    readonly op: 'store';
-    /**
-     * Base64-encoded secret bytes.
-     */
-    readonly secret_b64: string;
-} | {
-    /**
-     * Validated [`SecretName`](crate::SecretName), as a string.
-     */
-    readonly name: string;
-    readonly op: 'fetch';
-} | {
-    /**
-     * Validated [`SecretName`](crate::SecretName), as a string.
-     */
-    readonly name: string;
-    readonly op: 'remove';
-}) | {
     readonly kind: 'egress';
 } & ({
     /**
@@ -5493,12 +5468,10 @@ export type SessionRequest = {
 /**
  * The broker's reply to one [`SessionRequest`].
  *
- * Mirrors the request kind: vault ops get [`VaultResult`], egress ops
- * get [`EgressResult`], channel ops get [`ChannelResult`].
+ * Mirrors the request kind: egress ops get [`EgressResult`], channel
+ * ops get [`ChannelResult`].
  */
-export type SessionResponse = VaultResult & {
-    readonly kind: 'vault';
-} | EgressResult & {
+export type SessionResponse = EgressResult & {
     readonly kind: 'egress';
 } | ChannelResult & {
     readonly kind: 'channel';
@@ -7915,31 +7888,6 @@ export type VaultProtection = {
      * How it opens.
      */
     readonly tier: VaultTier;
-};
-/**
- * The broker's reply to one [`VaultOp`].
- *
- * Replies are per-operation and carry no more than the op asked for.
- * Failures that would leak internals (filesystem errors, oversize
- * values) collapse to the opaque [`VaultError`](VaultResult::VaultError):
- * the agent learns that the op failed, not why.
- */
-export type VaultResult = {
-    readonly r: 'stored';
-} | {
-    readonly r: 'fetched';
-    /**
-     * Base64-encoded secret bytes.
-     */
-    readonly secret_b64: string;
-} | {
-    readonly r: 'removed';
-} | {
-    readonly r: 'not-found';
-} | {
-    readonly r: 'denied';
-} | {
-    readonly r: 'vault-error';
 };
 /**
  * How the vault opens.

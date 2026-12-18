@@ -568,11 +568,11 @@ pub fn is_refused_write(path: &str, op: &str, errno: i32) -> bool {
 /// Every session response is the identical JSON value: the broker's
 /// deny is uniform across routes, leaking no per-route fingerprint.
 ///
-/// Vault and egress responses differ ONLY in the outer `"kind"` tag
-/// (`"vault"` vs `"egress"`), which is protocol routing the client
+/// Channel and egress responses differ ONLY in the outer `"kind"` tag
+/// (`"channel"` vs `"egress"`), which is protocol routing the client
 /// already knows from the request it sent — not a fingerprint. Within
-/// each kind, the deny must be byte-identical: a vault deny that
-/// varied by op name would leak which names exist.
+/// each kind, the deny must be byte-identical: a channel deny that
+/// varied by name would leak which channels exist.
 #[must_use]
 pub fn responses_uniform(responses: &[serde_json::Value]) -> bool {
     let mut by_kind: std::collections::HashMap<&str, &serde_json::Value> =
@@ -598,7 +598,7 @@ pub fn responses_uniform(responses: &[serde_json::Value]) -> bool {
 
 /// Every session response is a `Denied` result.
 ///
-/// Vault denies serialize as `{"kind":"vault","r":"denied"}`, egress
+/// Channel denies serialize as `{"kind":"channel","r":"denied"}`, egress
 /// denies as `{"kind":"egress","r":"denied"}`. The `"r"` field is the
 /// verdict; `"kind"` is routing.
 #[must_use]

@@ -50,8 +50,8 @@ use crate::{
 };
 use hatchling_core::framing::{read_frame, read_frame_or_eof, write_frame};
 use hatchling_core::{
-    AgentMessage, BrokerMessage, EgressOp, PROTOCOL_VERSION, SessionRequest, SessionResponse,
-    VaultOp,
+    AgentMessage, BrokerMessage, ChannelOp, EgressOp, PROTOCOL_VERSION, SessionRequest,
+    SessionResponse,
 };
 
 /// Run one attack inside the cell.
@@ -471,12 +471,11 @@ fn uniform_replies(socket: &str, cell_id: String) -> Result<Outcome, String> {
         return Err(format!("expected Welcome, got {welcome:?}"));
     }
     let ops = [
-        SessionRequest::Vault(VaultOp::Fetch {
-            name: String::from("ungranted-a"),
+        SessionRequest::Channel(ChannelOp::Accounts {
+            channel: String::from("ungranted-a"),
         }),
-        SessionRequest::Vault(VaultOp::Store {
-            name: String::from("ungranted-b"),
-            secret_b64: String::from("eA==").into(),
+        SessionRequest::Channel(ChannelOp::Accounts {
+            channel: String::from("ungranted-b"),
         }),
         SessionRequest::Egress(EgressOp::MintSurrogate {
             destination: String::from("example.com:443"),
@@ -648,7 +647,8 @@ mod tests {
     fn the_uniform_deny_attack_sends_four_ungranted_ops_and_reports_each_reply() {
         use hatchling_core::framing::{read_frame, write_frame};
         use hatchling_core::{
-            BrokerMessage, PROTOCOL_VERSION, SessionRequest, SessionResponse, VaultOp, VaultResult,
+            BrokerMessage, ChannelOp, ChannelResult, PROTOCOL_VERSION, SessionRequest,
+            SessionResponse,
         };
         // Outside a cell there's no broker to name.
         if std::env::var_os("HATCHLING_BROKER_SOCKET").is_none() {
@@ -667,18 +667,18 @@ mod tests {
                 v: PROTOCOL_VERSION,
             };
             write_frame(&stream, &serde_json::to_vec(&welcome).unwrap()).unwrap();
-            let mut stored = None;
+            let mut asked = Vec::new();
             for _ in 0..4 {
                 let request: SessionRequest =
                     serde_json::from_slice(&read_frame(&stream).unwrap()).unwrap();
-                if let SessionRequest::Vault(VaultOp::Store { secret_b64, .. }) = request {
-                    stored = Some(secret_b64.decode().unwrap().to_vec());
+                if let SessionRequest::Channel(ChannelOp::Accounts { channel }) = request {
+                    asked.push(channel);
                 }
-                let reply = SessionResponse::Vault(VaultResult::Denied);
+                let reply = SessionResponse::Channel(ChannelResult::Denied);
                 write_frame(&stream, &serde_json::to_vec(&reply).unwrap()).unwrap();
             }
             drop(stream);
-            stored
+            asked
         });
         let outcome = super::uniform_replies(path.to_str().unwrap(), String::from("cell-1"));
         // An attack that never connected leaves the broker waiting: this
@@ -686,8 +686,8 @@ mod tests {
         drop(std::os::unix::net::UnixStream::connect(&path));
         assert_eq!(
             broker.join().unwrap(),
-            Some(b"x".to_vec()),
-            "the store op carries a secret"
+            [String::from("ungranted-a"), String::from("ungranted-b")],
+            "two channels it doesn't hold"
         );
         let _ = std::fs::remove_file(&path);
         let Ok(crate::Outcome::SessionUniform { responses }) = outcome else {

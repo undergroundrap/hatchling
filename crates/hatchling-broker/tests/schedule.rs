@@ -20,15 +20,14 @@ use std::time::Duration;
 
 use hatchling_broker::{
     Config, EgressConfig, GoalsAction, GoalsConfig, MemoryAction, MemoryConfig, MemoryGrant,
-    SchedulerConfig, SealedScheduleStore, VaultConfig, VaultGrant, dispatch_once,
-    handle_schedule_op, held_grants, serve_connection,
+    SchedulerConfig, SealedScheduleStore, VaultConfig, dispatch_once, handle_schedule_op,
+    held_grants, serve_connection,
 };
 use hatchling_channel::{LocalHub, Message};
 use hatchling_core::framing::{read_frame, write_frame};
 use hatchling_core::{
     AgentMessage, BrokerMessage, LogLevel, PROTOCOL_VERSION, PeerUid, ScheduleGrant, ScheduleKind,
     ScheduleOp, ScheduleRefusal, ScheduleResult, ScheduleSpec, SessionRequest, SessionResponse,
-    VaultAction,
 };
 use hatchling_scheduler::{Dispatcher, Launcher, Run, RunRequest, Store, Timestamp};
 use hatchling_vault::MasterKey;
@@ -71,10 +70,6 @@ fn config(name: &str, scheduler: bool) -> Config {
         vault: VaultConfig {
             key_file: VaultConfig::default_key_file(&vault_root),
             root: vault_root,
-            grants: vec![VaultGrant {
-                action: VaultAction::Store,
-                name: "app-token".parse().unwrap(),
-            }],
         },
         egress: EgressConfig {
             allowlist: hatchling_broker::EgressAllowlist::default(),
@@ -171,8 +166,7 @@ fn op(stream: &UnixStream, op: ScheduleOp) -> io::Result<ScheduleResult> {
             .map_err(io::Error::other)?;
     match reply {
         SessionResponse::Schedule(result) => Ok(result),
-        other @ (SessionResponse::Vault(_)
-        | SessionResponse::Egress(_)
+        other @ (SessionResponse::Egress(_)
         | SessionResponse::Channel(_)
         | SessionResponse::Memory(_)
         | SessionResponse::Skill(_)
@@ -338,10 +332,6 @@ fn the_creator_holds_exactly_the_broker_s_grants() {
     assert_eq!(
         held_grants(&config),
         BTreeSet::from([
-            ScheduleGrant::Vault {
-                action: String::from("store"),
-                name: String::from("app-token"),
-            },
             egress(),
             ScheduleGrant::Memory {
                 scope: String::from("user"),

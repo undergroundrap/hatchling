@@ -19,7 +19,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use common::{BrokerBehavior, FixtureBroker};
-use hatchling_agent::{Cell, Config, Error, LogLevel, PeerUid, Ready, VaultAction};
+use hatchling_agent::{Cell, Config, Error, LogLevel, PeerUid, Ready};
 use hatchling_loop::LoopBudget;
 use hatchling_model::{ChatCompletionsProvider, ProviderConfig, Transport, TransportError};
 use serde_json::{Value, json};
@@ -49,23 +49,12 @@ fn ready_cell(broker: &FixtureBroker) -> Result<Cell<Ready>, Error> {
         run_tools: None,
         run_deadline: None,
         run_token_budget: None,
-        vault_fd: None,
     };
     Cell::new(config)
         .check_preconditions()?
         .connect_broker()?
         .authorize()?
         .handshake()
-}
-
-fn grant(
-    action: VaultAction,
-    name: &str,
-) -> Result<hatchling_broker::VaultGrant, hatchling_core::Error> {
-    Ok(hatchling_broker::VaultGrant {
-        action,
-        name: name.parse()?,
-    })
 }
 
 /// A transport replaying a script of replies, recording every request
@@ -162,13 +151,8 @@ fn text_reply(text: &str) -> String {
 
 #[test]
 fn provider_drives_loop_with_real_tool_through_broker() {
-    let broker = FixtureBroker::spawn(
-        "model-loop",
-        BrokerBehavior::Vault(vec![grant(VaultAction::Store, "api-key").unwrap()]),
-    )
-    .unwrap();
+    let broker = FixtureBroker::spawn("model-loop", BrokerBehavior::Real).unwrap();
     let cell = ready_cell(&broker).unwrap();
-    cell.vault_store("api-key", b"super-secret").unwrap();
 
     let transport = Scripted::new(vec![
         &tool_call_reply(
@@ -266,7 +250,7 @@ fn run_task_fails_closed_without_network() {
 
 #[test]
 fn run_task_rejects_bad_provider_config_before_minting() {
-    let broker = FixtureBroker::spawn("model-bad-config", BrokerBehavior::Vault(vec![])).unwrap();
+    let broker = FixtureBroker::spawn("model-bad-config", BrokerBehavior::Real).unwrap();
     let cell = ready_cell(&broker).unwrap();
 
     let http = cell.run_task(
@@ -337,13 +321,8 @@ struct Run {
 /// Runs `script` through a fresh cell and broker against a provider at
 /// `endpoint`, wired as `run_task` wires it.
 fn run_scenario(name: &str, endpoint: &str, script: &[String]) -> Run {
-    let broker = FixtureBroker::spawn(
-        name,
-        BrokerBehavior::Vault(vec![grant(VaultAction::Store, "api-key").unwrap()]),
-    )
-    .unwrap();
+    let broker = FixtureBroker::spawn(name, BrokerBehavior::Real).unwrap();
     let cell = ready_cell(&broker).unwrap();
-    cell.vault_store("api-key", b"super-secret").unwrap();
     let transport = Scripted::new(script.iter().map(String::as_str).collect());
     let probe = transport.clone();
     let provider = ChatCompletionsProvider::new(
@@ -405,7 +384,6 @@ fn cloud_and_local_providers_rail_identically() {
         .iter()
         .map(Value::to_string)
         .collect::<String>();
-    assert!(!wire.contains("super-secret"), "a secret reached the model");
     assert!(
         !wire.contains("vault_fetch"),
         "a model was offered a secret"

@@ -34,8 +34,7 @@ pub fn request(stream: &UnixStream, op: SubagentOp) -> Result<SubagentResult, Er
         })?;
     match response {
         SessionResponse::Subagent(result) => Ok(result),
-        SessionResponse::Vault(_)
-        | SessionResponse::Egress(_)
+        SessionResponse::Egress(_)
         | SessionResponse::Channel(_)
         | SessionResponse::Memory(_)
         | SessionResponse::Skill(_)

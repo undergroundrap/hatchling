@@ -2045,7 +2045,6 @@ pub(crate) mod tests {
         let vault = VaultConfig {
             key_file: VaultConfig::default_key_file(&root),
             root,
-            grants: Vec::new(),
         };
         (Scratch(dir), vault)
     }

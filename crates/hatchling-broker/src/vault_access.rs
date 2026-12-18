@@ -458,20 +458,11 @@ pub fn stored_names(root: &Path) -> Result<Vec<String>, Error> {
     Ok(names)
 }
 
-/// Who may reach each name `config` mentions: the agent's grants, the
-/// channel accounts the broker holds, the egress credentials it swaps in.
+/// Who may reach each name `config` mentions: the channel accounts the
+/// broker holds, the egress credentials it swaps in.
 fn reach(config: &Config) -> BTreeMap<String, Vec<String>> {
     let mut reach: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut add = |name: String, who: String| reach.entry(name).or_default().push(who);
-    for grant in &config.vault.grants {
-        add(
-            grant.name.as_str().to_owned(),
-            format!(
-                "agent sessions may {} it (scheduled runs and subagents only within that)",
-                grant.action
-            ),
-        );
-    }
     for account in &config.channel_accounts {
         add(
             account.secret.as_str().to_owned(),
@@ -665,8 +656,6 @@ mod tests {
     use std::os::unix::fs::PermissionsExt as _;
 
     use hatchling_vault::{MasterKey, SealedVault, Secret};
-
-    use hatchling_core::VaultAction;
 
     use super::*;
     use crate::api_auth::tests::{owner_config, scratch};
@@ -1141,10 +1130,6 @@ mod tests {
         let dir = scratch("access-report");
         let mut config = owner_config(None);
         config.vault.root = dir.0.join("vault");
-        config.vault.grants = vec![crate::VaultGrant {
-            action: VaultAction::Store,
-            name: "token".parse().unwrap(),
-        }];
         config.channel_accounts = vec![crate::ChannelAccountSpec {
             channel: String::from("mail"),
             label: String::from("work"),
@@ -1175,11 +1160,7 @@ mod tests {
             "a clean log brings no warning: {shown}"
         );
         assert!(
-            shown.contains(": 4 stored, 3 configured; values are never shown"),
-            "{shown}"
-        );
-        assert!(
-            shown.contains("token (stored)\n  agent sessions may store it"),
+            shown.contains(": 4 stored, 2 configured; values are never shown"),
             "{shown}"
         );
         assert!(shown.contains("  last access: "), "{shown}");
@@ -1199,6 +1180,7 @@ mod tests {
         );
         for said in [
             "orphan (stored)\n  nothing uses it: no account or egress names it. If an agent stored it, replies to a channel and files it gives you may still be checked for it",
+            "token (stored)\n  nothing uses it",
             "keeper-released (stored)\n  the keeper's own list",
             "search-brave (stored)\n  kept for a key only the egress authority reads",
         ] {
@@ -1417,19 +1399,6 @@ mod tests {
         assert_eq!(
             describe(&in_a_run),
             "1970-01-01T00:00:00Z broker (typed-check) check allowed, 12 bytes, held none, run of run-1"
-        );
-        let mut config = owner_config(None);
-        config.vault.grants = vec![crate::VaultGrant {
-            action: VaultAction::Store,
-            name: "t".parse().unwrap(),
-        }];
-        assert_eq!(
-            reach(&config).get("t").map(Vec::as_slice),
-            Some(
-                &[String::from(
-                    "agent sessions may store it (scheduled runs and subagents only within that)"
-                )][..]
-            )
         );
         assert_eq!(DEFAULT_LOG_LINES, 50);
     }

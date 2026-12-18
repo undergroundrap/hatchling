@@ -6,16 +6,15 @@
 //!
 //! After the handshake, the session speaks [`SessionRequest`] (agent to
 //! broker) and [`SessionResponse`] (broker to agent): the unified
-//! post-handshake vocabulary covering vault, egress, channel, memory, and
+//! post-handshake vocabulary covering egress, channel, memory, and
 //! skill ops. Every op names one thing and performs one action; there is
 //! no bulk operation in the vocabulary by design.
 
 use std::fmt;
-use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{CapabilityName, Error};
+use crate::CapabilityName;
 
 /// A message the agent sends.
 ///
@@ -57,104 +56,6 @@ pub enum BrokerMessage {
         /// Why the broker refused.
         reason: String,
     },
-}
-
-/// A vault operation: the agent's post-handshake request vocabulary.
-///
-/// Each variant names exactly one secret and performs exactly one
-/// action. There is deliberately no list, bulk-read, or dump variant —
-/// the protocol cannot express enumeration, so a compromised agent
-/// cannot bulk-read the store. See the `hatchling-dev` no-bulk-read
-/// ratchet, which fails the gate if such a variant is ever added.
-///
-/// Public because the vault protocol is a cross-crate contract: the
-/// agent, the broker, and test fixtures all speak it.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(tag = "op", deny_unknown_fields)]
-pub enum VaultOp {
-    /// Stores `secret_b64` under `name`, replacing any existing value.
-    /// The secret is base64: arbitrary bytes inside framed JSON.
-    #[serde(rename = "store")]
-    Store {
-        /// Validated [`SecretName`](crate::SecretName), as a string.
-        name: String,
-        /// Base64-encoded secret bytes.
-        #[cfg_attr(feature = "schema", schemars(with = "String"))]
-        secret_b64: crate::SecretB64,
-    },
-    /// Asks for the secret stored under `name`. The broker refuses it
-    /// whatever a grant says: no cell reads a secret.
-    #[serde(rename = "fetch")]
-    Fetch {
-        /// Validated [`SecretName`](crate::SecretName), as a string.
-        name: String,
-    },
-    /// Removes the secret stored under `name`. Idempotent: removing a
-    /// missing secret reports [`Removed`](VaultResult::Removed).
-    #[serde(rename = "remove")]
-    Remove {
-        /// Validated [`SecretName`](crate::SecretName), as a string.
-        name: String,
-    },
-}
-
-impl VaultOp {
-    /// The action this operation performs: the unit of grant matching.
-    #[must_use]
-    pub const fn action(&self) -> VaultAction {
-        match self {
-            Self::Store { .. } => VaultAction::Store,
-            Self::Fetch { .. } => VaultAction::Fetch,
-            Self::Remove { .. } => VaultAction::Remove,
-        }
-    }
-
-    /// The secret name this operation targets.
-    #[must_use]
-    pub fn name(&self) -> &str {
-        match self {
-            Self::Store { name, .. } | Self::Fetch { name } | Self::Remove { name } => name,
-        }
-    }
-}
-
-/// The broker's reply to one [`VaultOp`].
-///
-/// Replies are per-operation and carry no more than the op asked for.
-/// Failures that would leak internals (filesystem errors, oversize
-/// values) collapse to the opaque [`VaultError`](VaultResult::VaultError):
-/// the agent learns that the op failed, not why.
-#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(tag = "r")]
-pub enum VaultResult {
-    /// The secret was stored.
-    #[serde(rename = "stored")]
-    Stored,
-    /// The requested secret, base64-encoded. Exactly one secret. The
-    /// broker no longer sends this: it stays so a peer can name it.
-    #[serde(rename = "fetched")]
-    Fetched {
-        /// Base64-encoded secret bytes.
-        #[cfg_attr(feature = "schema", schemars(with = "String"))]
-        secret_b64: crate::SecretB64,
-    },
-    /// The secret was removed (or was already absent).
-    #[serde(rename = "removed")]
-    Removed,
-    /// No secret is stored under the name.
-    #[serde(rename = "not-found")]
-    NotFound,
-    /// The broker holds no grant for this (action, name) pair. Checked
-    /// before the vault is touched: an ungranted op never reaches the
-    /// filesystem.
-    #[serde(rename = "denied")]
-    Denied,
-    /// The vault backend failed, or the op was semantically rejected
-    /// (e.g. an oversize value). Deliberately opaque.
-    #[serde(rename = "vault-error")]
-    VaultError,
 }
 
 /// A memory operation: the agent's post-handshake memory vocabulary.
@@ -921,7 +822,8 @@ impl From<WireSpec> for ScheduleSpec {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "grant", deny_unknown_fields)]
 pub enum ScheduleGrant {
-    /// A vault grant: `action` on the secret `name`.
+    /// A vault grant: `action` on the secret `name`. Retired (#1282):
+    /// read only so a schedule stored with one loads; no one holds one.
     #[serde(rename = "vault")]
     Vault {
         /// The vault action (`fetch`, `store`, `remove`).
@@ -1175,47 +1077,6 @@ pub enum ScheduleRefusal {
     BadDelay,
 }
 
-/// The action a [`VaultOp`] performs: the unit of grant matching.
-///
-/// Grants are (action, name) pairs, deny-by-default: the broker answers
-/// [`Denied`](VaultResult::Denied) for any op it holds no grant for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum VaultAction {
-    /// Store (create or replace) a secret.
-    Store,
-    /// Fetch one named secret. Refused at startup and at run time: no
-    /// cell reads a secret.
-    Fetch,
-    /// Remove one named secret.
-    Remove,
-}
-
-impl FromStr for VaultAction {
-    type Err = Error;
-
-    fn from_str(raw: &str) -> Result<Self, Self::Err> {
-        match raw {
-            "store" => Ok(Self::Store),
-            "fetch" => Ok(Self::Fetch),
-            "remove" => Ok(Self::Remove),
-            _ => Err(Error::InvalidVaultAction(format!(
-                "expected one of 'store', 'fetch', 'remove', got {raw:?}"
-            ))),
-        }
-    }
-}
-
-impl fmt::Display for VaultAction {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let text = match self {
-            Self::Store => "store",
-            Self::Fetch => "fetch",
-            Self::Remove => "remove",
-        };
-        f.write_str(text)
-    }
-}
-
 /// The size of one part of an egress body sent in parts: 32 KiB, which
 /// base64 makes about 43 KiB, well within a frame with the message
 /// around it.
@@ -1349,23 +1210,19 @@ pub enum EgressResult {
     EgressError,
 }
 
-/// A post-handshake session request: a vault op, an egress op, or a
-/// channel op.
+/// A post-handshake session request: an egress op, a channel op, and so
+/// on, one kind per family.
 ///
-/// v4 unifies the session vocabulary. The `kind` tag discriminates:
-/// `vault` frames carry a [`VaultOp`], `egress` frames carry an
-/// [`EgressOp`], `channel` frames carry a [`ChannelOp`]. Unknown kinds
-/// are protocol violations — the session ends, unknown traffic is never
-/// acted on.
+/// The `kind` tag discriminates: `egress` frames carry an [`EgressOp`],
+/// `channel` frames carry a [`ChannelOp`]. Unknown kinds, `vault` among
+/// them since v46, are protocol violations: the session ends, unknown
+/// traffic is never acted on.
 ///
 /// Public because the session protocol is a cross-crate contract.
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind")]
 pub enum SessionRequest {
-    /// A vault operation.
-    #[serde(rename = "vault")]
-    Vault(VaultOp),
     /// An egress operation.
     #[serde(rename = "egress")]
     Egress(EgressOp),
@@ -1418,15 +1275,12 @@ pub enum SessionRequest {
 
 /// The broker's reply to one [`SessionRequest`].
 ///
-/// Mirrors the request kind: vault ops get [`VaultResult`], egress ops
-/// get [`EgressResult`], channel ops get [`ChannelResult`].
+/// Mirrors the request kind: egress ops get [`EgressResult`], channel
+/// ops get [`ChannelResult`].
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind")]
 pub enum SessionResponse {
-    /// Reply to a vault op.
-    #[serde(rename = "vault")]
-    Vault(VaultResult),
     /// Reply to an egress op.
     #[serde(rename = "egress")]
     Egress(EgressResult),
@@ -3608,31 +3462,6 @@ pub enum ChannelResult {
 mod tests {
     use super::*;
 
-    #[test]
-    fn vault_op_action_and_name_cover_every_variant() {
-        // Exhaustive: adding a VaultOp variant without updating
-        // `action`/`name` fails to compile, and the assertions pin the
-        // mapping each variant must keep.
-        let store = VaultOp::Store {
-            name: String::from("a"),
-            secret_b64: String::from("Yg==").into(),
-        };
-        assert_eq!(store.action(), VaultAction::Store);
-        assert_eq!(store.name(), "a");
-
-        let fetch = VaultOp::Fetch {
-            name: String::from("b"),
-        };
-        assert_eq!(fetch.action(), VaultAction::Fetch);
-        assert_eq!(fetch.name(), "b");
-
-        let remove = VaultOp::Remove {
-            name: String::from("c"),
-        };
-        assert_eq!(remove.action(), VaultAction::Remove);
-        assert_eq!(remove.name(), "c");
-    }
-
     /// What a cell sends names no field its request doesn't (WO-027): at
     /// the top, in a nested input, schedule or grant, and in an op that
     /// takes no fields.
@@ -3642,7 +3471,7 @@ mod tests {
         let build = r#"{"kind":"artifact","op":"build","build_kind":"page","builder":"b@1.0.0","inputs":[{"name":"a","content":"x"}]}"#;
         let create = r#"{"kind":"schedule","op":"create","when":{"every":"once","at":"2026-12-01T09:00","tz":"UTC"},"task":"t","grants":[{"grant":"channel-send","channel":"local"}],"channel":"local"}"#;
         for json in [
-            r#"{"kind":"vault","op":"fetch","name":"token"}"#,
+            r#"{"kind":"egress","op":"mint-surrogate","destination":"d:443","ttl_secs":60}"#,
             build,
             create,
             r#"{"kind":"browser","op":"read"}"#,
@@ -3651,7 +3480,8 @@ mod tests {
         }
         for (json, what) in [
             (
-                r#"{"kind":"vault","op":"fetch","name":"token","note":"x"}"#.to_owned(),
+                r#"{"kind":"egress","op":"mint-surrogate","destination":"d:443","ttl_secs":60,"note":"x"}"#
+                    .to_owned(),
                 "at the top",
             ),
             (
@@ -3673,52 +3503,6 @@ mod tests {
         ] {
             assert!(read(&json).is_err(), "taken {what}: {json}");
         }
-    }
-
-    #[test]
-    fn vault_op_serde_round_trip() {
-        // Pins the wire tags: the JSON shape is the cross-crate contract.
-        let op = VaultOp::Fetch {
-            name: String::from("app-token"),
-        };
-        let json = serde_json::to_vec(&op).unwrap();
-        assert_eq!(json, br#"{"op":"fetch","name":"app-token"}"#.as_slice());
-        assert_eq!(serde_json::from_slice::<VaultOp>(&json).unwrap(), op);
-
-        let result = VaultResult::Fetched {
-            secret_b64: String::from("aGVsbG8=").into(),
-        };
-        let json = serde_json::to_vec(&result).unwrap();
-        assert_eq!(
-            json,
-            br#"{"r":"fetched","secret_b64":"aGVsbG8="}"#.as_slice()
-        );
-        assert_eq!(
-            serde_json::from_slice::<VaultResult>(&json).unwrap(),
-            result
-        );
-    }
-
-    #[test]
-    fn vault_op_rejects_unknown_tag() {
-        // A frame claiming an op the protocol has no variant for must
-        // not decode: unknown traffic is never acted on.
-        let json = br#"{"op":"list","name":"x"}"#;
-        assert!(serde_json::from_slice::<VaultOp>(json).is_err());
-    }
-
-    #[test]
-    fn vault_action_parses_and_displays() {
-        for (text, action) in [
-            ("store", VaultAction::Store),
-            ("fetch", VaultAction::Fetch),
-            ("remove", VaultAction::Remove),
-        ] {
-            assert_eq!(text.parse::<VaultAction>().unwrap(), action);
-            assert_eq!(action.to_string(), text);
-        }
-        assert!("list".parse::<VaultAction>().is_err());
-        assert!("".parse::<VaultAction>().is_err());
     }
 
     #[test]
@@ -3824,20 +3608,6 @@ mod tests {
 
     #[test]
     fn session_request_serde_round_trip() {
-        // The v3 session envelope: kind discriminates vault vs egress.
-        let req = SessionRequest::Vault(VaultOp::Fetch {
-            name: String::from("app-token"),
-        });
-        let json = serde_json::to_vec(&req).unwrap();
-        assert_eq!(
-            json,
-            br#"{"kind":"vault","op":"fetch","name":"app-token"}"#.as_slice()
-        );
-        assert_eq!(
-            serde_json::from_slice::<SessionRequest>(&json).unwrap(),
-            req
-        );
-
         let req = SessionRequest::Egress(EgressOp::MintSurrogate {
             destination: String::from("api.github.com:443"),
             ttl_secs: 3600,
@@ -3861,6 +3631,16 @@ mod tests {
     fn session_request_rejects_unknown_kind() {
         let json = br#"{"kind":"admin","op":"fetch","name":"x"}"#;
         assert!(serde_json::from_slice::<SessionRequest>(json).is_err());
+        // Retired in v46 (#1282): a cell asks for nothing in the vault.
+        for json in [
+            br#"{"kind":"vault","op":"fetch","name":"x"}"#.as_slice(),
+            br#"{"kind":"vault","op":"store","name":"x","secret_b64":"eA=="}"#,
+            br#"{"kind":"vault","op":"remove","name":"x"}"#,
+        ] {
+            assert!(serde_json::from_slice::<SessionRequest>(json).is_err());
+        }
+        let reply = br#"{"kind":"vault","r":"denied"}"#;
+        assert!(serde_json::from_slice::<SessionResponse>(reply).is_err());
     }
 
     #[test]
@@ -4121,7 +3901,7 @@ mod tests {
             serde_json::from_str::<ScheduleResult>(&json).unwrap(),
             answered
         );
-        assert_eq!(crate::PROTOCOL_VERSION, 45);
+        assert_eq!(crate::PROTOCOL_VERSION, 46);
     }
 
     #[test]
@@ -5836,7 +5616,7 @@ mod room_tests {
             serde_json::from_str::<SessionResponse>(&json).unwrap(),
             none
         );
-        assert_eq!(crate::PROTOCOL_VERSION, 45);
+        assert_eq!(crate::PROTOCOL_VERSION, 46);
     }
 
     /// A write, an edit and what they come to go as the protocol document
@@ -5941,7 +5721,7 @@ mod room_tests {
             },
             r#"{"kind":"room","result":"no-change","reason":"the Room has no such file"}"#,
         );
-        assert_eq!(crate::PROTOCOL_VERSION, 45);
+        assert_eq!(crate::PROTOCOL_VERSION, 46);
     }
 
     /// A hand-over and its results go on the wire as written, and a field
@@ -6020,7 +5800,7 @@ mod room_tests {
         assert!(
             serde_json::from_str::<LeftOut>(r#"{"links":0,"mounts":0,"others":0,"x":1}"#).is_err()
         );
-        assert_eq!(crate::PROTOCOL_VERSION, 45);
+        assert_eq!(crate::PROTOCOL_VERSION, 46);
     }
 
     /// A suggested idea says what it needs and the goal it comes from
@@ -6079,7 +5859,7 @@ mod room_tests {
         ] {
             assert!(asked(&format!("{start}{rest}")).is_err(), "{why}");
         }
-        assert_eq!(crate::PROTOCOL_VERSION, 45);
+        assert_eq!(crate::PROTOCOL_VERSION, 46);
     }
 
     /// v40 (WO-057): a proposal kept at once is answered `kept`, with the
@@ -6093,7 +5873,7 @@ mod room_tests {
         assert_eq!(json, r#"{"result":"kept","id":"kept-0a1b"}"#);
         assert_eq!(serde_json::from_str::<MemoryResult>(&json).unwrap(), kept);
         assert!(serde_json::from_str::<MemoryResult>(r#"{"result":"kept"}"#).is_err());
-        assert_eq!(crate::PROTOCOL_VERSION, 45);
+        assert_eq!(crate::PROTOCOL_VERSION, 46);
     }
 
     /// v41 (WO-068): a recall says which of what it gives has a correction
@@ -6122,7 +5902,7 @@ mod room_tests {
             )
             .is_err()
         );
-        assert_eq!(crate::PROTOCOL_VERSION, 45);
+        assert_eq!(crate::PROTOCOL_VERSION, 46);
     }
 
     /// v42 (WO-068): a run asks to forget a memory by its id, and hears
@@ -6143,6 +5923,6 @@ mod room_tests {
             serde_json::from_str::<MemoryResult>(&json).unwrap(),
             MemoryResult::Forgotten
         );
-        assert_eq!(crate::PROTOCOL_VERSION, 45);
+        assert_eq!(crate::PROTOCOL_VERSION, 46);
     }
 }

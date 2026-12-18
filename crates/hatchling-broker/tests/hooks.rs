@@ -19,14 +19,14 @@ use std::time::Duration;
 
 use hatchling_broker::{
     Config, EgressConfig, MemoryConfig, SchedulerConfig, SealedScheduleStore, VaultConfig,
-    VaultGrant, dispatch_once, handle_hook_op, handle_schedule_op, scoped_config, serve_connection,
+    dispatch_once, handle_hook_op, handle_schedule_op, scoped_config, serve_connection,
 };
 use hatchling_channel::{ChannelId, LocalHub, Message, SenderId};
 use hatchling_core::framing::{read_frame, write_frame};
 use hatchling_core::{
     AgentMessage, BrokerMessage, HookOp, HookResult, HookSource, LogLevel, PROTOCOL_VERSION,
     PeerUid, ScheduleGrant, ScheduleOp, ScheduleRefusal, ScheduleResult, ScheduleSpec,
-    SessionRequest, SessionResponse, VaultAction,
+    SessionRequest, SessionResponse,
 };
 use hatchling_scheduler::{
     Dispatcher, Launcher, MAX_FOLLOWUP_DEPTH, Run, RunRequest, Store, Timestamp,
@@ -63,7 +63,7 @@ fn base(name: &str) -> Base {
     Base(root)
 }
 
-/// A broker config with a scheduler store under `base`, a vault and an
+/// A broker config with a scheduler store under `base`, a goals and an
 /// egress grant, and (when `ingress`) the local channel's ingress.
 fn config(base: &Base, ingress: bool) -> Config {
     let vault_root = base.0.join("vault");
@@ -80,10 +80,6 @@ fn config(base: &Base, ingress: bool) -> Config {
         vault: VaultConfig {
             key_file: VaultConfig::default_key_file(&vault_root),
             root: vault_root,
-            grants: vec![VaultGrant {
-                action: VaultAction::Store,
-                name: "app-token".parse().unwrap(),
-            }],
         },
         egress: EgressConfig {
             allowlist: hatchling_broker::EgressAllowlist::default(),
@@ -100,7 +96,10 @@ fn config(base: &Base, ingress: bool) -> Config {
         artifacts: hatchling_broker::ArtifactConfig::disabled(),
         spaces: hatchling_broker::SpaceConfig::disabled(),
         web: hatchling_broker::WebConfig::off(),
-        goals: hatchling_broker::GoalsConfig::disabled(),
+        goals: hatchling_broker::GoalsConfig {
+            root: PathBuf::from("/nonexistent/hatchling-goals"),
+            grants: vec![hatchling_broker::GoalsAction::GoalCreate],
+        },
     }
 }
 
@@ -120,10 +119,9 @@ fn egress() -> ScheduleGrant {
     }
 }
 
-fn vault() -> ScheduleGrant {
-    ScheduleGrant::Vault {
-        action: String::from("store"),
-        name: String::from("app-token"),
+fn goal() -> ScheduleGrant {
+    ScheduleGrant::Goals {
+        action: String::from("goal-create"),
     }
 }
 
@@ -646,11 +644,11 @@ fn a_followup_beyond_the_run_s_grants_is_refused() {
     let base = base("pump");
     let config = config(&base, true);
     let key = key();
-    // The creator holds the vault and egress grants; this run holds only
+    // The creator holds the goals and egress grants; this run holds only
     // channel-send. Its follow-up may not climb back up.
     let run = run_config(&config, &run_request(vec![send()], 0), &token("pump"));
     let client = session(&run);
-    for grants in [vec![send(), vault()], vec![send(), egress()]] {
+    for grants in [vec![send(), goal()], vec![send(), egress()]] {
         assert_eq!(
             schedule_op(&client, followup("escalate", 60, grants)),
             ScheduleResult::Refused {

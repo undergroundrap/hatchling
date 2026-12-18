@@ -81,8 +81,8 @@ pub(crate) const OPERATOR_REFUSES: &str = "the operator refuses this site: this 
 const POLL: Duration = Duration::from_millis(200);
 
 /// The vault secret holding the search provider's key. The egress
-/// authority reads it for search; no vault grant may name it, so no cell
-/// can, and the vault keeper releases it to no one else.
+/// authority reads it for search; no cell can ask for it, and the vault
+/// keeper releases it to no one else.
 pub const SEARCH_KEY: &str = "search-brave";
 
 /// The most search results a session remembers, to tell the owner which
@@ -922,8 +922,8 @@ pub(crate) mod tests {
     use std::path::PathBuf;
     use std::sync::Mutex;
 
+    use hatchling_core::ApprovalRefusal;
     use hatchling_core::ui::{GrantOp, GrantResult, GrantScope};
-    use hatchling_core::{ApprovalRefusal, VaultAction};
     use hatchling_egress::web::Page;
     use hatchling_vault::{MasterKey, SealedVault, Secret};
 
@@ -1822,9 +1822,10 @@ pub(crate) mod tests {
             .unwrap();
         config.vault.root = root.clone();
         let master = MasterKey::generate().unwrap();
-        config.vault.grants = vec![crate::VaultGrant {
-            action: VaultAction::Store,
-            name: "token".parse().unwrap(),
+        config.channel_accounts = vec![crate::ChannelAccountSpec {
+            channel: String::from("mail"),
+            label: String::from("work"),
+            secret: "token".parse().unwrap(),
         }];
         SealedVault::open(&config.vault.root, &master)
             .unwrap()

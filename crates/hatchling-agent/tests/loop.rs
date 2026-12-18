@@ -10,20 +10,10 @@
 pub(crate) mod common;
 
 use common::{BrokerBehavior, FixtureBroker};
-use hatchling_agent::{Cell, Config, Error, LogLevel, PeerUid, Ready, VaultAction};
+use hatchling_agent::{Cell, Config, Error, LogLevel, PeerUid, Ready};
 use hatchling_core::run_tools::ToolGroup;
 use hatchling_loop::{FakeModel, LoopBudget, Message, ModelAction, ToolCall, ToolOutput};
 use serde_json::json;
-
-fn grant(
-    action: VaultAction,
-    name: &str,
-) -> Result<hatchling_broker::VaultGrant, hatchling_core::Error> {
-    Ok(hatchling_broker::VaultGrant {
-        action,
-        name: name.parse()?,
-    })
-}
 
 /// A `Ready` cell against the fixture broker's socket.
 fn ready_cell(broker: &FixtureBroker) -> Result<Cell<Ready>, Error> {
@@ -58,7 +48,6 @@ fn ready_cell_offering(
         run_tools,
         run_deadline: None,
         run_token_budget: None,
-        vault_fd: None,
     };
     Cell::new(config)
         .check_preconditions()?
@@ -81,13 +70,8 @@ fn tool_results(messages: &[Message], index: usize) -> Option<&Vec<ToolOutput>> 
 
 #[test]
 fn a_model_has_no_tool_that_reads_a_secret() {
-    let broker = FixtureBroker::spawn(
-        "loop-no-fetch",
-        BrokerBehavior::Vault(vec![grant(VaultAction::Store, "api-key").unwrap()]),
-    )
-    .unwrap();
+    let broker = FixtureBroker::spawn("loop-no-fetch", BrokerBehavior::Real).unwrap();
     let cell = ready_cell(&broker).unwrap();
-    cell.vault_store("api-key", b"super-secret").unwrap();
     let model = FakeModel::new(
         (0..=hatchling_loop::CONTRACT_SLIPS)
             .map(|_| {
@@ -110,8 +94,6 @@ fn a_model_has_no_tool_that_reads_a_secret() {
         matches!(err, hatchling_loop::Error::UnknownTool(_)),
         "expected UnknownTool, got {err:?}"
     );
-    let seen = format!("{:?}", model.seen_histories());
-    assert!(!seen.contains("super-secret"), "{seen}");
 }
 
 #[test]
@@ -164,11 +146,7 @@ fn loop_unknown_tool_from_model_stops_fail_closed() {
     // The loop-level security promise through the agent's public API:
     // an unknown tool name from the model stops before execution,
     // even when the registry is the agent's real built-in set.
-    let broker = FixtureBroker::spawn(
-        "loop-unknown-tool",
-        BrokerBehavior::Vault(vec![grant(VaultAction::Store, "api-key").unwrap()]),
-    )
-    .unwrap();
+    let broker = FixtureBroker::spawn("loop-unknown-tool", BrokerBehavior::Real).unwrap();
     let cell = ready_cell(&broker).unwrap();
 
     // Told each time that nothing ran, then stopped.
@@ -224,11 +202,9 @@ fn loop_offers_only_the_tool_groups_the_broker_says_are_on() {
     ] {
         for (group, tool, arguments) in groups.clone() {
             let offered = run_tools.as_ref().is_none_or(|on| on.contains(&group));
-            let broker = FixtureBroker::spawn(
-                &format!("loop-groups-{case}-{tool}"),
-                BrokerBehavior::Vault(Vec::new()),
-            )
-            .unwrap();
+            let broker =
+                FixtureBroker::spawn(&format!("loop-groups-{case}-{tool}"), BrokerBehavior::Real)
+                    .unwrap();
             let cell = ready_cell_offering(&broker, run_tools.clone()).unwrap();
             let model = FakeModel::new(
                 (0..=hatchling_loop::CONTRACT_SLIPS)
@@ -301,7 +277,7 @@ fn lists(schema: &serde_json::Value) -> (usize, usize) {
 /// a model to a tool's schema may give a list that doesn't as an empty one.
 #[test]
 fn every_tools_lists_say_what_they_hold() {
-    let broker = FixtureBroker::spawn("loop-lists", BrokerBehavior::Vault(Vec::new())).unwrap();
+    let broker = FixtureBroker::spawn("loop-lists", BrokerBehavior::Real).unwrap();
     let cell = ready_cell(&broker).unwrap();
     let model = Offered::default();
     cell.run_loop(
@@ -355,7 +331,7 @@ impl hatchling_loop::Model for Stubborn {
 /// so, then told to say what stopped it, long before its steps run out.
 #[test]
 fn a_run_that_repeats_a_failing_call_ends_with_an_answer() {
-    let broker = FixtureBroker::spawn("loop-repeats", BrokerBehavior::Vault(Vec::new())).unwrap();
+    let broker = FixtureBroker::spawn("loop-repeats", BrokerBehavior::Real).unwrap();
     let cell = ready_cell(&broker).unwrap();
     let model = Stubborn::default();
     let result = cell
@@ -381,7 +357,7 @@ fn a_run_that_repeats_a_failing_call_ends_with_an_answer() {
 /// prompt: it neither offers what's off, nor is offered the tool.
 #[test]
 fn loop_tells_the_model_what_is_off() {
-    let broker = FixtureBroker::spawn("loop-told-off", BrokerBehavior::Vault(Vec::new())).unwrap();
+    let broker = FixtureBroker::spawn("loop-told-off", BrokerBehavior::Real).unwrap();
     let cell = ready_cell_offering(&broker, Some(std::collections::BTreeSet::new())).unwrap();
     let model = FakeModel::new(vec![ModelAction::Text(String::from("noted"))]);
     cell.run_loop(
@@ -419,7 +395,7 @@ fn loop_tells_the_model_what_is_off() {
 /// run in says so, in words, and the loop goes on to the model's answer.
 #[test]
 fn loop_asks_the_broker_to_run_a_command() {
-    let broker = FixtureBroker::spawn("loop-room", BrokerBehavior::Vault(Vec::new())).unwrap();
+    let broker = FixtureBroker::spawn("loop-room", BrokerBehavior::Real).unwrap();
     let cell = ready_cell_offering(
         &broker,
         Some(std::collections::BTreeSet::from([ToolGroup::Room])),
@@ -465,7 +441,7 @@ fn loop_asks_the_broker_to_run_a_command() {
 /// read, and the loop goes on to the model's answer.
 #[test]
 fn loop_asks_the_broker_to_read_a_file() {
-    let broker = FixtureBroker::spawn("loop-read", BrokerBehavior::Vault(Vec::new())).unwrap();
+    let broker = FixtureBroker::spawn("loop-read", BrokerBehavior::Real).unwrap();
     let cell = ready_cell_offering(
         &broker,
         Some(std::collections::BTreeSet::from([ToolGroup::Room])),
@@ -508,7 +484,7 @@ fn loop_asks_the_broker_to_read_a_file() {
 /// answer. The model is told it has the tool.
 #[test]
 fn loop_asks_the_broker_to_search_its_files() {
-    let broker = FixtureBroker::spawn("loop-search", BrokerBehavior::Vault(Vec::new())).unwrap();
+    let broker = FixtureBroker::spawn("loop-search", BrokerBehavior::Real).unwrap();
     let cell = ready_cell_offering(
         &broker,
         Some(std::collections::BTreeSet::from([ToolGroup::Room])),
@@ -554,7 +530,7 @@ fn loop_asks_the_broker_to_search_its_files() {
 /// with nothing to show.
 #[test]
 fn loop_gives_its_last_step_to_an_answer() {
-    let broker = FixtureBroker::spawn("loop-last-step", BrokerBehavior::Vault(Vec::new())).unwrap();
+    let broker = FixtureBroker::spawn("loop-last-step", BrokerBehavior::Real).unwrap();
     let cell = ready_cell_offering(
         &broker,
         Some(std::collections::BTreeSet::from([ToolGroup::Room])),
@@ -605,7 +581,7 @@ fn loop_gives_its_last_step_to_an_answer() {
 /// answer. The model is told it has the tools.
 #[test]
 fn loop_asks_the_broker_to_write_and_edit_its_files() {
-    let broker = FixtureBroker::spawn("loop-write", BrokerBehavior::Vault(Vec::new())).unwrap();
+    let broker = FixtureBroker::spawn("loop-write", BrokerBehavior::Real).unwrap();
     let cell = ready_cell_offering(
         &broker,
         Some(std::collections::BTreeSet::from([ToolGroup::Room])),
@@ -684,7 +660,7 @@ fn loop_asks_the_broker_to_give_a_file_or_folder_only_where_it_may() {
         ]
     });
     for (tool, groups, offered) in cases {
-        let broker = FixtureBroker::spawn("loop-give", BrokerBehavior::Vault(Vec::new())).unwrap();
+        let broker = FixtureBroker::spawn("loop-give", BrokerBehavior::Real).unwrap();
         let cell = ready_cell_offering(&broker, Some(groups.clone())).unwrap();
         let model = FakeModel::new(vec![
             ModelAction::ToolCalls(vec![ToolCall {

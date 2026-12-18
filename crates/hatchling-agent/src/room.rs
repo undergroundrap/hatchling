@@ -107,8 +107,7 @@ pub fn ask(stream: &UnixStream, op: RoomOp) -> Result<RoomResult, Error> {
         })?;
     match response {
         SessionResponse::Room(result) => Ok(result),
-        SessionResponse::Vault(_)
-        | SessionResponse::Egress(_)
+        SessionResponse::Egress(_)
         | SessionResponse::Channel(_)
         | SessionResponse::Memory(_)
         | SessionResponse::Skill(_)

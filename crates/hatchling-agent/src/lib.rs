@@ -41,7 +41,6 @@ pub mod subagent;
 #[cfg(test)]
 mod test_socket;
 pub mod tools;
-pub mod vault;
 pub mod web;
 
 pub use cell::{BrokerConnected, Cell, Configured, PeerAuthorized, PreconditionsChecked, Ready};
@@ -51,7 +50,7 @@ pub use error::Error;
 pub use hatchling_core::{
     AgentMessage, BrokerMessage, CapabilityName, CellId, LogLevel, MAX_FRAME_BYTES,
     MAX_SECRET_BYTES, PROTOCOL_VERSION, PeerCredentials, PeerPid, PeerUid, SecretName, SocketPath,
-    VaultAction, VaultOp, VaultResult, peer_credentials,
+    peer_credentials,
 };
 pub use hatchling_loop::PromptKind;
 pub use model::{EgressTransport, MODEL_SURROGATE_TTL_SECS, RunAnswer, run_command};

@@ -296,12 +296,11 @@ fn write_json<T: serde::Serialize>(
 
 /// The secrets a gate looks for, as it looks for them.
 ///
-/// With a keeper, that's what the keeper's scan gives: what a cell has
-/// stored, and the channel accounts' credentials
+/// With a keeper, that's what the keeper's scan gives: what a cell stored
+/// before v46, and the channel accounts' credentials
 /// ([`crate::keeper::Keeper::scan`]). With none, it's the broker's own read
-/// of every secret `config` names: the vault secrets its grants name, the
-/// channel accounts' secrets, and each granted egress destination's
-/// credential.
+/// of every secret `config` names: the channel accounts' secrets and each
+/// granted egress destination's credential.
 ///
 /// The vault has no list op, by design, so that read is the union of every
 /// secret the configuration names. A name with nothing stored under it
@@ -362,17 +361,10 @@ pub fn held_secret_values(
 /// Every secret name the configuration names.
 pub(crate) fn held_secret_names(config: &Config) -> BTreeSet<String> {
     let mut names: BTreeSet<String> = config
-        .vault
-        .grants
+        .channel_accounts
         .iter()
-        .map(|grant| grant.name.as_str().to_owned())
+        .map(|account| account.secret.as_str().to_owned())
         .collect();
-    names.extend(
-        config
-            .channel_accounts
-            .iter()
-            .map(|account| account.secret.as_str().to_owned()),
-    );
     names.extend(
         config
             .egress
@@ -1398,9 +1390,10 @@ mod tests {
         let mut config = crate::api_auth::tests::owner_config(None);
         let dir = crate::api_auth::tests::scratch("held-read");
         config.vault.root = dir.0.join("vault");
-        config.vault.grants = vec![crate::VaultGrant {
-            action: hatchling_core::VaultAction::Store,
-            name: "token".parse().unwrap(),
+        config.channel_accounts = vec![crate::ChannelAccountSpec {
+            channel: String::from("mail"),
+            label: String::from("work"),
+            secret: "token".parse().unwrap(),
         }];
         config.egress.grants = vec![String::from("api.example.com:443")];
         let key = MasterKey::generate().unwrap();

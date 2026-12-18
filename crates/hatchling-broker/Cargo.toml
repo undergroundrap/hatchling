@@ -28,8 +28,8 @@ hatchling-space.workspace = true
 # The device endpoint's own key: the broker signs each device's
 # nonce, so a device knows it reached the broker it paired with.
 ed25519-dalek = "2"
-# The broker owns the only path to the credential store: every vault op
-# is mediated through the peer-authorized session, never direct.
+# The broker and its keeper own the only paths to the credential store:
+# no cell asks it for anything.
 hatchling-vault.workspace = true
 # Security keys over USB: the CLI and start-up reach a FIDO2 key
 # through this transport; the vault still decides.

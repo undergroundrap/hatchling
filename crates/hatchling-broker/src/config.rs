@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use hatchling_core::{LogLevel, PeerUid, ScheduleGrant, SecretName, SocketPath, VaultAction};
+use hatchling_core::{LogLevel, PeerUid, ScheduleGrant, SecretName, SocketPath};
 
 use crate::Error;
 use crate::cell::CellIds;
@@ -47,7 +47,7 @@ pub struct Config {
     pub channels: Vec<String>,
     /// Channel accounts: which vault secret each account of a
     /// credentialed channel authenticates with. The broker alone loads
-    /// them; no vault grant may name one, so no cell op can reach it.
+    /// them; no cell asks the vault for anything, so none can reach one.
     pub channel_accounts: Vec<ChannelAccountSpec>,
     /// The local channel's ingress socket: where the local user
     /// injects messages and reads the agent's replies. `None` leaves the
@@ -168,7 +168,7 @@ impl SpaceConfig {
 ///
 /// The schedule store is a sealed vault of its own at `root`, under its
 /// own key. Config parsing keeps it apart from the credential
-/// vault, so no vault grant can ever name one of its entries.
+/// vault, so neither store's keys open the other's entries.
 #[derive(Debug, Clone)]
 pub struct SchedulerConfig {
     /// Absolute path of the schedule store root. Empty means scheduling
@@ -408,10 +408,6 @@ pub struct VaultConfig {
     /// the vault dir, so a backup of the store cannot silently capture
     /// the key with it.
     pub key_file: PathBuf,
-    /// Explicit (action, name) grants. Empty means deny everything: the
-    /// broker answers [`Denied`](hatchling_core::VaultResult::Denied)
-    /// for any op it holds no grant for, before touching the vault.
-    pub grants: Vec<VaultGrant>,
 }
 
 impl VaultConfig {
@@ -432,26 +428,13 @@ impl VaultConfig {
     }
 }
 
-/// One explicit grant: the agent may perform `action` on `name`.
-///
-/// Grants are deny-by-default and name-exact: there are no wildcards, no
-/// prefixes, and no list grant. A grant for `store:app-token` says
-/// nothing about `remove:app-token` or any other name.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VaultGrant {
-    /// The permitted action.
-    pub action: VaultAction,
-    /// The permitted secret name.
-    pub name: SecretName,
-}
-
 /// One account of a credentialed channel: the channel, the
 /// operator's label for the account, and the vault secret it
 /// authenticates with.
 ///
 /// The secret is custody-only: the broker loads it when it builds a
-/// session's channels, and config parsing refuses any vault grant that
-/// names it, so the cell can neither overwrite nor remove it.
+/// session's channels, and no cell asks the vault for anything, so none
+/// can overwrite or remove it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChannelAccountSpec {
     /// The channel id.
@@ -1048,7 +1031,6 @@ impl Config {
             vault: VaultConfig {
                 root: vault_dir,
                 key_file,
-                grants: Vec::new(),
             },
             egress: EgressConfig {
                 allowlist: EgressAllowlist::new(egress_allowlist),
@@ -1475,7 +1457,7 @@ pub const MAX_SOCKET_PATH_BYTES: usize = 107;
 ///
 /// Unset or empty means scheduling is off. Otherwise it must be absolute,
 /// and apart from the credential vault's root: neither may contain the
-/// other, so no vault grant can name a schedule-store entry.
+/// other, so neither store holds the other's entries.
 /// The store root and its run root (`<root>.runs`) must each stay
 /// apart from the vault root and out of the broker socket directory,
 /// which the agent cell mounts: a run socket there would be reachable
@@ -1507,7 +1489,7 @@ fn parse_scheduler(
     for dir in [&root, &runs, &usage, &trace, &owner] {
         if dir.starts_with(vault_root) || vault_root.starts_with(dir) {
             return Err(invalid(format!(
-                "scheduler dir {} overlaps the vault root {}: a vault grant could reach it",
+                "scheduler dir {} overlaps the vault root {}: a run could reach it",
                 dir.display(),
                 vault_root.display()
             )));

@@ -1,6 +1,6 @@
 # Hatchling session protocol
 
-**Status:** v45 (current). This doc is the human-readable reference
+**Status:** v46 (current). This doc is the human-readable reference
 for the broker session wire protocol. The Rust types live in
 `crates/hatchling-core/src/messages.rs` (op families). The
 authoritative version history is the doc comment on
@@ -34,14 +34,15 @@ ends the session unanswered, as any malformed request does:
 
 A request that names a field its op doesn't have ends the session the same
 way, at any depth: an op, a build input, a schedule's time or a grant. The
-vault keeper reads a cell's vault channel the same way.
+vault keeper reads what the spawner names a browser cell's channel with the
+same way.
 
 **A held secret ends the session.** When the agent's own text is found to
 hold a secret the broker keeps (a page's address, a search, text typed into
 a page, a harness's brief), or a harness it started hands one back (in its
 patch, its message, its question or a file's name), the broker kills the
 run's cells, its session's and its children's, with any harness or skill cell
-they started, and each cell's vault channel goes with it. A browser cell
+they started. A browser cell
 ends with its session, and a builder skill's cell ends with its op, to its
 own time bound. That op is answered with its usual refusal, if
 its cell is still there to read it, and the broker closes the connection: no
@@ -54,7 +55,7 @@ holding a secret. An owner invoking a harness themselves is only refused.
 
 | Family | Request | Response | Since |
 |---|---|---|---|
-| Vault | `VaultOp` | `VaultResult` | v2; denied here wherever a vault keeper runs, as on every install: a cell's vault ops go on its own vault channel |
+| Vault | none | none | v2 to v45; gone in v46: a `vault` frame is a kind no session reads, and ends the session |
 | Egress | `EgressOp` | `EgressResult` | v3 |
 | Channel | `ChannelOp` | `ChannelResult` | v4 |
 | Memory | `MemoryOp` | `MemoryResult` | v1; `Propose` v18, its kind, reasons and day v35, `absence` v36, `supersedes` v37, `RecallBudgeted` v38, its `query` and `id` v39, `Kept` v40, `Recalled`'s `waiting_json` v41, `Forget` and `Forgotten` v42, `Propose`'s `description` v43, `Recalled`'s `subjects_json` v44; an item's `record` (WO-048), its `kept_by` (WO-057) |
@@ -861,6 +862,13 @@ same commit.
 - **It's kept in the item's `record`** (`description`) with the memory, and its words are among those a recall's search finds the memory by.
 - **A run's index line** gives it in place of the memory's first words, marked `described:`, on one line with the block's markers made inert. A run whose index has one is told once that a description is a run's words about the memory, not the memory's, and to rely on the memory's own words. What it's told counts against the index's room.
 - **A memory without one** keeps its first words in the index, as before: the owner's own, the memory loop's, and any whose words a correction changed.
+
+## v46 — A cell asks the vault for nothing
+
+- **The vault session is gone** (#1282): `SessionRequest::Vault`, `SessionResponse::Vault`, `VaultOp`, `VaultResult` and `VaultAction` are removed. A frame of kind `vault` is a kind no session reads, so it ends the session like any other unknown kind, answered nothing.
+- **No grant names the vault.** `HATCHLING_VAULT_GRANTS` is refused at startup, as an API grant of `vault:…` is, and no schedule, space or subagent can be given one. A schedule stored with one before keeps its other grants and fires without it, as with any grant the operator no longer gives.
+- **Only a browser cell gets a vault channel,** to have its sign-ins typed for it. The spawner names it with its cell, uid and profile, and nothing else; anything a cell sends on it ends it.
+- **Secrets still reach the outside the same ways:** an egress destination's secret is added by the proxy, a channel account's by the broker, a sign-in's by the keeper. No cell is given any.
 
 ## v45 — Schedules that keep running while the owner is away
 

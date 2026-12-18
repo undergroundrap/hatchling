@@ -9511,7 +9511,7 @@
       "oneOf": [
         {
           "additionalProperties": false,
-          "description": "A vault grant: `action` on the secret `name`.",
+          "description": "A vault grant: `action` on the secret `name`. Retired (#1282):\nread only so a schedule stored with one loads; no one holds one.",
           "properties": {
             "action": {
               "description": "The vault action (`fetch`, `store`, `remove`).",
@@ -10419,82 +10419,8 @@
       "type": "object"
     },
     "SessionRequest": {
-      "description": "A post-handshake session request: a vault op, an egress op, or a\nchannel op.\n\nv4 unifies the session vocabulary. The `kind` tag discriminates:\n`vault` frames carry a [`VaultOp`], `egress` frames carry an\n[`EgressOp`], `channel` frames carry a [`ChannelOp`]. Unknown kinds\nare protocol violations — the session ends, unknown traffic is never\nacted on.\n\nPublic because the session protocol is a cross-crate contract.",
+      "description": "A post-handshake session request: an egress op, a channel op, and so\non, one kind per family.\n\nThe `kind` tag discriminates: `egress` frames carry an [`EgressOp`],\n`channel` frames carry a [`ChannelOp`]. Unknown kinds, `vault` among\nthem since v46, are protocol violations: the session ends, unknown\ntraffic is never acted on.\n\nPublic because the session protocol is a cross-crate contract.",
       "oneOf": [
-        {
-          "description": "A vault operation.",
-          "oneOf": [
-            {
-              "description": "Stores `secret_b64` under `name`, replacing any existing value.\nThe secret is base64: arbitrary bytes inside framed JSON.",
-              "properties": {
-                "name": {
-                  "description": "Validated [`SecretName`](crate::SecretName), as a string.",
-                  "type": "string"
-                },
-                "op": {
-                  "const": "store",
-                  "type": "string"
-                },
-                "secret_b64": {
-                  "description": "Base64-encoded secret bytes.",
-                  "type": "string"
-                }
-              },
-              "required": [
-                "op",
-                "name",
-                "secret_b64"
-              ],
-              "type": "object"
-            },
-            {
-              "description": "Asks for the secret stored under `name`. The broker refuses it\nwhatever a grant says: no cell reads a secret.",
-              "properties": {
-                "name": {
-                  "description": "Validated [`SecretName`](crate::SecretName), as a string.",
-                  "type": "string"
-                },
-                "op": {
-                  "const": "fetch",
-                  "type": "string"
-                }
-              },
-              "required": [
-                "op",
-                "name"
-              ],
-              "type": "object"
-            },
-            {
-              "description": "Removes the secret stored under `name`. Idempotent: removing a\nmissing secret reports [`Removed`](VaultResult::Removed).",
-              "properties": {
-                "name": {
-                  "description": "Validated [`SecretName`](crate::SecretName), as a string.",
-                  "type": "string"
-                },
-                "op": {
-                  "const": "remove",
-                  "type": "string"
-                }
-              },
-              "required": [
-                "op",
-                "name"
-              ],
-              "type": "object"
-            }
-          ],
-          "properties": {
-            "kind": {
-              "const": "vault",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
-        },
         {
           "description": "An egress operation.",
           "oneOf": [
@@ -13052,22 +12978,8 @@
       ]
     },
     "SessionResponse": {
-      "description": "The broker's reply to one [`SessionRequest`].\n\nMirrors the request kind: vault ops get [`VaultResult`], egress ops\nget [`EgressResult`], channel ops get [`ChannelResult`].",
+      "description": "The broker's reply to one [`SessionRequest`].\n\nMirrors the request kind: egress ops get [`EgressResult`], channel\nops get [`ChannelResult`].",
       "oneOf": [
-        {
-          "$ref": "#/$defs/VaultResult",
-          "description": "Reply to a vault op.",
-          "properties": {
-            "kind": {
-              "const": "vault",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
-        },
         {
           "$ref": "#/$defs/EgressResult",
           "description": "Reply to an egress op.",
@@ -15693,7 +15605,7 @@
         },
         {
           "const": "vault",
-          "description": "Used the vault.",
+          "description": "Used the vault: in a record from before v46, as no tool does now.",
           "type": "string"
         },
         {
@@ -19159,94 +19071,6 @@
       ],
       "type": "object"
     },
-    "VaultResult": {
-      "description": "The broker's reply to one [`VaultOp`].\n\nReplies are per-operation and carry no more than the op asked for.\nFailures that would leak internals (filesystem errors, oversize\nvalues) collapse to the opaque [`VaultError`](VaultResult::VaultError):\nthe agent learns that the op failed, not why.",
-      "oneOf": [
-        {
-          "description": "The secret was stored.",
-          "properties": {
-            "r": {
-              "const": "stored",
-              "type": "string"
-            }
-          },
-          "required": [
-            "r"
-          ],
-          "type": "object"
-        },
-        {
-          "description": "The requested secret, base64-encoded. Exactly one secret. The\nbroker no longer sends this: it stays so a peer can name it.",
-          "properties": {
-            "r": {
-              "const": "fetched",
-              "type": "string"
-            },
-            "secret_b64": {
-              "description": "Base64-encoded secret bytes.",
-              "type": "string"
-            }
-          },
-          "required": [
-            "r",
-            "secret_b64"
-          ],
-          "type": "object"
-        },
-        {
-          "description": "The secret was removed (or was already absent).",
-          "properties": {
-            "r": {
-              "const": "removed",
-              "type": "string"
-            }
-          },
-          "required": [
-            "r"
-          ],
-          "type": "object"
-        },
-        {
-          "description": "No secret is stored under the name.",
-          "properties": {
-            "r": {
-              "const": "not-found",
-              "type": "string"
-            }
-          },
-          "required": [
-            "r"
-          ],
-          "type": "object"
-        },
-        {
-          "description": "The broker holds no grant for this (action, name) pair. Checked\nbefore the vault is touched: an ungranted op never reaches the\nfilesystem.",
-          "properties": {
-            "r": {
-              "const": "denied",
-              "type": "string"
-            }
-          },
-          "required": [
-            "r"
-          ],
-          "type": "object"
-        },
-        {
-          "description": "The vault backend failed, or the op was semantically rejected\n(e.g. an oversize value). Deliberately opaque.",
-          "properties": {
-            "r": {
-              "const": "vault-error",
-              "type": "string"
-            }
-          },
-          "required": [
-            "r"
-          ],
-          "type": "object"
-        }
-      ]
-    },
     "VaultTier": {
       "description": "How the vault opens.",
       "oneOf": [
@@ -19522,7 +19346,7 @@
       "backend_newer": "broker v{backend} needs frontend ≥ v{backend}; frontend is v{frontend} — reload the frontend to update",
       "frontend_newer": "frontend v{frontend} needs broker ≥ v{frontend}; broker is v{backend} — restart the broker to update"
     },
-    "session_protocol": 45,
+    "session_protocol": 46,
     "ui_schema_version": 49
   },
   "x-roots": {

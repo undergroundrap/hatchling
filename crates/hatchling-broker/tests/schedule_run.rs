@@ -34,14 +34,14 @@ use std::time::{Duration, Instant};
 
 use common::{guard_cell_available, mapped_agent_uid, run_fixture_binary};
 use hatchling_broker::{
-    CellLauncher, Config, EgressConfig, GoalsConfig, MemoryConfig, RunEnv, SchedulerConfig,
-    SealedScheduleStore, SpaceConfig, SpaceSession, VaultConfig, VaultGrant, WebConfig,
+    CellLauncher, Config, EgressConfig, GoalsAction, GoalsConfig, MemoryConfig, RunEnv,
+    SchedulerConfig, SealedScheduleStore, SpaceConfig, SpaceSession, VaultConfig, WebConfig,
     dispatch_once, handle_schedule_op, handle_space_op,
 };
 use hatchling_channel::{LocalHub, Message};
 use hatchling_core::{
     LogLevel, PeerUid, ScheduleGrant, ScheduleOp, ScheduleResult, ScheduleSpec, SpaceOp,
-    SpaceResult, VaultAction,
+    SpaceResult,
 };
 use hatchling_scheduler::{Dispatcher, Launcher, Run, RunRequest, Store, TickReport, Timestamp};
 use hatchling_space::{PeerPin, Principal, SessionPin};
@@ -63,7 +63,7 @@ fn base(name: &str) -> common::TestDir {
     common::TestDir::guard(base)
 }
 
-fn config(base: &Path, vault_grants: &[&str]) -> Config {
+fn config(base: &Path, goals: &[GoalsAction]) -> Config {
     let vault_root = base.join("vault");
     Config {
         socket: "/tmp/hatchling-test-schedrun-dummy/broker.sock"
@@ -80,13 +80,6 @@ fn config(base: &Path, vault_grants: &[&str]) -> Config {
         vault: VaultConfig {
             key_file: VaultConfig::default_key_file(&vault_root),
             root: vault_root,
-            grants: vault_grants
-                .iter()
-                .map(|name| VaultGrant {
-                    action: VaultAction::Store,
-                    name: name.parse().unwrap(),
-                })
-                .collect(),
         },
         egress: EgressConfig {
             allowlist: hatchling_broker::EgressAllowlist::default(),
@@ -103,7 +96,10 @@ fn config(base: &Path, vault_grants: &[&str]) -> Config {
         artifacts: hatchling_broker::ArtifactConfig::disabled(),
         spaces: SpaceConfig::disabled(),
         web: WebConfig::off(),
-        goals: GoalsConfig::disabled(),
+        goals: GoalsConfig {
+            root: base.join("goals"),
+            grants: goals.to_vec(),
+        },
     }
 }
 
@@ -121,11 +117,22 @@ fn ts(rfc3339: &str) -> Timestamp {
     rfc3339.parse().unwrap()
 }
 
-fn vault(name: &str) -> ScheduleGrant {
-    ScheduleGrant::Vault {
-        action: String::from("store"),
-        name: name.to_owned(),
+fn goals(action: &str) -> ScheduleGrant {
+    ScheduleGrant::Goals {
+        action: action.to_owned(),
     }
+}
+
+/// That `report` shows `probe` answered past its grant check: anything but
+/// a denial. What a goals op does past it is the goals store's business.
+fn answered(report: &str, probe: &str) {
+    let asked = format!("{probe}=Goals(");
+    assert!(
+        report
+            .lines()
+            .any(|seen| seen.starts_with(&asked) && seen != format!("{probe}=Goals(Denied)")),
+        "{probe} not answered in:\n{report}"
+    );
 }
 
 fn send() -> ScheduleGrant {
@@ -221,17 +228,20 @@ fn a_scheduled_run_executes_in_its_own_cell_with_exactly_its_grants() {
         return;
     }
     let base = base("grants");
-    let created_under = config(&base, &["app-token", "old-token"]);
+    let created_under = config(
+        &base,
+        &[GoalsAction::GoalCreate, GoalsAction::TrackingAppend],
+    );
     let key = MasterKey::generate().unwrap();
     let id = every_minute(
         &created_under,
         &key,
-        "vault-store:app-token vault-store:old-token channel:local schedule model-reasoning",
-        vec![vault("app-token"), vault("old-token"), send()],
+        "goal-create tracking channel:local schedule model-reasoning",
+        vec![goals("goal-create"), goals("tracking-append"), send()],
         "2026-09-21T12:00:30Z",
     );
-    // The operator revokes `old-token` before the fire.
-    let mut fire_under = config(&base, &["app-token"]);
+    // The operator revokes tracking before the fire.
+    let mut fire_under = config(&base, &[GoalsAction::GoalCreate]);
     fire_under.scheduler.model_reasoning = hatchling_core::ModelReasoning::Disabled;
     let (hub, received) = hub_with_client();
     std::thread::scope(|scope| {
@@ -253,7 +263,7 @@ fn a_scheduled_run_executes_in_its_own_cell_with_exactly_its_grants() {
             |all| !all.delivered.is_empty() || !all.parked.is_empty(),
         );
         assert_eq!(all.launched, [(id.clone(), false)]);
-        assert_eq!(all.revoked, [(id.clone(), vault("old-token"))]);
+        assert_eq!(all.revoked, [(id.clone(), goals("tracking-append"))]);
         assert_eq!(all.delivered, std::slice::from_ref(&id), "{all:?}");
     });
     let received = received.lock().unwrap().clone();
@@ -265,8 +275,7 @@ fn a_scheduled_run_executes_in_its_own_cell_with_exactly_its_grants() {
         "fds=0,1,2,c",
         "sock=absent",
         "stdin=not-socket",
-        "vault-store:app-token=Vault(Stored)",
-        "vault-store:old-token=Vault(Denied)",
+        "tracking=Goals(Denied)",
         "channel:local=Channel(NoMessage)",
         "schedule=Schedule(Denied)",
         "model-reasoning=disabled",
@@ -276,6 +285,7 @@ fn a_scheduled_run_executes_in_its_own_cell_with_exactly_its_grants() {
             "{line:?} not in:\n{report}"
         );
     }
+    answered(report, "goal-create");
     assert!(
         run_dirs(&fire_under.scheduler.run_root()).is_empty(),
         "the run dir is gone"
@@ -330,41 +340,44 @@ fn a_scheduled_run_that_sends_a_held_secret_is_stopped_and_told_once() {
     assert!(run_dirs(&config.scheduler.run_root()).is_empty());
 }
 
-/// A schedule stored while a fetch could be granted still names one. A
-/// config parses with no fetch grant, so this one is made by hand, and
-/// the grant reaches the run: nothing revokes it. The run asks for the
-/// stored secret and is denied, and nothing of it comes back.
+/// A schedule stored while a vault grant could be given still names one
+/// (#1282). Nothing makes one now, so this one is stored by hand. Its run
+/// fires without it, as with any grant the operator no longer gives.
 #[test]
-fn a_stored_schedule_naming_a_fetch_is_denied_at_run_time() {
+fn a_stored_schedule_naming_a_vault_grant_runs_without_it() {
     if !guard_cell_available().unwrap() {
         return;
     }
-    let base = base("fetch-denied");
-    let name = "app-token";
-    let mut config = config(&base, &[]);
-    config.vault.grants = vec![VaultGrant {
-        action: VaultAction::Fetch,
-        name: name.parse().unwrap(),
-    }];
+    let base = base("retired");
+    let config = config(&base, &[]);
     let key = MasterKey::generate().unwrap();
-    let secret = "s3cret-the-run-never-sees";
-    SealedVault::open(&config.vault.root, &key)
-        .unwrap()
-        .store(
-            &name.parse().unwrap(),
-            &Secret::new(secret.as_bytes().to_vec()).unwrap(),
-        )
-        .unwrap();
-    let fetch = ScheduleGrant::Vault {
-        action: String::from("fetch"),
-        name: name.to_owned(),
+    let retired = ScheduleGrant::Vault {
+        action: String::from("store"),
+        name: String::from("app-token"),
     };
-    let id = every_minute(
-        &config,
-        &key,
-        "vault:app-token",
-        vec![fetch, send()],
-        "2026-09-21T12:00:30Z",
+    let schedule = hatchling_scheduler::Schedule {
+        id: String::from("sch-retired"),
+        when: ScheduleSpec::Cron {
+            expr: String::from("* * * * *"),
+            tz: String::from("UTC"),
+        },
+        task: String::from("channel:local"),
+        grants: vec![retired.clone(), send()],
+        channel: String::from("local"),
+        next_due: ts("2026-09-21T12:01:00Z").as_second(),
+        depth: 0,
+        space: None,
+        feed: None,
+        creator: hatchling_scheduler::Creator::Agent,
+        task_shown: false,
+        keeps_running: false,
+        asked_by: None,
+        ledger: hatchling_scheduler::Ledger::default(),
+    };
+    assert!(
+        SealedScheduleStore::new(&config.scheduler.root, &key)
+            .insert(&schedule)
+            .unwrap()
     );
     let (hub, received) = hub_with_client();
     std::thread::scope(|scope| {
@@ -375,20 +388,15 @@ fn a_stored_schedule_naming_a_fetch_is_denied_at_run_time() {
             || dispatch_once(&mut dispatcher, &config, &key, Some(&hub), &launcher, now).unwrap(),
             |all| !all.delivered.is_empty() || !all.parked.is_empty(),
         );
-        assert!(all.revoked.is_empty(), "{all:?}");
-        assert_eq!(all.delivered, std::slice::from_ref(&id), "{all:?}");
+        assert_eq!(all.revoked, [(schedule.id.clone(), retired)], "{all:?}");
+        assert_eq!(all.delivered, std::slice::from_ref(&schedule.id), "{all:?}");
     });
     let received = received.lock().unwrap().clone();
     let report = &received.first().unwrap().text;
     assert!(
         report
             .lines()
-            .any(|seen| seen == "vault:app-token=Vault(Denied)"),
-        "{report}"
-    );
-    let encoded = hatchling_core::SecretB64::encode(secret.as_bytes());
-    assert!(
-        !report.contains(secret) && !report.contains(encoded.as_str()),
+            .any(|seen| seen == "channel:local=Channel(NoMessage)"),
         "{report}"
     );
 }
@@ -1552,9 +1560,9 @@ fn a_run_asks_for_its_followup_through_its_own_connection_within_its_own_grants(
         return;
     }
     let base = base("followup");
-    // The creator holds `app-token`; the schedule gives its run only
+    // The creator may create goals; the schedule gives its run only
     // channel-send.
-    let config = config(&base, &["app-token"]);
+    let config = config(&base, &[GoalsAction::GoalCreate]);
     let key = MasterKey::generate().unwrap();
     let id = every_minute(
         &config,
@@ -1677,7 +1685,7 @@ fn a_space_tasks_run_uses_its_own_space_and_nothing_outside_it() {
         return;
     }
     let base = base("space");
-    let mut config = config(&base, &["app-token"]);
+    let mut config = config(&base, &[GoalsAction::GoalCreate]);
     config.spaces = SpaceConfig {
         root: base.join("spaces"),
         bound: None,
@@ -1721,7 +1729,7 @@ fn a_space_tasks_run_uses_its_own_space_and_nothing_outside_it() {
     };
     let mine = space_with("water at six");
     let theirs = space_with("not for this run");
-    let task = format!("space:{mine}:plan space:{theirs}:plan space-create vault-store:app-token");
+    let task = format!("space:{mine}:plan space:{theirs}:plan space-create goal-create");
     let request = |space: Option<String>| RunRequest {
         space,
         ..scheduled("sch-space", task.clone(), now)
@@ -1744,7 +1752,7 @@ fn a_space_tasks_run_uses_its_own_space_and_nothing_outside_it() {
             format!(r#"space:{mine}:plan=Space(Value {{ value: "water at six" }})"#),
             format!("space:{theirs}:plan=Space(Refused {{ reason: NoSuchSpace }})"),
             String::from("space-create=Space(Refused { reason: NotAllowed })"),
-            String::from("vault-store:app-token=Vault(Denied)"),
+            String::from("goal-create=Goals(Denied)"),
         ] {
             assert!(
                 bound.lines().any(|line| line == expected),

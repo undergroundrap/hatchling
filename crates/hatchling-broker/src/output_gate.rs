@@ -735,10 +735,8 @@ mod tests {
 
     use base64::Engine as _;
     use hatchling_channel::Message;
-    use hatchling_core::VaultAction;
 
     use super::*;
-    use crate::VaultGrant;
     use crate::api_auth::tests::{Scratch, owner_config, scratch};
     use crate::redactions::{AUDIT_FILE, Record, read_log};
     use hatchling_vault::MasterKey;
@@ -772,9 +770,10 @@ mod tests {
                     &Secret::new(value.as_bytes().to_vec()).unwrap(),
                 )
                 .unwrap();
-            config.vault.grants.push(VaultGrant {
-                action: VaultAction::Store,
-                name: name.parse().unwrap(),
+            config.channel_accounts.push(crate::ChannelAccountSpec {
+                channel: String::from("mail"),
+                label: name.to_owned(),
+                secret: name.parse().unwrap(),
             });
         }
         (dir, config, key)

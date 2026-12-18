@@ -476,7 +476,6 @@ mod tests {
             VaultConfig {
                 key_file: VaultConfig::default_key_file(&root),
                 root,
-                grants: Vec::new(),
             },
             MasterKey::generate().unwrap(),
         )

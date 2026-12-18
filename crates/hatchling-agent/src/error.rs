@@ -113,48 +113,6 @@ pub enum Error {
     #[error("invalid secret name: {0}")]
     InvalidSecretName(String),
 
-    /// The secret exceeds the wire limit. Checked client-side so an
-    /// oversize value never becomes a doomed frame.
-    #[error("secret of {len} bytes exceeds the {max}-byte wire limit")]
-    SecretTooLarge {
-        /// The rejected size, in bytes.
-        len: usize,
-        /// The wire limit, in bytes.
-        max: usize,
-    },
-
-    /// I/O failed during a vault operation.
-    #[error("vault operation I/O failed: {source}")]
-    VaultIo {
-        /// The underlying I/O failure.
-        source: std::io::Error,
-    },
-
-    /// The broker's reply to a vault op was not a well-formed
-    /// [`VaultResult`](crate::VaultResult): bad framing, undecodable
-    /// payload, or an unexpected result for the op. Anything ambiguous
-    /// is fail-closed.
-    #[error("vault protocol violation: {reason}")]
-    VaultProtocol {
-        /// What was wrong with the broker's bytes.
-        reason: String,
-    },
-
-    /// The broker holds no grant for this (action, name) pair. The op
-    /// never reached the vault.
-    #[error("vault op denied: no grant for {action} on {name:?}")]
-    VaultDenied {
-        /// The denied action.
-        action: String,
-        /// The denied secret name.
-        name: String,
-    },
-
-    /// The broker reported an internal vault failure for the op.
-    /// Deliberately opaque: the agent learns that the op failed, not why.
-    #[error("vault backend failed")]
-    VaultFailed,
-
     /// A memory frame violated the protocol: bad framing, undecodable
     /// payload, or an unexpected result for the op. Anything ambiguous
     /// is fail-closed.
@@ -640,10 +598,7 @@ impl From<hatchling_core::Error> for Error {
                 Self::InvalidCapabilityName(reason)
             }
             hatchling_core::Error::InvalidSecretName(reason) => Self::InvalidSecretName(reason),
-            hatchling_core::Error::InvalidVaultAction(reason)
-            | hatchling_core::Error::InvalidSecretEncoding(reason) => {
-                Self::VaultProtocol { reason }
-            }
+            hatchling_core::Error::InvalidSecretEncoding(reason) => Self::EgressProtocol { reason },
             hatchling_core::Error::InvalidLogLevel(reason) => Self::InvalidConfig {
                 key: "HATCHLING_LOG_LEVEL",
                 reason,
@@ -720,7 +675,6 @@ mod tests {
             ),
             (Error::LoopFailed(String::new()), None),
             (Error::Usage(String::new()), None),
-            (Error::VaultFailed, None),
         ] {
             assert_eq!(error.run_failure(), failure, "{error:?}");
         }
@@ -731,13 +685,6 @@ mod tests {
     fn the_polished_messages_say_what_to_do() {
         let socket: SocketPath = "/run/hatchling/broker.sock".parse().unwrap();
         for (error, says) in [
-            (
-                Error::SecretTooLarge {
-                    len: 70_000,
-                    max: 65_536,
-                },
-                "secret of 70000 bytes exceeds the 65536-byte wire limit",
-            ),
             (
                 Error::BrokerConnect {
                     socket,

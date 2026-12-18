@@ -306,10 +306,9 @@ mod tests {
     fn every_object_a_session_request_holds_refuses_an_unknown_field() {
         use hatchling_core::messages::{
             ArtifactOp, BrowserOp, ChannelOp, ChatOp, EgressOp, GoalsOp, HookOp, MemoryOp, QueryOp,
-            RoomOp, ScheduleOp, SkillOp, SpaceOp, SuggestOp, VaultOp, WebOp,
+            RoomOp, ScheduleOp, SkillOp, SpaceOp, SuggestOp, WebOp,
         };
         let families = [
-            ("vault", schemars::schema_for!(VaultOp)),
             ("egress", schemars::schema_for!(EgressOp)),
             ("channel", schemars::schema_for!(ChannelOp)),
             ("memory", schemars::schema_for!(MemoryOp)),
@@ -370,7 +369,7 @@ mod tests {
     fn the_schema_covers_every_session_family_and_the_interrupted_state() {
         let text = generate();
         for family in [
-            "vault", "egress", "channel", "memory", "skill", "goals", "query", "schedule", "hook",
+            "egress", "channel", "memory", "skill", "goals", "query", "schedule", "hook",
             "artifact", "space", "subagent",
         ] {
             let tag = format!("\"const\": \"{family}\"");

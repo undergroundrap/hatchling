@@ -293,7 +293,6 @@ mod tests {
             vault: VaultConfig {
                 key_file: VaultConfig::default_key_file(&root),
                 root,
-                grants: Vec::new(),
             },
             egress: crate::EgressConfig {
                 allowlist: crate::EgressAllowlist::default(),

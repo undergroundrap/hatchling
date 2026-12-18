@@ -833,15 +833,16 @@ fn the_egress_authority_is_refused_a_check() -> Result<(), String> {
     Ok(())
 }
 
-/// A cell's channel carries vault ops alone: a check there ends the
-/// channel, unanswered and unrecorded, whatever grants it was named with.
+/// A browser cell's channel carries nothing from the cell (#1282): a
+/// check sent there ends the channel, unanswered and unrecorded, and the
+/// keeper goes on.
 #[test]
 fn a_cell_is_refused_a_check() -> Result<(), String> {
     let install = Install::new("hk-cell")?;
     let (ours, theirs) = UnixStream::pair().map_err(|e| e.to_string())?;
     ours.set_read_timeout(Some(Duration::from_secs(10)))
         .map_err(|e| e.to_string())?;
-    let named = json!({ "cell": "cell-asks", "uid": 1000, "grants": ["store:quoted"] });
+    let named = json!({ "cell": "cell-asks", "uid": 1000, "profile": "profile-1" });
     write_frame(&install.spawner, named.to_string().as_bytes()).map_err(|e| e.to_string())?;
     hatchling_sys::net::send_fd(install.spawner.as_fd(), theirs.as_fd())
         .map_err(|e| e.to_string())?;
@@ -854,11 +855,21 @@ fn a_cell_is_refused_a_check() -> Result<(), String> {
             .as_bytes(),
     )
     .map_err(|e| e.to_string())?;
+    let answered = read_frame_or_eof(&ours);
     assert!(
-        read_frame_or_eof(&ours).is_ok_and(|frame| frame.is_none()),
-        "a cell was answered"
+        !matches!(answered, Ok(Some(_))),
+        "a cell was answered: {answered:?}"
+    );
+    assert!(
+        write_frame(&ours, b"{}").is_err(),
+        "the channel is still held"
     );
     assert!(install.checks()?.is_empty(), "a cell's check was made");
+    // The keeper went on: it answers a gate's scan still.
+    install
+        .keeper
+        .scan("output-gate")
+        .map_err(|e| format!("the keeper ended: {e}"))?;
     Ok(())
 }
 

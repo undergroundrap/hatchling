@@ -2575,7 +2575,6 @@ fn check_room_maintenance_refusals(
     let vault = hatchling_broker::VaultConfig {
         root: root.join("vault"),
         key_file: root.join("vault.key/key"),
-        grants: Vec::new(),
     };
     // The operator and real keeper begin with the same master key.
     std::fs::copy(place.dir.join("keeper/vault.key/key"), &vault.key_file)?;

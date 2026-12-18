@@ -21,7 +21,7 @@ test('hello carries this build\'s protocol version', () => {
     assert.deepEqual(hello('web'), { type: 'hello', schema_version: UI_SCHEMA_VERSION, client: 'web' });
     assert.deepEqual(hello('test', 9), { type: 'hello', schema_version: 9, client: 'test' });
     assert.deepEqual(hello('web', 9, 'abc'), { type: 'hello', schema_version: 9, client: 'web', token: 'abc' });
-    assert.equal(SESSION_PROTOCOL_VERSION, 45);
+    assert.equal(SESSION_PROTOCOL_VERSION, 46);
 });
 test('a matching welcome opens the connection', () => {
     // A broker too old to name the connection's grants is read as granting none.
@@ -191,8 +191,9 @@ test('the generated types cover the UI protocol and every session family', () =>
     const text = readFileSync(new URL(`../../${OUTPUT_PATH}`, import.meta.url), 'utf8');
     for (const name of ['UiRequest', 'UiResponse', 'UiEvent', 'UiEventBody', 'UiAction', 'UiActionResult', 'ActivityEvent', 'ActivityState', 'SessionRequest', 'SessionResponse', 'DeviceHello'])
         assert.match(text, new RegExp(`^export type ${name} = `, 'm'), name);
-    for (const family of ['vault', 'egress', 'channel', 'memory', 'skill', 'goals', 'query', 'schedule', 'hook', 'artifact', 'space', 'subagent'])
+    for (const family of ['egress', 'channel', 'memory', 'skill', 'goals', 'query', 'schedule', 'hook', 'artifact', 'space', 'subagent'])
         assert.match(text, new RegExp(`readonly kind: '${family}';`), family);
+    assert.doesNotMatch(text, /readonly kind: 'vault';/, 'no session family asks the vault (v46)');
     assert.match(text, /export type ActivityState = 'pending' \| 'success' \| 'partial' \| 'failed' \| 'interrupted';/);
 });
 test('the checked-in wire table is exactly what the schema generates, deterministically ', () => {
