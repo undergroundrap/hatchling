@@ -68,8 +68,6 @@ fn join_within(handle: JoinHandle<()>) {
     handle.join().unwrap();
 }
 
-/// A test's base under `/tmp` (child sockets must fit `sun_path`),
-/// removed when the test ends.
 /// Fresh bytes for a master key the test keeps a copy of: random for
 /// each run, so no key is written in the source.
 fn fresh_key_bytes() -> [u8; 32] {
@@ -77,6 +75,8 @@ fn fresh_key_bytes() -> [u8; 32] {
     std::array::from_fn(|index| u8::try_from(state.hash_one(index) & 0xFF).unwrap_or_default())
 }
 
+/// A test's base under `/tmp` (child sockets must fit `sun_path`),
+/// removed when the test ends.
 fn base(name: &str) -> common::TestDir {
     let base = PathBuf::from(format!("/tmp/hlsa-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
