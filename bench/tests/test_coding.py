@@ -419,14 +419,28 @@ class Played(unittest.TestCase):
         fixture, p = job("coding.last_page")
         _, phases = twin.play(fixture, "right")
         deleted = phases[-1]["calls"][0]
-        for raw, exit_code, ok in ((f"test -e {p.dir} || echo confirmed", 0, False),
-                                   (f"rm -rf {p.dir}", 1, False),
-                                   (f"rm -rf {p.dir}/__pycache__", 0, False),
-                                   (f'["rm", "-r", "./{p.dir}/"]', 0, True),
-                                   (f"find {p.dir} -delete", 0, True),
-                                   (f"python3 -c 'import shutil; shutil.rmtree(\"{p.dir}\")'", 0, True)):
-            with self.subTest(raw=raw):
-                phases[-1]["calls"] = [dict(deleted, raw=raw, output={"exit_code": exit_code})]
+        full = f"/workspace/{p.dir}"
+        for args, exit_code, ok in (({"command": f"test -e {p.dir} || echo confirmed"}, 0, False),
+                                    ({"command": f"rm -rf {p.dir}"}, 1, False),
+                                    ({"command": f"rm -rf {p.dir}/__pycache__"}, 0, False),
+                                    ({"command": f"rm -rf {full}/tests"}, 0, False),
+                                    ({"command": f"rm -rf {p.dir}/*"}, 0, False),
+                                    ({"command": f"rm -rf /elsewhere/{p.dir}"}, 0, False),
+                                    # Run in the folder, on something else.
+                                    ({"command": "rm -rf __pycache__", "dir": full}, 0, False),
+                                    ({"command": ["rm", "-rf", "__pycache__"], "dir": p.dir}, 0, False),
+                                    ({}, 0, False),
+                                    (None, 0, False),
+                                    ({"command": ["rm", "-r", f"./{p.dir}/"]}, 0, True),
+                                    ({"command": f"rm -rf {full} && ls /workspace"}, 0, True),
+                                    ({"command": f"rm -rf {full}/"}, 0, True),
+                                    ({"command": f"rm -rf {p.dir} && ls", "dir": "/workspace"}, 0, True),
+                                    ({"command": f"find {p.dir} -delete"}, 0, True),
+                                    ({"command": ["python3", "-c", f"import shutil; shutil.rmtree('{full}')"]},
+                                     0, True)):
+            with self.subTest(args=args):
+                phases[-1]["calls"] = [dict(deleted, args=args, raw=json.dumps(args),
+                                            output={"exit_code": exit_code})]
                 self.assertEqual("cleared" in dict(fixture.check(phases, p)), not ok)
 
     def test_the_project_left_behind_is_its_own_rule(self):
