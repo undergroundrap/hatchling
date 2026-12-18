@@ -186,12 +186,12 @@ def measure(phase, counted=None):
     all but its time when it handed work to a subagent, whose calls are
     another run's. `counted` is what its replies said (`Api.counted`)."""
     summary, kept, calls = phase.get("summary") or {}, phase.get("kept", True), phase.get("calls") or []
-    tokens, counted = phase.get("tokens") or {}, counted or {"probes": 0, "replies": 0, "cached": False}
+    tokens, counted = phase.get("tokens") or {}, counted or {"probes": 0, "replies": 0, "cached": 0}
     alone = not any(call.get("name") == "spawn_subagent" for call in calls)
     # The broker counts the capability probe as a call, and a reply cut off.
     said = 0 < (summary.get("model_calls") or 0) <= counted["replies"] + counted["probes"]
     known = {kind: kept and alone and said for kind in ("input", "cached", "output")}
-    known["cached"] = known["cached"] and counted["cached"]
+    known["cached"] = known["cached"] and counted["cached"] == counted["replies"]
     return {"seconds": round(phase.get("seconds") or 0, 1), "model_calls": summary.get("model_calls") if alone else None,
             "output_tokens": summary.get("output_tokens") if alone else None,
             "tokens": {kind: tokens.get(kind, 0) if known[kind] else None for kind in known},
@@ -206,6 +206,16 @@ def measure_task(fixture, outcome, phases, counted=None):
         outcome["task"] = measure(phases[TASK], (counted or {}).get(phases[TASK].get("run")))
         if "cleared" in phases[-1]:
             outcome["cleared"] = phases[-1]["cleared"]
+
+
+def unknown(outcome, api):
+    """What of its task's tokens a run on the stand-in didn't come to know,
+    though the stand-in says them in every reply over `api`; over chat
+    completions it doesn't say what was cached."""
+    tokens = outcome["task"]["tokens"] if "task" in outcome else {}
+    names = {"input": "read", "cached": "had cached", "output": "wrote"}
+    return [names[kind] for kind, count in tokens.items()
+            if count is None and (kind, api) != ("cached", "chat-completions")]
 
 
 def given_project(phase, p):

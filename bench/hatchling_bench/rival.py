@@ -357,7 +357,9 @@ class ClaudeCode:
             failed = f"exited {code}: {err.decode('utf-8', 'replace').strip()[-200:]}"
         if read["cost_usd"] is not None:
             self.left -= read["cost_usd"]
-        away = read["away"] if failed is not None or timed_out else None
+        # One stopped at its wait says no end: whether it was still waiting
+        # or had been answered isn't known, so it isn't held against it.
+        away = read["waiting"] if timed_out else read["away"] if failed is not None else None
         # Nothing it did can have ended a session's first message so.
         if (first and failed is not None and not timed_out and not read["model_calls"]
                 and not any(read["counted"].values())):
@@ -379,11 +381,23 @@ class ClaudeCode:
 TOKENS = ("input", "cached", "output")
 # What ends a run that isn't the agent's doing: its sign-in, its allowance
 # or its provider, as Claude Code names them and as their HTTP statuses.
-# An unknown one is an error of the call all the same, like a connection
-# lost: one of the agent's own has its name (`invalid_request`).
-AWAY = ("unknown", "authentication_failed", "oauth_org_not_allowed", "account_on_hold", "verification_required",
-        "billing_error", "rate_limit", "overloaded", "model_not_found", "server_error", "cloud_credential_error")
+AWAY = ("authentication_failed", "oauth_org_not_allowed", "account_on_hold", "verification_required", "billing_error",
+        "rate_limit", "overloaded", "model_not_found", "server_error", "cloud_credential_error")
 AWAY_STATUSES = (401, 402, 403, 404, 408, 429)
+
+
+def providers(error, status):
+    """Whether a failed call was its provider's doing, or the way to it,
+    and not its request's: by its name, else by its status. One with no
+    status and no better name than "unknown" was never answered, as when
+    the connection is lost."""
+    if error in AWAY:
+        return True
+    if isinstance(status, int):
+        return status in AWAY_STATUSES or status >= 500
+    return error == "unknown"
+
+
 # From this version, a resumed session's totals hold what it had already
 # spent; before it, each run's began at nothing.
 RESTORES = (2, 1, 277)
@@ -424,10 +438,11 @@ def events(lines):
     """What a run's stream-json output says: its session and version, the
     tool calls it made and how they ended, how many model calls it made,
     its answer, its session's cost and tokens (`counted`), what it was
-    refused, and why it was turned away if that ended it (`away`). A line that isn't JSON, or an event it doesn't know, is
+    refused, why it was turned away if that ended it (`away`), and why it
+    was about to ask again if that's the last it said (`waiting`). A line that isn't JSON, or an event it doesn't know, is
     passed over."""
     read = {"session": None, "version": None, "calls": [], "model_calls": None, "answer": "", "failed": None,
-            "counted": {}, "turns": None, "out_of_steps": False, "denied": [], "away": None}
+            "counted": {}, "turns": None, "out_of_steps": False, "denied": [], "away": None, "waiting": None}
     by_id, replies = {}, set()
     for line in lines:
         try:
@@ -444,10 +459,13 @@ def events(lines):
         content = (event.get("message") or {}).get("content") if isinstance(event.get("message"), dict) else None
         if kind == "assistant":
             # The last one says how the run ended.
-            read["away"] = event.get("error") if event.get("error") in AWAY else None
+            error = event.get("error")
+            read["away"], read["waiting"] = error if providers(error, None) else None, None
         elif kind == "system" and event.get("subtype") == "api_retry":
             # It's waiting to ask again: its run may end so, at its wait.
-            read["away"] = f"waiting for its provider, {event.get('error') or event.get('error_status') or 'unknown'}"
+            error, status = event.get("error"), event.get("error_status")
+            read["waiting"] = (f"waiting for its provider, {error or status or 'unknown'}"
+                               if providers(error or "unknown", status) else None)
         if (kind == "assistant" and isinstance(event.get("message"), dict) and event["message"].get("id")
                 and event["message"].get("model") != "<synthetic>"):
             # One reply may come as several events, all with its id. One
@@ -482,8 +500,8 @@ def events(lines):
             status = event.get("api_error_status")
             if event.get("is_error"):
                 read["failed"] = str(event.get("result") or event.get("subtype") or "an error")
-                if isinstance(status, int) and (status in AWAY_STATUSES or status >= 500):
-                    read["away"] = read["away"] or f"HTTP {status}"
+                if isinstance(status, int) and read["away"] not in AWAY:
+                    read["away"] = f"HTTP {status}" if providers(None, status) else None
             else:
                 read["away"] = None
     return read
@@ -578,7 +596,7 @@ def run_all(rival, chosen, runs, limit_usd, nonce, tell, dump_to=None, save=None
             out = scrubbed(out, key)
             away = next((p for p in phases if p.get("away")), None)
             if away:
-                tell(scrubbed(f"{fixture.id}: not counted, turned away: {away['failed']}", key))
+                tell(scrubbed(f"{fixture.id}: not counted, turned away: {away['failed'] or away['away']}", key))
                 stopped = f"Claude Code was turned away ({away['away']}), so that run isn't counted"
                 if out["cost_usd"] is None:
                     stopped += "; it didn't say what it cost, so more was spent than is counted"

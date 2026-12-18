@@ -416,7 +416,7 @@ class Api:
     def trace(self, run):
         """What the replies of `run` said they counted is kept in `counted`:
         how many were the capability probe's, how many of the others said
-        their tokens, and whether any said what came from a cache.
+        their tokens, and how many what came from a cache.
 
         Each model call of `run`: its place, status, its reply body, and
         the request bodies of its first call (the tools offered) and last
@@ -433,7 +433,7 @@ class Api:
         # The requests read: the first calls up to the first that isn't the
         # capability probe (which offers only the probe's tool), and the last.
         probing = True
-        counted = self.counted[run] = {"probes": 0, "replies": 0, "cached": False}
+        counted = self.counted[run] = {"probes": 0, "replies": 0, "cached": 0}
         for index, call in enumerate(calls):
             kept = call.get("kept", True)
             call["reply"] = self._call_body(run, call["position"], "reply") if kept else None
@@ -443,9 +443,10 @@ class Api:
             call["probe"] = probing and is_probe(call["request"])
             probing = call["probe"]
             said, cached = wire.says(call["reply"])
-            counted["probes"] += call["probe"]
+            # The broker counts a call answered, or cut off; not one refused.
+            counted["probes"] += call["probe"] and (call.get("status") is None or 200 <= call["status"] < 300)
             counted["replies"] += said and not call["probe"]
-            counted["cached"] |= cached and not call["probe"]
+            counted["cached"] += cached and not call["probe"]
             # One whose bodies weren't kept was still answered, by a host
             # not said.
             if not call["probe"] and 200 <= (call.get("status") or 0) < 300:

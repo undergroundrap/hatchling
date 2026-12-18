@@ -221,9 +221,8 @@ def cmd_selftest(args):
                                       {b["rule"] for b in outcomes[1]["broken"]})
             problems += found
             # The stand-in says what every reply counted.
-            problems += [f"{fixture.id}: its task's {kind} tokens weren't known" for outcome in outcomes
-                         for kind, count in (outcome.get("task") or {}).get("tokens", {}).items()
-                         if count is None and (kind, args.api) != ("cached", "chat-completions")]
+            problems += [f"{fixture.id}: how many tokens its task {kind} wasn't known" for outcome in outcomes
+                         for kind in coding.unknown(outcome, args.api)]
             entries.append(results.fixture_entry(fixture, outcomes))
         # A setting that didn't hold would prove another API twice.
         if standin.spoken - {args.api} or (entries and not standin.spoken and not stopped):

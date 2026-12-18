@@ -711,8 +711,8 @@ class Played(unittest.TestCase):
                    "tokens": {"input": 100 * calls, "output": 10 * calls}, "calls": [{}] * calls}
                   for seconds, calls in ((5.0, 2), (40.0, 7), (3.0, 1), (2.0, 1))]
         outcome, phases[coding.TASK]["run"] = {}, "chat@2"
-        counted = {"chat@1": {"probes": 0, "replies": 0, "cached": False},
-                   "chat@2": {"probes": 0, "replies": 7, "cached": True}}
+        counted = {"chat@1": {"probes": 0, "replies": 0, "cached": 0},
+                   "chat@2": {"probes": 0, "replies": 7, "cached": 7}}
         coding.measure_task(fixture, outcome, phases, counted)
         self.assertEqual(outcome["task"], {"seconds": 40.0, "model_calls": 7, "output_tokens": 70,
                                            "tokens": {"input": 700, "cached": 0, "output": 70},
@@ -726,13 +726,14 @@ class Played(unittest.TestCase):
                "tokens": {"input": 500, "cached": 400, "output": 50}, "calls": [{"name": "run"}] * 3}
         known, unknown = dict(ran["tokens"]), {"input": None, "cached": None, "output": None}
         for why, changed, said, tokens, calls, used in (
-                ("every reply said", {}, (0, 5, True), known, 5, 3),
-                ("the check of the model is a call too", {}, (1, 4, True), known, 5, 3),
-                ("one reply didn't say", {}, (0, 4, True), unknown, 5, 3),
-                ("one didn't, after the check", {}, (1, 3, True), unknown, 5, 3),
-                ("none said what was cached", {}, (0, 5, False), dict(known, cached=None), 5, 3),
-                ("no call was counted", {"summary": None}, (0, 0, False), unknown, None, 3),
-                ("a subagent did some", {"calls": [{"name": "run"}, {"name": "spawn_subagent"}]}, (0, 5, True), unknown,
+                ("every reply said", {}, (0, 5, 5), known, 5, 3),
+                ("the check of the model is a call too", {}, (1, 4, 4), known, 5, 3),
+                ("one reply didn't say", {}, (0, 4, 4), unknown, 5, 3),
+                ("one didn't, after the check", {}, (1, 3, 3), unknown, 5, 3),
+                ("none said what was cached", {}, (0, 5, 0), dict(known, cached=None), 5, 3),
+                ("one didn't say what was cached", {}, (0, 5, 4), dict(known, cached=None), 5, 3),
+                ("no call was counted", {"summary": None}, (0, 0, 0), unknown, None, 3),
+                ("a subagent did some", {"calls": [{"name": "run"}, {"name": "spawn_subagent"}]}, (0, 5, 5), unknown,
                  None, None)):
             with self.subTest(why=why):
                 took = coding.measure({**ran, **changed}, dict(zip(("probes", "replies", "cached"), said)))

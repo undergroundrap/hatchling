@@ -398,7 +398,7 @@ class Spend(unittest.TestCase):
         api.trace("run")
         self.assertEqual(api.hosts(), {"A": 2, "B": 1, "not said": 2})
         self.assertEqual(api.hosts(), {}, "each run's own")
-        self.assertEqual(api.counted, {"run": {"probes": 1, "replies": 0, "cached": False}})
+        self.assertEqual(api.counted, {"run": {"probes": 1, "replies": 0, "cached": 0}})
 
     def test_what_a_runs_replies_said_they_counted_is_kept(self):
         from hatchling_bench.api import Api
@@ -409,14 +409,16 @@ class Spend(unittest.TestCase):
         def reply(usage):
             return json.dumps({"choices": [{"message": {"content": "Hi."}}], "usage": usage}).encode()
         for why, kept, counted in (
-                ("a probe's own don't count", [(probe, reply(cached)), (request, reply(said)), (request, reply(None))], (1, 1, False)),
-                ("one that says its cache", [(request, reply(said)), (request, reply(cached))], (0, 2, True)),
-                ("none kept", [(request, None)], (0, 0, False))):
+                ("a probe's own don't count", [(probe, reply(cached)), (request, reply(said)), (request, reply(None))], (1, 1, 0)),
+                ("a probe refused wasn't a call counted, one cut off may be",
+                 [(probe, b"{}", 429), (probe, None, None), (probe, reply(said)), (request, reply(said))], (2, 1, 0)),
+                ("one that says its cache", [(request, reply(said)), (request, reply(cached))], (0, 2, 1)),
+                ("none kept", [(request, None)], (0, 0, 0))):
             with self.subTest(why=why):
                 api = Api.__new__(Api)
                 api.served, api.counted = collections.Counter(), {}
                 api.ask = lambda action: {"result": "trace", "calls": [
-                    {"position": n, "status": 200, "kept": body is not None} for n, (_, body) in enumerate(kept)]}
+                    {"position": n, "status": (*call, 200)[2], "kept": True} for n, call in enumerate(kept)]}
                 api._call_body = lambda run, position, side: kept[position][0 if side == "request" else 1]
                 api.trace("run")
                 self.assertEqual(tuple(api.counted["run"].values()), counted)
@@ -522,7 +524,7 @@ class Runs(unittest.TestCase):
                 limit(*bad)
 
     def run_with(self, spent, limit=1.0, runs=3, outcomes=None, hosted="openai",
-                 fixtures=("tasks.search", "tasks.cant_do")):
+                 fixtures=("tasks.search", "tasks.cant_do"), phases=()):
         """`run` on a paid provider whose broker says `spent`, in turn, and
         whose runs come to `outcomes` (passes)."""
         cli, said, limited = self.cli(), list(spent), []
@@ -531,6 +533,7 @@ class Runs(unittest.TestCase):
 
         class FakeApi:
             welcome = {"version": "test"}
+            counted = {"chat@2": {"probes": 1, "replies": 2, "cached": 2}}
 
             def __init__(self, state):
                 pass
@@ -563,7 +566,8 @@ class Runs(unittest.TestCase):
                     mock.patch.object(cli, "Api", FakeApi), \
                     mock.patch.object(cli, "chosen", return_value=[fx.select(ids=[i])[0] for i in fixtures]), \
                     mock.patch.object(cli, "run_fixture", side_effect=lambda *a, **k: (
-                        dict(next(came_to, self.OUTCOME)), [])) as ran, \
+                        dict(next(came_to, self.OUTCOME)), list(phases))) as ran, \
+                    mock.patch.object(cli, "prepare", return_value="a1b2c3"), mock.patch.object(cli, "tidy"), \
                     mock.patch.object(cli.time, "sleep", side_effect=self.slept.append), \
                     mock.patch.object(cli, "harness_commit", return_value=None), mock.patch.object(cli, "say"):
                 code = cli.cmd_run(args)
@@ -580,6 +584,24 @@ class Runs(unittest.TestCase):
     def test_each_run_keeps_the_hosts_that_answered_it(self):
         _, doc, *_ = self.run_with([0] * 5, runs=2)
         self.assertEqual([o["hosts"] for e in doc["fixtures"] for o in e["outcomes"]], [{"A host": 1}] * 4)
+
+    def test_a_coding_runs_task_is_measured_by_what_its_own_replies_said(self):
+        tokens = {"input": 90, "cached": 80, "output": 7}
+        task = {"run": "chat@2", "seconds": 4, "summary": {"model_calls": 3}, "tokens": tokens}
+        for run, known in (("chat@2", tokens), ("chat@3", dict.fromkeys(tokens))):
+            _, doc, *_ = self.run_with([0] * 3, runs=1, fixtures=("coding.last_page",),
+                                       phases=[{}, dict(task, run=run), {}, {}])
+            self.assertEqual(doc["fixtures"][0]["outcomes"][0]["task"]["tokens"], known)
+
+    def test_the_selftest_says_what_a_task_didnt_come_to_know(self):
+        from hatchling_bench import coding
+        known = {"task": {"tokens": {"input": 9, "cached": 0, "output": 2}}}
+        uncached = {"task": {"tokens": {"input": 9, "cached": None, "output": 2}}}
+        none = {"task": {"tokens": dict.fromkeys(("input", "cached", "output"))}}
+        for outcome, api, unknown in ((known, "messages", []), (uncached, "messages", ["had cached"]),
+                                      (uncached, "chat-completions", []), (none, "chat-completions", ["read", "wrote"]),
+                                      ({}, "messages", [])):
+            self.assertEqual(coding.unknown(outcome, api), unknown)
 
     def test_under_the_limit_every_run_is_counted_at_its_own_cost(self):
         code, doc, ran, _ = self.run_with([0, 100_000, 300_000, 300_000, 999_999], runs=2)

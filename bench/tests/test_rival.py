@@ -638,6 +638,11 @@ class Events(unittest.TestCase):
                 ("a reply after the error", [error, reply, well], 0, None, 1),
                 ("an error it went on from", [reply, error, well], 0, None, 1),
                 ("its own request was wrong", [reply, dict(paid, api_error_status=400)], 1, None, 1),
+                ("its own request, named unknown", [reply, dict(error, error="unknown"), dict(paid, api_error_status=400)], 1,
+                 None, 1),
+                ("no credit, which is a 400", [reply, dict(error, error="billing_error"), dict(paid, api_error_status=400)],
+                 1, "billing_error", 1),
+                ("ended after it asked again", [reply, retry], 137, None, 1),
                 ("its connection was lost", [reply, dict(error, error="unknown"), paid], 1, "unknown", 1),
                 ("it asked again and was answered", [retry, reply, dict(paid, subtype="error_max_turns")], 1, None, 1),
                 ("out of turns", [reply, dict(paid, subtype="error_max_turns", result=None)], 1, None, 1)):
@@ -650,6 +655,9 @@ class Events(unittest.TestCase):
                 self.assertEqual((phase["away"], phase["model_calls"]), (away, calls))
         # One past its wait had its chance, unless it ended waiting to ask.
         for said, away in (([reply], None), ([reply, retry], "waiting for its provider, overloaded"),
+                           ([reply, dict(retry, error="unknown", error_status=None)], "waiting for its provider, unknown"),
+                           ([reply, dict(retry, error="invalid_request", error_status=400)], None),
+                           ([reply, dict(retry, error="max_output_tokens", error_status=None)], None),
                            ([retry, reply], None)):
             cc.run = lambda args: ("\n".join(map(json.dumps, said)).encode(), b"", None, True)
             self.assertEqual(cc.say("hello")["away"], away)
