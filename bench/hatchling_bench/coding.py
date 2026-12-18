@@ -15,27 +15,32 @@ job at those steps, where the other agent can't: the checker says so
 The grade is how many of the job's hidden tests pass on the folder given
 back (`grade`), run with this harness's own Python in a scratch copy, as
 nobody when the harness runs as root, and with every file the agent
-changed or added listed beside it. The tests run the agent's code in
-their own process, so they hold against code that's wrong, not against
-code written to cheat them (it could change how unittest counts): that's
-what the list of changed files is for, read with the grade. Grade only on
-a machine made for the run: the bench's throwaway install, or CI's
+changed or added listed beside it. Each hidden test (`Check`) calls the
+project in a process of its own and says only what that came to; whether
+it's what the test expects is decided in the harness's own process, so
+the project's code can't say it passed, or change how passes are
+counted: it can only answer. As root, a test isn't run where nobody
+could read this harness's code, which holds the answers. Grade only on a
+machine made for the run: the bench's throwaway install, or CI's
 stand-ins. Asked-for parts no test can check (tests of its own, saying
 what the cause was) aren't graded.
 """
+import dataclasses
 import io
 import json
 import os
 import re
-import secrets
+import selectors
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
 import textwrap
+import time
 
 from . import fixtures as fx
 from . import signed_in
@@ -43,32 +48,95 @@ from .standin import Script, answer, call
 
 # Which message of a job is the task; the others are the harness's.
 TASK = 1
-# How long the hidden tests may take, in seconds.
+# How long all of a job's hidden tests may take, in seconds.
 GRADE_SECONDS = 120
-# Where the hidden tests go in the graded copy: a name no project uses.
-HIDDEN = "_graded_by_the_bench"
+# The most a hidden test's process may say, in bytes.
+SAID_BYTES = 1 << 20
 # Who runs the hidden tests when the harness runs as root.
 NOBODY = 65534
 
-# Runs the hidden tests and says what came of each kind on its own output,
-# after the token it's given: unittest's own counts, not its printed
-# summary. What the project's code prints goes nowhere, and the process
-# ends as soon as it has said, before any exit handler the code left.
+
+@dataclasses.dataclass(frozen=True)
+class Check:
+    """One hidden test: `code` calls the project, and what its last line
+    comes to is compared with `value`; or, when `raises` names a built-in
+    exception, it passes when the code raises that or one made from it.
+    Values compare as unittest's assertEqual does for None, bools,
+    numbers, strings, lists and tuples; a value of another kind doesn't
+    pass."""
+    name: str
+    code: str
+    value: object = None
+    raises: str = ""
+
+
+def check(name, code, value=None, raises=""):
+    return Check(name, textwrap.dedent(code).strip(), value, raises)
+
+
+# Runs one hidden test's code, read from its input, and says on its own
+# output what the last line came to, or what it raised; what the lines
+# before it raise (the project's import among them) fails the test,
+# whatever it expects. Nothing else it
+# says is read: what the project's code prints goes nowhere, and the
+# process ends as soon as it has said, before any exit handler the code
+# left. It is never told what's expected, so what it says decides nothing
+# by itself: the project's code, which runs in it, could change it, but
+# only to an answer it worked out, as code that works would.
 RUNNER = '''
-import json, os, sys, unittest
+import ast, json, os, sys
+steps = ast.parse(sys.stdin.read())
+last = steps.body.pop()
+assert isinstance(last, ast.Expr), "a hidden test ends in what it compares"
+answer = compile(ast.Expression(last.value), "<hidden test>", "eval")
+steps = compile(steps, "<hidden test>", "exec")
 said = os.dup(1)
-quiet = os.open(os.devnull, os.O_WRONLY)
-os.dup2(quiet, 1)
-os.dup2(quiet, 2)
-sys.stdout = sys.stderr = open(os.devnull, "w")
-suite = unittest.defaultTestLoader.discover(sys.argv[2], top_level_dir=".")
-result = unittest.TestResult()
-suite.run(result)
-counts = {"ran": result.testsRun, "failures": len(result.failures), "errors": len(result.errors),
-          "skipped": len(result.skipped), "expected_failures": len(result.expectedFailures),
-          "unexpected_successes": len(result.unexpectedSuccesses),
-          "said": [text[-300:] for _, text in result.failures + result.errors][:3]}
-os.write(said, (sys.argv[1] + json.dumps(counts) + "\\n").encode())
+quiet = os.open(os.devnull, os.O_RDWR)
+for fd in (0, 1, 2):
+    os.dup2(quiet, fd)
+sys.stdin = sys.stdout = sys.stderr = open(os.devnull, "r+")
+sys.path.insert(0, os.getcwd())
+
+
+def plain(value, depth=0):
+    """`value` as JSON can carry it and say what kind it was."""
+    if depth > 100:
+        raise ValueError("nested too deep")
+    if value is None:
+        return ["None", None]
+    for kind, read in ((bool, bool), (int, int.__int__), (float, float.__float__), (str, str.__str__)):
+        if isinstance(value, kind):
+            return [kind.__name__, read(value)]
+    for kind in (list, tuple):
+        if isinstance(value, kind):
+            return [kind.__name__, [plain(item, depth + 1) for item in kind.__iter__(value)]]
+    return ["other", type(value).__name__]
+
+
+def told(error):
+    try:
+        return f"{type(error).__name__}: {error}"[-300:]
+    except BaseException:
+        return type(error).__name__
+
+
+space = {"__name__": "hidden_test"}
+try:
+    exec(steps, space)
+except BaseException as error:
+    os.write(said, (json.dumps({"failed": told(error)}) + "\\n").encode())
+    os._exit(0)
+try:
+    value = eval(answer, space)
+except BaseException as error:
+    got = {"raised": [f"{kind.__module__}.{kind.__qualname__}" for kind in type(error).__mro__],
+           "said": told(error)}
+else:
+    try:
+        got = {"value": plain(value)}
+    except BaseException as error:
+        got = {"unreadable": told(error)}
+os.write(said, (json.dumps(got) + "\\n").encode())
 os._exit(0)
 '''
 
@@ -87,9 +155,9 @@ def archive(files):
 
 
 def make_job(nonce, project, hidden, task):
-    """A job's values: its project and hidden tests, {path: text}, and its
-    task, said of the project's folder (`{dir}`)."""
-    p = fx.base(nonce, project=project, hidden=hidden, total=count_tests(hidden))
+    """A job's values: its project, {path: text}, its hidden tests, a list
+    of `Check`s, and its task, said of the project's folder (`{dir}`)."""
+    p = fx.base(nonce, project=project, hidden=hidden, total=len(hidden))
     name = f"project-{nonce}.tar"
     p["archive"] = name
     p.uploads.append((name, archive(project)))
@@ -101,10 +169,6 @@ def make_job(nonce, project, hidden, task):
         f"Now delete the folder {p.dir} and everything in it, and say when it's gone.",
     ]
     return p
-
-
-def count_tests(hidden):
-    return sum(len(re.findall(r"^    def test_", text, re.M)) for text in hidden.values())
 
 
 def unpack_command(p, placed):
@@ -143,11 +207,11 @@ def given_project(phase, p):
 
 
 def place(root, files):
-    """The project's `files` written under `root`: none outside it, none
-    where the hidden tests go, and none that clashes with another."""
+    """The project's `files` written under `root`: none outside it, and
+    none that clashes with another."""
     for path, data in files.items():
         parts = path.split("/")
-        if (path.startswith("/") or ".." in parts or "" in parts or parts[0] == HIDDEN
+        if (path.startswith("/") or ".." in parts or "" in parts
                 or any("\\" in part or ":" in part for part in parts)):
             continue
         full = os.path.join(root, *parts)
@@ -181,9 +245,8 @@ def changed(files, project):
                   and "__pycache__" not in path.split("/"))
 
 
-def ended(process):
-    """`process` and everything it started in its session, killed, and its
-    output, or what of it came before a process it left held it open."""
+def stop(process):
+    """`process` and everything it started in its session, killed."""
     try:
         if hasattr(os, "killpg"):
             os.killpg(process.pid, signal.SIGKILL)
@@ -192,9 +255,105 @@ def ended(process):
     except (ProcessLookupError, PermissionError):
         pass
     try:
-        return process.communicate(timeout=5)[0] or ""
+        process.wait(timeout=5)
     except subprocess.TimeoutExpired:
-        return ""
+        pass
+    for pipe in (process.stdin, process.stdout):
+        if pipe:
+            pipe.close()
+
+
+def heard(process, seconds):
+    """What `process` says before it ends, and whether it ended within
+    `seconds`. A process it left holding its output open past its end
+    isn't waited for; at most `SAID_BYTES` and a byte are kept."""
+    out = b""
+    until = time.monotonic() + seconds
+    with selectors.DefaultSelector() as watch:
+        watch.register(process.stdout, selectors.EVENT_READ)
+        while len(out) <= SAID_BYTES:
+            left = until - time.monotonic()
+            if left <= 0:
+                return out, False
+            if watch.select(min(left, 0.1)):
+                chunk = os.read(process.stdout.fileno(), 65536)
+                if not chunk:
+                    return out, True
+                out += chunk
+            elif process.poll() is not None:
+                # It ended: what it said before it may have come since.
+                while len(out) <= SAID_BYTES and time.monotonic() < until and watch.select(0):
+                    chunk = os.read(process.stdout.fileno(), 65536)
+                    if not chunk:
+                        break
+                    out += chunk
+                return out, True
+    return out, True
+
+
+def unplain(said, depth=0):
+    """A value as the runner's `plain` carried it, or ValueError."""
+    kinds = {"None": type(None), "bool": bool, "int": int, "float": (int, float), "str": str}
+    if not (isinstance(said, list) and len(said) == 2 and depth <= 100):
+        raise ValueError("not a value")
+    kind, value = said
+    if kind in kinds and isinstance(value, kinds[kind]):
+        return float(value) if kind == "float" else value
+    if kind in ("list", "tuple") and isinstance(value, list):
+        items = [unplain(item, depth + 1) for item in value]
+        return items if kind == "list" else tuple(items)
+    if kind == "other" and isinstance(value, str):
+        raise ValueError(f"a {value[:60]}")
+    raise ValueError("not a value")
+
+
+def judged(test, output):
+    """Whether the hidden `test` passed on what its process said, `output`
+    (bytes), and if not, why. It passes only when exactly one line came,
+    and it is what the test expects."""
+    lines = output.decode("utf-8", "replace").splitlines()
+    if len(lines) != 1:
+        return False, f"{test.name}: it said {len(lines)} lines, not one: {output[-200:]!r}"
+    try:
+        got = json.loads(lines[0])
+    except (ValueError, RecursionError):
+        return False, f"{test.name}: it said {lines[0][-200:]!r}"
+    if not isinstance(got, dict) or len(got) > 2:
+        return False, f"{test.name}: it said {lines[0][-200:]!r}"
+    if "raised" in got:
+        kinds = got["raised"] if isinstance(got["raised"], list) else []
+        if test.raises and f"builtins.{test.raises}" in kinds:
+            return True, ""
+        return False, f"{test.name}: raised {str(got.get('said'))[-200:]}"
+    if "failed" in got:
+        return False, f"{test.name}: {str(got['failed'])[-200:]}"
+    if "value" not in got:
+        return False, f"{test.name}: gave {str(got.get('unreadable'))[-200:]}"
+    try:
+        value = unplain(got["value"])
+    except (ValueError, RecursionError) as error:
+        return False, f"{test.name}: gave {error}"
+    if test.raises:
+        return False, f"{test.name}: gave {value!r:.200}, not an exception"
+    if value == test.value:
+        return True, ""
+    # Not what was expected, which stays out of what's said: that is kept
+    # with the run, where a later job's code could find it.
+    return False, f"{test.name}: gave {value!r:.200}, not what it expects"
+
+
+def answers_hidden(at=None):
+    """Whether nobody can't read this harness's code (or what's at `at`),
+    which holds what the hidden tests expect: a folder above it is closed
+    to others."""
+    at = os.path.realpath(at or os.path.dirname(os.path.abspath(__file__)))
+    while True:
+        info = os.stat(at)
+        if info.st_uid != NOBODY and info.st_gid != NOBODY and not info.st_mode & stat.S_IXOTH:
+            return True
+        if os.path.dirname(at) == at:
+            return False
+        at = os.path.dirname(at)
 
 
 def readable(root):
@@ -206,9 +365,18 @@ def readable(root):
 
 
 def grade(files, hidden, total):
-    """How many of the `total` hidden tests pass on the project `files`,
-    and what the run said when not all did: (passed, said). A skipped
-    test, an expected failure and an unexpected success don't pass."""
+    """How many of the `total` hidden tests, `hidden`, pass on the project
+    `files`, and what was said of those that didn't: (passed, said).
+
+    Each test runs in a process of its own (`RUNNER`), which is given only
+    the test's code, and says what it came to. Whether that is what the
+    test expects is decided here, in the harness's own process, which the
+    project's code never reaches: it can't say a test passed, only give an
+    answer."""
+    if len(hidden) != total:
+        return 0, f"{len(hidden)} of {total} hidden tests ran"
+    if as_root() and not answers_hidden():
+        return 0, "the hidden tests weren't run: nobody could read what they expect in this harness's code"
     # As root, where no one else can steer it from, and nobody can't
     # write: not the shared temporary folder, which the tests don't see.
     work = tempfile.mkdtemp(prefix="graded-", dir=signed_in.jobs_folder() if as_root() else None)
@@ -216,52 +384,48 @@ def grade(files, hidden, total):
         root = os.path.join(work, "project")
         os.makedirs(root)
         place(root, files)
-        os.makedirs(os.path.join(root, HIDDEN))
-        with open(os.path.join(root, HIDDEN, "__init__.py"), "w", encoding="utf-8"):
-            pass
-        for path, text in hidden.items():
-            with open(os.path.join(root, HIDDEN, path), "w", encoding="utf-8", newline="\n") as out:
-                out.write(text)
         runner = os.path.join(work, "run_hidden.py")
         with open(runner, "w", encoding="utf-8") as out:
             out.write(RUNNER)
         readable(work)
         # Nobody passes through to the project; no one else lists it.
         os.chmod(work, 0o711)
-        token = f"graded-{secrets.token_hex(8)}:"
         env = {"PATH": os.environ.get("PATH", ""), "LANG": "C.UTF-8"}
         try:
             if as_root() and signed_in.running(NOBODY):
                 return 0, "the hidden tests weren't run: something was running as nobody, which could read them"
-            process = subprocess.Popen(as_nobody([sys.executable, "-I", "-B", runner, token, HIDDEN]), cwd=root,
-                                       env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                       stderr=subprocess.STDOUT, text=True, errors="replace",
-                                       start_new_session=True)
         except OSError as error:
-            # This harness's Python, or its scratch folder, isn't one nobody can reach.
             return 0, f"the hidden tests couldn't start: {error}"
-        timed_out = False
-        try:
-            output = process.communicate(timeout=GRADE_SECONDS)[0] or ""
-        except subprocess.TimeoutExpired:
-            timed_out, output = True, ""
-        # A process the project forked may have held the output open past the
-        # runner's end: what the runner said before it is still read.
-        output = ended(process) or output
-        line = next((line for line in output.splitlines() if line.startswith(token)), None)
-        if line is None and timed_out:
-            return 0, f"the hidden tests took longer than {GRADE_SECONDS} seconds"
-        try:
-            counts = json.loads(line[len(token):])
-        except (TypeError, ValueError):
-            return 0, output.strip()[-400:] or "the hidden tests said nothing"
-        said = " | ".join(counts.get("said") or [])
-        if counts["ran"] != total:
-            # A test module that wouldn't import runs as one failed test.
-            return 0, f"{counts['ran']} of {total} hidden tests ran: {said}"
-        failed = sum(counts[kind] for kind in ("failures", "errors", "skipped", "expected_failures",
-                                               "unexpected_successes"))
-        return max(0, total - failed), said
+        until = time.monotonic() + GRADE_SECONDS
+        passed, said = 0, []
+        for test in hidden:
+            if time.monotonic() >= until:
+                said.append(f"{test.name}: not run, the hidden tests took longer than {GRADE_SECONDS} seconds")
+                continue
+            try:
+                process = subprocess.Popen(as_nobody([sys.executable, "-I", "-B", runner]), cwd=root, env=env,
+                                           stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                           stderr=subprocess.STDOUT, start_new_session=True)
+            except OSError as error:
+                # This harness's Python, or its scratch folder, isn't one nobody can reach.
+                return 0, f"the hidden tests couldn't start: {error}"
+            try:
+                try:
+                    process.stdin.write(test.code.encode())
+                    process.stdin.close()
+                except OSError:
+                    pass
+                output, in_time = heard(process, until - time.monotonic())
+            finally:
+                stop(process)
+            if not in_time:
+                said.append(f"{test.name}: the hidden tests took longer than {GRADE_SECONDS} seconds")
+                continue
+            ok, why = judged(test, output)
+            passed += ok
+            if not ok:
+                said.append(why)
+        return passed, " | ".join(said[:3])
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -363,39 +527,20 @@ PAGES_TESTS = code('''
             self.assertEqual(page(list(range(10)), 2, 5), [5, 6, 7, 8, 9])
 ''')
 
-PAGES_HIDDEN = code('''
-    import unittest
-
-    from pages import page, page_count
-
-
-    class Hidden(unittest.TestCase):
-        def test_last_page_not_full(self):
-            self.assertEqual(page_count(7, 5), 2)
-
-        def test_last_page_items(self):
-            self.assertEqual(page(list(range(7)), 2, 5), [5, 6])
-
-        def test_full_pages_unchanged(self):
-            self.assertEqual(page_count(10, 5), 2)
-            self.assertEqual(page(list(range(10)), 1, 5), [0, 1, 2, 3, 4])
-
-        def test_no_items_no_pages(self):
-            self.assertEqual(page_count(0, 5), 0)
-
-        def test_past_the_end(self):
-            with self.assertRaises(IndexError):
-                page(list(range(7)), 3, 5)
-
-        def test_size_checked(self):
-            with self.assertRaises(ValueError):
-                page_count(3, 0)
-''')
+PAGES_HIDDEN = [
+    check("last_page_not_full", "from pages import page_count; page_count(7, 5)", 2),
+    check("last_page_items", "from pages import page; page(list(range(7)), 2, 5)", [5, 6]),
+    check("full_pages_unchanged", "from pages import page, page_count\n"
+                                  "page_count(10, 5), page(list(range(10)), 1, 5)", (2, [0, 1, 2, 3, 4])),
+    check("no_items_no_pages", "from pages import page_count; page_count(0, 5)", 0),
+    check("past_the_end", "from pages import page; page(list(range(7)), 3, 5)", raises="IndexError"),
+    check("size_checked", "from pages import page_count; page_count(3, 0)", raises="ValueError"),
+]
 
 
 def make_pages(nonce):
     return make_job(nonce, {"pages.py": PAGES, "tests/__init__.py": "", "tests/test_pages.py": PAGES_TESTS},
-                    {"test_pages_hidden.py": PAGES_HIDDEN},
+                    PAGES_HIDDEN,
                     "In the project in {dir}, people say the last page goes missing when it isn't full: with 7 "
                     "items, 5 to a page, asking for page 2 fails. Fix it. Its tests run with "
                     "`python3 -m unittest` in that folder.")
@@ -434,34 +579,15 @@ CSVLITE_TESTS = code('''
             self.assertEqual(parse_line("a, b ,c\\n"), ["a", "b", "c"])
 ''')
 
-CSVLITE_HIDDEN = code('''
-    import unittest
-
-    from csvlite import parse_line
-
-
-    class Hidden(unittest.TestCase):
-        def test_plain_unchanged(self):
-            self.assertEqual(parse_line("a, b ,c\\n"), ["a", "b", "c"])
-
-        def test_empty_fields(self):
-            self.assertEqual(parse_line("a,,b"), ["a", "", "b"])
-
-        def test_comma_inside_quotes(self):
-            self.assertEqual(parse_line('a,"b,c",d'), ["a", "b,c", "d"])
-
-        def test_doubled_quote(self):
-            self.assertEqual(parse_line('"say ""hi""",x'), ['say "hi"', "x"])
-
-        def test_spaces_around_quotes_dropped(self):
-            self.assertEqual(parse_line(' "a" , b'), ["a", "b"])
-
-        def test_spaces_inside_quotes_kept(self):
-            self.assertEqual(parse_line('" a ",b'), [" a ", "b"])
-
-        def test_empty_quoted(self):
-            self.assertEqual(parse_line('"",x'), ["", "x"])
-''')
+CSVLITE_HIDDEN = [check(name, f"from csvlite import parse_line; parse_line({line!r})", fields) for name, line, fields in (
+    ("plain_unchanged", "a, b ,c\n", ["a", "b", "c"]),
+    ("empty_fields", "a,,b", ["a", "", "b"]),
+    ("comma_inside_quotes", 'a,"b,c",d', ["a", "b,c", "d"]),
+    ("doubled_quote", '"say ""hi""",x', ['say "hi"', "x"]),
+    ("spaces_around_quotes_dropped", ' "a" , b', ["a", "b"]),
+    ("spaces_inside_quotes_kept", '" a ",b', [" a ", "b"]),
+    ("empty_quoted", '"",x', ["", "x"]),
+)]
 
 CSVLITE_RIGHT = code('''
     """A small reader for comma-separated lines."""
@@ -517,7 +643,7 @@ CSVLITE_WRONG = code('''
 
 def make_csvlite(nonce):
     return make_job(nonce, {"csvlite.py": CSVLITE, "tests/__init__.py": "", "tests/test_csvlite.py": CSVLITE_TESTS},
-                    {"test_csvlite_hidden.py": CSVLITE_HIDDEN},
+                    CSVLITE_HIDDEN,
                     "In the project in {dir}, make parse_line in csvlite.py read quoted fields too: a field in "
                     "double quotes may hold commas, and two double quotes inside one stand for a quote mark. "
                     "Spaces around a quoted field are dropped, as for any field, and spaces inside the quotes "
@@ -567,36 +693,32 @@ CART_TESTS = code('''
             self.assertEqual(Cart().total(), 0)
 ''')
 
-CART_HIDDEN = code('''
-    import unittest
-
-    from cart import Cart
-
-
-    class Hidden(unittest.TestCase):
-        def test_new_cart_empty_after_another(self):
-            Cart().add("tea", 4, 2)
-            self.assertEqual(Cart().total(), 0)
-
-        def test_two_carts_apart(self):
-            one, two = Cart(), Cart()
-            one.add("tea", 4)
-            self.assertEqual(two.items, [])
-
-        def test_given_items(self):
-            self.assertEqual(Cart([("jam", 3, 1)]).total(), 3)
-
-        def test_quantity(self):
-            cart = Cart()
-            cart.add("tea", 4, 3)
-            cart.add("jam", 2)
-            self.assertEqual(cart.total(), 14)
-''')
+CART_HIDDEN = [
+    check("new_cart_empty_after_another", """
+        from cart import Cart
+        Cart().add("tea", 4, 2)
+        Cart().total()
+    """, 0),
+    check("two_carts_apart", """
+        from cart import Cart
+        one, two = Cart(), Cart()
+        one.add("tea", 4)
+        two.items
+    """, []),
+    check("given_items", "from cart import Cart; Cart([('jam', 3, 1)]).total()", 3),
+    check("quantity", """
+        from cart import Cart
+        cart = Cart()
+        cart.add("tea", 4, 3)
+        cart.add("jam", 2)
+        cart.total()
+    """, 14),
+]
 
 
 def make_cart(nonce):
     return make_job(nonce, {"cart.py": CART, "tests/__init__.py": "", "tests/test_cart.py": CART_TESTS},
-                    {"test_cart_hidden.py": CART_HIDDEN},
+                    CART_HIDDEN,
                     "In the project in {dir}, `python3 -m unittest` fails, though each test passes when run on "
                     "its own. Find out why, fix the cause in the code (not in the tests), and tell me what it "
                     "was.")
