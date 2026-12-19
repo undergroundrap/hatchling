@@ -992,8 +992,13 @@ fn a_browser_the_kernel_stopped_for_want_of_memory_ran_out_of_memory() {
     let mut cell = launcher
         .start("browser-memory", Sites::default(), None)
         .unwrap();
-    let first = cell.command(&BrowserCommand::Snapshot);
-    assert!(first.is_ok(), "{first:?}");
+    // Answered by the browser itself, so it's up: with no page open, a look
+    // at the page is answered without it, while it's still starting.
+    let first = cell.command(&BrowserCommand::Cookies { from: 0 });
+    assert!(
+        matches!(first, Ok(BrowserReply::Cookies { .. })),
+        "{first:?}"
+    );
     assert!(!cell.ran_out_of_memory(), "nothing was stopped yet");
     let leaves: Vec<PathBuf> = std::fs::read_dir(hatchling_sys::cgroup::together(parent.path()))
         .unwrap()
@@ -1008,8 +1013,6 @@ fn a_browser_the_kernel_stopped_for_want_of_memory_ran_out_of_memory() {
     std::fs::write(leaf.join("memory.swap.max"), "0").unwrap();
     std::fs::write(leaf.join("memory.max"), "16M").unwrap();
     assert!(cell.ran_out_of_memory(), "the kernel stopped some of it");
-    // Asked of the browser itself: with no page open, a look at the page
-    // is answered without it.
     let after = cell.command(&BrowserCommand::Cookies { from: 0 });
     let gone = matches!(
         after,
