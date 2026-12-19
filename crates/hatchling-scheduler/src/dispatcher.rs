@@ -250,12 +250,14 @@ pub trait Store {
     /// Marks every fire left claimed or running as of unknown outcome
     /// ([`OccurrenceState::Unknown`]): what a broker does once, as it
     /// starts, before its first tick, when no run of its own is in flight.
-    /// Returns the schedules it held.
+    /// Those it couldn't mark are tried again by name, as `of`: then the
+    /// rest may be the broker's own, and stay as they are. One not marked
+    /// yet doesn't fire, as its last fire isn't over.
     ///
     /// # Errors
     ///
-    /// Returns the backend's error.
-    fn hold_in_flight(&self) -> Result<Vec<String>, Self::Error>;
+    /// Returns the backend's error when it can't say what was in flight.
+    fn hold_in_flight(&self, of: Option<&[String]>) -> Result<InFlight, Self::Error>;
 
     /// Holds the hook `id` for the owner, as [`Hook::held`] says: a run it
     /// fired was stopped for a secret. Returns whether it exists.
@@ -544,9 +546,13 @@ pub struct Dispatcher<R> {
     /// it was missed, and the owner's pauses as it was claimed: settled the
     /// next tick (WO-025), as the pause's if one began since (WO-070).
     uncertain: HashMap<String, (Timestamp, bool, u64)>,
-    /// The schedule runs that finished and whose hooks haven't started yet,
-    /// each once, however long the store can't list the hooks.
-    finished: Vec<HookSource>,
+    /// The events whose hooks haven't started yet: schedule runs that
+    /// finished, and messages that came in. Each is here once, however long
+    /// the store can't list the hooks.
+    events: Vec<HookSource>,
+    /// How many times the owner had paused at the last look: what was kept
+    /// before a pause starts no hook after it, however short it was.
+    pauses: u64,
 }
 
 impl<R> Default for Dispatcher<R> {
@@ -554,7 +560,8 @@ impl<R> Default for Dispatcher<R> {
         Self {
             active: HashMap::new(),
             uncertain: HashMap::new(),
-            finished: Vec::new(),
+            events: Vec::new(),
+            pauses: 0,
         }
     }
 }
@@ -564,9 +571,19 @@ impl<R> std::fmt::Debug for Dispatcher<R> {
         f.debug_struct("Dispatcher")
             .field("active", &self.active.len())
             .field("uncertain", &self.uncertain.len())
-            .field("finished", &self.finished.len())
+            .field("events", &self.events.len())
+            .field("pauses", &self.pauses)
             .finish()
     }
+}
+
+/// What [`Store::hold_in_flight`] did with the fires left in flight.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InFlight {
+    /// The schedules it held.
+    pub held: Vec<String>,
+    /// Those it couldn't: to be tried again.
+    pub left: Vec<String>,
 }
 
 /// What the owner's pause holds back (WO-070).
@@ -616,6 +633,13 @@ impl<R: Run> Dispatcher<R> {
         self.active.len()
     }
 
+    /// Whether a run that `id` fired is in flight, or its end isn't stored
+    /// yet.
+    #[must_use]
+    pub fn runs(&self, id: &str) -> bool {
+        self.active.contains_key(id)
+    }
+
     /// Whether a claim's write failed and isn't settled: until it is, no
     /// schedule fires.
     #[must_use]
@@ -643,7 +667,10 @@ impl<R: Run> Dispatcher<R> {
         let mut report = TickReport::default();
         self.poll();
         self.store_ended(services, &mut report);
-        self.forget_finished(services.paused);
+        self.forget_events(services.paused, services.pauses);
+        // Taken before anything the store can fail: the caller has them no
+        // more, and their hooks start on a later look (#1293).
+        self.take_events(services, &mut report);
         // What finished is delivered before anything fires, so a schedule
         // whose last fire just ended can claim its next one.
         deliver_stored(services, &mut report)?;
@@ -679,35 +706,43 @@ impl<R: Run> Dispatcher<R> {
             // No hook starts while it's on, as for the owner's pause.
             return Ok(report);
         }
-        let mut events: Vec<HookSource> = Vec::new();
+        // What else the tick did is reported all the same.
+        if let Err(error) = self.start_hooks(now, services, &mut report) {
+            tracing::error!(%error, "the hooks on what happened wait for the next tick");
+        }
+        Ok(report)
+    }
+
+    /// Keeps the events `services` brings for their hooks, each once. One
+    /// the broker can't vouch for is refused. While paused, or away, none is
+    /// kept: no hook starts on it, then or later.
+    fn take_events<S, L, D>(&mut self, services: &Services<'_, S, L, D>, report: &mut TickReport) {
+        if services.paused != Pause::Off {
+            return;
+        }
         for event in services.events {
             if !authenticated(event, services.authenticated) {
                 tracing::warn!(%event, "event from a source the broker cannot vouch for: refused");
                 report.refused_events.push(event.clone());
-            } else if !events.contains(event) {
-                events.push(event.clone());
+            } else if !self.events.contains(event) {
+                self.events.push(event.clone());
             }
         }
-        self.start_hooks(now, events, services, &mut report)?;
-        Ok(report)
     }
 
-    /// Starts each hook on `events`, and on what finished. A store that
-    /// can't say which hooks there are leaves what finished for the next
-    /// look.
+    /// Starts each hook on the events kept. A store that can't say which
+    /// hooks there are leaves them for the next look.
     fn start_hooks<S: Store, L: Launcher<Run = R>, D: Delivery>(
         &mut self,
         now: Timestamp,
-        mut events: Vec<HookSource>,
         services: &Services<'_, S, L, D>,
         report: &mut TickReport,
     ) -> Result<(), S::Error> {
-        if events.is_empty() && self.finished.is_empty() {
+        if self.events.is_empty() {
             return Ok(());
         }
         let hooks = services.store.hooks()?;
-        events.append(&mut self.finished);
-        for event in &events {
+        for event in &std::mem::take(&mut self.events) {
             for hook in hooks.iter().filter(|hook| hook.source == *event) {
                 if hook.held {
                     tracing::warn!(hook = %hook.id, "a run it fired was stopped for a secret: held until the owner resolves it");
@@ -737,16 +772,18 @@ impl<R: Run> Dispatcher<R> {
         Ok(())
     }
 
-    /// While `paused`, or away, no hook on a run's finishing starts, then
-    /// or later.
-    fn forget_finished(&mut self, paused: Pause) {
-        if paused == Pause::Off {
+    /// While `paused`, or away, no hook starts on what's kept, then or
+    /// later: nor once the owner has paused since the last look, at which
+    /// they had `count` times.
+    fn forget_events(&mut self, paused: Pause, count: u64) {
+        let since = std::mem::replace(&mut self.pauses, count) != count;
+        if paused == Pause::Off && !since {
             return;
         }
-        for source in std::mem::take(&mut self.finished) {
+        for source in std::mem::take(&mut self.events) {
             tracing::info!(
                 ?source,
-                "a run ended while paused: no hook on its ending starts, then or later"
+                "paused before its hooks started: none starts on it, then or later"
             );
         }
     }
@@ -757,8 +794,8 @@ impl<R: Run> Dispatcher<R> {
     pub fn poll(&mut self) -> bool {
         let running = self.running();
         for source in self.take_ended() {
-            if !self.finished.contains(&source) {
-                self.finished.push(source);
+            if !self.events.contains(&source) {
+                self.events.push(source);
             }
         }
         self.running() < running
@@ -786,11 +823,11 @@ impl<R: Run> Dispatcher<R> {
     {
         let mut report = TickReport::default();
         self.store_ended(services, &mut report);
-        self.forget_finished(services.paused);
+        self.forget_events(services.paused, services.pauses);
         deliver_stored(services, &mut report)?;
         // What was delivered is reported all the same.
-        if let Err(error) = self.start_hooks(now, Vec::new(), services, &mut report) {
-            tracing::error!(%error, "the hooks on a run's finishing wait for the next tick");
+        if let Err(error) = self.start_hooks(now, services, &mut report) {
+            tracing::error!(%error, "the hooks on what happened wait for the next tick");
         }
         Ok(report)
     }
@@ -1494,8 +1531,8 @@ mod tests {
             Ok(true)
         }
 
-        fn hold_in_flight(&self) -> Result<Vec<String>, String> {
-            Ok(Vec::new())
+        fn hold_in_flight(&self, _of: Option<&[String]>) -> Result<InFlight, String> {
+            Ok(InFlight::default())
         }
 
         fn hold_hook(&self, _id: &str) -> Result<bool, String> {
@@ -1790,13 +1827,13 @@ mod tests {
             Ok(true)
         }
 
-        fn hold_in_flight(&self) -> Result<Vec<String>, String> {
+        fn hold_in_flight(&self, _of: Option<&[String]>) -> Result<InFlight, String> {
             let mut held = self.schedule.borrow_mut();
             let Some(stored) = held.as_mut() else {
-                return Ok(Vec::new());
+                return Ok(InFlight::default());
             };
             let Some(fire) = stored.ledger.occurrence.as_mut() else {
-                return Ok(Vec::new());
+                return Ok(InFlight::default());
             };
             let started = match fire.state {
                 OccurrenceState::Claimed => false,
@@ -1804,11 +1841,14 @@ mod tests {
                 OccurrenceState::Finished { .. }
                 | OccurrenceState::Unknown { .. }
                 | OccurrenceState::Stopped { .. } => {
-                    return Ok(Vec::new());
+                    return Ok(InFlight::default());
                 }
             };
             fire.state = OccurrenceState::Unknown { started };
-            Ok(vec![stored.id.clone()])
+            Ok(InFlight {
+                held: vec![stored.id.clone()],
+                left: Vec::new(),
+            })
         }
 
         fn hold_hook(&self, _id: &str) -> Result<bool, String> {

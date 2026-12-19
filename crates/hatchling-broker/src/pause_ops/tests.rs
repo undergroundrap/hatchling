@@ -226,7 +226,7 @@ fn a_fire_retried_while_paused_stays_due_and_isnt_missed() {
         store.claim_due("sch-once", 0, due, None, false).unwrap(),
         hatchling_scheduler::Claim::Claimed
     );
-    assert_eq!(store.hold_in_flight().unwrap(), ["sch-once"]);
+    assert_eq!(store.hold_in_flight(None).unwrap().held, ["sch-once"]);
     let _ = pause(&config, &key, at(due + 60), PausedBy::Owner).unwrap();
     assert!(store.retry("sch-once", at(due + 120)).unwrap());
     assert_eq!(resume(&config, &key, at(due + 3600)).unwrap(), []);
@@ -250,7 +250,7 @@ fn a_fire_retried_while_paused_stays_due_and_isnt_missed() {
     let _ = store
         .claim_due("sch-hourly", 0, first, Some(first + 3600), false)
         .unwrap();
-    let _ = store.hold_in_flight().unwrap();
+    let _ = store.hold_in_flight(None).unwrap().held;
     assert!(store.retry("sch-hourly", at(first + 60)).unwrap());
     let marked = store.load().unwrap();
     let marked = marked.iter().find(|kept| kept.id == "sch-hourly").unwrap();

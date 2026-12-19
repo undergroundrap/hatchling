@@ -986,16 +986,35 @@ fn decisions_said(lookup: &dyn Fn(&str) -> Option<String>) -> Finding {
     }
 }
 
-/// Whether schedules are held for the owner, as the broker last kept it.
+/// Whether schedules are held for the owner, on the disk as it is.
 fn check_held(lookup: &dyn Fn(&str) -> Option<String>) -> Finding {
+    held_there(lookup, &hatchling_sys::is_read_only)
+}
+
+/// Whether schedules are held for the owner, as the broker last kept it.
+/// `read_only` is whether the disk a path is on can't be written: one that
+/// turned so keeps an old count, which may say none is (#1293).
+fn held_there(
+    lookup: &dyn Fn(&str) -> Option<String>,
+    read_only: &dyn Fn(&Path) -> bool,
+) -> Finding {
     let Some(root) =
         lookup(env::HATCHLING_SCHEDULER_DIR.name).filter(|root| !root.trim().is_empty())
     else {
         return Finding::Fine(String::from("scheduling is off"));
     };
-    held_said(crate::held_notice::kept_in(&crate::config::owner_dir_of(
-        Path::new(&root),
-    )))
+    let dir = crate::config::owner_dir_of(Path::new(&root));
+    if read_only(&dir) {
+        return Finding::Waits {
+            what: String::from(
+                "none of your schedules runs: the disk Hatchling saves to is read-only",
+            ),
+            fix: String::from(
+                "Mount it to write again. One that turned read-only by itself may be failing: the system's log says why (journalctl -k)",
+            ),
+        };
+    }
+    held_said(crate::held_notice::kept_in(&dir))
 }
 
 /// What doctor says of `waiting`, how much does, or why that isn't known.
@@ -1007,6 +1026,20 @@ fn held_said(waiting: std::io::Result<crate::held_notice::Count>) -> Finding {
             ),
             fix: String::from(
                 "The service's log says why (journalctl -u hatchling). A full or read-only disk: make room, or mount it to write. A damaged record: the log says which schedule and the command that removes it alone, for you to run as yourself. If Hatchling doesn't start, the log says what to do first",
+            ),
+        },
+        Ok(count) if count.left > 0 => Finding::Waits {
+            what: format!(
+                "{} can't run yet: Hatchling was restarted during a run, and can't save that. {} on hold",
+                count.left,
+                match count.held {
+                    0 => String::from("None is"),
+                    1 => String::from("1 more is"),
+                    held => format!("{held} more are"),
+                }
+            ),
+            fix: String::from(
+                "It tries again every minute. The service's log says which and why (journalctl -u hatchling). If the disk is nearly full, make room. If it goes on, `hatchling-broker schedule remove <id>` removes one. `hatchling-broker schedule list` says what's on hold and how to let it go. Run both as yourself",
             ),
         },
         Ok(crate::held_notice::Count { held: 0, .. }) => {
@@ -2701,7 +2734,11 @@ mod tests {
 
     /// What waits: schedules held, and whether none can fire.
     const fn count(held: usize, stuck: bool) -> crate::held_notice::Count {
-        crate::held_notice::Count { held, stuck }
+        crate::held_notice::Count {
+            held,
+            stuck,
+            left: 0,
+        }
     }
 
     /// Doctor reads the count the broker keeps, where the broker keeps it.
@@ -2745,6 +2782,44 @@ mod tests {
             check_held(&|_| None),
             Finding::Fine(String::from("scheduling is off"))
         );
+    }
+
+    /// On a disk turned read-only the count kept is an old one, so it isn't
+    /// said. One that can't be held is told beside what is (#1293).
+    #[test]
+    fn an_old_count_on_a_read_only_disk_is_not_said() {
+        let dir = scratch("held-read-only");
+        let mut scheduler = crate::config::SchedulerConfig::disabled();
+        scheduler.root = dir.join("schedules");
+        crate::held_notice::keep(&scheduler.owner_dir(), count(0, false)).unwrap();
+        let root = scheduler.root.display().to_string();
+        let turned = |path: &Path| {
+            assert_eq!(path, scheduler.owner_dir());
+            true
+        };
+        let Finding::Waits { what, .. } = held_there(&|_| Some(root.clone()), &turned) else {
+            unreachable!("none runs");
+        };
+        assert!(what.contains("read-only"), "{what}");
+        let unseen = |_: &Path| hatchling_sys::is_read_only(&dir.join("none"));
+        assert_eq!(
+            held_there(&|_| Some(root.clone()), &unseen),
+            Finding::Fine(String::from("none is on hold"))
+        );
+        let mut waiting = count(2, false);
+        waiting.left = 1;
+        let Finding::Waits { what, .. } = held_said(Ok(waiting)) else {
+            unreachable!("one can't run");
+        };
+        assert!(what.starts_with("1 can't run yet: "), "{what}");
+        assert!(what.ends_with(" 2 more are on hold"), "{what}");
+        for (held, said) in [(0, " None is on hold"), (1, " 1 more is on hold")] {
+            waiting.held = held;
+            let Finding::Waits { what, .. } = held_said(Ok(waiting)) else {
+                unreachable!("one can't run");
+            };
+            assert!(what.ends_with(said), "{what}");
+        }
     }
 
     /// Decisions aren't kept where the scheduler is off, and doctor says

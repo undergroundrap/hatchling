@@ -42,8 +42,8 @@ pub mod schedule;
 
 pub use cron::{CronError, CronExpr};
 pub use dispatcher::{
-    Claim, Delivery, Dispatcher, Ending, FailureNotice, Launcher, MISSED_GRACE_SECS, Parked, Pause,
-    Run, RunRequest, SentTo, Services, Store, TickReport,
+    Claim, Delivery, Dispatcher, Ending, FailureNotice, InFlight, Launcher, MISSED_GRACE_SECS,
+    Parked, Pause, Run, RunRequest, SentTo, Services, Store, TickReport,
 };
 pub use hook::{Hook, Sources, validate_hook};
 pub use jiff::Timestamp;

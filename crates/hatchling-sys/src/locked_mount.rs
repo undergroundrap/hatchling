@@ -24,7 +24,7 @@
 use std::os::fd::{AsFd as _, BorrowedFd, OwnedFd};
 use std::path::Path;
 
-use rustix::fs::StatVfsMountFlags;
+use rustix::fs::{Mode, OFlags, StatVfsMountFlags};
 use rustix::mount::{MountFlags, MountPropagationFlags, UnmountFlags};
 
 use crate::Error;
@@ -451,6 +451,24 @@ pub fn space_at(fd: BorrowedFd<'_>) -> Result<Space, Error> {
     Ok(space_from(&seen))
 }
 
+/// Whether the file system `dir` is on is read-only.
+///
+/// It may be mounted so, or turned so by the kernel after an error, which
+/// the mount's flags don't always say. So it's asked for a file with no
+/// name, which is gone as this returns.
+///
+/// Any other answer is no: a full disk, say, or a directory that isn't
+/// there.
+#[must_use]
+pub fn is_read_only(dir: &Path) -> bool {
+    const NAMELESS: OFlags = OFlags::TMPFILE.union(OFlags::WRONLY).union(OFlags::CLOEXEC);
+    refused_as_read_only(&rustix::fs::open(dir, NAMELESS, Mode::RUSR))
+}
+
+const fn refused_as_read_only<T>(asked: &Result<T, rustix::io::Errno>) -> bool {
+    matches!(asked, Err(rustix::io::Errno::ROFS))
+}
+
 fn space_from(seen: &rustix::fs::StatVfs) -> Space {
     let bytes = |blocks: u64| blocks.saturating_mul(seen.f_frsize);
     Space {
@@ -487,6 +505,22 @@ pub fn is_mount_point(path: &Path) -> Result<bool, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_disk_is_read_only_when_it_says_so_and_asking_leaves_nothing() {
+        use rustix::io::Errno;
+        assert!(refused_as_read_only::<()>(&Err(Errno::ROFS)));
+        for other in [Err(Errno::NOSPC), Err(Errno::NOENT), Ok(())] {
+            assert!(!refused_as_read_only(&other), "{other:?}");
+        }
+        let dir = std::env::temp_dir().join(format!("hatchling-asked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).unwrap();
+        assert!(!is_read_only(&dir));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        std::fs::remove_dir(&dir).unwrap();
+        assert!(!is_read_only(&dir), "gone");
+    }
 
     #[test]
     fn workspace_mount_requires_the_pinned_id_full_volume_and_all_flags() {
