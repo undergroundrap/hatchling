@@ -302,28 +302,33 @@ fn the_record_counts_each_time_and_keeps_the_latest() {
 #[test]
 fn only_the_owners_map_reads_the_record() {
     let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let shipped = |file: &str| {
-        let text = std::fs::read_to_string(source.join(file)).unwrap();
-        text.split("#[cfg(test)]")
-            .next()
-            .unwrap_or_default()
-            .to_owned()
+    let shipped = |path: &std::path::Path| {
+        crate::test_source::shipped(&std::fs::read_to_string(path).unwrap())
     };
     let mut reading = Vec::new();
-    for entry in std::fs::read_dir(&source).unwrap() {
-        let path = entry.unwrap().path();
-        let tests = path.to_string_lossy().ends_with("_tests.rs");
-        if path.extension().is_some_and(|ext| ext == "rs") && !tests {
+    let mut pending = vec![source.clone()];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
-            if shipped(&name).contains("memory_sealed::recalls_of") {
+            if path.is_dir() {
+                pending.push(path);
+            } else if path.extension().is_some_and(|ext| ext == "rs")
+                && !name.ends_with("tests.rs")
+                && shipped(&path).contains("recalls_of")
+            {
                 reading.push(name);
             }
         }
     }
     reading.sort();
-    // The map, and the tidy, which shows its card to the owner alone.
-    assert_eq!(reading, ["memory_tidy.rs", "memory_usage.rs"]);
-    let ops = shipped("memory_ops.rs");
+    // Where it's kept, the map, and the tidy, which shows its card to the
+    // owner alone.
+    assert_eq!(
+        reading,
+        ["memory_sealed.rs", "memory_tidy.rs", "memory_usage.rs"]
+    );
+    let ops = shipped(&source.join("memory_ops.rs"));
     assert_eq!(ops.matches("memory_sealed::note_recalled").count(), 1);
     assert!(!ops.contains("Recalls"));
 }

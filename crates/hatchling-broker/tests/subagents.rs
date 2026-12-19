@@ -453,6 +453,10 @@ fn siblings_cannot_reach_each_other_and_a_kill_keeps_the_childs_last_words() {
     // connections (WO-007).
     let sibling_socket = config.scheduler.run_root().join(&first).join("broker.sock");
     assert!(!sibling_socket.exists(), "a child binds no socket");
+    // So one is bound here: reached from outside, and not from the sibling's
+    // cell.
+    let _listener = UnixListener::bind(&sibling_socket).unwrap();
+    assert!(UnixStream::connect(&sibling_socket).is_ok());
     let second = parent.spawned(
         &format!("connect:{}", sibling_socket.display()),
         2,

@@ -245,6 +245,8 @@ mod test_log;
 mod test_port;
 #[cfg(test)]
 mod test_socket;
+#[cfg(test)]
+mod test_source;
 pub mod trust_roots;
 pub mod unlock_relay;
 pub mod usage;

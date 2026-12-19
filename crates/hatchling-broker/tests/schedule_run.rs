@@ -1514,7 +1514,11 @@ fn one_run_cannot_reach_another_run_s_socket() {
         let launcher = CellLauncher::new(scope, &config, &key, env(&config, RUN_DEADLINE));
         let mut first = launcher.launch(request("hang")).unwrap();
         let dirs = run_dirs(&config.scheduler.run_root());
+        // No run binds one (WO-007), so one is bound here, where a run's
+        // would be: reached from outside, and not from the other run's cell.
         let other = dirs.first().unwrap().join("broker.sock");
+        let _listener = std::os::unix::net::UnixListener::bind(&other).unwrap();
+        assert!(std::os::unix::net::UnixStream::connect(&other).is_ok());
         let task = format!("connect:{} connect:/sock/broker.sock", other.display());
         let mut second = launcher.launch(request(&task)).unwrap();
         let deadline = Instant::now() + RUN_DEADLINE;

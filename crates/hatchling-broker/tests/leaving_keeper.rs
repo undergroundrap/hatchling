@@ -403,9 +403,10 @@ fn followups_held(config: &Config, keys: &StoreKeys) -> Result<Vec<bool>, String
 }
 
 /// A task: send `key` in an address, then spin, as a compromised run
-/// would, carrying `word` to be found by.
+/// would, carrying `word` to be found by. It waits first, long enough for
+/// the cell to be seen running before its hit.
 fn hits_then_goes_on(word: &str, key: &str) -> String {
-    format!("wait:1000 fetch:https://a.example/?k={key} spin:{word}")
+    format!("wait:3000 fetch:https://a.example/?k={key} spin:{word}")
 }
 
 /// The cell [`hits_then_goes_on`] started with `word`, seen running.
@@ -1194,7 +1195,7 @@ fn a_hit_kills_the_cell_at_once() -> Result<(), String> {
     }
     let install = install()?;
     let (config, runs) = install.for_runs(Duration::from_secs(120))?;
-    let asks = "asked-by-a-run";
+    let asks = &format!("asked-by-a-run-{}", std::process::id());
     let hits = install.hits()?;
     std::thread::scope(|scope| {
         let launcher = CellLauncher::new(scope, &config, &install.keys, runs.clone());
@@ -1223,7 +1224,7 @@ fn a_scheduled_run_that_sends_a_key_is_stopped_and_told_once() -> Result<(), Str
     let (config, runs) = install.for_runs(Duration::from_secs(120))?;
     // The install is shared in turn: what an earlier test scheduled goes.
     let _ = std::fs::remove_dir_all(&config.scheduler.root);
-    let asks = "asked-by-a-schedule";
+    let asks = &format!("asked-by-a-schedule-{}", std::process::id());
     let created = handle_schedule_op(
         &config,
         &install.keys,
@@ -1340,8 +1341,8 @@ fn a_child_that_sends_a_key_ends_the_whole_tree_at_once() -> Result<(), String> 
         pid: 0,
         hit: hit.clone(),
     };
-    let asks = "asked-by-a-child";
-    let sibling = "spin:asked-by-a-sibling";
+    let asks = &format!("asked-by-a-child-{}", std::process::id());
+    let sibling = &format!("spin:asked-by-a-sibling-{}", std::process::id());
     let spawn = |task: String| {
         SessionRequest::Subagent(SubagentOp::Spawn {
             task,
@@ -1448,8 +1449,13 @@ fn a_hit_elsewhere_kills_a_skill_cell_as_it_runs() -> Result<(), String> {
             .any(|cell| cell.kind == CellKind::Skill)
     };
     // It's listed just before its process starts, and one that starts after
-    // a hit dies of that: this one is let start first.
-    let running = || listed().then(|| std::thread::sleep(Duration::from_millis(500)));
+    // a hit dies of that: this one is let start first. One that couldn't
+    // start, or ended by itself, is no longer listed by then.
+    let running = || {
+        listed()
+            .then(|| std::thread::sleep(Duration::from_millis(500)))
+            .filter(|()| listed())
+    };
     let started = Instant::now();
     let (config, _) = install.for_runs(Duration::from_secs(120))?;
     in_a_tree(&install, &config, &skills, &request, running, |()| {
@@ -1526,7 +1532,7 @@ fn a_hit_kills_the_brokers_long_lived_cell() -> Result<(), String> {
     }
     let install = install()?;
     let (config, runs) = install.for_runs(Duration::from_secs(120))?;
-    let asks = "asked-by-the-long-lived-cell";
+    let asks = &format!("asked-by-the-long-lived-cell-{}", std::process::id());
     let run = ScheduledRun {
         task: hits_then_goes_on(asks, API_KEY),
         missed: false,

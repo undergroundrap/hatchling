@@ -2547,27 +2547,38 @@ mod tests {
 
     #[test]
     fn no_bulk_export_surface_exists() {
-        // Structural acceptance: the store's public API is exactly
-        // the point operations. This test enumerates them so adding
-        // a list/dump/iter method breaks the build's expectations
-        // here and forces a deliberate WO-level decision.
-        //
-        // Allowed: open, write, recall, recall_by_tag, remove,
-        // purge_expired.
-        //
-        // Forbidden: list, dump, export, iter, items, all, scan,
-        // walk, keys.
-        const FORBIDDEN: &[&str] = &[
-            "list", "dump", "export", "iter", "items", "all", "scan", "walk", "keys",
+        // Structural acceptance: the store's public API is exactly these
+        // point operations. A new one of any name fails here until it's
+        // added by hand, which asks whether it hands over memory in bulk.
+        const ALLOWED: &[&str] = &[
+            "open",
+            "with_backing",
+            "write",
+            "keep",
+            "recall",
+            "recall_by_tag",
+            "recall_budgeted",
+            "rerecord",
+            "retag",
+            "restore",
+            "remove",
+            "remove_as_read",
+            "purge_expired",
         ];
         let source = include_str!("store.rs");
-        for name in FORBIDDEN {
-            let pattern = format!("pub fn {name}");
-            assert!(
-                !source.contains(&pattern),
-                "bulk-export surface detected: `{pattern}`"
-            );
-        }
+        let public: Vec<&str> = source
+            .lines()
+            .filter_map(|line| line.trim_start().strip_prefix("pub "))
+            .filter_map(|rest| {
+                let (before, name) = rest.split_once("fn ")?;
+                // `const`, `async`, `unsafe`, or nothing.
+                before
+                    .split_whitespace()
+                    .all(|word| ["const", "async", "unsafe"].contains(&word))
+                    .then(|| name.split(['(', '<']).next())?
+            })
+            .collect();
+        assert_eq!(public, ALLOWED);
     }
 
     #[test]
