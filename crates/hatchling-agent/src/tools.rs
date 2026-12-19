@@ -2298,6 +2298,42 @@ fn optional_flag(tool: &str, arguments: &Value, key: &str) -> Result<bool, LoopE
     }
 }
 
+/// What the model is told of a program that was killed when nothing here
+/// asked for it (#1335). Most often the kernel did, for want of memory, and
+/// its output doesn't say so.
+const KILLED: &str = "It, or something it ran, was killed partway. Unless your own command did that, your computer most likely ran out of memory: what it printed may stop halfway, and doesn't show whether the work is right. Do less at once, such as fewer jobs or a smaller input, before you run it again.";
+
+/// The signal that ends a program at once.
+const SIGKILL: u8 = 9;
+
+/// What a build says when a compiler or a linker it ran was killed, and it
+/// ends with a code of its own: cargo's words, and gcc's for each.
+const PART_KILLED: [&str; 3] = [
+    "(signal: 9, SIGKILL: kill)",
+    "Killed signal terminated program",
+    "terminated with signal 9 [Killed]",
+];
+
+/// What the model is told of a program that ended by itself, beside how: that
+/// it was killed, by its signal, as a shell passes on that what it ran was, or
+/// as a build that failed says of its compiler; or that it ran no test. One
+/// cut short may have been running tests it never summed up, so that's said
+/// only of one that exited.
+fn ended_note(exit: Option<u8>, signal: Option<u8>, said: [&RoomText; 2]) -> Option<&'static str> {
+    let part_killed = || {
+        exit != Some(0)
+            && said.iter().any(|text| {
+                let holds = |words: &&str| text.head.contains(words) || text.tail.contains(words);
+                PART_KILLED.iter().any(holds)
+            })
+    };
+    if signal == Some(SIGKILL) || exit == Some(128 + SIGKILL) || part_killed() {
+        return Some(KILLED);
+    }
+    let [stdout, stderr] = said;
+    signal.map_or_else(|| no_tests::note(stdout, stderr), |_| None)
+}
+
 /// What the model is told with a program that is still running.
 const STILL_RUNNING: &str = "still running. Wait for it with run_check, or stop it with run_stop, before you answer: it is stopped when you answer, and nothing looks at it afterwards";
 
@@ -2356,8 +2392,7 @@ fn room_output(result: RoomResult) -> ToolOutput {
             told.insert(String::from("ran_ms"), json!(ran_ms));
             told.insert(String::from("stdout"), json!(stream_text(&stdout)));
             told.insert(String::from("stderr"), json!(stream_text(&stderr)));
-            // One cut short may have been running tests it never summed up.
-            if let (Some(note), None, None) = (no_tests::note(&stdout, &stderr), signal, stopped) {
+            if let (None, Some(note)) = (stopped, ended_note(exit, signal, [&stdout, &stderr])) {
                 told.insert(String::from("note"), json!(note));
             }
             ToolOutput::Ok(Value::Object(told))
@@ -6241,7 +6276,7 @@ mod tests {
             room_ended(0, "", none),
             room_ended(0, "", none),
             room_ended(0, "", "Ran 1 test in 0.000s\n\nOK\n"),
-            cut_short(Some(9), None),
+            cut_short(Some(15), None),
             cut_short(None, Some(RoomStopped::Limit)),
         ]);
         let note_of = |output: ToolOutput| {
@@ -6260,7 +6295,7 @@ mod tests {
             note_of(check.execute(json!({ "job": "j-1" })).unwrap()),
             said
         );
-        for what in ["it ran a test", "it was killed", "it was stopped"] {
+        for what in ["it ran a test", "a signal ended it", "it was stopped"] {
             assert_eq!(note_of(run.execute(tests.clone()).unwrap()), None, "{what}");
         }
         drop(agent);
@@ -6517,6 +6552,56 @@ mod tests {
             std::io::ErrorKind::WouldBlock,
             "nothing was asked"
         );
+    }
+
+    /// A program killed with nobody here asking, itself, under a shell or
+    /// under a build, is told with what that most likely means. One that
+    /// Hatchling stopped, or that ended another way, isn't.
+    #[test]
+    fn a_program_killed_for_no_reason_given_is_told_why_it_may_be() {
+        let noted = |exit, signal, stopped, stdout: RoomText, stderr: RoomText| {
+            let told = room_output(RoomResult::Ended {
+                job: String::from("j-1"),
+                exit,
+                signal,
+                stopped,
+                ran_ms: 1,
+                stdout,
+                stderr,
+            });
+            let ToolOutput::Ok(told) = told else {
+                unreachable!("a program that ended")
+            };
+            let note = told.get("note").and_then(Value::as_str);
+            note.map(str::to_owned)
+        };
+        let none = || room_text("Ran 0 tests in 0.000s\n\nOK\n");
+        let silent = || room_text("");
+        let plain = |exit, signal, stopped| noted(exit, signal, stopped, none(), silent());
+        assert!(KILLED.contains("ran out of memory"));
+        assert_eq!(plain(None, Some(9), None).as_deref(), Some(KILLED));
+        assert_eq!(plain(Some(137), None, None).as_deref(), Some(KILLED));
+        assert_eq!(plain(None, Some(9), Some(RoomStopped::Limit)), None);
+        assert_eq!(plain(Some(137), None, Some(RoomStopped::Asked)), None);
+        assert_eq!(plain(None, Some(15), None), None);
+        let none_ran = plain(Some(0), None, None);
+        assert_eq!(none_ran.as_deref(), Some(no_tests::NONE_RAN));
+        let cargo = "process didn't exit successfully: `rustc` (signal: 9, SIGKILL: kill)\n";
+        let gcc = "g++: fatal error: Killed signal terminated program cc1plus\n";
+        let linker = "collect2: fatal error: ld terminated with signal 9 [Killed]\n";
+        for (code, words) in [(101, cargo), (1, gcc), (1, linker)] {
+            let built = |exit, stdout, stderr| noted(Some(exit), None, None, stdout, stderr);
+            let told = built(code, silent(), room_text(words));
+            assert_eq!(told.as_deref(), Some(KILLED), "{words}");
+            let told = built(code, room_text(words), silent());
+            assert_eq!(told.as_deref(), Some(KILLED), "{words}");
+            let mut long = room_text("Compiling\n");
+            long.tail = String::from(words);
+            assert_eq!(built(code, silent(), long).as_deref(), Some(KILLED));
+            // A log read back is no build that failed.
+            assert_eq!(built(0, room_text(words), silent()), None);
+        }
+        assert_eq!(noted(Some(101), None, None, silent(), silent()), None);
     }
 
     /// Each result is told as itself: how a program ended, what stopped

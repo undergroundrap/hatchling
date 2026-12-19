@@ -56,10 +56,11 @@
 //! - `hang:<probe>`: as `hang`, running `probe` between the two, unreported:
 //!   what it leaves at the broker says the report has been written.
 //!
-//! Two tasks replace the report entirely:
+//! Four tasks replace the report entirely:
 //!
 //! - `noconnect`: exit 0 at once, never connecting to the broker.
 //! - `flood:<n>`: write exactly `n` bytes of output, then exit 0.
+//! - `fill:<n>`: take `n` bytes of memory, then exit 0.
 //! - `envelope:<answer>`: answer as a child agent would: print
 //!   its typed envelope, finished with `answer` in 2 steps, and exit 0.
 //!
@@ -279,6 +280,11 @@ fn spin() -> ! {
     }
 }
 
+/// The size `task` names after `prefix`, if that's the task.
+fn sized(task: &str, prefix: &str) -> Option<usize> {
+    task.strip_prefix(prefix)?.parse().ok()
+}
+
 fn main() -> ExitCode {
     let task = std::env::var("HATCHLING_RUN_TASK").unwrap_or_default();
     let mut out = std::io::stdout().lock();
@@ -294,10 +300,7 @@ fn main() -> ExitCode {
     if let Some(answer) = task.strip_prefix("envelope:") {
         return envelope(&mut out, answer);
     }
-    if let Some(n) = task
-        .strip_prefix("flood:")
-        .and_then(|n| n.parse::<usize>().ok())
-    {
+    if let Some(n) = sized(&task, "flood:") {
         return if out
             .write_all(&vec![b'y'; n])
             .and_then(|()| out.flush())
@@ -307,6 +310,12 @@ fn main() -> ExitCode {
         } else {
             ExitCode::from(2)
         };
+    }
+    if let Some(n) = sized(&task, "fill:") {
+        // Written, so that the kernel has to find it.
+        let held = std::hint::black_box(vec![b'y'; n]);
+        let _ = writeln!(out, "held {}", held.len());
+        return ExitCode::SUCCESS;
     }
     let env = |key: &str| std::env::var(key).unwrap_or_default();
     let connection = env("HATCHLING_CONNECTION_FD");

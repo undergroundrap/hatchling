@@ -182,6 +182,8 @@ pub enum SkillRunError {
     Spawn(String),
     /// The run did not finish in time; the helper and cell were killed.
     TimedOut,
+    /// The kernel stopped it, for want of memory (#1335).
+    OutOfMemory,
     /// The skill wrote more than [`MAX_SKILL_OUTPUT_BYTES`].
     OutputTooLarge,
     /// The output is not UTF-8.
@@ -206,6 +208,7 @@ impl std::fmt::Display for SkillRunError {
             Self::Prepare(reason) => write!(f, "skill code refused before spawn: {reason}"),
             Self::Spawn(reason) => write!(f, "skill cell could not be started: {reason}"),
             Self::TimedOut => f.write_str("skill run timed out and was killed"),
+            Self::OutOfMemory => f.write_str("skill ran out of memory and was stopped"),
             Self::OutputTooLarge => write!(
                 f,
                 "skill output exceeds the {MAX_SKILL_OUTPUT_BYTES}-byte cap"
@@ -272,6 +275,7 @@ pub(crate) fn run_cell(
     limit: usize,
 ) -> Result<Vec<u8>, SkillRunError> {
     let _running = crate::machine::Running::start(&cell.cell_id, kind, &cell.limits);
+    let memory_kills = crate::memory_kills::MemoryKills::now(cell.cgroup.clone());
     let (cell, _cgroup) = cell
         .supervised_cgroup()
         .map_err(|error| SkillRunError::Prepare(error.to_string()))?;
@@ -282,7 +286,19 @@ pub(crate) fn run_cell(
     // `supervise` returns only after the helper is reaped: nothing can
     // still be using the staging tree.
     drop(run_dir);
-    output
+    output.map_err(|error| why_ended(error, &memory_kills))
+}
+
+/// Why a cell ended, its `error` being how: for want of memory, when that's
+/// what the kernel stopped it for.
+fn why_ended(
+    error: SkillRunError,
+    memory_kills: &crate::memory_kills::MemoryKills,
+) -> SkillRunError {
+    if matches!(error, SkillRunError::Exited { code, .. } if memory_kills.ended(code)) {
+        return SkillRunError::OutOfMemory;
+    }
+    error
 }
 
 /// Starts the helper and runs it to completion within the timeout,
@@ -501,6 +517,29 @@ mod tests {
     use std::process::{Command, Stdio};
 
     use super::*;
+
+    /// Only a cell that was killed as the kernel stopped one more for want
+    /// of memory is said to have run out of it.
+    #[test]
+    fn a_cell_stopped_for_want_of_memory_says_so() {
+        let parent = std::env::temp_dir().join(format!("hatchling-why-{}", std::process::id()));
+        let cells = hatchling_sys::cgroup::together(&parent);
+        std::fs::create_dir_all(&cells).unwrap();
+        let kills = crate::memory_kills::MemoryKills::now(Some(parent.clone()));
+        let exited = |code| SkillRunError::Exited {
+            code,
+            stderr: String::new(),
+        };
+        assert_eq!(why_ended(exited(137), &kills), exited(137));
+        std::fs::write(cells.join("memory.events"), "oom_kill 1\n").unwrap();
+        assert_eq!(why_ended(exited(137), &kills), SkillRunError::OutOfMemory);
+        assert_eq!(why_ended(exited(1), &kills), exited(1));
+        assert_eq!(
+            why_ended(SkillRunError::TimedOut, &kills),
+            SkillRunError::TimedOut
+        );
+        std::fs::remove_dir_all(parent).unwrap();
+    }
 
     /// Every attempt a busy program needs, and every pause between them.
     fn busy_then(
@@ -777,6 +816,10 @@ mod tests {
             (
                 SkillRunError::TimedOut,
                 String::from("skill run timed out and was killed"),
+            ),
+            (
+                SkillRunError::OutOfMemory,
+                String::from("skill ran out of memory and was stopped"),
             ),
             (
                 SkillRunError::OutputTooLarge,

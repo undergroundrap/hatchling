@@ -7,6 +7,7 @@
 //! - `hostile`: prints a prompt-injection payload ([`HOSTILE`]).
 //! - `flood`: writes far past the output cap.
 //! - `hang`: never exits (spins; no syscall the profile might refuse).
+//! - `fill`: takes 512 MiB of memory, then prints `filled`.
 //! - `fail`: exits 3 without output.
 //! - `binary`: writes bytes that are not UTF-8.
 //! - `sweep`: reports whether the broker socket dir or the broker's
@@ -50,6 +51,11 @@ fn main() -> ExitCode {
         b"hang" => loop {
             std::hint::spin_loop();
         },
+        // Written, so that the kernel has to find it.
+        b"fill" => {
+            let held = std::hint::black_box(vec![b'y'; 1 << 29]);
+            out.write_all(if held.is_empty() { b"" } else { b"filled" })
+        }
         b"fail" => return ExitCode::from(3),
         b"binary" => out.write_all(&[0xff, 0xfe, 0xfd]),
         b"sweep" => {

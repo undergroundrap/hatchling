@@ -2513,6 +2513,9 @@ fn final_message(stdout: &[u8]) -> String {
 fn run_failure(error: &SkillRunError) -> String {
     match error {
         SkillRunError::TimedOut => String::from("the harness ran out of time and was stopped"),
+        SkillRunError::OutOfMemory => String::from(
+            "the harness ran out of memory and was stopped: give it something smaller, or run less beside it",
+        ),
         SkillRunError::OutputTooLarge => {
             format!("the harness wrote more than {MAX_HARNESS_OUTPUT_BYTES} bytes")
         }
@@ -5257,6 +5260,10 @@ mod tests {
         assert_eq!(
             run_failure(&SkillRunError::TimedOut),
             "the harness ran out of time and was stopped"
+        );
+        assert_eq!(
+            run_failure(&SkillRunError::OutOfMemory),
+            "the harness ran out of memory and was stopped: give it something smaller, or run less beside it"
         );
         assert_eq!(
             run_failure(&SkillRunError::OutputTooLarge),

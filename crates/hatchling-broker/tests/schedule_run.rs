@@ -1485,6 +1485,28 @@ fn run_output_is_bounded_exactly() {
     });
 }
 
+/// A cell that takes more memory than there is for it, in a small cgroup of
+/// its own: the kernel stops it, and the run says why (#1335). The next one
+/// fits, and answers. Run by
+/// `cgroups_are_removed_after_scheduled_timeout_and_cancellation`, as it's
+/// only in that small cgroup that it can run out.
+#[test]
+fn a_run_that_fills_its_memory_is_told_as_that() {
+    if std::env::var_os("HATCHLING_CELL_CGROUP").is_none() || !guard_cell_available().unwrap() {
+        return;
+    }
+    let base = base("fill");
+    let config = config(&base, &[]);
+    let key = MasterKey::generate().unwrap();
+    std::thread::scope(|scope| {
+        let launcher = CellLauncher::new(scope, &config, &key, env(&config, RUN_DEADLINE));
+        let over = run_to_end(&launcher, &format!("fill:{}", 1 << 29));
+        assert_eq!(over, Err(String::from("the run ran out of memory")));
+        let fits = run_to_end(&launcher, &format!("fill:{}", 1 << 24));
+        assert_eq!(fits, Ok(format!("held {}", 1 << 24)));
+    });
+}
+
 #[test]
 fn one_run_cannot_reach_another_run_s_socket() {
     if !guard_cell_available().unwrap() {
@@ -1863,6 +1885,7 @@ fn cgroups_are_removed_after_scheduled_timeout_and_cancellation() -> Result<(), 
         &[
             "a_hung_run_blocks_the_next_fire_until_the_timeout_reaps_it",
             "dropping_a_running_cell_cancels_it_and_cleans_its_resources",
+            "a_run_that_fills_its_memory_is_told_as_that",
         ],
     )
 }

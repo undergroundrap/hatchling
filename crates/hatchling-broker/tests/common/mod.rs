@@ -839,9 +839,14 @@ pub(crate) fn cgroup_lifecycle_cases(tag: &str, cases: &[&str]) -> Result<(), St
         let _ = writeln!(std::io::stderr(), "skipping helper cgroups: no delegation");
         return Ok(());
     };
-    let mut parent = hatchling_sys::cgroup::CellCgroup::create(
+    // Little memory and no swap: a case may run out of it, and the machine
+    // the tests run on doesn't.
+    let mut parent = hatchling_sys::cgroup::CellCgroup::create_without_swap(
         Path::new(&base),
-        hatchling_sys::cgroup::CgroupLimits::default(),
+        hatchling_sys::cgroup::CgroupLimits {
+            memory: Some(256 << 20),
+            ..hatchling_sys::cgroup::CgroupLimits::default()
+        },
     )
     .map_err(|e| e.to_string())?;
     for case in cases {
