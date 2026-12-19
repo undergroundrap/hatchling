@@ -241,6 +241,7 @@ pub trait Store {
     /// Resolves the claimed fire of `id` due at `due`: delivered, or,
     /// with `parked`, kept for the user first. An exhausted one-shot goes
     /// with its fire. Returns whether that fire was still the schedule's.
+    /// Tried again after it failed, it keeps `parked` once ([`Self::park`]).
     ///
     /// # Errors
     ///
@@ -282,7 +283,9 @@ pub trait Store {
     /// Returns the backend's error.
     fn hooks(&self) -> Result<Vec<Hook>, Self::Error>;
 
-    /// Keeps an undeliverable hook result for the user.
+    /// Keeps an undeliverable hook result for the user. The same one (its
+    /// schedule, fire and text) kept already isn't kept again: a store whose
+    /// later write failed is asked again.
     ///
     /// # Errors
     ///
@@ -730,7 +733,7 @@ impl<R: Run> Dispatcher<R> {
         self.take_events(services, &mut report);
         // What finished is delivered before anything fires, so a schedule
         // whose last fire just ended can claim its next one.
-        deliver_stored(services, &mut self.told, &mut report)?;
+        self.deliver_stored(services, &mut report)?;
         // Paused, no fire, settled claim or hook starts a run (WO-070): the
         // owner's resume moves each schedule on from then.
         if services.paused == Pause::On {
@@ -748,7 +751,7 @@ impl<R: Run> Dispatcher<R> {
             .filter(|(_, at)| *at <= now)
             .collect();
         self.fire_due(&due, hold, now, services, &mut report);
-        deliver_stored(services, &mut self.told, &mut report)?;
+        self.deliver_stored(services, &mut report)?;
         if away {
             // No hook starts while it's on, as for the owner's pause.
             return Ok(report);
@@ -975,7 +978,7 @@ impl<R: Run> Dispatcher<R> {
         let hold = self.short.holds(services.memory_low, now.as_second());
         self.store_ended(services, &mut report);
         self.forget_events(services.paused, services.pauses);
-        deliver_stored(services, &mut self.told, &mut report)?;
+        self.deliver_stored(services, &mut report)?;
         // What was delivered is reported all the same.
         if let Err(error) = self.start_hooks(hold, now, services, &mut report) {
             tracing::error!(%error, "the hooks on what happened wait for the next tick");
@@ -1089,6 +1092,104 @@ impl<R: Run> Dispatcher<R> {
                 }
             }
         }
+    }
+
+    /// Delivers every result the store holds that is still waiting (WO-025):
+    /// to its channel, when the creator still holds `channel-send` on it, or
+    /// parked for the user. A result is resolved only once it is delivered or
+    /// kept; one that can't be either stays where it is, for a later tick, as
+    /// an answer does while the owner has Hatchling paused.
+    ///
+    /// A result delivered whose resolution then fails is delivered again next
+    /// tick: delivery is at least once. A failure isn't told of again while it
+    /// can't be kept: `told` is those whose notice went out.
+    ///
+    /// One whose record isn't known to be written yet, as the run is still in
+    /// hand ([`Self::store_ended`]), waits for that: it would be handed over a
+    /// second time then (#1350).
+    fn deliver_stored<S: Store, L, D: Delivery>(
+        &mut self,
+        services: &Services<'_, S, L, D>,
+        report: &mut TickReport,
+    ) -> Result<(), S::Error> {
+        let Self { active, told, .. } = self;
+        let schedules = services.store.load()?;
+        // Only what still waits, as that same fire.
+        told.retain(|id, due| {
+            schedules.iter().any(|schedule| {
+                let fire = schedule.ledger.occurrence.as_ref();
+                schedule.id == *id
+                    && fire.is_some_and(|fire| {
+                        fire.due == *due && matches!(fire.state, OccurrenceState::Finished { .. })
+                    })
+            })
+        });
+        for schedule in schedules {
+            let Some(Occurrence {
+                due,
+                state: OccurrenceState::Finished { outcome },
+                ..
+            }) = &schedule.ledger.occurrence
+            else {
+                continue;
+            };
+            if matches!(outcome, Outcome::Output { .. }) && answers_wait(services) {
+                continue;
+            }
+            let id = &schedule.id;
+            if active
+                .get(id)
+                .is_some_and(|run| run.due.as_second() == *due)
+            {
+                continue;
+            }
+            let parked = |text: &str, reason: String| Parked {
+                schedule_id: id.clone(),
+                channel: schedule.channel.clone(),
+                text: text.to_owned(),
+                due: *due,
+                reason,
+            };
+            let task = schedule.task_shown.then_some(schedule.task.as_str());
+            if !told.contains_key(id) && tell_failed(id, outcome, &schedule.channel, task, services)
+            {
+                told.insert(id.clone(), *due);
+            }
+            let undelivered = undelivered(outcome, &schedule.channel, services, &parked);
+            if stopped(outcome) {
+                match hold_stopped(services.store, id, *due, undelivered.as_ref()) {
+                    Ok(true) => {
+                        tracing::warn!(schedule = %id, "its run was stopped for a secret: kept, and held until the owner resolves or retries it");
+                        report.parked.push(id.clone());
+                        report.held.push(id.clone());
+                    }
+                    Ok(false) => {}
+                    Err(error) => {
+                        tracing::error!(schedule = %id, %error, "a stopped run's result not kept and held yet: it stays stored");
+                    }
+                }
+                continue;
+            }
+            match services.store.resolve(id, *due, undelivered.as_ref()) {
+                Ok(true) => {
+                    match undelivered {
+                        None => report.delivered.push(id.clone()),
+                        Some(parked) => {
+                            tracing::warn!(schedule = %id, reason = %parked.reason, "scheduled result parked");
+                            report.parked.push(id.clone());
+                        }
+                    }
+                    if schedule.ledger.exhausted {
+                        report.removed.push(id.clone());
+                    }
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::error!(schedule = %id, %error, "a result neither delivered nor kept yet: it stays stored");
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Delivers or parks `outcome`, how the run of `id` ended, when it has
@@ -1403,92 +1504,6 @@ impl<R: Run> Dispatcher<R> {
     }
 }
 
-/// Delivers every result the store holds that is still waiting (WO-025):
-/// to its channel, when the creator still holds `channel-send` on it, or
-/// parked for the user. A result is resolved only once it is delivered or
-/// kept; one that can't be either stays where it is, for a later tick, as
-/// an answer does while the owner has Hatchling paused.
-///
-/// A result delivered whose resolution then fails is delivered again next
-/// tick: delivery is at least once. A failure isn't told of again while it
-/// can't be kept: `told` is those whose notice went out.
-fn deliver_stored<S: Store, L, D: Delivery>(
-    services: &Services<'_, S, L, D>,
-    told: &mut HashMap<String, i64>,
-    report: &mut TickReport,
-) -> Result<(), S::Error> {
-    let schedules = services.store.load()?;
-    // Only what still waits, as that same fire.
-    told.retain(|id, due| {
-        schedules.iter().any(|schedule| {
-            let fire = schedule.ledger.occurrence.as_ref();
-            schedule.id == *id
-                && fire.is_some_and(|fire| {
-                    fire.due == *due && matches!(fire.state, OccurrenceState::Finished { .. })
-                })
-        })
-    });
-    for schedule in schedules {
-        let Some(Occurrence {
-            due,
-            state: OccurrenceState::Finished { outcome },
-            ..
-        }) = &schedule.ledger.occurrence
-        else {
-            continue;
-        };
-        if matches!(outcome, Outcome::Output { .. }) && answers_wait(services) {
-            continue;
-        }
-        let id = &schedule.id;
-        let parked = |text: &str, reason: String| Parked {
-            schedule_id: id.clone(),
-            channel: schedule.channel.clone(),
-            text: text.to_owned(),
-            due: *due,
-            reason,
-        };
-        let task = schedule.task_shown.then_some(schedule.task.as_str());
-        if !told.contains_key(id) && tell_failed(id, outcome, &schedule.channel, task, services) {
-            told.insert(id.clone(), *due);
-        }
-        let undelivered = undelivered(outcome, &schedule.channel, services, &parked);
-        if stopped(outcome) {
-            match hold_stopped(services.store, id, *due, undelivered.as_ref()) {
-                Ok(true) => {
-                    tracing::warn!(schedule = %id, "its run was stopped for a secret: kept, and held until the owner resolves or retries it");
-                    report.parked.push(id.clone());
-                    report.held.push(id.clone());
-                }
-                Ok(false) => {}
-                Err(error) => {
-                    tracing::error!(schedule = %id, %error, "a stopped run's result not kept and held yet: it stays stored");
-                }
-            }
-            continue;
-        }
-        match services.store.resolve(id, *due, undelivered.as_ref()) {
-            Ok(true) => {
-                match undelivered {
-                    None => report.delivered.push(id.clone()),
-                    Some(parked) => {
-                        tracing::warn!(schedule = %id, reason = %parked.reason, "scheduled result parked");
-                        report.parked.push(id.clone());
-                    }
-                }
-                if schedule.ledger.exhausted {
-                    report.removed.push(id.clone());
-                }
-            }
-            Ok(false) => {}
-            Err(error) => {
-                tracing::error!(schedule = %id, %error, "a result neither delivered nor kept yet: it stays stored");
-            }
-        }
-    }
-    Ok(())
-}
-
 /// A run that started, as its wait for memory is told of.
 struct Waiter<'a> {
     id: &'a str,
@@ -1570,8 +1585,8 @@ const fn stopped(outcome: &Outcome) -> bool {
 /// Keeps a stopped run's result, `parked`, for the owner, then holds its
 /// fire of `id` due at `due` ([`OccurrenceState::Stopped`]): only the owner
 /// resolves it, so its schedule doesn't fire again, and a one-shot stays
-/// until they do. Kept first: a crash between keeps it twice, never loses
-/// it. Returns whether that fire was still the schedule's.
+/// until they do. Kept first: a stop between never loses it, and the next try
+/// doesn't keep it again ([`Store::park`]). Returns whether that fire was still the schedule's.
 fn hold_stopped<S: Store>(
     store: &S,
     id: &str,
@@ -2203,7 +2218,7 @@ mod tests {
             })
         ));
         // deliver_stored: delivered, and resolved.
-        deliver_stored(&services, &mut HashMap::new(), &mut report).unwrap();
+        dispatcher.deliver_stored(&services, &mut report).unwrap();
         assert_eq!(report.delivered, [String::from("sch-1")]);
         assert!(
             store

@@ -29,7 +29,8 @@ struct MemStore {
     /// The next write this store fails, by its role (WO-025): `cadence`
     /// for the write that moves a schedule to its next fire, `landed` for
     /// a claim that is written and then fails (its sync did), `record` for
-    /// the write that moves a claimed fire on, `park` for the one that
+    /// the write that moves a claimed fire on, `recorded` for one of those
+    /// that is written and then fails, `park` for the one that
     /// keeps an undelivered result.
     fail_next: RefCell<Option<&'static str>>,
     /// Whether the place for parked results is full: every park fails
@@ -151,11 +152,15 @@ impl Store for MemStore {
         if self.fails("record") {
             return Err(String::from("the disk is full"));
         }
-        Ok(self.change_fire(id, due, |stored| {
+        let changed = self.change_fire(id, due, |stored| {
             if let Some(fire) = stored.ledger.occurrence.as_mut() {
                 fire.state = state;
             }
-        }))
+        });
+        if self.fails("recorded") {
+            return Err(String::from("the record was written, but its sync failed"));
+        }
+        Ok(changed)
     }
 
     fn resolve(&self, id: &str, due: i64, parked: Option<&Parked>) -> Result<bool, String> {
@@ -228,6 +233,8 @@ impl Store for MemStore {
         Ok(self.hooks.borrow().clone())
     }
 
+    /// Keeps each copy it's given, so a test can count them: it's the sealed
+    /// store that keeps the same one once.
     fn park(&self, parked: &Parked) -> Result<(), String> {
         if self.fails("park") || *self.full.borrow() {
             return Err(String::from("the disk is full"));
@@ -1822,6 +1829,40 @@ fn the_next_fires_failure_is_told_on_the_tick_the_last_is_kept() {
         .collect();
     assert_eq!(started, [true, false]);
     assert_eq!(world.store.parked.borrow().len(), 2);
+}
+
+/// A result whose write landed, and then failed to sync, is handed over
+/// once: when it's known to be written, not before that and then again
+/// (#1350).
+#[test]
+fn a_result_whose_record_landed_but_failed_is_handed_over_once() {
+    for outcome in [Ok("the summary"), Err("it broke")] {
+        let mut world = World::new();
+        schedule(
+            &world.store,
+            "s",
+            cron("0 * * * *", "UTC"),
+            "2026-09-21T12:00:00Z",
+        );
+        world.tick("2026-09-21T13:00:00Z");
+        world.launcher.run(0).finish(outcome);
+        for minute in 1..4 {
+            *world.store.fail_next.borrow_mut() = Some("recorded");
+            world.tick(&format!("2026-09-21T13:0{minute}:00Z"));
+            assert!(
+                world.delivery.delivered.borrow().is_empty(),
+                "{outcome:?} {minute}"
+            );
+            assert!(world.store.parked.borrow().is_empty(), "{outcome:?}");
+        }
+        world.tick("2026-09-21T13:04:00Z");
+        world.tick("2026-09-21T13:05:00Z");
+        let failed = usize::from(outcome.is_err());
+        assert_eq!(world.delivery.failures.borrow().len(), failed);
+        assert_eq!(world.store.parked.borrow().len(), failed);
+        assert_eq!(world.delivery.delivered.borrow().len(), 1 - failed);
+        assert_eq!(fire_of(&world, "s"), None, "{outcome:?}");
+    }
 }
 
 /// WO-025, part 2: a fire a broker left claimed or running is of unknown
