@@ -56,16 +56,9 @@ fn looked(outside: u32) -> i32 {
     say(&format!("pid {}", std::process::id()));
     let status = std::fs::read_to_string("/proc/self/status").unwrap();
     for line in status.lines() {
-        if [
-            "Uid:",
-            "Gid:",
-            "Groups:",
-            "CapEff:",
-            "CapBnd:",
-            "NoNewPrivs:",
-        ]
-        .iter()
-        .any(|name| line.starts_with(name))
+        if ["Uid:", "Gid:", "Groups:", "CapEff:", "NoNewPrivs:"]
+            .iter()
+            .any(|name| line.starts_with(name))
         {
             say(&line.split_whitespace().collect::<Vec<_>>().join(" "));
         }
