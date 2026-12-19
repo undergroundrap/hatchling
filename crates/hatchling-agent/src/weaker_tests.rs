@@ -11,12 +11,15 @@
 //! Python, JavaScript and TypeScript, as whole checks: comments, spacing,
 //! quote marks and failure messages are left out. Python and the scripts
 //! are read only where the path or the text is a test's; Rust keeps tests
-//! beside the code, so every `assert!` but a `debug_assert!` counts. It doesn't follow values
-//! named elsewhere, rows of a table of cases, snapshots, a check turned
-//! into its opposite, or words with a lone quote mark in JSX. A file the run wrote itself is its own to
-//! change.
+//! beside the code, so every `assert!` but a `debug_assert!` counts. It
+//! doesn't follow values named elsewhere, rows of a table of cases,
+//! snapshots, a check turned into its opposite, or words with a lone quote
+//! mark in JSX. It weighs a check only by the exact value or error it asks
+//! for: one that asks for a part of a text weighs no more than one that asks
+//! for any. A file the run wrote itself is its own to change.
 
 use std::collections::BTreeSet;
+use std::ops::Range;
 use std::sync::{Mutex, PoisonError};
 
 /// What follows the list of what an edit took away.
@@ -202,18 +205,20 @@ struct Read {
 impl Read {
     fn of(language: Language, code: &str) -> Self {
         let mut parts = Parts(split(language, code));
-        if language == Language::Python {
-            parts.bare_asserts();
+        match language {
+            Language::Rust => parts.generics(),
+            Language::Python => parts.bare_asserts(),
+            Language::Script => {}
         }
         let mut read = Self::default();
         let mut at = 0;
-        while at < parts.0.len() {
+        while parts.0.get(at).is_some() {
             read.tests += usize::from(parts.starts_test(language, at));
             read.skips += usize::from(parts.skips(language, at));
             at = match parts.call(language, at) {
                 Some(call) => {
                     read.checks.push(parts.check(&call));
-                    call.end.max(at + 1)
+                    call.end
                 }
                 None => at + 1,
             };
@@ -269,12 +274,40 @@ impl Parts {
         self.0.get(at) == Some(&Part::Sign(sign))
     }
 
+    /// Makes brackets of the `<` and `>` around Rust's generic arguments,
+    /// as in `collect::<Result<A, B>>()`, so a comma there parts no others.
+    fn generics(&mut self) {
+        for at in 0..self.0.len() {
+            if !(self.after(at, ':') && self.sign(at, '<')) {
+                continue;
+            }
+            let mut depth = 0_usize;
+            let end = (at..self.0.len()).find(|place| {
+                // Not the one of `->`.
+                if self.sign(*place, '>') && !self.after(*place, '-') {
+                    depth = depth.saturating_sub(1);
+                } else if self.sign(*place, '<') {
+                    depth += 1;
+                }
+                depth == 0
+            });
+            for (place, sign) in [(Some(at), '['), (end, ']')] {
+                if let Some(part) = place
+                    .filter(|_| end.is_some())
+                    .and_then(|at| self.0.get_mut(at))
+                {
+                    *part = Part::Sign(sign);
+                }
+            }
+        }
+    }
+
     /// Takes off the brackets around a whole Python assertion, which only
     /// let it go on over lines: `assert (a == 1)`. Not those of
     /// `assert (a == 1, "why")`, which is a pair, and always holds.
     fn bare_asserts(&mut self) {
         let mut at = 0;
-        while at < self.0.len() {
+        while self.0.get(at).is_some() {
             let whole = self.word(at) == Some("assert") && !self.after(at, '.');
             let end = self.closes(at + 1).filter(|end| {
                 let last = matches!(self.0.get(*end), None | Some(Part::End | Part::Sign(',')));
@@ -291,10 +324,14 @@ impl Parts {
         }
     }
 
+    /// The part before `at`.
+    fn before(&self, at: usize) -> Option<&Part> {
+        self.0.get(at.checked_sub(1)?)
+    }
+
     /// Whether the part before `at` is `sign`.
     fn after(&self, at: usize, sign: char) -> bool {
-        at.checked_sub(1)
-            .is_some_and(|before| self.sign(before, sign))
+        self.before(at) == Some(&Part::Sign(sign))
     }
 
     /// The word that `at` is a field or method of: `t` for `skip` in
@@ -330,24 +367,23 @@ impl Parts {
     }
 
     /// The last word of a Rust attribute that starts at `at`, before its
-    /// own arguments, and where that word is: `test` for
-    /// `#[tokio::test(flavor = "x")]`.
-    fn attribute(&self, at: usize) -> Option<(&str, usize)> {
+    /// own arguments: `test` for `#[tokio::test(flavor = "x")]`.
+    fn attribute(&self, at: usize) -> Option<&str> {
         if !(self.sign(at, '#') && self.sign(at + 1, '[')) {
             return None;
         }
         let mut last = at + 2;
-        while self.sign(last + 1, ':') && self.sign(last + 2, ':') {
+        while self.sign(last + 1, ':') {
             last += 3;
         }
-        Some((self.word(last)?, last))
+        self.word(last)
     }
 
     fn starts_test(&self, language: Language, at: usize) -> bool {
         match language {
             Language::Rust => self
                 .attribute(at)
-                .is_some_and(|(name, _)| matches!(name, "test" | "rstest" | "test_case")),
+                .is_some_and(|name| matches!(name, "test" | "rstest" | "test_case")),
             Language::Python => {
                 let name = self.word(at + 1);
                 self.word(at) == Some("def") && name.is_some_and(|name| name.starts_with("test"))
@@ -370,9 +406,8 @@ impl Parts {
 
     fn skips(&self, language: Language, at: usize) -> bool {
         match language {
-            Language::Rust => self.attribute(at).is_some_and(|(name, last)| {
-                let end = self.closes(last + 1).unwrap_or_default();
-                let mut inside = last + 1..end;
+            Language::Rust => self.attribute(at).is_some_and(|name| {
+                let mut inside = at..self.closes(at + 1).unwrap_or_default();
                 name == "ignore"
                     || (name == "cfg_attr" && inside.any(|at| self.word(at) == Some("ignore")))
             }),
@@ -397,7 +432,9 @@ impl Parts {
                 Some("skip" | "todo" | "fails" | "skipIf" | "runIf" | "only") => {
                     let owner = self.owner(at);
                     matches!(owner, Some("it" | "test" | "describe" | "t" | "this"))
-                        || (self.sign(at + 1, ':') && self.says_yes(at))
+                        || (matches!(self.word(at), Some("skip" | "only"))
+                            && self.sign(at + 1, ':')
+                            && self.says_yes(at))
                 }
                 _ => false,
             },
@@ -437,10 +474,12 @@ impl Parts {
                 if !(method && (name.starts_with("assert") || name == "raises")) {
                     return None;
                 }
-                // A mock's `assert_called_with` takes no message, and what
-                // is raised isn't one.
+                // A mock's `assert_called_with` takes no message, and what is
+                // raised isn't one. `assertAlmostEqual` takes its places first.
                 if name.contains('_') || name.contains("aises") {
                     call.kept = usize::MAX;
+                } else if name.contains("Almost") {
+                    call.kept = 3;
                 } else if name.contains("True") || name.contains("False") || name.ends_with("None")
                 {
                     call.kept = 1;
@@ -462,6 +501,8 @@ impl Parts {
                     .is_none_or(|kind| kind == "ok" || kind == "exists" || kind.starts_with("is"))
                 {
                     call.kept = 1;
+                } else if matches!(kind, Some("closeTo" | "approximately")) {
+                    call.kept = 3;
                 }
             }
         }
@@ -502,28 +543,49 @@ impl Parts {
         place
     }
 
-    /// Reads one check: what it says, up to its failure message, and how
+    /// A check's failure message, from the comma before it: what comes after
+    /// the arguments that count, or the one given as `msg`. A mock's own
+    /// `msg` is a value like any other.
+    fn message(&self, call: &Call) -> Range<usize> {
+        let closed = self.closes(call.open).unwrap_or(call.end);
+        // The bracket around the arguments isn't the message's, where the
+        // edit has it.
+        let bracket = call.open != call.at && self.closing(closed - 1);
+        let end = closed - usize::from(bracket);
+        let mock = self.word(call.at).is_some_and(|name| name.contains('_'));
+        let (mut arguments, mut from) = (1, call.open);
+        while let Some(comma) = self.comma(from, end) {
+            let given = self.named(comma + 1);
+            let after = given.is_none() && arguments == call.kept;
+            let named = given == Some("msg") && !mock;
+            if after || named {
+                return comma..end;
+            }
+            arguments += 1;
+            from = comma;
+        }
+        end..end
+    }
+
+    /// Reads one check: what it says, but for its failure message, and how
     /// much it pins down.
     fn check(&self, call: &Call) -> Check {
         let mut check = Check::default();
         // How deep its own arguments are.
         let own = usize::from(call.open != call.at);
         let closed = self.closes(call.open).unwrap_or(call.end);
-        let (mut depth, mut arguments, mut place) = (0_usize, 1, call.at);
+        let message = self.message(call);
+        let (mut depth, mut place) = (0_usize, call.at);
         while let Some(part) = self.0.get(place).filter(|_| place < call.end) {
+            if message.contains(&place) {
+                place = message.end;
+                continue;
+            }
             match part {
                 Part::Sign(',') if self.closing(place + 1) => {
                     // One at the end comes and goes with the layout.
                     place += 1;
                     continue;
-                }
-                Part::Sign(',') if depth == own && place < closed && !self.named(place + 1) => {
-                    if arguments == call.kept {
-                        depth = 0;
-                        place = if own == 0 { call.end } else { closed };
-                        continue;
-                    }
-                    arguments += 1;
                 }
                 Part::Sign('(' | '[' | '{') => depth += 1,
                 Part::Sign(')' | ']' | '}') => depth = depth.saturating_sub(1),
@@ -544,7 +606,7 @@ impl Parts {
                     check.expected.push(text.clone());
                 }
                 // A macro's `!` says nothing of what's expected.
-                Part::Sign('!') if place > 0 && self.word(place - 1).is_some() => {}
+                Part::Sign('!') if matches!(self.before(place), Some(Part::Word(_))) => {}
                 Part::Sign('-' | '!') => check.expected.push(String::from("-")),
                 Part::Word(_) | Part::Sign(_) | Part::End => {}
             }
@@ -552,8 +614,8 @@ impl Parts {
             let expects = if call.chained {
                 place >= closed && depth == 1 && self.sign(place, '(')
             } else {
-                let raises = place == call.open && self.word(call.at).is_some_and(raises);
-                raises || (depth == own && (self.sign(place, ',') || self.equals(place)))
+                self.word(call.at).is_some_and(raises)
+                    || (depth == own && (self.sign(place, ',') || self.equals(place)))
             };
             if expects && (call.chained || check.about.is_none()) {
                 check.about = Some(check.text.clone());
@@ -561,16 +623,15 @@ impl Parts {
             }
             place += 1;
         }
-        check.strength = self.strength(call, own);
+        check.strength = self.strength(call, own, &message);
         check
     }
 
-    /// Whether the argument at `at` is given by name, and isn't the
-    /// failure message.
-    fn named(&self, at: usize) -> bool {
-        self.word(at).is_some_and(|name| name != "msg")
-            && self.sign(at + 1, '=')
-            && !self.sign(at + 2, '=')
+    /// The name the argument at `at` is given by, if it is: `rel` for
+    /// `rel = 0.1`.
+    fn named(&self, at: usize) -> Option<&str> {
+        self.word(at)
+            .filter(|_| self.sign(at + 1, '=') && !self.sign(at + 2, '='))
     }
 
     /// Whether `==` ends at `at`, and neither side of it is true, false or
@@ -589,16 +650,17 @@ impl Parts {
     }
 
     /// Whether the `matches!` whose `!` is at `at` takes one value: no `_`,
-    /// `..`, `|` or condition in its pattern.
+    /// `..`, `|` or condition in its pattern, its second argument.
     fn one_pattern(&self, at: usize) -> bool {
         let Some(end) = self.closes(at + 1).filter(|_| self.sign(at, '!')) else {
             return false;
         };
         self.comma(at + 1, end).is_some_and(|start| {
+            let end = self.comma(start, end).unwrap_or(end);
             !(start..end).any(|at| {
                 matches!(self.word(at), Some("_" | "if"))
                     || self.sign(at, '|')
-                    || (self.sign(at, '.') && self.sign(at + 1, '.'))
+                    || self.sign(at, '.')
             })
         })
     }
@@ -618,20 +680,31 @@ impl Parts {
 
     /// How much a check pins down: 1 for one exact value, and for what is
     /// raised 1 for its kind and 1 for its words.
-    fn strength(&self, call: &Call, own: usize) -> usize {
+    fn strength(&self, call: &Call, own: usize, message: &Range<usize>) -> usize {
         let (mut depth, mut raised) = (0_usize, 0_usize);
         let (mut exact, mut vague, mut sized, mut zero) = (false, false, false, false);
         // `assert not a == b`, and `expect(a).not.toBe(b)` below.
         let mut not = self.word(call.at + 1) == Some("not");
         let called = (call.at..call.end).any(|at| self.word(at).is_some_and(is_called));
+        // Whether it compares with one value, and whether something else will
+        // do too, as in `a == 1 || b`.
+        let (mut equal, mut either) = (false, false);
         for at in call.at..call.end {
-            // One inside a closure or a `!(…)` pins nothing down.
-            exact |= depth == own && self.equals(at);
+            if message.contains(&at) {
+                continue;
+            }
+            if depth == own {
+                // One inside a closure or a `!(…)` pins nothing down.
+                equal |= self.equals(at);
+                either |= self.word(at) == Some("or");
+                either |= self.sign(at, '|') && self.after(at, '|');
+            }
             match self.0.get(at) {
                 Some(Part::Sign('(' | '[' | '{')) => depth += 1,
                 Some(Part::Sign(')' | ']' | '}')) => depth = depth.saturating_sub(1),
                 Some(Part::Word(word)) if depth == 0 && own == 1 => {
                     exact |= is_exact(word);
+                    exact |= word == "assert_matches" && self.one_pattern(at + 1);
                     not |= word == "not" || word == "assertFalse";
                     sized |= matches!(word.as_str(), "toHaveLength" | "toHaveBeenCalledTimes");
                     if raises(word) {
@@ -641,8 +714,12 @@ impl Parts {
                 }
                 Some(Part::Word(word)) => match word.as_str() {
                     "len" | "length" => sized = true,
+                    "is" if depth == own => {
+                        let other = self.word(at + 1) == Some("not") || self.plain_value(at + 1);
+                        equal |= !other;
+                    }
                     "matches" if self.after(at, '(') => {
-                        exact |= depth == own && self.one_pattern(at + 1);
+                        equal |= depth == own && self.one_pattern(at + 1);
                     }
                     "match" if raised > 0 => raised += 1,
                     "Exception" | "BaseException" => raised = raised.saturating_sub(1),
@@ -652,7 +729,7 @@ impl Parts {
                     let starts = self.after(at, '(') || self.after(at, ',');
                     let ends = at + 1 >= call.end || self.sign(at + 1, ',') || self.closing(at + 1);
                     vague |= starts && ends && !called && self.plain_value(at);
-                    let against = at > 0 && self.equals(at - 1);
+                    let against = at.checked_sub(1).is_some_and(|sign| self.equals(sign));
                     zero |= (starts || against) && ends && text == "0";
                     // `is_empty()` says as much of a text.
                     let pair = self.word(call.at).is_some_and(|name| name.ends_with("_eq"));
@@ -661,6 +738,7 @@ impl Parts {
                 Some(Part::Value(_) | Part::Sign(_) | Part::End) | None => {}
             }
         }
+        exact |= equal && !either;
         // `len() == 0` is no more than `is_empty()`.
         raised + usize::from(exact && !(not || vague || (sized && zero)))
     }
@@ -736,6 +814,9 @@ fn split(language: Language, code: &str) -> Vec<Part> {
             } else {
                 Part::Word(word)
             });
+        } else if rest.starts_with("\\\n") {
+            // Python's line goes on.
+            length = 2;
         } else if first == '\n' && language == Language::Python {
             parts.push(Part::End);
         } else if !first.is_whitespace() {
@@ -759,7 +840,13 @@ fn one_quote(language: Language, value: &str) -> String {
     if value.starts_with('`') && value.contains("${") {
         return value.to_owned();
     }
-    let inside = value.trim_matches(['"', '\'', '`']);
+    let mark = if value.starts_with("\"\"\"") || value.starts_with("'''") {
+        3
+    } else {
+        1
+    };
+    let (mark, inside) = value.split_at_checked(mark).unwrap_or_default();
+    let inside = inside.strip_suffix(mark).unwrap_or(inside);
     format!("\"{}\"", inside.replace("\\'", "'").replace("\\\"", "\""))
 }
 
@@ -915,6 +1002,122 @@ mod tests {
         }
     }
 
+    /// The parts of `code`, with each value in `<…>`.
+    fn shown(parts: &Parts) -> String {
+        let shown = parts.0.iter().map(|part| match part {
+            Part::Word(word) => word.clone(),
+            Part::Value(value) => format!("<{value}>"),
+            Part::Sign(sign) => sign.to_string(),
+            Part::End => String::from("END"),
+        });
+        shown.collect::<Vec<_>>().join(" ")
+    }
+
+    /// Asserts how each piece of code is split.
+    fn splits(language: Language, pieces: &[(&str, &str)]) {
+        for (code, parts) in pieces {
+            assert_eq!(shown(&Parts(split(language, code))), *parts, "{code}");
+        }
+    }
+
+    #[test]
+    fn code_is_split_where_its_parts_end() {
+        splits(
+            Language::Rust,
+            &[
+                ("a/* b */c // d\ne", "a c e"),
+                ("1.5+2.max(3)", "<1.5> + <2> . max ( <3> )"),
+                ("3..4", "<3> . . <4>"),
+                ("1.2.3", "<1.2> . <3>"),
+                ("0x1f_ff.a", "<0x1fff> . a"),
+                ("'x'y", "<'x'> y"),
+                ("'é'y", "<'é'> y"),
+                ("'\\''y", "<'\\''> y"),
+                ("'\\\\'y", "<'\\\\'> y"),
+                ("&'a b", "& ' a b"),
+                ("\"a\nb\" c", "<\"a\nb\"> c"),
+                ("\"a\\\"b\" c", "<\"a\\\"b\"> c"),
+                ("r#\"a\"b\"# c", "<r#\"a\"b\"#> c"),
+                ("\"a\nb", "<\"a\nb>"),
+            ],
+        );
+        splits(
+            Language::Python,
+            &[
+                ("a # b\nc", "a END c"),
+                ("\"\"\"a \"b\"\n\"\"\" c", "<\"a \"b\"\n\"> c"),
+                ("'a' b", "<\"a\"> b"),
+                // Ended by its line: no text goes over one.
+                ("'a\nb' c", "' a END b ' c"),
+                ("a \\\n b", "a b"),
+                ("'\"a\"'", "<\"\"a\"\">"),
+                ("''''a'''", "<\"'a\">"),
+                ("''", "<\"\">"),
+            ],
+        );
+        splits(
+            Language::Script,
+            &[
+                ("`a\nb` c", "<\"a\nb\"> c"),
+                ("'a\nb' c", "' a b ' c"),
+                ("`a\nb", "<\"a\nb\">"),
+            ],
+        );
+    }
+
+    /// A script's search pattern ends at its own `/` and flags, and a `/`
+    /// that divides starts none.
+    #[test]
+    fn a_search_pattern_is_one_part() {
+        splits(
+            Language::Script,
+            &[
+                ("(/a/gi.b", "( </a/gi> . b"),
+                ("return /a/ b", "return </a/> b"),
+                ("a /b/ c", "a / b / c"),
+                ("(a) /b/ c", "( a ) / b / c"),
+                ("(/[/]/g)", "( </[/]/g> )"),
+                ("(/[a]b/)", "( </[a]b/> )"),
+                ("(/a\\/b/)", "( </a\\/b/> )"),
+                ("(/a\n/b", "( / a / b"),
+                ("(a", "( a"),
+            ],
+        );
+        splits(Language::Rust, &[("(/b/ c", "( / b / c")]);
+    }
+
+    #[test]
+    fn generic_arguments_are_in_brackets() {
+        for (code, shows) in [
+            ("a::<B>()", "a : : [ B ] ( )"),
+            ("a::<B<C>, _>(d)", "a : : [ B < C > , _ ] ( d )"),
+            ("a::<fn(B) -> C, D>()", "a : : [ fn ( B ) - > C , D ] ( )"),
+            ("a < b, c > d", "a < b , c > d"),
+            ("a::<B", "a : : < B"),
+        ] {
+            let mut read = Parts(split(Language::Rust, code));
+            read.generics();
+            assert_eq!(shown(&read), shows, "{code}");
+        }
+    }
+
+    #[test]
+    fn brackets_around_a_whole_assertion_are_taken_off() {
+        for (code, bare) in [
+            ("assert (a == 1)", "assert a = = <1>"),
+            ("assert (\n  a\n)\nb", "assert a END b"),
+            ("assert (a), b", "assert a , b"),
+            ("assert (a) == 1", "assert ( a ) = = <1>"),
+            ("assert (a, b)", "assert ( a , b )"),
+            ("c.assert (a)", "c . assert ( a )"),
+            ("assert (a", "assert ( a"),
+        ] {
+            let mut read = Parts(split(Language::Python, code));
+            read.bare_asserts();
+            assert_eq!(shown(&read), bare, "{code}");
+        }
+    }
+
     #[test]
     fn a_check_or_test_taken_out_is_said() {
         each(
@@ -925,6 +1128,7 @@ mod tests {
                 ("prop_assert!(a);", ""),
                 // One that is only commented out is gone too.
                 ("assert!(a);", "// assert!(a);"),
+                ("f(a[b]); assert!(a);", "f(a[b]);"),
                 ("assert!(a);", "/* assert!(a); */"),
                 // Words in a text are no check.
                 ("assert!(a);", "let a = \"assert!(a)\";"),
@@ -1033,6 +1237,7 @@ mod tests {
                 ("a", "const fit = b()"),
                 ("a", "fit(b, c)"),
                 ("a", "b = { todo: 'c' }"),
+                ("a", "b = { todo: true }"),
                 ("a", "b = { skip: c }"),
                 ("a", "d.skip(3)"),
             ],
@@ -1072,6 +1277,8 @@ mod tests {
                 ),
                 ("assert!(matches!(a, B));", "assert!(matches!(a, B | C));"),
                 ("assert_eq!(a, 0);", "assert!(a < 9);"),
+                ("assert_eq!(a, 33);", "assert!(a == 33 || a == 34);"),
+                ("assert_matches!(a, B);", "assert_matches!(a, B | C);"),
                 ("assert_eq!(a(true), 1);", "assert!(a(true));"),
                 ("prop_assert_eq!(a, 1);", "prop_assert!(a > 0);"),
             ],
@@ -1084,6 +1291,8 @@ mod tests {
                 ("self.assertEqual(a, 3)", "self.assertGreaterEqual(a, 3)"),
                 ("assert a == 3", "assert a"),
                 ("assert a == 3", "assert a != 3"),
+                ("assert a == 3", "assert a == 3 or b"),
+                ("assert a is B", "assert a is not B"),
                 ("assert (\n    a(1) == 3\n)", "assert a(1)"),
                 ("assert a == 3, 'one'", "assert (a == 3, 'one')"),
                 ("assert (\n    a(1) == 3\n)", "assert (a(1) > 0)"),
@@ -1140,6 +1349,14 @@ mod tests {
                 ("assert_eq!(a, b);", "assert_eq!(a, !b);"),
                 // An edit of part of a check.
                 ("assert_eq!(a, [1,", "assert_eq!(a, [2,"),
+                (
+                    "assert_near_eq!(a, b, by = 1);",
+                    "assert_near_eq!(a, b, by = 5);",
+                ),
+                (
+                    "assert_eq!(a::<B<_, _>>(), 1);",
+                    "assert_eq!(a::<B<_, _>>(), 2);",
+                ),
                 // One kept as it was is no stand-in for one that changed.
                 (
                     "assert_eq!(a, 1); assert_eq!(a, 2);",
@@ -1154,6 +1371,18 @@ mod tests {
                 ("self.assertTrue(f(True))", "self.assertTrue(f(False))"),
                 ("assert f(1) == 216, 'x'", "assert f(1) == 108, 'x'"),
                 ("pytest.raises(ValueError)", "pytest.raises(KeyError)"),
+                ("a.assert_any_call(1, 2, 3)", "a.assert_any_call(1, 2, 4)"),
+                ("self.assertRaises(A, f, 3)", "self.assertRaises(A, f, 4)"),
+                (
+                    "a.assert_called_with(msg='b')",
+                    "a.assert_called_with(msg='c')",
+                ),
+                ("assert a == \\\n 'b'", "assert a == \\\n 'c'"),
+                ("assert a == '\"b\"'", "assert a == 'b'"),
+                (
+                    "self.assertAlmostEqual(a, b, 7)",
+                    "self.assertAlmostEqual(a, b, 1)",
+                ),
                 ("self.assertRaises(A, f)", "self.assertRaises((A, B), f)"),
                 (
                     "a.assertAlmostEqual(b, c, places=7)",
@@ -1185,8 +1414,15 @@ mod tests {
                     "expect(h).toHaveBeenCalledWith('a', true)",
                 ),
                 ("expect(h).toEqual([1, a, 2])", "expect(h).toEqual([1, a])"),
+                ("expect(h).toEqual({ B: 1 })", "expect(h).toEqual({ C: 1 })"),
                 ("expect(h).toMatch(/a[/]b/i)", "expect(h).toMatch(/a/)"),
                 ("assert.equal(h, null)", "assert.equal(h, undefined)"),
+                ("assert.closeTo(h, 1, 2)", "assert.closeTo(h, 1, 5)"),
+                ("expect(h).toBe(1)", "expect(h, 'i').toBe(2)"),
+                (
+                    "expect(h, 'i').toBeLessThan(2)",
+                    "expect(h, 'j').toBeLessThan((k, 9))",
+                ),
             ],
         );
     }
@@ -1227,6 +1463,14 @@ mod tests {
                 ("assert!(a == 1);", "assert_eq!(a, 1);"),
                 ("assert_eq!(a, \"\");", "assert!(a.is_empty());"),
                 ("assert_eq!(a, B::C);", "assert!(matches!(a, B::C));"),
+                ("assert!(matches!(a, B::C));", "assert_matches!(a, B::C);"),
+                ("assert!(a == b(c || d));", "assert_eq!(a, e);"),
+                ("assert!(a == b | c);", "assert_eq!(a, e);"),
+                ("assert_eq!(a, b | c);", "assert!(a == b | c);"),
+                (
+                    "assert_matches!(a, B::C);",
+                    "assert_matches!(a, B::C, \"{}\", d.e);",
+                ),
                 (
                     "assert!(if matches!(a, B) { b } else { c });",
                     "assert!(if d { b } else { c });",
@@ -1251,14 +1495,6 @@ mod tests {
                     "assert!(matches!(c(|d| d[1..]), B), \"{}\", e[1..]);",
                 ),
                 ("#[test]\nfn a()", "#[rstest]\nfn a()"),
-                // Words that only look like a check or a test.
-                ("debug_assert!(a < b);", ""),
-                ("a.expect(\"one\");", "a.unwrap();"),
-                ("#[cfg(test)]\nmod a {", "mod a {"),
-                (
-                    "fn a<'a>(b: &'a str) { assert!(b == \"x\"); }",
-                    "fn a(b: &str) { assert!(b == \"x\"); }",
-                ),
             ],
         );
         each(
@@ -1270,9 +1506,19 @@ mod tests {
                     "self.assertEqual(\n    a, 1, msg='two')",
                 ),
                 ("self.assertTrue(a, 'one')", "self.assertTrue(a, 'two')"),
+                ("self.assertTrue(a, b == 1)", "self.assertTrue(a, b == 2)"),
+                ("self.assertFalse(a, 'one')", "self.assertFalse(a, 'two')"),
+                ("self.assertIsNone(a, 'one')", "self.assertIsNone(a, 'two')"),
+                ("def a():\n    b.c(1)", ""),
                 ("assert a(1,\n  2), 'one'", "assert a(1, 2), 'two'"),
                 ("assert a == 'it\\'s'", "assert a == \"it's\""),
                 ("assert a == None", "assert a is None"),
+                ("assert a == B.C", "assert a is B.C"),
+                ("assert a is True", "assert a"),
+                ("self.assertEqual(a, 'b')", "self.assertEqual(a or '', 'b')"),
+                ("assert any(b is C for b in a)", "assert C in a"),
+                ("assert a == (b or c)", "assert a == d"),
+                ("assert a == \\\n 'b'", "assert a == 'b'"),
                 ("assert a == True", "assert a"),
                 ("assert a(1) == 3", "assert (\n    a(1)\n    == 3\n)"),
                 ("assert a == 3, 'one'", "assert (\n    a == 3\n), 'two'"),
@@ -1287,6 +1533,80 @@ mod tests {
     }
 
     #[test]
+    fn what_a_failure_message_says_is_not_weighed() {
+        each(
+            "rs",
+            "",
+            &[
+                ("assert!(a == 3);", "assert!(a == 3, \"{}\", b || c);"),
+                ("assert!(b);", "assert!(b, \"{}\", a == 3);"),
+                (
+                    "assert_eq!(a, 1); assert_eq!(a, 2);",
+                    "assert_eq!(a, 1, \"b\"); assert_eq!(a, 2, \"b\");",
+                ),
+                ("assert_eq!(a, 0);", "assert_eq!(a, 0, \"{}\", b.len());"),
+                ("assert_eq!(a, 3);", "assert_eq!(a, 3, \"{} {}\", b, true);"),
+            ],
+        );
+        each(
+            "py",
+            "",
+            &[
+                ("assert a == 0", "assert a == 0, b or c"),
+                ("assert a == 0", "assert a == 0, len(b)"),
+                (
+                    "assert a == 1\nassert a == 2",
+                    "assert a == 1, b(c)\nassert a == 2, b(c)",
+                ),
+                (
+                    "self.assertRaises(A, msg='one')",
+                    "self.assertRaises(A, msg='two')",
+                ),
+                ("assert a is B", "assert a is B, b or c"),
+                ("assert b", "assert b, a is C"),
+                ("assert b, a is C", "assert b"),
+                (
+                    "self.assertAlmostEqual(a, b, msg='one')",
+                    "self.assertAlmostEqual(a, b, msg='two')",
+                ),
+            ],
+        );
+    }
+
+    #[test]
+    fn what_only_looks_like_less_says_nothing() {
+        each(
+            "rs",
+            "",
+            &[
+                ("debug_assert!(a < b);", ""),
+                ("let a = vec![1];", ""),
+                ("a[test];", ""),
+                ("#[a(test)]", ""),
+                ("#[test]", "#[test]\n#[cfg_attr(a, b)]"),
+                // A comma at the end, of two that are alike but for a value.
+                (
+                    "assert_eq!(a, 1); assert_eq!(a, 2);",
+                    "assert_eq!(\n    a,\n    1,\n);\nassert_eq!(\n    a,\n    2,\n);",
+                ),
+                // One at the end of what each expects.
+                (
+                    "assert_eq!(a, b(1)); assert_eq!(a, b(2));",
+                    "assert_eq!(a, b(\n    1,\n)); assert_eq!(a, b(\n    2,\n));",
+                ),
+                ("assert_eq!(match a { _ => b }, 1);", "assert_eq!(c, 1);"),
+                ("assert_eq!(true, a.ok());", "assert!(a.ok());"),
+                ("a.expect(\"one\");", "a.unwrap();"),
+                ("#[cfg(test)]\nmod a {", "mod a {"),
+                (
+                    "fn a<'a>(b: &'a str) { assert!(b == \"x\"); }",
+                    "fn a(b: &str) { assert!(b == \"x\"); }",
+                ),
+            ],
+        );
+    }
+
+    #[test]
     fn a_script_that_checks_as_much_as_before_says_nothing() {
         each(
             "js",
@@ -1296,6 +1616,10 @@ mod tests {
                 ("assert.ok(a, 'one')", "assert.ok(a, 'two')"),
                 ("assert.isTrue(a, 'one')", "assert.isTrue(a, 'two')"),
                 ("expect(a).toBe(1)", "expect(a)\n  .toBe(1)"),
+                ("expect(a).toBe(1)\nB()", "expect(a).toBe(1)\nC()"),
+                ("assert(a === true)", "assert(a)"),
+                ("expect(a).toBe('b')", "expect(a || '').toBe('b')"),
+                ("expect(a).toBe(1)", "expect(a, 'b').toBe(1)"),
                 ("expect(a).toBe('b')", "expect(a).toBe(\"b\")"),
                 ("expect(a).toBe(null)", "expect(a).toBeNull()"),
                 ("expect(a.length).toBe(3)", "expect(a).toHaveLength(3)"),
