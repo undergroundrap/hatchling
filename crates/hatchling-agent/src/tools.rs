@@ -2321,6 +2321,9 @@ fn room_output(result: RoomResult) -> ToolOutput {
             told.insert(String::from("ran_ms"), json!(ran_ms));
             told.insert(String::from("stdout"), json!(stream_text(&stdout)));
             told.insert(String::from("stderr"), json!(stream_text(&stderr)));
+            if let Some(note) = crate::no_tests::note(&stdout, &stderr) {
+                told.insert(String::from("note"), json!(note));
+            }
             ToolOutput::Ok(Value::Object(told))
         }
         RoomResult::Running { job, ran_ms } => ToolOutput::Ok(json!({
@@ -6168,6 +6171,38 @@ mod tests {
             quoted_note(2),
             "It printed nothing. command[2] is wrapped in quote marks, and no shell reads the list to take them off, so the program got them as part of that argument. Give it without them, as [\"python3\", \"-c\", \"print(6 * 7)\"]."
         );
+    }
+
+    /// A test command that ran no test says so beside its result (#1302),
+    /// when it ends at once and when it's asked after; one that ran a test
+    /// carries no note.
+    #[test]
+    fn a_test_command_that_ran_no_tests_says_so() {
+        let none = "Ran 0 tests in 0.000s\n\nOK\n";
+        let (agent, serve) = room_broker(vec![
+            room_ended(0, "", none),
+            room_ended(0, "", none),
+            room_ended(0, "", "Ran 1 test in 0.000s\n\nOK\n"),
+        ]);
+        let note_of = |output: ToolOutput| {
+            let ToolOutput::Ok(told) = output else {
+                unreachable!("a program that ended is told as it ended")
+            };
+            assert_eq!(told.get("exit_code"), Some(&json!(0)));
+            told.get("note").cloned()
+        };
+        let run = RunTool::new(&agent, &UNTRACKED);
+        let tests = json!({ "command": ["python3", "-m", "unittest"] });
+        let said = Some(json!(crate::no_tests::NONE_RAN));
+        assert_eq!(note_of(run.execute(tests.clone()).unwrap()), said);
+        let check = RunCheckTool::new(&agent, &UNTRACKED);
+        assert_eq!(
+            note_of(check.execute(json!({ "job": "j-1" })).unwrap()),
+            said
+        );
+        assert_eq!(note_of(run.execute(tests).unwrap()), None);
+        drop(agent);
+        assert_eq!(serve.join().unwrap().len(), 3);
     }
 
     /// Each tool asks the broker for what the model gave it, and gives
