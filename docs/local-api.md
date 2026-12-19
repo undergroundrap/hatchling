@@ -33,7 +33,7 @@ The README's quickstart sets these, along with the broker's own required variabl
 ## Connecting
 
 - **The socket** is a Unix socket at `HATCHLING_API_SOCKET`. Only its owner (by kernel peer credentials) is admitted.
-- **The caller's grants** are `HATCHLING_API_GRANTS`, as grant labels (below). Each must be one the broker's owner holds; unset means none.
+- **The caller's grants** are `HATCHLING_API_GRANTS`, as grant labels (below). Each must be one the broker's owner holds; unset means none. Most actions need every grant the owner holds, sending a message among them. The agent has them too, in the runs your chat messages start. `hatchling-broker doctor` names any that were left out (#1295): run it where the broker's settings are exported, or with `sudo` for the installed service.
 - **Framing:** every frame is a 4-byte big-endian length, then that many bytes of UTF-8 JSON, at most 64 KiB. An answer too long for one is `refused` as `too_big` instead (v37, #863), and the connection goes on: what was asked may have been done.
 - **Handshake:** send `hello` first. The broker answers `welcome` with its versions, or `incompatible` with a sentence saying which side to update.
 - **After the handshake:**

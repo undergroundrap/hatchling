@@ -208,6 +208,8 @@ pub fn doctor_main(args: &[String]) -> ExitCode {
         ),
         ("memory", check_memory(crate::model_window::memory())),
     ];
+    let app = app_grants_said(&lookup).map(|found| ("the app", found));
+    let checks: Vec<_> = checks.into_iter().chain(app).collect();
     report(&label, &checks)
 }
 
@@ -915,6 +917,56 @@ fn output_gate_said(lookup: &dyn Fn(&str) -> Option<String>) -> Finding {
             fix: String::from("Unset HATCHLING_REDACTION_BUILTINS to check for both"),
         }
     }
+}
+
+/// What doctor says of the owner's grants the app hasn't been given
+/// (#1295), or `None` where no app is set up. The app acts as the owner
+/// only with every grant the owner holds, so one left out takes nearly all
+/// of it away. That can be meant, so it's no problem.
+fn app_grants_said(lookup: &dyn Fn(&str) -> Option<String>) -> Option<Finding> {
+    let Ok(config) = Config::parse(lookup) else {
+        let any = [env::HATCHLING_API_SOCKET, env::HATCHLING_UI_SOCKET]
+            .iter()
+            .any(|socket| is_set(lookup(socket.name)));
+        return any
+            .then(|| Finding::Unchecked(String::from("the settings don't parse (see settings)")));
+    };
+    // As the broker reads them as it starts: one it refuses stops it, with
+    // an app or without.
+    let app = crate::api_auth::ApiConfig::parse(&config, lookup)
+        .and_then(|app| app.check_sockets().map(|()| app));
+    let given = match app {
+        Ok(app) if app.socket.is_none() => return None,
+        Ok(app) => app.grants,
+        Err(error) => {
+            return Some(Finding::problem(
+                format!("Hatchling won't start: {error}"),
+                "Correct it: `hatchling-broker --help` describes every setting.",
+            ));
+        }
+    };
+    let held = crate::schedule_ops::held_grants(&config);
+    let left: Vec<String> = held
+        .difference(&given)
+        .map(hatchling_core::subagent::grant_label)
+        .collect();
+    if left.is_empty() {
+        return Some(Finding::Fine(String::from(
+            "it's given every grant you hold, so it can act as you",
+        )));
+    }
+    let left = left.join(",");
+    let can = if given.is_empty() {
+        "It's given none at all, so it refuses everything you do in it"
+    } else {
+        "It acts as you only with all of them, so it won't send a message, decide a request, or open your memory, goals or settings"
+    };
+    Some(Finding::Note {
+        what: format!("it isn't given these grants you hold: {left}. {can}"),
+        fix: String::from(
+            "To let it, add them to HATCHLING_API_GRANTS, with a comma between, and restart Hatchling. The agent has them too in the runs your messages start",
+        ),
+    })
 }
 
 /// What doctor says of the owner's decisions: kept where the scheduler is
@@ -2474,6 +2526,97 @@ mod tests {
             words.contains("couldn't be looked up: cannot read /etc/passwd"),
             "{words}"
         );
+    }
+
+    /// What doctor says of the app, with `extra` set beside what a broker
+    /// needs and three grants the owner holds.
+    fn app_said(extra: &[(&str, &str)]) -> Option<(&'static str, String)> {
+        let all: BTreeMap<&str, &str> = [
+            (
+                "HATCHLING_BROKER_SOCKET",
+                "/run/hatchling-doctor-app/broker.sock",
+            ),
+            ("HATCHLING_AGENT_UID", "2001"),
+            ("HATCHLING_VAULT_DIR", "/tmp/hatchling-doctor-app/vault"),
+            ("HATCHLING_SCHEDULER_DIR", "/tmp/hatchling-doctor-app/s"),
+            ("HATCHLING_GOALS_DIR", "/tmp/hatchling-doctor-app/goals"),
+            ("HATCHLING_GOALS_GRANTS", "query-goals,goal-create"),
+        ]
+        .into_iter()
+        .chain(extra.iter().copied())
+        .collect();
+        let found = app_grants_said(&|key: &str| all.get(key).map(|value| (*value).to_owned()));
+        found.map(|found| said(&found))
+    }
+
+    /// A grant of the owner's that the app hasn't got is named, with the
+    /// label to add and what the app can't do; it's a note, since it may
+    /// be meant (#1295).
+    #[test]
+    fn grants_the_app_is_not_given_are_said() {
+        let api = ("HATCHLING_API_SOCKET", "/run/hatchling-api.sock");
+        let given = |grants| app_said(&[api, ("HATCHLING_API_GRANTS", grants)]).unwrap();
+        let all = "channel-send:local,goals:query-goals,goals:goal-create";
+        assert_eq!(given(all).0, "fine");
+        let (kind, words) = given("channel-send:local,goals:query-goals");
+        assert_eq!(kind, "note");
+        assert!(
+            words.contains("you hold: goals:goal-create. It acts"),
+            "{words}"
+        );
+        assert!(words.contains("won't send a message"), "{words}");
+        assert!(
+            words.contains("add them to HATCHLING_API_GRANTS"),
+            "{words}"
+        );
+        assert!(words.contains("The agent has them too"), "{words}");
+        // Those named can be added as they're written.
+        let (kind, words) = app_said(&[api]).unwrap();
+        assert_eq!(kind, "note");
+        assert!(words.contains("refuses everything"), "{words}");
+        let named = words.split("you hold: ").nth(1).unwrap();
+        assert_eq!(given(named.split(". ").next().unwrap()).0, "fine");
+    }
+
+    /// With no app nothing is said. What the broker won't start with is, app
+    /// or not: a grant the owner doesn't hold, and a UI socket alone.
+    #[test]
+    fn an_app_that_is_not_there_or_not_right_is_told_apart() {
+        let ui = ("HATCHLING_UI_SOCKET", "/run/hatchling-ui.sock");
+        let api = ("HATCHLING_API_SOCKET", "/run/hatchling-api.sock");
+        let agent = ("HATCHLING_AGENT_UID", "no-such-user-here");
+        assert_eq!(app_said(&[]), None);
+        assert_eq!(app_said(&[agent]), None, "the settings' own row says it");
+        for socket in [ui, api] {
+            assert_eq!(app_said(&[(socket.0, " ")]), None);
+            assert_eq!(app_said(&[socket, agent]).unwrap().0, "unchecked");
+        }
+        let refused = ("HATCHLING_API_GRANTS", "goals:goal-close");
+        for set in [&[refused][..], &[api, refused]] {
+            let (kind, words) = app_said(set).unwrap();
+            assert_eq!(kind, "problem", "{set:?}");
+            assert!(words.contains("won't start"), "{words}");
+            assert!(words.contains("goals:goal-close"), "{words}");
+        }
+        let (kind, words) = app_said(&[ui]).unwrap();
+        assert_eq!(kind, "problem");
+        assert!(words.contains("set HATCHLING_API_SOCKET too"), "{words}");
+        assert_eq!(app_said(&[ui, api]).unwrap().0, "note");
+    }
+
+    /// The installer's own settings give the app every grant they give the
+    /// owner: a fresh install gets no note.
+    #[test]
+    fn a_fresh_install_gives_the_app_every_grant() {
+        let packaged = include_str!("../../../packaging/hatchling.env")
+            .replace("@OWNER_UID@", "1000")
+            .replace("hatchling-cell", "2001")
+            .replace("@MODEL_HOSTPORT@", "localhost:11434")
+            .replace("@MODEL_ENDPOINT@", "http://localhost:11434/v1")
+            .replace("@MODEL_NAME@", "m");
+        let settings = parse_settings(&packaged);
+        let found = app_grants_said(&|key: &str| settings.get(key).cloned()).unwrap();
+        assert_eq!(said(&found).0, "fine", "{found:?}");
     }
 
     /// The output gate off, or a built-in check off, is said (WO-037).

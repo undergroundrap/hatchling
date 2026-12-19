@@ -118,16 +118,9 @@ impl std::fmt::Debug for Api {
 /// own uid, or for a UI socket without an API socket; the bind errors of
 /// [`bind_owner_socket`]; or [`mint_ui_token_for`]'s.
 pub fn open_api(config: &Config, api: &ApiConfig) -> Result<Option<Api>, Error> {
+    api.check_sockets()?;
     let Some(socket) = &api.socket else {
-        return match api.ui_socket {
-            Some(_) => Err(Error::InvalidConfig {
-                key: "HATCHLING_UI_SOCKET",
-                reason: String::from(
-                    "the UI socket is served beside the API socket: set HATCHLING_API_SOCKET too",
-                ),
-            }),
-            None => Ok(None),
-        };
+        return Ok(None);
     };
     // The sockets are made for the broker's owner and given to it: its
     // uid, recorded at start, never read back from a path.
