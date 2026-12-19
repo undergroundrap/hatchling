@@ -340,6 +340,9 @@ jobs:
       - name: install.sh checks who built the release when gh can (attested, not, or unchecked)
         run: python3 -m unittest discover -s scripts -p 'test_provenance.py' -v
 
+      - name: The Room's git keeps uncommitted changes a command throws away
+        run: python3 -m unittest discover -s scripts -p 'test_room_image_git.py' -v
+
       # The evaluation harness's checkers against their right and wrong
       # stand-in scripts, offline (WO-045). The release workflow's bench
       # job runs the same scripts against a real install.
