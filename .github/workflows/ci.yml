@@ -501,7 +501,7 @@ jobs:
       - name: Doctor finds nothing wrong, then names a stopped model
         run: |
           sudo hatchling-broker doctor | tee "$RUNNER_TEMP/doctor.log"
-          grep -q "^Nothing found wrong.$" "$RUNNER_TEMP/doctor.log"
+          grep -Eq "^Nothing found wrong(, with [0-9]+ notes? to read above)?\.$" "$RUNNER_TEMP/doctor.log"
           pkill -f "stand-in-model.py 18089"
           if sudo hatchling-broker doctor > "$RUNNER_TEMP/doctor.log"; then exit 1; fi
           cat "$RUNNER_TEMP/doctor.log"
@@ -534,7 +534,7 @@ jobs:
           # provider here): it keeps that configuration, and finishes it.
           echo 'sk-or-v1-stand-in-key-for-ci' | sudo sh "$RUNNER_TEMP/release-installer/scripts/install.sh" --from "$RUNNER_TEMP/release" --unverified --hosted openrouter | tee "$RUNNER_TEMP/install-hosted.log"
           grep -q "setting up openrouter" "$RUNNER_TEMP/install-hosted.log"
-          grep -q "^Nothing found wrong.$" "$RUNNER_TEMP/install-hosted.log"
+          grep -Eq "^Nothing found wrong(, with [0-9]+ notes? to read above)?\.$" "$RUNNER_TEMP/install-hosted.log"
           if grep -q "hatchling-ui=" "$RUNNER_TEMP/install-hosted.log"; then exit 1; fi
           grep -q "^  hatchling-host url$" "$RUNNER_TEMP/install-hosted.log"
           # On a terminal, it does (#1046).
@@ -581,7 +581,7 @@ jobs:
             fi
             cat "$log"
             grep -q "setting up $preset" "$log"
-            grep -q "^Nothing found wrong.$" "$log"
+            grep -Eq "^Nothing found wrong(, with [0-9]+ notes? to read above)?\.$" "$log"
             sudo grep -qx "HATCHLING_SCHEDULER_MODEL_ENDPOINT=$endpoint" /etc/hatchling/hatchling.env
             sudo grep -qx "HATCHLING_SCHEDULER_MODEL_NAME=$model" /etc/hatchling/hatchling.env
             sudo grep -qx "HATCHLING_SCHEDULER_MODEL_API=$api" /etc/hatchling/hatchling.env
@@ -636,7 +636,7 @@ jobs:
           grep -q "setting up openai beside it" "$log"
           grep -q "setting up anthropic beside it" "$log"
           grep -q "^Set up to switch to, from your next message: openai anthropic\. " "$log"
-          grep -q "^Nothing found wrong.$" "$log"
+          grep -Eq "^Nothing found wrong(, with [0-9]+ notes? to read above)?\.$" "$log"
           sudo grep -qx 'HATCHLING_SCHEDULER_MODEL_ENDPOINT=https://openrouter.ai/api/v1' "$env"
           sudo grep -qx "HATCHLING_SCHEDULER_MODEL_SERVERS=$servers" "$env"
           if sudo grep -q '^HATCHLING_SCHEDULER_MODEL_OTHER' "$env"; then exit 1; fi
@@ -1206,7 +1206,7 @@ jobs:
       - name: Doctor finds nothing wrong once the profile allows it
         run: |
           target/debug/hatchling-broker doctor --env "$RUNNER_TEMP/doctor.env" | tee "$RUNNER_TEMP/doctor.log"
-          grep -q "^Nothing found wrong.$" "$RUNNER_TEMP/doctor.log"
+          grep -Eq "^Nothing found wrong(, with [0-9]+ notes? to read above)?\.$" "$RUNNER_TEMP/doctor.log"
           kill "$DOCTOR_PID"
 
       - name: Cells on subordinate ids

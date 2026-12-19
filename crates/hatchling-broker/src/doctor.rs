@@ -35,6 +35,7 @@ use crate::Config;
 use crate::environment as env;
 
 mod stores;
+mod wsl_seal;
 
 /// How the cell probe's staging directory is named, before its random
 /// part.
@@ -198,7 +199,7 @@ pub fn doctor_main(args: &[String]) -> ExitCode {
                 (cgroup.is_some(), RoomMissing::Cgroup),
             ])),
         ),
-        ("windows seal", wsl_seal_said(WslSeal::here())),
+        ("windows seal", wsl_seal::check()),
         (
             "keep running",
             keep_running_said(
@@ -685,67 +686,6 @@ fn room_image_said(missing: Option<RoomMissing>) -> Finding {
             fix: String::from(missing.fix()),
         },
     )
-}
-
-/// What doctor reads of a WSL distro's seal from Windows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct WslSeal {
-    /// Whether this is WSL.
-    wsl: bool,
-    /// Whether the Windows drive is mounted here (`/mnt/c`).
-    drives: bool,
-    /// Whether Windows programs can be started from here (WSL interop).
-    interop: bool,
-}
-
-impl WslSeal {
-    fn here() -> Self {
-        Self {
-            wsl: under_wsl(),
-            drives: Path::new("/mnt/c/Windows").exists(),
-            interop: std::fs::read_to_string("/proc/sys/fs/binfmt_misc/WSLInterop")
-                .is_ok_and(|said| interop_enabled(&said)),
-        }
-    }
-}
-
-/// Whether WSL's interop entry, as `binfmt_misc` says it, is on.
-fn interop_enabled(said: &str) -> bool {
-    said.lines().next() == Some("enabled")
-}
-
-/// What doctor says of a WSL distro's seal: cut off from the Windows drive
-/// and Windows programs, as Windows Setup leaves it, or not.
-fn wsl_seal_said(seal: WslSeal) -> Finding {
-    if !seal.wsl {
-        return Finding::Unchecked(String::from("not WSL"));
-    }
-    let open: Vec<&str> = [
-        (seal.drives, "it can read your Windows drive (/mnt/c)"),
-        (
-            seal.interop,
-            "it can start Windows programs (WSL interop is on)",
-        ),
-    ]
-    .into_iter()
-    .filter(|(open, _)| *open)
-    .map(|(_, what)| what)
-    .collect();
-    if open.is_empty() {
-        Finding::Fine(String::from(
-            "cut off from your Windows drives and Windows programs",
-        ))
-    } else {
-        Finding::Note {
-            what: format!(
-                "this WSL distro isn't cut off from Windows: {}. Anything that escapes a cell here reaches them",
-                open.join(", and ")
-            ),
-            fix: String::from(
-                "In /etc/wsl.conf set [automount] enabled=false and [interop] enabled=false, then `wsl --terminate <distro>`. Windows Setup does this for its own distro",
-            ),
-        }
-    }
 }
 
 /// What doctor says of Windows keeping Hatchling running (WO-054): WSL
@@ -2192,11 +2132,13 @@ fn rendered(source: &str, checks: &[(&str, Finding)]) -> (String, usize) {
     let mut text = format!("Hatchling doctor, with the settings in {source}:\n\n");
     let mut problems = 0usize;
     let mut waits = false;
+    let mut notes = 0usize;
     for (name, finding) in checks {
         let _ = match finding {
             Finding::Fine(seen) => writeln!(text, "  ok       {name:<14} {seen}"),
             Finding::Unchecked(why) => writeln!(text, "  skipped  {name:<14} {why}"),
             Finding::Note { what, fix } => {
+                notes = notes.saturating_add(1);
                 writeln!(
                     text,
                     "  note     {name:<14} {what}\n{:26}to change it: {fix}",
@@ -2217,12 +2159,19 @@ fn rendered(source: &str, checks: &[(&str, Finding)]) -> (String, usize) {
             }
         };
     }
+    // A protection that's off is a note. The last line is all some read, so
+    // it doesn't say all's well over one.
+    let to_read = match notes {
+        0 => String::new(),
+        1 => String::from(", with 1 note to read above"),
+        many => format!(", with {many} notes to read above"),
+    };
     let _ = match problems {
         0 if waits => writeln!(
             text,
-            "\nNothing found wrong, and something above waits for you."
+            "\nNothing found wrong{to_read}, and something above waits for you."
         ),
-        0 => writeln!(text, "\nNothing found wrong."),
+        0 => writeln!(text, "\nNothing found wrong{to_read}."),
         1 => writeln!(text, "\n1 problem to fix."),
         many => writeln!(text, "\n{many} problems to fix."),
     };
@@ -2387,54 +2336,6 @@ mod tests {
             );
             assert!(!words.contains("isn't packaged"), "{words}");
         }
-    }
-
-    /// A WSL distro not cut off from Windows is said, by what's open
-    /// (WO-037).
-    #[test]
-    fn a_wsl_distro_open_to_windows_is_said() {
-        let sealed = WslSeal {
-            wsl: true,
-            drives: false,
-            interop: false,
-        };
-        assert_eq!(said(&wsl_seal_said(sealed)).0, "fine");
-        assert_eq!(
-            said(&wsl_seal_said(WslSeal {
-                wsl: false,
-                drives: true,
-                interop: true
-            })),
-            ("unchecked", String::from("not WSL"))
-        );
-        let (kind, words) = said(&wsl_seal_said(WslSeal {
-            drives: true,
-            ..sealed
-        }));
-        assert_eq!(kind, "note");
-        assert!(
-            words.contains("read your Windows drive (/mnt/c)")
-                && !words.contains("WSL interop is on"),
-            "{words}"
-        );
-        let (kind, words) = said(&wsl_seal_said(WslSeal {
-            interop: true,
-            ..sealed
-        }));
-        assert_eq!(kind, "note");
-        assert!(
-            words.contains("WSL interop is on") && !words.contains("/mnt/c"),
-            "{words}"
-        );
-        let (_, words) = said(&wsl_seal_said(WslSeal {
-            drives: true,
-            interop: true,
-            ..sealed
-        }));
-        assert!(
-            words.contains("(/mnt/c), and it can start Windows programs"),
-            "{words}"
-        );
     }
 
     /// Whether Windows keeps Hatchling running is said as Windows said it,
@@ -3483,11 +3384,20 @@ mod tests {
         assert!(
             matches!(room_said(&mapped(false)), Finding::Fine(said) if said.contains("unlocked but not mounted"))
         );
-        // A note isn't a problem: a report with one says nothing's wrong.
+        // A note isn't a problem, and the last line says there is one.
         let (text, problems) = rendered("here", &[("room disk", note_of(&without))]);
         assert_eq!(problems, 0, "a note was counted as a problem");
         assert!(text.contains("  note     room disk"), "{text}");
-        assert!(text.contains("Nothing found wrong."), "{text}");
+        let end = "\nNothing found wrong, with 1 note to read above.\n";
+        assert!(text.ends_with(end), "{text}");
+        let waits = Finding::Waits {
+            what: String::from("2 on hold"),
+            fix: String::from("look"),
+        };
+        let note = || ("room disk", note_of(&without));
+        let (text, _) = rendered("here", &[note(), ("schedules", waits), note()]);
+        let end = "\nNothing found wrong, with 2 notes to read above, and something above waits for you.\n";
+        assert!(text.ends_with(end), "{text}");
     }
 
     /// A room disk another process has is fine, and said so: the agent's
@@ -3917,10 +3827,10 @@ mod tests {
         assert!(what(Step::Ended, None, user).1.contains("uname -a"));
     }
 
-    /// Cells that work say how they're mapped, behind their filter; WSL's
-    /// interop entry is read as `binfmt_misc` writes it (WO-037).
+    /// Cells that work say how they're mapped, behind their filter
+    /// (WO-037).
     #[test]
-    fn working_cells_and_interop_are_read_as_said() {
+    fn working_cells_say_how_theyre_mapped() {
         assert_eq!(
             said(&cells_fine(Mapping::Direct, 2001)),
             (
@@ -3933,17 +3843,6 @@ mod tests {
                 .1
                 .starts_with("namespaces and the syscall filter work")
         );
-        assert!(interop_enabled(
-            "enabled
-interpreter /init
-"
-        ));
-        assert!(!interop_enabled(
-            "disabled
-interpreter /init
-"
-        ));
-        assert!(!interop_enabled(""));
     }
 
     /// A filter refused is a kernel without seccomp filtering, never put
