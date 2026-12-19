@@ -19,6 +19,7 @@ use hatchling_core::{
 use hatchling_loop::{Error as LoopError, StepLedger, Tool, ToolOutput};
 use serde_json::{Value, json};
 
+use crate::no_tests;
 use crate::room::Running;
 use crate::subagent::Children;
 
@@ -2321,7 +2322,8 @@ fn room_output(result: RoomResult) -> ToolOutput {
             told.insert(String::from("ran_ms"), json!(ran_ms));
             told.insert(String::from("stdout"), json!(stream_text(&stdout)));
             told.insert(String::from("stderr"), json!(stream_text(&stderr)));
-            if let Some(note) = crate::no_tests::note(&stdout, &stderr) {
+            // One cut short may have been running tests it never summed up.
+            if let (Some(note), None, None) = (no_tests::note(&stdout, &stderr), signal, stopped) {
                 told.insert(String::from("note"), json!(note));
             }
             ToolOutput::Ok(Value::Object(told))
@@ -6179,10 +6181,34 @@ mod tests {
     #[test]
     fn a_test_command_that_ran_no_tests_says_so() {
         let none = "Ran 0 tests in 0.000s\n\nOK\n";
+        let cut_short = |killed, why| {
+            let RoomResult::Ended {
+                job,
+                exit,
+                ran_ms,
+                stdout,
+                stderr,
+                ..
+            } = room_ended(0, "", none)
+            else {
+                unreachable!("it ended")
+            };
+            RoomResult::Ended {
+                job,
+                exit,
+                signal: killed,
+                stopped: why,
+                ran_ms,
+                stdout,
+                stderr,
+            }
+        };
         let (agent, serve) = room_broker(vec![
             room_ended(0, "", none),
             room_ended(0, "", none),
             room_ended(0, "", "Ran 1 test in 0.000s\n\nOK\n"),
+            cut_short(Some(9), None),
+            cut_short(None, Some(RoomStopped::Limit)),
         ]);
         let note_of = |output: ToolOutput| {
             let ToolOutput::Ok(told) = output else {
@@ -6193,16 +6219,18 @@ mod tests {
         };
         let run = RunTool::new(&agent, &UNTRACKED);
         let tests = json!({ "command": ["python3", "-m", "unittest"] });
-        let said = Some(json!(crate::no_tests::NONE_RAN));
+        let said = Some(json!(no_tests::NONE_RAN));
         assert_eq!(note_of(run.execute(tests.clone()).unwrap()), said);
         let check = RunCheckTool::new(&agent, &UNTRACKED);
         assert_eq!(
             note_of(check.execute(json!({ "job": "j-1" })).unwrap()),
             said
         );
-        assert_eq!(note_of(run.execute(tests).unwrap()), None);
+        for what in ["it ran a test", "it was killed", "it was stopped"] {
+            assert_eq!(note_of(run.execute(tests.clone()).unwrap()), None, "{what}");
+        }
         drop(agent);
-        assert_eq!(serve.join().unwrap().len(), 3);
+        assert_eq!(serve.join().unwrap().len(), 5);
     }
 
     /// Each tool asks the broker for what the model gave it, and gives
