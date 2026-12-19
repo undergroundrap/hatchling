@@ -29,6 +29,7 @@ impl Dir {
             std::env::temp_dir().join(format!("hatchling-speech-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir(&path).unwrap();
+        allow(&path, 0o755);
         Self(path)
     }
 
@@ -45,6 +46,7 @@ impl Dir {
 
     fn write(&self, name: &str, bytes: &[u8]) {
         std::fs::write(self.0.join(name), bytes).unwrap();
+        allow(&self.0.join(name), 0o644);
     }
 }
 
@@ -52,6 +54,11 @@ impl Drop for Dir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+/// Gives `path` exactly this mode, whatever the umask is.
+fn allow(path: &Path, mode: u32) {
+    std::fs::set_permissions(path, Permissions::from_mode(mode)).unwrap();
 }
 
 fn names<const N: usize>(names: [&str; N]) -> BTreeSet<String> {
@@ -131,18 +138,88 @@ fn a_file_that_isnt_the_one_pinned_is_replaced() {
     }
 }
 
-/// What can't be read is said, not taken as missing.
+/// A link, or a file others can write, could change after it's looked at, so
+/// neither is the file pinned, whatever it holds.
 #[test]
-fn what_cant_be_read_is_said() {
+fn a_link_or_a_file_others_can_write_is_replaced() {
+    let dir = Dir::new("link");
+    let other = Dir::new("link-to");
+    other.write("mine", b"hello");
+    std::os::unix::fs::symlink(other.0.join("mine"), dir.0.join("hello.onnx")).unwrap();
+    assert_eq!(stands(&dir.0, &HELLO), Ok(Stands::Wrong));
+    place(&dir.0, &[HELLO], &mut its_word).unwrap();
+    let placed = std::fs::symlink_metadata(dir.0.join("hello.onnx")).unwrap();
+    assert!(placed.is_file());
+    assert_eq!(stands(&dir.0, &HELLO), Ok(Stands::Right));
+
+    for mode in [0o664, 0o646] {
+        allow(&dir.0.join("hello.onnx"), mode);
+        assert_eq!(stands(&dir.0, &HELLO), Ok(Stands::Wrong), "{mode:o}");
+    }
+}
+
+/// A directory where the file goes is said before anything is fetched.
+#[test]
+fn a_directory_in_the_files_place_is_said() {
     let dir = Dir::new("unread");
     std::fs::create_dir(dir.0.join("hello.onnx")).unwrap();
-    let size = std::fs::metadata(dir.0.join("hello.onnx")).unwrap().len();
-    let file = SpeechFile { size, ..HELLO };
+    let why = place(&dir.0, &[HELLO], &mut |_, _| panic!("nothing is fetched")).unwrap_err();
     assert!(
-        stands(&dir.0, &file)
-            .unwrap_err()
-            .starts_with("cannot read ")
+        why.ends_with("hello.onnx is a directory: remove it"),
+        "{why}"
     );
+}
+
+/// Files go only where nobody else could change them.
+#[test]
+fn a_directory_others_can_write_is_refused() {
+    let dir = Dir::new("open");
+    let real = Dir::new("open-real");
+    let link = dir.0.join("link");
+    std::os::unix::fs::symlink(&real.0, &link).unwrap();
+    for (at, mode) in [(&dir.0, 0o775), (&dir.0, 0o757), (&link, 0o755)] {
+        allow(&dir.0, mode);
+        let why = place(at, &[HELLO], &mut |_, _| panic!("nothing is fetched")).unwrap_err();
+        assert!(
+            why.contains("only this user can write to"),
+            "{mode:o}: {why}"
+        );
+    }
+    assert!(place(&dir.0.join("none"), &[HELLO], &mut its_word).is_err());
+}
+
+/// Two calls at once would mix their files: the second is told, and the first
+/// goes on.
+#[test]
+fn two_calls_at_once_are_refused() {
+    let dir = Dir::new("twice");
+    place(&dir.0, &[HELLO], &mut |file, part| {
+        let why = place(&dir.0, &[HELLO], &mut |_, _| panic!("not twice")).unwrap_err();
+        assert!(why.contains("already, by another command"), "{why}");
+        its_word(file, part)
+    })
+    .unwrap();
+    assert_eq!(dir.read("hello.onnx"), b"hello");
+}
+
+/// What a call that was ended left behind goes: half a copy, more than the
+/// whole file, and a part of one that's since been placed.
+#[test]
+fn what_is_of_no_use_is_removed() {
+    let dir = Dir::new("leftover");
+    dir.write("world.onnx", b"world");
+    dir.write(".world.onnx.part", b"world");
+    dir.write(".world.onnx.new", b"wor");
+    dir.write(".hello.onnx.new", b"he");
+    dir.write(".hello.onnx.part", b"hello and more");
+    place(&dir.0, &[WORLD, HELLO], &mut |file, mut part| {
+        assert_eq!(*file, HELLO);
+        assert_eq!(part.metadata().unwrap().len(), 0);
+        assert_eq!(dir.holds(), names(["world.onnx", ".hello.onnx.part"]));
+        part.write_all(b"hello").map_err(|e| e.to_string())
+    })
+    .unwrap();
+    assert_eq!(dir.holds(), names(["world.onnx", "hello.onnx"]));
 }
 
 /// Wrong bytes never get the file's name, and the next call starts over. What
@@ -174,8 +251,6 @@ fn a_part_is_kept_for_the_next_call() {
     assert_eq!(why, "hello.onnx: the line went");
     assert_eq!(dir.holds(), names([".hello.onnx.part"]));
 
-    // What an earlier call left half copied is no hindrance.
-    dir.write(".hello.onnx.new", b"he");
     place(&dir.0, &[HELLO], &mut |_, mut part| {
         let mut had = String::new();
         part.read_to_string(&mut had).map_err(|e| e.to_string())?;
@@ -214,12 +289,15 @@ fn a_disk_without_room_is_said_before_anything_is_fetched() {
         ..WORLD
     };
     let needed = 600_000_000 + 600_000_000 + 70_000_000 + SPARE_BYTES;
-    assert_eq!(room(&[&small, &big], needed), Ok(()));
+    assert_eq!(room(&[&small, &big], 0, needed), Ok(()));
+    // What has come already needs no more room.
+    assert_eq!(room(&[&small, &big], 500, needed - 500), Ok(()));
+    assert!(room(&[&small, &big], 500, needed - 501).is_err());
     assert_eq!(
-        room(&[&small, &big], needed - 1).unwrap_err(),
+        room(&[&small, &big], 0, needed - 1).unwrap_err(),
         "the speech models need 1807 MB of room here, and 1806 MB is free"
     );
-    assert_eq!(room(&[], 0), Ok(()), "nothing to fetch needs no room");
+    assert_eq!(room(&[], 0, 0), Ok(()), "nothing to fetch needs no room");
 
     let dir = Dir::new("full");
     let endless = SpeechFile {
@@ -236,7 +314,7 @@ fn a_disk_without_room_is_said_before_anything_is_fetched() {
     assert!(!asked && dir.holds().is_empty());
 }
 
-/// `script` as the fetcher: it sees its arguments as `$0` and `$1`.
+/// `script` as the fetcher: it sees its arguments as `$0`, `$1` and `$2`.
 fn fetcher(script: &str) -> Command {
     let mut sh = Command::new("/bin/sh");
     sh.args(["-c", script]);
@@ -258,15 +336,41 @@ fn the_fetcher_gets_a_name_and_a_file_and_nothing_else() {
     let mut said = Vec::new();
     fetched_by(
         fetcher(
-            "printf '%s %s %s' \"$0\" \"$1\" \"$HATCHLING_SECRET\" >&0; echo 2; echo 5; echo 900",
+            "printf '%s %s %s %s' \"$0\" \"$1\" \"$2\" \"$HATCHLING_SECRET\" >&0
+             echo 2; echo 3; sleep 0.6; echo 4; echo 900",
         ),
         &HELLO,
         &part,
         &mut |held| said.push(held),
     )
     .unwrap();
-    assert_eq!(dir.read("part"), b"speech-fetch hello.onnx ");
-    assert_eq!(said, [2, 5, 5], "never more than the whole file");
+    let told = format!("speech-fetch hello.onnx {} ", std::process::id());
+    assert_eq!(dir.read("part"), told.as_bytes());
+    assert_eq!(
+        said,
+        [2, 4, 5],
+        "now and then, and never more than the file"
+    );
+}
+
+/// A file this process was started with, as from a shell that had one open,
+/// isn't the fetcher's to read.
+#[test]
+fn the_fetcher_inherits_no_open_file() {
+    use std::os::fd::AsRawFd as _;
+    let dir = Dir::new("inherits");
+    dir.write("secret", b"kept back");
+    let secret = File::open(dir.0.join("secret")).unwrap();
+    hatchling_sys::keep_across_exec(secret.as_fd()).unwrap();
+    let part = File::create(dir.0.join("part")).unwrap();
+    let look = format!(
+        "if [ -e /proc/self/fd/{} ]; then exit 1; fi",
+        secret.as_raw_fd()
+    );
+    assert_eq!(
+        fetched_by(fetcher(&look), &HELLO, &part, &mut |_| {}),
+        Ok(())
+    );
 }
 
 /// What the fetcher says talks to the network, so it's shown as plain text and
@@ -275,9 +379,9 @@ fn the_fetcher_gets_a_name_and_a_file_and_nothing_else() {
 fn a_fetcher_that_fails_says_why_in_plain_words() {
     let dir = Dir::new("failing");
     let part = File::create(dir.0.join("part")).unwrap();
-    let mut why = |script: &str| fetched_by(fetcher(script), &HELLO, &part, &mut |_| {});
+    let why = |script: &str| fetched_by(fetcher(script), &HELLO, &part, &mut |_| {});
     assert_eq!(
-        why("echo 3; printf 'failed: no \\033[31mroute\\n'; exit 1"),
+        why("echo 3; printf 'failed: no \\033[31m\\342\\200\\256route\\n'; exit 1"),
         Err(String::from("no [31mroute"))
     );
     let long = why("printf 'failed: '; head -c 5000 /dev/zero | tr '\\0' a; exit 1").unwrap_err();

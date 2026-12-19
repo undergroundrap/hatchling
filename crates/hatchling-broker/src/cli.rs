@@ -90,7 +90,7 @@ pub fn main(program: &str, args: &[String]) -> ExitCode {
             return harness_tree_main(args.get(1..).unwrap_or_default());
         }
         Some(crate::speech_files::SPEECH_FETCH_SUBCOMMAND) => {
-            return crate::speech_files::fetch_main(args.get(1).map(String::as_str));
+            return crate::speech_files::fetch_main(args.get(1..).unwrap_or_default());
         }
         Some(VAULT_KEEPER_SUBCOMMAND) => return vault_keeper_main(),
         Some(EGRESS_AUTHORITY_SUBCOMMAND) => return egress_authority_main(),
@@ -246,7 +246,7 @@ pub(crate) fn valid_args(args: &[String]) -> bool {
             _,
         ]
         | [crate::model_window::MODEL_FIT_SUBCOMMAND, _, _]
-        | [crate::speech_files::SPEECH_FETCH_SUBCOMMAND, _]
+        | [crate::speech_files::SPEECH_FETCH_SUBCOMMAND, _, _]
         | [
             "vault-keyring",
             "setup" | "lost-key" | "change-pin" | "init" | "enroll-totp" | "enroll-keys"

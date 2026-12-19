@@ -9,8 +9,14 @@
 //!   hashing as it copies, and only a copy with the right hash gets the file's
 //!   name ([`place`]). A fetcher that was taken over can give root wrong bytes,
 //!   and root refuses them.
-//! - **Why a copy.** The fetcher could leave something behind that still holds
-//!   the file it wrote. The copy is a file it never held.
+//! - **Shut in.** The fetcher has a user nothing else runs as, so there's no
+//!   other process it may signal or read; no terminal; and kernel limits on its
+//!   memory and on the file it writes. It's the first process of a pid
+//!   namespace: when it ends, or its time does, or whoever asked for it, all it
+//!   started ends too ([`shut_in`]).
+//! - **Why a copy.** The placed file is one the fetcher never held.
+//! - **One at a time.** A call holds the directory, so two can't mix their
+//!   files.
 //! - **Read-only to Hatchling.** The service can read the files and not change
 //!   them: were it taken over, the models would still be the ones pinned here.
 //! - **It goes on.** A download that broke off is kept, and the next call
@@ -18,13 +24,14 @@
 
 use std::fs::{File, OpenOptions, Permissions};
 use std::io::{BufRead as _, BufReader, Read, Seek as _, Write};
-use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
-use std::path::Path;
+use std::os::fd::AsFd as _;
+use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
 use hatchling_egress::TlsClient;
-use hatchling_egress::download::{DownloadError, Wanted, download};
+use hatchling_egress::download::{DOWNLOAD_TIME, DownloadError, Wanted, download};
 use hatchling_egress::web::WebUrl;
 use sha2::{Digest as _, Sha256};
 
@@ -40,6 +47,19 @@ const PIECE_BYTES: usize = 64 * 1024;
 /// The fetcher's subcommand: `hatchling-broker speech-fetch <name>`, started
 /// only by [`fetched_by`].
 pub const SPEECH_FETCH_SUBCOMMAND: &str = "speech-fetch";
+
+/// The user the fetcher runs as when root starts it; nothing else does.
+pub const FETCH_USER: &str = "hatchling-fetch";
+
+/// The memory the fetcher may map: it holds a piece of a file at a time.
+const FETCH_MEMORY: u64 = 1024 * 1024 * 1024;
+
+/// The processes and threads the fetcher's user may have. It needs one.
+const FETCH_PROCESSES: u64 = 16;
+
+/// The longest the fetcher may run: the download's own time, and a little for
+/// it to say it was too slow.
+const FETCH_TIME: Duration = DOWNLOAD_TIME.saturating_add(Duration::from_secs(60));
 
 /// The least time between two words of how far a download has come.
 const WORD_EVERY: Duration = Duration::from_millis(500);
@@ -109,22 +129,27 @@ pub enum Stands {
     Missing,
 }
 
-/// How `file` stands in `dir`: all of it is read.
+/// How `file` stands in `dir`: all of it is read. A link, or a file others can
+/// write, isn't the one pinned whatever it holds.
 ///
 /// # Errors
 ///
-/// When what's there can't be read, saying why.
+/// When what's there can't be read, or is a directory, saying so.
 pub fn stands(dir: &Path, file: &SpeechFile) -> Result<Stands, String> {
     let path = dir.join(file.name);
     let said = |error: std::io::Error| format!("cannot read {}: {error}", path.display());
-    let mut found = match File::open(&path) {
-        Ok(found) => found,
+    let seen = match std::fs::symlink_metadata(&path) {
+        Ok(seen) => seen,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Stands::Missing),
         Err(error) => return Err(said(error)),
     };
-    if found.metadata().map_err(said)?.len() != file.size {
+    if seen.is_dir() {
+        return Err(format!("{} is a directory: remove it", path.display()));
+    }
+    if !seen.is_file() || seen.mode() & 0o022 != 0 || seen.len() != file.size {
         return Ok(Stands::Wrong);
     }
+    let mut found = File::open(&path).map_err(said)?;
     let hash = copy_hashing(&mut found, &mut std::io::sink(), file.size).map_err(said)?;
     Ok(if hash == file.sha256 {
         Stands::Right
@@ -137,28 +162,43 @@ pub fn stands(dir: &Path, file: &SpeechFile) -> Result<Stands, String> {
 /// there and right already: `fetch` is given the file and where to write it,
 /// with what an earlier call left there.
 ///
+/// `dir` is held for as long as this takes. What an earlier call left that's of
+/// no more use is removed first.
+///
 /// Every file that has its name in `dir` when this returns, whatever it
 /// returns, is either right or as it was before.
 ///
 /// # Errors
 ///
-/// Why a file couldn't be put there: no room, `fetch`'s reason, or that what
-/// it brought isn't the file.
+/// Why a file couldn't be put there: another call is at it, others can write
+/// `dir`, no room, `fetch`'s reason, or that what it brought isn't the file.
 pub fn place(
     dir: &Path,
     files: &[SpeechFile],
     fetch: &mut dyn FnMut(&SpeechFile, &File) -> Result<(), String>,
 ) -> Result<(), String> {
+    let _held = held(dir)?;
     let mut wanted = Vec::new();
+    let mut here = 0;
     for file in files {
-        if stands(dir, file)? != Stands::Right {
-            wanted.push(file);
+        remove(&new_path(dir, file))?;
+        let part = part_path(dir, file);
+        if stands(dir, file)? == Stands::Right {
+            remove(&part)?;
+            continue;
         }
+        let came = std::fs::symlink_metadata(&part).map_or(0, |part| part.len());
+        if came > file.size {
+            remove(&part)?;
+        } else {
+            here += came;
+        }
+        wanted.push(file);
     }
     let free = hatchling_sys::space(dir).map_err(|error| error.to_string())?;
-    room(&wanted, free.available)?;
+    room(&wanted, here, free.available)?;
     for file in wanted {
-        let part = dir.join(format!(".{}.part", file.name));
+        let part = part_path(dir, file);
         let held = OpenOptions::new()
             .read(true)
             .write(true)
@@ -169,18 +209,53 @@ pub fn place(
             .map_err(|error| format!("cannot write {}: {error}", part.display()))?;
         fetch(file, &held).map_err(|why| format!("{}: {why}", file.name))?;
         take(dir, file, held)?;
-        std::fs::remove_file(&part)
-            .map_err(|error| format!("cannot remove {}: {error}", part.display()))?;
+        remove(&part)?;
     }
     Ok(())
 }
 
-/// Whether `free` bytes are enough to place `wanted`: all of them, the largest
-/// twice (as it came, and its copy), and [`SPARE_BYTES`].
-fn room(wanted: &[&SpeechFile], free: u64) -> Result<(), String> {
+/// Where what came of `file` is, until it's whole.
+fn part_path(dir: &Path, file: &SpeechFile) -> PathBuf {
+    dir.join(format!(".{}.part", file.name))
+}
+
+/// Where the copy of `file` is made, until it's known to be right.
+fn new_path(dir: &Path, file: &SpeechFile) -> PathBuf {
+    dir.join(format!(".{}.new", file.name))
+}
+
+/// Removes the file at `path`, if there is one.
+fn remove(path: &Path) -> Result<(), String> {
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("cannot remove {}: {error}", path.display()))
+        }
+        Ok(()) | Err(_) => Ok(()),
+    }
+}
+
+/// Holds `dir` for this call alone, once it's seen that only this user can
+/// change what's in it.
+fn held(dir: &Path) -> Result<hatchling_sys::HeldLock, String> {
+    let seen = std::fs::symlink_metadata(dir)
+        .map_err(|error| format!("cannot look at {}: {error}", dir.display()))?;
+    if !seen.is_dir() || seen.uid() != hatchling_sys::euid() || seen.mode() & 0o022 != 0 {
+        return Err(format!(
+            "{} must be a directory only this user can write to",
+            dir.display()
+        ));
+    }
+    hatchling_sys::claim_dir(dir).ok_or_else(|| {
+        String::from("the speech models are being put in place already, by another command")
+    })
+}
+
+/// Whether `free` bytes are enough to place `wanted`, `here` bytes of which have
+/// come already: the rest of them, a copy of the largest, and [`SPARE_BYTES`].
+fn room(wanted: &[&SpeechFile], here: u64, free: u64) -> Result<(), String> {
     let largest = wanted.iter().map(|file| file.size).max().unwrap_or(0);
     let all: u64 = wanted.iter().map(|file| file.size).sum();
-    let needed = all + largest + SPARE_BYTES;
+    let needed = all.saturating_sub(here) + largest + SPARE_BYTES;
     if wanted.is_empty() || free >= needed {
         return Ok(());
     }
@@ -194,12 +269,8 @@ fn room(wanted: &[&SpeechFile], free: u64) -> Result<(), String> {
 /// Gives `file` its name in `dir`, as a copy of what `came`, if that's what it
 /// holds. What isn't is emptied, so the next call starts over.
 fn take(dir: &Path, file: &SpeechFile, mut came: File) -> Result<(), String> {
-    let new = dir.join(format!(".{}.new", file.name));
+    let new = new_path(dir, file);
     let said = |error: std::io::Error| format!("cannot put {} in place: {error}", file.name);
-    match std::fs::remove_file(&new) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(said(error)),
-        Ok(()) | Err(_) => {}
-    }
     let mut copy = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -233,19 +304,30 @@ fn copy_hashing(from: &mut impl Read, to: &mut impl Write, size: u64) -> std::io
         let read = from.read(&mut piece)?;
         let got = piece.get(..read).unwrap_or_default();
         if got.is_empty() {
-            return Ok(hash.finalize().iter().map(|b| format!("{b:02x}")).collect());
+            return Ok(hex(&hash.finalize()));
         }
         hash.update(got);
         to.write_all(got)?;
     }
 }
 
+/// `bytes` as lowercase hex.
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut hex = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        // Writing to a String doesn't fail.
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
+}
+
 /// Has `fetcher`, this program as a process of its own, fetch `file` into
-/// `part`, and says to `said` how many bytes it holds each time it says so.
+/// `part`, and says to `said` now and then how many bytes it holds.
 ///
-/// It's given nothing else of this process's: `part` as its stdin, and no
-/// setting. What it says is read as a number, or as a reason cut short and
-/// without control characters, since it talks to the network.
+/// It's given nothing else of this process's: `part` as its stdin, no setting,
+/// and no file this process has open. What it says is read as a number, or as a
+/// reason cut short and kept to plain letters, since it talks to the network.
 ///
 /// # Errors
 ///
@@ -257,8 +339,12 @@ pub fn fetched_by(
     said: &mut dyn FnMut(u64),
 ) -> Result<(), String> {
     let failed = |error: std::io::Error| format!("the download couldn't be started: {error}");
+    // Rust's own are closed as a program starts; one this process was itself
+    // started with isn't, until it's marked.
+    hatchling_sys::cloexec_fds_above_stderr().map_err(|error| error.to_string())?;
     let mut child = fetcher
         .args([SPEECH_FETCH_SUBCOMMAND, file.name])
+        .arg(std::process::id().to_string())
         .env_clear()
         .stdin(Stdio::from(part.try_clone().map_err(failed)?))
         .stdout(Stdio::piped())
@@ -266,6 +352,7 @@ pub fn fetched_by(
         .spawn()
         .map_err(failed)?;
     let mut why = None;
+    let mut last: Option<Instant> = None;
     if let Some(out) = child.stdout.take() {
         let mut out = BufReader::new(out);
         loop {
@@ -283,11 +370,14 @@ pub fn fetched_by(
                 why = Some(
                     reason
                         .chars()
-                        .filter(|c| !c.is_control())
+                        .filter(|c| matches!(c, ' '..='~'))
                         .collect::<String>(),
                 );
             } else if let Ok(held) = line.trim().parse::<u64>() {
-                said(held.min(file.size));
+                if held >= file.size || last.is_none_or(|last| last.elapsed() >= WORD_EVERY) {
+                    said(held.min(file.size));
+                    last = Some(Instant::now());
+                }
             }
         }
     }
@@ -300,37 +390,105 @@ pub fn fetched_by(
     Err(why.unwrap_or_else(|| format!("the download ended without saying why ({ended})")))
 }
 
-/// `hatchling-broker speech-fetch <name>`: fetches that file into this
-/// process's stdin. Started by root, it gives up every right first.
+/// `hatchling-broker speech-fetch <name> <pid>`: fetches that file into this
+/// process's stdin, for its parent `pid`. Started by root, what fetches is
+/// [`shut_in`].
 #[must_use]
-pub fn fetch_main(name: Option<&str>) -> ExitCode {
-    let mut out = std::io::stdout();
-    let fetched = without_rights().and_then(|mut part| {
-        let file = LISTENER
-            .iter()
-            .find(|file| Some(file.name) == name)
-            .ok_or_else(|| String::from("it names no file of a speech model"))?;
-        fetch(file, &mut part, &mut out, download)
+pub fn fetch_main(args: &[String]) -> ExitCode {
+    let code = fetch_for(args).unwrap_or_else(|why| {
+        let _ = writeln!(std::io::stdout(), "{FAILED}{why}");
+        1
     });
-    match fetched {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(why) => {
-            let _ = writeln!(out, "{FAILED}{why}");
-            ExitCode::FAILURE
+    ExitCode::from(u8::try_from(code).unwrap_or(1))
+}
+
+/// [`fetch_main`], giving the code to end with, or why nothing was fetched.
+fn fetch_for(args: &[String]) -> Result<i32, String> {
+    let [name, parent] = args else {
+        return Err(String::from("it takes a file's name and who asked"));
+    };
+    let file = LISTENER
+        .iter()
+        .find(|file| file.name == name)
+        .ok_or_else(|| String::from("it names no file of a speech model"))?;
+    let parent = parent
+        .parse()
+        .map_err(|_| String::from("who asked isn't a process"))?;
+    let run = || {
+        let mut out = std::io::stdout();
+        let fetched = hatchling_sys::take_stdin()
+            .map_err(|error| error.to_string())
+            .and_then(|part| fetch(file, &mut File::from(part), &mut out, download));
+        match fetched {
+            Ok(()) => 0,
+            Err(why) => {
+                let _ = writeln!(out, "{FAILED}{why}");
+                1
+            }
         }
+    };
+    match crate::keeper::service_user(FETCH_USER, "its downloads")? {
+        // Run by hand: it has the rights of whoever runs it, and no more.
+        None => Ok(run()),
+        Some(user) => shut_in(user, parent, file.size, FETCH_TIME, run),
     }
 }
 
-/// Becomes the egress authority's user for good, when run as root, and takes
-/// the file it was handed.
-fn without_rights() -> Result<File, String> {
-    let user = crate::egress_authority::egress_user().map_err(|error| error.to_string())?;
-    if let Some((uid, gid)) = user {
-        hatchling_sys::drop_to(uid, gid).map_err(|error| error.to_string())?;
+/// Runs `run` as `user`, its uid and gid, in a process with no rights, no
+/// terminal and no sight of any other, and gives the code it ended with.
+///
+/// It may write no file longer than `bytes`. It ends by `time`, or when
+/// `parent`, this process's, does, and with it all it started: it's the first
+/// process of a pid namespace. This process stays outside as root, and touches
+/// nothing `run` brings.
+///
+/// For a process that has done nothing yet, as root: it makes a session of its
+/// own and takes on the limits itself.
+///
+/// # Errors
+///
+/// Why it couldn't be shut in, when `run` wasn't called; or that it was still
+/// running at `time`.
+pub fn shut_in(
+    (uid, gid): (u32, u32),
+    parent: i32,
+    bytes: u64,
+    time: Duration,
+    run: impl FnOnce() -> i32,
+) -> Result<i32, String> {
+    use hatchling_sys::{ForkResult, Limit};
+    let ready = || -> Result<_, hatchling_sys::Error> {
+        let parent = hatchling_sys::watch_parent(parent)?;
+        hatchling_sys::own_session()?;
+        hatchling_sys::hold_to(Limit::FileSize, bytes)?;
+        hatchling_sys::hold_to(Limit::AddressSpace, FETCH_MEMORY)?;
+        hatchling_sys::hold_to(Limit::Processes, FETCH_PROCESSES)?;
+        hatchling_sys::unshare_pid()?;
+        Ok((parent, hatchling_sys::self_pidfd()?, hatchling_sys::fork()?))
+    };
+    let (parent, me, forked) = ready().map_err(|error| error.to_string())?;
+    match forked {
+        ForkResult::Child => {
+            // Changing user takes away the signal that ends it with its
+            // parent, so that's asked for again after.
+            let shut = hatchling_sys::drop_to(uid, gid)
+                .and_then(|()| hatchling_sys::set_pdeathsig(me.as_fd()));
+            hatchling_sys::exit_child(match shut {
+                Ok(()) => run(),
+                Err(error) => {
+                    let _ = writeln!(std::io::stdout(), "{FAILED}{error}");
+                    1
+                }
+            })
+        }
+        ForkResult::Parent { child } => {
+            parent.exit_with_parent(1);
+            child
+                .wait_deadline(time)
+                .map(hatchling_sys::child_exit_code)
+                .map_err(|_| String::from("the download didn't end in time"))
+        }
     }
-    hatchling_sys::take_stdin()
-        .map(File::from)
-        .map_err(|error| error.to_string())
 }
 
 /// Fetches `file` into `part` with `download`, saying to `out` how many bytes it

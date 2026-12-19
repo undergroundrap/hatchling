@@ -1167,6 +1167,22 @@ pub fn hold_core_dumps_off() -> Result<(), Error> {
     })
 }
 
+/// Makes this process the leader of a session of its own, without a terminal:
+/// `/dev/tty` is then nothing to it, and nothing typed is its to read.
+///
+/// # Errors
+///
+/// [`Error::Process`] when this process already leads a process group, as one
+/// started from a shell does.
+pub fn own_session() -> Result<(), Error> {
+    rustix::process::setsid()
+        .map(|_| ())
+        .map_err(|source| Error::Process {
+            operation: "setsid",
+            source: source.into(),
+        })
+}
+
 /// A limit the kernel holds a process, and every process it starts, to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Limit {
