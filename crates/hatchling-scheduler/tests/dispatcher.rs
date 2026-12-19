@@ -14,10 +14,10 @@ use std::rc::Rc;
 
 use hatchling_core::{HookSource, ScheduleGrant, ScheduleSpec};
 use hatchling_scheduler::{
-    Claim, Creator, Delivery, Dispatcher, Ending, FollowupParent, Hook, InFlight, Launcher,
-    MAX_FOLLOWUP_DEPTH, MISSED_GRACE_SECS, Occurrence, OccurrenceState, Parked, Pause, Run,
-    RunRequest, Schedule, SentTo, Services, Store, TickReport, Timestamp, WaitNotice, validate,
-    validate_followup, validate_space_task,
+    Claim, Creator, Delivery, Dispatcher, Ending, FailureNotice, FollowupParent, Hook, InFlight,
+    Launcher, MAX_FOLLOWUP_DEPTH, MISSED_GRACE_SECS, Occurrence, OccurrenceState, Parked, Pause,
+    Run, RunRequest, Schedule, SentTo, Services, Store, TickReport, Timestamp, WaitNotice,
+    validate, validate_followup, validate_space_task,
 };
 
 /// An in-memory store.
@@ -302,6 +302,10 @@ struct FakeDelivery {
     fail: usize,
     /// Each wait for memory it told of.
     waits: RefCell<Vec<(String, WaitNotice)>>,
+    /// Each failed run it told of.
+    failures: RefCell<Vec<FailureNotice>>,
+    /// Whether nobody is there to be told: every notice of one fails.
+    unheard: bool,
 }
 
 impl Delivery for FakeDelivery {
@@ -317,6 +321,14 @@ impl Delivery for FakeDelivery {
         self.delivered
             .borrow_mut()
             .push((channel.to_owned(), text.to_owned()));
+        Ok(())
+    }
+
+    fn notify_failure(&self, _channel: &str, failure: &FailureNotice) -> Result<(), String> {
+        if self.unheard {
+            return Err(String::from("no client is attached"));
+        }
+        self.failures.borrow_mut().push(failure.clone());
         Ok(())
     }
 
@@ -562,7 +574,7 @@ fn the_dispatcher_debugs_its_run_count() {
     let mut world = World::new();
     assert_eq!(
         format!("{:?}", world.dispatcher),
-        "Dispatcher { active: 0, uncertain: 0, events: 0, pauses: 0, short: Short(None), waiting: 0 }"
+        "Dispatcher { active: 0, uncertain: 0, events: 0, pauses: 0, short: Short(None), waiting: 0, told: 0 }"
     );
     schedule(
         &world.store,
@@ -573,7 +585,7 @@ fn the_dispatcher_debugs_its_run_count() {
     world.tick("2026-09-21T13:00:00Z");
     assert_eq!(
         format!("{:?}", world.dispatcher),
-        "Dispatcher { active: 1, uncertain: 0, events: 0, pauses: 0, short: Short(None), waiting: 0 }"
+        "Dispatcher { active: 1, uncertain: 0, events: 0, pauses: 0, short: Short(None), waiting: 0, told: 0 }"
     );
 }
 
@@ -1505,6 +1517,14 @@ fn a_hook_run_that_cannot_start_is_parked() {
     assert_eq!(parked.reason, "the run did not start");
     assert_eq!(parked.channel, "local");
     assert_eq!(parked.due, ts("2026-09-21T12:00:00Z").as_second());
+    let told: Vec<(String, bool)> = world
+        .delivery
+        .failures
+        .borrow()
+        .iter()
+        .map(|failure| (failure.schedule_id.clone(), failure.started))
+        .collect();
+    assert_eq!(told, [(String::from("hk-1"), false)]);
 }
 
 #[test]
@@ -1690,6 +1710,118 @@ fn a_result_that_waits_holds_its_schedules_next_fire() {
             .iter()
             .any(|(_, text)| text == "the summary")
     );
+}
+
+/// A failure that can't be kept yet, as the results kept are full, is told
+/// once however long it waits, and kept once there's room (#1348). The
+/// schedule's next failure is told as well, and so is a retry of a run
+/// stopped for a secret that's stopped again.
+#[test]
+fn a_failure_that_cannot_be_kept_yet_is_told_once() {
+    for stops in [false, true] {
+        let mut world = World::new();
+        schedule(
+            &world.store,
+            "s",
+            cron("0 * * * *", "UTC"),
+            "2026-09-21T12:00:00Z",
+        );
+        let end = |world: &World, index: usize| {
+            let run = world.launcher.run(index);
+            if stops {
+                run.stop();
+            } else {
+                run.finish(Err("it broke"));
+            }
+        };
+        world.tick("2026-09-21T13:00:00Z");
+        end(&world, 0);
+        *world.store.full.borrow_mut() = true;
+        for minute in 1..5 {
+            world.tick(&format!("2026-09-21T13:0{minute}:00Z"));
+            assert_eq!(
+                world.delivery.failures.borrow().len(),
+                1,
+                "{stops} {minute}"
+            );
+            assert!(world.store.parked.borrow().is_empty(), "{stops}");
+        }
+        *world.store.full.borrow_mut() = false;
+        world.tick("2026-09-21T13:05:00Z");
+        assert_eq!(world.store.parked.borrow().len(), 1, "{stops}");
+        assert_eq!(world.delivery.failures.borrow().len(), 1, "{stops}");
+        if stops {
+            // What the owner's retry does to a held fire.
+            let due = ts("2026-09-21T13:06:00Z").as_second();
+            let held = fire_of(&world, "s").unwrap().state;
+            assert!(matches!(held, OccurrenceState::Stopped { .. }), "{held:?}");
+            if let Some(stored) = world.store.schedules.borrow_mut().get_mut("s") {
+                stored.ledger.occurrence = None;
+                stored.next_due = due;
+            }
+            world.tick("2026-09-21T13:06:00Z");
+            end(&world, 1);
+            world.tick("2026-09-21T13:07:00Z");
+        } else {
+            world.tick("2026-09-21T14:00:00Z");
+            end(&world, 1);
+            world.tick("2026-09-21T14:01:00Z");
+        }
+        assert_eq!(world.store.parked.borrow().len(), 2, "{stops}");
+        assert_eq!(world.delivery.failures.borrow().len(), 2, "{stops}");
+    }
+}
+
+/// A failure nobody could be told of yet is told once somebody can be,
+/// though it still can't be kept (#1348).
+#[test]
+fn a_failure_that_reached_nobody_is_told_later() {
+    let mut world = World::new();
+    schedule(
+        &world.store,
+        "s",
+        cron("0 * * * *", "UTC"),
+        "2026-09-21T12:00:00Z",
+    );
+    world.tick("2026-09-21T13:00:00Z");
+    world.launcher.run(0).finish(Err("it broke"));
+    *world.store.full.borrow_mut() = true;
+    world.delivery.unheard = true;
+    world.tick("2026-09-21T13:01:00Z");
+    assert!(world.delivery.failures.borrow().is_empty());
+    world.delivery.unheard = false;
+    world.tick("2026-09-21T13:02:00Z");
+    world.tick("2026-09-21T13:03:00Z");
+    assert_eq!(world.delivery.failures.borrow().len(), 1);
+}
+
+/// A failure told of, then kept on the tick its schedule's next fire fails
+/// to start: that one is a failure of its own, and told (#1348).
+#[test]
+fn the_next_fires_failure_is_told_on_the_tick_the_last_is_kept() {
+    let mut world = World::new();
+    schedule(
+        &world.store,
+        "s",
+        cron("0 * * * *", "UTC"),
+        "2026-09-21T12:00:00Z",
+    );
+    world.tick("2026-09-21T13:00:00Z");
+    world.launcher.run(0).finish(Err("it broke"));
+    *world.store.full.borrow_mut() = true;
+    world.tick("2026-09-21T13:01:00Z");
+    *world.store.full.borrow_mut() = false;
+    world.launcher.refuse = true;
+    world.tick("2026-09-21T14:00:00Z");
+    let started: Vec<bool> = world
+        .delivery
+        .failures
+        .borrow()
+        .iter()
+        .map(|failure| failure.started)
+        .collect();
+    assert_eq!(started, [true, false]);
+    assert_eq!(world.store.parked.borrow().len(), 2);
 }
 
 /// WO-025, part 2: a fire a broker left claimed or running is of unknown
