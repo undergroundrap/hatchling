@@ -559,6 +559,8 @@ mod tests {
             "ok then\n",
             "✔ built app.js (3ms)\n",
             "OK (skipped=1)\n",
+            "?   \texample.com/a\n",
+            "these have [no test files]\n",
             "FAILURE\n",
             "FAILED\n",
         ] {
