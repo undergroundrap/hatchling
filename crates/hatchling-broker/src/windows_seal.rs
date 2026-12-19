@@ -44,31 +44,37 @@ const WSL_DISTRO_NAME: &str = crate::environment::WSL_DISTRO_NAME.name;
 #[must_use]
 pub fn windows_seal_main(args: &[String]) -> ExitCode {
     let word = args.first().map(String::as_str);
-    if word == Some("status") {
-        let (stands, said) = wsl_seal::status();
-        let _ = writeln!(std::io::stdout().lock(), "{said}");
-        // The installer asks about an open one, and only that.
-        return ExitCode::from(match stands {
-            Stands::Sealed => 0,
-            Stands::Open => 1,
-            Stands::Unsure => 2,
-        });
-    }
-    let machine = Machine {
-        wsl: crate::doctor::under_wsl(),
-        root: hatchling_sys::euid() == 0,
-        by_windows_setup: crate::windows_setup::installed(),
-        distro: std::env::var(WSL_DISTRO_NAME).ok(),
-    };
-    match set(Path::new(SETTINGS), word == Some("on"), &machine) {
-        Ok(said) => {
-            let _ = writeln!(std::io::stdout().lock(), "{}", here(&said));
-            ExitCode::SUCCESS
+    match answer(word, Path::new(SETTINGS), &Machine::this()) {
+        Ok((code, said)) => {
+            let _ = writeln!(std::io::stdout().lock(), "{said}");
+            ExitCode::from(code)
         }
         Err(why) => {
-            let _ = writeln!(std::io::stderr().lock(), "{WINDOWS_SEAL}: {}", here(&why));
+            let _ = writeln!(std::io::stderr().lock(), "{WINDOWS_SEAL}: {why}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// Does what `word` asks of the distro whose settings are at `path`: the code
+/// to end with and what to say, or why it wasn't done.
+fn answer(word: Option<&str>, path: &Path, machine: &Machine) -> Result<(u8, String), String> {
+    if word == Some("status") {
+        let (stands, said) = wsl_seal::status();
+        return Ok((code(stands), said));
+    }
+    set(path, word == Some("on"), machine)
+        .map(|said| (0, here(&said)))
+        .map_err(|why| here(&why))
+}
+
+/// What `status` ends with. The installer asks about an open one, and only
+/// that.
+const fn code(stands: Stands) -> u8 {
+    match stands {
+        Stands::Sealed => 0,
+        Stands::Open => 1,
+        Stands::Unsure => 2,
     }
 }
 
@@ -83,6 +89,17 @@ struct Machine {
     by_windows_setup: bool,
     /// The distro's name, where the shell says it: `sudo` doesn't pass it on.
     distro: Option<String>,
+}
+
+impl Machine {
+    fn this() -> Self {
+        Self {
+            wsl: crate::doctor::under_wsl(),
+            root: hatchling_sys::euid() == 0,
+            by_windows_setup: crate::windows_setup::installed(),
+            distro: std::env::var(WSL_DISTRO_NAME).ok(),
+        }
+    }
 }
 
 /// Seals the distro whose settings are at `path`, or opens it: what to say.
@@ -319,6 +336,61 @@ mod tests {
             std::env::temp_dir().join(format!("hatchling-seal-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir.join("wsl.conf")
+    }
+
+    /// Each word does its own thing, and the code says how it went.
+    #[test]
+    fn each_word_is_answered() {
+        let path = scratch("words");
+        std::fs::write(&path, OWN).unwrap();
+        let (ended, said) = answer(Some("on"), &path, &machine()).unwrap();
+        assert_eq!(ended, 0);
+        assert!(
+            said.starts_with("This distro is set to be cut off"),
+            "{said}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            sealed(OWN).unwrap()
+        );
+        let (ended, said) = answer(Some("off"), &path, &machine()).unwrap();
+        assert_eq!(ended, 0);
+        assert!(said.starts_with("This distro is set to be open"), "{said}");
+
+        let (stands, says) = wsl_seal::status();
+        assert_eq!(
+            answer(Some("status"), &path, &machine()),
+            Ok((code(stands), says))
+        );
+        assert_eq!(
+            [Stands::Sealed, Stands::Open, Stands::Unsure].map(code),
+            [0, 1, 2]
+        );
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    /// Without root nothing is changed, and the command ends as a failure.
+    #[test]
+    fn it_fails_without_root() {
+        let root = std::fs::metadata("/proc/self").unwrap().uid() == 0;
+        assert_eq!(Machine::this().root, root);
+        if root {
+            return; // It would change this machine's own settings.
+        }
+        let ended = windows_seal_main(&[String::from("on")]);
+        assert_eq!(format!("{ended:?}"), format!("{:?}", ExitCode::FAILURE));
+    }
+
+    /// Settings that can't be looked at aren't taken as none: they'd be
+    /// written over.
+    #[test]
+    fn settings_that_cant_be_looked_at_are_said() {
+        let file = scratch("unlooked");
+        assert_eq!(read(&file), Ok(String::new()));
+        std::fs::write(&file, OWN).unwrap();
+        let why = read(&file.join("wsl.conf")).unwrap_err();
+        assert!(why.contains("couldn't be read"), "{why}");
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
     }
 
     /// Only those settings change: what else the file says stays, in its

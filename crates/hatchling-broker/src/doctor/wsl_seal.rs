@@ -68,6 +68,15 @@ struct WslSeal {
     changed: Option<bool>,
 }
 
+/// The settings at `path`: none of them if there's no file, and `None` if it
+/// can't be read.
+fn settings_at(path: &Path) -> Option<Vec<u8>> {
+    match std::fs::read(path) {
+        Err(gone) if gone.kind() == std::io::ErrorKind::NotFound => Some(Vec::new()),
+        read => read.ok(),
+    }
+}
+
 impl WslSeal {
     fn here() -> Self {
         let settings = Path::new("/etc/wsl.conf");
@@ -78,10 +87,7 @@ impl WslSeal {
             own.extend(std::fs::read("/proc/1/mountinfo").unwrap_or_default());
             own
         });
-        let said = match std::fs::read(settings) {
-            Err(gone) if gone.kind() == std::io::ErrorKind::NotFound => Some(Vec::new()),
-            read => read.ok(),
-        };
+        let said = settings_at(settings);
         Self::of(
             super::under_wsl(),
             mounts.as_deref(),
@@ -377,7 +383,12 @@ mod tests {
             Some(settings.as_bytes()),
             changed,
         );
-        match wsl_seal_said(&seal) {
+        told(&seal)
+    }
+
+    /// What doctor says of `seal`, as [`said`] gives it.
+    fn told(seal: &WslSeal) -> (&'static str, String, String) {
+        match wsl_seal_said(seal) {
             Finding::Fine(words) => ("fine", words, String::new()),
             Finding::Unchecked(why) => ("unchecked", why, String::new()),
             Finding::Note { what, fix } => ("note", what, fix),
@@ -450,6 +461,41 @@ mod tests {
         .concat();
         let seal = WslSeal::of(true, Some(&odd), Some(SEALED.as_bytes()), Some(false));
         assert!(matches!(wsl_seal_said(&seal), Finding::Note { .. }));
+    }
+
+    /// No settings file is WSL's own defaults; one that can't be read isn't.
+    #[test]
+    fn no_settings_are_told_from_unread_ones() {
+        let file =
+            std::env::temp_dir().join(format!("hatchling-wsl-settings-{}", std::process::id()));
+        let _ = std::fs::remove_file(&file);
+        assert_eq!(settings_at(&file), Some(Vec::new()));
+        std::fs::write(&file, SEALED).unwrap();
+        assert_eq!(settings_at(&file), Some(SEALED.as_bytes().to_vec()));
+        assert_eq!(settings_at(&file.join("wsl.conf")), None);
+        std::fs::remove_file(&file).unwrap();
+    }
+
+    /// One setting that can't be told is enough not to call the distro cut
+    /// off, whichever it is.
+    #[test]
+    fn either_setting_untold_is_said() {
+        for (automount, interop) in [(None, Some(false)), (Some(false), None)] {
+            let seal = WslSeal {
+                wsl: true,
+                drives: Some(BTreeSet::new()),
+                automount,
+                interop,
+                changed: Some(false),
+            };
+            let (kind, what, fix) = told(&seal);
+            assert_eq!(kind, "note");
+            assert!(what.contains("what /etc/wsl.conf sets couldn't be told"));
+            assert!(
+                fix.contains("or says what in /etc/wsl.conf is in the way"),
+                "{fix}"
+            );
+        }
     }
 
     /// WSL reads its settings as the distro starts: a seal written since
