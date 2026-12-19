@@ -200,6 +200,33 @@ fn send_or_cut(
     cut: &crate::Cut,
     progress: &dyn Fn(u64),
 ) -> Result<EgressResponse> {
+    let stream = open(tls, pinned, destination, bytes, cut)?;
+    if posted {
+        // Sent whole: a paid call that fails from here was billed (WO-066).
+        progress(0);
+    }
+    crate::local::read_watched(
+        crate::local::within(stream, FORWARD_TIME),
+        posted,
+        crate::MAX_HOSTED_STREAM_RESPONSE_BYTES,
+        progress,
+    )
+}
+
+/// Connects to one of `pinned`, the addresses of `destination`
+/// (`host:port`), holds the connection for `cut`, sends the framed request
+/// `bytes`, and gives back the stream its answer comes on.
+///
+/// # Errors
+///
+/// As [`forward`], and [`Error::UpstreamFailed`] once cut.
+pub(crate) fn open(
+    tls: &TlsClient,
+    pinned: &[SocketAddr],
+    destination: &str,
+    bytes: &[u8],
+    cut: &crate::Cut,
+) -> Result<StreamOwned<ClientConnection, TcpStream>> {
     let host = destination
         .rsplit_once(':')
         .map(|(host, _)| host)
@@ -219,16 +246,7 @@ fn send_or_cut(
             tracing::warn!(%error, %destination, "egress TLS request failed");
             Error::UpstreamFailed
         })?;
-    if posted {
-        // Sent whole: a paid call that fails from here was billed (WO-066).
-        progress(0);
-    }
-    crate::local::read_watched(
-        crate::local::within(stream, FORWARD_TIME),
-        posted,
-        crate::MAX_HOSTED_STREAM_RESPONSE_BYTES,
-        progress,
-    )
+    Ok(stream)
 }
 
 /// Connects to the first pinned address that answers, then checks that

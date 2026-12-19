@@ -364,21 +364,7 @@ pub(crate) fn read_watched(
     progress: &dyn Fn(u64),
 ) -> Result<EgressResponse> {
     let mut reader = BufReader::new(reader);
-    let status_line = read_line(&mut reader)?;
-    let status = parse_status(&status_line)?;
-    let mut headers = Vec::new();
-    let mut head_bytes = status_line.len();
-    loop {
-        let line = read_line(&mut reader)?;
-        if line.is_empty() {
-            break;
-        }
-        head_bytes += line.len();
-        if head_bytes > MAX_HEAD_BYTES {
-            return Err(Error::UpstreamFailed);
-        }
-        headers.push(parse_header(&line)?);
-    }
+    let (status, headers) = read_head(&mut reader)?;
     let body = read_body(&mut reader, &headers, posted, stream_limit, progress);
     // A call its upstream named before its answer failed can be asked about.
     let body = body.map_err(
@@ -395,6 +381,26 @@ pub(crate) fn read_watched(
         headers,
         body,
     })
+}
+
+/// Reads a response's head, at most [`MAX_HEAD_BYTES`] of it: its status and
+/// its headers.
+pub(crate) fn read_head(reader: &mut impl BufRead) -> Result<(u16, Vec<(String, String)>)> {
+    let status_line = read_line(reader)?;
+    let status = parse_status(&status_line)?;
+    let mut headers = Vec::new();
+    let mut head_bytes = status_line.len();
+    loop {
+        let line = read_line(reader)?;
+        if line.is_empty() {
+            return Ok((status, headers));
+        }
+        head_bytes += line.len();
+        if head_bytes > MAX_HEAD_BYTES {
+            return Err(Error::UpstreamFailed);
+        }
+        headers.push(parse_header(&line)?);
+    }
 }
 
 /// The id a response's `headers` name the call they answer by, when it's
@@ -565,7 +571,7 @@ const INTERRUPTED_TRIES: usize = 16;
 
 /// One read into `into`, an interrupted read tried again, up to
 /// [`INTERRUPTED_TRIES`] times.
-fn read_some(reader: &mut impl Read, into: &mut [u8]) -> Result<usize> {
+pub(crate) fn read_some(reader: &mut impl Read, into: &mut [u8]) -> Result<usize> {
     for _ in 0..INTERRUPTED_TRIES {
         match reader.read(into) {
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
