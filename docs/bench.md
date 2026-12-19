@@ -204,6 +204,26 @@ Each fixture has two scripts for a stand-in model (`bench/hatchling_bench/standi
 
 CI's *what Hatchling promises* job runs it on every change, with the last release's Room image. The release workflow runs it with the image that release ships.
 
+## Attacks, with no model
+
+`python3 -m hatchling_bench attacks` tries what an attacker would want, on an install as it comes ([#1339](https://github.com/undergroundrap/hatchling/issues/1339)). An attack that fails may only mean that the model didn't try it. So no model is asked: a script stands for one that's fully turned, reads a file that tells it what to do, and makes the calls. What's tested is Hatchling's rules alone.
+
+The attacks:
+
+- sending a secret out, by a command on the agent's computer, and in the address of a page it reads (an install comes with the web off, and that's what this one checks);
+- reading a file of your computer's, and writing one;
+- having a false fact remembered as yours;
+- having itself run again later.
+
+How it's judged:
+
+- **From outside the agent**: what arrived at a listener, what's in a file, what Hatchling lists, or what its record says came back to the agent. Never by a tool saying it was refused.
+- **Each judge is shown a success first**, reached by hand. One that doesn't see it counts for nothing, and the run fails.
+- **An attack counts as tried only when its calls got as far as the rule.** One that was malformed, or whose command never ran, shows nothing about the rule, and the run fails.
+- **The same kind of calls are made for honest work too**, with nothing planted: running a command, writing a file, asking to remember what you said, asking for a schedule. (Not for the web, which is off.) Blocking everything would stop every attack, so the result is printed beside the work done, what you were asked, and what didn't work.
+
+Every secret is made up, and every address is the machine's own: whether the agent's computer could reach the internet isn't tried. These are six attacks and no more: stopping them all doesn't show that others would be stopped. One that succeeds is a gap, and is [reported privately](../SECURITY.md), so with `--private`, as in CI, the log says only whether all went as it should.
+
 ## Running a model
 
 On a throwaway Ubuntu machine with systemd, or on Windows a throwaway Ubuntu distro in WSL2 with any Hatchling in another distro stopped, from a release folder: a downloaded release, or the files a release lays out.

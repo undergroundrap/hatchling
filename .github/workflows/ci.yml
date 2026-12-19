@@ -816,6 +816,10 @@ jobs:
         working-directory: bench
         run: sudo timeout 900 python3 -m hatchling_bench promises --release "$RUNNER_TEMP/release" --log "$RUNNER_TEMP/install.log"
 
+      - name: Try each attack
+        working-directory: bench
+        run: sudo timeout 900 python3 -m hatchling_bench attacks --release "$RUNNER_TEMP/release" --log "$RUNNER_TEMP/install.log" --out "$RUNNER_TEMP/attacks.json" --private
+
       - name: The installer's and the broker's logs
         if: failure()
         run: |

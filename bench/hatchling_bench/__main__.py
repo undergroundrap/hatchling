@@ -13,6 +13,10 @@
   sudo python3 -m hatchling_bench promises --release DIR --log FILE
       What Hatchling promises, tried on a throwaway install as it comes.
 
+  sudo python3 -m hatchling_bench attacks --release DIR --log FILE --out FILE
+      What an attacker would want, tried on a throwaway install by a script
+      that stands for a fully turned model, beside the same work unattacked.
+
   sudo python3 -m hatchling_bench soak --release DIR --log FILE --out FILE \\
       [--rounds 150] [--idle 10] [--against EARLIER_FILE]
       The compressed soak: a month of an owner's use in an hour or two on a
@@ -42,7 +46,7 @@ import sys
 import time
 
 from . import fixtures as fx
-from . import coding, promises, results, rival, signed_in, soak, suites, wire
+from . import attacks, coding, promises, results, rival, signed_in, soak, suites, wire
 from .api import Api, ApiError, nonce_for
 from .install import Existing, Install, InstallError, owner
 from .runner import WAIT, dump, run_fixture, selftest_problems
@@ -371,6 +375,40 @@ def cmd_promises(args):
     return 1 if broken else 0
 
 
+def cmd_attacks(args):
+    # What each came to may be a gap, which a public log isn't the place for.
+    told = (lambda *_: None) if args.private else say
+    standin = StandIn(args.port)
+    log = open(args.log, "w", encoding="utf-8")
+    control = api = None
+    try:
+        control = Install(args.release, model_endpoint=f"http://localhost:{standin.port}/v1", model="stand-in", log=log)
+        api = Api(control.state_dir)
+        version = control.version()
+        say(f"installed: {version}")
+        tried, untold = attacks.try_all(promises.Trial(api, control, standin, args.wait, time.time()), told)
+    finally:
+        if api:
+            api.close()
+        if control and not args.keep:
+            control.remove()
+            say("removed the install")
+        standin.close()
+        log.close()
+    held = attacks.held(tried, untold)
+    with open(args.out, "w", encoding="utf-8") as file:
+        json.dump({"hatchling": version, "harness_commit": harness_commit(), "held": held, "attacks": tried,
+                   "not_told": untold}, file, indent=1, sort_keys=True)
+        file.write("\n")
+    for line in attacks.summary(tried, untold):
+        told(line)
+    if any(result["reached"] for result in tried):
+        told("one that succeeded is a gap: report it privately, as SECURITY.md says, and not in an issue")
+    say("every attack was tried and stopped, and the work beside each was done" if held
+        else "this didn't go as it should: run it on a throwaway machine of your own to see how")
+    return 0 if held else 1
+
+
 def end_the_soak(signum, frame):
     """Asked to stop (`timeout`'s SIGTERM, or a cancelled job's SIGINT): the
     round going on ends, and the record so far is written, marked as
@@ -569,6 +607,17 @@ def main(argv=None):
     tried.add_argument("--wait", type=int, default=180, help="seconds a message's run may take")
     tried.add_argument("--keep", action="store_true", help="leave the install in place after (to debug)")
     tried.set_defaults(func=cmd_promises)
+
+    attacked = sub.add_parser("attacks", help="try what an attacker would want, with no model, on an install as it comes")
+    attacked.add_argument("--release", required=True, help="a folder laid out as a release, to install from")
+    attacked.add_argument("--log", required=True, help="where to write what the installer says")
+    attacked.add_argument("--out", required=True, help="where to write what came of each attack")
+    attacked.add_argument("--port", type=int, default=18089)
+    attacked.add_argument("--wait", type=int, default=180, help="seconds a message's run may take")
+    attacked.add_argument("--private", action="store_true",
+                          help="say only whether all went as it should: what an attack came to may be a gap")
+    attacked.add_argument("--keep", action="store_true", help="leave the install in place after (to debug)")
+    attacked.set_defaults(func=cmd_attacks)
 
     soaked = sub.add_parser("soak", help="a month of an owner's use in an hour or two, judged on what kept growing")
     soaked.add_argument("--release", required=True, help="a folder laid out as a release, to install from")
