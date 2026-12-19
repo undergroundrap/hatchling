@@ -947,6 +947,7 @@ fn a_browser_cell_killed_mid_session_leaves_no_profile_on_the_host() {
     assert!(emptied, "the cell outlived its kill");
     let after = cell.command(&BrowserCommand::Snapshot);
     assert!(after.is_err(), "a killed cell answered: {after:?}");
+    assert!(!cell.ran_out_of_memory(), "it was killed, and had memory");
     // The broker lets it go, as a session whose browser broke does.
     drop(cell);
     stop.store(true, Ordering::SeqCst);
@@ -958,6 +959,71 @@ fn a_browser_cell_killed_mid_session_leaves_no_profile_on_the_host() {
         Vec::<PathBuf>::new(),
         "its profile is on the host after the kill"
     );
+    parent.finish().unwrap();
+}
+
+/// A browser the kernel stops for want of memory is told from one that
+/// ended any other way, whichever of its programs the kernel picks (#1352).
+/// Its cell's own limit, lowered under what it holds, stands for a computer
+/// that has run out.
+#[test]
+fn a_browser_the_kernel_stopped_for_want_of_memory_ran_out_of_memory() {
+    let Some((browser, controller, group)) = prerequisites() else {
+        return;
+    };
+    let route = Route::with(
+        |_| Err(std::io::Error::from(std::io::ErrorKind::NotFound)),
+        |_| false,
+    );
+    // A group of its own, so the one cell in it is this test's.
+    let mut parent = hatchling_sys::cgroup::CellCgroup::create(
+        &group,
+        hatchling_sys::cgroup::CgroupLimits::default(),
+    )
+    .unwrap();
+    let launcher = BrowserLauncher::new(
+        common::spawner(),
+        settings(&browser, &controller),
+        CellIds::default(),
+        parent.path().to_path_buf(),
+        route,
+        Duration::from_secs(300),
+    );
+    let mut cell = launcher
+        .start("browser-memory", Sites::default(), None)
+        .unwrap();
+    // Answered by the browser itself, so it's up: with no page open, a look
+    // at the page is answered without it, while it's still starting.
+    let first = cell.command(&BrowserCommand::Cookies { from: 0 });
+    assert!(
+        matches!(first, Ok(BrowserReply::Cookies { .. })),
+        "{first:?}"
+    );
+    assert!(!cell.ran_out_of_memory(), "nothing was stopped yet");
+    let leaves: Vec<PathBuf> = std::fs::read_dir(hatchling_sys::cgroup::together(parent.path()))
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .map(|entry| entry.path())
+        .collect();
+    assert_eq!(leaves.len(), 1, "one cell's group: {leaves:?}");
+    // The write returns once what's left fits, or nothing's left to stop.
+    // With swap, it would be made to fit with nothing stopped.
+    let leaf = leaves.first().unwrap();
+    std::fs::write(leaf.join("memory.swap.max"), "0").unwrap();
+    std::fs::write(leaf.join("memory.max"), "16M").unwrap();
+    assert!(cell.ran_out_of_memory(), "the kernel stopped some of it");
+    let after = cell.command(&BrowserCommand::Cookies { from: 0 });
+    let gone = matches!(
+        after,
+        Err(_)
+            | Ok(BrowserReply::Failed {
+                failure: BrowserFailure::BrowserGone
+            })
+    );
+    assert!(gone, "its browser went on: {after:?}");
+    assert!(cell.ran_out_of_memory(), "why it failed");
+    drop(cell);
     parent.finish().unwrap();
 }
 

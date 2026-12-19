@@ -2737,6 +2737,10 @@ mod tests {
             )
         }
 
+        fn ran_out_of_memory(&self) -> bool {
+            false
+        }
+
         fn finish(self: Box<Self>) {}
     }
 

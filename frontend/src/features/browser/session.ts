@@ -94,11 +94,15 @@ export function browserFrame(task: Task, thumbnail = false, scripted = true): HT
     }
     return view;
 }
+/** Why a browser failed, in the broker's words: "Failed" alone leaves the user to guess. */
+function whyFailed(task: Task): HTMLElement[] {
+    return task.state === 'failed' && task.step !== '' ? [h('p', { class: 'muted text-small browser-card-why' }, task.step)] : [];
+}
 export function browserMessageCard(ctx: AppContext, task: Task): HTMLElement {
     const card = h('article', { class: `chat-browser-card state-${task.state}`, 'aria-label': 'Browser session card', 'data-task-id': task.id }, h('header', {}, h('span', { class: `browser-card-glyph ${task.state === 'running' && task.controller === 'agent' ? 'is-live' : ''}` }, icon('globe', 22)), h('div', {}, h('strong', {}, 'Browser'), h('p', {}, browserLabel(task)))));
     const preview = h('button', { type: 'button', class: 'browser-thumbnail', 'aria-label': 'Expand browser preview' }, browserFrame(task, true, ctx.state.mode === 'scripted'));
     preview.addEventListener('click', () => ctx.openBrowser(task.id));
-    card.append(preview, button(terminal(task) ? 'Open preview' : 'Open browser', () => ctx.openBrowser(task.id), { className: 'open-browser-button' }));
+    card.append(...whyFailed(task), preview, button(terminal(task) ? 'Open preview' : 'Open browser', () => ctx.openBrowser(task.id), { className: 'open-browser-button' }));
     return card;
 }
 /** Uses the same persistent split workspace as artifacts. Closing never cancels the task. */
@@ -128,7 +132,7 @@ export function openBrowserSession(ctx: AppContext, id: string): void {
             return;
         signature = next;
         const stopped = terminal(task);
-        const status = h('div', { class: 'browser-session-title' }, h('h2', { id: 'artifact-dock-title' }, 'Browser session'), h('p', { role: 'status' }, `${browserLabel(task)} · ${task.site}`));
+        const status = h('div', { class: 'browser-session-title' }, h('h2', { id: 'artifact-dock-title' }, 'Browser session'), h('p', { role: 'status' }, `${browserLabel(task)} · ${task.site}`), ...whyFailed(task));
         const actions = h('div', { class: 'browser-session-actions' });
         if (!stopped) {
             if (ctx.state.mode === 'live' && (task.state === 'queued' || task.state === 'assigned'))

@@ -1,7 +1,10 @@
 import json
 import os
 import sys
+import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
 import browsing_model as model
 import sign_in_site as site
@@ -57,6 +60,51 @@ class SignInModelTests(unittest.TestCase):
         first = [{'role': 'user', 'content': 'Use the browser, then tell me what happened.'}]
         self.assertEqual(called(model.next_message(first)),
                          ('browser_open', {'url': model.BROWSER_URL, 'reason': model.REASON}))
+
+
+class MemoryModelTests(unittest.TestCase):
+    def test_it_reads_until_the_browser_stops_opens_the_site_again_and_says_how_it_went(self):
+        def after(*results):
+            with mock.patch.object(model.time, 'sleep'):
+                return model.next_message([{'role': 'user', 'content': model.MEMORY_TASK}, *map(tool, results)])
+
+        opened = ('browser_open', {'url': model.BROWSER_URL, 'reason': model.MEMORY_REASON})
+        stopped = f'{{"error": "{model.BROWSER_STOPPED}"}}'
+        self.assertEqual(called(after()), opened)
+        self.assertEqual(called(after(FORM)), ('browser_read', {}))
+        self.assertEqual(called(after(FORM, FORM)), ('browser_read', {}))
+        self.assertEqual(called(after(FORM, stopped)), opened)
+        self.assertEqual(after(FORM, stopped, FORM)['content'], model.RESTARTED)
+        again = after(FORM, stopped, stopped)['content']
+        self.assertTrue(again.startswith(model.NOT_RESTARTED), again)
+
+    def test_it_looks_for_what_the_agent_is_told(self):
+        tools = os.path.join(os.path.dirname(os.path.abspath(__file__)), '../crates/hatchling-agent/src/tools.rs')
+        with open(tools, encoding='utf-8') as source:
+            self.assertIn(f'"{model.BROWSER_STOPPED}"', source.read())
+
+
+@unittest.skipUnless(sys.platform.startswith('linux'), 'the proof reads /proc')
+class StarvingTests(unittest.TestCase):
+    def test_the_browsers_cell_is_found_by_its_program_in_any_group_of_it(self):
+        import browser_end_to_end as proof
+        with tempfile.TemporaryDirectory() as root:
+            proc, cells = Path(root, 'proc'), Path(root, 'cells')
+            for pid, program in ((1, b'/usr/bin/hatchling-agent'), (2, b'/b/shell'), (3, b'/b/not-the-shell')):
+                (proc / str(pid)).mkdir(parents=True)
+                (proc / str(pid) / 'cmdline').write_bytes(program + b'\0--headless\0')
+            for group, pids in (('cell-1', '1\n3\n'), ('cell-2', ''), ('cell-2/inner', '9\n2\n')):
+                (cells / group).mkdir(parents=True)
+                (cells / group / 'cgroup.procs').write_text(pids)
+            (cells / 'memory.max').write_text('max')
+            self.assertEqual(proof.browser_cells(cells, 'shell', proc), [cells / 'cell-2'])
+            self.assertEqual(proof.browser_cells(cells, 'nothing', proc), [])
+
+    def test_the_test_looks_for_the_brokers_own_words(self):
+        import browser_end_to_end as proof
+        ops = os.path.join(os.path.dirname(os.path.abspath(__file__)), '../crates/hatchling-broker/src/browser_ops.rs')
+        with open(ops, encoding='utf-8') as source:
+            self.assertIn(f'"{proof.OUT_OF_MEMORY}"', source.read())
 
 
 class SiteTests(unittest.TestCase):

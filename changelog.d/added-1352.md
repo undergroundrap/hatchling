@@ -1,0 +1,1 @@
+- When a browser stops because there wasn't enough memory for it, the app says so, instead of only that it stopped working. If its page fails after memory ran short, the app says that may be why. It also says how a browser ended if that happened as you were handing control back (#1352).

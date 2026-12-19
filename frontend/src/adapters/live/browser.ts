@@ -132,15 +132,17 @@ export class BrowserDesk {
     tasks(): BrowserTask[] {
         return [...this.#desks.values()].map(desk => {
             const { session } = desk;
-            const step = STEPS[desk.control] ?? session.step;
+            // One that ended as control changed hands says how it ended: nothing is left to hand over.
+            const moving = switching(desk.control) && !ENDED.has(session.state);
+            const step = (moving ? STEPS[desk.control] : null) ?? session.step;
             const task: BrowserTask = {
                 id: session.session_id,
                 title: session.title,
                 site: session.site,
                 step,
-                statusTitle: switching(desk.control) ? 'Switching control' : desk.control === 'user' ? 'You have control' : 'Working',
+                statusTitle: moving ? 'Switching control' : desk.control === 'user' ? 'You have control' : 'Working',
                 state: STATES[session.state],
-                controller: switching(desk.control) ? 'switching' : desk.control === 'user' ? 'user' : 'agent',
+                controller: moving ? 'switching' : desk.control === 'user' ? 'user' : 'agent',
                 attemptsRemaining: 0,
                 constraints: [],
                 granted: [],
@@ -171,7 +173,7 @@ export class BrowserDesk {
             return {
                 id: `browser:${id}`,
                 name: 'Browser session',
-                subtitle: `${count(rows.length, 'action', 'actions')} logged · ${DRIVERS[desk.control].toLowerCase()}`,
+                subtitle: `${count(rows.length, 'action', 'actions')} logged · ${ended ? 'session ended' : DRIVERS[desk.control].toLowerCase()}`,
                 statusTitle: ended ? 'Session ended' : DRIVERS[desk.control],
                 state: desk.session.state === 'failed' ? 'failed' : ended ? 'completed' : 'running',
                 verdict: null,
