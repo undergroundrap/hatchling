@@ -1,0 +1,2 @@
+- A result that waits for your review is kept once. Before, when a write to the disk failed right after it was kept, each new try kept another copy, up to all 64 places (#1350).
+- When Hatchling can't be sure that a schedule's result reached the disk, it waits until it can before it sends it. Before, it could send the same one twice (#1350).

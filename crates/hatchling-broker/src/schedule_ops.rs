@@ -663,9 +663,27 @@ impl SealedScheduleStore<'_> {
     }
 
     /// Keeps `parked` for the user, unless the store is full: nothing
-    /// kept is dropped to make room.
+    /// kept is dropped to make room. One that's kept already isn't kept
+    /// again: the write after it failed, and it's being tried again (#1350).
     fn keep_parked(vault: &SealedVault<'_>, parked: &Parked) -> Result<(), Error> {
         let mut index: Vec<String> = read_json(vault, PARKED_INDEX)?.unwrap_or_default();
+        let mut kept = parked.clone();
+        kept.text = bounded(&parked.text);
+        // Whatever it's kept for: why it couldn't be delivered may be said
+        // another way now. One that can't be read isn't known to be it.
+        let same = |name: &String| {
+            read_json::<Parked>(vault, name).is_ok_and(|old| {
+                old.is_some_and(|old| {
+                    (old.schedule_id, old.due, old.text)
+                        == (kept.schedule_id.clone(), kept.due, kept.text.clone())
+                })
+            })
+        };
+        if index.iter().any(same) {
+            // The try before may have failed as this was synced: written
+            // again, so it's on the disk before its sender lets it go.
+            return write_json(vault, PARKED_INDEX, &index);
+        }
         if index.len() >= MAX_PARKED {
             return Err(Error::ScheduleStore {
                 reason: format!("{MAX_PARKED} parked results are kept already: none is dropped"),
@@ -677,8 +695,6 @@ impl SealedScheduleStore<'_> {
             .max()
             .map_or(0, |last| last.saturating_add(1));
         let name = format!("parked-{next}");
-        let mut kept = parked.clone();
-        kept.text = bounded(&parked.text);
         write_json(vault, &name, &kept)?;
         index.push(name);
         write_json(vault, PARKED_INDEX, &index)
@@ -908,8 +924,8 @@ impl Store for SealedScheduleStore<'_> {
         if !holds {
             return Ok(false);
         }
-        // Kept for the user first: a crash after it parks the result
-        // twice, never loses it.
+        // Kept for the user first: a stop after it never loses the result,
+        // and the next try doesn't keep it again.
         if let Some(parked) = parked {
             Self::keep_parked(&vault, parked)?;
         }
@@ -3096,6 +3112,23 @@ mod tests {
             store.park(&parked(n)).unwrap();
         }
         assert!(store.park(&parked(MAX_PARKED)).is_err(), "full");
+        // One kept already isn't kept again, so there's room for it.
+        let mut again = parked(3);
+        again.reason = String::from("said another way");
+        store.park(&again).unwrap();
+        // The same schedule's next fire, or another text, is another.
+        for other in [
+            Parked {
+                due: 1,
+                ..parked(3)
+            },
+            Parked {
+                text: String::from("another"),
+                ..parked(3)
+            },
+        ] {
+            assert!(store.park(&other).is_err(), "{other:?}");
+        }
         let kept = store.parked().unwrap();
         assert_eq!(kept.len(), MAX_PARKED);
         assert_eq!(
@@ -3118,6 +3151,76 @@ mod tests {
         let lost = store.load();
         let _ = std::fs::remove_dir_all(&root);
         assert!(matches!(lost, Err(Error::ScheduleStore { .. })));
+    }
+
+    /// A result whose fire can't be resolved is kept once, however often
+    /// that's tried again (#1350), one cut at its bound too; and each try
+    /// writes the index again, as the last may not have reached the disk.
+    /// One that can't be read isn't known to be it, so it's kept again.
+    #[test]
+    fn a_result_tried_again_is_kept_once() {
+        use hatchling_vault::fault::{Step, fail_next, fail_nth};
+        let root = std::env::temp_dir().join(format!("hatchling-kept-once-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let master = MasterKey::generate().unwrap();
+        let store = SealedScheduleStore::new(&root, &master);
+        let send = ScheduleGrant::ChannelSend {
+            channel: String::from("local"),
+        };
+        let once = validate(
+            String::from("sch-once"),
+            ScheduleSpec::Once {
+                at: String::from("2026-10-01T09:00"),
+                tz: String::from("UTC"),
+            },
+            String::from("tidy the inbox"),
+            vec![send.clone()],
+            String::from("local"),
+            &BTreeSet::from([send]),
+            Timestamp::from_second(1_790_000_000).unwrap(),
+        )
+        .unwrap();
+        assert!(store.insert(&once).unwrap());
+        assert_eq!(
+            store
+                .claim_due("sch-once", 0, once.next_due, None, false)
+                .unwrap(),
+            Claim::Claimed
+        );
+        let parked = Parked {
+            schedule_id: String::from("sch-once"),
+            channel: String::from("local"),
+            text: "x".repeat(MAX_PARKED_TEXT_BYTES + 1),
+            due: once.next_due,
+            reason: String::from("a test"),
+        };
+        let resolve = || store.resolve("sch-once", once.next_due, Some(&parked));
+        // The result, the index, then the fire: the third write fails.
+        fail_nth(Step::TempWrite, 2);
+        assert!(resolve().is_err());
+        for _ in 0..3 {
+            fail_nth(Step::TempWrite, 1);
+            assert!(resolve().is_err());
+        }
+        assert_eq!(store.parked().unwrap().len(), 1);
+        fail_next(Step::DirSync);
+        assert!(store.park(&parked).is_err(), "it isn't known to be kept");
+        assert!(resolve().unwrap());
+        assert_eq!(store.parked().unwrap().len(), 1);
+        assert!(store.load().unwrap().is_empty());
+
+        let vault =
+            SealedVault::open_in(&root, &master, hatchling_vault::Store::SCHEDULES).unwrap();
+        vault
+            .store(
+                &secret_name("parked-0").unwrap(),
+                &Secret::new(b"not a result".to_vec()).unwrap(),
+            )
+            .unwrap();
+        store.park(&parked).unwrap();
+        let index: Option<Vec<String>> = read_json(&vault, PARKED_INDEX).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(index.unwrap(), ["parked-0", "parked-1"]);
     }
 
     /// The sealed store's parts, called directly (WO-025): a skip moves a
@@ -3900,7 +4003,10 @@ mod tests {
             reason: String::from("a test"),
         };
         store.park(&parked).unwrap();
-        store.park(&parked).unwrap();
+        // The next fire's, kept beside it.
+        let mut next = parked;
+        next.due = 2;
+        store.park(&next).unwrap();
         assert_eq!(
             store
                 .parked_with_ids()
