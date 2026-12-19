@@ -1,0 +1,1 @@
+- When scheduled work fails while 64 results already wait for your review, Hatchling no longer repeats the same notice over and over until you dismiss a result (#1348).

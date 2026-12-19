@@ -585,6 +585,10 @@ pub struct Dispatcher<R> {
     short: Short,
     /// How long each schedule due has waited for it.
     waiting: HashMap<String, Waited>,
+    /// The schedules whose failure was told of, by when that fire was due:
+    /// one that can't be kept yet isn't told of on every tick (#1348). Not
+    /// stored: after a restart it's told of again.
+    told: HashMap<String, i64>,
 }
 
 /// An event whose hooks haven't started yet.
@@ -606,6 +610,7 @@ impl<R> Default for Dispatcher<R> {
             pauses: 0,
             short: Short::default(),
             waiting: HashMap::new(),
+            told: HashMap::new(),
         }
     }
 }
@@ -619,6 +624,7 @@ impl<R> std::fmt::Debug for Dispatcher<R> {
             .field("pauses", &self.pauses)
             .field("short", &self.short)
             .field("waiting", &self.waiting.len())
+            .field("told", &self.told.len())
             .finish()
     }
 }
@@ -724,7 +730,7 @@ impl<R: Run> Dispatcher<R> {
         self.take_events(services, &mut report);
         // What finished is delivered before anything fires, so a schedule
         // whose last fire just ended can claim its next one.
-        deliver_stored(services, &mut report)?;
+        deliver_stored(services, &mut self.told, &mut report)?;
         // Paused, no fire, settled claim or hook starts a run (WO-070): the
         // owner's resume moves each schedule on from then.
         if services.paused == Pause::On {
@@ -742,7 +748,7 @@ impl<R: Run> Dispatcher<R> {
             .filter(|(_, at)| *at <= now)
             .collect();
         self.fire_due(&due, hold, now, services, &mut report);
-        deliver_stored(services, &mut report)?;
+        deliver_stored(services, &mut self.told, &mut report)?;
         if away {
             // No hook starts while it's on, as for the owner's pause.
             return Ok(report);
@@ -969,7 +975,7 @@ impl<R: Run> Dispatcher<R> {
         let hold = self.short.holds(services.memory_low, now.as_second());
         self.store_ended(services, &mut report);
         self.forget_events(services.paused, services.pauses);
-        deliver_stored(services, &mut report)?;
+        deliver_stored(services, &mut self.told, &mut report)?;
         // What was delivered is reported all the same.
         if let Err(error) = self.start_hooks(hold, now, services, &mut report) {
             tracing::error!(%error, "the hooks on what happened wait for the next tick");
@@ -1404,12 +1410,25 @@ impl<R: Run> Dispatcher<R> {
 /// an answer does while the owner has Hatchling paused.
 ///
 /// A result delivered whose resolution then fails is delivered again next
-/// tick: delivery is at least once.
+/// tick: delivery is at least once. A failure isn't told of again while it
+/// can't be kept: `told` is those whose notice went out.
 fn deliver_stored<S: Store, L, D: Delivery>(
     services: &Services<'_, S, L, D>,
+    told: &mut HashMap<String, i64>,
     report: &mut TickReport,
 ) -> Result<(), S::Error> {
-    for schedule in services.store.load()? {
+    let schedules = services.store.load()?;
+    // Only what still waits, as that same fire.
+    told.retain(|id, due| {
+        schedules.iter().any(|schedule| {
+            let fire = schedule.ledger.occurrence.as_ref();
+            schedule.id == *id
+                && fire.is_some_and(|fire| {
+                    fire.due == *due && matches!(fire.state, OccurrenceState::Finished { .. })
+                })
+        })
+    });
+    for schedule in schedules {
         let Some(Occurrence {
             due,
             state: OccurrenceState::Finished { outcome },
@@ -1430,7 +1449,10 @@ fn deliver_stored<S: Store, L, D: Delivery>(
             reason,
         };
         let task = schedule.task_shown.then_some(schedule.task.as_str());
-        let undelivered = undelivered(id, outcome, &schedule.channel, task, services, &parked);
+        if !told.contains_key(id) && tell_failed(id, outcome, &schedule.channel, task, services) {
+            told.insert(id.clone(), *due);
+        }
+        let undelivered = undelivered(outcome, &schedule.channel, services, &parked);
         if stopped(outcome) {
             match hold_stopped(services.store, id, *due, undelivered.as_ref()) {
                 Ok(true) => {
@@ -1562,54 +1584,64 @@ fn hold_stopped<S: Store>(
     store.record(id, due, OccurrenceState::Stopped { started: true })
 }
 
-/// What becomes of `outcome`: `None` once delivered on `channel`, or the
-/// record to park it under. A failure is kept, and the person on `channel`
-/// is told of it as well, naming `task`, the owner's own text, when there
-/// is one: no scheduled run fails silently.
-fn undelivered<S, L, D: Delivery>(
+/// Tells the person on `channel` that the run of `id` failed, or didn't
+/// start, naming `task`, the owner's own text, when there is one: no
+/// scheduled run fails silently. An output isn't told of: it's delivered.
+/// Returns whether the notice went out.
+fn tell_failed<S, L, D: Delivery>(
     id: &str,
     outcome: &Outcome,
     channel: &str,
     task: Option<&str>,
     services: &Services<'_, S, L, D>,
-    parked: &impl Fn(&str, String) -> Parked,
-) -> Option<Parked> {
+) -> bool {
+    let (started, ending) = match outcome {
+        // A claim the pause settled never started (WO-070).
+        Outcome::Failed { reason, ending } => (reason != PAUSED_BEFORE_START, *ending),
+        Outcome::NotStarted { .. } => (false, None),
+        Outcome::Output { .. } => return false,
+    };
     let send = ScheduleGrant::ChannelSend {
         channel: channel.to_owned(),
     };
-    let tell = |started: bool, ending: Option<Ending>| {
-        // A run stopped for a secret is told of whatever it could post: it
-        // isn't the run's words, and the owner has to hear of it.
-        if !services.held.contains(&send) && !matches!(ending, Some(Ending::Stopped(_))) {
-            return;
-        }
-        let notice = FailureNotice {
-            schedule_id: id.to_owned(),
-            task: task.map(str::to_owned),
-            started,
-            ending,
-        };
-        if let Err(error) = services.delivery.notify_failure(channel, &notice) {
-            tracing::warn!(schedule = %notice.schedule_id, %error, "a failed run's notice wasn't delivered");
-        }
+    // A run stopped for a secret is told of whatever it could post: it
+    // isn't the run's words, and the owner has to hear of it.
+    if !services.held.contains(&send) && !stopped(outcome) {
+        return false;
+    }
+    let notice = FailureNotice {
+        schedule_id: id.to_owned(),
+        task: task.map(str::to_owned),
+        started,
+        ending,
     };
+    let told = services.delivery.notify_failure(channel, &notice);
+    if let Err(error) = &told {
+        tracing::warn!(schedule = %notice.schedule_id, %error, "a failed run's notice wasn't delivered");
+    }
+    told.is_ok()
+}
+
+/// What becomes of `outcome`: `None` once delivered on `channel`, or the
+/// record to park it under. A failure is always kept: [`tell_failed`] tells
+/// the person of it.
+fn undelivered<S, L, D: Delivery>(
+    outcome: &Outcome,
+    channel: &str,
+    services: &Services<'_, S, L, D>,
+    parked: &impl Fn(&str, String) -> Parked,
+) -> Option<Parked> {
     match outcome {
-        Outcome::Failed { reason, ending } => {
-            // A claim the pause settled never started (WO-070).
-            let started = reason != PAUSED_BEFORE_START;
-            tell(started, *ending);
-            let why = if started {
-                "the run failed"
-            } else {
-                "the run did not start"
-            };
-            Some(parked(reason, String::from(why)))
+        Outcome::Failed { reason, .. } if reason != PAUSED_BEFORE_START => {
+            Some(parked(reason, String::from("the run failed")))
         }
-        Outcome::NotStarted { reason } => {
-            tell(false, None);
+        Outcome::Failed { reason, .. } | Outcome::NotStarted { reason } => {
             Some(parked(reason, String::from("the run did not start")))
         }
         Outcome::Output { text, run } => {
+            let send = ScheduleGrant::ChannelSend {
+                channel: channel.to_owned(),
+            };
             if services.held.contains(&send) {
                 deliver_with_retry(services.delivery, channel, text, run.as_deref())
                     .err()
@@ -1640,7 +1672,8 @@ fn deliver_now<R, S: Store, L, D: Delivery>(
         due: active.due.as_second(),
         reason,
     };
-    match undelivered(id, outcome, &active.channel, None, services, &parked) {
+    let _ = tell_failed(id, outcome, &active.channel, None, services);
+    match undelivered(outcome, &active.channel, services, &parked) {
         None => report.delivered.push(id.to_owned()),
         Some(parked) => {
             tracing::warn!(schedule = %id, reason = %parked.reason, "scheduled result parked");
@@ -2170,7 +2203,7 @@ mod tests {
             })
         ));
         // deliver_stored: delivered, and resolved.
-        deliver_stored(&services, &mut report).unwrap();
+        deliver_stored(&services, &mut HashMap::new(), &mut report).unwrap();
         assert_eq!(report.delivered, [String::from("sch-1")]);
         assert!(
             store
@@ -2208,13 +2241,6 @@ mod tests {
             pauses: 0,
             memory_low: false,
         };
-        let park = |text: &str, reason: String| Parked {
-            schedule_id: String::from("sch-1"),
-            channel: String::from("local"),
-            text: text.to_owned(),
-            due: 0,
-            reason,
-        };
         let failed = Outcome::Failed {
             reason: String::from("it broke"),
             ending: Some(Ending::Exited(69)),
@@ -2222,8 +2248,14 @@ mod tests {
         let unstarted = Outcome::NotStarted {
             reason: String::from("no cell"),
         };
-        assert!(undelivered("sch-1", &failed, "local", Some("Stretch"), &telling, &park).is_some());
-        assert!(undelivered("sch-1", &unstarted, "local", None, &telling, &park).is_some());
+        assert!(tell_failed(
+            "sch-1",
+            &failed,
+            "local",
+            Some("Stretch"),
+            &telling
+        ));
+        assert!(tell_failed("sch-1", &unstarted, "local", None, &telling));
         let first = FailureNotice {
             schedule_id: String::from("sch-1"),
             task: Some(String::from("Stretch")),
@@ -2246,7 +2278,7 @@ mod tests {
             ]
         );
         // Not on a channel the schedule may no longer send on.
-        assert!(undelivered("sch-1", &failed, "elsewhere", None, &telling, &park).is_some());
+        assert!(!tell_failed("sch-1", &failed, "elsewhere", None, &telling));
         assert_eq!(told.0.borrow().len(), 2);
         // A path with no words of its own tells no one, and keeps it.
         assert!(Plain.notify_failure("local", &first).is_err());
@@ -2278,24 +2310,17 @@ mod tests {
             pauses: 0,
             memory_low: false,
         };
-        let park = |text: &str, reason: String| Parked {
-            schedule_id: String::from("sch-1"),
-            channel: String::from("local"),
-            text: text.to_owned(),
-            due: 0,
-            reason,
-        };
         let stopped = Outcome::Failed {
             reason: String::from("stopped"),
             ending: Some(Ending::Stopped(SentTo::Harness)),
         };
-        assert!(undelivered("sch-1", &stopped, "local", None, &telling, &park).is_some());
+        assert!(tell_failed("sch-1", &stopped, "local", None, &telling));
         assert_eq!(told.0.borrow().len(), 1, "told, with no send held");
         let failed = Outcome::Failed {
             reason: String::from("it broke"),
             ending: Some(Ending::TimedOut),
         };
-        assert!(undelivered("sch-1", &failed, "local", None, &telling, &park).is_some());
+        assert!(!tell_failed("sch-1", &failed, "local", None, &telling));
         assert_eq!(told.0.borrow().len(), 1, "anything else isn't");
     }
 
@@ -2340,18 +2365,15 @@ mod tests {
             run: None,
         };
         assert_eq!(
-            undelivered("sch-1", &failed, "local", None, &services, &park).map(|p| p.reason),
+            undelivered(&failed, "local", &services, &park).map(|p| p.reason),
             Some(String::from("the run failed"))
         );
         assert_eq!(
-            undelivered("sch-1", &unstarted, "local", None, &services, &park).map(|p| p.reason),
+            undelivered(&unstarted, "local", &services, &park).map(|p| p.reason),
             Some(String::from("the run did not start"))
         );
-        assert_eq!(
-            undelivered("sch-1", &output, "local", None, &services, &park),
-            None
-        );
-        assert!(undelivered("sch-1", &output, "elsewhere", None, &services, &park).is_some());
+        assert_eq!(undelivered(&output, "local", &services, &park), None);
+        assert!(undelivered(&output, "elsewhere", &services, &park).is_some());
         // deliver_now: no record to wait in: delivered at once.
         let active = Active::<Done> {
             run: None,
