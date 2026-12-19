@@ -1745,13 +1745,6 @@ impl Delivery for HubDelivery<'_> {
     }
 
     fn notify_waited(&self, channel: &str, waited: &WaitNotice) -> Result<(), String> {
-        // A page is for what its runs made: this is said in the chat.
-        let page = [crate::feed_page::FEED_PAGE, crate::suggestions::IDEAS_PAGE];
-        let channel = if page.contains(&channel) {
-            "local"
-        } else {
-            channel
-        };
         self.deliver_notice(channel, &wait_notice(waited))
     }
 
@@ -1760,7 +1753,7 @@ impl Delivery for HubDelivery<'_> {
             crate::usage::reached(usage, Timestamp::now().as_second(), self.paid)
         });
         // A run stopped for a secret is told in the chat, wherever its
-        // answer was going: a Feed page or the log would keep it from them.
+        // answer was going.
         let channel = if matches!(failure.ending, Some(Ending::Stopped(_))) {
             "local"
         } else {
@@ -1807,7 +1800,16 @@ impl Delivery for HubDelivery<'_> {
         self.deliver_as(channel, text, origin, keep)
     }
 
+    /// On a page's channel, in the chat: a page shows what its runs made, so
+    /// the Feed would keep a notice as a post and the Ideas page drops it
+    /// (#1345).
     fn deliver_notice(&self, channel: &str, text: &str) -> Result<(), String> {
+        let pages = [crate::feed_page::FEED_PAGE, crate::suggestions::IDEAS_PAGE];
+        let channel = if pages.contains(&channel) {
+            "local"
+        } else {
+            channel
+        };
         let origin = hatchling_channel::Origin {
             run: None,
             notice: true,
@@ -2297,6 +2299,48 @@ mod tests {
         let _ = std::fs::remove_dir_all(&usage);
     }
 
+    /// A failed run for a page is told once, in the chat: never as one of
+    /// the page's posts, nor only in the log (#1345). What its run made
+    /// still goes to the page.
+    #[test]
+    fn a_failed_run_for_a_page_is_told_in_the_chat() {
+        let dir = std::env::temp_dir().join(format!("hatchling-page-fail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let feed = dir.join("feed.log");
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let sink_seen = std::sync::Arc::clone(&seen);
+        let _ = hub.attach(Box::new(move |cleared: &hatchling_channel::Cleared| {
+            if let Ok(mut seen) = sink_seen.lock() {
+                seen.push(cleared.message().text.clone());
+            }
+            Ok(())
+        }));
+        let delivery = HubDelivery::new(Some(&hub)).with_feed_page(&feed);
+        let pages = [crate::feed_page::FEED_PAGE, crate::suggestions::IDEAS_PAGE];
+        for (page, task) in pages.into_iter().zip(["What moved", "Look for ideas"]) {
+            let failure = FailureNotice {
+                schedule_id: String::from("sch-1"),
+                task: Some(String::from(task)),
+                started: true,
+                ending: Some(Ending::TimedOut),
+            };
+            let posts = crate::feed_page::list(&feed).len();
+            delivery.notify_failure(page, &failure).unwrap();
+            let told = std::mem::take(&mut *seen.lock().unwrap());
+            assert!(
+                matches!(&told[..], [one] if one.starts_with(&format!("Your scheduled work “{task}” didn't finish."))),
+                "{page}: {told:?}"
+            );
+            assert_eq!(crate::feed_page::list(&feed).len(), posts, "{page}");
+            delivery.deliver(page, "Two goals moved.").unwrap();
+            assert!(seen.lock().unwrap().is_empty(), "{page}");
+        }
+        assert_eq!(crate::feed_page::list(&feed).len(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// A run stopped for a secret is told in the chat whatever its channel,
     /// in fixed words: not its task, which could be where the secret came
     /// from, and not on a page the owner may not be reading.
@@ -2319,20 +2363,12 @@ mod tests {
             started: true,
             ending: Some(Ending::Stopped(SentTo::Search)),
         };
-        for channel in ["local", crate::suggestions::IDEAS_PAGE] {
+        // Another channel's other notices don't come here.
+        for channel in ["local", "signal"] {
             delivery.notify_failure(channel, &stopped).unwrap();
         }
         let told = "Scheduled work didn't finish. Hatchling stopped this run: it tried to send a saved secret to a search service. It won't run again until you look: it's held, and kept for you to review.";
         assert_eq!(*seen.lock().unwrap(), [told, told]);
-        // Any other failure stays on its own channel.
-        let other = FailureNotice {
-            ending: Some(Ending::TimedOut),
-            ..stopped
-        };
-        delivery
-            .notify_failure(crate::suggestions::IDEAS_PAGE, &other)
-            .unwrap();
-        assert_eq!(seen.lock().unwrap().len(), 2);
         // How it ended survives the schedule store.
         let ending = Ending::Stopped(SentTo::Harness);
         let kept = serde_json::to_string(&ending).unwrap();
