@@ -1,0 +1,332 @@
+//! What was said in the chat with no app there to show it (#1354), in the
+//! conversation's own sealed store.
+//!
+//! A schedule's answer, and what Hatchling says of a schedule, go to the app's
+//! stream, which is in memory: with no app open, a restart would lose them,
+//! and the schedule is done with its answer by then.
+//!
+//! - **Kept before it's sent,** as the output gate cleared it: never what
+//!   the gate took out.
+//! - **Let go once a client was sent it** ([`ConversationStore::seen`]): the
+//!   app, or one on the channel ingress. The hub is told which were, and
+//!   the scheduler's next tick, which can open the store, removes them. A
+//!   stop in between shows them again. Sent means written to the client's
+//!   connection: one that dies before it reads it, with a restart before it
+//!   connects again, misses it.
+//! - **Sent all the same when it can't be kept,** as with a full disk: the
+//!   broker's log says so, and then a restart may lose it.
+//! - **Shown after a restart** ([`show`]), under a notice, with the time
+//!   each was said.
+//! - **Bounded.** At most [`MOST_UNSEEN`]: past it the oldest is let go,
+//!   and the notice says how many were, but for those a client was sent
+//!   after all: the stream holds more.
+//! - **A new conversation the owner starts** removes them with the rest. One
+//!   that starts because the conversation couldn't be read doesn't.
+//!
+//! The chat's own answers aren't here: the conversation keeps those.
+
+use std::sync::{OnceLock, PoisonError};
+
+use hatchling_core::ui::{ChatAuthor, ChatMessage, UiEventBody};
+use hatchling_scheduler::Timestamp;
+use hatchling_vault::SealedVault;
+use serde::{Deserialize, Serialize};
+
+use super::{ConversationStore, STORE};
+use crate::api_stream::Bus;
+
+/// The most kept.
+pub const MOST_UNSEEN: usize = 32;
+
+/// The slots they're kept in: one more, so a new one is written before the
+/// oldest goes.
+const UNSEEN_SLOTS: u64 = 33;
+
+/// The entry that lists what's kept.
+const LIST: &str = "unseen-list";
+
+/// What the app shows above them.
+pub const UNSEEN: &str = "Kept from before the broker restarted: what Hatchling told you that may not have reached an app.";
+
+/// The number the notice itself is told by, once an app was sent it: what
+/// was lost has been said then.
+const NOTICE: u64 = u64::MAX;
+
+/// What was kept when the broker started.
+static AT_START: OnceLock<Unseen> = OnceLock::new();
+
+/// One thing said in the chat.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Said {
+    /// When, as the stream says it.
+    pub at: String,
+    /// Whether it's Hatchling's own notice, not what a run wrote.
+    pub notice: bool,
+    /// The run that wrote it, when one did.
+    pub run: Option<String>,
+    /// What was said.
+    pub text: String,
+}
+
+/// What's kept: by number, oldest first.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Unseen {
+    /// Each, by the number it's let go by.
+    pub said: Vec<(u64, Said)>,
+    /// How many older ones were let go for newer, or can't be read.
+    pub lost: u64,
+}
+
+/// The list: each one's number and slot, oldest first.
+#[derive(Debug, Serialize, Deserialize)]
+struct List {
+    /// Its first number: one before it was another list's.
+    first: u64,
+    next: u64,
+    kept: Vec<(u64, u64)>,
+    lost: u64,
+}
+
+impl List {
+    /// An empty one, numbered from now in microseconds, so past any list
+    /// before it: a number told of late never names another message.
+    fn new(lost: u64) -> Self {
+        let first = u64::try_from(Timestamp::now().as_microsecond()).unwrap_or(0);
+        Self {
+            first,
+            next: first,
+            kept: Vec::new(),
+            lost,
+        }
+    }
+
+    /// A slot nothing kept is in.
+    fn free(&self) -> Option<u64> {
+        (0..UNSEEN_SLOTS).find(|slot| !self.kept.iter().any(|(_, taken)| taken == slot))
+    }
+}
+
+/// The entry of slot `slot`.
+fn entry(slot: u64) -> String {
+    format!("unseen-at-{slot}")
+}
+
+impl ConversationStore<'_> {
+    /// The list; a new one, every slot removed, when what's there doesn't
+    /// decode: what was in them is counted as lost.
+    fn unseen_list(vault: &SealedVault<'_>) -> Result<List, String> {
+        match Self::read_json(vault, LIST)? {
+            None => Ok(List::new(0)),
+            Some(Ok(list)) => Ok(list),
+            Some(Err(error)) => {
+                tracing::warn!(%error, "what no app was sent yet can't be read: it's removed");
+                let mut gone = 0_u64;
+                for slot in 0..UNSEEN_SLOTS {
+                    if vault.fetch(&Self::name(&entry(slot))?).is_ok() {
+                        gone = gone.saturating_add(1);
+                    }
+                }
+                let list = List::new(gone);
+                Self::write_json(vault, LIST, &list)?;
+                Self::empty_slots(vault)?;
+                Ok(list)
+            }
+        }
+    }
+
+    /// Removes what's in every slot.
+    fn empty_slots(vault: &SealedVault<'_>) -> Result<(), String> {
+        (0..UNSEEN_SLOTS).try_for_each(|slot| Self::remove_side(vault, &entry(slot)))
+    }
+
+    /// Removes them all: the list first, so a stop part way leaves none
+    /// named.
+    pub(super) fn forget_unseen(vault: &SealedVault<'_>) -> Result<(), String> {
+        Self::remove_side(vault, LIST)?;
+        Self::empty_slots(vault)
+    }
+
+    /// Keeps `said` until a client was sent it, and returns its number.
+    ///
+    /// # Errors
+    ///
+    /// Why it can't be kept.
+    pub fn hold_unseen(&self, said: &Said) -> Result<u64, String> {
+        let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+        let vault = self.vault()?;
+        let mut list = Self::unseen_list(&vault)?;
+        let slot = list
+            .free()
+            .ok_or_else(|| String::from("no slot is free for what's said in the chat"))?;
+        let number = list.next;
+        list.next = number.saturating_add(1);
+        // It before the list names it: a stop between the two leaves nothing
+        // named that isn't there, and its sender sends it again.
+        Self::write_json(&vault, &entry(slot), said)?;
+        list.kept.push((number, slot));
+        let oldest = (list.kept.len() > MOST_UNSEEN).then(|| list.kept.remove(0));
+        if oldest.is_some() {
+            list.lost = list.lost.saturating_add(1);
+        }
+        Self::write_json(&vault, LIST, &list)?;
+        if let Some((number, slot)) = oldest {
+            tracing::warn!(
+                number,
+                "the oldest message no app was sent is let go: {MOST_UNSEEN} are kept"
+            );
+            // Named no more: its slot is used again all the same.
+            if let Err(error) = Self::remove_side(&vault, &entry(slot)) {
+                tracing::warn!(%error, "a message let go is still in its slot");
+            }
+        }
+        Ok(number)
+    }
+
+    /// What no app was sent yet. One that can't be read is let go, and
+    /// counted as lost, until an app was sent the notice that says so.
+    ///
+    /// # Errors
+    ///
+    /// Why the list can't be read.
+    pub fn unseen(&self) -> Result<Unseen, String> {
+        let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+        let vault = self.vault()?;
+        let mut list = Self::unseen_list(&vault)?;
+        let mut unseen = Unseen {
+            said: Vec::new(),
+            lost: list.lost,
+        };
+        list.kept.retain(|(number, slot)| {
+            let read = Self::read_whole(&vault, &entry(*slot))
+                .and_then(|said| said.ok_or_else(|| String::from("its entry isn't there")));
+            match read {
+                Ok(said) => {
+                    unseen.said.push((*number, said));
+                    true
+                }
+                Err(error) => {
+                    tracing::warn!(%error, number, "a message no app was sent can't be read");
+                    unseen.lost = unseen.lost.saturating_add(1);
+                    false
+                }
+            }
+        });
+        if unseen.lost != list.lost {
+            list.lost = unseen.lost;
+            // What was read is shown all the same: the next start counts
+            // the rest again.
+            if let Err(error) = Self::write_json(&vault, LIST, &list) {
+                tracing::warn!(%error, "what's lost of what no app was sent can't be noted");
+            }
+        }
+        Ok(unseen)
+    }
+
+    /// Lets go of those numbered in `numbers`: a client was sent them. One
+    /// let go for a newer one isn't lost after all; any other that's gone
+    /// already is fine.
+    ///
+    /// # Errors
+    ///
+    /// Why they can't be let go: they're kept.
+    pub fn seen(&self, numbers: &[u64]) -> Result<(), String> {
+        if numbers.is_empty() {
+            return Ok(());
+        }
+        let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+        let vault = self.vault()?;
+        let mut list = Self::unseen_list(&vault)?;
+        let (gone, kept): (Vec<_>, Vec<_>) = list
+            .kept
+            .into_iter()
+            .partition(|(number, _)| numbers.contains(number));
+        list.kept = kept;
+        // Each number is told once, so one of this list's that isn't kept
+        // was let go for a newer one.
+        let of_it = |number: &&u64| (list.first..list.next).contains(*number);
+        let sent_after_all = numbers
+            .iter()
+            .filter(of_it)
+            .count()
+            .saturating_sub(gone.len());
+        list.lost = list
+            .lost
+            .saturating_sub(u64::try_from(sent_after_all).unwrap_or(u64::MAX));
+        if numbers.contains(&NOTICE) {
+            list.lost = 0;
+        }
+        Self::write_json(&vault, LIST, &list)?;
+        gone.iter()
+            .try_for_each(|(_, slot)| Self::remove_side(&vault, &entry(*slot)))
+    }
+}
+
+/// Reads what `store` kept, once, as the broker starts.
+pub(super) fn read_at_start(store: &ConversationStore<'_>) {
+    let unseen = store
+        .unseen()
+        .inspect_err(|error| tracing::warn!(%error, "what no app was sent can't be read"))
+        .unwrap_or_default();
+    let _ = AT_START.set(unseen);
+}
+
+/// Shows the app what was kept at the start.
+pub(super) fn show_at_start(bus: &Bus) {
+    if let Some(unseen) = AT_START.get() {
+        show(bus, unseen);
+    }
+}
+
+/// Shows the app `unseen` on the local chat, under a notice that says so,
+/// each as of when it was said, and let go once an app is sent it.
+pub fn show(bus: &Bus, unseen: &Unseen) {
+    // One delivered as the broker started is on the stream already.
+    let left: Vec<(u64, &Said)> = unseen
+        .said
+        .iter()
+        .filter(|(number, _)| !bus.holds(*number))
+        .map(|(number, said)| (*number, said))
+        .collect();
+    if left.is_empty() && unseen.lost == 0 {
+        return;
+    }
+    let lost = match unseen.lost {
+        0 => String::new(),
+        1 => String::from(" One older message couldn't be kept."),
+        lost => format!(" {lost} older messages couldn't be kept."),
+    };
+    let notice = Said {
+        at: Timestamp::now().to_string(),
+        notice: true,
+        run: None,
+        text: format!("{UNSEEN}{lost}"),
+    };
+    for (number, said) in std::iter::once((NOTICE, &notice)).chain(left) {
+        match crate::approval::random_hex("msg-") {
+            Ok(message_id) => {
+                bus.push_kept(
+                    said.at.clone(),
+                    UiEventBody::ChatMessage(ChatMessage {
+                        chat_id: String::from(crate::api_ops::LOCAL_CHAT),
+                        message_id,
+                        author: if said.notice {
+                            ChatAuthor::System
+                        } else {
+                            ChatAuthor::Agent
+                        },
+                        run: said.run.clone(),
+                        out_of_steps: false,
+                        remembered: None,
+                        text: said.text.clone(),
+                    }),
+                    Some(number),
+                );
+            }
+            Err(error) => tracing::warn!(%error, "a kept message can't be shown"),
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "conversation_unseen_tests.rs"]
+mod tests;

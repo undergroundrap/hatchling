@@ -208,7 +208,7 @@ impl Api {
         // above all, is kept on the stream, for the app to show whenever
         // it connects.
         if let Some(hub) = hub {
-            hub.set_fallback(crate::api_ops::chat_sink(Arc::clone(&self.bus)));
+            crate::api_ops::keep_for_the_app(hub, &self.bus);
         }
         // The conversation the chat resumes is shown first (WO-026).
         let kept = hub.and_then(|_| crate::conversation_store::ConversationStore::of(config, key));
@@ -525,12 +525,15 @@ fn follow(
     let mut mark = after;
     while !ended.load(Ordering::Relaxed) {
         for event in bus.wait_after(mark, STREAM_WAIT) {
-            mark = Some(event.seq);
+            let seq = event.seq;
+            mark = Some(seq);
             if !shown.sends(&event.body) {
                 continue;
             }
-            if send(writer, &UiResponse::Event(event)).is_err() {
-                return;
+            match send(writer, &UiResponse::Event(event)) {
+                Ok(Sent::Whole) => bus.sent(seq),
+                Ok(Sent::TooBig) => {}
+                Err(_) => return,
             }
         }
     }
@@ -1901,6 +1904,72 @@ mod tests {
             ended.store(true, Ordering::Relaxed);
             worker.join().unwrap();
         });
+    }
+
+    /// A held message is told of once its whole frame was written to a
+    /// client shown it (#1354): not for one shown the activity alone, nor
+    /// for one whose connection failed.
+    #[test]
+    fn a_held_message_is_told_of_once_a_client_was_sent_it() {
+        let said = || UiEventBody::AgentStatus {
+            state: hatchling_core::ui::AgentState::Idle,
+            detail: String::new(),
+        };
+        let sent = |shown: Shown, open: bool| {
+            let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+            let bus = Bus::starting_at(1);
+            bus.tells(&hub);
+            bus.push_kept(String::new(), said(), Some(8));
+            let (client, server) = UnixStream::pair().unwrap();
+            client.set_read_timeout(Some(PATIENCE)).unwrap();
+            if !open {
+                client.shutdown(std::net::Shutdown::Both).unwrap();
+            }
+            let writer = Mutex::new(server);
+            let ended = AtomicBool::new(false);
+            std::thread::scope(|scope| {
+                let _stop = StopOnDrop(&ended);
+                let worker = scope.spawn(|| follow(&bus, shown, &writer, &ended, None));
+                if open && matches!(shown, Shown::Everything) {
+                    let _ = read(&client);
+                } else if open {
+                    std::thread::sleep(Duration::from_millis(50));
+                } else {
+                    while !worker.is_finished() {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                }
+                ended.store(true, Ordering::Relaxed);
+                worker.join().unwrap();
+            });
+            hub.take_reached()
+        };
+        assert_eq!(sent(Shown::Everything, true), [8]);
+        assert_eq!(sent(Shown::Activity, true), [0_u64; 0]);
+        assert_eq!(sent(Shown::Everything, false), [0_u64; 0]);
+
+        // Nor for one too long to send.
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let bus = Bus::starting_at(1);
+        bus.tells(&hub);
+        let long = UiEventBody::AgentStatus {
+            state: hatchling_core::ui::AgentState::Idle,
+            detail: "x".repeat(MAX_FRAME_BYTES),
+        };
+        bus.push_kept(String::new(), long, Some(8));
+        bus.push_kept(String::new(), said(), Some(9));
+        let (client, server) = UnixStream::pair().unwrap();
+        client.set_read_timeout(Some(PATIENCE)).unwrap();
+        let writer = Mutex::new(server);
+        let ended = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let _stop = StopOnDrop(&ended);
+            let worker = scope.spawn(|| follow(&bus, Shown::Everything, &writer, &ended, None));
+            let _ = read(&client);
+            ended.store(true, Ordering::Relaxed);
+            worker.join().unwrap();
+        });
+        assert_eq!(hub.take_reached(), [9]);
     }
 
     #[test]

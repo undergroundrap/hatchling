@@ -1272,6 +1272,14 @@ fn schedule_needs(op: &ScheduleOp, owner: &BTreeSet<ScheduleGrant>) -> BTreeSet<
     }
 }
 
+/// Keeps on `bus` what `hub` is given with no client to take it, for the
+/// app to show whenever it connects, and tells `hub` of each held message
+/// an app is sent (#1354).
+pub fn keep_for_the_app(hub: &LocalHub, bus: &Arc<Bus>) {
+    bus.tells(hub);
+    hub.set_fallback(chat_sink(Arc::clone(bus)));
+}
+
 /// The agent's replies on the local channel, as chat messages on `bus`: the
 /// broker's record of the chat, which the app reads when it connects.
 #[must_use]
@@ -1281,7 +1289,7 @@ pub fn chat_sink(bus: Arc<Bus>) -> hatchling_channel::Sink {
         let message_id = crate::approval::random_hex("msg-")
             .map_err(|error| hatchling_channel::Error::Backend(error.to_string()))?;
         let origin = cleared.origin();
-        bus.push(
+        bus.push_kept(
             Timestamp::now().to_string(),
             UiEventBody::ChatMessage(ChatMessage {
                 chat_id: String::from(LOCAL_CHAT),
@@ -1297,6 +1305,7 @@ pub fn chat_sink(bus: Arc<Bus>) -> hatchling_channel::Sink {
                 out_of_steps: origin.out_of_steps,
                 remembered: None,
             }),
+            cleared.held(),
         );
         bus.push(
             Timestamp::now().to_string(),
@@ -6200,6 +6209,44 @@ mod tests {
         drop(replies);
         delivery.deliver_verbatim("local", "after").unwrap();
         assert_eq!(chats(&bus).len(), 3);
+    }
+
+    /// The chat's event of a held message says which it stands for, so the
+    /// hub is told of that one once an app is sent the event, and not for
+    /// any other event (#1354).
+    #[test]
+    fn a_held_message_is_known_by_its_event_in_the_chat() {
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let bus = Arc::new(Bus::starting_at(1));
+        keep_for_the_app(&hub, &bus);
+        let message = Message {
+            channel: ChannelId::local(),
+            sender: SenderId(String::from("agent")),
+            text: String::from("Time to stretch."),
+        };
+        hub.deliver_held(
+            &message,
+            "s",
+            hatchling_channel::Origin::default(),
+            &mut || {},
+            &mut |_| Some(7),
+        )
+        .unwrap();
+        assert!(bus.holds(7));
+        let (chat, others): (Vec<UiEvent>, Vec<UiEvent>) = bus
+            .after(None)
+            .into_iter()
+            .partition(|event| matches!(event.body, UiEventBody::ChatMessage(_)));
+        assert!(!others.is_empty());
+        for event in others {
+            bus.sent(event.seq);
+        }
+        assert_eq!(hub.take_reached(), [0_u64; 0], "not the message");
+        for event in chat {
+            bus.sent(event.seq);
+        }
+        assert_eq!(hub.take_reached(), [7]);
+        assert!(!bus.holds(7));
     }
 
     /// v30: an answer said to have run out of steps reaches the app so,

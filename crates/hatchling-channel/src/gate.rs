@@ -237,6 +237,7 @@ pub struct Cleared {
     message: Message,
     redaction: Option<(Category, String)>,
     origin: Origin,
+    held: Option<u64>,
 }
 
 /// Where a delivered message came from, as its deliverer says: never read
@@ -264,6 +265,20 @@ impl Cleared {
     #[must_use]
     pub const fn redaction(&self) -> Option<&(Category, String)> {
         self.redaction.as_ref()
+    }
+
+    /// The number its deliverer holds it under until a client was sent it,
+    /// if it does.
+    #[must_use]
+    pub const fn held(&self) -> Option<u64> {
+        self.held
+    }
+
+    /// The cleared message, held by its deliverer under `held`.
+    #[must_use]
+    pub const fn held_as(mut self, held: Option<u64>) -> Self {
+        self.held = held;
+        self
     }
 
     /// Where the message came from, as its deliverer said.
@@ -396,6 +411,7 @@ impl OutputGate {
                 message: message.clone(),
                 redaction: None,
                 origin: Origin::default(),
+                held: None,
             };
         };
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -415,6 +431,7 @@ impl OutputGate {
                 message: message.clone(),
                 redaction: None,
                 origin: Origin::default(),
+                held: None,
             };
         };
         let form = flagged.unwrap_or_else(|| normalize(&message.text));
@@ -450,6 +467,7 @@ impl OutputGate {
                 message: message.clone(),
                 redaction: None,
                 origin: Origin::default(),
+                held: None,
             };
         }
         self.audit.redacted(&event);
@@ -461,6 +479,7 @@ impl OutputGate {
             },
             redaction: Some((category, id)),
             origin: Origin::default(),
+            held: None,
         }
     }
 

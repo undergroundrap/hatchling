@@ -131,6 +131,7 @@ impl Ingress {
                 .map_err(|source| Error::SessionIo { source })?,
         ));
         let sink_writer = Arc::clone(&writer);
+        let hub = self.hub.clone();
         let sink = self.hub.attach(Box::new(move |cleared: &Cleared| {
             send_event(
                 &sink_writer,
@@ -138,7 +139,11 @@ impl Ingress {
                     text: cleared.message().text.clone(),
                 },
             )
-            .map_err(|error| hatchling_channel::Error::Backend(error.to_string()))
+            .map_err(|error| hatchling_channel::Error::Backend(error.to_string()))?;
+            if let Some(number) = cleared.held() {
+                hub.reached(number);
+            }
+            Ok(())
         }));
         let served = self.read_messages(stream, &writer);
         self.hub.detach(sink);
@@ -359,6 +364,15 @@ mod tests {
                     text: String::from("hi back")
                 }
             );
+            // One held until a client was sent it has reached one (#1354).
+            let origin = hatchling_channel::Origin::default();
+            let numbered = &mut |_: &Cleared| Some(4);
+            let held = msg("held");
+            let hub = ingress.hub();
+            hub.deliver_held(&held, "s", origin, &mut || {}, numbered)
+                .unwrap();
+            assert_eq!(hub.take_reached(), [4]);
+            assert!(matches!(event(&stream), IngressEvent::Reply { .. }));
             // Over the text bound: refused, not queued.
             let long = "x".repeat(MAX_INGRESS_TEXT_BYTES + 1);
             assert_eq!(inject(&stream, &msg(&long)), IngressEvent::Refused);

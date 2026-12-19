@@ -58,6 +58,8 @@ use hatchling_scheduler::{
 use hatchling_vault::{OpensStores, SealedVault, Secret};
 
 use crate::config::FollowupScope;
+use crate::conversation_store::ConversationStore;
+use crate::conversation_store::unseen::Said;
 use crate::{Config, Error};
 
 /// Most schedules the store keeps.
@@ -1592,6 +1594,8 @@ pub struct HubDelivery<'a> {
     paid: bool,
     /// The schedule store whose owner's pause holds answers back.
     pausing: Option<&'a Path>,
+    /// Where what's said in the chat is held until an app was sent it.
+    unseen: Option<&'a ConversationStore<'a>>,
 }
 
 impl<'a> HubDelivery<'a> {
@@ -1605,7 +1609,34 @@ impl<'a> HubDelivery<'a> {
             usage: None,
             paid: false,
             pausing: None,
+            unseen: None,
         }
+    }
+
+    /// The delivery, holding what it says in the chat in `unseen`, until an
+    /// app was sent it (#1354). What the chat's own runs say isn't held: the
+    /// conversation keeps it.
+    #[must_use]
+    pub const fn held_until_seen(self, unseen: Option<&'a ConversationStore<'a>>) -> Self {
+        Self { unseen, ..self }
+    }
+
+    /// Holds `cleared`, as the person is to be shown it: its number, or
+    /// none when there's nowhere to, or it can't be. It's delivered all the
+    /// same then.
+    fn hold(&self, cleared: &hatchling_channel::Cleared) -> Option<u64> {
+        let origin = cleared.origin();
+        self.unseen?
+            .hold_unseen(&Said {
+                at: Timestamp::now().to_string(),
+                notice: origin.notice,
+                run: origin.run.clone(),
+                text: cleared.message().text.clone(),
+            })
+            .inspect_err(|error| {
+                tracing::error!(%error, "what's said in the chat can't be held until an app is open: a restart may lose it");
+            })
+            .ok()
     }
 
     /// The delivery, held back while the owner of the schedule store at
@@ -1878,7 +1909,8 @@ impl HubDelivery<'_> {
         let hub = self
             .hub
             .ok_or_else(|| String::from("the local channel has no ingress"))?;
-        let delivered = hub.deliver_kept(
+        let mut held = None;
+        let delivered = hub.deliver_held(
             &Message {
                 sender: SenderId(String::from(SCHEDULER_SENDER)),
                 channel: ChannelId::local(),
@@ -1887,6 +1919,10 @@ impl HubDelivery<'_> {
             crate::output_gate::SCHEDULER_SCOPE,
             origin,
             keep,
+            &mut |cleared| {
+                held = self.hold(cleared);
+                held
+            },
         );
         match delivered {
             // The gate's notice reached the person in its place:
@@ -1901,6 +1937,10 @@ impl HubDelivery<'_> {
             // to the log, and the reason is a fixed sentence.
             other => other.map(|()| true).map_err(|error| {
                 tracing::warn!(?error, "scheduled output couldn't be delivered");
+                // It's tried again, or kept for review: held once, not twice.
+                if let (Some(store), Some(number)) = (self.unseen, held) {
+                    let_go(store, &[number]);
+                }
                 String::from(if hub.attached() {
                     UNDELIVERED
                 } else {
@@ -1908,6 +1948,14 @@ impl HubDelivery<'_> {
                 })
             }),
         }
+    }
+}
+
+/// Lets go of what `store` holds under `numbers`. What it can't is shown
+/// again after a restart.
+pub(crate) fn let_go(store: &ConversationStore<'_>, numbers: &[u64]) {
+    if let Err(error) = store.seen(numbers) {
+        tracing::warn!(%error, "what an app was sent can't be let go: it's shown again after a restart");
     }
 }
 
@@ -1992,7 +2040,12 @@ fn with_services<L: Launcher, T>(
     let feed = config.scheduler.feed_log();
     // The model in use now: the owner may have chosen another since.
     let server = crate::model_choice::server(&config.scheduler);
+    let unseen = ConversationStore::of(config, key);
+    if let (Some(store), Some(hub)) = (unseen.as_ref(), hub) {
+        let_go(store, &hub.take_reached());
+    }
     let delivery = HubDelivery::new(hub)
+        .held_until_seen(unseen.as_ref())
         .on_server(&server)
         .with_feed_page(&feed)
         .with_usage(&config.scheduler.usage)
@@ -3520,6 +3573,70 @@ mod tests {
                 .first()
                 .map(|kept| kept.text.clone()),
             Some(String::from("the answer"))
+        );
+    }
+
+    /// The broker's own delivery holds what it says until an app was sent
+    /// it, and lets it go as it next looks (#1354).
+    #[test]
+    fn the_brokers_delivery_holds_what_it_says_until_its_seen() {
+        struct Nothing;
+        struct Never;
+        impl hatchling_scheduler::Run for Never {
+            fn poll(&mut self) -> Option<Result<String, String>> {
+                None
+            }
+        }
+        impl Launcher for Nothing {
+            type Run = Never;
+            fn launch(&self, _request: hatchling_scheduler::RunRequest) -> Result<Never, String> {
+                Err(String::from("not in this test"))
+            }
+        }
+        let mut config = crate::api_auth::tests::owner_config(None);
+        let dir = crate::api_auth::tests::scratch("held-until-seen");
+        config.scheduler = crate::SchedulerConfig {
+            root: dir.0.join("schedules"),
+            conversation: dir.0.join("conversation"),
+            ..crate::SchedulerConfig::disabled()
+        };
+        let key = MasterKey::generate().unwrap();
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        hub.set_fallback(Box::new(|_: &hatchling_channel::Cleared| Ok(())));
+        with_services(&config, &key, Some(&hub), &Nothing, &[], |services| {
+            assert_eq!(
+                services.delivery.deliver_verbatim("local", "Tea."),
+                Ok(true)
+            );
+        });
+        let store = ConversationStore::of(&config, &key).unwrap();
+        let held = || store.unseen().unwrap().said.len();
+        assert_eq!(held(), 1);
+        with_services(&config, &key, Some(&hub), &Nothing, &[], |_| ());
+        assert_eq!(held(), 1, "no app was sent it");
+        for (number, _) in store.unseen().unwrap().said {
+            hub.reached(number);
+        }
+        with_services(&config, &key, Some(&hub), &Nothing, &[], |_| ());
+        assert_eq!(held(), 0);
+        // What the filter took out isn't held: its notice is.
+        let hub = LocalHub::new(hatchling_channel::OutputGate::new(
+            std::sync::Arc::new(Flags),
+            std::sync::Arc::new(hatchling_channel::NoAudit),
+            std::sync::Arc::new(hatchling_channel::NoOverrides),
+            std::time::Duration::from_secs(2),
+        ));
+        hub.set_fallback(Box::new(|_: &hatchling_channel::Cleared| Ok(())));
+        with_services(&config, &key, Some(&hub), &Nothing, &[], |services| {
+            let said = services
+                .delivery
+                .deliver_verbatim("local", "the code is hunter2");
+            assert_eq!(said, Ok(false));
+        });
+        let unseen = store.unseen().unwrap().said;
+        assert!(
+            matches!(&unseen[..], [(_, one)] if one.text.starts_with("[A safety filter redacted")),
+            "{unseen:?}"
         );
     }
 

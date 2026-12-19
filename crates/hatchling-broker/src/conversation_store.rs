@@ -38,6 +38,9 @@
 //!   stopped before they were done. They're tied to the exchange kept
 //!   last, so ones a stop left behind, from before a later answer, are
 //!   given to no run.
+//! - **What was said with no app there to show it** (#1354) is kept beside
+//!   it until an app was sent it ([`unseen`]): a schedule's answer, and
+//!   Hatchling's own notices.
 //! - **Whether it read from outside** (WO-057) is in the index too
 //!   ([`ConversationStore::taint_if`]): a conversation tainted before a
 //!   restart is still tainted after it, and a new one isn't.
@@ -65,6 +68,9 @@ use crate::chat_run::Keeps;
 #[path = "conversation_aside.rs"]
 mod aside;
 pub use aside::{ASIDE_SLOTS, ForLoop};
+
+#[path = "conversation_unseen.rs"]
+pub mod unseen;
 
 /// The slots the sides are kept in: one more than a conversation holds at
 /// the most ([`Bounds::MOST`]).
@@ -1402,6 +1408,16 @@ impl<'k> ConversationStore<'k> {
     ///
     /// Why the conversation can't be removed; `start` hasn't run.
     pub fn start_new(&self, start: impl FnOnce()) -> Result<(), String> {
+        self.start_over(start, Self::forget_unseen)
+    }
+
+    /// [`Self::start_new`], `unseen` saying what becomes of what no app was
+    /// sent yet.
+    fn start_over(
+        &self,
+        start: impl FnOnce(),
+        unseen: impl FnOnce(&SealedVault<'_>) -> Result<(), String>,
+    ) -> Result<(), String> {
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
         let vault = self.vault()?;
         let index = Self::read_index(&vault).ok().flatten();
@@ -1417,6 +1433,7 @@ impl<'k> ConversationStore<'k> {
         // gives the new conversation none of it.
         Self::remove_side(&vault, CARRIED)?;
         Self::moved_on(&vault)?;
+        unseen(&vault)?;
         Self::write_index(&vault, &empty)?;
         for slot in 0..SLOTS {
             Self::clear_slot(&vault, slot)?;
@@ -1457,7 +1474,8 @@ impl<'k> ConversationStore<'k> {
             Ok(kept) => Resumed::Kept(kept),
             Err(reason) => {
                 tracing::warn!(%reason, "the conversation kept can't be read: a new one starts");
-                if let Err(error) = self.start_new(|| {}) {
+                // What no app was sent isn't part of it, so it stays.
+                if let Err(error) = self.start_over(|| {}, |_| Ok(())) {
                     tracing::error!(%error, "the conversation kept can't be removed");
                 }
                 Resumed::Unreadable
@@ -1529,6 +1547,7 @@ pub fn at_start(store: &ConversationStore<'_>, config: &Config) -> &'static Resu
             );
         }
         let _ = WAITED_AT_START.set(waited);
+        unseen::read_at_start(store);
         resumed
     })
 }
@@ -1569,7 +1588,10 @@ fn resumes_tainted_after(store: Option<&ConversationStore<'_>>, hold_failed: boo
 
 /// Shows the app what was kept across a restart, on the local chat: what
 /// the owner said earlier under a notice, then each exchange as it was
-/// under another. Nothing when none was.
+/// under another.
+///
+/// Nothing when none was. What no app was sent yet comes last, under a
+/// notice of its own ([`unseen`]).
 pub fn show(bus: &Bus, resumed: &Resumed) {
     show_with(bus, resumed, RUNS_AT_START.get().map_or(&[], Vec::as_slice));
     show_unanswered(
@@ -1578,6 +1600,7 @@ pub fn show(bus: &Bus, resumed: &Resumed) {
         interrupted_at_start(),
     );
     show_waited(bus, WAITED_AT_START.get().and_then(Option::as_ref));
+    unseen::show_at_start(bus);
 }
 
 /// Shows the app the owner's messages left unanswered, as they were sent,
@@ -2297,6 +2320,14 @@ pub(crate) mod tests {
             text: String::from("q2"),
         });
         assert_eq!(store.keep_waiting(&hub), Ok(true));
+        store
+            .hold_unseen(&unseen::Said {
+                at: String::from("2026-12-19T09:00:00Z"),
+                notice: false,
+                run: None,
+                text: String::from("It rained."),
+            })
+            .unwrap();
         let activity = config.scheduler.activity_log();
         assert!(!stopped_now(), "no stop has been read yet");
         let first = at_start(&store, &config);
@@ -2321,9 +2352,14 @@ pub(crate) mod tests {
             })
             .collect();
         let mut shown = vec![None, None, Some(run(9))];
-        shown.resize(9, None);
+        shown.resize(11, None);
         assert_eq!(runs, shown);
         let said: Vec<String> = chats(&bus).into_iter().map(|(_, text)| text).collect();
+        assert_eq!(
+            said.get(9..),
+            Some([unseen::UNSEEN, "It rained."].map(String::from).as_slice()),
+            "what no app was sent comes last (#1354)"
+        );
         assert_eq!(
             said.get(3..5),
             Some(

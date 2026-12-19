@@ -13,13 +13,14 @@
 //! at worst sees the retained activity again (each activity event carries
 //! its own `event_id`, which is how a client tells a repeat).
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
 use std::io::{Read as _, Seek as _, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use hatchling_channel::LocalHub;
 use hatchling_core::subagent::ActivityEvent;
 use hatchling_core::ui::{UiEvent, UiEventBody, activity_state};
 
@@ -35,6 +36,9 @@ pub const FOLLOW_POLL: Duration = Duration::from_millis(250);
 struct Retained {
     next: u64,
     events: VecDeque<UiEvent>,
+    /// The events that stand for a message held until a client was sent it
+    /// (#1354): each one's number here, and what it's held under.
+    held: BTreeMap<u64, u64>,
 }
 
 /// The API's event stream.
@@ -42,6 +46,8 @@ struct Retained {
 pub struct Bus {
     state: Mutex<Retained>,
     arrived: Condvar,
+    /// What's told that a held message was sent to a client.
+    hub: OnceLock<LocalHub>,
 }
 
 impl Bus {
@@ -52,8 +58,10 @@ impl Bus {
             state: Mutex::new(Retained {
                 next: first,
                 events: VecDeque::new(),
+                held: BTreeMap::new(),
             }),
             arrived: Condvar::new(),
+            hub: OnceLock::new(),
         }
     }
 
@@ -77,6 +85,34 @@ impl Bus {
     /// just before it (WO-064): a long stream, told twice a second, keeps
     /// one event, not thousands pushing older ones out.
     pub fn push(&self, ts: String, body: UiEventBody) -> u64 {
+        self.push_kept(ts, body, None)
+    }
+
+    /// Tells `hub` each held message a client is sent from now on.
+    pub fn tells(&self, hub: &LocalHub) {
+        let _ = self.hub.set(hub.clone());
+    }
+
+    /// The event numbered `seq` was sent to a client: if it stands for a
+    /// held message, that has reached one.
+    pub fn sent(&self, seq: u64) {
+        let held = self.state().held.remove(&seq);
+        if let (Some(number), Some(hub)) = (held, self.hub.get()) {
+            hub.reached(number);
+        }
+    }
+
+    /// Whether an event here stands for the message held as `number`, and no
+    /// client was sent it yet.
+    #[must_use]
+    pub fn holds(&self, number: u64) -> bool {
+        self.state().held.values().any(|held| *held == number)
+    }
+
+    /// [`Self::push`], the event standing for the message held as `held`, if
+    /// it does. One no client was sent yet isn't pushed out by newer events:
+    /// the oldest that stands for none goes instead.
+    pub fn push_kept(&self, ts: String, body: UiEventBody, held: Option<u64>) -> u64 {
         let mut state = self.state();
         if is_estimate(&body)
             && state
@@ -89,8 +125,17 @@ impl Bus {
         let seq = state.next;
         state.next = seq.saturating_add(1);
         state.events.push_back(UiEvent { seq, ts, body });
+        if let Some(held) = held {
+            state.held.insert(seq, held);
+        }
         if state.events.len() > MAX_RETAINED {
-            state.events.pop_front();
+            let oldest = state
+                .events
+                .iter()
+                .position(|event| !state.held.contains_key(&event.seq));
+            if let Some(gone) = state.events.remove(oldest.unwrap_or(0)) {
+                state.held.remove(&gone.seq);
+            }
         }
         drop(state);
         self.arrived.notify_all();
