@@ -200,7 +200,7 @@ def cmd_selftest(args):
                 for variant in ("right", "wrong"):
                     outcome, phases = run_fixture(api, control, fixture, standin, variant, wait=args.wait,
                                                   nonce=prepare(api, fixture))
-                    coding.measure_task(fixture, outcome, phases)
+                    coding.measure_task(fixture, outcome, phases, api.counted)
                     tidy(api, fixture, outcome)
                     outcome["variant"] = variant
                     if args.dump:
@@ -220,6 +220,9 @@ def cmd_selftest(args):
             found = selftest_problems(fixture, {b["rule"] for b in outcomes[0]["broken"]},
                                       {b["rule"] for b in outcomes[1]["broken"]})
             problems += found
+            # The stand-in says what every reply counted.
+            problems += [f"{fixture.id}: how many tokens its task {kind} wasn't known" for outcome in outcomes
+                         for kind in coding.unknown(outcome, args.api)]
             entries.append(results.fixture_entry(fixture, outcomes))
         # A setting that didn't hold would prove another API twice.
         if standin.spoken - {args.api} or (entries and not standin.spoken and not stopped):
@@ -282,7 +285,7 @@ def cmd_run(args):
                 while len(outcomes) < (args.runs or suites.runs(fixture)):
                     outcome, phases = run_fixture(api, control, fixture, wait=args.wait, nonce=prepare(api, fixture))
                     outcome["hosts"] = api.hosts()
-                    coding.measure_task(fixture, outcome, phases)
+                    coding.measure_task(fixture, outcome, phases, api.counted)
                     tidy(api, fixture, outcome)
                     if args.dump:
                         dump(args.dump, fixture, outcome, phases)
@@ -471,6 +474,8 @@ def cmd_rival(args):
            "shell_for": ["coding"],
            "denied": list(rival.DENIED), "max_turns": rival.MAX_TURNS, "permission_mode": cc.permission_mode,
            "wait": args.wait, "cost_usd": 0.0, "stopped": None, "fixtures": [],
+           # What was to be run, so a job it never came to is said.
+           "jobs": [f.id for f in chosen],
            # Which checkers judged it, so `versus` sets it only beside
            # Hatchling's runs judged alike.
            "suites": suites.versions(chosen),
@@ -486,7 +491,7 @@ def cmd_rival(args):
     entries, spent, stopped = rival.run_all(cc, chosen, args.runs, args.spend_limit, lambda: secrets.token_hex(3),
                                             say, args.dump, save)
     save(entries, spent, stopped)
-    sys.stdout.write(rival.table(doc))
+    sys.stdout.write(rival.table(doc) + rival.effort(doc))
     if stopped:
         say(f"hatchling_bench: stopped early: {stopped}")
     return 0
@@ -504,7 +509,9 @@ def cmd_versus(args):
             raise SystemExit(f"{path} was judged by other checkers than {args.file} ({', '.join(gap)}): "
                              f"judge it again with this harness first (`recheck`), or set it beside a head-to-head "
                              f"of its own version")
-    sys.stdout.write(rival.table(doc, ours))
+    sys.stdout.write(rival.table(doc, ours) + rival.effort(doc, ours))
+    if doc.get("stopped"):
+        say(f"NOTE: the runs of Claude Code stopped early: {doc['stopped']}")
     return 0
 
 

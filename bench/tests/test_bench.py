@@ -1210,7 +1210,7 @@ class Settings(unittest.TestCase):
                     raise InstallError("the broker didn't come up")
 
         class FakeApi:
-            welcome = {"version": "test"}
+            welcome, counted = {"version": "test"}, {}
             def __init__(self, state):
                 pass
             def reconnect(self):

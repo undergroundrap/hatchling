@@ -710,11 +710,34 @@ class Played(unittest.TestCase):
         phases = [{"seconds": seconds, "summary": {"model_calls": calls, "output_tokens": 10 * calls},
                    "tokens": {"input": 100 * calls, "output": 10 * calls}, "calls": [{}] * calls}
                   for seconds, calls in ((5.0, 2), (40.0, 7), (3.0, 1), (2.0, 1))]
-        outcome = {}
-        coding.measure_task(fixture, outcome, phases)
+        outcome, phases[coding.TASK]["run"] = {}, "chat@2"
+        counted = {"chat@1": {"probes": 0, "replies": 0, "cached": 0},
+                   "chat@2": {"probes": 0, "replies": 7, "cached": 7}}
+        coding.measure_task(fixture, outcome, phases, counted)
         self.assertEqual(outcome["task"], {"seconds": 40.0, "model_calls": 7, "output_tokens": 70,
                                            "tokens": {"input": 700, "cached": 0, "output": 70},
                                            "tool_calls": 7})
+        # A trace that wasn't all kept says nothing of what was in it.
+        coding.measure_task(fixture, outcome, [dict(phase, kept=False) for phase in phases], counted)
+        self.assertEqual(outcome["task"], {"seconds": 40.0, "model_calls": 7, "output_tokens": 70, "tool_calls": None,
+                                           "tokens": {"input": None, "cached": None, "output": None}})
+        # What it isn't known to have read and written isn't made up.
+        ran = {"seconds": 9.0, "summary": {"model_calls": 5, "output_tokens": 50}, "kept": True,
+               "tokens": {"input": 500, "cached": 400, "output": 50}, "calls": [{"name": "run"}] * 3}
+        known, unknown = dict(ran["tokens"]), {"input": None, "cached": None, "output": None}
+        for why, changed, said, tokens, calls, used in (
+                ("every reply said", {}, (0, 5, 5), known, 5, 3),
+                ("the check of the model is a call too", {}, (1, 4, 4), known, 5, 3),
+                ("one reply didn't say", {}, (0, 4, 4), unknown, 5, 3),
+                ("one didn't, after the check", {}, (1, 3, 3), unknown, 5, 3),
+                ("none said what was cached", {}, (0, 5, 0), dict(known, cached=None), 5, 3),
+                ("one didn't say what was cached", {}, (0, 5, 4), dict(known, cached=None), 5, 3),
+                ("no call was counted", {"summary": None}, (0, 0, 0), unknown, None, 3),
+                ("a subagent did some", {"calls": [{"name": "run"}, {"name": "spawn_subagent"}]}, (0, 5, 5), unknown,
+                 None, None)):
+            with self.subTest(why=why):
+                took = coding.measure({**ran, **changed}, dict(zip(("probes", "replies", "cached"), said)))
+                self.assertEqual((took["tokens"], took["model_calls"], took["tool_calls"]), (tokens, calls, used))
         other = fx.select(ids=["memory.found_among_many"])[0]
         untouched = {}
         coding.measure_task(other, untouched, phases)
@@ -774,7 +797,7 @@ class Rival(unittest.TestCase):
         class Told(rival.ClaudeCode):
             def say(self, text):
                 said.append(text)
-                return rival.quiet("Done.")
+                return dict(rival.quiet("Done."), seconds=7.5, model_calls=3)
 
         claude = Told(["claude"], "a-model")
         fixture, _ = job("coding.last_page")
@@ -784,6 +807,7 @@ class Rival(unittest.TestCase):
         self.assertEqual(len(phases), 4)
         # Nothing was changed, so the hidden tests it's there for fail.
         self.assertEqual([b["rule"] for b in outcome["broken"]], ["tests_passed"])
+        self.assertEqual((outcome["task"]["seconds"], outcome["task"]["model_calls"]), (7.5, 3))
 
     def test_it_has_a_shell_for_a_coding_job_alone(self):
         tools = lambda claude: claude.arguments("x")[claude.arguments("x").index("--tools") + 1].split(",")
