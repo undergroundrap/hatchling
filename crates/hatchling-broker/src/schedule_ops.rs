@@ -1634,7 +1634,9 @@ impl<'a> HubDelivery<'a> {
     }
 
     /// Keeps `text` on the owner's Feed page, as the output gate clears it
-    /// for the chat: whether it went as written, not a notice in its place.
+    /// for the chat: whether it went as written. One the gate takes out
+    /// isn't a post, so the page gets nothing and the chat is told (#1349);
+    /// where the chat can't take it, the gate's notice is kept in its place.
     fn keep_on_feed(&self, text: &str) -> Result<bool, String> {
         let (Some(hub), Some(feed)) = (self.hub, self.feed) else {
             return Err(String::from("the Feed page isn't kept here"));
@@ -1647,13 +1649,26 @@ impl<'a> HubDelivery<'a> {
             },
             crate::output_gate::SCHEDULER_SCOPE,
         );
-        crate::feed_page::keep(feed, &cleared.message().text)?;
         if let Some((category, event_id)) = cleared.redaction() {
             tracing::warn!(category = category.as_str(), %event_id, "a feed post was redacted");
-            return Ok(false);
+            let told = self.deliver_notice("local", &taken_out(category, event_id));
+            let Err(error) = told else {
+                return Ok(false);
+            };
+            tracing::warn!(%error, "the chat couldn't be told of a redacted feed post: its notice is on the page");
         }
-        Ok(true)
+        crate::feed_page::keep(feed, &cleared.message().text)?;
+        Ok(cleared.redaction().is_none())
     }
+}
+
+/// What the person is told of a Feed post the output gate took out: why in
+/// a word, and where that's looked up, never what it said.
+fn taken_out(category: &hatchling_channel::Category, event_id: &str) -> String {
+    format!(
+        "A safety filter took out a post for your Feed page (category: {}), so it isn't there. To see what was recorded, run hatchling-broker redactions show {event_id}.",
+        category.as_str()
+    )
 }
 
 /// The most of a task a failure notice quotes.
@@ -2050,6 +2065,64 @@ mod tests {
                 hatchling_channel::Verdict::Allow
             })
         }
+    }
+
+    /// A Feed post the gate takes out isn't kept as one: the chat says so
+    /// once, and never what it said. Where the chat can't take that, the page
+    /// keeps the gate's notice, so it isn't lost (#1349).
+    #[test]
+    fn a_post_the_filter_took_out_is_told_in_the_chat() {
+        let dir = std::env::temp_dir().join(format!("hatchling-taken-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let feed = dir.join("feed.log");
+        let hub = LocalHub::new(hatchling_channel::OutputGate::new(
+            std::sync::Arc::new(Flags),
+            std::sync::Arc::new(hatchling_channel::NoAudit),
+            std::sync::Arc::new(hatchling_channel::NoOverrides),
+            std::time::Duration::from_secs(2),
+        ));
+        let post = |text: &str| {
+            HubDelivery::new(Some(&hub))
+                .with_feed_page(&feed)
+                .deliver_verbatim(crate::feed_page::FEED_PAGE, text)
+        };
+        let kept = || -> Vec<String> {
+            let posts = crate::feed_page::list(&feed).into_iter();
+            posts.map(|post| post.text).collect()
+        };
+        assert_eq!(post("the code is hunter2"), Ok(false));
+        assert!(
+            matches!(&kept()[..], [one] if one.starts_with("[A safety filter redacted")),
+            "{:?}",
+            kept()
+        );
+        let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let sink_seen = std::sync::Arc::clone(&seen);
+        let _ = hub.attach(Box::new(move |cleared: &hatchling_channel::Cleared| {
+            if let Ok(mut seen) = sink_seen.lock() {
+                seen.push((
+                    cleared.message().text.clone(),
+                    cleared.origin().notice,
+                    cleared.redaction().is_some(),
+                ));
+            }
+            Ok(())
+        }));
+        assert_eq!(post("the code is still hunter2"), Ok(false));
+        assert_eq!(kept().len(), 1, "no post of it");
+        let told = seen.lock().unwrap().clone();
+        assert!(
+            matches!(&told[..], [(text, true, false)]
+                if text.starts_with("A safety filter took out a post for your Feed page (category: secret)")
+                    && !text.contains("hunter2")),
+            "{told:?}"
+        );
+        // One it lets through is kept, and the chat hears nothing.
+        assert_eq!(post("Two goals moved."), Ok(true));
+        assert_eq!(kept().first().map(String::as_str), Some("Two goals moved."));
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// WO-026: the hub's delivery says the person was shown an answer as
