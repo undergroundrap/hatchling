@@ -41,6 +41,7 @@ use crate::browser_proxy::{BrowserProxy, ProxyCount, Route, Sites};
 use crate::browser_session::{BrowserSettings, browser_limits};
 use crate::cell::Process;
 use crate::harness_relay::HANDOFF_TIMEOUT;
+use crate::memory_kills::MemoryKills;
 use crate::run_launcher::BROKER_PID_ENV;
 use crate::skill_run::{REAP_AFTER_KILL, RunDir, STDERR_KEEP};
 use crate::{CellConfig, CellIds, Error, spawn_cell};
@@ -163,6 +164,7 @@ impl BrowserLauncher {
         let mut config = self.cell_config(cell_id, &snapshot, handoff_path)?;
         config.sign_ins_for = sign_ins_for(profile, crate::spawner::spawner());
         let running = crate::machine::Running::start(cell_id, CellKind::Browser, &config.limits);
+        let kills = MemoryKills::now(Some(self.cgroup.clone()));
         let (config, group) = config
             .supervised_cgroup()
             .map_err(|error| error.to_string())?;
@@ -187,7 +189,7 @@ impl BrowserLauncher {
         let deadline = Instant::now() + self.lifetime;
         let proxy = BrowserProxy::start(listener, cell_id, self.route.clone(), sites, deadline);
         Ok(BrowserCell {
-            commands: Commands::new(connection, deadline),
+            commands: Commands::new(connection, deadline, kills),
             proxy: Some(proxy),
             helper,
             _group: group,
@@ -235,6 +237,14 @@ impl BrowserCell {
             .map_err(|reason| self.helper.ended_saying(&reason))
     }
 
+    /// Whether the kernel has stopped a cell's program for want of memory
+    /// since the browser last showed its page (#1352). Never of one past its
+    /// lifetime: that's why it answers no more.
+    #[must_use]
+    pub fn ran_out_of_memory(&self) -> bool {
+        self.commands.ran_out_of_memory()
+    }
+
     /// Closes the browser and ends the cell, and says what its proxy did.
     /// A browser that doesn't close within [`CLOSE_GRACE`] is killed.
     #[must_use]
@@ -260,15 +270,30 @@ struct Commands {
     connection: UnixStream,
     deadline: Instant,
     broken: bool,
+    /// The cells' programs stopped for want of memory, since it last showed
+    /// its page.
+    kills: MemoryKills,
 }
 
 impl Commands {
-    const fn new(connection: UnixStream, deadline: Instant) -> Self {
+    const fn new(connection: UnixStream, deadline: Instant, kills: MemoryKills) -> Self {
         Self {
             connection,
             deadline,
             broken: false,
+            kills,
         }
+    }
+
+    fn past_lifetime(&self) -> bool {
+        self.deadline
+            .saturating_duration_since(Instant::now())
+            .is_zero()
+    }
+
+    /// As [`BrowserCell::ran_out_of_memory`].
+    fn ran_out_of_memory(&self) -> bool {
+        !self.past_lifetime() && self.kills.more()
     }
 
     /// As [`BrowserCell::command`].
@@ -276,16 +301,20 @@ impl Commands {
         if self.broken {
             return Err(String::from("the browser cell takes no more commands"));
         }
-        let exchanged = if self
-            .deadline
-            .saturating_duration_since(Instant::now())
-            .is_zero()
-        {
+        let exchanged = if self.past_lifetime() {
             Err(String::from("the browser cell is past its lifetime"))
         } else {
             exchange(&self.connection, command)
         };
         self.broken = exchanged.is_err();
+        // Only the page itself says that it's still there: cookies are read
+        // without it.
+        if matches!(
+            exchanged,
+            Ok(BrowserReply::Page { .. } | BrowserReply::Frame { .. })
+        ) {
+            self.kills.again();
+        }
         exchanged
     }
 }
@@ -809,7 +838,11 @@ mod tests {
             std::thread::sleep(Duration::from_secs(3));
             drop(theirs);
         });
-        let mut commands = Commands::new(ours, Instant::now() + Duration::from_secs(60));
+        let mut commands = Commands::new(
+            ours,
+            Instant::now() + Duration::from_secs(60),
+            MemoryKills::default(),
+        );
         let started = Instant::now();
         let failed = commands.send(&BrowserCommand::Snapshot).unwrap_err();
         assert!(failed.starts_with("no answer from the browser"), "{failed}");
@@ -823,7 +856,11 @@ mod tests {
     fn a_command_gets_its_reply_and_a_failed_exchange_ends_the_commands() {
         let (ours, theirs) = UnixStream::pair().unwrap();
         let peer = controller(theirs, vec![snapshot_reply(), b"not a reply".to_vec()]);
-        let mut commands = Commands::new(ours, Instant::now() + Duration::from_secs(60));
+        let mut commands = Commands::new(
+            ours,
+            Instant::now() + Duration::from_secs(60),
+            MemoryKills::default(),
+        );
         assert_eq!(
             commands.send(&BrowserCommand::Snapshot).unwrap(),
             BrowserReply::Page {
@@ -846,12 +883,56 @@ mod tests {
         );
     }
 
+    /// What a browser is taken to have run out of memory by: a cell's
+    /// program stopped for that since its page was last seen, whatever else
+    /// it answered (#1352).
+    #[test]
+    fn a_program_stopped_for_memory_since_the_page_was_seen_is_why_it_failed() {
+        let run_dir = RunDir::create().unwrap();
+        let parent = run_dir.path().to_path_buf();
+        let cells = hatchling_sys::cgroup::together(&parent);
+        std::fs::create_dir(&cells).unwrap();
+        let count = |kills: u32| {
+            let events = format!("oom_kill {kills}\n");
+            std::fs::write(cells.join("memory.events"), events).unwrap();
+        };
+        let jar = serde_json::to_vec(&BrowserReply::CookiesSet).unwrap();
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let peer = controller(theirs, vec![snapshot_reply(), jar, snapshot_reply()]);
+        let wait = Instant::now() + Duration::from_secs(60);
+        let mut commands = Commands::new(ours, wait, MemoryKills::now(Some(parent)));
+        assert!(!commands.ran_out_of_memory());
+        count(1);
+        assert!(commands.ran_out_of_memory(), "stopped, and not seen since");
+        commands.send(&BrowserCommand::Snapshot).unwrap();
+        assert!(
+            !commands.ran_out_of_memory(),
+            "it showed its page after that"
+        );
+        count(2);
+        commands.send(&BrowserCommand::Snapshot).unwrap();
+        assert!(commands.ran_out_of_memory(), "cookies aren't the page");
+        commands.send(&BrowserCommand::Snapshot).unwrap();
+        assert!(!commands.ran_out_of_memory());
+        count(3);
+        assert!(commands.send(&BrowserCommand::Snapshot).is_err());
+        assert!(commands.ran_out_of_memory(), "it failed, and that's why");
+        commands.deadline = Instant::now();
+        assert!(!commands.ran_out_of_memory(), "its time was up");
+        drop(commands);
+        peer.join().unwrap();
+    }
+
     #[test]
     fn a_reply_that_doesnt_come_in_time_ends_the_commands() {
         let (ours, theirs) = UnixStream::pair().unwrap();
         ours.set_read_timeout(Some(Duration::from_millis(50)))
             .unwrap();
-        let mut commands = Commands::new(ours, Instant::now() + Duration::from_secs(60));
+        let mut commands = Commands::new(
+            ours,
+            Instant::now() + Duration::from_secs(60),
+            MemoryKills::default(),
+        );
         let refused = commands.send(&BrowserCommand::Snapshot).unwrap_err();
         assert!(
             refused.starts_with("no answer from the browser"),
@@ -866,7 +947,7 @@ mod tests {
     #[test]
     fn a_cell_past_its_lifetime_is_sent_nothing() {
         let (ours, theirs) = UnixStream::pair().unwrap();
-        let mut commands = Commands::new(ours, Instant::now());
+        let mut commands = Commands::new(ours, Instant::now(), MemoryKills::default());
         let refused = commands.send(&BrowserCommand::Snapshot).unwrap_err();
         assert_eq!(refused, "the browser cell is past its lifetime");
         assert_eq!(
