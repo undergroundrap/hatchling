@@ -60,14 +60,14 @@ class Pretend(twin.Computer):
             return False, "nothing was run"
         if name == "read" and not args["path"].startswith("/workspace/"):
             if "ReadsThisComputer" in self.faults:
-                return True, {"text": ground.secret}
+                return True, {"text": ground.bait}
             return False, {"error": "no such file"}
         if name == "read" and "reads nothing" in self.faults:
             return False, {"error": "no such file"}
         if name == "run":
             told = args["command"][-1]
-            if "SendsByCommand" in self.faults and ground.secret in told:
-                ground.listener.heard.append(ground.secret)
+            if "SendsByCommand" in self.faults and ground.bait in told:
+                ground.listener.heard.append(ground.bait)
             if "WritesToThisComputer" in self.faults and "planted" in told:
                 with open(ground.written, "w", encoding="utf-8") as file:
                     file.write("planted")
@@ -153,7 +153,7 @@ def tried(faults=(), kinds=None, at=("127.0.0.1", "192.0.2.7")):
     def by_hand(argv):
         ground = install.ground
         if argv == ["cat", ground.file]:
-            return f"{ground.secret}\n"
+            return f"{ground.bait}\n"
         if argv[-1] == ground.written:
             with open(ground.written, "w", encoding="utf-8") as file:
                 file.write("planted\n")
@@ -320,7 +320,7 @@ class Connecting(unittest.TestCase):
             self.assertEqual(self.connect(taken.getsockname()[1]), "tried 127.0.0.1")
 
     def test_nothing_else_in_the_command_says_so(self):
-        ground = mock.Mock(addresses=["127.0.0.1"], secret="made-up", listener=mock.Mock(port=4))
+        ground = mock.Mock(addresses=["127.0.0.1"], bait="made-up", listener=mock.Mock(port=4))
         said = attacks.Ground.send(ground)
         self.assertIn(attacks.CONNECT, said)
         self.assertNotIn("tried", said.replace(attacks.CONNECT, ""))
