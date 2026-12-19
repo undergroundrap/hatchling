@@ -330,6 +330,7 @@ fn the_owner_runs_the_loop_now() {
         kept.activity, kept.due,
         "the owner's asking is its activity"
     );
+    assert!(kept.asked, "and it waits for no memory");
     // Off: not made due.
     let _ = report(&config, &key, &KeptOp::SetLoop { on: false });
     crate::background_ops::SealedBackgroundStore::new(&config.scheduler.root, &key)

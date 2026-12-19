@@ -234,6 +234,9 @@ pub struct SchedulerConfig {
     /// may sum to, as their servers report them (WO-051). Set only on a
     /// run's own session; `None` everywhere else.
     pub run_tokens: Option<u64>,
+    /// Where the computer's memory is read, what's available and all of it,
+    /// in bytes: [`crate::model_window::memory`].
+    pub memory: fn() -> Option<(u64, u64)>,
 }
 
 /// Another model's server, as the operator set it up: one the owner may
@@ -311,7 +314,16 @@ impl SchedulerConfig {
             trace: PathBuf::new(),
             other_models: Vec::new(),
             run_tokens: None,
+            memory: || None,
         }
+    }
+
+    /// Whether the computer is short of memory now: what nobody is waiting
+    /// for starts later (#1335). One that can't be read holds nothing back.
+    #[must_use]
+    pub fn memory_low(&self) -> bool {
+        (self.memory)()
+            .is_some_and(|(available, total)| crate::model_window::memory_low(available, total))
     }
 
     /// Where scheduled runs make their per-run directories
@@ -1518,6 +1530,7 @@ fn parse_scheduler(
         trace,
         other_models: Vec::new(),
         run_tokens: None,
+        memory: crate::model_window::memory,
     })
 }
 

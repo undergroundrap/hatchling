@@ -53,7 +53,7 @@ use hatchling_core::{
 use hatchling_scheduler::{
     Claim, Creator, Delivery, Dispatcher, Ending, FailureNotice, FollowupParent, Hook, InFlight,
     Launcher, Occurrence, OccurrenceState, Parked, Schedule, Services, Sources, Store, TickReport,
-    Timestamp, Timing, validate, validate_followup, validate_hook,
+    Timestamp, Timing, WaitNotice, validate, validate_followup, validate_hook,
 };
 use hatchling_vault::{OpensStores, SealedVault, Secret};
 
@@ -1664,6 +1664,37 @@ const NOTICE_TASK_CHARS: usize = 80;
 const STOPPED_HELD: &str =
     "It won't run again until you look: it's held, and kept for you to review.";
 
+/// What a notice calls a scheduled run: by the start of `task`, the owner's
+/// own words for it, when there are any.
+fn scheduled_work(task: Option<&str>) -> String {
+    task.map_or_else(
+        || String::from("Scheduled work"),
+        |task| {
+            let mut quoted: String = task.chars().take(NOTICE_TASK_CHARS).collect();
+            if quoted.len() < task.len() {
+                quoted.push('…');
+            }
+            format!("Your scheduled work “{quoted}”")
+        },
+    )
+}
+
+/// What the person is told of a run that started late, as it waited for
+/// memory (#1335).
+fn wait_notice(waited: &WaitNotice) -> String {
+    let what = scheduled_work(waited.task.as_deref());
+    let minutes = waited.minutes;
+    if waited.still_low {
+        format!(
+            "{what} waited {minutes} minutes for this computer to have more memory free. It still hasn't, so the work has started all the same and may be slow."
+        )
+    } else {
+        format!(
+            "{what} waited {minutes} minutes for this computer to have more memory free, then started."
+        )
+    }
+}
+
 /// What the person is told of a failed scheduled run: the broker's own
 /// words, naming the task only when the owner wrote it, and never what
 /// the run wrote.
@@ -1678,16 +1709,7 @@ pub fn failure_notice(
     reached: Option<&crate::usage::Held>,
 ) -> String {
     let stopped = matches!(failure.ending, Some(Ending::Stopped(_)));
-    let what = failure.task.as_deref().filter(|_| !stopped).map_or_else(
-        || String::from("Scheduled work"),
-        |task| {
-            let mut quoted: String = task.chars().take(NOTICE_TASK_CHARS).collect();
-            if quoted.len() < task.len() {
-                quoted.push('…');
-            }
-            format!("Your scheduled work “{quoted}”")
-        },
-    );
+    let what = scheduled_work(failure.task.as_deref().filter(|_| !stopped));
     if stopped {
         format!(
             "{what} didn't finish. {} {STOPPED_HELD}",
@@ -1720,6 +1742,17 @@ impl Delivery for HubDelivery<'_> {
 
     fn paused(&self) -> bool {
         self.pausing.is_some_and(crate::run_launcher::owner_paused)
+    }
+
+    fn notify_waited(&self, channel: &str, waited: &WaitNotice) -> Result<(), String> {
+        // A page is for what its runs made: this is said in the chat.
+        let page = [crate::feed_page::FEED_PAGE, crate::suggestions::IDEAS_PAGE];
+        let channel = if page.contains(&channel) {
+            "local"
+        } else {
+            channel
+        };
+        self.deliver_notice(channel, &wait_notice(waited))
     }
 
     fn notify_failure(&self, channel: &str, failure: &FailureNotice) -> Result<(), String> {
@@ -1945,6 +1978,7 @@ fn with_services<L: Launcher, T>(
         // A claim left unsettled across a pause, even one lifted since,
         // is settled as the pause's: it never launches after it.
         pauses: crate::run_launcher::pauses_of(&config.scheduler.root),
+        memory_low: config.scheduler.memory_low(),
     })
 }
 
@@ -2154,6 +2188,45 @@ mod tests {
         assert!(
             told.starts_with("Your scheduled work “Stretch” didn't finish."),
             "{told}"
+        );
+    }
+
+    /// A run that waited for memory is told of in the chat, by the owner's
+    /// own words for it, and in which way its wait ended (#1335).
+    #[test]
+    fn a_run_that_waited_for_memory_is_told_of() {
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let sink_seen = std::sync::Arc::clone(&seen);
+        let _ = hub.attach(Box::new(move |cleared: &hatchling_channel::Cleared| {
+            if let Ok(mut seen) = sink_seen.lock() {
+                seen.push(cleared.message().text.clone());
+            }
+            Ok(())
+        }));
+        // On a page's channel too, it's said in the chat.
+        let pages = [crate::feed_page::FEED_PAGE, crate::suggestions::IDEAS_PAGE];
+        for (channel, task, still_low) in [
+            ("local", Some("Stretch"), false),
+            (pages[0], None, true),
+            (pages[1], None, false),
+        ] {
+            let waited = WaitNotice {
+                task: task.map(String::from),
+                minutes: 25,
+                still_low,
+            };
+            HubDelivery::new(Some(&hub))
+                .notify_waited(channel, &waited)
+                .unwrap();
+        }
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [
+                "Your scheduled work “Stretch” waited 25 minutes for this computer to have more memory free, then started.",
+                "Scheduled work waited 25 minutes for this computer to have more memory free. It still hasn't, so the work has started all the same and may be slow.",
+                "Scheduled work waited 25 minutes for this computer to have more memory free, then started.",
+            ]
         );
     }
 
@@ -3122,7 +3195,7 @@ mod tests {
                 Ok(Told(self.0))
             }
         }
-        let (config, _dir, master) = claimed_then_died("between-ticks");
+        let (mut config, _dir, master) = claimed_then_died("between-ticks");
         let store = SealedScheduleStore::new(&config.scheduler.root, &master);
         for id in ["sch-a", "sch-b"] {
             let _ = store.hold_in_flight(None).unwrap();
@@ -3134,6 +3207,11 @@ mod tests {
         let ended = std::cell::Cell::new(false);
         let launcher = Starts(&ended);
         let mut dispatcher = Dispatcher::default();
+        // With little memory free, it waits (#1335).
+        let memory = std::mem::replace(&mut config.scheduler.memory, || Some((99, 1000)));
+        let low = dispatch_once(&mut dispatcher, &config, &master, None, &launcher, now).unwrap();
+        assert_eq!((low.waiting.len(), low.launched.len()), (1, 0), "{low:?}");
+        config.scheduler.memory = memory;
         let report =
             dispatch_once(&mut dispatcher, &config, &master, None, &launcher, now).unwrap();
         assert_eq!(report.launched, [(String::from("sch-a"), false)]);

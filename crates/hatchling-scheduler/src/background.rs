@@ -31,6 +31,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::CronExpr;
 use crate::dispatcher::MISSED_GRACE_SECS;
+use crate::short_memory::Short;
 
 /// A tick that finds the last one more than this long ago records a gap:
 /// three of the broker's minute ticks.
@@ -119,6 +120,10 @@ pub struct LoopState {
     pub outcome: Option<Outcome>,
     /// When there was last activity it runs on.
     pub activity: Option<i64>,
+    /// The owner asked for it, and it hasn't started since: it doesn't wait
+    /// for memory (#1335).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asked: bool,
 }
 
 /// A stretch the broker wasn't ticking: stopped, or the machine asleep.
@@ -205,6 +210,9 @@ pub struct Gate {
     pub paused: bool,
     /// A chat run is active.
     pub chat_active: bool,
+    /// The computer is short of memory: nothing starts until it isn't, or
+    /// has been for an hour (#1335). What runs goes on.
+    pub memory_low: bool,
 }
 
 /// Why no loop started on a tick, though one may have been due.
@@ -218,6 +226,8 @@ pub enum Held {
     ChatActive,
     /// Another loop is running.
     Busy,
+    /// The computer is short of memory.
+    MemoryLow,
 }
 
 /// What one tick did.
@@ -244,12 +254,16 @@ struct Flight<R> {
     name: String,
     run: R,
     stopping: bool,
+    /// The owner asked for it.
+    asked: bool,
 }
 
 /// The background clock: the loops it wakes, and the one in flight.
 pub struct Clock<R> {
     loops: Vec<Loop>,
     flight: Option<Flight<R>>,
+    /// Since when the computer has been short of memory.
+    short: Short,
 }
 
 impl<R> std::fmt::Debug for Clock<R> {
@@ -257,6 +271,7 @@ impl<R> std::fmt::Debug for Clock<R> {
         f.debug_struct("Clock")
             .field("loops", &self.loops)
             .field("running", &self.flight.as_ref().map(|flight| &flight.name))
+            .field("short", &self.short)
             .finish()
     }
 }
@@ -268,6 +283,7 @@ impl<R: Run> Clock<R> {
         Self {
             loops,
             flight: None,
+            short: Short::new(),
         }
     }
 
@@ -317,6 +333,7 @@ impl<R: Run> Clock<R> {
     {
         let at = now.as_second();
         let mut report = Report::default();
+        let waits = self.short.holds(gate.memory_low, at);
         let in_flight = self.flight.is_some();
         let state = store.update(&mut |state| {
             report.gap = None;
@@ -347,12 +364,13 @@ impl<R: Run> Clock<R> {
                     // Off, its cadence moves on: turned back on, it doesn't
                     // start there and then.
                     kept.due = each.cadence.next_after(now);
+                    kept.asked = false;
                 }
             }
         })?;
         if let Some(flight) = &mut self.flight {
             if let Some(outcome) = flight.run.poll() {
-                let name = flight.name.clone();
+                let (name, asked) = (flight.name.clone(), flight.asked);
                 self.flight = None;
                 store.update(&mut |state| {
                     if state.running.as_deref() == Some(name.as_str()) {
@@ -365,6 +383,7 @@ impl<R: Run> Clock<R> {
                         // It didn't finish: it runs again as soon as
                         // nothing holds it, not a period later.
                         kept.due = Some(at);
+                        kept.asked |= asked;
                     }
                 })?;
                 report.ended = Some((name, outcome));
@@ -395,15 +414,20 @@ impl<R: Run> Clock<R> {
             report.held = Some(Held::ChatActive);
             return Ok(report);
         }
-        self.start_due(now, store, launcher, &mut report)?;
+        self.start_due(now, waits, store, launcher, &mut report)?;
+        if waits && report.started.is_none() {
+            report.held = Some(Held::MemoryLow);
+        }
         Ok(report)
     }
 
     /// Starts the loop most overdue that has something to do, moving on
-    /// each due with nothing new.
+    /// each due with nothing new. While the rest `waits` for memory, only one
+    /// the owner asked for is looked at.
     fn start_due<S, L>(
         &mut self,
         now: Timestamp,
+        waits: bool,
         store: &S,
         launcher: &L,
         report: &mut Report,
@@ -414,6 +438,7 @@ impl<R: Run> Clock<R> {
     {
         let at = now.as_second();
         let mut claimed: Option<(String, bool)> = None;
+        let mut asked = false;
         let mut quiet = Vec::new();
         store.update(&mut |state| {
             claimed = None;
@@ -426,14 +451,16 @@ impl<R: Run> Clock<R> {
                 .iter()
                 .filter(|each| state.on(each.name))
                 .filter_map(|each| {
-                    let when = state.loops.get(each.name)?.due?;
-                    (when <= at).then_some((when, each))
+                    let kept = state.loops.get(each.name)?;
+                    let when = kept.due?;
+                    (when <= at && (kept.asked || !waits)).then_some((when, each))
                 })
                 .collect();
             due.sort_by_key(|(when, each)| (*when, each.name));
             for (when, each) in due {
                 let kept = state.loops.entry(each.name.to_owned()).or_default();
                 let next = each.cadence.next_after(now);
+                asked = std::mem::take(&mut kept.asked);
                 if each.needs_activity
                     && kept.activity.is_none_or(|seen| Some(seen) <= kept.started)
                 {
@@ -460,6 +487,7 @@ impl<R: Run> Clock<R> {
                     name: name.clone(),
                     run,
                     stopping: false,
+                    asked,
                 });
                 report.started = Some((name, missed));
             }

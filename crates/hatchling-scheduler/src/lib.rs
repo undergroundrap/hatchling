@@ -39,11 +39,12 @@ pub mod cron;
 pub mod dispatcher;
 pub mod hook;
 pub mod schedule;
+pub mod short_memory;
 
 pub use cron::{CronError, CronExpr};
 pub use dispatcher::{
     Claim, Delivery, Dispatcher, Ending, FailureNotice, InFlight, Launcher, MISSED_GRACE_SECS,
-    Parked, Pause, Run, RunRequest, SentTo, Services, Store, TickReport,
+    Parked, Pause, Run, RunRequest, SentTo, Services, Store, TickReport, WaitNotice,
 };
 pub use hook::{Hook, Sources, validate_hook};
 pub use jiff::Timestamp;

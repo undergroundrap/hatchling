@@ -87,6 +87,7 @@ use jiff::Timestamp;
 
 use crate::hook::Hook;
 use crate::schedule::{Occurrence, OccurrenceState, Outcome, Schedule, Timing, effective_grants};
+use crate::short_memory::{Short, Waited};
 
 /// How late a fire may be and still count as on time, in seconds. The
 /// broker ticks well inside this, so only a broker that was down (or
@@ -445,6 +446,17 @@ pub trait Delivery {
         self.deliver(channel, text)
     }
 
+    /// Tells the person on `channel` that a run started late, as it waited
+    /// for memory, in the delivery path's own words.
+    ///
+    /// # Errors
+    ///
+    /// Returns why it could not.
+    fn notify_waited(&self, channel: &str, waited: &WaitNotice) -> Result<(), String> {
+        let _ = (channel, waited);
+        Err(String::from("this delivery path tells no one of waits"))
+    }
+
     /// Tells the person on `channel` that a scheduled run failed, in the
     /// delivery path's own words: never the run's. A path that has none
     /// says so, and the result is kept all the same.
@@ -456,6 +468,18 @@ pub trait Delivery {
         let _ = (channel, failure);
         Err(String::from("this delivery path tells no one of failures"))
     }
+}
+
+/// A run that started late, as it waited for memory (#1335): what the person
+/// is told of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaitNotice {
+    /// The owner's own text for it, when there is one.
+    pub task: Option<String>,
+    /// How long it waited.
+    pub minutes: i64,
+    /// Whether it started with memory still low, having waited its longest.
+    pub still_low: bool,
 }
 
 /// A scheduled run that failed, as the person is told of it: nothing the
@@ -500,6 +524,8 @@ pub struct TickReport {
     /// Claims that may have landed, settled while paused as runs the pause
     /// stopped (WO-070), by schedule id.
     pub paused: Vec<String>,
+    /// Schedules due that wait, as the computer is short of memory (#1335).
+    pub waiting: Vec<String>,
 }
 
 /// What a run in flight was started for.
@@ -549,10 +575,24 @@ pub struct Dispatcher<R> {
     /// The events whose hooks haven't started yet: schedule runs that
     /// finished, and messages that came in. Each is here once, however long
     /// the store can't list the hooks.
-    events: Vec<HookSource>,
+    events: Vec<Event>,
     /// How many times the owner had paused at the last look: what was kept
     /// before a pause starts no hook after it, however short it was.
     pauses: u64,
+    /// Since when the computer has been short of memory (#1335).
+    short: Short,
+    /// How long each schedule due has waited for it.
+    waiting: HashMap<String, Waited>,
+}
+
+/// An event whose hooks haven't started yet.
+struct Event {
+    source: HookSource,
+    /// How long they've waited for memory, if they have.
+    waited: Option<Waited>,
+    /// The hooks that were on it as it last came in, once it waits: one made
+    /// later isn't for what came before.
+    hooks: Option<Vec<String>>,
 }
 
 impl<R> Default for Dispatcher<R> {
@@ -562,6 +602,8 @@ impl<R> Default for Dispatcher<R> {
             uncertain: HashMap::new(),
             events: Vec::new(),
             pauses: 0,
+            short: Short::default(),
+            waiting: HashMap::new(),
         }
     }
 }
@@ -573,6 +615,8 @@ impl<R> std::fmt::Debug for Dispatcher<R> {
             .field("uncertain", &self.uncertain.len())
             .field("events", &self.events.len())
             .field("pauses", &self.pauses)
+            .field("short", &self.short)
+            .field("waiting", &self.waiting.len())
             .finish()
     }
 }
@@ -624,6 +668,9 @@ pub struct Services<'a, S, L, D> {
     /// (WO-070): a claim left unsettled across a pause is the pause's,
     /// even once it's lifted.
     pub pauses: u64,
+    /// Whether the computer is short of memory now: nothing new starts until
+    /// it isn't, or has been for an hour (#1335).
+    pub memory_low: bool,
 }
 
 impl<R: Run> Dispatcher<R> {
@@ -665,6 +712,8 @@ impl<R: Run> Dispatcher<R> {
         D: Delivery,
     {
         let mut report = TickReport::default();
+        // Looked at whatever else the tick does, so it's right after a pause.
+        let hold = self.short.holds(services.memory_low, now.as_second());
         self.poll();
         self.store_ended(services, &mut report);
         self.forget_events(services.paused, services.pauses);
@@ -682,35 +731,76 @@ impl<R: Run> Dispatcher<R> {
         }
         let away = services.paused == Pause::Away;
         let schedules = services.store.load()?;
-        self.settle(&schedules, services, &mut report);
-        for schedule in &schedules {
-            if self.unsettled() {
-                // A claim that may have landed stops every fire until a
-                // write settles it.
-                break;
-            }
+        self.settle(&schedules, now, services, &mut report);
+        let due: Vec<(&Schedule, Timestamp)> = schedules
+            .iter()
             // Away, only what the owner marked to keep running fires.
-            if away && !schedule.keeps_running {
-                continue;
-            }
-            let Some(due) = schedule.due() else {
-                continue;
-            };
-            if due > now {
-                continue;
-            }
-            self.fire(schedule, due, now, services, &mut report);
-        }
+            .filter(|schedule| !away || schedule.keeps_running)
+            .filter_map(|schedule| Some((schedule, schedule.due()?)))
+            .filter(|(_, at)| *at <= now)
+            .collect();
+        self.fire_due(&due, hold, now, services, &mut report);
         deliver_stored(services, &mut report)?;
         if away {
             // No hook starts while it's on, as for the owner's pause.
             return Ok(report);
         }
         // What else the tick did is reported all the same.
-        if let Err(error) = self.start_hooks(now, services, &mut report) {
+        if let Err(error) = self.start_hooks(hold, now, services, &mut report) {
             tracing::error!(%error, "the hooks on what happened wait for the next tick");
         }
         Ok(report)
+    }
+
+    /// Fires the schedules `due`, unless the computer is short of memory
+    /// (`hold`, #1335): then each waits, for an hour at most, and isn't
+    /// claimed. Those that waited start one a tick, the longest wait first,
+    /// so each sees what memory the one before it left.
+    fn fire_due<S: Store, L: Launcher<Run = R>, D: Delivery>(
+        &mut self,
+        due: &[(&Schedule, Timestamp)],
+        hold: bool,
+        now: Timestamp,
+        services: &Services<'_, S, L, D>,
+        report: &mut TickReport,
+    ) {
+        let mut waited = std::mem::take(&mut self.waiting);
+        let turn = due
+            .iter()
+            .filter_map(|(schedule, _)| Some((waited.get(&schedule.id)?.secs(), &schedule.id)))
+            .max_by_key(|(secs, _)| *secs)
+            .map(|(_, id)| id);
+        for (schedule, at) in due {
+            if self.unsettled() {
+                // A claim that may have landed stops every fire until a
+                // write settles it.
+                break;
+            }
+            let before = waited.remove(&schedule.id);
+            let waits = before.map_or(hold, |before| {
+                let over = before.at(now.as_second()).over();
+                (hold && !over) || turn != Some(&schedule.id)
+            });
+            if waits && !schedule.asked_for() {
+                if before.is_none() {
+                    tracing::info!(schedule = %schedule.id, "due, and waits: this computer is low on memory");
+                }
+                let before = before.unwrap_or_default().at(now.as_second());
+                self.waiting.insert(schedule.id.clone(), before);
+                report.waiting.push(schedule.id.clone());
+                continue;
+            }
+            self.fire(schedule, *at, now, services, report);
+            tell_waited(&Waiter::of(schedule), before, now, services, report);
+            if let Some(before) = before.filter(|_| self.unsettled()) {
+                // It may have been claimed: it's told of once that's settled.
+                self.waiting.insert(schedule.id.clone(), before);
+            }
+        }
+        if self.unsettled() {
+            // Nor does one that wasn't come to lose its wait.
+            self.waiting.extend(waited);
+        }
     }
 
     /// Keeps the events `services` brings for their hooks, each once. One
@@ -721,19 +811,36 @@ impl<R: Run> Dispatcher<R> {
             return;
         }
         for event in services.events {
-            if !authenticated(event, services.authenticated) {
+            if authenticated(event, services.authenticated) {
+                self.keep_event(event.clone());
+            } else {
                 tracing::warn!(%event, "event from a source the broker cannot vouch for: refused");
                 report.refused_events.push(event.clone());
-            } else if !self.events.contains(event) {
-                self.events.push(event.clone());
             }
         }
     }
 
+    /// Keeps the event `source` for its hooks, once. One that waits already
+    /// has come in again: it's for the hooks there are now.
+    fn keep_event(&mut self, source: HookSource) {
+        if let Some(kept) = self.events.iter_mut().find(|event| event.source == source) {
+            kept.hooks = None;
+        } else {
+            self.events.push(Event {
+                source,
+                waited: None,
+                hooks: None,
+            });
+        }
+    }
+
     /// Starts each hook on the events kept. A store that can't say which
-    /// hooks there are leaves them for the next look.
+    /// hooks there are leaves them for the next look. Short of memory
+    /// (`hold`), an event that has a hook waits as a schedule does, and those
+    /// that waited are taken one a look, in the order they came.
     fn start_hooks<S: Store, L: Launcher<Run = R>, D: Delivery>(
         &mut self,
+        hold: bool,
         now: Timestamp,
         services: &Services<'_, S, L, D>,
         report: &mut TickReport,
@@ -742,8 +849,34 @@ impl<R: Run> Dispatcher<R> {
             return Ok(());
         }
         let hooks = services.store.hooks()?;
-        for event in &std::mem::take(&mut self.events) {
-            for hook in hooks.iter().filter(|hook| hook.source == *event) {
+        let mut turn = true;
+        for mut event in std::mem::take(&mut self.events) {
+            let on: Vec<&Hook> = hooks
+                .iter()
+                .filter(|hook| hook.source == event.source)
+                .filter(|hook| {
+                    event
+                        .hooks
+                        .as_ref()
+                        .is_none_or(|ids| ids.contains(&hook.id))
+                })
+                .collect();
+            if on.is_empty() {
+                continue;
+            }
+            let before = event.waited;
+            let waits = before.map_or(hold, |before| {
+                (hold && !before.at(now.as_second()).over()) || !turn
+            });
+            if waits {
+                event.waited = Some(before.unwrap_or_default().at(now.as_second()));
+                event.hooks = Some(on.iter().map(|hook| hook.id.clone()).collect());
+                self.events.push(event);
+                continue;
+            }
+            turn = turn && before.is_none();
+            let source = event.source;
+            for hook in on {
                 if hook.held {
                     tracing::warn!(hook = %hook.id, "a run it fired was stopped for a secret: held until the owner resolves it");
                     report.held.push(hook.id.clone());
@@ -758,7 +891,7 @@ impl<R: Run> Dispatcher<R> {
                         due: now,
                         missed: false,
                         depth: 0,
-                        event: Some(event.clone()),
+                        event: Some(source.clone()),
                         space: None,
                         feed: None,
                         kind: Kind::Hook,
@@ -767,6 +900,12 @@ impl<R: Run> Dispatcher<R> {
                     services,
                     report,
                 );
+                let run = Waiter {
+                    id: &hook.id,
+                    channel: &hook.channel,
+                    task: None,
+                };
+                tell_waited(&run, before, now, services, report);
             }
         }
         Ok(())
@@ -780,9 +919,14 @@ impl<R: Run> Dispatcher<R> {
         if paused == Pause::Off && !since {
             return;
         }
-        for source in std::mem::take(&mut self.events) {
+        // What waited for memory is the pause's now: resumed, each schedule
+        // is due anew.
+        if since || paused == Pause::On {
+            self.waiting.clear();
+        }
+        for event in std::mem::take(&mut self.events) {
             tracing::info!(
-                ?source,
+                source = ?event.source,
                 "paused before its hooks started: none starts on it, then or later"
             );
         }
@@ -794,9 +938,7 @@ impl<R: Run> Dispatcher<R> {
     pub fn poll(&mut self) -> bool {
         let running = self.running();
         for source in self.take_ended() {
-            if !self.events.contains(&source) {
-                self.events.push(source);
-            }
+            self.keep_event(source);
         }
         self.running() < running
     }
@@ -822,11 +964,12 @@ impl<R: Run> Dispatcher<R> {
         D: Delivery,
     {
         let mut report = TickReport::default();
+        let hold = self.short.holds(services.memory_low, now.as_second());
         self.store_ended(services, &mut report);
         self.forget_events(services.paused, services.pauses);
         deliver_stored(services, &mut report)?;
         // What was delivered is reported all the same.
-        if let Err(error) = self.start_hooks(now, services, &mut report) {
+        if let Err(error) = self.start_hooks(hold, now, services, &mut report) {
             tracing::error!(%error, "the hooks on what happened wait for the next tick");
         }
         Ok(report)
@@ -1075,6 +1218,7 @@ impl<R: Run> Dispatcher<R> {
     fn settle<S: Store, L: Launcher<Run = R>, D: Delivery>(
         &mut self,
         schedules: &[Schedule],
+        now: Timestamp,
         services: &Services<'_, S, L, D>,
         report: &mut TickReport,
     ) {
@@ -1097,24 +1241,28 @@ impl<R: Run> Dispatcher<R> {
                 .store
                 .record(&id, due.as_second(), OccurrenceState::Claimed)
             {
-                Ok(true) => self.start(
-                    &Start {
-                        id: &id,
-                        task: &schedule.task,
-                        grants: &schedule.grants,
-                        channel: &schedule.channel,
-                        due,
-                        missed,
-                        depth: schedule.depth,
-                        event: None,
-                        space: schedule.space.as_deref(),
-                        feed: schedule.feed.as_ref(),
-                        kind: Kind::Schedule,
-                        keeps_running: schedule.keeps_running,
-                    },
-                    services,
-                    report,
-                ),
+                Ok(true) => {
+                    self.start(
+                        &Start {
+                            id: &id,
+                            task: &schedule.task,
+                            grants: &schedule.grants,
+                            channel: &schedule.channel,
+                            due,
+                            missed,
+                            depth: schedule.depth,
+                            event: None,
+                            space: schedule.space.as_deref(),
+                            feed: schedule.feed.as_ref(),
+                            kind: Kind::Schedule,
+                            keeps_running: schedule.keeps_running,
+                        },
+                        services,
+                        report,
+                    );
+                    let before = self.waiting.remove(&id);
+                    tell_waited(&Waiter::of(schedule), before, now, services, report);
+                }
                 Ok(false) => {
                     tracing::warn!(schedule = %id, "a failed claim did not land: the fire is claimed afresh");
                 }
@@ -1315,6 +1463,55 @@ fn deliver_stored<S: Store, L, D: Delivery>(
         }
     }
     Ok(())
+}
+
+/// A run that started, as its wait for memory is told of.
+struct Waiter<'a> {
+    id: &'a str,
+    channel: &'a str,
+    /// The owner's own words for it, when there are any.
+    task: Option<&'a str>,
+}
+
+impl<'a> Waiter<'a> {
+    /// The run of `schedule`.
+    fn of(schedule: &'a Schedule) -> Self {
+        Self {
+            id: &schedule.id,
+            channel: &schedule.channel,
+            task: schedule.task_shown.then_some(schedule.task.as_str()),
+        }
+    }
+}
+
+/// Tells the person that `run`, if it did start now, waited for memory:
+/// `before`, as of the last look. A short wait goes untold.
+fn tell_waited<S, L, D: Delivery>(
+    run: &Waiter<'_>,
+    before: Option<Waited>,
+    now: Timestamp,
+    services: &Services<'_, S, L, D>,
+    report: &TickReport,
+) {
+    let told = before.and_then(|before| before.at(now.as_second()).told_minutes());
+    let started = report
+        .launched
+        .last()
+        .is_some_and(|(last, _)| last == run.id);
+    let send = ScheduleGrant::ChannelSend {
+        channel: run.channel.to_owned(),
+    };
+    let Some(minutes) = told.filter(|_| started && services.held.contains(&send)) else {
+        return;
+    };
+    let notice = WaitNotice {
+        task: run.task.map(str::to_owned),
+        minutes,
+        still_low: services.memory_low,
+    };
+    if let Err(error) = services.delivery.notify_waited(run.channel, &notice) {
+        tracing::warn!(id = %run.id, %error, "a run's wait for memory wasn't told");
+    }
 }
 
 /// Whether no run's answer may go out now: the owner's pause was on as the
@@ -1692,6 +1889,7 @@ mod tests {
             authenticated: &authenticated,
             paused: Pause::Off,
             pauses: 0,
+            memory_low: false,
         };
         let mut dispatcher = Dispatcher::<Running>::default();
         let mut report = TickReport::default();
@@ -1943,6 +2141,7 @@ mod tests {
             authenticated: &authenticated,
             paused: Pause::Off,
             pauses: 0,
+            memory_low: false,
         };
         let mut dispatcher = Dispatcher::<Done>::default();
         let mut report = TickReport::default();
@@ -2005,6 +2204,7 @@ mod tests {
             authenticated: &authenticated,
             paused: Pause::Off,
             pauses: 0,
+            memory_low: false,
         };
         let park = |text: &str, reason: String| Parked {
             schedule_id: String::from("sch-1"),
@@ -2048,6 +2248,12 @@ mod tests {
         assert_eq!(told.0.borrow().len(), 2);
         // A path with no words of its own tells no one, and keeps it.
         assert!(Plain.notify_failure("local", &first).is_err());
+        let waited = WaitNotice {
+            task: None,
+            minutes: 5,
+            still_low: false,
+        };
+        assert!(Plain.notify_waited("local", &waited).is_err());
     }
 
     /// A run stopped for a secret is told even with no way to post left:
@@ -2068,6 +2274,7 @@ mod tests {
             authenticated: &authenticated,
             paused: Pause::Off,
             pauses: 0,
+            memory_low: false,
         };
         let park = |text: &str, reason: String| Parked {
             schedule_id: String::from("sch-1"),
@@ -2107,6 +2314,7 @@ mod tests {
             authenticated: &authenticated,
             paused: Pause::Off,
             pauses: 0,
+            memory_low: false,
         };
         let mut dispatcher = Dispatcher::<Done>::default();
         let mut report = TickReport::default();
@@ -2216,6 +2424,7 @@ mod tests {
             authenticated: &authenticated,
             paused: Pause::Off,
             pauses: 0,
+            memory_low: false,
         };
         let mut dispatcher = Dispatcher::<PausedRun>::default();
         let mut report = TickReport::default();
@@ -2271,6 +2480,7 @@ mod tests {
                 authenticated: &authenticated,
                 paused,
                 pauses: 0,
+                memory_low: false,
             };
             Dispatcher::<Running>::default()
                 .tick(due_at(), &services)
@@ -2348,6 +2558,7 @@ mod tests {
                 authenticated: &authenticated,
                 paused,
                 pauses: 0,
+                memory_low: false,
             };
             let mut report = TickReport::default();
             dispatcher.store_ended(&services, &mut report);
@@ -2415,6 +2626,7 @@ mod tests {
             authenticated: &authenticated,
             paused: Pause::On,
             pauses: 0,
+            memory_low: false,
         };
         let report = dispatcher.tick(due_at(), &services).unwrap();
         assert!(report.paused.is_empty());
@@ -2496,6 +2708,7 @@ mod tests {
             authenticated: &authenticated,
             paused: Pause::Off,
             pauses: 1,
+            memory_low: false,
         };
         let report = dispatcher.tick(due_at(), &services).unwrap();
         assert_eq!(report.paused, [String::from("sch-1")]);
@@ -2536,6 +2749,7 @@ mod tests {
                 authenticated: &authenticated,
                 paused: Pause::Away,
                 pauses: 0,
+                memory_low: false,
             };
             let report = dispatcher.tick(due_at(), &services).unwrap();
             assert!(dispatcher.uncertain.is_empty());
@@ -2584,8 +2798,14 @@ mod tests {
             authenticated: &authenticated,
             paused: Pause::Off,
             pauses: 0,
+            memory_low: false,
         };
-        dispatcher.settle(std::slice::from_ref(&claimed), &services, &mut report);
+        dispatcher.settle(
+            std::slice::from_ref(&claimed),
+            due_at(),
+            &services,
+            &mut report,
+        );
         assert!(launcher.0.borrow().is_empty());
         assert_eq!(dispatcher.uncertain.len(), 1, "kept while its write fails");
         let healthy = One {
@@ -2596,7 +2816,12 @@ mod tests {
             store: &healthy,
             ..services
         };
-        dispatcher.settle(std::slice::from_ref(&claimed), &services, &mut report);
+        dispatcher.settle(
+            std::slice::from_ref(&claimed),
+            due_at(),
+            &services,
+            &mut report,
+        );
         assert_eq!(report.launched, [(String::from("sch-1"), true)]);
         assert_eq!(
             launcher.0.borrow().first().map(|request| request.due),
@@ -2606,7 +2831,7 @@ mod tests {
         dispatcher
             .uncertain
             .insert(String::from("sch-gone"), (due_at(), false, 0));
-        dispatcher.settle(&[claimed], &services, &mut report);
+        dispatcher.settle(&[claimed], due_at(), &services, &mut report);
         assert!(dispatcher.uncertain.is_empty(), "a schedule that's gone");
         assert_eq!(launcher.0.borrow().len(), 1);
     }
