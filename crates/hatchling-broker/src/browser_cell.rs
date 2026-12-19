@@ -923,6 +923,39 @@ mod tests {
         peer.join().unwrap();
     }
 
+    /// A whole cell says it too, asked as the broker asks any browser.
+    #[test]
+    fn a_browser_cell_says_whether_memory_ran_out() {
+        let run_dir = RunDir::create().unwrap();
+        let parent = run_dir.path().to_path_buf();
+        let cells = hatchling_sys::cgroup::together(&parent);
+        std::fs::create_dir(&cells).unwrap();
+        let (launcher, dir) = launcher("memory", None, "/nonexistent-group");
+        let (ours, _theirs) = UnixStream::pair().unwrap();
+        let (_channel, handed) = UnixStream::pair().unwrap();
+        // Any program stands for the helper: nothing is asked of it.
+        let helper = Helper::start(Path::new("/bin/true"), "{}", run_dir.path(), handed).unwrap();
+        let wait = Instant::now() + Duration::from_secs(60);
+        let cell = BrowserCell {
+            commands: Commands::new(ours, wait, MemoryKills::now(Some(parent))),
+            proxy: None,
+            helper,
+            _group: None,
+            _running: crate::machine::Running::start(
+                "browser-memory-said",
+                CellKind::Browser,
+                &browser_limits(),
+            ),
+            _run_dir: run_dir,
+            _snapshot: launcher.snapshot().unwrap(),
+        };
+        let asked: &dyn crate::browser_ops::Browser = &cell;
+        assert!(!cell.ran_out_of_memory() && !asked.ran_out_of_memory());
+        std::fs::write(cells.join("memory.events"), "oom_kill 1\n").unwrap();
+        assert!(cell.ran_out_of_memory() && asked.ran_out_of_memory());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn a_reply_that_doesnt_come_in_time_ends_the_commands() {
         let (ours, theirs) = UnixStream::pair().unwrap();
@@ -947,6 +980,8 @@ mod tests {
     #[test]
     fn a_cell_past_its_lifetime_is_sent_nothing() {
         let (ours, theirs) = UnixStream::pair().unwrap();
+        // One that is sent something fails here, and doesn't wait for good.
+        replies_within(&ours, Duration::from_secs(5)).unwrap();
         let mut commands = Commands::new(ours, Instant::now(), MemoryKills::default());
         let refused = commands.send(&BrowserCommand::Snapshot).unwrap_err();
         assert_eq!(refused, "the browser cell is past its lifetime");
