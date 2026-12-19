@@ -352,7 +352,105 @@ fn an_internal_address_is_never_connected_to() {
         Err(DownloadError::Site(FetchError::Internal { .. }))
     ));
     assert_eq!(out.looked_up.len(), 1);
+    assert!(out.asked.is_empty(), "it was asked: {:?}", out.asked);
     assert!(file.holds().is_empty());
+
+    // Nor when a site outside sends the download on to it.
+    let seen = Cell::new(0);
+    let out = run_within(
+        5,
+        sha(b"hello"),
+        &file,
+        vec![
+            (&site, sent_on("/inside"), Ending::Notify),
+            (&site, whole(b"hello"), Ending::Notify),
+        ],
+        DOWNLOAD_TIME,
+        |_| seen.replace(seen.get() + 1) == 1,
+    );
+    assert!(matches!(
+        out.result,
+        Err(DownloadError::Site(FetchError::Internal { .. }))
+    ));
+    assert_eq!(out.looked_up.len(), 2);
+    assert_eq!(out.asked.len(), 1, "only the first was asked");
+}
+
+/// Nothing past the file's length is kept, whatever else the server sends.
+#[test]
+fn what_follows_the_file_is_not_kept() {
+    let site = pki("files.example");
+    let file = Scratch::holding("more", b"");
+    let mut answer = whole(b"hello");
+    answer.extend_from_slice(b" and more");
+    let out = run(
+        5,
+        sha(b"hello"),
+        &file,
+        vec![(&site, answer, Ending::Notify)],
+    );
+    out.result.unwrap();
+    assert_eq!(file.holds(), b"hello");
+}
+
+/// A coded answer isn't the file's own bytes: what's held is left alone.
+#[test]
+fn a_coded_answer_is_refused_before_a_byte_is_kept() {
+    let site = pki("files.example");
+    for (name, coding, taken) in [
+        ("chunked", "Transfer-Encoding: chunked", false),
+        ("gzip", "Content-Encoding: gzip", false),
+        ("identity", "Content-Encoding: identity", true),
+    ] {
+        let file = Scratch::holding(name, b"hel");
+        let offered = answer(
+            "206 Partial Content",
+            &[
+                String::from("Content-Length: 2"),
+                String::from("Content-Range: bytes 3-4/5"),
+                coding.to_owned(),
+            ],
+            b"lo",
+        );
+        let out = run(
+            5,
+            sha(b"hello"),
+            &file,
+            vec![(&site, offered, Ending::Notify)],
+        );
+        if taken {
+            out.result.unwrap();
+        } else {
+            assert!(matches!(out.result, Err(DownloadError::Coded)), "{name}");
+            assert_eq!(file.holds(), b"hel", "{name}");
+        }
+    }
+}
+
+/// A server that can't give a part, and breaks off at a different place each
+/// time, brings nothing new by growing back.
+#[test]
+fn growing_back_to_what_was_held_brings_nothing() {
+    let site = pki("files.example");
+    let file = Scratch::holding("back", b"");
+    let answers = [4, 3, 4, 3, 4, 3, 4, 3]
+        .into_iter()
+        .map(|came| {
+            let mut one = whole(b"hello");
+            one.truncate(one.len() - (5 - came));
+            (&site, one, Ending::Notify)
+        })
+        .collect();
+    let out = run(5, sha(b"hello"), &file, answers);
+    assert!(matches!(
+        out.result,
+        Err(DownloadError::Site(FetchError::Failed))
+    ));
+    assert_eq!(
+        out.looked_up.len(),
+        6,
+        "the first, then five that brought nothing"
+    );
 }
 
 /// Another file of the same size is found out, and nothing of it is left.
@@ -546,16 +644,50 @@ fn a_connection_that_keeps_breaking_still_gets_there() {
     assert_eq!(out.said, [1, 2, 3, 4, 5, 6, 7, 8]);
 }
 
+/// The time holds in every part of a download: before it starts, while an
+/// answer has stopped coming, and over redirects that each take a while.
 #[test]
 fn a_download_has_a_time_it_must_be_done_in() {
-    let file = Scratch::holding("slow", b"hel");
-    let out = run_within(5, sha(b"hello"), &file, Vec::new(), Duration::ZERO, |_| {
-        false
-    });
-    assert!(matches!(
-        out.result,
-        Err(DownloadError::TooSlow | DownloadError::Site(FetchError::Unresolved))
-    ));
-    assert!(out.looked_up.len() < 5, "{:?}", out.looked_up);
-    assert_eq!(file.holds(), b"hel", "what came is kept");
+    let site = pki("files.example");
+    let late = |answer| (&site, answer, Ending::Late(Duration::from_millis(300)));
+    let mut stops = whole(b"hello");
+    stops.truncate(stops.len() - 1);
+    for (name, time, answers, kept) in [
+        ("at-once", 0, Vec::new(), "hel"),
+        (
+            "stopped",
+            1_000,
+            vec![(&site, stops, Ending::Hold(Duration::from_secs(5)))],
+            "hell",
+        ),
+        (
+            "sent-round",
+            1_000,
+            vec![
+                late(sent_on("/a")),
+                late(sent_on("/b")),
+                late(sent_on("/c")),
+                late(whole(b"hello")),
+            ],
+            "hel",
+        ),
+    ] {
+        let file = Scratch::holding(name, b"hel");
+        let started = Instant::now();
+        let out = run_within(
+            5,
+            sha(b"hello"),
+            &file,
+            answers,
+            Duration::from_millis(time),
+            |_| false,
+        );
+        assert!(
+            matches!(out.result, Err(DownloadError::TooSlow)),
+            "{name}: {:?}",
+            out.result
+        );
+        assert!(started.elapsed() < Duration::from_secs(4), "{name}");
+        assert_eq!(file.holds(), kept.as_bytes(), "{name}: what came is kept");
+    }
 }

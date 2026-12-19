@@ -10,8 +10,8 @@
 //!   ([`crate::web::resolved`]).
 //! - **It goes on where it stopped.** What the file already holds is read
 //!   back and hashed, and only the rest is asked for. If the whole turns
-//!   out wrong, it's fetched once more from nothing: what was held may have
-//!   been the wrong part.
+//!   out wrong, it's fetched once more from nothing when an earlier call had
+//!   left a part: that may have been what was wrong.
 //! - **Bounded.** An answer that isn't exactly as long as what's missing is
 //!   refused before a byte of it is kept, so a file is never longer than it
 //!   should be. Redirects, tries that bring nothing, and the time in all
@@ -68,6 +68,9 @@ pub enum DownloadError {
     /// long it is or which part of the file it holds.
     #[error("the site offered a file of another size")]
     WrongSize,
+    /// An answer that isn't the file's own bytes, but some coding of them.
+    #[error("the site sent the file in a coding that wasn't asked for")]
+    Coded,
     /// A whole file with another hash. It's been emptied.
     #[error("the file isn't the one expected: its SHA-256 differs")]
     WrongHash,
@@ -139,19 +142,20 @@ where
     P: Fn(Duration),
 {
     let started = Instant::now();
+    let until = started.checked_add(time).unwrap_or(started);
     let mut held = Held::read(file, wanted.size)?;
     let mut from_nothing = held.have == 0;
     loop {
         let mut fruitless = 0;
+        // The most held so far: a server that can't give a part starts the
+        // file over each time, and growing back to it is nothing new.
+        let mut most = held.have;
         while held.have < wanted.size {
-            let left = time
-                .checked_sub(started.elapsed())
-                .ok_or(DownloadError::TooSlow)?;
-            let before = held.have;
-            match attempt(tls, wanted, &mut held, said, ways, left) {
+            match attempt(tls, wanted, &mut held, said, ways, until) {
                 Ok(()) => {}
                 Err(error) if error.may_pass() => {
-                    fruitless = if held.have > before { 0 } else { fruitless + 1 };
+                    fruitless = if held.have > most { 0 } else { fruitless + 1 };
+                    most = most.max(held.have);
                     if fruitless == FRUITLESS_TRIES {
                         return Err(error);
                     }
@@ -225,14 +229,15 @@ impl<'f> Held<'f> {
 }
 
 /// One try: asks for what's missing, follows redirects, and keeps what
-/// comes, up to the end or to where the connection broke.
+/// comes, up to the end, to where the connection broke, or to the time
+/// `until`.
 fn attempt<R, I, P>(
     tls: &TlsClient,
     wanted: &Wanted<'_>,
     held: &mut Held<'_>,
     said: &mut dyn FnMut(u64),
     ways: &Ways<R, I, P>,
-    left: Duration,
+    until: Instant,
 ) -> Result<(), DownloadError>
 where
     R: Fn(&str) -> std::io::Result<Vec<SocketAddr>>,
@@ -240,6 +245,10 @@ where
 {
     let mut url = wanted.url.clone();
     for _ in 0..=MAX_REDIRECTS {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(DownloadError::TooSlow);
+        }
         let destination = url.origin().destination();
         let addrs = crate::web::resolved(&destination, &ways.resolve, &ways.internal)?;
         let bytes = crate::local::request_bytes(&request(&url, destination, held.have), None)
@@ -250,9 +259,10 @@ where
             &url.origin().destination(),
             &bytes,
             &crate::Cut::default(),
+            left,
         )
         .map_err(|_| FetchError::Failed)?;
-        let mut reader = BufReader::new(crate::local::within(stream, left));
+        let mut reader = BufReader::new(stream);
         let (status, headers) =
             crate::local::read_head(&mut reader).map_err(|_| FetchError::Failed)?;
         let header = |name: &str| {
@@ -262,8 +272,13 @@ where
             let first = named.next().map(|(_, value)| value.as_str());
             first.filter(|_| named.next().is_none())
         };
+        let coded = headers.iter().any(|(key, value)| {
+            key.eq_ignore_ascii_case("transfer-encoding")
+                || key.eq_ignore_ascii_case("content-encoding") && !crate::scrub::is_identity(value)
+        });
         let length = header("content-length").and_then(|length| length.parse::<u64>().ok());
         match status {
+            200 | 206 if coded => return Err(DownloadError::Coded),
             206 if held.have > 0 => {
                 let range = format!(
                     "bytes {}-{}/{}",
