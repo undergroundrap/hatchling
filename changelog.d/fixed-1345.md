@@ -1,0 +1,1 @@
+- When a scheduled run for the Feed page or the Ideas page fails, Hatchling tells you so in the chat, like any other scheduled work. Before, a failed Feed run's notice was kept on the page as if it were a post, and a failed Ideas run showed only on the Schedule page, under "Needs you". A notice that's already on your Feed page stays there, as one of the latest 200 posts (#1345).
