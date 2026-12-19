@@ -240,6 +240,7 @@ pub mod skill_run;
 pub mod skills;
 pub mod space_ops;
 pub mod spawner;
+pub mod speech_files;
 pub mod subagent_ops;
 pub mod sweep;
 pub mod trace_store;
