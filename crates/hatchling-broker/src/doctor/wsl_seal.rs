@@ -297,7 +297,8 @@ mod tests {
         assert_eq!(kind, "note");
         assert!(words.contains("Windows: it can read your Windows drive (/mnt/c). "));
         assert!(fix.contains("take it out of /etc/fstab"), "{fix}");
-        let (kind, words, fix) = said(DRIVERS, "", before);
+        let programs = SEALED.replace("[interop]\nenabled=false", "");
+        let (kind, words, fix) = said(DRIVERS, &programs, before);
         assert_eq!(kind, "note");
         assert!(words.contains("Windows: it can start Windows programs (WSL interop is on). "));
         assert!(fix.starts_with("In /etc/wsl.conf set"), "{fix}");
