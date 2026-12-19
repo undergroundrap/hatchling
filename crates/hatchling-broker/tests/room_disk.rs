@@ -1530,7 +1530,8 @@ fn check_supervisor_boundary(program: &Path, mode: u8) -> Result<(), Failed> {
             .map(|item| item.map(|entry| entry.file_name()))
             .collect::<std::io::Result<std::collections::BTreeSet<_>>>()
     };
-    let groups_before = group(Path::new(&delegation))?;
+    let all = hatchling_sys::cgroup::hold_together(Path::new(&delegation), None)?;
+    let groups_before = group(all.as_path())?;
     if mode == 0 {
         // One an earlier Room left is gone once this spawner starts its
         // first: from here on, the mappings are as they were before it.
@@ -1559,7 +1560,7 @@ fn check_supervisor_boundary(program: &Path, mode: u8) -> Result<(), Failed> {
         check_refused_at_the_deadline(&spawner.0, mode)?;
     }
     assert_eq!(mapper_names()?, before);
-    assert_eq!(group(Path::new(&delegation))?, groups_before);
+    assert_eq!(group(all.as_path())?, groups_before);
     spawner.0.room_disk(RoomDiskOp::Close)?;
     assert!(!place.mapped());
     Ok(())
@@ -2300,12 +2301,7 @@ fn check_room_foreground_disconnect(program: &Path, cgroup: &Path) -> Result<(),
         );
         assert_eq!(mapper_names()?, before);
         assert!(!place.mapped());
-        for entry in std::fs::read_dir(cgroup)? {
-            assert!(
-                !entry?.file_type()?.is_dir(),
-                "disconnect left a Room cgroup"
-            );
-        }
+        assert_eq!(rooms_in(cgroup)?, 0, "disconnect left a Room cgroup");
         check_operator_excludes_room(&spawner.0, &place, program, &vault, &keyring)?;
         let mut rekey = room_operator_command(&place, program, &vault, &keyring)?;
         let output = rekey.arg("rekey-vault").output()?;
@@ -2469,13 +2465,24 @@ fn check_room_ends_with_its_broker(program: &Path, cgroup: &Path) -> Result<(), 
     );
     assert_eq!(mapper_names()?, before, "the Room outlived its broker");
     assert!(!place.mapped(), "the Room's disk stayed open");
-    for entry in std::fs::read_dir(cgroup)? {
-        assert!(
-            !entry?.file_type()?.is_dir(),
-            "the broker's going left a Room cgroup"
-        );
-    }
+    assert_eq!(
+        rooms_in(cgroup)?,
+        0,
+        "the broker's going left a Room cgroup"
+    );
     Ok(())
+}
+
+/// How many groups a Room could have left in `cgroup`: in the one for all
+/// cells, which is there once a Room has run, or beside it.
+fn rooms_in(cgroup: &Path) -> Result<usize, Failed> {
+    let all = hatchling_sys::cgroup::together(cgroup);
+    let mut rooms = 0;
+    for entry in std::fs::read_dir(&all)?.chain(std::fs::read_dir(cgroup)?) {
+        let entry = entry?;
+        rooms += usize::from(entry.file_type()?.is_dir() && entry.path() != all);
+    }
+    Ok(rooms)
 }
 
 fn room_operator_command(
@@ -2671,6 +2678,7 @@ fn check_room_cgroup(place: &Place, spawner: &Spawner, parent: &Path) -> Result<
     let shim = place.dir.join("room-unshare-observer");
     let observed = place.dir.join("room-cgroup-observed");
     let block_drain = place.dir.join("block-room-cgroup-drain");
+    let parent = &hatchling_sys::cgroup::together(parent);
     let parent_name = parent.strip_prefix("/sys/fs/cgroup")?;
     std::fs::copy(system, &real)?;
     std::fs::write(

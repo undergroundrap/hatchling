@@ -78,7 +78,7 @@ copy=$(mktemp -d /tmp/hatchling-root-pass.XXXXXX)
 cg=/sys/fs/cgroup/hatchling-root-pass-$$
 cleanup() {
     sudo rm -rf -- "$copy"
-    [ -d "$cg" ] && sudo rmdir "$cg/cells" "$cg/job" "$cg" 2> /dev/null || true
+    [ -d "$cg" ] && sudo rmdir "$cg/cells/cells" "$cg/cells" "$cg/job" "$cg" 2> /dev/null || true
 }
 trap cleanup EXIT
 mkdir "$copy/deps"

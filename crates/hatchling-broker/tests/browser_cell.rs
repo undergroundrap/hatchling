@@ -926,7 +926,7 @@ fn a_browser_cell_killed_mid_session_leaves_no_profile_on_the_host() {
 
     // Killed mid-session, as the kernel kills a cell: every process in its
     // group at once, with no word to the browser.
-    let leaves: Vec<PathBuf> = std::fs::read_dir(parent.path())
+    let leaves: Vec<PathBuf> = std::fs::read_dir(hatchling_sys::cgroup::together(parent.path()))
         .unwrap()
         .filter_map(Result::ok)
         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
@@ -994,7 +994,7 @@ fn a_browser_past_its_lifetime_takes_no_command_and_ends_whole() {
         .start("browser-lifetime", Sites::default(), None)
         .unwrap();
     let leaves = || {
-        std::fs::read_dir(parent.path())
+        std::fs::read_dir(hatchling_sys::cgroup::together(parent.path()))
             .unwrap()
             .filter_map(Result::ok)
             .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))

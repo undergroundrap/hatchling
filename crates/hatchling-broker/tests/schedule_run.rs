@@ -1822,8 +1822,9 @@ fn dropping_a_running_cell_cancels_it_and_cleans_its_resources() {
         if let Some(parent) = std::env::var_os("HATCHLING_CELL_CGROUP") {
             let deadline = Instant::now() + Duration::from_secs(10);
             loop {
-                let nested = std::fs::read_dir(&parent)
-                    .unwrap()
+                let nested = std::fs::read_dir(hatchling_sys::cgroup::together(Path::new(&parent)))
+                    .into_iter()
+                    .flatten()
                     .filter_map(Result::ok)
                     .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
                     .any(|entry| {

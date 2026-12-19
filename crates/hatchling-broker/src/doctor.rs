@@ -587,16 +587,33 @@ const PROCESS_LIMITS_FIX: &str = "where this machine's cgroups offer the pids, m
 
 /// Whether cells can be bounded as the settings say.
 fn check_cell_limits(parent: Option<&str>) -> Finding {
-    cell_limits_found(parent.is_some(), cell_limits_problem(parent))
+    cell_limits_found(
+        parent.map(|parent| hatchling_sys::cgroup::held_together(Path::new(parent))),
+        cell_limits_problem(parent),
+    )
 }
 
-/// What doctor finds of cell limits: with a cgroup `set` or not, and the
-/// `problem` with it.
-fn cell_limits_found(set: bool, problem: Option<(String, &'static str)>) -> Finding {
-    match (set, problem) {
+/// What doctor finds of cell limits, and the `problem` with them. `together`
+/// is the memory all cells are held to, where they have a cgroup: nothing
+/// says it before Hatchling's first start.
+fn cell_limits_found(
+    together: Option<hatchling_sys::cgroup::Together>,
+    problem: Option<(String, &'static str)>,
+) -> Finding {
+    use hatchling_sys::cgroup::Together;
+    match (together, problem) {
         (_, Some((what, fix))) => Finding::problem(what, fix),
-        (true, None) => Finding::Fine(String::from("each cell has its own cgroup")),
-        (false, None) => Finding::Note {
+        (Some(Together::NotYet), None) => {
+            Finding::Fine(String::from("each cell has its own cgroup"))
+        }
+        (Some(Together::Held(bytes)), None) => Finding::Fine(format!(
+            "each cell has its own cgroup, and all of them together hold at most {} of memory",
+            crate::model_window::gigabytes(bytes)
+        )),
+        (Some(Together::Unlimited), None) => Finding::Fine(String::from(
+            "each cell has its own cgroup, with no limit on the memory of all of them together (HATCHLING_ALL_CELLS_MAX_MEMORY)",
+        )),
+        (None, None) => Finding::Note {
             what: String::from(PROCESS_LIMITS),
             fix: String::from(PROCESS_LIMITS_FIX),
         },
@@ -2853,6 +2870,7 @@ mod tests {
     #[test]
     fn a_cgroup_without_its_controllers_is_a_problem() {
         use hatchling_sys::cgroup::DelegationProblem;
+        use hatchling_sys::cgroup::Together;
         // One that's there and lacks a controller: a reload gets it back.
         let (what, fix) = cell_limits_said("/c", &DelegationProblem::ParentLacks(vec!["cpu"]));
         assert_eq!(
@@ -2860,12 +2878,24 @@ mod tests {
             "the service's cgroup has no cpu controller, and cells won't run without one"
         );
         assert!(fix.contains("daemon-reload"), "{fix}");
-        let found = cell_limits_found(true, Some((what.clone(), fix)));
+        let found = cell_limits_found(Some(Together::NotYet), Some((what.clone(), fix)));
         assert_eq!(problem(found), (what, fix.to_owned()));
-        assert!(matches!(
-            cell_limits_found(true, None),
-            Finding::Fine(said) if said == "each cell has its own cgroup"
-        ));
+        for (together, said) in [
+            (Together::NotYet, "each cell has its own cgroup"),
+            (
+                Together::Held(4_000_000_000),
+                "each cell has its own cgroup, and all of them together hold at most 4.0 GB of memory",
+            ),
+            (
+                Together::Unlimited,
+                "each cell has its own cgroup, with no limit on the memory of all of them together (HATCHLING_ALL_CELLS_MAX_MEMORY)",
+            ),
+        ] {
+            assert_eq!(
+                cell_limits_found(Some(together), None),
+                Finding::Fine(String::from(said))
+            );
+        }
     }
 
     /// The installer's own doctor said cells each had a cgroup on a machine

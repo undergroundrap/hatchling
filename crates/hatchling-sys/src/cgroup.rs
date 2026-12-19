@@ -170,6 +170,56 @@ pub fn prepare_parent(parent: &Path) -> Result<(), Error> {
     probe.finish()
 }
 
+/// The group in `parent` that holds every cell's: one limit for them all.
+#[must_use]
+pub fn together(parent: &Path) -> PathBuf {
+    parent.join("cells")
+}
+
+/// Makes the group in `parent` that holds every cell's ([`together`]),
+/// with `memory` bytes for them all, or the parent's bound when unset.
+///
+/// It's for each cell's start, not once: something else on the machine can
+/// take a controller from `parent`, and its limit goes with it. Hatchling
+/// itself isn't in this group, so what runs out in it stops a cell.
+///
+/// # Errors
+///
+/// Refuses the `parent` that [`prepare_parent`] does, and a group or a
+/// limit that can't be written.
+pub fn hold_together(parent: &Path, memory: Option<u64>) -> Result<PathBuf, Error> {
+    prepare_parent(parent)?;
+    let all = together(parent);
+    // There already, but for the first start. That one can be made was just
+    // proved; were it not there all the same, its limit can't be written.
+    let _ = fs::create_dir(&all);
+    write(&all, "memory.max", &bound(memory))?;
+    Ok(all)
+}
+
+/// The memory every cell is held to together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Together {
+    /// Nothing says: no cell has started in this cgroup, it isn't there, or
+    /// its memory controller was taken away since the last start.
+    NotYet,
+    /// There's no limit on them together.
+    Unlimited,
+    /// This many bytes.
+    Held(u64),
+}
+
+/// The memory every cell under `parent` is held to together, as the kernel
+/// has it.
+#[must_use]
+pub fn held_together(parent: &Path) -> Together {
+    let text = fs::read_to_string(together(parent).join("memory.max")).unwrap_or_default();
+    match text.trim() {
+        "max" => Together::Unlimited,
+        bytes => bytes.parse().map_or(Together::NotYet, Together::Held),
+    }
+}
+
 impl CellCgroup {
     fn new_leaf(parent: &Path) -> Result<Self, Error> {
         let path = parent.join(format!(
@@ -707,6 +757,87 @@ mod tests {
             0
         );
         fs::remove_dir(parent).unwrap();
+    }
+
+    /// Five cells that each fit in their own limit don't fit together: what
+    /// they hold stays at the one limit for them all, and one is stopped,
+    /// none of them having reached its own (#1335).
+    #[test]
+    fn cells_that_each_fit_are_held_to_the_one_limit_for_them_all() {
+        const ALL: u64 = 64 << 20;
+        let Some(parent) = test_parent() else {
+            return;
+        };
+        let all = hold_together(&parent, Some(ALL)).unwrap();
+        assert_eq!(held_together(&parent), Together::Held(ALL));
+        let limits = CgroupLimits {
+            memory: Some(ALL),
+            ..CgroupLimits::default()
+        };
+        let mut cells = Vec::new();
+        for _ in 0..5 {
+            let group = CellCgroup::create_without_swap(&all, limits).unwrap();
+            let mut command = std::process::Command::new("/bin/sh");
+            command.args([
+                "-c",
+                "x=$(head -c 20000000 /dev/zero | tr '\\0' x); sleep 60; echo ${#x}",
+            ]);
+            command.stdout(std::process::Stdio::null());
+            group.join_on_exec(&mut command).unwrap();
+            cells.push((Sleeper(command.spawn().unwrap()), group));
+        }
+        let stopped = || {
+            let events = read(&all, "memory.events").unwrap();
+            let kills = events.lines().find_map(|l| l.strip_prefix("oom_kill "));
+            kills.unwrap().parse::<u64>().unwrap()
+        };
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while stopped() == 0 {
+            let now: u64 = read(&all, "memory.current")
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            // The kernel counts memory it's about to refuse for a moment.
+            assert!(now <= ALL + ALL / 8, "{now} held, with {ALL} for them all");
+            assert!(Instant::now() < deadline, "five cells fit in one's memory");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        for (_, group) in &cells {
+            let own = read(group.path(), "memory.events.local").unwrap();
+            assert!(own.contains("oom 0\n"), "a cell reached its own: {own}");
+        }
+        drop(cells);
+        fs::remove_dir(all).unwrap();
+        fs::remove_dir(parent).unwrap();
+    }
+
+    /// The limit for them all is put back at each start, with the one that's
+    /// set now: a controller taken from the parent takes the limit with it.
+    #[test]
+    fn the_limit_for_all_cells_is_put_back_at_each_start() {
+        let Some(parent) = test_parent() else {
+            return;
+        };
+        assert_eq!(held_together(&parent), Together::NotYet, "no cell yet");
+        let all = hold_together(&parent, Some(64 << 20)).unwrap();
+        drop(CellCgroup::create(&all, CgroupLimits::default()).unwrap());
+        for group in [&all, &parent] {
+            write(group, "cgroup.subtree_control", "-pids -memory -cpu").unwrap();
+        }
+        assert_eq!(held_together(&parent), Together::NotYet, "taken");
+        assert_eq!(hold_together(&parent, Some(64 << 20)).unwrap(), all);
+        assert_eq!(held_together(&parent), Together::Held(64 << 20));
+        drop(CellCgroup::create(&all, CgroupLimits::default()).unwrap());
+        hold_together(&parent, None).unwrap();
+        assert_eq!(
+            held_together(&parent),
+            Together::Unlimited,
+            "set to none since"
+        );
+        fs::remove_dir(all).unwrap();
+        fs::remove_dir(parent).unwrap();
+        assert!(hold_together(Path::new("/tmp"), None).is_err());
     }
 
     #[test]

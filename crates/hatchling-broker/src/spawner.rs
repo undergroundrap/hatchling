@@ -3763,7 +3763,7 @@ sleep 30 </dev/null >/dev/null 2>&1 &
         assert_eq!(exit.code, 0, "the helper didn't join its group");
         assert_eq!(
             group.parent(),
-            Some(parent.as_path()),
+            Some(hatchling_sys::cgroup::together(&parent).as_path()),
             "made in the delegated group"
         );
         drop((process, spawner));

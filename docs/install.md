@@ -148,7 +148,7 @@ To use a hosted model instead, with a far larger window, run `sudo hatchling-bro
 | The agent's computer's image and the record that admits it, from a release on x86_64 or Windows Setup, once its checksums and hash tree verify | `/usr/local/share/hatchling/room/`, `/etc/hatchling/room-image.admission` |
 | Its state: the vault, schedules, sockets | `/var/lib/hatchling` ([what's kept](storage.md)) |
 
-With systemd 254 or later, the broker gets a cgroup of its own to give each cell, so each cell's processes, memory and CPU are bounded as a whole.
+With systemd 254 or later, the broker gets a cgroup of its own to give each cell, so each cell's processes, memory and CPU are bounded as a whole. All of them together, the agent's own computer and its browsers included, hold at most half the machine's memory, so your own programs keep room. When that runs out, a cell's memory moves to the machine's swap where it has some, and then something a cell was running is stopped. Hatchling itself runs on. To change it, set `HATCHLING_ALL_CELLS_MAX_MEMORY` (bytes, or `unlimited`) in `/etc/hatchling/hatchling.env` and restart the service; `sudo hatchling-broker doctor` says what it is. Under WSL the machine is WSL's own, which Windows gives half of the computer's memory unless `.wslconfig` says otherwise: half of that half.
 
 ## Using it
 

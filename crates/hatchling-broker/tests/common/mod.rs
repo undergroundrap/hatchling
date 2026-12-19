@@ -860,7 +860,7 @@ pub(crate) fn cgroup_lifecycle_cases(tag: &str, cases: &[&str]) -> Result<(), St
                 String::from_utf8_lossy(&output.stderr)
             ));
         }
-        let leaves = std::fs::read_dir(parent.path())
+        let leaves = std::fs::read_dir(hatchling_sys::cgroup::together(parent.path()))
             .map_err(|e| e.to_string())?
             .filter_map(Result::ok)
             .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
