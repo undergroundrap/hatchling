@@ -1238,6 +1238,7 @@ mod tests {
                 ("a", "fit(b, c)"),
                 ("a", "b = { todo: 'c' }"),
                 ("a", "b = { todo: true }"),
+                ("a", "b = { only: 'c' }"),
                 ("a", "b = { skip: c }"),
                 ("a", "d.skip(3)"),
             ],
@@ -1374,8 +1375,8 @@ mod tests {
                 ("a.assert_any_call(1, 2, 3)", "a.assert_any_call(1, 2, 4)"),
                 ("self.assertRaises(A, f, 3)", "self.assertRaises(A, f, 4)"),
                 (
-                    "a.assert_called_with(msg='b')",
-                    "a.assert_called_with(msg='c')",
+                    "a.assert_called_with(d, msg='b')",
+                    "a.assert_called_with(d, msg='c')",
                 ),
                 ("assert a == \\\n 'b'", "assert a == \\\n 'c'"),
                 ("assert a == '\"b\"'", "assert a == 'b'"),
