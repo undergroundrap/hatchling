@@ -11,6 +11,11 @@ answers the sign-in with a session cookie, and its page shows it: the model
 is shown it hidden, and neither the broker's log, a request the model was
 sent, nor the app holds it (WO-030).
 
+Last, the agent's browser runs out of memory: the kernel stops it, in the
+cell the spawner made. The app says why it failed (#1352), and the agent's
+next page starts another. Whether the browser's controller went with it is
+the kernel's choice, so #1357 itself is pinned by the broker's own tests.
+
 Usage: python3 scripts/browser_end_to_end.py <address>
 
 The address is the one hatchling-host printed, with the UI token in its
@@ -33,8 +38,8 @@ import secrets
 import subprocess
 import sys
 
-from browsing_model import (ANSWER_END, BROWSER_URL, NOT_SIGNED_IN, SAW_DRIVING, SIGN_IN_TASK,
-                            SIGNED_IN, WAIT_SECS)
+from browsing_model import (ANSWER_END, BROWSER_URL, MEMORY_TASK, NOT_RESTARTED, NOT_SIGNED_IN, RESTARTED,
+                            SAW_DRIVING, SIGN_IN_TASK, SIGNED_IN, WAIT_SECS)
 from hosted_model_support import memory_holds
 from sign_in_site import SESSION_SHOWN
 
@@ -42,6 +47,9 @@ from sign_in_site import SESSION_SHOWN
 SESSION_HIDDEN = f"{SESSION_SHOWN}session=[hidden]".encode()
 
 TASK = "Use the browser, then tell me what happened."
+# What the app says of a browser stopped for want of memory, as the broker
+# words it.
+OUT_OF_MEMORY = "There wasn't enough memory for the browser, so your computer stopped it"
 # A canary sign-in the owner keeps for it, new each run: nothing a page or
 # a process would hold by chance.
 SIGN_IN_USER = f"zoe-{secrets.token_urlsafe(18)}@hatchling-end-to-end.invalid"
@@ -233,6 +241,68 @@ def sign_in(page):
         raise ValueError("The app shows the site's session cookie")
 
 
+def browser_cells(cells, name, proc="/proc"):
+    """The groups in `cells`, one a cell, with a program called `name` in
+    them, or in a group of theirs."""
+    found = []
+    for cell in sorted(path for path in Path(cells).iterdir() if path.is_dir()):
+        try:
+            pids = [pid for procs in cell.rglob("cgroup.procs") for pid in procs.read_text().split()]
+        except OSError:
+            continue  # another cell, gone since it was listed
+        for pid in pids:
+            try:
+                program = Path(proc, pid, "cmdline").read_bytes().split(b"\0")[0]
+            except OSError:
+                continue  # it ended since it was listed
+            if os.path.basename(program).decode("utf-8", "replace") == name:
+                found.append(cell)
+                break
+    return found
+
+
+def starve():
+    """Takes the memory of the agent's browser, so the kernel stops it: its
+    cell's own limit is put under what it holds, as a computer that has run
+    out would leave it, with no swap to put it in."""
+    cells = Path(environment("HATCHLING_CELL_CGROUP"), "cells")
+    name = os.path.basename(environment("HATCHLING_BROWSER"))
+    deadline = time.monotonic() + STEP_TIMEOUT_MS / 1000
+    while not (running := browser_cells(cells, name)):
+        if time.monotonic() > deadline:
+            raise ValueError(f"No cell of {cells} runs {name}")
+        time.sleep(0.5)
+    if len(running) != 1:
+        raise ValueError(f"{len(running)} cells run a browser, not the agent's one: {running}")
+    (running[0] / "memory.swap.max").write_text("0")
+    (running[0] / "memory.max").write_text("16M")
+
+
+def out_of_memory(page):
+    """The agent's browser runs out of memory as it reads the site: raise
+    unless the app says that's why it failed, and the next page the agent
+    opens starts another."""
+    from playwright.sync_api import expect
+
+    page.locator("#message-input").fill(MEMORY_TASK)
+    page.get_by_role("button", name="Send message", exact=True).click()
+    # Signed in to the site: the owner is asked before its first page.
+    allow = page.locator("[id^='approval-once-']:enabled, [id^='approval-task-']:enabled").first
+    expect(allow).to_be_visible(timeout=STEP_TIMEOUT_MS)
+    allow.click()
+    # Once its page is in the chat: a browser that had yet to show one could
+    # fail to start instead.
+    shown = page.locator(".chat-browser-card.state-running img.recorded-browser-frame")
+    expect(shown).to_be_visible(timeout=STEP_TIMEOUT_MS)
+    starve()
+    why = page.locator(".chat-browser-card.state-failed").get_by_text(OUT_OF_MEMORY, exact=True)
+    expect(why).to_be_visible(timeout=STEP_TIMEOUT_MS)
+    screenshot(page, "browser-8-out-of-memory.png")
+    said = answered(page, MEMORY_TASK, [RESTARTED, NOT_RESTARTED])
+    if RESTARTED not in said:
+        raise ValueError("The agent's browser didn't come back: " + said)
+
+
 def environment(name):
     value = os.environ.get(name)
     if not value:
@@ -382,6 +452,7 @@ def check(address):
             sign_in(page)
             filled(kept_held)
             store_is_the_keepers()
+            out_of_memory(page)
         except Exception:
             screenshot(page, "browser-failed.png")
             raise
@@ -400,7 +471,8 @@ def main():
     except ValueError as error:
         print(f"browser end to end: {error}", file=sys.stderr)
         return 1
-    print("browser end to end: the owner drove the agent's browser from the app, and handed it back")
+    print("browser end to end: the owner drove the agent's browser from the app, and handed it back; "
+          "starved of memory, it said so and started again")
     return 0
 
 

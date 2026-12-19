@@ -143,6 +143,9 @@ struct Watched {
     profile: Option<(String, u64)>,
     /// The one-time code its page asks for (WO-030), if one.
     code: Option<CodeAsk>,
+    /// Set once it failed under the owner's input, and was closed: whether
+    /// it ran out of memory.
+    broke: Option<bool>,
 }
 
 impl std::fmt::Debug for Watched {
@@ -233,6 +236,7 @@ impl BrowserBoard {
                     visit: None,
                     profile: None,
                     code: None,
+                    broke: None,
                 },
             );
         stopped
@@ -661,7 +665,8 @@ impl BrowserBoard {
     /// [`InputRefusal::Control`] when control isn't the owner's, as for
     /// [`BrowserBoard::hand_back`]; [`InputRefusal::Browser`] when the
     /// browser didn't do it. One that answers out of turn, or not at all,
-    /// is closed: it isn't trusted with another command.
+    /// is closed: it isn't trusted with another command. So is one that says
+    /// it's gone, as it would to every command after.
     pub fn input(&self, session_id: &str, input: &OwnerInput) -> Result<(), InputRefusal> {
         let sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
         let watched = sessions
@@ -679,13 +684,16 @@ impl BrowserBoard {
         let mut slot = browser.lock().unwrap_or_else(PoisonError::into_inner);
         let jpeg = match slot.as_mut().map(|browser| browser.command(&command)) {
             Some(Ok(BrowserReply::Frame { jpeg })) => jpeg,
-            Some(Ok(BrowserReply::Failed { failure })) => {
+            Some(Ok(BrowserReply::Failed { failure }))
+                if failure != BrowserFailure::BrowserGone =>
+            {
                 return Err(InputRefusal::Browser(failure));
             }
             None => return Err(InputRefusal::Browser(BrowserFailure::BrowserGone)),
             Some(
                 Ok(
-                    BrowserReply::Page { .. }
+                    BrowserReply::Failed { .. }
+                    | BrowserReply::Page { .. }
                     | BrowserReply::Hidden { .. }
                     | BrowserReply::Closed
                     | BrowserReply::Cookies { .. }
@@ -698,6 +706,9 @@ impl BrowserBoard {
                     "the browser took no more of the owner's input: closed"
                 );
                 if let Some(broken) = slot.take() {
+                    // Said before it's closed, which can take a while: the
+                    // agent's next op waits on the slot, and then reads it.
+                    self.broke_under_input(session_id, broken.ran_out_of_memory());
                     broken.finish();
                 }
                 return Err(InputRefusal::Browser(BrowserFailure::BrowserGone));
@@ -714,6 +725,29 @@ impl BrowserBoard {
             .unwrap_or_default();
         self.frame(session_id, &title, &jpeg);
         Ok(())
+    }
+
+    /// The browser `session_id` failed under the owner's input, and whether
+    /// for want of memory: its session says so as it ends.
+    fn broke_under_input(&self, session_id: &str, out_of_memory: bool) {
+        if let Some(watched) = self
+            .sessions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_mut(session_id)
+        {
+            watched.broke = Some(out_of_memory);
+        }
+    }
+
+    /// Whether the browser `session_id` failed under the owner's input and
+    /// was closed, and if so whether it ran out of memory (#1352).
+    pub(crate) fn broke(&self, session_id: &str) -> Option<bool> {
+        self.sessions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(session_id)
+            .and_then(|watched| watched.broke)
     }
 
     /// Pushes `body` to the owner's app, if one is attached and the stream
@@ -1022,6 +1056,7 @@ mod tests {
             visit: None,
             profile: None,
             code: None,
+            broke: None,
         }
     }
 
@@ -1132,6 +1167,10 @@ mod tests {
             self.reply.clone()
         }
 
+        fn ran_out_of_memory(&self) -> bool {
+            false
+        }
+
         fn finish(self: Box<Self>) {
             self.closed.store(true, Ordering::SeqCst);
         }
@@ -1234,9 +1273,13 @@ mod tests {
         let page = BrowserReply::Page {
             snapshot: hatchling_core::browser::PageSnapshot::default(),
         };
+        let gone = BrowserReply::Failed {
+            failure: BrowserFailure::BrowserGone,
+        };
         for (id, reply, failure, closes) in [
             ("browser-j", Ok(refused), BrowserFailure::NotPossible, false),
             ("browser-k", Ok(page), BrowserFailure::BrowserGone, true),
+            ("browser-n", Ok(gone), BrowserFailure::BrowserGone, true),
             (
                 "browser-l",
                 Ok(BrowserReply::Closed),

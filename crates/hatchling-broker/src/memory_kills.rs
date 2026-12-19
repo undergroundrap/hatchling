@@ -5,6 +5,13 @@
 //! cell that was killed, with that count gone up since its start, ended for
 //! that. Two cells at once can't be told apart, and one killed by hand just
 //! then is taken for it: nothing is decided by it but what's said.
+//!
+//! A browser is many programs, and any of them may be the one stopped, with
+//! its controller living on (#1352). So for one that failed the count alone
+//! is read, and not how it exited. It's still every cell's: the group of a
+//! cell's own is the spawner's, and gone once the cell is. And it's since
+//! the browser's page was last seen, which can be a while: another cell's
+//! program stopped in that time is taken for the browser's.
 
 use std::path::PathBuf;
 
@@ -12,7 +19,7 @@ use std::path::PathBuf;
 const KILLED: i32 = 128 + 9;
 
 /// The kernel's count of the programs it stopped in cells for want of
-/// memory, as a cell's start found it.
+/// memory, as it was found.
 #[derive(Debug, Default)]
 pub(crate) struct MemoryKills {
     /// The delegated group the cells' own is in; with none, nothing counts.
@@ -24,8 +31,13 @@ impl MemoryKills {
     /// The count as it is, for cells under `parent`.
     pub(crate) fn now(parent: Option<PathBuf>) -> Self {
         let mut kills = Self { parent, before: 0 };
-        kills.before = kills.count();
+        kills.again();
         kills
+    }
+
+    /// Counts from now on.
+    pub(crate) fn again(&mut self) {
+        self.before = self.count();
     }
 
     /// The count, 0 when nothing says: before the first cell there's none.
@@ -37,11 +49,17 @@ impl MemoryKills {
     }
 
     /// Whether a cell started then, that exited `code`, was stopped for want
-    /// of memory. A count that's lower began again: the memory controller
-    /// was taken from the cells' group, and given back.
+    /// of memory.
     pub(crate) fn ended(&self, code: i32) -> bool {
+        code == KILLED && self.more()
+    }
+
+    /// Whether a program was stopped for want of memory since. A count
+    /// that's lower began again: the memory controller was taken from the
+    /// cells' group, and given back.
+    pub(crate) fn more(&self) -> bool {
         let count = self.count();
-        code == KILLED && count > 0 && count != self.before
+        count > 0 && count != self.before
     }
 }
 

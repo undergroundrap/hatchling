@@ -71,6 +71,17 @@ pub const MAX_NARRATION_CHARS: usize = 240;
 /// the next page starts another.
 pub const BROWSER_LIFETIME: Duration = Duration::from_secs(30 * 60);
 
+/// What the owner is told of a browser that failed, on its own.
+const STOPPED_WORKING: &str = "The browser stopped working";
+
+/// What the owner is told of one that failed for want of memory (#1352).
+const OUT_OF_MEMORY: &str =
+    "There wasn't enough memory for the browser, so your computer stopped it";
+
+/// What's added to what failed in a browser that goes on, when memory ran
+/// short since its page was last seen (#1352).
+const MAYBE_MEMORY: &str = "Your computer ran short of memory, which may be why";
+
 /// A running browser, as a session drives it.
 pub trait Browser: Send {
     /// Sends `command`, and returns the reply.
@@ -80,6 +91,11 @@ pub trait Browser: Send {
     /// A sentence for the broker's log: the browser takes no more
     /// commands.
     fn command(&mut self, command: &BrowserCommand) -> Result<BrowserReply, String>;
+
+    /// Whether the kernel stopped a program for want of memory since the
+    /// browser last showed its page: why it failed, if its page or all of it
+    /// is gone (#1352).
+    fn ran_out_of_memory(&self) -> bool;
 
     /// Closes the browser and ends its cell.
     fn finish(self: Box<Self>);
@@ -132,6 +148,10 @@ impl Fills for crate::keeper::Keeper {
 impl Browser for BrowserCell {
     fn command(&mut self, command: &BrowserCommand) -> Result<BrowserReply, String> {
         Self::command(self, command)
+    }
+
+    fn ran_out_of_memory(&self) -> bool {
+        Self::ran_out_of_memory(self)
     }
 
     fn finish(self: Box<Self>) {
@@ -223,6 +243,12 @@ impl Browser for Counted {
             || Err(String::from("closed")),
             |browser| browser.command(command),
         )
+    }
+
+    fn ran_out_of_memory(&self) -> bool {
+        self.browser
+            .as_ref()
+            .is_some_and(|browser| browser.ran_out_of_memory())
     }
 
     fn finish(mut self: Box<Self>) {
@@ -785,6 +811,16 @@ impl BrowserSession {
         let id = shown.id.clone();
         let (step, confirmed) = match result {
             BrowserResult::Page { snapshot, .. } => (narration.clone(), snapshot.title.clone()),
+            // Only a failure that losing its page would cause. A page that
+            // couldn't be loaded is the web's as a rule, and an element that
+            // isn't there says nothing of memory. What ran short may have
+            // been another cell, so it's said as a guess.
+            BrowserResult::Failed {
+                failure: BrowserFailure::NoPage | BrowserFailure::Timeout,
+            } if self.ran_out_of_memory() => {
+                let step = format!("{narration}: it didn't work. {MAYBE_MEMORY}");
+                (step, String::new())
+            }
             BrowserResult::Failed { .. } => (format!("{narration}: it didn't work"), String::new()),
             BrowserResult::Allowed { .. } => (narration.clone(), String::new()),
             BrowserResult::Waiting { .. }
@@ -870,6 +906,19 @@ impl BrowserSession {
     /// The browser, if one runs, closed and shown to the owner as `state`;
     /// the board forgets it.
     fn end(&mut self, state: BrowserState) {
+        // One closed under the owner's input failed then, however it's let
+        // go of now; unless the agent was told that they stopped it.
+        let broke = self
+            .board
+            .as_ref()
+            .zip(self.shown.as_ref())
+            .and_then(|(board, shown)| board.broke(&shown.id));
+        let state = if broke.is_some() && state != BrowserState::Cancelled {
+            BrowserState::Failed
+        } else {
+            state
+        };
+        let out_of_memory = broke.unwrap_or_else(|| self.ran_out_of_memory());
         let running = self
             .browser
             .take()
@@ -880,7 +929,8 @@ impl BrowserSession {
         if let (Some(board), Some(shown)) = (self.board.clone(), self.shown.as_ref()) {
             let step = match state {
                 BrowserState::Cancelled => String::from("Stopped by the owner"),
-                BrowserState::Failed => String::from("The browser stopped working"),
+                BrowserState::Failed if out_of_memory => String::from(OUT_OF_MEMORY),
+                BrowserState::Failed => String::from(STOPPED_WORKING),
                 BrowserState::Queued
                 | BrowserState::Running
                 | BrowserState::Parked
@@ -1015,6 +1065,18 @@ impl BrowserSession {
         })
     }
 
+    /// Whether the running browser ran out of memory since its page was last
+    /// seen ([`Browser::ran_out_of_memory`]).
+    fn ran_out_of_memory(&self) -> bool {
+        self.browser.as_ref().is_some_and(|driven| {
+            driven
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref()
+                .is_some_and(|browser| browser.ran_out_of_memory())
+        })
+    }
+
     /// `command` sent to the browser, its reply as the agent gets it. A
     /// browser that takes no more commands is closed.
     fn command(&mut self, command: &BrowserCommand) -> BrowserResult {
@@ -1047,6 +1109,17 @@ impl BrowserSession {
                 });
                 self.saw(&snapshot);
                 BrowserResult::Page { snapshot, refused }
+            }
+            // The browser died and its controller lives on, answering this
+            // to everything: kept, it would stand in the next one's way.
+            Ok(BrowserReply::Failed {
+                failure: BrowserFailure::BrowserGone,
+            }) => {
+                tracing::warn!("the browser is gone from its cell: closed");
+                self.end(BrowserState::Failed);
+                BrowserResult::Failed {
+                    failure: BrowserFailure::BrowserGone,
+                }
             }
             Ok(BrowserReply::Failed { failure }) => BrowserResult::Failed { failure },
             Ok(BrowserReply::Closed) => {
@@ -2034,6 +2107,13 @@ mod tests {
     struct Fake {
         log: Arc<Mutex<Log>>,
         broken: Arc<AtomicBool>,
+        /// Once set, it's dead and its controller answers that it's gone
+        /// to every command but a close (#1357).
+        gone: Arc<AtomicBool>,
+        /// Whether one of its programs was stopped for want of memory.
+        out_of_memory: Arc<AtomicBool>,
+        /// How it fails each look at its page, going on after.
+        refuses: Arc<Mutex<Option<BrowserFailure>>>,
         refuse_start: bool,
         /// A page it shows whatever it's asked: what a controller says.
         shows: Arc<Mutex<Option<PageSnapshot>>>,
@@ -2081,6 +2161,11 @@ mod tests {
             if self.broken.load(Ordering::SeqCst) {
                 return Err(String::from("broken"));
             }
+            if self.gone.load(Ordering::SeqCst) && *command != BrowserCommand::Close {
+                return Ok(BrowserReply::Failed {
+                    failure: BrowserFailure::BrowserGone,
+                });
+            }
             if let BrowserCommand::Fill {
                 element,
                 field,
@@ -2089,6 +2174,10 @@ mod tests {
             } = command
             {
                 self.typed(*element, *field, text, origin);
+            }
+            let refuses = *self.refuses.lock().unwrap();
+            if let (Some(failure), BrowserCommand::Snapshot) = (refuses, command) {
+                return Ok(BrowserReply::Failed { failure });
             }
             if self.look_fails.load(Ordering::SeqCst) && *command == BrowserCommand::Snapshot {
                 return Ok(BrowserReply::Failed {
@@ -2162,6 +2251,10 @@ mod tests {
                     snapshot: PageSnapshot::default(),
                 },
             })
+        }
+
+        fn ran_out_of_memory(&self) -> bool {
+            self.out_of_memory.load(Ordering::SeqCst)
         }
 
         fn finish(self: Box<Self>) {
@@ -4228,6 +4321,9 @@ mod tests {
             fn command(&mut self, _: &BrowserCommand) -> Result<BrowserReply, String> {
                 Ok(self.0.clone())
             }
+            fn ran_out_of_memory(&self) -> bool {
+                false
+            }
             fn finish(self: Box<Self>) {}
         }
         driven(Answers(reply))
@@ -4243,6 +4339,9 @@ mod tests {
                     cookies: Vec::new(),
                     next: Some(self.0),
                 })
+            }
+            fn ran_out_of_memory(&self) -> bool {
+                false
             }
             fn finish(self: Box<Self>) {}
         }
@@ -5821,6 +5920,162 @@ mod tests {
         );
     }
 
+    /// The browser's controller outlives it, and says that it's gone to
+    /// every command (#1357). Kept open, opening a page to start it again,
+    /// as the agent is told to, would go to the same dead browser.
+    #[test]
+    fn a_browser_gone_from_its_cell_is_closed_and_the_next_page_starts_another() {
+        let config = web_config("browser-gone");
+        let fake = Fake::default();
+        let (sessions, _) = ask(&config, session("t", &fake), &open("https://a.example/"));
+        owner_decides(&config, "t", "https://a.example", Decision::ApproveSession);
+        let (sessions, _) = ask(&config, sessions, &open("https://a.example/"));
+        // A failure that isn't that one leaves the browser as it was.
+        fake.look_fails.store(true, Ordering::SeqCst);
+        let (sessions, answer) = ask(&config, sessions, &BrowserOp::Read {});
+        assert_eq!(
+            answer,
+            BrowserResult::Failed {
+                failure: BrowserFailure::NoPage
+            }
+        );
+        assert!(sessions.1.is_open());
+        assert_eq!(fake.log.lock().unwrap().finished, 0);
+        fake.gone.store(true, Ordering::SeqCst);
+        let (sessions, answer) = ask(&config, sessions, &BrowserOp::Read {});
+        assert_eq!(
+            answer,
+            BrowserResult::Failed {
+                failure: BrowserFailure::BrowserGone
+            }
+        );
+        assert!(!sessions.1.is_open());
+        assert_eq!(fake.log.lock().unwrap().finished, 1);
+        fake.gone.store(false, Ordering::SeqCst);
+        let (sessions, answer) = ask(&config, sessions, &open("https://a.example/"));
+        assert_eq!(answer, page("https://a.example/"));
+        assert_eq!(fake.log.lock().unwrap().started.len(), 2);
+        drop(sessions);
+    }
+
+    /// Each state and step the app was shown of a browser, in order.
+    fn steps(bus: &crate::api_stream::Bus) -> Vec<(BrowserState, String)> {
+        carried_after(bus, 0)
+            .into_iter()
+            .filter_map(|body| {
+                if let hatchling_core::ui::UiEventBody::BrowserSession(session) = body {
+                    Some((session.state, session.step))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    /// The owner is told that a browser failed for want of memory when a
+    /// program of it was stopped for that, and what they always were when
+    /// none was: however it ended, and whoever drove it (#1352).
+    #[test]
+    fn the_owner_is_told_when_a_browser_failed_for_want_of_memory() {
+        let config = web_config("browser-memory");
+        for (gone, driving, out_of_memory, told) in [
+            (false, false, false, STOPPED_WORKING),
+            (false, false, true, OUT_OF_MEMORY),
+            (true, false, false, STOPPED_WORKING),
+            (true, false, true, OUT_OF_MEMORY),
+            (false, true, false, STOPPED_WORKING),
+            (false, true, true, OUT_OF_MEMORY),
+            (true, true, true, OUT_OF_MEMORY),
+        ] {
+            let case = format!("gone {gone}, driving {driving}, memory {out_of_memory}");
+            let fake = Fake::default();
+            let (sessions, board, bus) = watched(&fake);
+            let (sessions, _) = ask(&config, sessions, &open("https://a.example/"));
+            owner_decides(&config, "t", "https://a.example", Decision::ApproveSession);
+            let (sessions, _) = ask(&config, sessions, &open("https://a.example/"));
+            let id = shown_id(&sessions);
+            fake.out_of_memory.store(out_of_memory, Ordering::SeqCst);
+            fake.gone.store(gone, Ordering::SeqCst);
+            fake.broken.store(!gone, Ordering::SeqCst);
+            if driving {
+                assert_eq!(board.take(&id), Ok(()), "{case}");
+                let scroll = hatchling_core::browser::OwnerInput::Scroll { down: true };
+                assert!(board.input(&id, &scroll).is_err(), "{case}");
+                assert_eq!(board.hand_back(&id, 1), Ok(()), "{case}");
+            }
+            let (sessions, _) = ask(&config, sessions, &BrowserOp::Read {});
+            assert!(!sessions.1.is_open(), "{case}");
+            let failed = Some((BrowserState::Failed, String::from(told)));
+            assert_eq!(steps(&bus).pop(), failed, "{case}");
+            drop(sessions);
+        }
+    }
+
+    /// A browser that failed under the owner's input is shown failed though
+    /// the agent's run ends before its next op, and stopped if the owner
+    /// stopped it after.
+    #[test]
+    fn a_browser_that_failed_as_the_owner_drove_is_shown_failed_when_the_run_ends() {
+        let config = web_config("browser-broke-then-ended");
+        for (stopped, told) in [
+            (false, (BrowserState::Failed, OUT_OF_MEMORY)),
+            (true, (BrowserState::Cancelled, "Stopped by the owner")),
+        ] {
+            let fake = Fake::default();
+            let (sessions, board, bus) = watched(&fake);
+            let (sessions, _) = ask(&config, sessions, &open("https://a.example/"));
+            owner_decides(&config, "t", "https://a.example", Decision::ApproveSession);
+            let (sessions, _) = ask(&config, sessions, &open("https://a.example/"));
+            let id = shown_id(&sessions);
+            fake.out_of_memory.store(true, Ordering::SeqCst);
+            fake.gone.store(true, Ordering::SeqCst);
+            assert_eq!(board.take(&id), Ok(()));
+            let scroll = hatchling_core::browser::OwnerInput::Scroll { down: true };
+            assert!(board.input(&id, &scroll).is_err());
+            let sessions = if stopped {
+                assert_eq!(board.stop(&id), Ok(()));
+                ask(&config, sessions, &BrowserOp::Read {}).0
+            } else {
+                sessions
+            };
+            drop(sessions);
+            let last = steps(&bus).pop().unwrap();
+            assert_eq!((last.0, last.1.as_str()), told);
+        }
+    }
+
+    /// Its page was stopped for want of memory, and the browser goes on:
+    /// that's said too, and only then.
+    #[test]
+    fn the_owner_is_told_when_a_page_failed_for_want_of_memory() {
+        let config = web_config("browser-page-memory");
+        let fake = Fake::default();
+        let (sessions, _, bus) = watched(&fake);
+        let (sessions, _) = ask(&config, sessions, &open("https://a.example/"));
+        owner_decides(&config, "t", "https://a.example", Decision::ApproveSession);
+        let (sessions, _) = ask(&config, sessions, &open("https://a.example/"));
+        fake.look_fails.store(true, Ordering::SeqCst);
+        let (sessions, _) = ask(&config, sessions, &BrowserOp::Read {});
+        let (_, said) = steps(&bus).pop().unwrap();
+        assert!(said.ends_with(": it didn't work"), "{said}");
+        fake.out_of_memory.store(true, Ordering::SeqCst);
+        let (sessions, _) = ask(&config, sessions, &BrowserOp::Read {});
+        let (state, said) = steps(&bus).pop().unwrap();
+        assert_eq!(state, BrowserState::Running);
+        assert!(said.ends_with(MAYBE_MEMORY), "{said}");
+        assert!(sessions.1.is_open());
+        // What memory doesn't explain isn't put down to it.
+        fake.look_fails.store(false, Ordering::SeqCst);
+        let mut sessions = sessions;
+        for failure in [BrowserFailure::UnknownElement, BrowserFailure::LoadFailed] {
+            *fake.refuses.lock().unwrap() = Some(failure);
+            (sessions, _) = ask(&config, sessions, &BrowserOp::Read {});
+            let (_, said) = steps(&bus).pop().unwrap();
+            assert!(said.ends_with(": it didn't work"), "{failure:?}: {said}");
+        }
+        drop(sessions);
+    }
+
     #[test]
     fn a_picture_where_a_page_was_due_closes_the_browser() {
         let config = web_config("browser-out-of-turn");
@@ -5946,6 +6201,10 @@ mod tests {
             })
         }
 
+        fn ran_out_of_memory(&self) -> bool {
+            false
+        }
+
         fn finish(self: Box<Self>) {}
     }
 
@@ -6009,6 +6268,9 @@ mod tests {
             browser.command(&BrowserCommand::Close).unwrap(),
             BrowserReply::Closed
         );
+        assert!(!browser.ran_out_of_memory());
+        fake.out_of_memory.store(true, Ordering::SeqCst);
+        assert!(browser.ran_out_of_memory());
         browser.finish();
         assert_eq!(fake.log.lock().unwrap().finished, 1);
         let mut empty = Counted {
@@ -6019,6 +6281,7 @@ mod tests {
             empty.command(&BrowserCommand::Snapshot).unwrap_err(),
             "closed"
         );
+        assert!(!empty.ran_out_of_memory());
     }
 
     #[test]
