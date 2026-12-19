@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 use crate::no_tests;
 use crate::room::Running;
 use crate::subagent::Children;
+use crate::weaker_tests::{self, Made};
 
 /// Runs a signed skill through the broker's skill session.
 ///
@@ -2007,16 +2008,29 @@ fn change_asked(stream: &UnixStream, tool: &str, op: RoomOp) -> Result<ToolOutpu
     Ok(room_answer(crate::room::ask(stream, op)))
 }
 
+/// Registers the tools that change a file, which share what the run wrote:
+/// an edit that checks less than before is told only of a file that was
+/// there already (#935).
+pub fn register_changes<'s>(
+    registry: &mut hatchling_loop::ToolRegistry<'s>,
+    stream: &'s UnixStream,
+) {
+    let made = Arc::new(Made::default());
+    registry.register(Box::new(WriteTool::new(stream, Arc::clone(&made))));
+    registry.register(Box::new(EditTool::new(stream, made)));
+}
+
 /// Writes a file in the agent's own computer, whole.
 pub struct WriteTool<'s> {
     stream: &'s UnixStream,
+    made: Arc<Made>,
 }
 
 impl<'s> WriteTool<'s> {
-    /// Build over the broker session.
+    /// Build over the broker session, with the files the run made.
     #[must_use]
-    pub const fn new(stream: &'s UnixStream) -> Self {
-        Self { stream }
+    pub const fn new(stream: &'s UnixStream, made: Arc<Made>) -> Self {
+        Self { stream, made }
     }
 }
 
@@ -2083,7 +2097,15 @@ impl Tool for WriteTool<'_> {
             text: text.to_owned(),
             replace: optional_flag(self.name(), &arguments, "replace")?,
         };
-        change_asked(self.stream, self.name(), op)
+        let result = change_asked(self.stream, self.name(), op)?;
+        if let ToolOutput::Ok(told) = &result {
+            let new = told.get("replaced") == Some(&Value::Bool(false));
+            let wrote = told.get("wrote").and_then(Value::as_str);
+            if let Some(path) = wrote.filter(|_| new) {
+                self.made.add(path);
+            }
+        }
+        Ok(result)
     }
 }
 
@@ -2185,13 +2207,14 @@ impl Tool for GiveFolderTool<'_> {
 /// computer.
 pub struct EditTool<'s> {
     stream: &'s UnixStream,
+    made: Arc<Made>,
 }
 
 impl<'s> EditTool<'s> {
-    /// Build over the broker session.
+    /// Build over the broker session, with the files the run made.
     #[must_use]
-    pub const fn new(stream: &'s UnixStream) -> Self {
-        Self { stream }
+    pub const fn new(stream: &'s UnixStream, made: Arc<Made>) -> Self {
+        Self { stream, made }
     }
 }
 
@@ -2249,7 +2272,18 @@ impl Tool for EditTool<'_> {
             new: new.to_owned(),
             all: optional_flag(self.name(), &arguments, "all")?,
         };
-        change_asked(self.stream, self.name(), op)
+        let mut result = change_asked(self.stream, self.name(), op)?;
+        if let ToolOutput::Ok(Value::Object(told)) = &mut result {
+            let places = told.get("places").and_then(Value::as_u64).unwrap_or(1);
+            let edited = told.get("edited").and_then(Value::as_str);
+            let note = edited
+                .filter(|path| !self.made.has(path))
+                .and_then(|path| weaker_tests::note(path, old, new, places));
+            if let Some(note) = note {
+                told.insert(String::from("note"), json!(note));
+            }
+        }
+        Ok(result)
     }
 }
 
@@ -6398,7 +6432,7 @@ mod tests {
     #[test]
     fn a_files_text_may_be_called_new() {
         let (agent, _broker) = socket_pair();
-        let write = WriteTool::new(&agent);
+        let write = WriteTool::new(&agent, Arc::default());
         for given in [
             json!({ "path": "a.txt", "new": "1" }),
             json!({ "path": "a.txt", "new": "1", "old": "" }),
@@ -6916,7 +6950,7 @@ mod tests {
     #[test]
     fn the_write_and_edit_tools_metadata_is_stable() {
         let (a, _b) = socket_pair();
-        let write = WriteTool::new(&a);
+        let write = WriteTool::new(&a, Arc::default());
         assert_eq!(write.name(), "write");
         assert!(
             write
@@ -6939,7 +6973,7 @@ mod tests {
         let schema = write.parameters_schema();
         assert_eq!(schema.get("required"), Some(&json!(["path", "text"])));
         assert_eq!(schema.get("additionalProperties"), Some(&json!(false)));
-        let edit = EditTool::new(&a);
+        let edit = EditTool::new(&a, Arc::default());
         assert_eq!(edit.name(), "edit");
         assert!(
             edit.description()
@@ -7007,7 +7041,7 @@ mod tests {
                 reason: String::from("the Room has a file at that path already"),
             },
         ]);
-        let write = WriteTool::new(&agent);
+        let write = WriteTool::new(&agent, Arc::default());
         assert_eq!(
             write
                 .execute(json!({ "path": "notes/a.md", "text": "hi\n" }))
@@ -7071,7 +7105,7 @@ mod tests {
                 reason: String::from("the text to replace isn't in the file as it was given"),
             },
         ]);
-        let edit = EditTool::new(&agent);
+        let edit = EditTool::new(&agent, Arc::default());
         assert_eq!(
             edit.execute(json!({ "path": "src/app.py", "old": "TODO", "new": "DONE" }))
                 .unwrap(),
@@ -7117,6 +7151,58 @@ mod tests {
         );
     }
 
+    /// #935: an edit that takes a check out of a test that was there
+    /// before says so in its result. One of a file the run wrote, and one
+    /// that takes nothing away, don't.
+    #[test]
+    fn an_edit_that_checks_less_than_before_says_so() {
+        let made = |path: &str, replaced: bool| RoomResult::Wrote {
+            path: String::from(path),
+            bytes: 9,
+            replaced,
+        };
+        let edited = |path: &str, replaced: u32| RoomResult::Edited {
+            path: String::from(path),
+            replaced,
+            line: 3,
+            bytes: 42,
+        };
+        let (agent, serve) = room_broker(vec![
+            edited("/workspace/test_a.py", 1),
+            edited("/workspace/test_a.py", 2),
+            edited("/workspace/test_a.py", 1),
+            made("/workspace/test_a.py", true),
+            edited("/workspace/test_a.py", 1),
+            made("/workspace/./test_b.py", false),
+            edited("/workspace/test_b.py", 1),
+        ]);
+        let mut tools = hatchling_loop::ToolRegistry::new();
+        register_changes(&mut tools, &agent);
+        let note = |name: &str, arguments: Value| {
+            let tool = tools.get(name).unwrap();
+            let ToolOutput::Ok(told) = tool.execute(arguments).unwrap() else {
+                unreachable!("{name} wasn't done");
+            };
+            let note = told.get("note").and_then(Value::as_str);
+            note.map(|note| note.split(". If").next().unwrap_or(note).to_owned())
+        };
+        let weaker = |path: &str| json!({ "path": path, "old": "assert a == 1\n", "new": "" });
+        let less = "This edit checks less than before: 1 check fewer";
+        let each = format!("{less}, at each of 2 places");
+        assert_eq!(note("edit", weaker("test_a.py")).as_deref(), Some(less));
+        let all = json!({ "path": "test_a.py", "old": "assert a\n", "new": "", "all": true });
+        assert_eq!(note("edit", all), Some(each));
+        let more = json!({ "path": "test_a.py", "old": "a = 1\n", "new": "assert a == 1\n" });
+        assert_eq!(note("edit", more), None);
+        // Writing over one that was there makes it no file of the run's.
+        let whole = |path: &str| json!({ "path": path, "text": "assert a\n", "replace": true });
+        assert_eq!(note("write", whole("test_a.py")), None);
+        assert_eq!(note("edit", weaker("test_a.py")).as_deref(), Some(less));
+        assert_eq!(note("write", whole("./test_b.py")), None);
+        assert_eq!(note("edit", weaker("test_b.py")), None);
+        assert_eq!(serve.join().unwrap().len(), 7);
+    }
+
     /// What isn't a path, a text or a switch is the model's error, and so
     /// is text too long for one write or one edit, by its count or by how
     /// it is written; nothing is asked for any of them.
@@ -7126,8 +7212,8 @@ mod tests {
         // fails at once, where an open end would have it wait for ever.
         let (unasked, broker) = socket_pair();
         drop(broker);
-        let write = WriteTool::new(&unasked);
-        let edit = EditTool::new(&unasked);
+        let write = WriteTool::new(&unasked, Arc::default());
+        let edit = EditTool::new(&unasked, Arc::default());
         let most = hatchling_core::room::WRITE_BYTES;
         let part = hatchling_core::room::EDIT_BYTES;
         let cases: Vec<(&dyn Tool, Value, &str)> = vec![

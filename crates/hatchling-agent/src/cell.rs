@@ -483,8 +483,7 @@ impl Cell<Ready> {
             )));
             registry.register(Box::new(crate::tools::ReadTool::new(self.connection())));
             registry.register(Box::new(crate::tools::SearchTool::new(self.connection())));
-            registry.register(Box::new(crate::tools::WriteTool::new(self.connection())));
-            registry.register(Box::new(crate::tools::EditTool::new(self.connection())));
+            crate::tools::register_changes(registry, self.connection());
         }
         // Handing the owner a file goes with its computer, where the
         // broker keeps a Library for it (WO-041).

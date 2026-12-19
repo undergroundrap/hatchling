@@ -42,6 +42,7 @@ pub mod subagent;
 #[cfg(test)]
 mod test_socket;
 pub mod tools;
+pub mod weaker_tests;
 pub mod web;
 
 pub use cell::{BrokerConnected, Cell, Configured, PeerAuthorized, PreconditionsChecked, Ready};
