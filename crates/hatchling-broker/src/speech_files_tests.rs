@@ -71,6 +71,11 @@ fn its_word(file: &SpeechFile, mut part: &File) -> Result<(), String> {
     part.write_all(word.as_bytes()).map_err(|e| e.to_string())
 }
 
+/// Fetches nothing, for a call that should never get so far.
+fn not_fetched(_: &SpeechFile, _: &File) -> Result<(), String> {
+    Err(String::from("it was fetched"))
+}
+
 /// Each pinned file names one revision of one repository, has a hash and a
 /// size that can be checked, a plain name of its own, and whom to credit.
 #[test]
@@ -163,7 +168,7 @@ fn a_link_or_a_file_others_can_write_is_replaced() {
 fn a_directory_in_the_files_place_is_said() {
     let dir = Dir::new("unread");
     std::fs::create_dir(dir.0.join("hello.onnx")).unwrap();
-    let why = place(&dir.0, &[HELLO], &mut |_, _| panic!("nothing is fetched")).unwrap_err();
+    let why = place(&dir.0, &[HELLO], &mut not_fetched).unwrap_err();
     assert!(
         why.ends_with("hello.onnx is a directory: remove it"),
         "{why}"
@@ -179,7 +184,7 @@ fn a_directory_others_can_write_is_refused() {
     std::os::unix::fs::symlink(&real.0, &link).unwrap();
     for (at, mode) in [(&dir.0, 0o775), (&dir.0, 0o757), (&link, 0o755)] {
         allow(&dir.0, mode);
-        let why = place(at, &[HELLO], &mut |_, _| panic!("nothing is fetched")).unwrap_err();
+        let why = place(at, &[HELLO], &mut not_fetched).unwrap_err();
         assert!(
             why.contains("only this user can write to"),
             "{mode:o}: {why}"
@@ -194,7 +199,7 @@ fn a_directory_others_can_write_is_refused() {
 fn two_calls_at_once_are_refused() {
     let dir = Dir::new("twice");
     place(&dir.0, &[HELLO], &mut |file, part| {
-        let why = place(&dir.0, &[HELLO], &mut |_, _| panic!("not twice")).unwrap_err();
+        let why = place(&dir.0, &[HELLO], &mut not_fetched).unwrap_err();
         assert!(why.contains("already, by another command"), "{why}");
         its_word(file, part)
     })
@@ -438,7 +443,7 @@ fn a_fetch_asks_for_what_is_pinned_and_says_how_far_it_has_come() {
 #[test]
 fn a_digest_is_sixty_four_hex_digits() {
     let bytes = digest(HELLO.sha256).unwrap();
-    assert_eq!((bytes[0], bytes[1], bytes[31]), (0x2c, 0xf2, 0x24));
+    assert!(bytes.starts_with(&[0x2c, 0xf2]) && bytes.ends_with(&[0x98, 0x24]));
     assert_eq!(digest(""), None);
     assert_eq!(digest(&"a".repeat(63)), None);
     assert_eq!(digest(&"a".repeat(66)), None);

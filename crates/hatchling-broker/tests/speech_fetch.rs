@@ -1,8 +1,9 @@
 //! The speech models' fetcher, as a process: it fetches only files it knows,
 //! and what fetches for root is shut in.
 
+use std::error::Error;
 use std::io::Write as _;
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use hatchling_broker::speech_files::{FETCH_USER, shut_in};
@@ -37,25 +38,30 @@ const CASE: &str = "HATCHLING_TEST_SHUT_IN";
 /// The most it may write to a file.
 const MOST: u64 = 1000;
 
-/// Runs this program again for the one test `name`, as `case`.
-fn again(name: &str, case: &str) -> Output {
-    Command::new(std::env::current_exe().unwrap())
+/// Runs this program again for the one test `name`, as `case`: what it said.
+fn again(name: &str, case: &str) -> Result<String, Box<dyn Error>> {
+    let ended = Command::new(std::env::current_exe()?)
         .args(["--exact", name, "--nocapture", "--test-threads=1"])
         .env(CASE, case)
         .stdin(Stdio::null())
-        .output()
-        .unwrap()
+        .output()?;
+    let said = String::from_utf8(ended.stdout)?;
+    if ended.status.success() {
+        return Ok(said);
+    }
+    let why = String::from_utf8_lossy(&ended.stderr);
+    Err(format!("{case}: {said}\n{why}").into())
 }
 
 fn say(words: &str) {
-    writeln!(std::io::stdout(), "{words}").unwrap();
+    let _ = writeln!(std::io::stdout(), "{words}");
 }
 
-/// What's shut in, in this process: it says what it sees, and ends with 7.
-fn looked(outside: u32) -> i32 {
+/// What's shut in, in this process: it says what it sees. `outside` is the
+/// process that shut it in.
+fn look(outside: u32) -> std::io::Result<()> {
     say(&format!("pid {}", std::process::id()));
-    let status = std::fs::read_to_string("/proc/self/status").unwrap();
-    for line in status.lines() {
+    for line in std::fs::read_to_string("/proc/self/status")?.lines() {
         if ["Uid:", "Gid:", "Groups:", "CapEff:", "NoNewPrivs:"]
             .iter()
             .any(|name| line.starts_with(name))
@@ -63,51 +69,40 @@ fn looked(outside: u32) -> i32 {
             say(&line.split_whitespace().collect::<Vec<_>>().join(" "));
         }
     }
-    // The session is the sixth word, the fourth after the program's name.
-    let stat = std::fs::read_to_string("/proc/self/stat").unwrap();
-    let session = stat.rsplit(')').next().unwrap().split_whitespace().nth(3);
-    say(&format!(
-        "own session {}",
-        session == Some(outside.to_string().as_str())
-    ));
-    say(&format!(
-        "terminal {}",
-        std::fs::File::open("/dev/tty").is_ok()
-    ));
-    7
+    // The session is the fourth word after the program's name.
+    let stat = std::fs::read_to_string("/proc/self/stat")?;
+    let session = stat
+        .rsplit(')')
+        .next()
+        .and_then(|after| after.split_whitespace().nth(3));
+    let own = session == Some(outside.to_string().as_str());
+    say(&format!("own session {own}"));
+    let terminal = std::fs::File::open("/dev/tty").is_ok();
+    say(&format!("terminal {terminal}"));
+    Ok(())
 }
 
 /// The case this process was run again for.
-fn run_case(case: &str) {
-    let user = hatchling_sys::subid::local_account(FETCH_USER)
-        .unwrap()
-        .unwrap();
-    let parent = i32::try_from(std::os::unix::process::parent_id()).unwrap();
+fn run_case(case: &str) -> Result<(), Box<dyn Error>> {
+    let user = hatchling_sys::subid::local_account(FETCH_USER)?.ok_or("there's no such user")?;
+    let parent = i32::try_from(std::os::unix::process::parent_id())?;
     let me = std::process::id();
     let long = Duration::from_secs(60);
     let file = std::env::temp_dir().join(format!("hatchling-shut-in-{me}"));
     let ended = match case {
-        "looks" => shut_in(user, parent, MOST, long, || looked(me)),
+        "looks" => shut_in(user, parent, MOST, long, || look(me).map_or(1, |()| 7)),
+        // What's left running keeps the pipe this test reads to the end.
         "leaves something running" => shut_in(user, parent, MOST, long, || {
-            // It keeps the pipe this test reads to the end.
-            Command::new("sleep").arg("300").spawn().unwrap();
-            3
+            let left = Command::new("sh").args(["-c", "sleep 300 &"]).status();
+            left.map_or(1, |_| 3)
         }),
         "writes too much" => {
-            let mut to = std::fs::File::create_new(&file).unwrap();
+            let mut to = std::fs::File::create_new(&file)?;
             let ended = shut_in(user, parent, MOST, long, || {
-                for _ in 0..=MOST {
-                    if to.write_all(b"x").is_err() {
-                        return 1;
-                    }
-                }
-                0
+                (0..=MOST).fold(0, |code, _| to.write_all(b"x").map_or(1, |()| code))
             });
-            say(&format!(
-                "wrote {}",
-                std::fs::metadata(&file).unwrap().len()
-            ));
-            std::fs::remove_file(&file).unwrap();
+            say(&format!("wrote {}", std::fs::metadata(&file)?.len()));
+            std::fs::remove_file(&file)?;
             ended
         }
         "never ends" => shut_in(user, parent, MOST, Duration::from_secs(1), || {
@@ -118,9 +113,10 @@ fn run_case(case: &str) {
             say("it ran");
             0
         }),
-        other => panic!("no such case: {other}"),
+        other => Err(format!("no such case: {other}")),
     };
     say(&format!("ended {ended:?}"));
+    Ok(())
 }
 
 /// What root starts to fetch has a user of its own, no rights, no terminal, no
@@ -130,27 +126,18 @@ fn run_case(case: &str) {
 fn what_fetches_for_root_is_shut_in() {
     const NAME: &str = "what_fetches_for_root_is_shut_in";
     if let Ok(case) = std::env::var(CASE) {
-        run_case(&case);
+        run_case(&case).unwrap();
         return;
     }
     if hatchling_sys::euid() != 0 {
-        eprintln!("skipped: only root can shut a fetcher in");
+        say("skipped: only root can shut a fetcher in");
         return;
     }
     let (uid, gid) = hatchling_sys::subid::local_account(FETCH_USER)
         .unwrap()
         .unwrap();
     let started = Instant::now();
-    let case = |case: &str| {
-        let ended = again(NAME, case);
-        let said = String::from_utf8(ended.stdout).unwrap();
-        assert!(
-            ended.status.success(),
-            "{case}: {said}\n{}",
-            String::from_utf8_lossy(&ended.stderr)
-        );
-        said
-    };
+    let case = |case: &str| again(NAME, case).unwrap();
 
     let said = case("looks");
     for line in [
@@ -171,7 +158,8 @@ fn what_fetches_for_root_is_shut_in() {
     assert!(said.contains("ended Ok(3)"), "{said}");
 
     let said = case("writes too much");
-    assert!(said.contains(&format!("wrote {MOST}\n")), "{said}");
+    let wrote = format!("wrote {MOST}\n");
+    assert!(said.contains(&wrote), "{said}");
     assert!(!said.contains("ended Ok(0)"), "{said}");
 
     let said = case("never ends");

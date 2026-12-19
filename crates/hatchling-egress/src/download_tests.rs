@@ -101,6 +101,13 @@ struct Outcome {
     said: Vec<u64>,
 }
 
+impl Outcome {
+    /// The head of the request the server at `nth` read.
+    fn ask(&self, nth: usize) -> &str {
+        self.asked.get(nth).unwrap()
+    }
+}
+
 /// One server's answer: whose certificate it has, what it says, and how it
 /// ends.
 type Answer<'a> = (&'a Pki, Vec<u8>, Ending);
@@ -134,7 +141,7 @@ fn run_within(
         .unzip();
     let next = Cell::new(0);
     let looked_up = RefCell::new(Vec::new());
-    let waited = RefCell::new(Vec::new());
+    let pauses = RefCell::new(Vec::new());
     let ways = Ways {
         resolve: |destination: &str| {
             looked_up.borrow_mut().push(destination.to_owned());
@@ -142,12 +149,12 @@ fn run_within(
             Ok(addrs.get(at).copied().into_iter().collect())
         },
         internal,
-        pause: |time| waited.borrow_mut().push(time),
+        pause: |time| pauses.borrow_mut().push(time),
     };
     let url = WebUrl::parse("https://files.example/big").unwrap();
     let wanted = Wanted {
         url: &url,
-        size: size as u64,
+        size: u64::try_from(size).unwrap(),
         sha256,
     };
     let mut said = Vec::new();
@@ -168,7 +175,7 @@ fn run_within(
         result,
         asked,
         looked_up: looked_up.take(),
-        waited: waited.take(),
+        waited: pauses.take(),
         said,
     }
 }
@@ -184,13 +191,12 @@ fn a_file_is_fetched_whole_and_says_how_far_it_has_come() {
         &file,
         vec![(&site, whole(&body), Ending::Notify)],
     );
-    out.result.unwrap();
+    out.result.as_ref().unwrap();
     assert_eq!(file.holds(), body);
-    assert_eq!(out.said.last(), Some(&(body.len() as u64)));
-    assert!(out.said.windows(2).all(|two| two[0] < two[1]));
-    let [asked] = out.asked.as_slice() else {
-        panic!("{:?}", out.asked)
-    };
+    assert_eq!(out.said.last(), Some(&u64::try_from(body.len()).unwrap()));
+    assert!(out.said.is_sorted_by(|before, after| before < after));
+    assert_eq!(out.asked.len(), 1, "{:?}", out.asked);
+    let asked = out.asked.concat();
     assert!(asked.starts_with("GET /big HTTP/1.1\r\n"), "{asked}");
     assert!(!asked.contains("Range:"), "nothing is held yet: {asked}");
     assert!(out.waited.is_empty());
@@ -202,7 +208,7 @@ fn a_file_already_whole_needs_no_network() {
     let body = body();
     let file = Scratch::holding("already", &body);
     let out = run(body.len(), sha(&body), &file, Vec::new());
-    out.result.unwrap();
+    out.result.as_ref().unwrap();
     assert!(out.looked_up.is_empty());
     assert_eq!(file.holds(), body);
 }
@@ -218,9 +224,9 @@ fn a_part_already_held_is_kept_and_only_the_rest_asked_for() {
         &file,
         vec![(&site, rest(&body, 70_000), Ending::Notify)],
     );
-    out.result.unwrap();
+    out.result.as_ref().unwrap();
     assert_eq!(file.holds(), body);
-    assert!(out.asked[0].contains("\r\nRange: bytes=70000-\r\n"));
+    assert!(out.ask(0).contains("\r\nRange: bytes=70000-\r\n"));
 }
 
 /// A connection that breaks loses nothing: the next try asks for the rest,
@@ -242,9 +248,10 @@ fn a_broken_connection_goes_on_where_it_stopped() {
             (&site, rest(&body, from), Ending::Notify),
         ],
     );
-    out.result.unwrap();
+    out.result.as_ref().unwrap();
     assert_eq!(file.holds(), body);
-    assert!(out.asked[1].contains(&format!("\r\nRange: bytes={from}-\r\n")));
+    let range = format!("\r\nRange: bytes={from}-\r\n");
+    assert!(out.ask(1).contains(&range));
     assert_eq!(out.waited, [Duration::from_secs(1)]);
 }
 
@@ -261,7 +268,7 @@ fn the_whole_file_in_answer_to_a_part_replaces_it() {
         &file,
         vec![(&site, whole(&body), Ending::Notify)],
     );
-    out.result.unwrap();
+    out.result.as_ref().unwrap();
     assert_eq!(file.holds(), body);
 }
 
@@ -287,10 +294,13 @@ fn redirects_are_followed_to_other_hosts_and_paths() {
             (&near, whole(&body), Ending::Notify),
         ],
     );
-    out.result.unwrap();
+    out.result.as_ref().unwrap();
     assert_eq!(file.holds(), body);
-    assert!(out.asked[1].starts_with("GET /cache/big?sig=a%2Fb HTTP/1.1\r\n"));
-    assert!(out.asked[2].starts_with("GET /x?expires=1 HTTP/1.1\r\n"));
+    assert!(
+        out.ask(1)
+            .starts_with("GET /cache/big?sig=a%2Fb HTTP/1.1\r\n")
+    );
+    assert!(out.ask(2).starts_with("GET /x?expires=1 HTTP/1.1\r\n"));
     assert_eq!(
         out.looked_up,
         ["files.example:443", "files.example:443", "near.example:443"]
@@ -389,7 +399,7 @@ fn what_follows_the_file_is_not_kept() {
         &file,
         vec![(&site, answer, Ending::Notify)],
     );
-    out.result.unwrap();
+    out.result.as_ref().unwrap();
     assert_eq!(file.holds(), b"hello");
 }
 
@@ -419,7 +429,7 @@ fn a_coded_answer_is_refused_before_a_byte_is_kept() {
             vec![(&site, offered, Ending::Notify)],
         );
         if taken {
-            out.result.unwrap();
+            out.result.as_ref().unwrap();
         } else {
             assert!(matches!(out.result, Err(DownloadError::Coded)), "{name}");
             assert_eq!(file.holds(), b"hel", "{name}");
@@ -483,7 +493,7 @@ fn a_wrong_part_is_fetched_again_from_nothing_once() {
             (&site, whole(b"hello"), Ending::Notify),
         ],
     );
-    out.result.unwrap();
+    out.result.as_ref().unwrap();
     assert_eq!(file.holds(), b"hello");
 
     let file = Scratch::holding("wrong-whole", b"jello");
@@ -511,9 +521,9 @@ fn a_held_file_that_is_too_long_is_started_over() {
         &file,
         vec![(&site, whole(b"hello"), Ending::Notify)],
     );
-    out.result.unwrap();
+    out.result.as_ref().unwrap();
     assert_eq!(file.holds(), b"hello");
-    assert!(!out.asked[0].contains("Range:"));
+    assert!(!out.ask(0).contains("Range:"));
 }
 
 /// An answer of any other size, or another part, is refused before a byte
@@ -598,7 +608,7 @@ fn trouble_is_tried_again_a_few_times_and_a_no_is_final() {
             (&site, whole(b"hello"), Ending::Notify),
         ],
     );
-    out.result.unwrap();
+    out.result.as_ref().unwrap();
     assert_eq!(out.waited, [2, 4].map(Duration::from_secs));
 
     let file = Scratch::holding("no", b"");
@@ -639,7 +649,7 @@ fn a_connection_that_keeps_breaking_still_gets_there() {
         })
         .collect();
     let out = run(body.len(), sha(body), &file, answers);
-    out.result.unwrap();
+    out.result.as_ref().unwrap();
     assert_eq!(file.holds(), body);
     assert_eq!(out.said, [1, 2, 3, 4, 5, 6, 7, 8]);
 }

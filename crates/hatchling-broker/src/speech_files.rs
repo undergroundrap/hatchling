@@ -427,11 +427,11 @@ fn fetch_for(args: &[String]) -> Result<i32, String> {
             }
         }
     };
-    match crate::keeper::service_user(FETCH_USER, "its downloads")? {
-        // Run by hand: it has the rights of whoever runs it, and no more.
-        None => Ok(run()),
-        Some(user) => shut_in(user, parent, file.size, FETCH_TIME, run),
-    }
+    // Run by hand, it has the rights of whoever runs it, and no more.
+    crate::keeper::service_user(FETCH_USER, "its downloads")?.map_or_else(
+        || Ok(run()),
+        |user| shut_in(user, parent, file.size, FETCH_TIME, run),
+    )
 }
 
 /// Runs `run` as `user`, its uid and gid, in a process with no rights, no

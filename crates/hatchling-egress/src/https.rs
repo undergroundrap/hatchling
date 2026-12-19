@@ -372,7 +372,7 @@ pub(crate) mod tests {
             std::thread::sleep(Duration::from_millis(300));
             cutter.cut();
         });
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         let client = TlsClient::bundled().unwrap();
         let request = EgressRequest {
             method: String::from("GET"),

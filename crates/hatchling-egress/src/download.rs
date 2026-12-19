@@ -216,7 +216,8 @@ impl<'f> Held<'f> {
     /// Counts and hashes a piece the file holds.
     fn count(&mut self, piece: &[u8]) {
         self.hash.update(piece);
-        self.have += piece.len() as u64;
+        let more = u64::try_from(piece.len()).unwrap_or(u64::MAX);
+        self.have = self.have.saturating_add(more);
     }
 
     /// Starts over from nothing.

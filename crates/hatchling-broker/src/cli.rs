@@ -245,8 +245,12 @@ pub(crate) fn valid_args(args: &[String]) -> bool {
             "backup" | "restore" | "rekey-vault" | BROWSER_DIGEST_SUBCOMMAND,
             _,
         ]
-        | [crate::model_window::MODEL_FIT_SUBCOMMAND, _, _]
-        | [crate::speech_files::SPEECH_FETCH_SUBCOMMAND, _, _]
+        | [
+            crate::model_window::MODEL_FIT_SUBCOMMAND
+            | crate::speech_files::SPEECH_FETCH_SUBCOMMAND,
+            _,
+            _,
+        ]
         | [
             "vault-keyring",
             "setup" | "lost-key" | "change-pin" | "init" | "enroll-totp" | "enroll-keys"
