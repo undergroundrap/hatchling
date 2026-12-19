@@ -1,0 +1,1 @@
+- When the safety filter takes out a post for the Feed page, Hatchling tells you so in the chat, and how to see what was recorded. Before, the filter's notice was kept on the page as if it were a post (#1349).
