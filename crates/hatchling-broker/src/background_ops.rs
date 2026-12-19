@@ -124,9 +124,10 @@ pub fn activity(
 /// run in flight for the chat whose messages wait in `hub`. With no hub,
 /// there's no chat to wait for.
 #[must_use]
-pub fn gate(hub: Option<&LocalHub>, paused: bool) -> Gate {
+pub fn gate(hub: Option<&LocalHub>, paused: bool, memory_low: bool) -> Gate {
     Gate {
         paused,
+        memory_low,
         chat_active: hub.is_some_and(crate::follow_ups::in_flight_for),
     }
 }
@@ -152,7 +153,11 @@ pub fn tick_once<L: Launcher>(
     let store = SealedBackgroundStore::new(&scheduler.root, key);
     clock.tick(
         now,
-        gate(hub, crate::pause_ops::held(scheduler, key)),
+        gate(
+            hub,
+            crate::pause_ops::held(scheduler, key),
+            scheduler.memory_low(),
+        ),
         &store,
         launcher,
     )
@@ -229,6 +234,7 @@ pub fn run_now(
         let kept = state.loops.entry(name.to_owned()).or_default();
         kept.due = Some(now);
         kept.activity = Some(now);
+        kept.asked = true;
     })
 }
 
@@ -404,20 +410,20 @@ mod tests {
     fn a_run_in_flight_for_the_chat_holds_background_work() {
         let fresh = || LocalHub::new(hatchling_channel::OutputGate::disabled());
         let (mine, theirs) = (fresh(), fresh());
-        assert_eq!(gate(Some(&mine), false), Gate::default());
+        assert_eq!(gate(Some(&mine), false, false), Gate::default());
         crate::follow_ups::began("cell-holding-background", &mine, mine.conversation());
-        let held = gate(Some(&mine), false);
-        let other = gate(Some(&theirs), false);
-        let none = gate(None, false);
+        let held = gate(Some(&mine), false, false);
+        let other = gate(Some(&theirs), false, false);
+        let none = gate(None, false, false);
         let _ = crate::follow_ups::ended("cell-holding-background");
         assert!(held.chat_active);
         assert!(!held.paused);
         assert_eq!(other, Gate::default());
         assert_eq!(none, Gate::default());
-        assert_eq!(gate(Some(&mine), false), Gate::default());
+        assert_eq!(gate(Some(&mine), false, false), Gate::default());
         // The owner's pause holds it, with a chat or none.
-        assert!(gate(Some(&mine), true).paused && gate(None, true).paused);
-        assert!(!gate(None, true).chat_active);
+        assert!(gate(Some(&mine), true, false).paused && gate(None, true, false).paused);
+        assert!(!gate(None, true, false).chat_active);
     }
 
     /// The owner's pause, as it's kept, holds the clock on each tick; lifted,
@@ -440,6 +446,17 @@ mod tests {
         let _ = crate::pause_ops::resume(&config, &key, at(T0 + 120)).unwrap();
         let lifted = tick_once(&mut clock, &config, &key, None, &NoLoops, at(T0 + 180)).unwrap();
         assert_eq!(lifted.held, None);
+        // Nor does a shortage of memory, until there's some free (#1335).
+        let mut config = config;
+        config.memory = || Some((99, 1000));
+        let low = tick_once(&mut clock, &config, &key, None, &NoLoops, at(T0 + 240)).unwrap();
+        assert_eq!(
+            low.held,
+            Some(hatchling_scheduler::background::Held::MemoryLow)
+        );
+        config.memory = || None;
+        let unread = tick_once(&mut clock, &config, &key, None, &NoLoops, at(T0 + 300)).unwrap();
+        assert_eq!(unread.held, None);
         let _ = std::fs::remove_dir_all(&root);
     }
 

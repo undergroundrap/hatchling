@@ -281,6 +281,16 @@ impl Schedule {
         }
         Timestamp::from_second(self.next_due).ok()
     }
+
+    /// Whether its next fire is one the owner asked for by itself: a run
+    /// of theirs at a time they chose, or a fire they retried. They may be
+    /// waiting for it, so it isn't held back for memory (#1335). A space
+    /// task's run is the broker's.
+    #[must_use]
+    pub fn asked_for(&self) -> bool {
+        let once = matches!(self.when, ScheduleSpec::Once { .. });
+        self.ledger.retried || (once && self.creator == Creator::Owner && self.space.is_none())
+    }
 }
 
 /// What a schedule's record keeps beside its definition (WO-025): its

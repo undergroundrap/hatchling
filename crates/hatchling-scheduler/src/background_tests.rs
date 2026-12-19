@@ -113,6 +113,7 @@ const fn open() -> Gate {
     Gate {
         paused: false,
         chat_active: false,
+        memory_low: false,
     }
 }
 
@@ -169,7 +170,8 @@ fn a_suspend_shows_up_as_one_catch_up_run() {
     assert_eq!(rig.clock.running(), Some("memory"));
     let said = format!("{:?}", rig.clock);
     assert!(
-        said.starts_with("Clock { loops: [") && said.ends_with("running: Some(\"memory\") }"),
+        said.starts_with("Clock { loops: [")
+            && said.ends_with("running: Some(\"memory\"), short: Short(None) }"),
         "{said}"
     );
     assert_eq!(
@@ -260,6 +262,79 @@ fn nothing_starts_while_a_chat_run_is_active() {
         rig.tick(T0 + HOUR + 300, open()).started,
         Some((String::from("memory"), true))
     );
+}
+
+/// Short of memory, the loop due waits, for an hour at most, and one that's
+/// running goes on (#1335).
+#[test]
+fn a_loop_due_waits_for_memory_and_one_running_goes_on() {
+    let low = Gate {
+        memory_low: true,
+        ..Gate::default()
+    };
+    let mut rig = Rig::new(vec![hourly("memory")]);
+    let _ = rig.tick(T0, open());
+    let due = T0 + HOUR;
+    for at in 0..60 {
+        let report = rig.tick(due + at * 60, low);
+        assert_eq!((report.held, report.started), (Some(Held::MemoryLow), None));
+    }
+    let late = rig.tick(due + HOUR, low);
+    assert_eq!(late.started, Some((String::from("memory"), true)));
+    assert_eq!(late.held, None, "after an hour");
+    let running = rig.tick(due + HOUR + 60, low);
+    assert_eq!((running.held, running.stopping), (Some(Held::Busy), None));
+    rig.finish(Outcome::Done);
+    // Free for a look, it waits anew, until memory is free.
+    let _ = rig.tick(due + HOUR + 120, open());
+    assert_eq!(rig.tick(due + 2 * HOUR, low).held, Some(Held::MemoryLow));
+    assert!(rig.tick(due + 2 * HOUR + 60, open()).started.is_some());
+}
+
+/// A loop the owner asked for starts however little memory is free, once:
+/// its next run waits as any other.
+#[test]
+fn a_loop_the_owner_asked_for_does_not_wait_for_memory() {
+    let low = Gate {
+        memory_low: true,
+        ..Gate::default()
+    };
+    let mut rig = Rig::new(vec![hourly("feed"), hourly("memory")]);
+    let _ = rig.tick(T0, open());
+    let _ = rig.store.update(&mut |state| {
+        for each in state.loops.values_mut() {
+            each.due = Some(T0);
+        }
+        if let Some(kept) = state.loops.get_mut("memory") {
+            kept.asked = true;
+        }
+    });
+    let report = rig.tick(T0 + 60, low);
+    assert_eq!(report.started, Some((String::from("memory"), false)));
+    assert!(!rig.kept("memory").asked, "started");
+    // Stopped for a chat, it's still what they asked for.
+    rig.finish(Outcome::Stopped);
+    let again = rig.tick(T0 + 120, low);
+    assert_eq!(again.started, Some((String::from("memory"), false)));
+    rig.finish(Outcome::Done);
+    assert_eq!(rig.tick(T0 + 180, low).held, Some(Held::MemoryLow));
+}
+
+/// Turned off before it started, a loop the owner asked for isn't asked for
+/// any more: turned back on, it waits as any other.
+#[test]
+fn a_loop_turned_off_is_no_longer_asked_for() {
+    let mut rig = Rig::new(vec![hourly("memory")]);
+    let _ = rig.tick(T0, open());
+    let _ = rig.store.update(&mut |state| {
+        state.off = true;
+        if let Some(kept) = state.loops.get_mut("memory") {
+            kept.due = Some(T0);
+            kept.asked = true;
+        }
+    });
+    let _ = rig.tick(T0 + 60, open());
+    assert!(!rig.kept("memory").asked);
 }
 
 /// A chat run starting tells the run in flight to stop, once. Stopped, it

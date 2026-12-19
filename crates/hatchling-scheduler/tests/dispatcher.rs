@@ -14,9 +14,9 @@ use std::rc::Rc;
 
 use hatchling_core::{HookSource, ScheduleGrant, ScheduleSpec};
 use hatchling_scheduler::{
-    Claim, Delivery, Dispatcher, Ending, FollowupParent, Hook, InFlight, Launcher,
+    Claim, Creator, Delivery, Dispatcher, Ending, FollowupParent, Hook, InFlight, Launcher,
     MAX_FOLLOWUP_DEPTH, MISSED_GRACE_SECS, Occurrence, OccurrenceState, Parked, Pause, Run,
-    RunRequest, Schedule, SentTo, Services, Store, TickReport, Timestamp, validate,
+    RunRequest, Schedule, SentTo, Services, Store, TickReport, Timestamp, WaitNotice, validate,
     validate_followup, validate_space_task,
 };
 
@@ -300,6 +300,8 @@ struct FakeDelivery {
     delivered: RefCell<Vec<(String, String)>>,
     attempts: RefCell<usize>,
     fail: usize,
+    /// Each wait for memory it told of.
+    waits: RefCell<Vec<(String, WaitNotice)>>,
 }
 
 impl Delivery for FakeDelivery {
@@ -315,6 +317,13 @@ impl Delivery for FakeDelivery {
         self.delivered
             .borrow_mut()
             .push((channel.to_owned(), text.to_owned()));
+        Ok(())
+    }
+
+    fn notify_waited(&self, channel: &str, waited: &WaitNotice) -> Result<(), String> {
+        self.waits
+            .borrow_mut()
+            .push((channel.to_owned(), waited.clone()));
         Ok(())
     }
 }
@@ -375,6 +384,7 @@ struct World {
     paused: Pause,
     /// How many times the owner has paused.
     pauses: u64,
+    memory_low: bool,
 }
 
 impl World {
@@ -388,6 +398,7 @@ impl World {
             dispatcher: Dispatcher::default(),
             paused: Pause::Off,
             pauses: 0,
+            memory_low: false,
         }
     }
 
@@ -411,6 +422,7 @@ impl World {
             authenticated: &self.authenticated,
             paused: self.paused,
             pauses: self.pauses,
+            memory_low: self.memory_low,
         };
         self.dispatcher.tick(ts(now), &services)
     }
@@ -429,6 +441,7 @@ impl World {
             authenticated: &self.authenticated,
             paused: self.paused,
             pauses: self.pauses,
+            memory_low: self.memory_low,
         };
         self.dispatcher.gather(ts(now), &services).unwrap()
     }
@@ -549,7 +562,7 @@ fn the_dispatcher_debugs_its_run_count() {
     let mut world = World::new();
     assert_eq!(
         format!("{:?}", world.dispatcher),
-        "Dispatcher { active: 0, uncertain: 0, events: 0, pauses: 0 }"
+        "Dispatcher { active: 0, uncertain: 0, events: 0, pauses: 0, short: Short(None), waiting: 0 }"
     );
     schedule(
         &world.store,
@@ -560,7 +573,7 @@ fn the_dispatcher_debugs_its_run_count() {
     world.tick("2026-09-21T13:00:00Z");
     assert_eq!(
         format!("{:?}", world.dispatcher),
-        "Dispatcher { active: 1, uncertain: 0, events: 0, pauses: 0 }"
+        "Dispatcher { active: 1, uncertain: 0, events: 0, pauses: 0, short: Short(None), waiting: 0 }"
     );
 }
 
@@ -857,6 +870,331 @@ fn message(channel: &str) -> HookSource {
 fn finished(id: &str) -> HookSource {
     HookSource::ScheduleRunFinished {
         schedule_id: id.to_owned(),
+    }
+}
+
+/// `minute` minutes after 08:00.
+fn minute(minute: u32) -> String {
+    format!("2026-09-05T{:02}:{:02}:00Z", 8 + minute / 60, minute % 60)
+}
+
+impl World {
+    /// A tick each minute from `from` until `to`: what started, and when.
+    fn ticks(&mut self, from: u32, to: u32) -> Vec<(u32, String)> {
+        let mut started = Vec::new();
+        for at in from..to {
+            let report = self.tick(&minute(at));
+            started.extend(report.launched.into_iter().map(|(id, _)| (at, id)));
+        }
+        started
+    }
+
+    /// The minutes of each wait the owner was told of.
+    fn told(&self) -> Vec<i64> {
+        let waits = self.delivery.waits.borrow();
+        waits.iter().map(|(_, waited)| waited.minutes).collect()
+    }
+}
+
+/// Short of memory, a fire due waits and nothing is claimed. Once memory is
+/// free it starts, once, and the owner hears how long it waited, in their
+/// own words for it (#1335).
+#[test]
+fn a_fire_due_waits_for_memory_and_says_so() {
+    let mut world = World::new();
+    let daily = cron("0 9 * * *", "UTC");
+    schedule(&world.store, "sch-1", daily, "2026-09-05T00:00:00Z");
+    if let Some(schedule) = world.store.schedules.borrow_mut().get_mut("sch-1") {
+        schedule.task_shown = true;
+    }
+    world.memory_low = true;
+    let due = world.next_due("sch-1");
+    assert_eq!(world.tick(&minute(60)).waiting, ["sch-1"]);
+    assert_eq!(world.ticks(61, 85), []);
+    assert_eq!(world.next_due("sch-1"), due, "still due, unclaimed");
+    world.memory_low = false;
+    let report = world.tick(&minute(85));
+    assert_eq!((report.launched.len(), report.waiting.len()), (1, 0));
+    let told = WaitNotice {
+        task: Some(String::from("summarize the inbox")),
+        minutes: 25,
+        still_low: false,
+    };
+    assert_eq!(
+        *world.delivery.waits.borrow(),
+        [(String::from("local"), told)]
+    );
+    // The next one is on time: nothing is said of it.
+    world.launcher.run(0).finish(Ok("done"));
+    assert_eq!(world.tick("2026-09-06T09:00:00Z").launched.len(), 1);
+    assert_eq!(world.told(), [25]);
+}
+
+/// A computer that's always short still runs its schedules: after an hour a
+/// fire starts, the owner is told that memory is still low, and later ones
+/// start as they're due.
+#[test]
+fn after_an_hour_short_of_memory_fires_start_all_the_same() {
+    let mut world = World::new();
+    let twice = cron("0 9,11 * * *", "UTC");
+    schedule(&world.store, "sch-1", twice, "2026-09-05T00:00:00Z");
+    world.memory_low = true;
+    assert_eq!(world.ticks(60, 121), [(120, String::from("sch-1"))]);
+    let told = WaitNotice {
+        task: None,
+        minutes: 60,
+        still_low: true,
+    };
+    assert_eq!(
+        *world.delivery.waits.borrow(),
+        [(String::from("local"), told)]
+    );
+    world.launcher.run(0).finish(Ok("done"));
+    assert_eq!(world.ticks(121, 181), [(180, String::from("sch-1"))]);
+    assert_eq!(world.told(), [60]);
+}
+
+/// A computer asleep isn't waiting: what's due still waits for memory when
+/// it wakes, and the owner isn't told of the hours it slept.
+#[test]
+fn time_asleep_is_not_told_as_a_wait() {
+    let mut world = World::new();
+    let daily = cron("0 9 * * *", "UTC");
+    schedule(&world.store, "sch-1", daily, "2026-09-05T00:00:00Z");
+    world.memory_low = true;
+    assert_eq!(world.ticks(60, 66), []);
+    assert_eq!(world.tick("2026-09-05T19:00:00Z").waiting, ["sch-1"]);
+    world.memory_low = false;
+    assert_eq!(world.tick("2026-09-05T19:01:00Z").launched.len(), 1);
+    assert_eq!(world.told(), [9], "five, three at most asleep, and one");
+}
+
+/// What waited starts one a minute, the longest wait first, so each sees
+/// what memory the one before it left. One that's due then is on time.
+#[test]
+fn fires_that_waited_start_one_at_a_time() {
+    let mut world = World::new();
+    for (id, at) in [("sch-a", 2), ("sch-b", 0), ("sch-c", 1), ("sch-d", 11)] {
+        let daily = cron(&format!("{at} 9 * * *"), "UTC");
+        schedule(&world.store, id, daily, "2026-09-05T00:00:00Z");
+    }
+    world.memory_low = true;
+    assert_eq!(world.ticks(60, 70), []);
+    world.memory_low = false;
+    assert_eq!(world.ticks(70, 71), [(70, String::from("sch-b"))]);
+    let mut next = world.ticks(71, 72);
+    next.sort();
+    let both = ["sch-c", "sch-d"].map(|id| (71, String::from(id)));
+    assert_eq!(next, both);
+    // Low again, the last one goes on waiting.
+    world.memory_low = true;
+    assert_eq!(world.ticks(72, 80), []);
+    world.memory_low = false;
+    assert_eq!(world.ticks(80, 82), [(80, String::from("sch-a"))]);
+    assert_eq!(world.told(), [10, 10, 18]);
+}
+
+/// The longest waiter, skipped as its last run is still going, gives up its
+/// turn: the next one starts a minute later.
+#[test]
+fn a_waiter_that_cannot_start_holds_no_other_back() {
+    let mut world = World::new();
+    for (id, when) in [("sch-a", "0 8,9 * * *"), ("sch-b", "1 9 * * *")] {
+        schedule(&world.store, id, cron(when, "UTC"), "2026-09-05T00:00:00Z");
+    }
+    assert_eq!(world.ticks(0, 1), [(0, String::from("sch-a"))]);
+    world.memory_low = true;
+    assert_eq!(world.ticks(60, 70), []);
+    world.memory_low = false;
+    assert_eq!(world.tick(&minute(70)).skipped, ["sch-a"]);
+    assert_eq!(world.ticks(71, 73), [(71, String::from("sch-b"))]);
+}
+
+/// No fire waits longer than its hour, whatever memory does between ticks:
+/// free for a look, then taken again by what that look started.
+#[test]
+fn a_look_between_ticks_gives_no_fire_another_hour() {
+    let mut world = World::new();
+    for (id, when) in [("sch-0", "58 8 * * *"), ("sch-1", "0 9 * * *")] {
+        schedule(&world.store, id, cron(when, "UTC"), "2026-09-05T00:00:00Z");
+    }
+    assert_eq!(world.ticks(58, 59).len(), 1);
+    world.memory_low = true;
+    assert_eq!(world.ticks(60, 110), []);
+    world.launcher.run(0).finish(Ok("done"));
+    world.memory_low = false;
+    let _ = world.gather(&minute(110));
+    world.memory_low = true;
+    assert_eq!(world.ticks(111, 121), [(120, String::from("sch-1"))]);
+}
+
+/// How long memory has been short is looked at during a pause too: after it,
+/// a shortage that's new holds what's due.
+#[test]
+fn a_pause_does_not_stop_the_look_at_memory() {
+    let mut world = World::new();
+    let daily = cron("12 9 * * *", "UTC");
+    schedule(&world.store, "sch-1", daily, "2026-09-05T00:00:00Z");
+    world.memory_low = true;
+    assert_eq!(world.ticks(0, 70), []);
+    world.paused = Pause::On;
+    world.memory_low = false;
+    assert_eq!(world.ticks(70, 71), []);
+    world.paused = Pause::Off;
+    world.memory_low = true;
+    assert_eq!(world.ticks(71, 80), []);
+}
+
+/// A claim whose write failed loses no wait: not its own, nor that of one
+/// due behind it, come to or not. Each is told of once it starts.
+#[test]
+fn a_failed_claim_loses_no_wait() {
+    // The longest wait is the last looked at, or the first.
+    for (first, role, expected) in [
+        ("1 9 * * *", "landed", [26, 25]),
+        ("1 9 * * *", "cadence", [26, 26]),
+        ("59 8 * * *", "landed", [27, 26]),
+        ("59 8 * * *", "cadence", [27, 27]),
+    ] {
+        let mut world = World::new();
+        for (id, when) in [("sch-1", first), ("sch-2", "0 9 * * *")] {
+            let daily = cron(when, "UTC");
+            schedule(&world.store, id, daily, "2026-09-05T00:00:00Z");
+        }
+        world.memory_low = true;
+        assert_eq!(world.ticks(59, 85), []);
+        world.memory_low = false;
+        *world.store.fail_next.borrow_mut() = Some(role);
+        assert_eq!(world.ticks(85, 86), [], "{role}");
+        assert_eq!(world.ticks(86, 90).len(), 2, "{role}");
+        assert_eq!(world.told(), expected, "{role}");
+    }
+}
+
+/// What the owner asked for by itself starts however little memory is free:
+/// a run of theirs at a time they chose, or a fire they retried. The
+/// agent's, and a space task's, wait.
+#[test]
+fn what_the_owner_asked_for_does_not_wait() {
+    for case in ["the owner's", "retried", "the agent's", "a space task's"] {
+        let mut world = World::new();
+        let once = ScheduleSpec::Once {
+            at: String::from("2026-09-05T09:00"),
+            tz: String::from("UTC"),
+        };
+        let when = match case {
+            "retried" => cron("0 9 * * *", "UTC"),
+            _ => once,
+        };
+        schedule(&world.store, "sch-1", when, "2026-09-05T00:00:00Z");
+        if let Some(kept) = world.store.schedules.borrow_mut().get_mut("sch-1") {
+            kept.ledger.retried = case == "retried";
+            kept.space = (case == "a space task's").then(|| String::from("sp-1"));
+            if case == "the agent's" {
+                kept.creator = Creator::Agent;
+            }
+        }
+        world.memory_low = true;
+        let asked = matches!(case, "the owner's" | "retried");
+        assert_eq!(world.ticks(60, 61).len(), usize::from(asked), "{case}");
+    }
+}
+
+/// A wait is told only where its run may write, and only of one that
+/// started: not of a short one, nor of one the owner paused in between.
+#[test]
+fn a_wait_nobody_needs_to_hear_of_goes_untold() {
+    for case in ["short", "revoked", "refused", "paused", "paused in between"] {
+        let mut world = World::new();
+        let daily = cron("0 9 * * *", "UTC");
+        schedule(&world.store, "sch-1", daily, "2026-09-05T00:00:00Z");
+        world.memory_low = true;
+        let until = if case == "short" { 63 } else { 80 };
+        assert_eq!(world.ticks(60, until), []);
+        world.memory_low = false;
+        match case {
+            "revoked" => world.held = BTreeSet::new(),
+            "refused" => world.launcher.refuse = true,
+            "paused" => {
+                world.paused = Pause::On;
+                let _ = world.tick(&minute(until));
+                world.paused = Pause::Off;
+            }
+            "paused in between" => world.pauses = 1,
+            _ => {}
+        }
+        let launched = world.tick(&minute(until + 1)).launched.len();
+        assert_eq!(launched, usize::from(case != "refused"), "{case}");
+        assert!(world.told().is_empty(), "{case}");
+    }
+}
+
+/// Short of memory, hooks wait too, each with what set it off kept, on a
+/// tick and on a look between ticks. They start one at a time once there's
+/// room, each told of with its own wait. The owner's pause drops them, as it
+/// does any other.
+#[test]
+fn a_hook_waits_for_memory_with_its_message_kept() {
+    for paused in [false, true] {
+        let mut world = World::new();
+        world.hook("hk-1", message("local"), vec![send("local")]);
+        world.hook("hk-2", finished("sch-1"), vec![send("local")]);
+        let daily = cron("58 8 * * *", "UTC");
+        schedule(&world.store, "sch-1", daily, "2026-09-05T00:00:00Z");
+        assert_eq!(world.ticks(58, 59).len(), 1);
+        world.memory_low = true;
+        let report = world.tick_with(&minute(60), &[message("local")]);
+        assert!(report.launched.is_empty(), "{report:?}");
+        assert_eq!(world.ticks(61, 65), []);
+        world.launcher.run(0).finish(Ok("done"));
+        assert!(world.gather(&minute(65)).launched.is_empty());
+        assert_eq!(world.ticks(66, 70), []);
+        world.memory_low = false;
+        world.pauses = u64::from(paused);
+        let started = world.ticks(70, 75);
+        if paused {
+            assert_eq!((started, world.told()), (vec![], vec![]));
+            continue;
+        }
+        let each = [(70, String::from("hk-1")), (71, String::from("hk-2"))];
+        assert_eq!(started, each);
+        assert_eq!(world.told(), [10, 6]);
+        // That wait is over: the next message's hook starts at once.
+        world.launcher.run(1).finish(Ok("done"));
+        let _ = world.ticks(75, 76);
+        let report = world.tick_with(&minute(76), &[message("local")]);
+        assert_eq!(report.launched.len(), 1);
+        assert_eq!(world.told(), [10, 6]);
+    }
+}
+
+/// After an hour short of memory a hook starts all the same. One made while
+/// memory is short starts on a message only if another came in since.
+#[test]
+fn a_hook_waits_an_hour_at_most_and_starts_on_nothing_older() {
+    for (first, again) in [(true, false), (true, true), (false, false)] {
+        let mut world = World::new();
+        if first {
+            world.hook("hk-1", message("local"), vec![send("local")]);
+        }
+        world.memory_low = true;
+        let _ = world.tick_with(&minute(0), &[message("local")]);
+        world.hook("hk-2", message("local"), vec![send("local")]);
+        let _ = world.ticks(1, 30);
+        let more = if again {
+            vec![message("local")]
+        } else {
+            vec![]
+        };
+        let _ = world.tick_with(&minute(30), &more);
+        let mut expected = Vec::new();
+        if first {
+            expected.push((60, String::from("hk-1")));
+        }
+        if again {
+            expected.push((60, String::from("hk-2")));
+        }
+        assert_eq!(world.ticks(31, 62), expected, "{first} {again}");
     }
 }
 
