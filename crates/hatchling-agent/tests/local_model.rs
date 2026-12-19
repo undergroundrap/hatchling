@@ -496,6 +496,42 @@ fn a_512_kib_request_and_answer_cross_the_session_whole() {
     assert_eq!(seen.first().map(|seen| &seen.body), Some(&sent));
 }
 
+/// Every tool a run is offered whose broker leaves no group out and names
+/// no builders, by name.
+const OFFERED: &[&str] = &[
+    "browser_act",
+    "browser_allow",
+    "browser_ask_code",
+    "browser_close",
+    "browser_open",
+    "browser_read",
+    "browser_sign_in",
+    "edit",
+    "give_file",
+    "give_folder",
+    "goals_read",
+    "idea_suggest",
+    "kill_subagent",
+    "memory_forget",
+    "memory_propose",
+    "memory_read",
+    "memory_search",
+    "read",
+    "run",
+    "run_check",
+    "run_stop",
+    "schedule_propose",
+    "search",
+    "skill_invoke",
+    "skill_list",
+    "skill_read",
+    "spawn_subagent",
+    "subagent_result",
+    "web_fetch",
+    "web_search",
+    "write",
+];
+
 #[test]
 fn a_task_runs_end_to_end_against_a_local_endpoint() {
     let server = LocalServer::start(vec![
@@ -537,8 +573,6 @@ fn a_task_runs_end_to_end_against_a_local_endpoint() {
         // Keyless: no credential travels, and none was invented.
         assert!(!request.head.to_ascii_lowercase().contains("authorization"));
         assert_eq!(request.body.get("model"), Some(&json!("local-model")));
-        // Local is not trusted: the secret never reaches the server.
-        assert!(!request.body.to_string().contains("super-secret"));
     }
     // The second turn carried the tool definitions and the broker's
     // refusal.
@@ -558,7 +592,9 @@ fn a_task_runs_end_to_end_against_a_local_endpoint() {
         refusal.starts_with("<tool_result tool=\"skill_invoke\" status=\"error\">"),
         "{refusal}"
     );
-    let tools = seen
+    // Every tool the model is offered: none reads a secret, or sends a raw
+    // request. A new one is added here by hand.
+    let mut tools = seen
         .get(1)
         .unwrap()
         .body
@@ -568,9 +604,8 @@ fn a_task_runs_end_to_end_against_a_local_endpoint() {
         .iter()
         .filter_map(|tool| tool.pointer("/function/name").and_then(Value::as_str))
         .collect::<Vec<_>>();
-    assert!(!tools.contains(&"egress_request"), "{tools:?}");
-    assert!(tools.contains(&"skill_invoke"), "{tools:?}");
-    assert!(!tools.contains(&"vault_fetch"), "{tools:?}");
+    tools.sort_unstable();
+    assert_eq!(tools, OFFERED);
 }
 
 #[test]

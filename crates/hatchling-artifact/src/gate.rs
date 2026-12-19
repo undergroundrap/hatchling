@@ -254,9 +254,13 @@ mod tests {
         let set = SecretSet::new([Vec::new()]);
         assert!(!set.exposed_in(b"anything"));
         assert!(!SecretSet::default().exposed_in(b"anything"));
-        let shown = format!("{:?}", SecretSet::new([SECRET.to_vec()]));
-        assert!(!shown.contains("sk-live"), "{shown}");
-        assert!(shown.starts_with("SecretSet { forms: "), "{shown}");
+        // The whole of it: the secrets are bytes, which would print as
+        // numbers, not as their text.
+        let set = SecretSet::new([SECRET.to_vec()]);
+        assert_eq!(
+            format!("{set:?}"),
+            format!("SecretSet {{ forms: {} }}", set.needles.len())
+        );
     }
 
     #[test]

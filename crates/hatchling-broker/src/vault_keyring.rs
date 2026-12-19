@@ -4937,20 +4937,29 @@ pub(crate) mod tests {
         ]
     }
 
+    /// How many of `stores` open under `key`: the record each holds is
+    /// asked for by its own name, so none opening isn't a name that's wrong.
+    fn opened(stores: &[(Store, PathBuf)], key: &MasterKey) -> usize {
+        stores
+            .iter()
+            .filter(|(store, root)| {
+                let name: SecretName = (if *store == Store::SPACES {
+                    "team"
+                } else {
+                    "token"
+                })
+                .parse()
+                .unwrap();
+                SealedVault::open_in(root, key, *store)
+                    .and_then(|vault| vault.fetch(&name))
+                    .is_ok()
+            })
+            .count()
+    }
+
     /// Whether every store in `stores` opens under `key`.
     fn opens_all(stores: &[(Store, PathBuf)], key: &MasterKey) -> bool {
-        stores.iter().all(|(store, root)| {
-            let name: SecretName = (if *store == Store::SPACES {
-                "team"
-            } else {
-                "token"
-            })
-            .parse()
-            .unwrap();
-            SealedVault::open_in(root, key, *store)
-                .and_then(|vault| vault.fetch(&name))
-                .is_ok()
-        })
+        opened(stores, key) == stores.len()
     }
 
     /// Memory's and goals' sealed stores, in their roots, follow a rekey
@@ -5008,6 +5017,7 @@ pub(crate) mod tests {
         let (scratch, vault, config) = adopted("rekey-in-keyring");
         let old = unlock(&vault, &config).unwrap();
         let stores = two_stores(&scratch, &vault, &old);
+        assert!(opens_all(&stores, &old));
         let (reports, codes) = rekey(
             &vault,
             &config,
@@ -5026,11 +5036,7 @@ pub(crate) mod tests {
         assert!(codes.is_none(), "no codes before, none made");
         let new = unlock(&vault, &config).unwrap();
         assert!(opens_all(&stores, &new));
-        assert!(stores.iter().all(|(store, root)| {
-            SealedVault::open_in(root, &old, *store)
-                .and_then(|vault| vault.fetch(&"token".parse().unwrap()))
-                .is_err()
-        }));
+        assert_eq!(opened(&stores, &old), 0, "the old key opens nothing");
         assert!(!vault.key_file.exists(), "no plain key was written");
         assert!(
             config.kek_file(&vault).exists(),
@@ -5137,6 +5143,7 @@ pub(crate) mod tests {
         let (scratch, vault, config) = adopted("tier-up");
         let old = unlock(&vault, &config).unwrap();
         let stores = two_stores(&scratch, &vault, &old);
+        assert!(opens_all(&stores, &old));
         let keyring_path = config.keyring.clone().unwrap();
         let (keyring_copy, kek_copy) = (
             std::fs::read(&keyring_path).unwrap(),
@@ -5170,12 +5177,7 @@ pub(crate) mod tests {
         let from_copy = copied
             .unlock_file(&Kek::from_bytes(kek_copy.try_into().unwrap()))
             .unwrap();
-        assert!(stores.iter().all(|(store, root)| {
-            SealedVault::open_in(root, from_copy.key(), *store)
-                .and_then(|vault| vault.fetch(&"token".parse().unwrap()))
-                .is_err()
-        }));
-        assert!(!opens_all(&stores, from_copy.key()));
+        assert_eq!(opened(&stores, from_copy.key()), 0);
         let now =
             unlock_asking(&vault, &config, &mut |_| Ok(Zeroizing::new(app.code(30)))).unwrap();
         assert!(opens_all(&stores, &now));

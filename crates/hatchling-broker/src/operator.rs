@@ -806,7 +806,7 @@ mod tests {
             ("operator.rs", include_str!("operator.rs")),
             ("machine.rs", include_str!("machine.rs")),
         ] {
-            let code = source.split("#[cfg(test)]").next().unwrap_or_default();
+            let code = crate::test_source::shipped(source);
             for network in [
                 "TcpStream",
                 "TcpListener",

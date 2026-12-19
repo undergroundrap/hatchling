@@ -29,6 +29,7 @@
 //!
 //! - `leak`: print [`HELD`], as a run handing back a secret it was told
 //!   would.
+//! - `wait:<millis>`: spin that long, then go on.
 //! - `spin:<word>`: spin until killed, as a compromised run would. The
 //!   word is only there to find the cell by.
 //! - `goal-create`, `tracking`: create a goal, or append to tracking,
@@ -414,6 +415,14 @@ fn run_probe(session: Result<&UnixStream, &String>, probe: &str) -> String {
     }
     if probe == "leak" {
         return String::from(HELD);
+    }
+    if let Some(millis) = probe.strip_prefix("wait:") {
+        let wait = std::time::Duration::from_millis(millis.parse().unwrap_or_default());
+        let start = std::time::Instant::now();
+        while start.elapsed() < wait {
+            std::hint::spin_loop();
+        }
+        return String::from("waited");
     }
     if let Some(path) = probe.strip_prefix("connect:") {
         return match UnixStream::connect(path) {

@@ -344,14 +344,10 @@ fn only_the_sessions_end_and_the_owners_api_reach_the_store() {
     }
     reaching.sort();
     assert_eq!(reaching, ["api_ops.rs", "serve.rs", "trace_store_tests.rs"]);
-    // In the code that ships, before its tests: the session's end keeps;
+    // In the code that ships, its tests left out: the session's end keeps;
     // it never lists or reads.
     let shipped = |file: &str| {
-        let text = std::fs::read_to_string(source.join(file)).unwrap();
-        text.split("#[cfg(test)]")
-            .next()
-            .unwrap_or_default()
-            .to_owned()
+        crate::test_source::shipped(&std::fs::read_to_string(source.join(file)).unwrap())
     };
     let serve = shipped("serve.rs");
     assert_eq!(serve.matches("trace_store::").count(), 1);
