@@ -112,6 +112,24 @@ impl ApiConfig {
             grants,
         })
     }
+
+    /// That a UI socket has an API socket beside it, as the broker serves
+    /// the two together.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidConfig`] for a UI socket alone.
+    pub(crate) fn check_sockets(&self) -> Result<(), Error> {
+        if self.socket.is_none() && self.ui_socket.is_some() {
+            return Err(Error::InvalidConfig {
+                key: "HATCHLING_UI_SOCKET",
+                reason: String::from(
+                    "the UI socket is served beside the API socket: set HATCHLING_API_SOCKET too",
+                ),
+            });
+        }
+        Ok(())
+    }
 }
 
 /// A strict boolean setting: `true`/`1` or `false`/`0`, unset meaning

@@ -155,6 +155,9 @@ build() {
     # Only the image can supply the launcher executable. Copy in the static
     # build before verity seals it, and record the digest of the installed bytes.
     install -Dm0755 -- "$tmp/hatchling-room" "$root/$supervisor_path"
+    # Ahead of /usr/bin on a job's path: git, keeping a copy of uncommitted
+    # changes before a command throws them away (#932).
+    install -Dm0755 -- "$script_dir/room-image-git.sh" "$root/usr/local/bin/git"
 
     dpkg-query --admindir="$root/var/lib/dpkg" -W \
         -f='${db:Status-Status}\t${Package}\t${Version}\t${Architecture}\n' |

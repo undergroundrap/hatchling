@@ -338,6 +338,13 @@ mod proof {
         ("git gc", git!("git -C repo gc -q"), Ends::Well),
         ("git grep", git!("git -C repo grep -c 1"), Ends::Well),
         (
+            "git, a change thrown away and put back",
+            git!(
+                "echo mine > repo/numbers.txt && git -C repo checkout -q -- numbers.txt 2> kept.txt && ! grep -q mine repo/numbers.txt && sh -c \"$(sed 's/.*To put one back: //' kept.txt)\" && grep -qx mine repo/numbers.txt"
+            ),
+            Ends::Well,
+        ),
+        (
             "git config",
             git!("git config --global user.name a"),
             Ends::Well,
