@@ -120,7 +120,7 @@ def traced(raw):
     a broker that kept `raw` (each with its `status`, `request`, `reply`)."""
     from hatchling_bench.api import Api
     api = Api.__new__(Api)
-    api.served = collections.Counter()
+    api.served, api.counted = collections.Counter(), {}
     listed = [{"position": n, "kept": True, "status": c["status"]} for n, c in enumerate(raw)]
     api.ask = lambda action: {"result": "trace", "calls": [dict(c) for c in listed], "next": None}
     api._call_body = lambda run, position, side: raw[position][side]

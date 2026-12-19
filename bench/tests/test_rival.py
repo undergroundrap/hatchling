@@ -7,7 +7,9 @@ import io
 import json
 import os
 import sys
+import time
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
@@ -245,6 +247,8 @@ class Runs(unittest.TestCase):
 class Spend(unittest.TestCase):
     class Costing:
         """Plays a job without a model, each message costing `each`."""
+        wait = 900
+
         def __init__(self, each):
             self.each, self.said, self.left = each, 0, 0.0
 
@@ -322,10 +326,150 @@ class Spend(unittest.TestCase):
         finally:
             cc.end()
 
+    def test_what_the_run_that_met_the_limit_cost_is_spent(self):
+        costing, saved = self.Costing(0.6), []
+        chosen = fx.select(ids=["memory.after_restart"])
+        self.assertGreater(len([s for s in chosen[0].make("a1b2c3").steps if s != "restart"]), 1)
+        entries, spent, stopped = rival.run_all(costing, chosen, 5, 0.5, lambda: "a1b2c3", lambda *_: None, None,
+                                                lambda *done: saved.append(done))
+        # Its first message met the limit, so its second was never sent.
+        self.assertEqual((entries, spent), ([], 0.6))
+        self.assertIn("spend limit", stopped)
+        self.assertEqual(saved, [([], 0.6, stopped)])
+
+    def test_a_run_turned_away_isnt_counted_and_stops_them(self):
+        for away, cost in (("rate_limit", 0.2), ("before any reply", None)):
+            with self.subTest(away=away):
+                costing, told = self.Costing(0.1), []
+                say = costing.say
+
+                def turned(text):
+                    if costing.said < 2:
+                        return say(text)
+                    costing.left -= cost or 0
+                    return dict(say(text), cost_usd=cost, failed="You've hit your limit", away=away)
+                costing.say = turned
+                entries, spent, stopped = rival.run_all(costing, fx.select(ids=["memory.found_among_many"]), 5, 1.0,
+                                                        lambda: "a1b2c3", told.append)
+                self.assertEqual(len(entries[0]["outcomes"]), 2)
+                self.assertAlmostEqual(spent, 0.3 + (cost or 0))
+                self.assertEqual(stopped, f"Claude Code was turned away ({away}), so that run isn't counted" + (
+                    "" if cost else "; it didn't say what it cost, so more was spent than is counted"))
+                self.assertIn("not counted, turned away: You've hit your limit", told[-1])
+
+    def test_a_job_has_as_long_and_as_many_turns_as_hatchlings(self):
+        for job, wait, allowed in (("coding.last_page", 900, 1800), ("coding.last_page", 2400, 1800),
+                                   ("memory.found_among_many", 900, 900)):
+            with self.subTest(job=job, wait=wait):
+                fixture = fx.select(ids=[job])[0]
+                cc, had, finished = rival.ClaudeCode(["claude"], "m", wait=wait), [], rival.signed_in.finished
+
+                def ran(args, limit, *more, **given):
+                    # The harness's own steps run as they do.
+                    if "--max-turns" not in args:
+                        return finished(args, limit, *more, **given)
+                    had.append(limit)
+                    return b"", b"", 0, False
+                with mock.patch.object(rival.signed_in, "finished", ran):
+                    rival.run_job(cc, fixture, "a1b2c3")
+                self.assertEqual(set(had), {allowed})
+        crates = os.path.join(HERE, "..", "..", "crates")
+        for path, kept in (
+                (("hatchling-agent", "src", "config.rs"), f"CHAT_MAX_STEPS: u32 = {rival.MAX_TURNS};"),
+                (("hatchling-broker", "src", "run_launcher.rs"),
+                 f"CHAT_RUN_TIMEOUT: Duration = Duration::from_secs({rival.LONGEST // 60} * 60);"),
+                (("hatchling-broker", "src", "run_launcher.rs"), "CHAT_RUN_TOKENS: u64 = 2_000_000;")):
+            with open(os.path.join(crates, *path), encoding="utf-8") as code:
+                self.assertIn(f"pub const {kept}", code.read())
+
     def test_a_cost_not_said_stops_them(self):
         entries, spent, stopped = self.played(None, 1.0)
         self.assertEqual(len(entries[0]["outcomes"]), 1)
         self.assertIn("cost wasn't said", stopped)
+
+
+class Effort(unittest.TestCase):
+    """What each side's Coding tasks took, side by side."""
+
+    @staticmethod
+    def run_of(seconds, wrote, broken=(), **task):
+        return {"pass": not broken, "broken": [{"rule": rule, "why": "x"} for rule in broken],
+                "task": {"seconds": seconds, "model_calls": 4, "tool_calls": 6,
+                         "tokens": {"input": 50000, "cached": 48000, "output": wrote}, **task}}
+
+    def rows(self, theirs, *ours):
+        doc = {"model": "m", "fixtures": [{"id": "coding.last_page", "outcomes": theirs}]}
+        mine = [{"hatchling": {"version": "hatchling-broker 0.13.0\ncommit abc1234\nbuilt as release"}, "configuration": {"model": "m"},
+                 "fixtures": [{"id": "coding.last_page", "outcomes": runs}]} for runs in ours]
+        said = rival.effort(doc, mine)
+        return [[cell.strip() for cell in line.strip("|").split("|")] for line in said.splitlines()
+                if line.startswith("| `coding")], said
+
+    def test_it_is_the_median_of_the_runs_that_passed(self):
+        fast_and_wrong = self.run_of(1.0, 1, ["tests_passed"])
+        rows, said = self.rows([self.run_of(30.0, 900), self.run_of(10.5, 700), self.run_of(20.0, 1100), fast_and_wrong],
+                               [self.run_of(7.0, 600, ["not_an_outcome"]), fast_and_wrong])
+        self.assertEqual(rows, [
+            ["`coding.last_page`", "Claude Code (m)", "3 of 4", "20", "4", "6", "50,000", "48,000", "900"],
+            ["`coding.last_page`", "Hatchling 0.13.0 (m)", "1 of 2", "7", "4", "6", "50,000", "48,000", "600"]])
+        self.assertIn("Claude Code runs on the machine itself", said)
+
+    def test_a_job_one_side_never_ran_says_so(self):
+        doc = {"model": "m", "fixtures": [{"id": "coding.last_page", "outcomes": [self.run_of(5.0, 300)]}]}
+        said = rival.effort(doc, [{"hatchling": {"version": None}, "configuration": {"model": "m"}, "fixtures": []}])
+        self.assertIn("| `coding.last_page` | Hatchling (m) | not run |  |", said)
+
+    def test_a_job_the_head_to_head_never_came_to_says_so(self):
+        ran = {"id": "coding.last_page", "outcomes": [self.run_of(5.0, 300)]}
+        doc = {"model": "m", "jobs": ["coding.last_page", "coding.adds_up"], "fixtures": [ran]}
+        mine = [{"hatchling": {"version": "0.13.0"}, "configuration": {"model": "m"},
+                 "fixtures": [ran, dict(ran, id="coding.adds_up")]}]
+        self.assertIn("| `coding.adds_up` | not run | 1/1 |", rival.table(doc, mine))
+        self.assertIn("| `coding.adds_up` | Claude Code (m) | not run |", rival.effort(doc, mine))
+
+    def test_projects_left_behind_are_said(self):
+        _, said = self.rows([self.run_of(5.0, 300)], [dict(self.run_of(7.0, 600), cleared=False)])
+        self.assertIn("\nHatchling 0.13.0 (m): In 1 of 1 Coding runs no command was seen deleting the project", said)
+        _, said = self.rows([self.run_of(5.0, 300)], [dict(self.run_of(7.0, 600), cleared=True)])
+        self.assertNotIn("deleting", said)
+
+    def test_a_side_that_never_passed_has_no_figures(self):
+        rows, _ = self.rows([self.run_of(1.0, 1, ["tests_passed"])], [self.run_of(7.0, 600)])
+        self.assertEqual(rows[0][2:], ["0 of 1", "none passed", "", "", "", "", ""])
+
+    def test_what_a_run_didnt_say_isnt_made_up(self):
+        rows, _ = self.rows([self.run_of(1.0, 5, model_calls=None), self.run_of(3.0, 5)])
+        self.assertEqual(rows[0][3:6], ["2", "not said", "6"])
+
+    def test_a_side_from_before_tasks_were_measured_still_passed(self):
+        rows, _ = self.rows([{"pass": True, "broken": []}] * 3, [self.run_of(7.0, 600)])
+        self.assertEqual(rows[0][2:], ["3 of 3"] + ["not said"] * 6)
+
+    def test_the_command_prints_it(self):
+        import io
+        import tempfile
+        from contextlib import redirect_stdout
+        from hatchling_bench import __main__ as bench
+        doc = {"kind": "head-to-head", "model": "m", "fingerprints": {}, "stopped": "the spend limit was reached",
+               "fixtures": [{"id": "coding.last_page", "outcomes": [self.run_of(5.0, 300)]}]}
+        with tempfile.TemporaryDirectory() as scratch:
+            path = os.path.join(scratch, "cc.json")
+            with open(path, "w", encoding="utf-8") as out:
+                json.dump(doc, out)
+            with redirect_stdout(io.StringIO()) as printed:
+                self.assertEqual(bench.main(["versus", path]), 0)
+        self.assertIn("| `coding.last_page` | Claude Code (m) | 1 of 1 | 5 |", printed.getvalue())
+        self.assertIn("stopped early: the spend limit was reached", printed.getvalue())
+
+    def test_nothing_measured_is_no_table(self):
+        self.assertEqual(self.rows([{"pass": True, "broken": []}])[1], "")
+
+    def test_a_task_is_measured_on_its_message(self):
+        phase = {"seconds": 12.5, "model_calls": 3, "tokens": {"input": 9, "cached": 8, "output": 7}, "calls": [{}, {}]}
+        self.assertEqual(rival.measured(phase), {"seconds": 12.5, "model_calls": 3, "tool_calls": 2,
+                                                 "tokens": {"input": 9, "cached": 8, "output": 7}})
+        self.assertEqual(rival.measured({"seconds": 1.0, "calls": []})["tokens"],
+                         {"input": None, "cached": None, "output": None})
 
 
 class Apart(unittest.TestCase):
@@ -357,6 +501,7 @@ class Command(unittest.TestCase):
             self.assertEqual((doc["kind"], doc["harness"], doc["cost_usd"], doc["stopped"], doc["paid_by"]),
                              ("head-to-head", "claude-code", 0.0, None, "key"))
             self.assertEqual(doc["rules"], sorted(rival.OUTCOME))
+            self.assertEqual(doc["jobs"], ["memory.after_restart"])
             with open(dumped, encoding="utf-8") as lines:
                 self.assertEqual(len(lines.readlines()), 2)
             self.assertEqual(doc["fingerprints"], {"memory": suites.fingerprint("memory")})
@@ -373,6 +518,7 @@ class Command(unittest.TestCase):
             with redirect_stdout(io.StringIO()) as printed:
                 self.assertEqual(main(["versus", out, alike]), 0)
             self.assertRegex(printed.getvalue(), r"\| `memory.after_restart` \| 2/2 \| \d/\d \|")
+            self.assertNotIn("{", printed.getvalue())
         with self.assertRaises(SystemExit):
             main(["rival", "--claude", "claude", "--model", "m", "--out", "x.json"])
 
@@ -407,7 +553,135 @@ class Events(unittest.TestCase):
         self.assertIsNone(read["calls"][1]["args"])
         self.assertTrue(read["out_of_steps"])
         self.assertEqual(read["failed"], "error_max_turns")
-        self.assertEqual((read["cost_usd"], read["turns"], read["answer"]), (0.25, 9, ""))
+        self.assertEqual((read["counted"], read["turns"], read["answer"]), ({"cost_usd": 0.25}, 9, ""))
+        self.assertEqual((read["version"], read["model_calls"]), (None, None))
+
+    def test_its_tokens_are_every_models_and_its_calls_its_replies(self):
+        reply = {"type": "assistant", "message": {"id": "m1", "content": []}}
+        used = {"inputTokens": 5, "cacheReadInputTokens": 100, "cacheCreationInputTokens": 20, "outputTokens": 7}
+        read = rival.events([json.dumps(event) for event in (
+            {"type": "system", "subtype": "init", "claude_code_version": "2.1.300"},
+            reply, reply, dict(reply, message={"id": "m2", "content": []}),
+            {"type": "result", "result": "x", "total_cost_usd": 0.5,
+             "modelUsage": {"a": used, "b": {"inputTokens": 1, "outputTokens": 2}, "c": "not an object"}})])
+        self.assertEqual((read["version"], read["model_calls"]), ("2.1.300", 2))
+        self.assertEqual(read["counted"], {"cost_usd": 0.5, "input": 126, "cached": 100, "output": 9})
+
+    def said(self, version, totals, ended=()):
+        """What each message of one session came to, its runs saying
+        `totals`, (cost, tokens written), by a Claude Code of `version`,
+        and ending as `ended` says, (exit code, timed out), or well."""
+        cc = claude("right")
+        cc.left = 10.0
+        replies = [[{"type": "system", "subtype": "init", "session_id": "s1", "claude_code_version": version},
+                    {"type": "result", "result": "x", "total_cost_usd": cost,
+                     "modelUsage": {"a": {"inputTokens": 0, "outputTokens": wrote}}}] for cost, wrote in totals]
+        ended = list(ended) or [(0, False)] * len(totals)
+        cc.run = lambda args: ("\n".join(json.dumps(e) for e in replies.pop(0)).encode(), b"", *ended.pop(0))
+        cc.begin()
+        self.addCleanup(cc.end)
+        phases = [cc.say("hello") for _ in totals]
+        return cc, [(p["cost_usd"], p["tokens"]["output"]) for p in phases]
+
+    def test_a_resumed_sessions_earlier_spend_is_counted_once(self):
+        totals = [(0.1, 10), (0.3, 25), (0.35, 40)]
+        for version in ("2.1.277", "2.1.330", "2.2.0", "3.0.0"):
+            with self.subTest(version=version):
+                cc, each = self.said(version, totals)
+                self.assertEqual(each, [(0.1, 10), (0.2, 15), (0.05, 15)])
+                self.assertAlmostEqual(cc.left, 9.65)
+        # Before it, each run's totals were its own.
+        for version in ("2.1.276", "2.0.300", "1.9.999", None):
+            with self.subTest(version=version):
+                self.assertEqual(self.said(version, totals)[1], totals)
+
+    def test_a_run_that_ended_badly_isnt_taken_as_saved(self):
+        # Its totals may be in the session's or not: never counted too little.
+        for ended in ((1, False), (None, True)):
+            with self.subTest(ended=ended):
+                cc, each = self.said("2.1.330", [(0.3, 30), (0.5, 50)], [ended, (0, False)])
+                self.assertEqual(each, [(0.3, 30), (0.5, 50)])
+                self.assertAlmostEqual(cc.left, 9.2)
+
+    def test_totals_a_crash_zeroed_arent_a_cost_of_nothing(self):
+        used = {"a": {"inputTokens": 3, "outputTokens": 5}}
+        zeroed = {"type": "result", "is_error": True, "subtype": "error_during_execution", "total_cost_usd": 0,
+                  "modelUsage": {"a": {"inputTokens": 0, "outputTokens": 0}}}
+        told = {"type": "result", "result": "x", "total_cost_usd": 0.5, "modelUsage": used}
+        self.assertEqual(rival.events(map(json.dumps, (told, zeroed)))["counted"],
+                         {"cost_usd": 0.5, "input": 3, "cached": 0, "output": 5})
+        # Nothing said before it: the cost isn't known, which stops the runs.
+        self.assertEqual(rival.events([json.dumps(zeroed)])["counted"], {})
+        self.assertEqual(rival.events([json.dumps(dict(told, total_cost_usd=0, modelUsage={}))])["counted"],
+                         {"cost_usd": 0})
+
+    def test_a_run_that_says_another_session_is_counted_whole(self):
+        cc, _ = self.said("2.1.330", [(0.3, 30)])
+        cc.run = lambda args: ("\n".join(json.dumps(e) for e in (
+            {"type": "system", "subtype": "init", "session_id": "s2", "claude_code_version": "2.1.330"},
+            {"type": "result", "result": "x", "total_cost_usd": 0.4})).encode(), b"", 0, False)
+        self.assertEqual(cc.say("hello")["cost_usd"], 0.4)
+
+    def test_a_run_turned_away_says_so(self):
+        reply = {"type": "assistant", "message": {"id": "m1", "model": "claude-opus-5-5", "content": []}}
+        error = {"type": "assistant", "error": "rate_limit", "message": {"id": "e1", "model": "<synthetic>", "content": []}}
+        ended = {"type": "result", "is_error": True, "result": "You've hit your limit", "total_cost_usd": 0}
+        paid = dict(ended, total_cost_usd=0.2, modelUsage={"a": {"inputTokens": 3, "outputTokens": 5}})
+        well = {"type": "result", "result": "x", "total_cost_usd": 0.2}
+        retry = {"type": "system", "subtype": "api_retry", "attempt": 1, "error_status": 529, "error": "overloaded"}
+        for why, said, code, away, calls in (
+                ("its first call", [error, ended], 1, "rate_limit", None),
+                ("partway", [reply, error, paid], 1, "rate_limit", 1),
+                ("by its status alone", [reply, dict(paid, api_error_status=529)], 1, "HTTP 529", 1),
+                ("no reason given", [ended], 1, "before any reply", None),
+                ("it never started", [], 127, "before any reply", None),
+                ("a reply after the error", [error, reply, well], 0, None, 1),
+                ("an error it went on from", [reply, error, well], 0, None, 1),
+                ("it answered after the error, then ended badly", [reply, error, well], 1, None, 1),
+                ("its own request was wrong", [reply, dict(paid, api_error_status=400)], 1, None, 1),
+                ("its own request, named unknown", [reply, dict(error, error="unknown"), dict(paid, api_error_status=400)], 1,
+                 None, 1),
+                ("no credit, which is a 400", [reply, dict(error, error="billing_error"), dict(paid, api_error_status=400)],
+                 1, "billing_error", 1),
+                ("ended after it asked again", [reply, retry], 137, None, 1),
+                ("its connection was lost", [reply, dict(error, error="unknown"), paid], 1, "unknown", 1),
+                ("it asked again and was answered", [retry, reply, dict(paid, subtype="error_max_turns")], 1, None, 1),
+                ("out of turns", [reply, dict(paid, subtype="error_max_turns", result=None)], 1, None, 1)):
+            with self.subTest(why=why):
+                cc = claude("right")
+                cc.begin()
+                self.addCleanup(cc.end)
+                cc.run = lambda args: ("\n".join(map(json.dumps, said)).encode(), b"", code, False)
+                phase = cc.say("hello")
+                self.assertEqual((phase["away"], phase["model_calls"]), (away, calls))
+        # One past its wait had its chance, unless it ended waiting to ask.
+        for said, away in (([reply], None), ([reply, retry], "waiting for its provider, overloaded"),
+                           ([reply, dict(retry, error="unknown", error_status=None)], "waiting for its provider, unknown"),
+                           ([reply, dict(retry, error="invalid_request", error_status=400)], None),
+                           ([reply, dict(retry, error="max_output_tokens", error_status=None)], None),
+                           ([retry, dict(paid, api_error_status=400)], None),
+                           ([retry, reply], None)):
+            cc.run = lambda args: ("\n".join(map(json.dumps, said)).encode(), b"", None, True)
+            self.assertEqual(cc.say("hello")["away"], away)
+        # A later message may end on what the session had come to.
+        cc.session = "s1"
+        cc.run = lambda args: (json.dumps(dict(ended, result="Prompt is too long")).encode(), b"", 1, False)
+        self.assertIsNone(cc.say("hello")["away"])
+
+    def test_a_new_session_counts_from_nothing(self):
+        cc, _ = self.said("2.1.330", [(0.3, 30)])
+        cc.restart()
+        self.assertEqual((cc.session, cc.before), (None, {}))
+
+    def test_a_message_says_its_calls_and_its_own_time(self):
+        cc = claude("right")
+        cc.user, cc.watch = "someone", lambda: time.sleep(0.6) or {}
+        cc.watched, cc.root = {}, "unused"
+        cc.run = lambda args: (json.dumps({"type": "assistant", "message": {"id": "m1", "content": []}}).encode(), b"", 0, False)
+        with mock.patch.object(rival.signed_in, "loose", lambda user: False):
+            phase = cc.say("hello")
+        self.assertEqual(phase["model_calls"], 1)
+        self.assertLess(phase["seconds"], 0.5)
 
     def test_a_line_separator_in_an_answer_doesnt_split_its_line(self):
         # Claude Code writes JSON as JavaScript does, U+2028 unescaped.
