@@ -294,6 +294,22 @@ test('takeover: agent → user → agent, moved only by the handoffs the broker 
     assert.equal(task(adapter).controller, 'agent');
     assert.match((await adapter.execute({ type: 'browser.resume', id: 'web-1' })).message, /Hatchling already has control/);
 });
+test('a browser that ended while control changed hands says how it ended', () => {
+    for (const [handoffs, state, step] of [
+        [['takeover', 'granted', 'hand_back'], 'failed', 'The browser stopped working'],
+        [['takeover'], 'failed', 'There wasn\'t enough memory for the browser, so your computer stopped it'],
+        [['takeover'], 'cancelled', 'Stopped by the owner'],
+    ]) {
+        const { transport, adapter } = connected();
+        for (const handoff of handoffs)
+            transport.deliver(control('web-1', handoff, 4));
+        assert.equal(task(adapter).controller, 'switching');
+        transport.deliver(event({ kind: 'browser_session', ...sampleSession('web-1', state), step }));
+        const ended = task(adapter);
+        assert.deepEqual([ended.state, ended.step, ended.statusTitle, ended.controller], [state, step, 'Working', 'agent']);
+        assert.match(adapter.getSnapshot().threads.find(thread => thread.id === 'browser:web-1').subtitle, /logged · session ended$/);
+    }
+});
 test('no event is processed as agent-driven while the user drives, and nothing as anyone\'s while switching', () => {
     const { transport, adapter } = connected();
     const act = by => transport.deliver(event({ kind: 'browser_action', session_id: 'web-1', by, narration: `${by} acted` }));

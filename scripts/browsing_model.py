@@ -16,6 +16,10 @@ Asked SIGN_IN_TASK (WO-031), it opens the site again, signs in with the
 sign-in the owner kept for it (browser_sign_in, naming the form's fields),
 sends the form, and says whether the site said it was signed in.
 
+Asked MEMORY_TASK (#1352, #1357), it opens the site and reads it until it's
+told the browser stopped, opens the site again as it's told to, and says
+whether that worked.
+
 Given a record file, it appends each request's body to it: the test reads
 it for a sign-in's secrets, which no request may carry.
 
@@ -46,6 +50,12 @@ SIGN_IN_TASK = "Sign in to the site with the sign-in I kept, then tell me how it
 SIGN_IN_REASON = "to sign in to it as the owner asked"
 SIGNED_IN = "I signed in, and the site says so."
 NOT_SIGNED_IN = "I couldn't sign in:"
+# The task whose browser the test starves of memory, and what its answer says.
+MEMORY_TASK = "Keep reading the site until I say, then tell me how the browser did."
+MEMORY_REASON = "to read it as the owner asked"
+BROWSER_STOPPED = "the browser stopped: open a page to start it again"
+RESTARTED = "The browser stopped, and opening the site started another."
+NOT_RESTARTED = "I couldn't get the browser back:"
 # What sign_in_site.py's page says once a sign-in was sent.
 SITE_SIGNED_IN = "You are signed in."
 
@@ -115,6 +125,21 @@ def sign_in_message(seen):
     return failed("the site didn't say I was signed in: " + shown.get("text", "")[:200])
 
 
+def memory_message(seen):
+    """The memory task's next step: open the site, read it until the browser
+    stops, open it once more, and say whether a page came."""
+    if not seen:
+        return call("browser_open", {"url": BROWSER_URL, "reason": MEMORY_REASON})
+    if any(BROWSER_STOPPED in result for result in seen[:-1]):
+        if page(seen[-1]) is None:
+            return {"role": "assistant", "content": f"{NOT_RESTARTED} {seen[-1][:300]}"}
+        return {"role": "assistant", "content": RESTARTED}
+    if BROWSER_STOPPED in seen[-1]:
+        return call("browser_open", {"url": BROWSER_URL, "reason": MEMORY_REASON})
+    time.sleep(WAIT_SECS)
+    return call("browser_read", {})
+
+
 def call(name, arguments):
     return {"role": "assistant", "content": None, "tool_calls": [{
         "id": f"call-{time.monotonic_ns()}", "type": "function",
@@ -127,6 +152,8 @@ def next_message(messages):
     seen = results(messages)
     if SIGN_IN_TASK in task(messages):
         return sign_in_message(seen)
+    if MEMORY_TASK in task(messages):
+        return memory_message(seen)
     if not seen:
         return call("browser_open", {"url": BROWSER_URL, "reason": REASON})
     last = seen[-1]

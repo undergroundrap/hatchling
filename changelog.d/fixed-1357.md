@@ -1,0 +1,1 @@
+- A browser that died while its sandbox lived on is now closed the next time the agent uses it or you do something on its page, and the next page starts a new one. Before, every page failed until the agent closed the browser or its half hour was up (#1357).
