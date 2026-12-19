@@ -200,7 +200,9 @@ fn room_group(parent: Option<&Path>) -> Result<CellCgroup, String> {
     let memory = hatchling_sys::cgroup::default_memory().map_err(|error| error.to_string())?;
     let cores = std::thread::available_parallelism().map_err(|error| error.to_string())?;
     let cores = u64::try_from(cores.get()).map_err(|error| error.to_string())?;
-    CellCgroup::create_without_swap(parent, room_limits(memory, cores))
+    let all = crate::cell::cells_group(parent)
+        .map_err(|error| format!("cannot create the room cgroup: {error}"))?;
+    CellCgroup::create_without_swap(&all, room_limits(memory, cores))
         .map_err(|error| format!("cannot create the room cgroup: {error}"))
 }
 
@@ -661,7 +663,10 @@ mod tests {
             );
             return;
         };
-        let group = room_group(Some(Path::new(&parent))).unwrap();
+        let parent = CellCgroup::create(Path::new(&parent), CgroupLimits::default()).unwrap();
+        let group = room_group(Some(parent.path())).unwrap();
+        let all = hatchling_sys::cgroup::together(parent.path());
+        assert_eq!(group.path().parent(), Some(all.as_path()));
         let spec = MountSpec {
             volume: "/missing/volume".into(),
             device: "0:0".into(),

@@ -279,6 +279,7 @@ pub(crate) fn agent_identity(
 /// at the broker's. With `HATCHLING_CELL_CGROUP`, processes count the whole
 /// cell, and `HATCHLING_CELL_MAX_MEMORY` and `HATCHLING_CELL_MAX_CPUS` set its
 /// aggregate memory and CPU limits. Without a group those two have no effect.
+/// `HATCHLING_ALL_CELLS_MAX_MEMORY` holds every cell together ([`cells_group`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CellLimits {
     /// How many processes, threads included, a cell may hold at once:
@@ -349,12 +350,7 @@ impl CellLimits {
                 &get,
                 env::HATCHLING_CELL_MAX_MEMORY.name,
                 if get(env::HATCHLING_CELL_CGROUP.name).is_some() {
-                    Some(hatchling_sys::cgroup::default_memory().map_err(|source| {
-                        Error::InvalidConfig {
-                            key: "HATCHLING_CELL_MAX_MEMORY",
-                            reason: source.to_string(),
-                        }
-                    })?)
+                    Some(half_the_memory(env::HATCHLING_CELL_MAX_MEMORY.name)?)
                 } else {
                     None
                 },
@@ -407,6 +403,32 @@ pub(crate) fn env_value(raw: Result<String, std::env::VarError>) -> Option<Strin
     }
 }
 
+/// Half the machine's memory, what one cell is held to, and all of them
+/// together, unless `key` sets it.
+fn half_the_memory(key: &'static str) -> Result<u64, Error> {
+    hatchling_sys::cgroup::default_memory().map_err(|source| Error::InvalidConfig {
+        key,
+        reason: source.to_string(),
+    })
+}
+
+/// The group every cell's own is made in, in the delegated `parent`, with
+/// the memory for them all: half the machine's, so the owner's own programs
+/// keep room, unless it's set (#1335).
+fn group_for_all(parent: &Path, get: &impl Fn(&str) -> Option<String>) -> Result<PathBuf, Error> {
+    let key = env::HATCHLING_ALL_CELLS_MAX_MEMORY.name;
+    let memory = limit(get, key, Some(half_the_memory(key)?))?;
+    hatchling_sys::cgroup::hold_together(parent, memory).map_err(|source| Error::InvalidConfig {
+        key: env::HATCHLING_CELL_CGROUP.name,
+        reason: source.to_string(),
+    })
+}
+
+/// [`group_for_all`], by this process's own settings.
+pub(crate) fn cells_group(parent: &Path) -> Result<PathBuf, Error> {
+    group_for_all(parent, &|key| env_value(std::env::var(key)))
+}
+
 /// Validates an operator-provided cgroup parent; unset uses rlimits alone.
 pub(crate) fn cgroup_parent(
     get: &impl Fn(&str) -> Option<String>,
@@ -419,12 +441,7 @@ pub(crate) fn cgroup_parent(
             // root may not write it. The serving broker checked it once,
             // at its start, before it dropped.
             if crate::spawner::spawner().is_none() {
-                hatchling_sys::cgroup::prepare_parent(&parent).map_err(|source| {
-                    Error::InvalidConfig {
-                        key: "HATCHLING_CELL_CGROUP",
-                        reason: source.to_string(),
-                    }
-                })?;
+                group_for_all(&parent, get)?;
             }
             Ok(parent)
         })
@@ -791,15 +808,15 @@ impl CellConfig {
             .as_ref()
             .map(|parent| {
                 hatchling_sys::cgroup::CellCgroup::create(
-                    parent,
+                    &cells_group(parent)?,
                     hatchling_sys::cgroup::CgroupLimits::default(),
                 )
+                .map_err(|source| Error::InvalidConfig {
+                    key: "HATCHLING_CELL_CGROUP",
+                    reason: source.to_string(),
+                })
             })
-            .transpose()
-            .map_err(|source| Error::InvalidConfig {
-                key: "HATCHLING_CELL_CGROUP",
-                reason: source.to_string(),
-            })?;
+            .transpose()?;
         let mut cell = self.clone();
         if let Some(group) = &group {
             cell.cgroup = Some(group.path().to_path_buf());
@@ -1930,8 +1947,9 @@ mod tests {
             cgroup_parent(&|_| env_value(Err(std::env::VarError::NotPresent))).unwrap(),
             None
         );
+        let parent_invalid = |key: &str| (key == "HATCHLING_CELL_CGROUP").then(invalid).flatten();
         assert!(matches!(
-            cgroup_parent(&|_| invalid()),
+            cgroup_parent(&parent_invalid),
             Err(Error::InvalidConfig {
                 key: "HATCHLING_CELL_CGROUP",
                 ..
@@ -1998,6 +2016,7 @@ mod tests {
         reason = "simulates SIGKILL of a helper, which cannot run its cgroup destructor"
     )]
     fn helper_cgroups_are_owned_by_the_broker_and_reach_the_cell_spec() {
+        use hatchling_sys::cgroup::Together;
         let mut cell = CellConfig::skill("cgroup-helper").unwrap();
         let (fallback, group) = cell.supervised_cgroup().unwrap();
         assert!(group.is_none());
@@ -2020,6 +2039,24 @@ mod tests {
         let (scoped, mut group) = cell.supervised_cgroup().unwrap();
         let group = group.as_mut().unwrap();
         let path = group.path().to_path_buf();
+        let all = hatchling_sys::cgroup::together(root.path());
+        assert_eq!(path.parent(), Some(all.as_path()));
+        // Half the machine's memory, as the kernel keeps it: whole pages.
+        let half = hatchling_sys::cgroup::default_memory().unwrap();
+        let held = hatchling_sys::cgroup::held_together(root.path());
+        assert!(
+            matches!(held, Together::Held(bytes) if bytes <= half && half - bytes < 1 << 16),
+            "{held:?} of {half}"
+        );
+        for (set, held) in [
+            ("1048576", Together::Held(1_048_576)),
+            ("unlimited", Together::Unlimited),
+        ] {
+            let get =
+                |key: &str| (key == "HATCHLING_ALL_CELLS_MAX_MEMORY").then(|| String::from(set));
+            assert_eq!(group_for_all(root.path(), &get).unwrap(), all);
+            assert_eq!(hatchling_sys::cgroup::held_together(root.path()), held);
+        }
         assert_ne!(scoped.cgroup, cell.cgroup);
         assert_eq!(scoped.cgroup.as_deref(), Some(group.path()));
         assert_eq!(cell_spec(&scoped, LogLevel::Error).cgroup, scoped.cgroup);
@@ -2045,6 +2082,20 @@ mod tests {
                 cgroup_parent(&lookup(&vars)),
                 Err(Error::InvalidConfig {
                     key: "HATCHLING_CELL_CGROUP",
+                    ..
+                })
+            ));
+        }
+        // A limit for them all that isn't one stops the start too.
+        for raw in ["", "0", "8G"] {
+            let vars = HashMap::from([
+                ("HATCHLING_CELL_CGROUP", "/tmp"),
+                ("HATCHLING_ALL_CELLS_MAX_MEMORY", raw),
+            ]);
+            assert!(matches!(
+                cgroup_parent(&lookup(&vars)),
+                Err(Error::InvalidConfig {
+                    key: "HATCHLING_ALL_CELLS_MAX_MEMORY",
                     ..
                 })
             ));
