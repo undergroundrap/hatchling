@@ -220,6 +220,21 @@ pub fn held_together(parent: &Path) -> Together {
     }
 }
 
+/// How many programs in cells the kernel has stopped for want of memory.
+///
+/// It's of the cells under `parent`, since the group that holds them all was
+/// made, and `None` when nothing says. A program is counted before it's
+/// stopped.
+#[must_use]
+pub fn memory_kills(parent: &Path) -> Option<u64> {
+    let events = fs::read_to_string(together(parent).join("memory.events")).ok()?;
+    events
+        .lines()
+        .find_map(|line| line.strip_prefix("oom_kill "))?
+        .parse()
+        .ok()
+}
+
 impl CellCgroup {
     fn new_leaf(parent: &Path) -> Result<Self, Error> {
         let path = parent.join(format!(
@@ -770,6 +785,7 @@ mod tests {
         };
         let all = hold_together(&parent, Some(ALL)).unwrap();
         assert_eq!(held_together(&parent), Together::Held(ALL));
+        assert_eq!(memory_kills(&parent), Some(0));
         let limits = CgroupLimits {
             memory: Some(ALL),
             ..CgroupLimits::default()
@@ -786,11 +802,7 @@ mod tests {
             group.join_on_exec(&mut command).unwrap();
             cells.push((Sleeper(command.spawn().unwrap()), group));
         }
-        let stopped = || {
-            let events = read(&all, "memory.events").unwrap();
-            let kills = events.lines().find_map(|l| l.strip_prefix("oom_kill "));
-            kills.unwrap().parse::<u64>().unwrap()
-        };
+        let stopped = || memory_kills(&parent).unwrap();
         let deadline = Instant::now() + Duration::from_secs(30);
         while stopped() == 0 {
             let now: u64 = read(&all, "memory.current")
@@ -807,8 +819,11 @@ mod tests {
             let own = read(group.path(), "memory.events.local").unwrap();
             assert!(own.contains("oom 0\n"), "a cell reached its own: {own}");
         }
+        // The count outlives the cells it's of.
         drop(cells);
+        assert!(stopped() > 0);
         fs::remove_dir(all).unwrap();
+        assert_eq!(memory_kills(&parent), None, "no cells, nothing says");
         fs::remove_dir(parent).unwrap();
     }
 

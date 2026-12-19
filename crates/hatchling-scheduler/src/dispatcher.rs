@@ -325,6 +325,8 @@ pub enum Ending {
     Exited(i32),
     /// It ran past its time and was stopped.
     TimedOut,
+    /// The computer stopped it: there wasn't the memory for it (#1335).
+    OutOfMemory,
     /// Hatchling ended it: it tried to send a secret Hatchling keeps, to
     /// this.
     Stopped(SentTo),

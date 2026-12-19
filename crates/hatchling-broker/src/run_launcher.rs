@@ -640,6 +640,8 @@ pub struct CellRun<'scope> {
     /// Its model's endpoint and name: a run that fails in a way the
     /// capability probe exists to catch forgets the model's pass (WO-061).
     model: Option<(String, String)>,
+    /// What says whether it ended for want of memory.
+    memory_kills: crate::memory_kills::MemoryKills,
 }
 
 /// The hits of the chat's runs in flight, by their cells' tokens: what its
@@ -942,6 +944,7 @@ impl<'scope> CellLauncher<'scope, '_> {
         // this channel, its stdin.
         let (handoff, helper_end) = UnixStream::pair()
             .map_err(|err| cleanup(format!("cannot make the run's handoff channel: {err}")))?;
+        let memory_kills = crate::memory_kills::MemoryKills::now(cell.cgroup.clone());
         let (cell, cgroup) = cell
             .supervised_cgroup()
             .map_err(|err| cleanup(format!("cannot prepare the run cgroup: {err}")))?;
@@ -1009,6 +1012,7 @@ impl<'scope> CellLauncher<'scope, '_> {
             stoppable: None,
             pausable: None,
             model,
+            memory_kills,
         })
     }
 }
@@ -1078,6 +1082,10 @@ impl Run for CellRun<'_> {
                     String::from_utf8_lossy(&errors).trim()
                 ))
             }
+            RunEnd::OutOfMemory => {
+                self.ending = Some(hatchling_scheduler::Ending::OutOfMemory);
+                Err(String::from("the run ran out of memory"))
+            }
             RunEnd::TimedOut => {
                 self.ending = Some(hatchling_scheduler::Ending::TimedOut);
                 Err(format!("the run timed out after {timeout} s"))
@@ -1127,6 +1135,8 @@ pub(crate) enum RunEnd {
     },
     /// It ran past its time bound and was killed.
     TimedOut,
+    /// The kernel stopped it, for want of memory (#1335).
+    OutOfMemory,
     /// Its agent tried to send a secret here, or one in its tree did, and
     /// it's over, whatever it wrote.
     Stopped(hatchling_scheduler::SentTo),
@@ -1222,8 +1232,17 @@ impl CellRun<'_> {
     /// check, and the hit lands only as the session finishes. The teardown
     /// joins the session, so by here nothing is left to land one, and what
     /// the run wrote isn't delivered.
+    ///
+    /// One that was killed, and not by Hatchling, as the kernel counted one
+    /// more program stopped for want of memory, was stopped for that.
     fn ended(&self, end: RunEnd) -> RunEnd {
-        self.stopped().unwrap_or(end)
+        if let Some(stopped) = self.stopped() {
+            return stopped;
+        }
+        if matches!(end, RunEnd::Exited { code, .. } if self.memory_kills.ended(code)) {
+            return RunEnd::OutOfMemory;
+        }
+        end
     }
 
     /// How the run's tree was stopped, if it was: on a hit, which comes
@@ -2884,6 +2903,7 @@ mod tests {
             stoppable: None,
             pausable: None,
             model: None,
+            memory_kills: crate::memory_kills::MemoryKills::default(),
         }
     }
 
@@ -3011,6 +3031,58 @@ mod tests {
         );
         assert_eq!(run.poll_end(), None, "an end is taken once");
         assert!(!dir.exists(), "the run directory goes with the run");
+    }
+
+    /// A run that was killed, with one more program stopped for want of
+    /// memory since it started, ended for that. One killed with none more,
+    /// or that ended by itself, didn't; and its owner's stop comes first.
+    #[test]
+    fn a_run_the_kernel_stopped_for_want_of_memory_says_so() {
+        use hatchling_scheduler::Ending;
+        let parent = helper_dir("memory-kills");
+        let cells = hatchling_sys::cgroup::together(&parent);
+        std::fs::create_dir(&cells).unwrap();
+        let count = |kills: u32| {
+            let events = format!("oom 9\noom_kill {kills}\noom_group_kill 9\n");
+            std::fs::write(cells.join("memory.events"), events).unwrap();
+        };
+        let ended = |code: i32, kills: u32, stop: bool| {
+            count(2);
+            let dir = helper_dir("memory-kills-run");
+            let mut run = helper_run(Path::new("/bin/sh"), &dir, Duration::from_secs(30));
+            run.memory_kills = crate::memory_kills::MemoryKills::now(Some(parent.clone()));
+            count(kills);
+            if stop {
+                run.hit.stop();
+            }
+            let exited = RunEnd::Exited {
+                code,
+                output: b"half".to_vec(),
+                errors: Vec::new(),
+            };
+            run.unheld = Some(run.ended(exited));
+            let said = run.poll();
+            (said, run.ending())
+        };
+        let failed = |text: &str| Some(Err(String::from(text)));
+        assert_eq!(
+            ended(137, 3, false),
+            (
+                failed("the run ran out of memory"),
+                Some(Ending::OutOfMemory)
+            )
+        );
+        assert_eq!(
+            ended(137, 2, false),
+            (failed("the run exited 137: "), Some(Ending::Exited(137)))
+        );
+        assert_eq!(
+            ended(1, 3, false),
+            (failed("the run exited 1: "), Some(Ending::Exited(1)))
+        );
+        assert_eq!(ended(0, 3, false), (Some(Ok(String::from("half"))), None));
+        assert_eq!(ended(137, 3, true).1, Some(Ending::OwnerStopped));
+        std::fs::remove_dir_all(parent).unwrap();
     }
 
     /// An agent that answered as its steps or its room ran out exits with

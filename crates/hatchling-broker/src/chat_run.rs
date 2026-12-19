@@ -106,6 +106,7 @@ pub fn chat_failed(ending: Option<hatchling_scheduler::Ending>, model: Option<&s
         Some(hatchling_scheduler::Ending::TimedOut) => String::from(
             "The agent took too long to answer, so Hatchling stopped it. A model that is still loading can do this: try again in a moment.",
         ),
+        Some(hatchling_scheduler::Ending::OutOfMemory) => String::from(OUT_OF_MEMORY),
         Some(hatchling_scheduler::Ending::Stopped(to)) => String::from(stopped_told(to)),
         Some(hatchling_scheduler::Ending::OwnerStopped) => String::from(YOU_STOPPED),
         Some(hatchling_scheduler::Ending::Paused) => String::from(YOU_PAUSED),
@@ -184,6 +185,10 @@ pub fn failed_with(
         _ => chat_failed(ending, model),
     }
 }
+
+/// What the person is told of a run the computer stopped for want of
+/// memory (#1335). What took it may be another run, or their own programs.
+const OUT_OF_MEMORY: &str = "There wasn't enough memory for this, so your computer stopped it. Try again when less is running, or ask for something smaller. `sudo hatchling-broker doctor` says how much memory Hatchling's work may use in all.";
 
 /// How a hosted model that costs nothing is named, at its end.
 const FREE_MODEL: &str = ":free";
@@ -4519,6 +4524,19 @@ mod tests {
         assert_eq!(
             chat_failed(Some(hatchling_scheduler::Ending::Paused), Some("m")),
             "You paused Hatchling, so it stopped this run."
+        );
+    }
+
+    /// A run the computer stopped for want of memory is told as that, and
+    /// what can be done: not as one that merely failed (#1335).
+    #[test]
+    fn a_run_stopped_for_want_of_memory_is_explained() {
+        use hatchling_scheduler::Ending;
+        let told = chat_failed(Some(Ending::OutOfMemory), Some("m"));
+        assert!(
+            told.starts_with("There wasn't enough memory for this")
+                && told.contains("when less is running"),
+            "{told}"
         );
     }
 

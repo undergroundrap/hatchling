@@ -199,6 +199,19 @@ fn a_hung_skill_is_killed_at_the_timeout() -> Result<(), String> {
     Ok(())
 }
 
+/// A skill that takes more memory than there is for it, in a small cgroup
+/// of its own: the kernel stops it, and the run says why (#1335). Run by
+/// `cgroups_are_removed_after_skill_success_timeout_and_output_overflow`,
+/// as it's only in that small cgroup that it can run out.
+#[test]
+fn a_skill_that_fills_its_memory_is_told_as_that() -> Result<(), String> {
+    if std::env::var_os("HATCHLING_CELL_CGROUP").is_none() || !guard_cell_available()? {
+        return Ok(());
+    }
+    assert_eq!(run_once("fill", "fill")?, Err(SkillRunError::OutOfMemory));
+    Ok(())
+}
+
 /// The code is re-verified on every run: bytes swapped under the pinned
 /// identity after load are refused before anything is spawned.
 #[test]
@@ -371,6 +384,7 @@ fn cgroups_are_removed_after_skill_success_timeout_and_output_overflow() -> Resu
             "a_skill_runs_in_its_cell_and_returns_its_output",
             "a_hung_skill_is_killed_at_the_timeout",
             "oversized_output_is_refused_not_truncated",
+            "a_skill_that_fills_its_memory_is_told_as_that",
         ],
     )
 }

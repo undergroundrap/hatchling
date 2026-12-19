@@ -304,6 +304,13 @@ pub(crate) fn outcome_of(end: RunEnd, budget: u32, words: &Words<'_>) -> (u32, C
                 &format!("the child's cell exited {code}"),
             ),
         ),
+        RunEnd::OutOfMemory => (
+            budget,
+            failed(
+                ChildFailure::CellFailed,
+                "the child ran out of memory and was stopped: give it something smaller, or run fewer at once",
+            ),
+        ),
         RunEnd::TimedOut => (
             budget,
             failed(ChildFailure::Timeout, "the child ran past its time bound"),
@@ -1215,6 +1222,18 @@ mod tests {
                 ChildOutcome::Failed {
                     failure: ChildFailure::CellFailed,
                     detail: String::from("the child's cell exited 3"),
+                }
+            )
+        );
+        assert_eq!(
+            failure(RunEnd::OutOfMemory),
+            (
+                6,
+                ChildOutcome::Failed {
+                    failure: ChildFailure::CellFailed,
+                    detail: String::from(
+                        "the child ran out of memory and was stopped: give it something smaller, or run fewer at once"
+                    ),
                 }
             )
         );
