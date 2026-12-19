@@ -38,7 +38,8 @@
 #   --model <name>          the model, on Ollama (default qwen3.5:9b)
 #   --model-endpoint <url>  a model server on this machine other than
 #                           Ollama's: it must already have the model
-#   --yes                   pull the model without asking
+#   --yes                   ask nothing: pull the model, and leave a WSL distro
+#                           as it is, open to Windows or not
 #   --version <tag>         another release than this script's
 #   --from-url <url>        where the release's files are, for a mirror
 #                           (https://, or file:// for a local copy)
@@ -249,6 +250,10 @@ fi
 # to go on (--unverified), saying so: whoever could replace the release's
 # files could replace this script too, so only checking this script first
 # protects a first install (docs/install.md, "Quick install") (#627).
+# Enabled once the rest is set up: an install that stopped for want of a key
+# isn't here yet.
+UPDATED=
+! systemctl is-enabled --quiet hatchling.service 2> /dev/null || UPDATED=1
 say "installing: sudo asks for your password"
 set -- --from "$DIR" --unverified
 if [ -n "$HOSTED" ]; then
@@ -288,5 +293,32 @@ case "${WSL_DISTRO_NAME:-}" in
     echo "(docs/install.md, \"Keep it running on Windows\"):"
     echo
     printf '%s\n' '  $p="$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Startup\Hatchling.lnk"; $s=(New-Object -ComObject WScript.Shell).CreateShortcut($p); $s.TargetPath="$env:WINDIR\System32\conhost.exe"; $s.Arguments="--headless wsl.exe -d '"$WSL_DISTRO_NAME"' --exec sleep infinity"; $s.Save(); Start-Process $p'
+
+    # Windows Setup cuts its own distro off from Windows. This one is the
+    # owner's, with other things in it, so it's asked, and never taken as yes.
+    # Not again at each update: doctor goes on saying it. Last, so stopping
+    # here leaves nothing unsaid.
+    seal=0
+    [ -n "$UPDATED" ] || ! command -v hatchling-broker > /dev/null \
+      || hatchling-broker windows-seal status > /dev/null 2>&1 || seal=$?
+    # 1 is open, by its settings. Anything else has nothing to change here.
+    [ "$seal" = 1 ] || exit 0
+    later() { echo "$1 To cut it off later: sudo hatchling-broker windows-seal on"; }
+    echo
+    echo "This distro isn't cut off from Windows: programs in it may read your Windows drives, or start Windows programs."
+    echo "Hatchling's agent can't, from inside its sandbox. Cutting the distro off is a second wall behind that one."
+    echo "It's for everything in this distro: you'd no longer see C: in it, or start Windows programs from it."
+    answer=
+    if [ -z "$YES" ] && (: < /dev/tty) 2> /dev/null; then
+      trap 'echo; later "Stopped."; exit 0' INT
+      printf 'Cut this distro off from Windows? [y/N] ' > /dev/tty
+      read -r answer < /dev/tty || answer=
+    fi
+    case "$answer" in
+      y|Y|yes|Yes)
+        sudo env WSL_DISTRO_NAME="$WSL_DISTRO_NAME" hatchling-broker windows-seal on \
+          || later "That didn't work, and Hatchling is installed all the same." ;;
+      *) later "It's left as it was." ;;
+    esac
     ;;
 esac

@@ -35,7 +35,11 @@ use crate::Config;
 use crate::environment as env;
 
 mod stores;
-mod wsl_seal;
+#[allow(
+    clippy::redundant_pub_crate,
+    reason = "read by `windows-seal` too; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) mod wsl_seal;
 
 /// How the cell probe's staging directory is named, before its random
 /// part.

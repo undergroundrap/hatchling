@@ -260,6 +260,7 @@ pub mod vault_keyring;
 pub mod vault_ops;
 pub mod version;
 pub mod web_ops;
+pub mod windows_seal;
 pub mod windows_setup;
 
 pub use config::{

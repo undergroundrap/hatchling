@@ -23,6 +23,33 @@ pub(super) fn check() -> Finding {
     wsl_seal_said(&WslSeal::here())
 }
 
+/// How a distro stands, for whoever would seal it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stands {
+    /// Cut off, or not WSL.
+    Sealed,
+    /// Its settings leave it open, and can be changed.
+    Open,
+    /// Not known to be cut off, and sealing it wouldn't settle that: its
+    /// settings are right already, or can't be followed.
+    Unsure,
+}
+
+/// How this distro stands, and what doctor says of it.
+pub(crate) fn status() -> (Stands, String) {
+    let seal = WslSeal::here();
+    let (what, fix) = match wsl_seal_said(&seal) {
+        Finding::Fine(said) | Finding::Unchecked(said) => return (Stands::Sealed, said),
+        Finding::Note { what, fix }
+        | Finding::Waits { what, fix }
+        | Finding::Problem { what, fix } => (what, fix),
+    };
+    (
+        seal.stands(),
+        crate::windows_setup::here(&format!("{what}\n{fix}")),
+    )
+}
+
 /// What doctor reads of a WSL distro's seal from Windows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct WslSeal {
@@ -30,10 +57,12 @@ struct WslSeal {
     wsl: bool,
     /// Where the Windows drives are mounted, if that could be read.
     drives: Option<BTreeSet<String>>,
-    /// Whether its settings have WSL mount the Windows drives.
-    automount: bool,
-    /// Whether its settings let it start Windows programs (WSL interop).
-    interop: bool,
+    /// Whether its settings have WSL mount the Windows drives, if that can be
+    /// told.
+    automount: Option<bool>,
+    /// Whether its settings let it start Windows programs (WSL interop), if
+    /// that can be told.
+    interop: Option<bool>,
     /// Whether its settings were changed since it started, if that's known:
     /// WSL reads them only as it starts.
     changed: Option<bool>,
@@ -49,18 +78,28 @@ impl WslSeal {
             own.extend(std::fs::read("/proc/1/mountinfo").unwrap_or_default());
             own
         });
+        let said = match std::fs::read(settings) {
+            Err(gone) if gone.kind() == std::io::ErrorKind::NotFound => Some(Vec::new()),
+            read => read.ok(),
+        };
         Self::of(
             super::under_wsl(),
             mounts.as_deref(),
-            &std::fs::read(settings).unwrap_or_default(),
+            said.as_deref(),
             changed_since(settings, Path::new("/run")),
         )
     }
 
-    /// The seal of a distro with these `mounts` and `settings`.
-    fn of(wsl: bool, mounts: Option<&[u8]>, settings: &[u8], changed: Option<bool>) -> Self {
+    /// The seal of a distro with these `mounts` and `settings`, each `None`
+    /// if it couldn't be read.
+    fn of(
+        wsl: bool,
+        mounts: Option<&[u8]>,
+        settings: Option<&[u8]>,
+        changed: Option<bool>,
+    ) -> Self {
         // WSL may stop at a byte that isn't text, and leave the rest on.
-        let settings = std::str::from_utf8(settings).unwrap_or_default();
+        let settings = settings.and_then(|bytes| std::str::from_utf8(bytes).ok());
         Self {
             wsl,
             drives: mounts.map(|mounts| {
@@ -69,9 +108,38 @@ impl WslSeal {
                     .filter_map(windows_drive)
                     .collect()
             }),
-            automount: turned_on(settings, "automount"),
-            interop: turned_on(settings, "interop"),
+            automount: settings.and_then(|said| turned_on(said, "automount", "enabled").ok()),
+            interop: settings.and_then(|said| turned_on(said, "interop", "enabled").ok()),
             changed,
+        }
+    }
+
+    /// What to do about a distro that isn't known to be cut off.
+    const fn what_to_do(&self) -> &'static str {
+        match (self.stands(), self.changed) {
+            (Stands::Open, _) => {
+                "Cut it off with `sudo hatchling-broker windows-seal on`, then restart the distro as that says. Windows Setup does this for its own distro"
+            }
+            _ if self.automount.is_none() || self.interop.is_none() => {
+                "`sudo hatchling-broker windows-seal on` cuts it off, or says what in /etc/wsl.conf is in the way"
+            }
+            (_, Some(true)) => {
+                "Its settings are right now, and count from its next start: run `wsl --terminate <distro>` in Windows"
+            }
+            (_, None) => {
+                "Its settings are right, and count from its next start: if you changed them since the last one, run `wsl --terminate <distro>` in Windows. `wsl --update` brings a kernel that can say"
+            }
+            (_, Some(false)) => {
+                "Its settings already keep WSL from mounting drives, so something else did: unmount it, and take it out of /etc/fstab if it's there"
+            }
+        }
+    }
+
+    /// How a distro that isn't known to be cut off stands.
+    const fn stands(&self) -> Stands {
+        match (self.automount, self.interop) {
+            (Some(true), Some(_)) | (Some(_), Some(true)) => Stands::Open,
+            _ => Stands::Unsure,
         }
     }
 }
@@ -98,7 +166,8 @@ fn changed_since(settings: &Path, run: &Path) -> Option<bool> {
             u64::try_from(found.ctime()).ok()?,
             u32::try_from(found.ctime_nsec()).ok()?,
         );
-        changed |= at > started;
+        // At the same moment may be just after it was read.
+        changed |= at >= started;
     }
     Some(changed)
 }
@@ -106,47 +175,84 @@ fn changed_since(settings: &Path, run: &Path) -> Option<bool> {
 /// What WSL takes for a space in its settings.
 const SPACES: [char; 2] = [' ', '\t'];
 
-/// Whether `wsl.conf` leaves `section` on, as WSL reads it: on unless it's
-/// plainly turned off, and the first that's said counts. A line WSL would
-/// pass over is never taken to turn it off.
-fn turned_on(settings: &str, section: &str) -> bool {
+/// Whether `wsl.conf` leaves `key` of `section` on, as WSL reads it: on, as
+/// all that's asked for here are, unless it's turned off, and the first that's said counts. Where what's written can't be
+/// followed as WSL would, that's neither on nor off.
+///
+/// # Errors
+///
+/// The number of the line that can't be followed.
+pub(crate) fn turned_on(settings: &str, section: &str, key: &str) -> Result<bool, usize> {
     let mut here = false;
-    for line in settings.lines() {
-        // WSL ends a line here too, and this doesn't.
-        if line.contains('\r') {
-            return true;
+    for (line, at) in settings.lines().zip(1..) {
+        // A comment ends with its line, whatever is in it.
+        let text = line.trim_start_matches(SPACES);
+        if text.is_empty() || text.starts_with('#') {
+            continue;
         }
-        let line = line.trim_matches(SPACES);
-        if let Some(header) = line.strip_prefix('[') {
-            let (name, rest) = header.split_once(']').unwrap_or_default();
-            here = name.eq_ignore_ascii_case(section) && ends_here(rest);
-        } else if let Some((key, value)) = line.split_once('=') {
-            let key = key.trim_end_matches(SPACES);
-            if here && key.eq_ignore_ascii_case("enabled") {
-                return !says_off(value);
-            }
+        // WSL ends a line at a `\r` of its own, and goes on with the next one
+        // after a `\`.
+        if line.contains('\r') || line.ends_with('\\') {
+            return Err(at);
         }
-        // It goes on in the next line, which is then no line of its own.
-        if line.ends_with('\\') {
-            return true;
+        if text.starts_with('[') {
+            // One that WSL refuses leaves it in no section that can be told.
+            here = opens(line).ok_or(at)?.eq_ignore_ascii_case(section);
+        } else if let Some(value) = value_of(line, key).filter(|_| here) {
+            return plainly(value).map(|(on, _)| on).ok_or(at);
         }
     }
-    true
+    Ok(true)
 }
 
-/// Whether a setting's `value` is off, plainly: alone, or in quotes.
-fn says_off(value: &str) -> bool {
+/// The section `line` opens, if it opens one as WSL takes it.
+pub(crate) fn opens(line: &str) -> Option<&str> {
+    let header = line.trim_start_matches(SPACES).strip_prefix('[')?;
+    let (name, rest) = header.split_once(']')?;
+    let named = name.starts_with(|first: char| first.is_ascii_alphabetic())
+        && name.bytes().all(|byte| byte.is_ascii_alphanumeric());
+    (named && ends_here(rest)).then_some(name)
+}
+
+/// What `line` sets `key` to, if it does.
+pub(crate) fn value_of<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    let (named, value) = line.split_once('=')?;
+    named
+        .trim_matches(SPACES)
+        .eq_ignore_ascii_case(key)
+        .then_some(value)
+}
+
+/// `line`, a setting, with it set to `on`, and all else in it as it was.
+/// `None` if it isn't set plainly.
+pub(crate) fn set_to(line: &str, on: bool) -> Option<String> {
+    let (key, value) = line.split_once('=')?;
+    let (_, rest) = plainly(value)?;
+    let word = value.trim_start_matches(SPACES);
+    let space = value.get(..value.len().checked_sub(word.len())?)?;
+    Some(format!("{key}={space}{on}{rest}"))
+}
+
+/// Whether a setting's `value` is on or off, said plainly: alone, or in
+/// quotes. With what's after it: spaces, a comment, the line's end.
+fn plainly(value: &str) -> Option<(bool, &str)> {
     let value = value.trim_start_matches(SPACES);
-    let (word, rest) = value.strip_prefix('"').map_or_else(
-        || value.split_at(value.find([' ', '\t', '#']).unwrap_or(value.len())),
-        |quoted| quoted.split_once('"').unwrap_or_default(),
-    );
-    (word == "0" || word.eq_ignore_ascii_case("false")) && ends_here(rest)
+    let (word, rest) = match value.strip_prefix('"') {
+        Some(quoted) => quoted.split_once('"')?,
+        None => value.split_at(
+            value
+                .find([' ', '\t', '#', '\r', '\n'])
+                .unwrap_or(value.len()),
+        ),
+    };
+    let is = |said: [&str; 2]| said.iter().any(|said| word.eq_ignore_ascii_case(said));
+    let on = is(["1", "true"]);
+    ((on || is(["0", "false"])) && ends_here(rest)).then_some((on, rest))
 }
 
 /// Whether `rest`, what's after a setting, is only spaces or a comment.
 fn ends_here(rest: &str) -> bool {
-    let rest = rest.trim_start_matches(SPACES);
+    let rest = rest.trim_start_matches([' ', '\t', '\r', '\n']);
     rest.is_empty() || rest.starts_with('#')
 }
 
@@ -215,22 +321,24 @@ fn wsl_seal_said(seal: &WslSeal) -> Finding {
             "it can read your Windows {drives} ({})",
             places.join(", ")
         ));
-    } else if seal.automount {
+    } else if seal.automount == Some(true) {
         open.push(String::from(
             "your Windows drives are mounted when it next starts",
         ));
     }
-    if seal.interop {
+    if seal.interop == Some(true) {
         open.push(String::from(
             "it can start Windows programs (WSL interop is on)",
         ));
     }
     let known = !open.is_empty();
-    if !seal.interop && seal.changed == Some(true) {
+    if seal.automount.is_none() || seal.interop.is_none() {
+        open.push(String::from("what /etc/wsl.conf sets couldn't be told"));
+    } else if seal.interop == Some(false) && seal.changed == Some(true) {
         open.push(String::from(
             "it may still start Windows programs, as /etc/wsl.conf was changed since this distro started",
         ));
-    } else if !seal.interop && seal.changed.is_none() {
+    } else if seal.interop == Some(false) && seal.changed.is_none() {
         open.push(String::from(
             "it may still start Windows programs, as this kernel can't say whether /etc/wsl.conf was changed since this distro started",
         ));
@@ -240,28 +348,13 @@ fn wsl_seal_said(seal: &WslSeal) -> Finding {
             "cut off from your Windows drives and Windows programs",
         ));
     }
-    let fix = if seal.automount || seal.interop {
-        "In /etc/wsl.conf set [automount] enabled=false and [interop] enabled=false, then run `wsl --terminate <distro>` in Windows. Windows Setup does this for its own distro"
-    } else {
-        match seal.changed {
-            Some(true) => {
-                "Its settings are right now, and count from its next start: run `wsl --terminate <distro>` in Windows"
-            }
-            None => {
-                "Its settings are right, and count from its next start: if you changed them since the last one, run `wsl --terminate <distro>` in Windows. `wsl --update` brings a kernel that can say"
-            }
-            Some(false) => {
-                "Its settings already keep WSL from mounting drives, so something else did: unmount it, and take it out of /etc/fstab if it's there"
-            }
-        }
-    };
     Finding::Note {
         what: format!(
             "this WSL distro {} cut off from Windows: {}. Anything that escapes a cell here could reach them",
             if known { "isn't" } else { "may not be" },
             open.join(", and ")
         ),
-        fix: String::from(fix),
+        fix: String::from(seal.what_to_do()),
     }
 }
 
@@ -278,7 +371,12 @@ mod tests {
     /// What doctor says of a WSL distro with these mounts and settings: its
     /// kind, its words, and what to do.
     fn said(mounts: &str, settings: &str, changed: Option<bool>) -> (&'static str, String, String) {
-        let seal = WslSeal::of(true, Some(mounts.as_bytes()), settings.as_bytes(), changed);
+        let seal = WslSeal::of(
+            true,
+            Some(mounts.as_bytes()),
+            Some(settings.as_bytes()),
+            changed,
+        );
         match wsl_seal_said(&seal) {
             Finding::Fine(words) => ("fine", words, String::new()),
             Finding::Unchecked(why) => ("unchecked", why, String::new()),
@@ -301,7 +399,7 @@ mod tests {
         let (kind, words, fix) = said(DRIVERS, &programs, before);
         assert_eq!(kind, "note");
         assert!(words.contains("Windows: it can start Windows programs (WSL interop is on). "));
-        assert!(fix.starts_with("In /etc/wsl.conf set"), "{fix}");
+        assert!(fix.starts_with("Cut it off with"), "{fix}");
         // Unmounted by hand, and back at the next start.
         let closed = SEALED.replace("[automount]\nenabled=false", "");
         let (kind, words, _) = said(DRIVERS, &closed, before);
@@ -311,7 +409,7 @@ mod tests {
         let (_, words, _) = said(&both, "", before);
         assert!(words.contains("drives (/mnt/c, /work), and it can start Windows programs"));
         assert_eq!(
-            wsl_seal_said(&WslSeal::of(false, Some(C.as_bytes()), b"", before)),
+            wsl_seal_said(&WslSeal::of(false, Some(C.as_bytes()), Some(b""), before)),
             Finding::Unchecked(String::from("not WSL"))
         );
     }
@@ -320,7 +418,7 @@ mod tests {
     /// text hides no drive.
     #[test]
     fn what_cant_be_told_is_not_cut_off() {
-        let unread = WslSeal::of(true, None, SEALED.as_bytes(), Some(false));
+        let unread = WslSeal::of(true, None, Some(SEALED.as_bytes()), Some(false));
         assert!(matches!(wsl_seal_said(&unread), Finding::Note { .. }));
         let (kind, words, fix) = said(DRIVERS, SEALED, None);
         assert_eq!(kind, "note");
@@ -332,14 +430,25 @@ mod tests {
         assert!(fix.contains("if you changed them since"), "{fix}");
         // WSL may stop reading at a name that isn't text, and leave it on.
         let named = [b"[user]\ndefault=ren\xe9\n".as_slice(), SEALED.as_bytes()].concat();
-        let seal = WslSeal::of(true, Some(b""), &named, Some(false));
-        assert!(seal.automount && seal.interop);
+        for settings in [Some(named.as_slice()), None] {
+            let seal = WslSeal::of(true, Some(b""), settings, Some(false));
+            assert_eq!((seal.automount, seal.interop), (None, None));
+            assert_eq!(seal.stands(), Stands::Unsure);
+        }
+        let (kind, words, fix) = said(DRIVERS, "[boot]\ncommand=a \\\nb\n", Some(false));
+        assert_eq!(kind, "note");
+        assert!(words.contains("may not be cut off from Windows: what /etc/wsl.conf sets"));
+        assert!(!words.contains("it can"), "{words}");
+        assert!(
+            fix.contains("or says what in /etc/wsl.conf is in the way"),
+            "{fix}"
+        );
         let odd = [
             b"7 1 0:9 / /mnt/\xff rw - tmpfs x rw\n".as_slice(),
             C.as_bytes(),
         ]
         .concat();
-        let seal = WslSeal::of(true, Some(&odd), SEALED.as_bytes(), Some(false));
+        let seal = WslSeal::of(true, Some(&odd), Some(SEALED.as_bytes()), Some(false));
         assert!(matches!(wsl_seal_said(&seal), Finding::Note { .. }));
     }
 
@@ -354,8 +463,23 @@ mod tests {
         for section in ["automount", "interop"] {
             let half = SEALED.replace(&format!("[{section}]\nenabled=false"), "");
             let (_, _, fix) = said(C, &half, Some(true));
-            assert!(fix.starts_with("In /etc/wsl.conf set"), "{fix}");
+            assert!(fix.starts_with("Cut it off with"), "{fix}");
         }
+    }
+
+    /// Only a distro whose settings are to be changed is called open: the
+    /// installer asks about that one alone.
+    #[test]
+    fn only_settings_that_leave_it_open_are_called_open() {
+        let of = |settings: &str| {
+            let seal = WslSeal::of(true, Some(b""), Some(settings.as_bytes()), None);
+            seal.stands()
+        };
+        assert_eq!(of(""), Stands::Open);
+        assert_eq!(of("[interop]\nenabled=false"), Stands::Open);
+        assert_eq!(of("[automount]\nenabled=false"), Stands::Open);
+        assert_eq!(of(SEALED), Stands::Unsure);
+        assert_eq!(of("[boot]\ncommand=a \\\nb"), Stands::Unsure);
     }
 
     /// A change is told by when the file was changed, and by when a link to
@@ -381,6 +505,7 @@ mod tests {
                 ("none", false),
                 ("after", true),
                 ("new-link", true),
+                ("run", true),
             ] {
                 let said = changed_since(&at(name), &at("run"));
                 assert_eq!(said, Some(changed), "{name}");
@@ -394,34 +519,45 @@ mod tests {
     /// turns nothing off.
     #[test]
     fn the_settings_are_read_as_wsl_does() {
-        for (settings, on) in [
-            (SEALED, false),
+        let (off, on, untold) = (Ok(false), Ok(true), Err);
+        for (settings, said) in [
+            (SEALED, off),
+            (" [Interop]\t# off\r\n\tEnabled = \"FALSE\" # off\r\n", off),
+            ("[interop]\nenabled=0", off),
+            ("[interop]\nenabled=false#off", off),
+            ("# C:\\\n[interop]\n # a\rb\nenabled=false", off),
+            ("", on),
+            ("enabled=false", on),
+            ("[interop]\n#enabled=false", on),
+            ("[interop]\nappendWindowsPath=false", on),
+            ("[interop]\nenabled=true\nenabled=false", on),
+            ("[interop]\nenabled=\"1\"", on),
+            ("[automount]\nenabled=false\n[interop]", on),
+            ("[interop]\nenabled=no", untold(2)),
+            ("[ interop ]\nenabled=false", untold(1)),
+            ("[interop ]\nenabled=false", untold(1)),
+            ("[interop] off\nenabled=false", untold(1)),
+            ("[interop\nenabled=false", untold(1)),
+            ("[]\n[interop]\nenabled=false", untold(1)),
+            // WSL takes this first `enabled` for interop's: the name is as long.
             (
-                " [Interop]\t# off\r\n\tEnabled = \"FALSE\" # off\r\n",
-                false,
+                "[network]\nhostname=x\n[interop ]\nenabled=true\n[interop]\nenabled=false",
+                untold(3),
             ),
-            ("[interop]\nenabled=0", false),
-            ("[interop]\nenabled=false#off", false),
-            ("", true),
-            ("enabled=false", true),
-            ("[interop]\nenabled=no", true),
-            ("[interop]\n#enabled=false", true),
-            ("[interop]\nappendWindowsPath=false", true),
-            ("[interop]\nenabled=true\nenabled=false", true),
-            ("[automount]\nenabled=false\n[interop]", true),
-            ("[ interop ]\nenabled=false", true),
-            ("[interop ]\nenabled=false", true),
-            ("[interop] off\nenabled=false", true),
-            ("[interop\nenabled=false", true),
-            ("[interop]\nenabled=\"false", true),
-            ("[interop]\nenabled=false\"", true),
-            ("[interop]\nenabled=\" false \"", true),
-            ("[interop]\nenabled=false off", true),
-            ("[interop]\nenabled=\u{a0}false", true),
-            ("[interop]\nx=1\r[boot]\nenabled=false", true),
-            ("[boot]\ncommand=a \\\n[interop]\nenabled=false", true),
+            // It passes over the first, and the second counts.
+            ("[interop]\nenabled=\"false\nenabled=false", untold(2)),
+            ("[interop]\nenabled=false\"", untold(2)),
+            ("[interop]\nenabled=\" false \"", untold(2)),
+            ("[interop]\nenabled=false off", untold(2)),
+            ("[interop]\nenabled=\u{a0}false", untold(2)),
+            ("[interop]\nx=1\r[boot]\nenabled=false", untold(2)),
+            ("[boot]\ncommand=a \\\n[interop]\nenabled=false", untold(2)),
         ] {
-            assert_eq!(turned_on(settings, "interop"), on, "{settings}");
+            assert_eq!(
+                turned_on(settings, "interop", "enabled"),
+                said,
+                "{settings}"
+            );
         }
     }
 
