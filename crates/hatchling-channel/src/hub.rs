@@ -165,6 +165,9 @@ struct Shared {
     /// Held from judging a reply to showing it: one delivery at a time.
     /// Taken before `state`, never while it's held.
     delivering: Mutex<()>,
+    /// The numbers of the held messages a client was sent
+    /// ([`LocalHub::reached`]).
+    reached: Mutex<Vec<u64>>,
 }
 
 /// The shared queue and reply sink behind the local channel.
@@ -196,6 +199,7 @@ impl LocalHub {
             state: Mutex::default(),
             gate,
             delivering: Mutex::default(),
+            reached: Mutex::default(),
         }))
     }
 
@@ -255,6 +259,27 @@ impl LocalHub {
     #[must_use]
     pub fn take_arrivals(&self) -> usize {
         std::mem::take(&mut self.state().arrivals)
+    }
+
+    /// The held messages a client was sent. Its own lock: a sink tells of
+    /// one while it runs, under the state's.
+    fn sent(&self) -> MutexGuard<'_, Vec<u64>> {
+        self.0
+            .reached
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A client was sent the message its deliverer holds as `number`. A
+    /// sink may call it as it runs.
+    pub fn reached(&self, number: u64) {
+        self.sent().push(number);
+    }
+
+    /// The numbers of the messages a client was sent since the last call.
+    #[must_use]
+    pub fn take_reached(&self) -> Vec<u64> {
+        std::mem::take(&mut *self.sent())
     }
 
     /// Takes the oldest queued message, if any, for good: a session's
@@ -580,6 +605,26 @@ impl LocalHub {
         origin: crate::gate::Origin,
         keep: &mut dyn FnMut(),
     ) -> Result<(), Error> {
+        self.deliver_held(msg, scope, origin, keep, &mut |_| None)
+    }
+
+    /// As [`Self::deliver_kept`], and what the client is to be shown, the
+    /// gate's notice included, is first given to `hold`. The number it's
+    /// held under, if it is, goes to the client with it: the deliverer may
+    /// let it go once a client was sent it ([`Self::reached`]). A delivery
+    /// that fails may have been held.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::deliver_kept`].
+    pub fn deliver_held(
+        &self,
+        msg: &Message,
+        scope: &str,
+        origin: crate::gate::Origin,
+        keep: &mut dyn FnMut(),
+        hold: &mut dyn FnMut(&Cleared) -> Option<u64>,
+    ) -> Result<(), Error> {
         let _one = self
             .0
             .delivering
@@ -590,6 +635,8 @@ impl LocalHub {
         if as_written(&cleared).is_ok() {
             keep();
         }
+        let number = hold(&cleared);
+        let cleared = cleared.held_as(number);
         // The sink runs under the lock: no detach can land as it does.
         let mut state = self.state();
         let delivered = state.client()?(&cleared);
@@ -1035,6 +1082,49 @@ mod tests {
         assert_eq!(keep(&gated, "the forbidden-words"), (false, 0));
         assert_eq!(seen.lock().unwrap().len(), 1, "the notice in its place");
         assert_eq!(keep(&gated, "hello"), (true, 1));
+    }
+
+    /// What the client is to be shown is given to be held first, the
+    /// gate's notice in place of what it took out, and its number goes to
+    /// the client with it. A sink can tell of it as it runs, and each is
+    /// told of once (#1354).
+    #[test]
+    fn a_held_reply_carries_its_number_and_is_told_of_once() {
+        let hub = LocalHub::new(OutputGate::new(
+            Arc::new(Flags(Mutex::new(0))),
+            Arc::new(crate::NoAudit),
+            Arc::new(crate::NoOverrides),
+            crate::gate::DEFAULT_CLASSIFIER_TIMEOUT,
+        ));
+        let numbers = Arc::new(Mutex::new(Vec::new()));
+        let (shown, own) = (Arc::clone(&numbers), hub.clone());
+        hub.set_fallback(Box::new(move |m: &Cleared| {
+            shown.lock().unwrap().push(m.held());
+            if let Some(number) = m.held() {
+                own.reached(number);
+            }
+            Ok(())
+        }));
+        let mut given = Vec::new();
+        for (text, number) in [
+            ("hello", Some(7)),
+            ("the forbidden-words", Some(9)),
+            ("not held", None),
+        ] {
+            let origin = crate::gate::Origin::default();
+            let _ = hub.deliver_held(&msg(text), "s", origin, &mut || {}, &mut |cleared| {
+                given.push(cleared.message().text.clone());
+                number
+            });
+        }
+        assert_eq!(*numbers.lock().unwrap(), [Some(7), Some(9), None]);
+        assert_eq!(hub.take_reached(), [7, 9]);
+        assert_eq!(hub.take_reached(), [0_u64; 0]);
+        assert!(
+            matches!(&given[..], [one, notice, last]
+                if one == "hello" && notice.starts_with("[A safety filter") && last == "not held"),
+            "{given:?}"
+        );
     }
 
     /// One delivery at a time, from judging to showing: another that comes
