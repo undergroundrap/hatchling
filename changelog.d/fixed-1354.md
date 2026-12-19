@@ -1,0 +1,1 @@
+- A schedule's answer, or Hatchling's word on a schedule, that came while no app was open is still there after Hatchling restarts. Before, it was only in memory until an app connected, so a restart lost it (#1354).
