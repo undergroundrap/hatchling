@@ -15,6 +15,10 @@
 //! once a day. So is its end, as the last word in the chat would otherwise
 //! be that nothing runs.
 //!
+//! A fire that an earlier broker left in flight, and that can't be saved as
+//! held, keeps only its own schedule from firing (#1293). That's told of
+//! the same way, in its own words.
+//!
 //! What waits is counted beside the owner's settings, where doctor, which
 //! can't open the sealed store, reads it.
 
@@ -51,7 +55,7 @@ const STUCK_AGAIN_SECS: i64 = 24 * 60 * 60;
 /// What they're told then.
 const STUCK: &str = "Nothing you scheduled is running: Hatchling can't read its schedules, or can't save to them. A full disk is the usual reason. `hatchling-broker doctor`, run as root, says what to do.";
 
-/// What they're told once it's over.
+/// What they're told once nothing keeps every schedule from firing.
 const RUNS_AGAIN: &str = "What you scheduled can run again.";
 
 /// How much waits for the owner, as it's kept.
@@ -62,6 +66,35 @@ pub(crate) struct Count {
     pub(crate) held: usize,
     /// Whether the schedules can't be read or written: then none fires.
     pub(crate) stuck: bool,
+    /// The schedules that don't fire because their last one, cut off by a
+    /// restart, can't be saved as held.
+    #[serde(default)]
+    pub(crate) left: usize,
+}
+
+/// Something wrong that may pass by itself: told of once a few looks in a
+/// row found it, and again each day while it lasts.
+#[derive(Debug, Default)]
+struct Trouble {
+    /// How many looks in a row found it.
+    looks: u8,
+    /// When the owner was last told.
+    last: Option<i64>,
+}
+
+impl Trouble {
+    /// A look at `now` found it: tells the owner `text` when it's time to.
+    /// Whether it did.
+    fn found(&mut self, config: &Config, text: &str, now: i64) -> bool {
+        self.looks = self.looks.saturating_add(1);
+        let told = self.looks >= STUCK_LOOKS
+            && is_time(self.last, now, STUCK_AGAIN_SECS)
+            && tell(config, text);
+        if told {
+            self.last = Some(now);
+        }
+        told
+    }
 }
 
 /// What the owner was told of scheduled work, by this broker.
@@ -71,26 +104,27 @@ pub(crate) struct HeldNotice {
     last: Option<i64>,
     /// The schedules held when they were last told, and since.
     seen: BTreeSet<String>,
-    /// How many looks in a row found that none can fire.
-    stuck_looks: u8,
-    /// When they were last told of that.
-    stuck_last: Option<i64>,
-    /// Whether they were told of it, and not yet of its end.
+    /// That none can fire.
+    stuck: Trouble,
+    /// Whether they were told of that, and not yet of its end.
     alarmed: bool,
+    /// That some can't, as they couldn't be held.
+    left: Trouble,
     /// The count last kept.
     kept: Option<Count>,
 }
 
 impl HeldNotice {
     /// Looks at the owner's schedules at `now`: tells them of what waits
-    /// when it's time to, and keeps how much does. `able` is whether the
-    /// dispatcher could start a fire: not while what an earlier broker left
-    /// in flight isn't held, or a claim isn't saved.
+    /// when it's time to, and keeps how much does. `left` is the schedules
+    /// whose fire an earlier broker left in flight, and that aren't held
+    /// yet: `None` while the dispatcher can't start any fire, as that isn't
+    /// known, or a claim isn't saved.
     pub(crate) fn look(
         &mut self,
         config: &Config,
         key: &dyn OpensStores,
-        able: bool,
+        left: Option<&[String]>,
         now: Timestamp,
     ) {
         if !config.scheduler.enabled() {
@@ -106,36 +140,30 @@ impl HeldNotice {
         };
         let count = Count {
             held: waiting.held.len(),
-            stuck: !able || !read || waiting.damaged > 0,
+            stuck: left.is_none() || !read || waiting.damaged > 0,
+            left: left.map_or(0, <[String]>::len),
         };
         self.keep(&config.scheduler.owner_dir(), count);
         let now = now.as_second();
         if count.stuck {
-            self.tell_stuck(config, now);
-        } else {
-            self.tell_held(config, waiting, now);
+            self.alarmed |= self.stuck.found(config, STUCK, now);
+            return;
         }
-    }
-
-    /// Tells the owner that no schedule can fire, when it's time to.
-    fn tell_stuck(&mut self, config: &Config, now: i64) {
-        self.stuck_looks = self.stuck_looks.saturating_add(1);
-        if self.stuck_looks >= STUCK_LOOKS
-            && is_time(self.stuck_last, now, STUCK_AGAIN_SECS)
-            && tell(config, STUCK)
-        {
-            self.stuck_last = Some(now);
-            self.alarmed = true;
-        }
-    }
-
-    /// Tells the owner of what's held in `waiting`, when it's time to, and
-    /// that schedules can fire again if they were told none could.
-    fn tell_held(&mut self, config: &Config, waiting: Waiting, now: i64) {
-        self.stuck_looks = 0;
+        self.stuck.looks = 0;
         if self.alarmed && tell(config, RUNS_AGAIN) {
             self.alarmed = false;
         }
+        // Its end needs no word: each is held by then, and that's told of.
+        if let Some(text) = left_words(count.left) {
+            let _ = self.left.found(config, &text, now);
+        } else {
+            self.left.looks = 0;
+        }
+        self.tell_held(config, waiting, now);
+    }
+
+    /// Tells the owner of what's held in `waiting`, when it's time to.
+    fn tell_held(&mut self, config: &Config, waiting: Waiting, now: i64) {
         let more = self.unseen(&waiting);
         let told = words(waiting.held.len()).is_none_or(|text| {
             let time = more || is_time(self.last, now, AGAIN_SECS);
@@ -189,6 +217,23 @@ fn words(held: usize) -> Option<String> {
     };
     Some(format!(
         "{which} Open the Schedule tab: Needs you says why, and you can run it again or mark it resolved."
+    ))
+}
+
+/// What the owner is told of `left` schedules whose last fire can't be saved
+/// as held; nothing of none.
+fn left_words(left: usize) -> Option<String> {
+    let which = match left {
+        0 => return None,
+        1 => String::from(
+            "One thing you scheduled can't run yet: Hatchling was restarted during its last run, and can't save that.",
+        ),
+        left => format!(
+            "{left} things you scheduled can't run yet: Hatchling was restarted during their last runs, and can't save that."
+        ),
+    };
+    Some(format!(
+        "{which} It tries again every minute. If this goes on, `hatchling-broker doctor`, run as root, says what to do."
     ))
 }
 

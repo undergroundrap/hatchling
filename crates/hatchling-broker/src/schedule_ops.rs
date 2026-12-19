@@ -51,9 +51,9 @@ use hatchling_core::{
     ScheduleSummary, SecretName,
 };
 use hatchling_scheduler::{
-    Claim, Creator, Delivery, Dispatcher, Ending, FailureNotice, FollowupParent, Hook, Launcher,
-    Occurrence, OccurrenceState, Parked, Schedule, Services, Sources, Store, TickReport, Timestamp,
-    Timing, validate, validate_followup, validate_hook,
+    Claim, Creator, Delivery, Dispatcher, Ending, FailureNotice, FollowupParent, Hook, InFlight,
+    Launcher, Occurrence, OccurrenceState, Parked, Schedule, Services, Sources, Store, TickReport,
+    Timestamp, Timing, validate, validate_followup, validate_hook,
 };
 use hatchling_vault::{OpensStores, SealedVault, Secret};
 
@@ -921,13 +921,19 @@ impl Store for SealedScheduleStore<'_> {
         Ok(true)
     }
 
-    fn hold_in_flight(&self) -> Result<Vec<String>, Error> {
+    fn hold_in_flight(&self, of: Option<&[String]>) -> Result<InFlight, Error> {
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
         let vault = self.vault()?;
         let index: Vec<String> = read_json(&vault, INDEX)?.unwrap_or_default();
-        let mut held = Vec::new();
+        let mut done = InFlight::default();
+        let mut unsaved = false;
         for id in &index {
+            if of.is_some_and(|of| !of.contains(id)) {
+                continue;
+            }
             let Some(mut stored) = whole(&vault, id)? else {
+                // It may be put right while this broker runs.
+                done.left.push(id.clone());
                 continue;
             };
             let Some(fire) = stored.ledger.occurrence.as_mut() else {
@@ -942,10 +948,22 @@ impl Store for SealedScheduleStore<'_> {
             };
             fire.state = OccurrenceState::Unknown { started };
             stored.ledger.revision = stored.ledger.revision.saturating_add(1);
-            write_json(&vault, &entry_name(id), &stored)?;
-            held.push(id.clone());
+            // One that can't be saved keeps only its own schedule from
+            // firing (#1293).
+            match write_json(&vault, &entry_name(id), &stored) {
+                Ok(()) => done.held.push(id.clone()),
+                Err(error) => {
+                    tracing::error!(schedule = %id, %error, "a fire left in flight couldn't be held: its schedule waits, and it's tried again");
+                    done.left.push(id.clone());
+                    unsaved = true;
+                }
+            }
         }
-        Ok(held)
+        // Whether nothing can be saved, as on a full disk, or only those.
+        if unsaved {
+            write_json(&vault, INDEX, &index)?;
+        }
+        Ok(done)
     }
 
     fn hold_hook(&self, id: &str) -> Result<bool, Error> {
@@ -3065,7 +3083,7 @@ mod tests {
 
         assert!(store.load().is_err());
         let logged = crate::test_log::captured(|| {
-            assert_eq!(store.hold_in_flight().unwrap(), ["sch-a", "sch-b"]);
+            assert_eq!(store.hold_in_flight(None).unwrap().held, ["sch-a", "sch-b"]);
         });
         for id in spoiled {
             assert!(logged.contains(id), "{id} isn't said: {logged}");
@@ -3107,7 +3125,7 @@ mod tests {
         let (config, _dir, master) = claimed_then_died("between-ticks");
         let store = SealedScheduleStore::new(&config.scheduler.root, &master);
         for id in ["sch-a", "sch-b"] {
-            store.hold_in_flight().unwrap();
+            let _ = store.hold_in_flight(None).unwrap();
             assert!(store.mark_resolved(id).unwrap());
         }
         assert!(store.remove("sch-b").unwrap());
@@ -3130,7 +3148,10 @@ mod tests {
             kept.iter().map(|one| one.text.as_str()).collect::<Vec<_>>(),
             ["stretch"]
         );
-        assert_eq!(store.hold_in_flight().unwrap(), Vec::<String>::new());
+        assert_eq!(
+            store.hold_in_flight(None).unwrap().held,
+            Vec::<String>::new()
+        );
     }
 
     /// Paused (WO-070), the broker's own tick, against its sealed store,
@@ -3320,7 +3341,7 @@ mod tests {
             hatchling_vault::Store::SCHEDULES,
         )
         .unwrap();
-        assert_eq!(store.hold_in_flight().unwrap(), ["sch-a", "sch-b"]);
+        assert_eq!(store.hold_in_flight(None).unwrap().held, ["sch-a", "sch-b"]);
         assert_eq!(
             SealedScheduleStore::held_fire(&vault, "sch-a").unwrap(),
             Some(1_790_002_800)
@@ -3439,7 +3460,7 @@ mod tests {
     fn the_owner_resolves_retries_and_dismisses() {
         let (config, _dir, master) = claimed_then_died("owner-ops");
         let store = SealedScheduleStore::new(&config.scheduler.root, &master);
-        assert_eq!(store.hold_in_flight().unwrap(), ["sch-a", "sch-b"]);
+        assert_eq!(store.hold_in_flight(None).unwrap().held, ["sch-a", "sch-b"]);
         let vault = SealedVault::open_in(
             &config.scheduler.root,
             &master,

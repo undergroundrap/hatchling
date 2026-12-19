@@ -920,6 +920,43 @@ pub(crate) mod tests {
         Some(code)
     }
 
+    /// A disk is read-only once it's mounted so, and not before.
+    #[test]
+    fn a_disk_mounted_read_only_is_seen_to_be() {
+        let dir = std::env::temp_dir().join(format!("hatchling-mount-ro-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let at = std::ffi::CString::new(dir.as_os_str().as_encoded_bytes()).unwrap();
+        let mount = |flags| {
+            // SAFETY: a tmpfs of our own, in our own mount namespace, from
+            // strings that outlive the call.
+            let done = unsafe {
+                libc::mount(
+                    c"tmpfs".as_ptr(),
+                    at.as_ptr(),
+                    c"tmpfs".as_ptr(),
+                    flags,
+                    std::ptr::null(),
+                )
+            };
+            done == 0
+        };
+        let code = in_namespaces(|| {
+            if !mount(0) {
+                return 99;
+            }
+            if crate::is_read_only(&dir) {
+                return 1;
+            }
+            if !mount(libc::MS_REMOUNT | libc::MS_RDONLY) {
+                return 99;
+            }
+            if crate::is_read_only(&dir) { 0 } else { 2 }
+        });
+        std::fs::remove_dir(&dir).unwrap();
+        assert!(matches!(code, None | Some(0)), "{code:?}");
+    }
+
     /// A device bind whose source is no character device by the time it's
     /// mounted is refused at the mount: the plan saw `/dev/null`, then a
     /// regular file was bound over it (#680).

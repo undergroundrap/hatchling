@@ -14,10 +14,10 @@ use std::rc::Rc;
 
 use hatchling_core::{HookSource, ScheduleGrant, ScheduleSpec};
 use hatchling_scheduler::{
-    Claim, Delivery, Dispatcher, Ending, FollowupParent, Hook, Launcher, MAX_FOLLOWUP_DEPTH,
-    MISSED_GRACE_SECS, Occurrence, OccurrenceState, Parked, Pause, Run, RunRequest, Schedule,
-    SentTo, Services, Store, TickReport, Timestamp, validate, validate_followup,
-    validate_space_task,
+    Claim, Delivery, Dispatcher, Ending, FollowupParent, Hook, InFlight, Launcher,
+    MAX_FOLLOWUP_DEPTH, MISSED_GRACE_SECS, Occurrence, OccurrenceState, Parked, Pause, Run,
+    RunRequest, Schedule, SentTo, Services, Store, TickReport, Timestamp, validate,
+    validate_followup, validate_space_task,
 };
 
 /// An in-memory store.
@@ -79,6 +79,9 @@ impl Store for MemStore {
     type Error = String;
 
     fn load(&self) -> Result<Vec<Schedule>, String> {
+        if self.fails("load") {
+            return Err(String::from("a record can't be read"));
+        }
         Ok(self.schedules.borrow().values().cloned().collect())
     }
 
@@ -180,7 +183,7 @@ impl Store for MemStore {
         Ok(true)
     }
 
-    fn hold_in_flight(&self) -> Result<Vec<String>, String> {
+    fn hold_in_flight(&self, _of: Option<&[String]>) -> Result<InFlight, String> {
         let mut held = Vec::new();
         for stored in self.schedules.borrow_mut().values_mut() {
             if let Some(fire) = stored.ledger.occurrence.as_mut() {
@@ -196,7 +199,10 @@ impl Store for MemStore {
                 held.push(stored.id.clone());
             }
         }
-        Ok(held)
+        Ok(InFlight {
+            held,
+            left: Vec::new(),
+        })
     }
 
     fn hold_hook(&self, id: &str) -> Result<bool, String> {
@@ -367,6 +373,8 @@ struct World {
     authenticated: BTreeSet<String>,
     dispatcher: Dispatcher<FakeRun>,
     paused: Pause,
+    /// How many times the owner has paused.
+    pauses: u64,
 }
 
 impl World {
@@ -379,6 +387,7 @@ impl World {
             authenticated: BTreeSet::from([String::from("local")]),
             dispatcher: Dispatcher::default(),
             paused: Pause::Off,
+            pauses: 0,
         }
     }
 
@@ -392,10 +401,6 @@ impl World {
     }
 
     /// A tick the store may fail.
-    fn try_tick(&mut self, now: &str) -> Result<TickReport, String> {
-        self.try_tick_with(now, &[])
-    }
-
     fn try_tick_with(&mut self, now: &str, events: &[HookSource]) -> Result<TickReport, String> {
         let services = Services {
             store: &self.store,
@@ -405,7 +410,7 @@ impl World {
             events,
             authenticated: &self.authenticated,
             paused: self.paused,
-            pauses: 0,
+            pauses: self.pauses,
         };
         self.dispatcher.tick(ts(now), &services)
     }
@@ -423,7 +428,7 @@ impl World {
             events: &[],
             authenticated: &self.authenticated,
             paused: self.paused,
-            pauses: 0,
+            pauses: self.pauses,
         };
         self.dispatcher.gather(ts(now), &services).unwrap()
     }
@@ -544,7 +549,7 @@ fn the_dispatcher_debugs_its_run_count() {
     let mut world = World::new();
     assert_eq!(
         format!("{:?}", world.dispatcher),
-        "Dispatcher { active: 0, uncertain: 0, finished: 0 }"
+        "Dispatcher { active: 0, uncertain: 0, events: 0, pauses: 0 }"
     );
     schedule(
         &world.store,
@@ -555,7 +560,7 @@ fn the_dispatcher_debugs_its_run_count() {
     world.tick("2026-09-21T13:00:00Z");
     assert_eq!(
         format!("{:?}", world.dispatcher),
-        "Dispatcher { active: 1, uncertain: 0, finished: 0 }"
+        "Dispatcher { active: 1, uncertain: 0, events: 0, pauses: 0 }"
     );
 }
 
@@ -1364,9 +1369,9 @@ fn a_fire_left_in_flight_holds_its_schedule_as_unknown() {
     world.tick("2026-09-21T13:00:00Z");
     // The broker dies with the run out; the next one holds the fire.
     world.dispatcher = Dispatcher::default();
-    assert_eq!(world.store.hold_in_flight().unwrap(), ["s"]);
+    assert_eq!(world.store.hold_in_flight(None).unwrap().held, ["s"]);
     assert_eq!(
-        world.store.hold_in_flight().unwrap(),
+        world.store.hold_in_flight(None).unwrap().held,
         Vec::<String>::new(),
         "held once"
     );
@@ -1748,7 +1753,10 @@ fn a_run_that_ended_before_a_restart_holds_nothing() {
     world.launcher.run(2).finish(Ok("stretch again"));
     assert_eq!(world.gather("2026-09-21T14:00:10Z").delivered, ["s"]);
     world.dispatcher = Dispatcher::default();
-    assert_eq!(world.store.hold_in_flight().unwrap(), Vec::<String>::new());
+    assert_eq!(
+        world.store.hold_in_flight(None).unwrap().held,
+        Vec::<String>::new()
+    );
     assert_eq!(
         world.tick("2026-09-21T15:00:00Z").launched,
         [(String::from("s"), false)]
@@ -1801,9 +1809,77 @@ fn a_run_that_finishes_again_is_owed_its_hook_once() {
     *world.store.fail_next.borrow_mut() = Some("hooks");
     world.gather("2026-09-21T13:00:10Z");
     *world.store.fail_next.borrow_mut() = Some("hooks");
-    assert!(world.try_tick("2026-09-21T14:00:00Z").is_err());
+    let report = world.tick("2026-09-21T14:00:00Z");
+    assert_eq!(report.launched, [(String::from("s"), false)], "told of");
     world.launcher.run(1).finish(Ok("two"));
     let report = world.gather("2026-09-21T14:00:10Z");
     assert_eq!(report.launched, [(String::from("hk-on-s"), false)]);
     assert!(report.skipped.is_empty(), "{report:?}");
+}
+
+/// A message that comes in as the store fails starts its hook on a later
+/// tick, once, however many came (#1293): the caller tells of each once.
+#[test]
+fn a_message_that_comes_as_the_store_fails_starts_its_hook_later() {
+    for role in ["load", "hooks"] {
+        let mut world = World::new();
+        world.hook("hk-in", message("local"), vec![send("local")]);
+        for minute in ["00", "01"] {
+            *world.store.fail_next.borrow_mut() = Some(role);
+            let at = format!("2026-09-21T13:{minute}:00Z");
+            let report = world.try_tick_with(&at, &[message("local")]);
+            assert_eq!(report.is_err(), role == "load", "{role}");
+            assert!(report.is_ok_and(|report| report.launched.is_empty()) || role == "load");
+        }
+        let report = world.tick("2026-09-21T13:02:00Z");
+        assert_eq!(report.launched, [(String::from("hk-in"), false)], "{role}");
+        let report = world.tick("2026-09-21T13:03:00Z");
+        assert!(
+            report.launched.is_empty() && report.skipped.is_empty(),
+            "{role}: {report:?}"
+        );
+    }
+}
+
+/// A message whose hook is still owed as a pause begins starts none, then
+/// or after it; nor does one that came during it. A pause over before the
+/// next tick is one all the same.
+#[test]
+fn a_message_before_or_in_a_pause_starts_no_hook_after_it() {
+    for seen in [Some(Pause::On), Some(Pause::Away), None] {
+        let mut world = World::new();
+        world.hook("hk-in", message("local"), vec![send("local")]);
+        *world.store.fail_next.borrow_mut() = Some("hooks");
+        world.tick_with("2026-09-21T13:00:00Z", &[message("local")]);
+        world.pauses = 1;
+        if let Some(paused) = seen {
+            world.paused = paused;
+            let held = world.tick_with("2026-09-21T13:01:00Z", &[message("local")]);
+            assert!(held.launched.is_empty(), "{held:?}");
+            world.paused = Pause::Off;
+        }
+        let report = world.tick("2026-09-21T13:02:00Z");
+        assert!(report.launched.is_empty(), "{seen:?}: {report:?}");
+        let report = world.tick_with("2026-09-21T13:03:00Z", &[message("local")]);
+        assert_eq!(report.launched.len(), 1, "{seen:?}: one since starts it");
+    }
+}
+
+/// A fire left in flight and not held yet keeps only its own schedule from
+/// firing: the others' fires run (#1293).
+#[test]
+fn a_fire_left_in_flight_and_not_held_stops_only_its_own_schedule() {
+    let mut world = running_s();
+    schedule(
+        &world.store,
+        "t",
+        cron("0 * * * *", "UTC"),
+        "2026-09-21T13:30:00Z",
+    );
+    // The broker dies with the run out, and the next can't hold its fire.
+    world.dispatcher = Dispatcher::default();
+    let report = world.tick("2026-09-21T14:00:00Z");
+    assert_eq!(report.launched, [(String::from("t"), false)]);
+    assert_eq!(report.skipped, ["s"]);
+    assert!(world.dispatcher.runs("t") && !world.dispatcher.runs("s"));
 }
