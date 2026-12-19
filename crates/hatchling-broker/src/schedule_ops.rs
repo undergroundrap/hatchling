@@ -266,6 +266,10 @@ impl<'k> SealedScheduleStore<'k> {
     /// parked for the owner first. When it can't be, the schedule goes all
     /// the same, and the log says so: cancelling always works.
     ///
+    /// The owner's also removes one whose record is missing or damaged: one
+    /// such keeps every schedule from firing ([`missing`]), and nothing
+    /// else but a backup would end that (#1293).
+    ///
     /// # Errors
     ///
     /// Returns [`Error`] on a backend failure.
@@ -276,17 +280,22 @@ impl<'k> SealedScheduleStore<'k> {
         let Some(position) = index.iter().position(|stored| stored == id) else {
             return Ok(false);
         };
-        let stored: Option<Schedule> = read_json(&vault, &entry_name(id))?;
-        let Some(stored) = stored.filter(|schedule| by.reaches(schedule.creator)) else {
-            return Ok(false);
+        let (parked, unread) = match record(&vault, id) {
+            Ok(stored) if by.reaches(stored.creator) => (undelivered_answer(stored), None),
+            Ok(_) => return Ok(false),
+            Err(error) if by == Creator::Owner && damaged(&error) => (None, Some(error)),
+            Err(error) => return Err(error),
         };
-        if let Some(parked) = undelivered_answer(stored) {
+        if let Some(parked) = parked {
             if let Err(error) = Self::keep_parked(&vault, &parked) {
                 tracing::error!(schedule = %id, %error, "the answer a cancelled schedule left couldn't be kept");
             }
         }
         index.remove(position);
         write_json(&vault, INDEX, &index)?;
+        if let Some(error) = unread {
+            tracing::warn!(schedule = %id, %error, "the owner removed a schedule whose record can't be read");
+        }
         let _ = vault.remove(&secret_name(&entry_name(id))?);
         Ok(true)
     }
@@ -420,9 +429,7 @@ impl<'k> SealedScheduleStore<'k> {
         let index: Vec<String> = read_json(&vault, INDEX)?.unwrap_or_default();
         let mut waiting = Waiting::default();
         for id in index {
-            let read = read_json::<Schedule>(&vault, &entry_name(&id))
-                .and_then(|stored| stored.ok_or_else(|| missing(&id)));
-            match read {
+            match record(&vault, &id) {
                 Ok(stored) => {
                     let state = stored.ledger.occurrence.map(|fire| fire.state);
                     if state.as_ref().is_some_and(held_state) {
@@ -630,8 +637,7 @@ impl SealedScheduleStore<'_> {
         if !index.iter().any(|stored| stored == id) {
             return Ok(None);
         }
-        read_json(vault, &entry_name(id))?
-            .map_or_else(|| Err(missing(id)), |stored| Ok(Some(stored)))
+        record(vault, id).map(Some)
     }
 
     /// Applies `change` to the latest record of `id` when it still holds
@@ -717,7 +723,24 @@ pub(crate) fn missed_from(
 /// schedule that silently stopped existing (WO-025).
 fn missing(id: &str) -> Error {
     Error::ScheduleStore {
-        reason: format!("schedule {id} is in the index but its record is missing"),
+        reason: format!(
+            "schedule {id} is in the index but its record is missing: `hatchling-broker schedule remove {id}` removes it"
+        ),
+    }
+}
+
+/// The record of `id`, which the index names. The error for one that's
+/// missing or [`damaged`] names the schedule and the command that removes
+/// it alone: the vault's own names its file, or nothing (#1293).
+fn record(vault: &SealedVault<'_>, id: &str) -> Result<Schedule, Error> {
+    match read_json(vault, &entry_name(id)) {
+        Ok(stored) => stored.ok_or_else(|| missing(id)),
+        Err(error) if damaged(&error) => Err(Error::ScheduleStore {
+            reason: format!(
+                "the record of schedule {id} can't be read, and `hatchling-broker schedule remove {id}` removes it: {error}"
+            ),
+        }),
+        Err(error) => Err(error),
     }
 }
 
@@ -736,9 +759,7 @@ pub(crate) struct Waiting {
 /// moved on, all the same. It can't fire, as a store with one in it doesn't
 /// load ([`missing`]).
 fn whole(vault: &SealedVault<'_>, id: &str) -> Result<Option<Schedule>, Error> {
-    let read =
-        read_json(vault, &entry_name(id)).and_then(|stored| stored.ok_or_else(|| missing(id)));
-    match read {
+    match record(vault, id) {
         Ok(stored) => Ok(Some(stored)),
         Err(error) if damaged(&error) => {
             tracing::error!(schedule = %id, %error, "a schedule's record can't be read: the others are held or moved on without it");
@@ -797,10 +818,7 @@ impl Store for SealedScheduleStore<'_> {
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
         let vault = self.vault()?;
         let index: Vec<String> = read_json(&vault, INDEX)?.unwrap_or_default();
-        index
-            .iter()
-            .map(|id| read_json(&vault, &entry_name(id))?.ok_or_else(|| missing(id)))
-            .collect()
+        index.iter().map(|id| record(&vault, id)).collect()
     }
 
     fn claim_due(
@@ -2507,6 +2525,61 @@ mod tests {
         assert!(store.cancel(&owners, Creator::Owner).unwrap());
         assert!(store.load().unwrap().is_empty());
         assert!(store.parked().unwrap().is_empty(), "no answer waited");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The owner removes a schedule whose record can't be read, or is gone,
+    /// and the rest fire again; an agent can't, and a record that can't be
+    /// reached is left (#1293).
+    #[test]
+    fn the_owner_removes_a_schedule_whose_record_cannot_be_read() {
+        let root = std::env::temp_dir().join(format!(
+            "hatchling-test-cancel-damaged-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let key = MasterKey::generate().unwrap();
+        let mut config = channel_config(&["local"], false);
+        config.scheduler.root.clone_from(&root);
+        let when = ScheduleSpec::Cron {
+            expr: String::from("0 8 * * *"),
+            tz: String::from("UTC"),
+        };
+        let grants = [ScheduleGrant::ChannelSend {
+            channel: String::from("local"),
+        }];
+        let create = || {
+            let now = Timestamp::now();
+            let by = Creator::Agent;
+            let made = create_schedule(&config, &key, &when, "t", &grants, "local", now, by);
+            let ScheduleResult::Created { id } = made else {
+                unreachable!("created: {made:?}");
+            };
+            id
+        };
+        let [whole, spoiled, gone, blocked] = [create(), create(), create(), create()];
+        let store = SealedScheduleStore::new(&root, &key);
+        spoil_record(&root, &spoiled);
+        for id in [&spoiled, &gone] {
+            let _ = std::fs::remove_file(root.join(entry_name(&gone)));
+            // The log's words are the command that removes it.
+            let said = store.load().unwrap_err().to_string();
+            let remove = format!("`hatchling-broker schedule remove {id}`");
+            assert!(said.contains(&remove), "{said}");
+            store.cancel(id, Creator::Agent).unwrap_err();
+            assert!(store.cancel(id, Creator::Owner).unwrap(), "{id}");
+            assert!(!store.cancel(id, Creator::Owner).unwrap(), "{id}");
+        }
+        assert!(!root.join(entry_name(&spoiled)).exists());
+        let left: Vec<String> = store.load().unwrap().into_iter().map(|s| s.id).collect();
+        assert_eq!(left, [whole, blocked.clone()]);
+        // Not its record's own fault, so it may be whole yet.
+        block_record(&root, &blocked);
+        store.cancel(&blocked, Creator::Owner).unwrap_err();
+        assert_eq!(
+            store.waiting().unwrap_err().to_string(),
+            store.load().unwrap_err().to_string()
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

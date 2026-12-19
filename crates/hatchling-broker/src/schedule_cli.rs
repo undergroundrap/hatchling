@@ -29,6 +29,9 @@ Usage:
   hatchling-broker schedule list
   hatchling-broker schedule add <task> <when> [--tz <zone>]
   hatchling-broker schedule remove <id>
+  hatchling-broker schedule retry <id>     run one on hold again
+  hatchling-broker schedule resolve <id>   let one on hold go, without that:
+                                           one that runs once is removed
 
 <when> is one of:
   --at \"YYYY-MM-DD HH:MM\"   once
@@ -58,6 +61,16 @@ pub enum Command {
         /// Its id.
         id: String,
     },
+    /// Run the fire held on the schedule `id` again.
+    Retry {
+        /// Its id.
+        id: String,
+    },
+    /// Take the schedule `id` off hold, without running what was held.
+    Resolve {
+        /// Its id.
+        id: String,
+    },
 }
 
 /// Parses the arguments after `schedule`, with `zone` the time zone to use
@@ -71,6 +84,12 @@ pub fn parse(args: &[String], zone: Option<String>) -> Result<Command, String> {
     match words.as_slice() {
         ["list"] => Ok(Command::List),
         ["remove", id] => Ok(Command::Remove {
+            id: (*id).to_owned(),
+        }),
+        ["retry", id] => Ok(Command::Retry {
+            id: (*id).to_owned(),
+        }),
+        ["resolve", id] => Ok(Command::Resolve {
             id: (*id).to_owned(),
         }),
         ["add", task, flag, value, rest @ ..] => {
@@ -238,6 +257,9 @@ const fn refusal(reason: ScheduleRefusal) -> &'static str {
     }
 }
 
+/// What a listing with a schedule on hold ends with.
+const HELD: &str = "One that's held waits for you. `hatchling-broker schedule retry <id>` runs it again. `hatchling-broker schedule resolve <id>` lets it go without that: one that repeats carries on, and one that runs once is removed.";
+
 /// How much of a schedule's id a listing shows, and enough to name it.
 const SHORT_ID: usize = 12;
 
@@ -296,7 +318,7 @@ pub(crate) fn describe(when: &ScheduleSpec) -> String {
 /// # Errors
 ///
 /// None does, or more than one: in words.
-fn resolve(prefix: &str, schedules: &[hatchling_core::ScheduleSummary]) -> Result<String, String> {
+fn named(prefix: &str, schedules: &[hatchling_core::ScheduleSummary]) -> Result<String, String> {
     let mut matches = schedules
         .iter()
         .filter(|schedule| schedule.id.starts_with(prefix));
@@ -326,6 +348,17 @@ pub fn report(command: &Command, outcome: ScheduleResult) -> Result<Vec<String>,
         }
         (Command::Remove { id }, ScheduleResult::NotFound) => {
             Err(format!("there's no schedule {}", short(id)))
+        }
+        (Command::Retry { id }, ScheduleResult::Retried) => Ok(vec![format!(
+            "{} runs again within a minute, or once you resume Hatchling if it's paused.",
+            short(id)
+        )]),
+        (Command::Resolve { id }, ScheduleResult::Resolved) => Ok(vec![format!(
+            "{} is off hold: one that repeats carries on, and one that runs once is gone.",
+            short(id)
+        )]),
+        (Command::Retry { id } | Command::Resolve { id }, ScheduleResult::NotFound) => {
+            Err(format!("no schedule called {} is on hold", short(id)))
         }
         (Command::List, ScheduleResult::Listed { schedules, .. }) if schedules.is_empty() => {
             Ok(vec![String::from("No scheduled work.")])
@@ -357,6 +390,12 @@ pub fn report(command: &Command, outcome: ScheduleResult) -> Result<Vec<String>,
                     describe(&schedule.when)
                 )
             })
+            .chain(
+                schedules
+                    .iter()
+                    .any(|schedule| schedule.held.is_some())
+                    .then(|| String::from(HELD)),
+            )
             .collect()),
         (_, ScheduleResult::Refused { reason }) => Err(String::from(refusal(reason))),
         (_, ScheduleResult::Denied) => Err(String::from(
@@ -457,16 +496,48 @@ fn run(command: &Command, path: &Path) -> Result<Vec<String>, String> {
             })?,
         ),
         Command::Remove { id } => {
-            // The listing's short id, or any start of one, names it.
+            let listed = list_all(path)?;
+            let unread = matches!(listed, ScheduleResult::ScheduleError);
+            let id = if unread {
+                // One record that can't be read keeps every one from being
+                // listed. Its whole id names it here, as the log says it or
+                // as its file is called.
+                id.strip_prefix("schedule-").unwrap_or(id).to_owned()
+            } else if let ScheduleResult::Listed { schedules, .. } = &listed {
+                named(id, schedules)?
+            } else {
+                return report(command, listed);
+            };
+            let outcome = ask_at(path, |_| ScheduleOp::Cancel { id: id.clone() })?;
+            if unread && matches!(outcome, ScheduleResult::NotFound) {
+                return Err(format!(
+                    "the schedules can't be read, and {id} isn't the whole id of one: the service's log has it (journalctl -u hatchling)"
+                ));
+            }
+            report(&Command::Remove { id }, outcome)
+        }
+        Command::Retry { id } | Command::Resolve { id } => {
             let listed = list_all(path)?;
             let ScheduleResult::Listed { schedules, .. } = listed else {
                 return report(command, listed);
             };
-            let id = resolve(id, &schedules)?;
-            report(
-                &Command::Remove { id: id.clone() },
-                ask_at(path, |_| ScheduleOp::Cancel { id })?,
-            )
+            // One the list leaves out, for a permission this connection
+            // lacks, goes by its whole id.
+            let left_out = !schedules.iter().any(|one| one.id.starts_with(id));
+            let id = if left_out {
+                id.clone()
+            } else {
+                named(id, &schedules)?
+            };
+            let (command, op) = if matches!(command, Command::Retry { .. }) {
+                (Command::Retry { id: id.clone() }, ScheduleOp::Retry { id })
+            } else {
+                (
+                    Command::Resolve { id: id.clone() },
+                    ScheduleOp::Resolve { id },
+                )
+            };
+            report(&command, ask_at(path, |_| op)?)
         }
     }
 }
@@ -495,7 +566,10 @@ mod tests {
     fn added(words: &[&str]) -> Result<ScheduleSpec, String> {
         match parse(&args(words), Some(zone()))? {
             Command::Add { when, .. } => Ok(when),
-            other @ (Command::List | Command::Remove { .. }) => Err(format!("{other:?}")),
+            other @ (Command::List
+            | Command::Remove { .. }
+            | Command::Retry { .. }
+            | Command::Resolve { .. }) => Err(format!("{other:?}")),
         }
     }
 
@@ -571,6 +645,8 @@ mod tests {
             &["add", "t"],
             &["list", "all"],
             &["remove"],
+            &["retry"],
+            &["resolve", "sch-1", "sch-2"],
             &[],
         ] {
             assert!(parse(&args(words), Some(zone())).is_err(), "{words:?}");
@@ -741,22 +817,162 @@ mod tests {
         };
         let both = listed(&["sch-82d3c6215ca6", "sch-d92259e73524"]);
         assert_eq!(
-            resolve("sch-82d3", &both),
+            named("sch-82d3", &both),
             Ok(String::from("sch-82d3c6215ca6"))
         );
         assert_eq!(
-            resolve("sch-d92259e73524", &both),
+            named("sch-d92259e73524", &both),
             Ok(String::from("sch-d92259e73524"))
         );
-        assert!(
-            resolve("sch-", &both)
-                .unwrap_err()
-                .contains("more than one")
-        );
-        assert!(resolve("sch-0", &both).unwrap_err().contains("no schedule"));
-        assert!(resolve("sch-1", &[]).is_err());
+        assert!(named("sch-", &both).unwrap_err().contains("more than one"));
+        assert!(named("sch-0", &both).unwrap_err().contains("no schedule"));
+        assert!(named("sch-1", &[]).is_err());
         assert_eq!(short("sch-82d3c6215ca6e9d23352"), "sch-82d3c621");
         assert_eq!(short("sch-1"), "sch-1");
+    }
+
+    /// What `command` says, and the last thing it asks, of a broker that
+    /// answers `answers`, one to each connection.
+    fn asked(
+        command: &Command,
+        answers: Vec<ScheduleResult>,
+    ) -> (Result<Vec<String>, String>, Option<ScheduleOp>) {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "hatchling-test-cli-{}-{}.sock",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_file(&path);
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let broker = std::thread::spawn(move || {
+            let mut last = None;
+            for outcome in answers {
+                let (stream, _) = listener.accept().unwrap();
+                stream.set_read_timeout(Some(ANSWER_TIMEOUT)).unwrap();
+                let hello: UiRequest =
+                    serde_json::from_slice(&read_frame(&stream).unwrap()).unwrap();
+                assert!(matches!(hello, UiRequest::Hello { .. }), "{hello:?}");
+                let welcome = UiResponse::Welcome {
+                    schema_version: UI_SCHEMA_VERSION,
+                    session_protocol: 0,
+                    grants: Vec::new(),
+                };
+                write_frame(&stream, &serde_json::to_vec(&welcome).unwrap()).unwrap();
+                let action = serde_json::from_slice(&read_frame(&stream).unwrap()).unwrap();
+                let UiRequest::Action {
+                    request_id,
+                    action: UiAction::ManageSchedule { op },
+                } = action
+                else {
+                    unreachable!("{action:?}");
+                };
+                last = Some(op);
+                let answer = UiResponse::ActionResult {
+                    request_id,
+                    result: UiActionResult::Schedule { outcome },
+                };
+                write_frame(&stream, &serde_json::to_vec(&answer).unwrap()).unwrap();
+            }
+            last
+        });
+        let said = run(command, &path);
+        // A command that asks less than it should doesn't leave the broker
+        // waiting: it's hung up on, and the test fails.
+        let _ = UnixStream::connect(&path);
+        let last = broker.join().unwrap();
+        let _ = std::fs::remove_file(&path);
+        (said, last)
+    }
+
+    /// A schedule on hold is run again, or let go, by any start of its id
+    /// (#1293); the listing says how.
+    #[test]
+    fn a_schedule_on_hold_is_got_going_from_a_shell() {
+        let held = || ScheduleResult::Listed {
+            schedules: vec![hatchling_core::ScheduleSummary {
+                id: String::from("sch-82d3c6215ca6"),
+                ..summary(None, true)
+            }],
+            next: None,
+        };
+        let whole = || String::from("sch-82d3c6215ca6");
+        let retry = parse(&args(&["retry", "sch-82"]), None).unwrap();
+        let resolve = parse(&args(&["resolve", "sch-82"]), None).unwrap();
+        assert_eq!(
+            asked(&retry, vec![held(), ScheduleResult::Retried]),
+            (
+                Ok(vec![String::from(
+                    "sch-82d3c621 runs again within a minute, or once you resume Hatchling if it's paused."
+                )]),
+                Some(ScheduleOp::Retry { id: whole() })
+            )
+        );
+        let (said, op) = asked(&resolve, vec![held(), ScheduleResult::Resolved]);
+        assert_eq!(op, Some(ScheduleOp::Resolve { id: whole() }));
+        let said = said.unwrap().concat();
+        assert!(said.contains("sch-82d3c621 is off hold"), "{said}");
+        assert!(said.contains("one that runs once is gone"), "{said}");
+        for command in [&retry, &resolve] {
+            let (said, _) = asked(command, vec![held(), ScheduleResult::NotFound]);
+            assert!(said.unwrap_err().contains("is on hold"));
+            // One the list leaves out, by its whole id.
+            let empty = ScheduleResult::Listed {
+                schedules: Vec::new(),
+                next: None,
+            };
+            let (said, op) = asked(command, vec![empty, ScheduleResult::NotFound]);
+            assert_eq!(said.unwrap_err(), "no schedule called sch-82 is on hold");
+            assert!(matches!(
+                op,
+                Some(ScheduleOp::Retry { id } | ScheduleOp::Resolve { id }) if id == "sch-82"
+            ));
+            let (said, op) = asked(command, vec![ScheduleResult::ScheduleError]);
+            assert!(said.unwrap_err().contains("doctor"));
+            assert_eq!(op, Some(ScheduleOp::List { after: None }));
+        }
+        let (listed, _) = asked(&Command::List, vec![held()]);
+        let listed = listed.unwrap();
+        assert_eq!(listed.len(), 2, "{listed:?}");
+        assert!(
+            listed.concat().contains("schedule retry <id>"),
+            "{listed:?}"
+        );
+        let free = ScheduleResult::Listed {
+            schedules: vec![summary(None, false)],
+            next: None,
+        };
+        assert_eq!(asked(&Command::List, vec![free]).0.unwrap().len(), 1);
+    }
+
+    /// When the schedules can't be listed, a whole id still removes one:
+    /// its own record may be why.
+    #[test]
+    fn a_schedule_is_removed_by_its_whole_id_when_none_can_be_listed() {
+        let remove = Command::Remove {
+            id: String::from("sch-82d3c6215ca6"),
+        };
+        let unread = || ScheduleResult::ScheduleError;
+        let (said, op) = asked(&remove, vec![unread(), ScheduleResult::Cancelled]);
+        assert!(said.unwrap().concat().contains("Removed sch-82d3c621"));
+        assert_eq!(
+            op,
+            Some(ScheduleOp::Cancel {
+                id: String::from("sch-82d3c6215ca6")
+            })
+        );
+        // As its file is called, which the log says too.
+        let filed = Command::Remove {
+            id: String::from("schedule-sch-82d3c6215ca6"),
+        };
+        let (_, op) = asked(&filed, vec![unread(), ScheduleResult::Cancelled]);
+        assert!(matches!(op, Some(ScheduleOp::Cancel { id }) if id == "sch-82d3c6215ca6"));
+        let (said, _) = asked(&remove, vec![unread(), ScheduleResult::NotFound]);
+        assert!(said.unwrap_err().contains("the whole id"));
+        let (said, _) = asked(&remove, vec![unread(), unread()]);
+        assert!(said.unwrap_err().contains("doctor"));
+        let (said, _) = asked(&remove, vec![ScheduleResult::Denied]);
+        assert!(said.unwrap_err().contains("no scheduler"));
     }
 
     #[test]
