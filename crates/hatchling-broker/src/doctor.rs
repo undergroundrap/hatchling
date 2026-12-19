@@ -1006,7 +1006,7 @@ fn held_said(waiting: std::io::Result<crate::held_notice::Count>) -> Finding {
                 "none of your schedules runs: Hatchling can't read them, or can't save to them",
             ),
             fix: String::from(
-                "The service's log says why (journalctl -u hatchling). A full or read-only disk: make room, or mount it to write. A damaged record: restore a backup from before it, if you have one, which replaces everything since (docs/backup-and-reset.md)",
+                "The service's log says why (journalctl -u hatchling). A full or read-only disk: make room, or mount it to write. A damaged record: the log says which schedule and the command that removes it alone, for you to run as yourself. If Hatchling doesn't start, the log says what to do first",
             ),
         },
         Ok(crate::held_notice::Count { held: 0, .. }) => {
@@ -1015,7 +1015,7 @@ fn held_said(waiting: std::io::Result<crate::held_notice::Count>) -> Finding {
         Ok(count) => Finding::Waits {
             what: format!("{} on hold: not running until you look", count.held),
             fix: String::from(
-                "Open the Schedule tab in the app: Needs you says why, and you can run each again or mark it resolved. `hatchling-broker schedule list`, run as yourself, names them",
+                "Open the Schedule tab in the app: Needs you says why, and you can run each again or mark it resolved. Without the app, `hatchling-broker schedule list`, run as yourself, names them and says how",
             ),
         },
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
