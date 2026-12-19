@@ -37,6 +37,9 @@ const WINDOWS_PATH: &str = "appendWindowsPath";
 /// on again: owners turn it off themselves too.
 const OURS: &str = " # by windows-seal";
 
+/// The setting WSL names the distro in.
+const WSL_DISTRO_NAME: &str = crate::environment::WSL_DISTRO_NAME.name;
+
 /// Runs `windows-seal` with `args`, the words after it.
 #[must_use]
 pub fn windows_seal_main(args: &[String]) -> ExitCode {
@@ -55,7 +58,7 @@ pub fn windows_seal_main(args: &[String]) -> ExitCode {
         wsl: crate::doctor::under_wsl(),
         root: hatchling_sys::euid() == 0,
         by_windows_setup: crate::windows_setup::installed(),
-        distro: std::env::var("WSL_DISTRO_NAME").ok(),
+        distro: std::env::var(WSL_DISTRO_NAME).ok(),
     };
     match set(Path::new(SETTINGS), word == Some("on"), &machine) {
         Ok(said) => {

@@ -10,6 +10,7 @@ hatchling_core::declare_environment! {
     HATCHLING_LOG_LEVEL: ("optional; default info", "Log verbosity: error, warn, info, debug or trace."),
     HATCHLING_OWNER_UID: ("optional", "The uid the API, UI, operator, device and ingress sockets admit, and are given to, as a uid or a local account's name; default SUDO_UID for a broker sudo started as root, else the broker's own."),
     SUDO_UID: ("set by sudo", "Who ran sudo: a root broker's owner when HATCHLING_OWNER_UID is unset."),
+    WSL_DISTRO_NAME: ("set by WSL", "The WSL distro a command runs in: windows-seal names it in the command that restarts it."),
     HATCHLING_VAULT_DIR: ("required", "Absolute root of the sealed credential vault."),
     HATCHLING_VAULT_KEY_FILE: ("optional", "Master-key file; defaults to an owner-only sibling keys directory."),
     HATCHLING_VAULT_GRANTS: ("obsolete; must be unset", "Retired: an agent can't store, remove or read a secret. Keep keys with `secret add`."),
