@@ -366,10 +366,10 @@ const AUDIT_ARCH: u32 = 0xC000_003E; // AUDIT_ARCH_X86_64
 #[cfg(target_arch = "aarch64")]
 const AUDIT_ARCH: u32 = 0xC000_00B7; // AUDIT_ARCH_AARCH64
 
-/// Refuses the profile `name` but on `x86_64`, the one architecture its calls
+/// Refuses the profile `name` on any `arch` but `x86_64`, the one its calls
 /// were tried on: elsewhere it would be the agent's under another name (#679).
-fn tried_here(name: &str) -> Result<(), Error> {
-    if cfg!(target_arch = "x86_64") {
+fn tried_on(arch: &str, name: &str) -> Result<(), Error> {
+    if arch == "x86_64" {
         Ok(())
     } else {
         Err(Error::SeccompInstall {
@@ -892,7 +892,7 @@ impl SeccompProfile {
     ///
     /// As [`SeccompProfile::agent`].
     pub fn harness() -> Result<Self, Error> {
-        tried_here("harness")?;
+        tried_on(std::env::consts::ARCH, "harness")?;
         let mut profile = Self::agent()?;
         for name in [
             "pwrite64",
@@ -938,7 +938,7 @@ impl SeccompProfile {
     ///
     /// As [`SeccompProfile::agent`].
     pub fn browser() -> Result<Self, Error> {
-        tried_here("browser")?;
+        tried_on(std::env::consts::ARCH, "browser")?;
         let mut profile = Self::harness_cli()?;
         for name in BROWSER_CALLS {
             profile.allow(name)?;
@@ -976,7 +976,7 @@ impl SeccompProfile {
     ///
     /// As [`SeccompProfile::agent`].
     pub fn harness_cli() -> Result<Self, Error> {
-        tried_here("harness_cli")?;
+        tried_on(std::env::consts::ARCH, "harness_cli")?;
         let mut profile = Self::harness()?;
         for name in CLI_CALLS {
             profile.allow(name)?;
@@ -1840,6 +1840,9 @@ mod tests {
     /// each is refused, and none is the agent's under another name.
     #[test]
     fn the_other_profiles_are_only_where_they_were_tried() {
+        assert!(tried_on("x86_64", "harness").is_ok());
+        let why = tried_on("aarch64", "harness").unwrap_err().to_string();
+        assert!(why.contains("seccomp"), "{why}");
         for (name, profile) in [
             ("harness", SeccompProfile::harness()),
             ("harness_cli", SeccompProfile::harness_cli()),
