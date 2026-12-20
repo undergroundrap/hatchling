@@ -5,7 +5,7 @@
 name = "hatchling-speech"
 version = "0.14.0"
 edition = "2024"
-rust-version = "1.91"
+rust-version = "1.95"
 license = "AGPL-3.0-or-later"
 authors = ["Ocean Bennett"]
 repository = "https://github.com/undergroundrap/hatchling"
@@ -26,6 +26,11 @@ xn = "=0.2.16"
 
 [profile.release]
 debug = false
+
+# On ARM its assembly is built only where its functions are inlined: without
+# this, a build for tests fails there.
+[profile.dev.package.xn-gemm-f16]
+opt-level = 3
 
 # As the root workspace's (../Cargo.toml); a test holds the two the same.
 [lints.rust]

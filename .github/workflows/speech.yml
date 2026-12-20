@@ -87,9 +87,9 @@ jobs:
       - name: Install the oldest Rust
         uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
         with:
-          toolchain: 1.91.0
+          toolchain: 1.95.0
       - name: Build with the oldest Rust
-        run: cargo +1.91.0 check --all-targets --locked
+        run: cargo +1.95.0 check --all-targets --locked
 
   # The real program on the real models, in the cells the broker makes: what
   # one says, the other hears. The models are got as an owner gets them.
