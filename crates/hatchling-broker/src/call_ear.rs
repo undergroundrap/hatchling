@@ -1,0 +1,211 @@
+//! When the microphone counts, in a call (WO-049): what of its sound is the
+//! owner's turn to speak, and what's never heard at all.
+//!
+//! The one rule a call rests on is here: nothing the app says can come back as
+//! something the owner said. The broker knows when it speaks, as the sound is
+//! its own to send, so whatever was recorded until a moment after that is
+//! dropped before anything turns it into words. It isn't left to the page, nor
+//! to a browser taking its own sound out of the microphone's.
+//!
+//! - **By when it was recorded, not when it came.** A page that was held up
+//!   sends what it recorded all at once, later. The sound itself says how long
+//!   it took to record, so what's late is known to be.
+//! - **What was begun is dropped too.** A turn the speech cut into isn't one.
+//! - **A turn ends with a pause**, found by loudness alone: the part that holds
+//!   keys reads nothing in the sound.
+
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+
+use crate::speech_wire::{MOST, SECOND};
+
+/// What's looked at together: a fiftieth of a second.
+const PART: usize = SECOND / 50;
+
+/// How long after the speech nothing is heard yet: the sound has to leave the
+/// owner's speakers, and the room.
+const AFTER: Duration = Duration::from_millis(600);
+
+/// How long a pause ends a turn, in parts.
+const PAUSE: usize = 40;
+
+/// The least that's loud in a turn, in parts. Less is a click or a cough.
+const LEAST: usize = 6;
+
+/// What's kept from before a turn was loud, in bytes: a word starts softly.
+const BEFORE: usize = PART * 15;
+
+/// The least that's loud, and how many times as strong as the room it is, both
+/// as the mean of the samples' squares.
+const LOUD: u64 = 40_000;
+const ABOVE: u64 = 16;
+
+/// What was said to the microphone. Its sound isn't in what a log would have.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Turn {
+    /// All of it, up to a pause: 16-bit samples, 16,000 a second.
+    Whole(Vec<u8>),
+    /// A minute of it, which is the most that's heard at once. It goes on.
+    Some(Vec<u8>),
+}
+
+impl std::fmt::Debug for Turn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Whole(sound) => write!(f, "Whole({} bytes)", sound.len()),
+            Self::Some(sound) => write!(f, "Some({} bytes)", sound.len()),
+        }
+    }
+}
+
+/// The microphone of one call.
+#[derive(Default)]
+pub struct Ear {
+    /// When the first of the sound was recorded, as well as it's known, and how
+    /// much has come since.
+    began: Option<Instant>,
+    came: u64,
+    /// Nothing recorded before this is heard.
+    deaf: Option<Instant>,
+    /// What isn't a whole part yet.
+    rest: Vec<u8>,
+    /// The last that wasn't loud.
+    before: VecDeque<u8>,
+    /// How strong the room's own sound is.
+    room: Option<u64>,
+    turn: Vec<u8>,
+    /// The parts of the turn that were loud, and those since the last that was.
+    loud: usize,
+    quiet: usize,
+}
+
+impl std::fmt::Debug for Ear {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Ear")
+            .field("turn", &self.turn.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Ear {
+    /// The app speaks until `until`, as far as is known now. Said again as more
+    /// is sent, and never sooner than was said before.
+    pub fn speaks(&mut self, until: Instant) {
+        self.deafen(until);
+    }
+
+    /// The speech was cut off at `now`. What was said over it isn't heard.
+    pub fn hushed(&mut self, now: Instant) {
+        self.deaf = None;
+        self.deafen(now);
+    }
+
+    /// The microphone was let go of, and what comes next is a new recording.
+    pub fn let_go(&mut self) {
+        self.began = None;
+        self.came = 0;
+        self.forget();
+    }
+
+    fn deafen(&mut self, until: Instant) {
+        let until = until.checked_add(AFTER).unwrap_or(until);
+        self.deaf = Some(self.deaf.map_or(until, |deaf| deaf.max(until)));
+        self.forget();
+    }
+
+    /// Drops what was begun.
+    fn forget(&mut self) {
+        self.rest.clear();
+        self.before.clear();
+        self.turn.clear();
+        self.loud = 0;
+        self.quiet = 0;
+    }
+
+    /// Whether the owner is in the middle of a turn: nothing should be said
+    /// then.
+    #[must_use]
+    pub const fn in_turn(&self) -> bool {
+        self.loud >= LEAST
+    }
+
+    /// Takes the next `sound` of the microphone, which came at `now`: the turns
+    /// that are over with it.
+    pub fn hear(&mut self, sound: &[u8], now: Instant) -> Vec<Turn> {
+        if self.recorded(sound.len(), now) {
+            self.forget();
+            return Vec::new();
+        }
+        let mut sound = [std::mem::take(&mut self.rest).as_slice(), sound].concat();
+        self.rest = sound.split_off(sound.len() - sound.len() % PART);
+        let parts = sound.chunks_exact(PART);
+        parts.filter_map(|part| self.part(part)).collect()
+    }
+
+    /// Whether any of the next `length` bytes, which came at `now`, was recorded
+    /// while nothing is to be heard.
+    fn recorded(&mut self, length: usize, now: Instant) -> bool {
+        let start = self.came;
+        self.came = start.saturating_add(u64::try_from(length).unwrap_or(u64::MAX));
+        // All of it was recorded by now. The least any of it was held up by is
+        // the nearest there is to not at all.
+        let began = now.checked_sub(lasts(self.came)).unwrap_or(now);
+        let began = self.began.map_or(began, |known| known.min(began));
+        self.began = Some(began);
+        let start = began.checked_add(lasts(start)).unwrap_or(now);
+        self.deaf.is_some_and(|deaf| start < deaf)
+    }
+
+    fn part(&mut self, part: &[u8]) -> Option<Turn> {
+        let strength = strength(part);
+        let room = self.room.unwrap_or(strength).min(strength);
+        let is_loud = strength >= LOUD && strength / ABOVE >= room;
+        // It's found at once when it gets quieter, and slowly when it doesn't.
+        self.room = Some(room + room / 200 + 1);
+        if !is_loud && self.loud == 0 {
+            self.before.extend(part);
+            let over = self.before.len().saturating_sub(BEFORE);
+            self.before.drain(..over);
+            return None;
+        }
+        self.turn.extend(self.before.drain(..));
+        self.turn.extend(part);
+        if is_loud {
+            self.loud += 1;
+            self.quiet = 0;
+        } else {
+            self.quiet += 1;
+        }
+        if self.quiet >= PAUSE {
+            let (turn, loud) = (std::mem::take(&mut self.turn), self.loud);
+            self.loud = 0;
+            self.quiet = 0;
+            return (loud >= LEAST).then_some(Turn::Whole(turn));
+        }
+        (self.turn.len() + PART > MOST).then(|| Turn::Some(std::mem::take(&mut self.turn)))
+    }
+}
+
+/// How long `bytes` of the microphone's sound take to record.
+fn lasts(bytes: u64) -> Duration {
+    let second = u64::try_from(SECOND).unwrap_or(u64::MAX);
+    Duration::from_micros(bytes.saturating_mul(1_000_000) / second)
+}
+
+/// How strong `part` is: the mean of its samples' squares.
+fn strength(part: &[u8]) -> u64 {
+    let mut sum = 0_u64;
+    let mut count = 0_u64;
+    for sample in part.chunks_exact(2) {
+        if let [low, high] = sample {
+            let size = u64::from(i16::from_le_bytes([*low, *high]).unsigned_abs());
+            sum += size * size;
+            count += 1;
+        }
+    }
+    sum.checked_div(count).unwrap_or(0)
+}
+
+#[cfg(test)]
+#[path = "call_ear_tests.rs"]
+mod tests;
