@@ -1,0 +1,2 @@
+- `doctor`'s last line counts the notes above it: "Nothing found wrong, with 1 note to read above." A protection that's off was noted, and the last line still read as all clear (#1284).
+- In a WSL distro of your own, `doctor` finds every Windows drive that's mounted, not only `C:`. Whether Windows programs can be started from it is read from that distro's `/etc/wsl.conf`, and a change there counts only once the distro has restarted. Before, `doctor` read a list that all your distros share, so the answer could be another distro's (#1284).

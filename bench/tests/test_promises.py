@@ -320,6 +320,9 @@ class Promises(unittest.TestCase):
     def test_the_doctor_must_find_nothing_wrong(self):
         for doctor in [(1, "Nothing found wrong.\n"), (0, "1 problem to fix.\n"), (0, "Not: Nothing found wrong.\n")]:
             self.assertEqual(tried(doctor=doctor)[0], ["doctor_happy"], doctor)
+        for end in ["1 note", "2 notes"]:
+            noted = (0, f"  note     x\n\nNothing found wrong, with {end} to read above.\n")
+            self.assertEqual(tried(doctor=noted)[0], [], end)
 
     def test_the_log_must_be_there_and_have_no_warnings(self):
         warning = "\x1b[2m2026-12-08T07:00:00Z\x1b[0m \x1b[33m WARN\x1b[0m \x1b[2mhatchling_broker\x1b[0m: a thing\n"
