@@ -559,6 +559,22 @@ fn a_pipe_held_open_is_not_waited_for() {
     assert!(started.elapsed() < Duration::from_secs(10));
 }
 
+/// Nor is one that's written to for good.
+#[test]
+fn a_pipe_thats_written_to_for_good_is_let_go_of() {
+    let dir = Dir::new("writes");
+    let part = File::create(dir.0.join("part")).unwrap();
+    let started = Instant::now();
+    let ended = fetched_by(
+        fetcher("echo 'failed: it went'; timeout 20 yes & exit 1"),
+        &HELLO,
+        &part,
+        &mut |_| {},
+    );
+    assert_eq!(ended, Err(String::from("it went")));
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
+
 /// A directory is made for everyone to read, with any it's in, and one that's
 /// there isn't changed.
 #[test]
