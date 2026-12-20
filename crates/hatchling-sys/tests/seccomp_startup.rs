@@ -268,3 +268,44 @@ fn agent_completes_handshake_under_its_seccomp_profile() {
          99/98/97/96 = test harness failure"
     );
 }
+
+/// What a paused machine does to a wait: the process is stopped and goes on,
+/// and the kernel resumes its call, under another number on `x86_64`. Stopped
+/// three times, so once at least it's well inside the wait.
+#[test]
+fn a_wait_stopped_and_gone_on_with_survives_the_agents_filter() {
+    use rustix::process::{Pid, Signal, kill_process};
+
+    let child = match fork().expect("fork for the stopped wait") {
+        ForkResult::Parent { child } => child,
+        ForkResult::Child => {
+            if set_no_new_privs().is_err() {
+                exit_child(99);
+            }
+            let Ok(profile) = SeccompProfile::agent() else {
+                exit_child(98);
+            };
+            if install(&profile).is_err() {
+                exit_child(97);
+            }
+            hatchling_sys::pause(Duration::from_millis(1500));
+            exit_child(0);
+        }
+    };
+    let pid = Pid::from_raw(child.pid().get()).expect("the child's pid");
+    for _ in 0..3 {
+        std::thread::sleep(Duration::from_millis(250));
+        // One already killed can't be signalled: its status says how it ended.
+        let _ = kill_process(pid, Signal::Stop);
+        std::thread::sleep(Duration::from_millis(50));
+        let _ = kill_process(pid, Signal::Cont);
+    }
+    let status = child
+        .wait_deadline(Duration::from_secs(60))
+        .expect("bounded wait for the stopped wait");
+    assert_eq!(
+        child_exit_code(status),
+        0,
+        "159 = SIGSYS: the filter refuses the call a stopped wait goes on with"
+    );
+}

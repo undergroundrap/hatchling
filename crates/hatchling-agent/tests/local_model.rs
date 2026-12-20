@@ -728,14 +728,15 @@ fn run_against(
         }
     };
     // A run that hangs is a failure, not a slow test.
-    let status = child.wait_deadline(Duration::from_secs(60)).unwrap();
+    let status = child.wait_deadline(Duration::from_secs(60));
     let read = |path| String::from_utf8_lossy(&std::fs::read(path).unwrap()).into_owned();
     let (answer, errors) = (read(&said), read(&erred));
     for path in [said, erred] {
         let _ = std::fs::remove_file(path);
     }
+    assert!(status.is_ok(), "it didn't end: {status:?}: {errors}");
     (
-        Some(child_exit_code(status)),
+        status.ok().map(child_exit_code),
         answer.trim().to_owned(),
         errors,
     )

@@ -569,6 +569,14 @@ fn raw_status(status: &WaitidStatus) -> i32 {
 /// Waits for `time`, with a call every cell's filter allows: `poll`, or `ppoll`
 /// on ARM, on nothing. [`std::thread::sleep`] makes one the agent's filter
 /// doesn't, and the agent is killed at it.
+///
+/// A process stopped or frozen meanwhile, as when the machine sleeps, has its
+/// wait resumed by the kernel: as `restart_syscall` on `x86_64`, which the
+/// agent's filter allows for this.
+///
+/// # Panics
+///
+/// For a time longer than the clock can count.
 pub fn pause(time: Duration) {
     let until = Instant::now() + time;
     loop {
@@ -1832,7 +1840,6 @@ pub fn exec_uid_egid() -> (u32, u32) {
 
 #[cfg(test)]
 mod tests {
-    /// The real uid is the kernel's, read apart from the effective one.
     /// A pause is as long as it's asked to be, and no test waits for a minute.
     #[test]
     fn a_pause_lasts_as_long_as_asked() {
@@ -1845,6 +1852,7 @@ mod tests {
         assert!(took < Duration::from_secs(5), "{took:?}");
     }
 
+    /// The real uid is the kernel's, read apart from the effective one.
     #[test]
     fn the_real_uid_is_the_kernels() {
         assert_eq!(uid(), rustix::process::getuid().as_raw());
