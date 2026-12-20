@@ -161,6 +161,7 @@ pub fn doctor_main(args: &[String]) -> ExitCode {
             browser_said(
                 is_set(lookup(env::HATCHLING_BROWSER.name)),
                 cgroup.is_some(),
+                cfg!(target_arch = "x86_64"),
             ),
         ),
         ("agent uid", nobody_said(&lookup)),
@@ -726,9 +727,14 @@ const WEAKER_VAULT_FIX: &str =
     "Protect it with a security key: it can't be opened without one (docs/security-keys.md)";
 
 /// What doctor says of the agent's browser: off, in a cell of its own, or
-/// set where it can't start, with cells held by process limits alone.
-fn browser_said(set: bool, cgroup: bool) -> Finding {
+/// set where it can't start: on a machine its filter wasn't `tried` on, or with
+/// cells held by process limits alone.
+fn browser_said(set: bool, cgroup: bool, tried: bool) -> Finding {
     match (set, cgroup) {
+        (true, _) if !tried => Finding::problem(
+            "HATCHLING_BROWSER is set, but the agent's browser runs on x86_64 machines only, and this isn't one",
+            "Take HATCHLING_BROWSER and the settings that go with it out of the configuration: the rest of the agent works here",
+        ),
         (false, _) => Finding::Fine(String::from(
             "off: the agent has no browser (HATCHLING_BROWSER isn't set)",
         )),
@@ -2622,11 +2628,25 @@ mod tests {
     /// (WO-037).
     #[test]
     fn a_browser_without_a_cgroup_is_said() {
-        let (kind, words) = said(&browser_said(true, false));
+        let (kind, words) = said(&browser_said(true, false, true));
         assert_eq!(kind, "problem");
         assert!(words.contains("can't start without a cgroup"), "{words}");
-        assert_eq!(said(&browser_said(true, true)).0, "fine");
-        assert!(said(&browser_said(false, false)).1.starts_with("off:"));
+        assert_eq!(said(&browser_said(true, true, true)).0, "fine");
+        assert!(
+            said(&browser_said(false, false, true))
+                .1
+                .starts_with("off:")
+        );
+        assert!(
+            said(&browser_said(false, true, false))
+                .1
+                .starts_with("off:")
+        );
+        for cgroup in [true, false] {
+            let (kind, words) = said(&browser_said(true, cgroup, false));
+            assert_eq!(kind, "problem");
+            assert!(words.contains("x86_64 machines only"), "{words}");
+        }
         assert!(
             PROCESS_LIMITS.contains("the agent's computer (the Room) and its browser can't run")
         );
