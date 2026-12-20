@@ -395,6 +395,17 @@ mod tests {
         }
     }
 
+    /// Each helper is found by its own name, and nothing else is one.
+    #[test]
+    fn a_helper_is_found_by_its_name() {
+        for (name, _) in HELPERS {
+            assert!(helper(name).is_some(), "{name}");
+        }
+        assert!(helper("doctor").is_none());
+        assert_eq!(first(&args(&["a", "b"])), Some("a"));
+        assert_eq!(first(&[]), None);
+    }
+
     /// A usage error is followed by where the manual is, not by all of
     /// it: what's wrong was just said.
     #[test]
