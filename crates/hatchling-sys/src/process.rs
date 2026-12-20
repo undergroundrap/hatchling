@@ -566,9 +566,9 @@ fn raw_status(status: &WaitidStatus) -> i32 {
     0
 }
 
-/// Waits for `time`, with a call every cell's filter allows: `poll`, or `ppoll`
-/// on ARM, on nothing. [`std::thread::sleep`] makes one the agent's filter
-/// doesn't, and the agent is killed at it.
+/// Waits for `time` with `poll` on nothing, which the agent's filter allows on
+/// `x86_64` (on ARM it's `ppoll`, #1363). [`std::thread::sleep`] makes a call
+/// it doesn't, and the agent is killed at it.
 ///
 /// A process stopped or frozen meanwhile, as when the machine sleeps, has its
 /// wait resumed by the kernel: as `restart_syscall` on `x86_64`, which the
