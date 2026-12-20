@@ -656,7 +656,7 @@ impl RoomMissing {
     const fn fix(self) -> &'static str {
         match self {
             Self::Arch => {
-                "run Hatchling on an x86_64 machine; everything else works here without it"
+                "run Hatchling on an x86_64 machine; the agent itself works here without it"
             }
             Self::Admission | Self::Image => {
                 "install a release that has its image, on x86_64: the installer adds it on Linux (docs/install.md), Windows Setup on Windows (docs/windows.md)"

@@ -35,14 +35,6 @@ fn ldd_targets(output: &str) -> Vec<String> {
 
 #[test]
 fn lib_dictionary_covers_probe_libraries() -> Result<(), String> {
-    if cfg!(not(target_arch = "x86_64")) {
-        use std::io::Write as _;
-        let _ = writeln!(
-            std::io::stdout(),
-            "SKIP: dictionary coverage is x86_64-only"
-        );
-        return Ok(());
-    }
     let probe = env!("CARGO_BIN_EXE_hatchling-probe");
     let output = std::process::Command::new("ldd")
         .arg(probe)

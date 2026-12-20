@@ -86,7 +86,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use common::{
-    broker_config, cell_config_for, guard_cell_available, mapped_agent_uid, probe_binary, test_dir,
+    broker_config, cell_config_for, guard_cell_available, guard_tool_cell_available,
+    mapped_agent_uid, probe_binary, test_dir,
 };
 use hatchling_adversarial::{
     Attack, HeldLimit, Outcome, Report, all_denied, check_inventory, cli_denied_syscalls,
@@ -583,11 +584,17 @@ fn only_uretprobe_may_die_of_sigill() -> Result<(), String> {
 /// Regeneration overwrites the committed file and passes; the change
 /// is then reviewed as a normal diff before commit. The inventory is
 /// a security assertion — never regenerate blindly.
+///
+/// The two that name libraries have one of their own on ARM.
 fn check_or_regen(attack: &str, actual: &serde_json::Value) -> Result<(), String> {
+    let of = match attack {
+        "mount-escape" | "setuid-scan" if cfg!(target_arch = "aarch64") => ".aarch64",
+        _ => "",
+    };
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
         .join("inventory")
-        .join(format!("{attack}.json"));
+        .join(format!("{attack}{of}.json"));
     if std::env::var("HATCHLING_ADVERSARIAL_REGEN").as_deref() == Ok("1") {
         let json = serde_json::to_string_pretty(actual)
             .map_err(|e| format!("serialize {attack} inventory: {e}"))?;
@@ -991,7 +998,7 @@ fn denied_syscalls_each_sigsys() -> Result<(), String> {
 /// In number order, stopping at the first survivor, for the reason
 /// [`denied_syscalls_each_sigsys`] gives.
 fn cli_denied_syscalls_each_sigsys() -> Result<(), String> {
-    if !guard_cell_available()? {
+    if !guard_tool_cell_available()? {
         return Ok(());
     }
     let catalog = cli_denied_syscalls().map_err(|e| format!("CLI syscall catalog: {e}"))?;
@@ -1019,7 +1026,7 @@ fn cli_denied_syscalls_each_sigsys() -> Result<(), String> {
 /// another `ioctl` request are each answered with their errno, and the
 /// probe lives to report exactly that.
 fn cli_rules_refuse_as_designed() -> Result<(), String> {
-    if !guard_cell_available()? {
+    if !guard_tool_cell_available()? {
         return Ok(());
     }
     let number = |name: &str| {
@@ -1085,7 +1092,7 @@ const HELD: Limits = Limits {
 /// hard, and can lift none of them: raising a hard limit takes
 /// `CAP_SYS_RESOURCE` in the host's user namespace, which no cell holds.
 fn a_cell_is_held_to_its_limits_and_cannot_lift_them() -> Result<(), String> {
-    if !guard_cell_available()? {
+    if !guard_tool_cell_available()? {
         return Ok(());
     }
     let mut spec = cli_spec(Attack::RaiseLimits)?;
@@ -1196,7 +1203,7 @@ fn a_seccomp_kill_hands_no_core_to_the_hosts_crash_handler() -> Result<(), Strin
             "HATCHLING_CORE_PATTERN_TEST=1 needs root: core_pattern is the host's",
         ));
     }
-    if !guard_cell_available()? {
+    if !guard_tool_cell_available()? {
         return Ok(());
     }
     let dir = test_dir("adversarial-core-pattern");
@@ -1257,7 +1264,7 @@ fn a_seccomp_kill_hands_no_core_to_the_hosts_crash_handler() -> Result<(), Strin
 
 /// A fork bomb is held to its whole-cell task bound; host forks still work.
 fn a_cell_fork_bomb_hits_its_cgroup_and_leaves_the_host_usable() -> Result<(), String> {
-    if !guard_cell_available()? {
+    if !guard_tool_cell_available()? {
         return Ok(());
     }
     let base = std::env::var_os("HATCHLING_TEST_CGROUP")
@@ -1384,7 +1391,7 @@ fn cgroup_bomb(parent: &Path) -> Result<(), String> {
 /// before entering its user namespace, where it couldn't. Root only: an
 /// unprivileged broker has none it may drop.
 fn a_root_brokers_cell_has_no_supplementary_groups() -> Result<(), String> {
-    if hatchling_sys::euid() != 0 || !guard_cell_available()? {
+    if hatchling_sys::euid() != 0 || !guard_tool_cell_available()? {
         return Ok(());
     }
     let report = report_of(&spawn_cli_attack(Attack::Groups)?)?;
@@ -1468,6 +1475,9 @@ fn a_cell_sees_none_of_the_hosts_processes() -> Result<(), String> {
     );
     if let Some(outcome) = run_report_attack(Attack::Processes)? {
         sees_only_itself("the agent's cell", outcome, host, false)?;
+    }
+    if !guard_tool_cell_available()? {
+        return Ok(());
     }
     let outcome = report_of(&spawn_cli_attack(Attack::Processes)?)?.outcome;
     sees_only_itself("a coding CLI's cell", outcome, host, true)

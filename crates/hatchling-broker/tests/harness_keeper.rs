@@ -32,7 +32,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use base64::Engine as _;
-use common::{TestDir, broker_config, guard_cell_available, harness_fixture_binary, test_dir};
+use common::{TestDir, broker_config, guard_tool_cell_available, harness_fixture_binary, test_dir};
 use hatchling_broker::browser_credentials::{SignIn, SignInAnswer, SignInRequest};
 use hatchling_broker::harness::vault_keys_through;
 use hatchling_broker::held_check::{CheckFor, HeldHit, MAX_CHECK_BYTES, MIN_SCAN_BYTES};
@@ -505,7 +505,7 @@ fn only_the_agents_own_text_ends_its_run() -> Result<(), String> {
 /// nothing held both come through.
 #[test]
 fn what_a_run_hands_back_is_checked_by_the_keeper() -> Result<(), String> {
-    if !guard_cell_available()? {
+    if !guard_tool_cell_available()? {
         return Ok(());
     }
     let task = "Add a helper.\nSTUB edit src/lib.rs";
@@ -553,7 +553,7 @@ fn what_a_run_hands_back_is_checked_by_the_keeper() -> Result<(), String> {
 /// with nothing held goes on.
 #[test]
 fn a_secret_handed_back_ends_an_agents_run() -> Result<(), String> {
-    if !guard_cell_available()? {
+    if !guard_tool_cell_available()? {
         return Ok(());
     }
     let task = "Add a helper.\nSTUB edit src/lib.rs";

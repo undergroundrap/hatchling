@@ -938,7 +938,7 @@ impl PreparedExec {
     /// and the kernel runs no file that's open for writing anywhere. It's
     /// the race golang/go#22315 describes, and the holder lets go in
     /// moments. The wait is a `poll` on no descriptors, which a cell's filter
-    /// allows on `x86_64` where it allows no sleep call.
+    /// allows where it allows no sleep call.
     ///
     /// # Errors
     ///

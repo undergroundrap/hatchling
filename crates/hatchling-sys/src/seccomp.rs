@@ -118,14 +118,11 @@ const SYSCALL_TABLE: &[(&str, u32)] = &[
     // sched_getaffinity, and prlimit64 — all before main. Without them
     // the agent dies with SIGSYS at startup on newer distros. Numbers
     // verified against /usr/include/x86_64-linux-gnu/asm/unistd_64.h.
-    // aarch64 has these syscalls too, but their numbers are unverified
-    // against kernel headers here, so they stay x86_64-only for now.
     // Cargo's test env sets LD_LIBRARY_PATH, which makes ld.so probe
     // glibc-hwcaps subdirectories with newfstatat while resolving
     // libgcc_s — without this the agent dies with SIGSYS at startup
     // whenever LD_LIBRARY_PATH is set. Number verified against
-    // /usr/include/x86_64-linux-gnu/asm/unistd_64.h; x86_64-only until
-    // aarch64 numbers are verified against kernel headers.
+    // /usr/include/x86_64-linux-gnu/asm/unistd_64.h.
     ("fstatat", 262),
     // The browser's (WO-029), from the x86_64 kernel headers.
     ("epoll_wait", 232),
@@ -348,6 +345,8 @@ const SYSCALL_TABLE: &[(&str, u32)] = &[
     ("recvfrom", 207),
     ("fcntl", 25),
     ("faccessat", 48),
+    // Answered "not here" (see `SeccompProfile::agent`).
+    ("madvise", 233),
     // Allowed to no cell: the probes name them.
     ("unshare", 97),
     ("bind", 200),
@@ -841,6 +840,10 @@ impl SeccompProfile {
         for name in own {
             profile.allow(name)?;
         }
+        // On ARM glibc's allocator asks for huge pages as its heap grows
+        // (2.43), and goes on without them.
+        #[cfg(target_arch = "aarch64")]
+        profile.refuse("madvise", ENOSYS)?;
         // Reads of any limit, and changes to any but the core size, which
         // answer EPERM: lowering it to 0 would let a pipe crash handler
         // have the cell's memory. prlimit64(pid, resource, new, old).
@@ -1805,6 +1808,7 @@ mod tests {
             recvfrom => SYS_recvfrom,
             fcntl => SYS_fcntl,
             faccessat => SYS_faccessat,
+            madvise => SYS_madvise,
             unshare => SYS_unshare,
             bind => SYS_bind,
     ];
@@ -2366,16 +2370,14 @@ mod tests {
         assert_eq!(positions, [(Label::Block(1), 0)]);
     }
 
-    #[cfg(target_arch = "x86_64")]
     #[test]
     fn no_cell_may_change_its_core_limit() {
         let errno = |e: u32| SECCOMP_RET_ERRNO + e;
-        for profile in [
-            SeccompProfile::agent(),
-            SeccompProfile::harness(),
-            SeccompProfile::harness_cli(),
-        ] {
-            let prog = profile.unwrap().build().unwrap();
+        let agent = SeccompProfile::agent().unwrap();
+        // The others are refused where they weren't tried.
+        let others = [SeccompProfile::harness(), SeccompProfile::harness_cli()];
+        for profile in others.into_iter().flatten().chain([agent]) {
+            let prog = profile.build().unwrap();
             // prlimit64(pid, resource, new, old): the resource is the
             // second argument, and only its low 32 bits count; a new limit
             // is the third, a pointer.
@@ -3259,21 +3261,22 @@ mod tests {
         );
     }
 
-    #[cfg(target_arch = "x86_64")]
+    /// The agent's, on every machine: its sockets, its limits, and what ARM's
+    /// allocator is answered.
     #[test]
-    fn the_effective_rules_are_the_profiles_own_or_the_standing_af_unix_one() {
-        let standing_socket = Rule {
-            nr: 41,
-            check: Check::OneOf {
-                arg: 0,
-                values: vec![AF_UNIX],
-            },
-            otherwise: Refusal::Kill,
-        };
-        let agent_rules = vec![
-            standing_socket,
+    fn the_agents_rules_in_effect_are_these_alone() {
+        let number = |name| syscall_number(name).unwrap();
+        let mut expected = vec![
             Rule {
-                nr: 302,
+                nr: number("socket"),
+                check: Check::OneOf {
+                    arg: 0,
+                    values: vec![AF_UNIX],
+                },
+                otherwise: Refusal::Kill,
+            },
+            Rule {
+                nr: number("prlimit64"),
                 check: Check::OneOfOrNull {
                     arg: 1,
                     values: LIMITS_BUT_CORE.to_vec(),
@@ -3282,10 +3285,21 @@ mod tests {
                 otherwise: Refusal::Errno(EPERM),
             },
         ];
-        assert_eq!(
-            SeccompProfile::agent().unwrap().effective_rules(),
-            agent_rules
-        );
+        #[cfg(target_arch = "aarch64")]
+        expected.push(Rule {
+            nr: number("madvise"),
+            check: Check::Never,
+            otherwise: Refusal::Errno(ENOSYS),
+        });
+        let mut rules = SeccompProfile::agent().unwrap().effective_rules();
+        rules.sort_by_key(|rule| rule.nr);
+        expected.sort_by_key(|rule| rule.nr);
+        assert_eq!(rules, expected);
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn the_effective_rules_are_the_profiles_own_or_the_standing_af_unix_one() {
         let cli = SeccompProfile::harness_cli().unwrap();
         assert_eq!(
             cli.effective_rules(),
@@ -3378,7 +3392,10 @@ mod tests {
         #[cfg(not(target_arch = "x86_64"))]
         assert_eq!(
             SeccompProfile::agent().unwrap().ruled_numbers(),
-            vec![syscall_number("prlimit64").unwrap()]
+            vec![
+                syscall_number("madvise").unwrap(),
+                syscall_number("prlimit64").unwrap()
+            ]
         );
     }
 
@@ -3406,15 +3423,22 @@ mod tests {
                 .filter(|ins| ins.code == BPF_RET_K)
                 .map(|ins| ins.k)
                 .collect();
+            let mut returns = returns;
+            returns.sort_unstable();
+            let mut expected = vec![
+                SECCOMP_RET_ALLOW,
+                SECCOMP_RET_ERRNO + EPERM,
+                SECCOMP_RET_KILL_PROCESS,
+            ];
+            #[cfg(target_arch = "aarch64")]
+            expected.push(SECCOMP_RET_ERRNO + ENOSYS);
+            expected.sort_unstable();
             assert_eq!(
-                returns,
-                [
-                    SECCOMP_RET_ALLOW,
-                    SECCOMP_RET_ERRNO + EPERM,
-                    SECCOMP_RET_KILL_PROCESS
-                ],
-                "allow, kill, and EPERM for the core limit alone"
+                returns, expected,
+                "allow, kill, EPERM for the core limit, and ARM's one answer"
             );
+            #[cfg(target_arch = "aarch64")]
+            assert_eq!(call(&prog, "madvise", no), SECCOMP_RET_ERRNO + ENOSYS);
             #[cfg(target_arch = "x86_64")]
             assert_eq!(
                 run(&prog, AUDIT_ARCH, 56, no),

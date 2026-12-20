@@ -232,8 +232,9 @@ jobs:
 
   # The same tests on an ARM machine (#1363): the programs are released for
   # aarch64, where a cell's system calls have other numbers and a list of
-  # their own. What only x86_64 has, the agent's computer and the browser's
-  # cell, is refused there, and its tests say so.
+  # their own. What only x86_64 has (the agent's computer, the browser's cell
+  # and the coding tools') is refused there: a test says so, and those that
+  # need one of them skip.
   arm:
     name: cells on ARM
     runs-on: ubuntu-26.04-arm
@@ -261,6 +262,12 @@ jobs:
         uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: cargo-nextest@0.9.152
+
+      # One test asks the real tool for its version.
+      - name: Install cargo-mutants
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-mutants@27.1.0
 
       # As the gate's own job, for the same reasons.
       - name: Allow unprivileged user namespaces

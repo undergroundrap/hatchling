@@ -534,6 +534,23 @@ pub(crate) fn guard_cell_available() -> Result<bool, String> {
     Ok(false)
 }
 
+/// The same for a coding tool's cell. Its filter was tried on `x86_64` alone
+/// and is refused elsewhere, whatever `HATCHLING_REQUIRE_CELL` says.
+#[allow(
+    dead_code,
+    reason = "shared test helper: used by only some test targets"
+)]
+pub(crate) fn guard_tool_cell_available() -> Result<bool, String> {
+    if cfg!(target_arch = "x86_64") {
+        return guard_cell_available();
+    }
+    let _ = writeln!(
+        std::io::stdout(),
+        "SKIP: a coding tool's cell runs on x86_64 only"
+    );
+    Ok(false)
+}
+
 /// Path to the compiled `hatchling-skill-fixture` binary: a real
 /// executable skill whose input picks its behavior (see its module docs).
 #[allow(
