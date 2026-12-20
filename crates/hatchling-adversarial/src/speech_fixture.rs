@@ -120,16 +120,32 @@ fn threads() -> String {
     format!("threads came to {sum}")
 }
 
-/// What's here: its arguments, its environment, a model, what other cells have
+/// What's here: its arguments, its environment, its models, what other cells have
 /// and this one doesn't, and where it can write.
 fn sees() -> String {
     let args: Vec<String> = std::env::args().collect();
     // Opened and closed here, not in the standard library: a build for
     // development then asks the kernel of the file as it's closed.
-    let mut model = String::new();
-    if let Ok(mut file) = std::fs::File::open("/models/listener-words.txt") {
-        let _ = file.read_to_string(&mut model);
-    }
+    // Its filter lets it list no folder, so each is tried by name.
+    let models: Vec<&str> = [
+        "listener-decoder.onnx",
+        "listener-encoder.onnx",
+        "listener-words.txt",
+        "speaker-config.json",
+        "speaker-words.json",
+        "speaker.gguf",
+        "voice-edwin.safetensors",
+        "voice-harper.safetensors",
+    ]
+    .into_iter()
+    .filter(|name| {
+        let mut held = String::new();
+        std::fs::File::open(Path::new("/models").join(name))
+            .and_then(|mut file| file.read_to_string(&mut held))
+            .is_ok()
+            && held == "a model\n"
+    })
+    .collect();
     let there = [
         "/sock",
         "/skill",
@@ -145,6 +161,7 @@ fn sees() -> String {
     let written = [
         "/models/new",
         "/models/listener-words.txt",
+        "/models/speaker.gguf",
         "/new",
         "/tmp/new",
         "/dev/shm/new",
@@ -153,9 +170,9 @@ fn sees() -> String {
     .filter(|path| std::fs::write(path, "x").is_ok())
     .count();
     format!(
-        "args {} env {} model {} there {there} written {written}",
+        "args {} env {} models {} there {there} written {written}",
         args.join(" "),
         std::env::vars_os().count(),
-        model.trim(),
+        models.join(" "),
     )
 }

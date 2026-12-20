@@ -364,15 +364,18 @@ pub struct Endpoint {
     pub dir: PathBuf,
 }
 
-/// A host directory a cell sees.
+/// A host directory, or a single file, a cell sees.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Exposure {
-    /// The host directory.
+    /// The host directory or file.
     pub source: PathBuf,
     /// Its name in the cell, relative to the cell's root.
     pub name: String,
     /// Whether the cell may write it. Read-only unless granted.
     pub writable: bool,
+    /// Whether it's a single file. One that isn't what this says isn't seen:
+    /// the cell doesn't start.
+    pub file: bool,
     /// What it is, for error messages.
     pub label: &'static str,
 }

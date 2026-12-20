@@ -529,7 +529,8 @@ pub struct HarnessNetwork {
 /// speaks.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpeechPart {
-    /// The host directory of the models, read-only at `/models`.
+    /// The host directory of the models. The cell sees its own files in it, and
+    /// neither the other's nor another voice's, read-only in `/models`.
     pub models: PathBuf,
     /// The voice it speaks in, by name. One without listens.
     pub voice: Option<String>,
@@ -1652,16 +1653,20 @@ fn cell_exposures(config: &CellConfig) -> Vec<Exposure> {
             source: skill_code.clone(),
             name: String::from("skill"),
             writable: false,
+            file: false,
             label: "skill code dir",
         });
     }
     if let Some(part) = &config.speech {
-        exposures.push(Exposure {
-            source: part.models.clone(),
-            name: String::from("models"),
-            writable: false,
-            label: "speech models dir",
-        });
+        for file in crate::speech_files::worked_with(part.voice.as_deref()) {
+            exposures.push(Exposure {
+                source: part.models.join(file),
+                name: format!("models/{file}"),
+                writable: false,
+                file: true,
+                label: "speech model",
+            });
+        }
     }
     if let Some(harness) = &config.harness {
         for (dir, name) in [(&harness.work, "work"), (&harness.scratch, "scratch")] {
@@ -1669,6 +1674,7 @@ fn cell_exposures(config: &CellConfig) -> Vec<Exposure> {
                 source: dir.clone(),
                 name: String::from(name),
                 writable: true,
+                file: false,
                 label: "harness directory",
             });
         }
@@ -1678,6 +1684,7 @@ fn cell_exposures(config: &CellConfig) -> Vec<Exposure> {
             source: browser.browser_dir.clone(),
             name: String::from("browser"),
             writable: false,
+            file: false,
             label: "browser dir",
         });
         if let Some(fonts) = &browser.fonts {
@@ -1685,6 +1692,7 @@ fn cell_exposures(config: &CellConfig) -> Vec<Exposure> {
                 source: fonts.clone(),
                 name: String::from("fonts"),
                 writable: false,
+                file: false,
                 label: "fonts dir",
             });
         }
@@ -1744,7 +1752,8 @@ mod tests {
     }
 
     /// WO-049: the one that speaks differs from the one that listens in what
-    /// it's told and what it's held to, and in nothing else.
+    /// it's told, what it's held to and which models it sees, and in nothing
+    /// else.
     #[test]
     fn a_speech_cell_that_speaks_is_told_its_voice() {
         let cell = speech_view(Some("harper"));
@@ -1763,8 +1772,19 @@ mod tests {
         );
         assert_eq!(spec.limits, limits.into());
         let listens = cell_spec(&speech_view(None), LogLevel::Error);
+        let seen: Vec<_> = spec.exposures.iter().map(|one| one.name.as_str()).collect();
+        assert_eq!(
+            seen,
+            [
+                "models/speaker.gguf",
+                "models/speaker-config.json",
+                "models/speaker-words.json",
+                "models/voice-harper.safetensors"
+            ]
+        );
         spec.argv.clone_from(&listens.argv);
         spec.limits = listens.limits;
+        spec.exposures.clone_from(&listens.exposures);
         assert_eq!(format!("{spec:?}"), format!("{listens:?}"));
     }
 
@@ -1797,9 +1817,29 @@ mod tests {
         let seen: Vec<_> = spec
             .exposures
             .iter()
-            .map(|seen| (seen.source.as_path(), seen.name.as_str(), seen.writable))
+            .map(|seen| {
+                let only_read = seen.file && !seen.writable;
+                (seen.source.as_path(), seen.name.as_str(), only_read)
+            })
             .collect();
-        assert_eq!(seen, [(Path::new("/opt/models"), "models", false)]);
+        let models = [
+            (
+                Path::new("/opt/models/listener-encoder.onnx"),
+                "models/listener-encoder.onnx",
+                true,
+            ),
+            (
+                Path::new("/opt/models/listener-decoder.onnx"),
+                "models/listener-decoder.onnx",
+                true,
+            ),
+            (
+                Path::new("/opt/models/listener-words.txt"),
+                "models/listener-words.txt",
+                true,
+            ),
+        ];
+        assert_eq!(seen, models);
         // It has none if it's asked for, either.
         let connected = CellConfig {
             connected: true,
@@ -2846,6 +2886,7 @@ mod tests {
                 source: PathBuf::from("/tmp/code"),
                 name: String::from("skill"),
                 writable: false,
+                file: false,
                 label: "skill code dir",
             }]
         );

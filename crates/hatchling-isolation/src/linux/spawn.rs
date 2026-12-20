@@ -2531,6 +2531,7 @@ pub(super) mod tests {
             source: browser.parent().unwrap().to_owned(),
             name: String::from("browser"),
             writable: false,
+            file: false,
             label: "browser",
         });
         spec.tools.push(crate::Tool {
@@ -2617,6 +2618,7 @@ done < /proc/self/mountinfo
             source: work.clone(),
             name: String::from("work"),
             writable: true,
+            file: false,
             label: "work",
         });
         spec.filter = Filter::Cli;

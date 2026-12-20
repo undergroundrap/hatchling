@@ -235,6 +235,23 @@ pub fn voices() -> impl Iterator<Item = &'static str> {
     })
 }
 
+/// The names of the files the cell that listens works with, or the one that
+/// speaks in `voice`: its own, and neither the other's nor another voice's.
+pub fn worked_with(voice: Option<&str>) -> impl Iterator<Item = &'static str> {
+    MODELS.iter().map(|file| file.name).filter(move |name| {
+        voice.map_or_else(
+            || name.starts_with("listener-"),
+            |voice| {
+                name.starts_with("speaker")
+                    || name
+                        .strip_prefix("voice-")
+                        .and_then(|name| name.strip_suffix(".safetensors"))
+                        .is_some_and(|name| name == voice)
+            },
+        )
+    })
+}
+
 /// How one of the files stands in a directory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stands {

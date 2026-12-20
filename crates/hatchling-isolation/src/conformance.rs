@@ -96,7 +96,7 @@ pub fn check_view(spec: &CellSpec, view: &CellView) -> Result<(), String> {
             Origin::Granted,
             &exposure.source,
             &exposure.name,
-            true,
+            !exposure.file,
             exposure.writable,
         )?;
     }
@@ -291,12 +291,14 @@ mod tests {
                     source: scratch.0.join("code"),
                     name: String::from("skill"),
                     writable: false,
+                    file: false,
                     label: "code",
                 },
                 Exposure {
                     source: scratch.0.join("work"),
                     name: String::from("work"),
                     writable: true,
+                    file: false,
                     label: "work",
                 },
             ],

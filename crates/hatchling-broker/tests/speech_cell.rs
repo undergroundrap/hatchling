@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use hatchling_broker::speaker_cell::{SpeakerCell, Spoken};
 use hatchling_broker::speech_cell::{Heard, ListenerCell, SpeechLauncher};
-use hatchling_broker::{CellIds, machine};
+use hatchling_broker::{CellIds, machine, speech_files};
 use hatchling_core::ui::operator::CellKind;
 
 /// What starts the stand-in in a cell, and its models' directory, named for
@@ -37,7 +37,9 @@ fn launcher(cell_id: &str) -> Option<(SpeechLauncher, PathBuf)> {
     };
     let models = std::env::temp_dir().join(format!("{cell_id}-{}", std::process::id()));
     std::fs::create_dir_all(&models).unwrap();
-    std::fs::write(models.join("listener-words.txt"), "the words\n").unwrap();
+    for file in speech_files::MODELS {
+        std::fs::write(models.join(file.name), "a model\n").unwrap();
+    }
     let launcher = SpeechLauncher::new(
         PathBuf::from(env!("CARGO_BIN_EXE_hatchling-broker")),
         common::speech_fixture_binary().unwrap(),
@@ -93,7 +95,8 @@ fn it_hears_and_sees_its_models_and_nothing_else() {
     assert_eq!(
         hear(&mut cell, "sees"),
         Ok(words(&format!(
-            "args /agent listen /models {processors} env 0 model the words there 0 written 0"
+            "args /agent listen /models {processors} env 0 models listener-decoder.onnx \
+             listener-encoder.onnx listener-words.txt there 0 written 0"
         )))
     );
     assert!(!cell.over());
@@ -187,7 +190,8 @@ fn it_speaks_and_sees_its_models_and_nothing_else() {
         String::from("hello there"),
         String::from("threads came to 6"),
         format!(
-            "args /agent speak /models harper {processors} env 0 model the words there 0 written 0"
+            "args /agent speak /models harper {processors} env 0 models speaker-config.json \
+             speaker-words.json speaker.gguf voice-harper.safetensors there 0 written 0"
         ),
         String::from("Said"),
     ] {

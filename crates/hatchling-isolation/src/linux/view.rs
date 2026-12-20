@@ -25,7 +25,7 @@ pub(super) const DEVICES: [&str; 3] = ["/dev/null", "/dev/zero", "/dev/urandom"]
 const LDD_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Everything a cell built from `spec` sees: the endpoint directory (if
-/// granted), the program, each granted directory, then the program's
+/// granted), the program, each granted directory or file, then the program's
 /// shared libraries. All read-only but the granted writable directories.
 ///
 /// # Errors
@@ -66,13 +66,13 @@ pub(super) fn view(spec: &CellSpec) -> Result<CellView, Error> {
         writable: false,
         origin: Origin::Program,
     });
-    // The granted directories, exactly as the spec grants them: never
+    // The granted directories and files, exactly as the spec grants them: never
     // influenced by anything the cell supplies.
     for exposure in &spec.exposures {
         entries.push(ViewEntry {
             source: checked(&exposure.source, exposure.label)?,
             name: exposure.name.clone(),
-            dir: true,
+            dir: !exposure.file,
             writable: exposure.writable,
             origin: Origin::Granted,
         });
@@ -497,6 +497,7 @@ pub(super) mod tests {
                 source: scratch.0.join("code"),
                 name: String::from("skill"),
                 writable: false,
+                file: false,
                 label: "skill code dir",
             }],
             tools: Vec::new(),
@@ -513,6 +514,7 @@ pub(super) mod tests {
                 source: scratch.0.join(name),
                 name: String::from(name),
                 writable: true,
+                file: false,
                 label: "harness directory",
             });
         }
@@ -542,6 +544,7 @@ pub(super) mod tests {
                 source,
                 name: String::from("work"),
                 writable: true,
+                file: false,
                 label: "work tree",
             }],
             tools: Vec::new(),

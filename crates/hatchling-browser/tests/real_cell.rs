@@ -232,12 +232,14 @@ fn spec(browser: &Path, group: &Path, scratch: &Path) -> CellSpec {
                 source: browser.parent().unwrap().to_owned(),
                 name: String::from("browser"),
                 writable: false,
+                file: false,
                 label: "browser",
             },
             Exposure {
                 source: scratch.to_owned(),
                 name: String::from("scratch"),
                 writable: true,
+                file: false,
                 label: "scratch",
             },
             // The host's fonts: the renderer lays out text with them.
@@ -245,6 +247,7 @@ fn spec(browser: &Path, group: &Path, scratch: &Path) -> CellSpec {
                 source: PathBuf::from("/usr/share/fonts"),
                 name: String::from("fonts"),
                 writable: false,
+                file: false,
                 label: "fonts",
             },
         ],

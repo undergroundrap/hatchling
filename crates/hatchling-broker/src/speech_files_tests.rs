@@ -145,6 +145,25 @@ fn every_pinned_file_can_be_fetched_and_checked() {
             file.name
         );
     }
+    let listens: Vec<_> = worked_with(None).collect();
+    assert_eq!(
+        listens,
+        [
+            "listener-encoder.onnx",
+            "listener-decoder.onnx",
+            "listener-words.txt"
+        ]
+    );
+    let speaks: Vec<_> = worked_with(Some("hugh")).collect();
+    assert_eq!(
+        speaks,
+        [
+            "speaker.gguf",
+            "speaker-config.json",
+            "speaker-words.json",
+            "voice-hugh.safetensors"
+        ]
+    );
     let voices: Vec<_> = voices().collect();
     assert_eq!(
         voices,
