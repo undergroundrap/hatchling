@@ -2167,6 +2167,7 @@ pub(super) mod tests {
         assert!(!staging.exists(), "drop did not remove the staging dir");
     }
 
+    #[cfg(target_arch = "x86_64")]
     #[test]
     fn only_a_work_tree_program_runs_under_the_harness_profile() {
         let agent = SeccompProfile::agent().unwrap().allowed_numbers();
@@ -2178,7 +2179,6 @@ pub(super) mod tests {
             seccomp_profile(Filter::Program).unwrap().allowed_numbers(),
             agent
         );
-        #[cfg(target_arch = "x86_64")]
         assert_ne!(
             seccomp_profile(Filter::WorkTree).unwrap().allowed_numbers(),
             agent,
@@ -2699,6 +2699,7 @@ done < /proc/self/mountinfo
         assert!(bounded_as_a_whole(&spec).is_ok(), "only a browser cell");
     }
 
+    #[cfg(target_arch = "x86_64")]
     #[test]
     fn a_browser_cell_runs_processes_and_gets_its_own_profile() {
         assert!(Filter::Browser.runs_processes());

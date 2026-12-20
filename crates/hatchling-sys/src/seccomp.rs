@@ -302,8 +302,8 @@ const SYSCALL_TABLE: &[(&str, u32)] = &[
     ("fchmodat2", 452),
 ];
 
-/// aarch64 has no `arch_prctl`; the rest of the surface is the same
-/// shape with different numbers.
+/// ARM's numbers, for the agent's profile alone: the others' calls haven't
+/// been tried there. A test holds both tables to the `libc` crate's.
 #[cfg(target_arch = "aarch64")]
 const SYSCALL_TABLE: &[(&str, u32)] = &[
     ("read", 63),
@@ -333,6 +333,24 @@ const SYSCALL_TABLE: &[(&str, u32)] = &[
     ("set_robust_list", 99),
     ("getrandom", 278),
     ("rseq", 293),
+    // The C library's start, the standard library's, and the handshake:
+    // what the x86_64 table says of each. ARM has no `access` and no
+    // `poll`, so the C library asks `faccessat` and `ppoll`.
+    ("fstatat", 79),
+    ("fstat", 80),
+    ("ppoll", 73),
+    ("lseek", 62),
+    ("pread64", 67),
+    ("sched_getaffinity", 123),
+    ("statx", 291),
+    ("prlimit64", 261),
+    ("sendto", 206),
+    ("recvfrom", 207),
+    ("fcntl", 25),
+    ("faccessat", 48),
+    // Allowed to no cell: the probes name them.
+    ("unshare", 97),
+    ("bind", 200),
 ];
 
 #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
@@ -348,13 +366,11 @@ const AUDIT_ARCH: u32 = 0xC000_003E; // AUDIT_ARCH_X86_64
 #[cfg(target_arch = "aarch64")]
 const AUDIT_ARCH: u32 = 0xC000_00B7; // AUDIT_ARCH_AARCH64
 
-/// `profile`, the profile `name`, where its syscalls are verified: on
-/// `x86_64`. Elsewhere it would be the agent's profile under another name,
-/// so it's refused (#679). One function for both, so neither is compiled
-/// out of what's tested.
-fn verified(profile: SeccompProfile, name: &str) -> Result<SeccompProfile, Error> {
+/// Refuses the profile `name` but on `x86_64`, the one architecture its calls
+/// were tried on: elsewhere it would be the agent's under another name (#679).
+fn tried_here(name: &str) -> Result<(), Error> {
     if cfg!(target_arch = "x86_64") {
-        Ok(profile)
+        Ok(())
     } else {
         Err(Error::SeccompInstall {
             source: std::io::Error::new(
@@ -435,6 +451,7 @@ const LIMITS_BUT_CORE: [u32; 15] = [0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 1
 const ENOTTY: u32 = 25;
 const ENOSYS: u32 = 38;
 /// `ENOTSUP`, which Linux spells `EOPNOTSUPP`.
+#[cfg(target_arch = "x86_64")]
 const ENOTSUP: u32 = 95;
 const EAFNOSUPPORT: u32 = 97;
 /// `prctl` options the CLIs were seen to use: `PR_SET_PDEATHSIG`,
@@ -458,7 +475,6 @@ const IOCTL_REQUESTS: [u32; 6] = [
 /// its file watcher, the same as `epoll_pwait` with no signal mask; and
 /// `pwritev2`, the write that `preadv2` reads with, to a descriptor the
 /// cell holds as `pwrite64` and `writev` do.
-#[cfg(target_arch = "x86_64")]
 const CLI_CALLS: [&str; 63] = [
     "open",
     "stat",
@@ -665,7 +681,6 @@ const ROOM_UNGRANTED: [(&str, u32); 9] = [
 /// `epoll_create1`, which the cell has. Killed for it, the page's renderer
 /// died and the page never finished loading. (`epoll_wait`, which it waits
 /// with too, the CLI profile has.)
-#[cfg(target_arch = "x86_64")]
 const BROWSER_CALLS: [&str; 9] = [
     "epoll_create",
     "recvmsg",
@@ -687,7 +702,6 @@ const BROWSER_CALLS: [&str; 9] = [
 /// priorities are refused, its processes make it instead, and were killed
 /// for it. fontconfig makes `link` to lock its cache: refused, it locks
 /// with a directory instead, as it does on a filesystem without links.
-#[cfg(target_arch = "x86_64")]
 const BROWSER_PROBES: [(&str, u32); 7] = [
     ("landlock_create_ruleset", ENOSYS),
     ("pkey_alloc", ENOSYS),
@@ -806,25 +820,25 @@ impl SeccompProfile {
         ] {
             profile.allow(name)?;
         }
-        #[cfg(target_arch = "x86_64")]
-        profile.allow("arch_prctl")?;
-        // aarch64 has no `access` syscall (it is `faccessat` there);
-        // the table carries no entry, so this stays x86_64-only.
-        #[cfg(target_arch = "x86_64")]
-        profile.allow("access")?;
-        // The startup set from the table above: without these the
-        // agent dies with SIGSYS before main on glibc >= 2.43.
-        // aarch64 numbers are unverified (see table), so x86_64-only.
-        #[cfg(target_arch = "x86_64")]
+        // The startup set: without these the agent dies with SIGSYS before
+        // main on glibc >= 2.43.
         for name in [
             "fstatat",
             "fstat",
-            "poll",
             "lseek",
             "pread64",
             "sched_getaffinity",
             "statx",
         ] {
+            profile.allow(name)?;
+        }
+        // What each architecture has of its own: ARM has no `arch_prctl`,
+        // and the other two go by other names there.
+        #[cfg(target_arch = "x86_64")]
+        let own = ["arch_prctl", "access", "poll"];
+        #[cfg(target_arch = "aarch64")]
+        let own = ["faccessat", "ppoll"];
+        for name in own {
             profile.allow(name)?;
         }
         // Reads of any limit, and changes to any but the core size, which
@@ -833,7 +847,6 @@ impl SeccompProfile {
         // The pid isn't checked: a cell's processes share its uid, so one
         // may set another's limits, as with `setpriority`. In the Room
         // that's a job and the supervisor, its own (#679).
-        #[cfg(target_arch = "x86_64")]
         profile.allow_if(
             "prlimit64",
             Check::OneOfOrNull {
@@ -847,8 +860,6 @@ impl SeccompProfile {
         // the agent cannot exchange HELLO/WELCOME, and without fcntl
         // it dies with SIGSYS during teardown (observed via strace on
         // the success path; the call is inside std, not our code).
-        // aarch64 numbers are unverified (see table), so x86_64-only.
-        #[cfg(target_arch = "x86_64")]
         for name in ["sendto", "recvfrom", "fcntl"] {
             profile.allow(name)?;
         }
@@ -867,9 +878,8 @@ impl SeccompProfile {
     ///
     /// As [`SeccompProfile::agent`].
     pub fn harness() -> Result<Self, Error> {
+        tried_here("harness")?;
         let mut profile = Self::agent()?;
-        // aarch64 numbers are unverified (see table), so x86_64-only.
-        #[cfg(target_arch = "x86_64")]
         for name in [
             "pwrite64",
             "fsync",
@@ -894,7 +904,7 @@ impl SeccompProfile {
         ] {
             profile.allow(name)?;
         }
-        verified(profile, "harness")
+        Ok(profile)
     }
 
     /// The browser cell's profile (WO-029): the CLI profile, with its
@@ -914,17 +924,15 @@ impl SeccompProfile {
     ///
     /// As [`SeccompProfile::agent`].
     pub fn browser() -> Result<Self, Error> {
+        tried_here("browser")?;
         let mut profile = Self::harness_cli()?;
-        #[cfg(target_arch = "x86_64")]
-        {
-            for name in BROWSER_CALLS {
-                profile.allow(name)?;
-            }
-            for (name, errno) in BROWSER_PROBES {
-                profile.allow_if(name, Check::Never, Refusal::Errno(errno))?;
-            }
+        for name in BROWSER_CALLS {
+            profile.allow(name)?;
         }
-        verified(profile, "browser")
+        for (name, errno) in BROWSER_PROBES {
+            profile.allow_if(name, Check::Never, Refusal::Errno(errno))?;
+        }
+        Ok(profile)
     }
 
     /// The real harness CLIs' profile: the harness profile, plus
@@ -954,55 +962,53 @@ impl SeccompProfile {
     ///
     /// As [`SeccompProfile::agent`].
     pub fn harness_cli() -> Result<Self, Error> {
+        tried_here("harness_cli")?;
         let mut profile = Self::harness()?;
-        #[cfg(target_arch = "x86_64")]
-        {
-            for name in CLI_CALLS {
-                profile.allow(name)?;
-            }
-            profile.allow_if(
-                "socket",
-                Check::OneOf {
-                    arg: 0,
-                    values: vec![AF_UNIX, AF_INET],
-                },
-                Refusal::Errno(EAFNOSUPPORT),
-            )?;
-            profile.allow_if(
-                "socketpair",
-                Check::OneOf {
-                    arg: 0,
-                    values: vec![AF_UNIX],
-                },
-                Refusal::Errno(EAFNOSUPPORT),
-            )?;
-            profile.allow_if(
-                "clone",
-                Check::NoneOf {
-                    mask: CLONE_NAMESPACES,
-                },
-                Refusal::Kill,
-            )?;
-            profile.refuse("clone3", ENOSYS)?;
-            profile.refuse("sendmmsg", ENOSYS)?;
-            profile.allow_if(
-                "prctl",
-                Check::OneOf {
-                    arg: 0,
-                    values: PRCTL_OPTIONS.to_vec(),
-                },
-                Refusal::Errno(EPERM),
-            )?;
-            profile.allow_if(
-                "ioctl",
-                Check::OneOf {
-                    arg: 1,
-                    values: IOCTL_REQUESTS.to_vec(),
-                },
-                Refusal::Errno(ENOTTY),
-            )?;
+        for name in CLI_CALLS {
+            profile.allow(name)?;
         }
-        verified(profile, "harness_cli")
+        profile.allow_if(
+            "socket",
+            Check::OneOf {
+                arg: 0,
+                values: vec![AF_UNIX, AF_INET],
+            },
+            Refusal::Errno(EAFNOSUPPORT),
+        )?;
+        profile.allow_if(
+            "socketpair",
+            Check::OneOf {
+                arg: 0,
+                values: vec![AF_UNIX],
+            },
+            Refusal::Errno(EAFNOSUPPORT),
+        )?;
+        profile.allow_if(
+            "clone",
+            Check::NoneOf {
+                mask: CLONE_NAMESPACES,
+            },
+            Refusal::Kill,
+        )?;
+        profile.refuse("clone3", ENOSYS)?;
+        profile.refuse("sendmmsg", ENOSYS)?;
+        profile.allow_if(
+            "prctl",
+            Check::OneOf {
+                arg: 0,
+                values: PRCTL_OPTIONS.to_vec(),
+            },
+            Refusal::Errno(EPERM),
+        )?;
+        profile.allow_if(
+            "ioctl",
+            Check::OneOf {
+                arg: 1,
+                values: IOCTL_REQUESTS.to_vec(),
+            },
+            Refusal::Errno(ENOTTY),
+        )?;
+        Ok(profile)
     }
 
     /// The room's `x86_64` syscall profile. Keep the CLI's process and file
@@ -1515,6 +1521,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_arch = "x86_64")]
     #[test]
     fn the_harness_profile_adds_file_calls_and_nothing_that_escapes() {
         let agent = SeccompProfile::agent().unwrap().allowed_numbers();
@@ -1525,7 +1532,6 @@ mod tests {
                 "the harness profile keeps the agent's call {number}"
             );
         }
-        #[cfg(target_arch = "x86_64")]
         for name in [
             "pwrite64",
             "fsync",
@@ -1579,6 +1585,254 @@ mod tests {
         assert!(built.len() > SeccompProfile::agent().unwrap().build().unwrap().len());
     }
 
+    /// Each name with the number the `libc` crate gives it here.
+    macro_rules! kernel {
+        ($($name:ident => $number:ident),+ $(,)?) => {
+            &[$((stringify!($name), libc::$number)),+]
+        };
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    const KERNEL: &[(&str, i64)] = kernel![
+            read => SYS_read,
+            write => SYS_write,
+            close => SYS_close,
+            mmap => SYS_mmap,
+            mprotect => SYS_mprotect,
+            munmap => SYS_munmap,
+            brk => SYS_brk,
+            rt_sigaction => SYS_rt_sigaction,
+            rt_sigprocmask => SYS_rt_sigprocmask,
+            rt_sigreturn => SYS_rt_sigreturn,
+            socket => SYS_socket,
+            connect => SYS_connect,
+            getsockopt => SYS_getsockopt,
+            execve => SYS_execve,
+            exit => SYS_exit,
+            arch_prctl => SYS_arch_prctl,
+            sigaltstack => SYS_sigaltstack,
+            getpid => SYS_getpid,
+            gettid => SYS_gettid,
+            futex => SYS_futex,
+            clock_gettime => SYS_clock_gettime,
+            exit_group => SYS_exit_group,
+            openat => SYS_openat,
+            access => SYS_access,
+            fstatat => SYS_newfstatat,
+            epoll_wait => SYS_epoll_wait,
+            recvmsg => SYS_recvmsg,
+            sendmsg => SYS_sendmsg,
+            ppoll => SYS_ppoll,
+            fallocate => SYS_fallocate,
+            memfd_create => SYS_memfd_create,
+            mremap => SYS_mremap,
+            setpriority => SYS_setpriority,
+            getpriority => SYS_getpriority,
+            inotify_init => SYS_inotify_init,
+            epoll_create => SYS_epoll_create,
+            pkey_alloc => SYS_pkey_alloc,
+            landlock_create_ruleset => SYS_landlock_create_ruleset,
+            sched_setaffinity => SYS_sched_setaffinity,
+            fstat => SYS_fstat,
+            poll => SYS_poll,
+            lseek => SYS_lseek,
+            pread64 => SYS_pread64,
+            sched_getaffinity => SYS_sched_getaffinity,
+            prlimit64 => SYS_prlimit64,
+            statx => SYS_statx,
+            sendto => SYS_sendto,
+            recvfrom => SYS_recvfrom,
+            fcntl => SYS_fcntl,
+            set_tid_address => SYS_set_tid_address,
+            set_robust_list => SYS_set_robust_list,
+            getrandom => SYS_getrandom,
+            rseq => SYS_rseq,
+            pwrite64 => SYS_pwrite64,
+            fsync => SYS_fsync,
+            fdatasync => SYS_fdatasync,
+            ftruncate => SYS_ftruncate,
+            getcwd => SYS_getcwd,
+            chdir => SYS_chdir,
+            rename => SYS_rename,
+            mkdir => SYS_mkdir,
+            rmdir => SYS_rmdir,
+            unlink => SYS_unlink,
+            readlink => SYS_readlink,
+            fchmod => SYS_fchmod,
+            getdents64 => SYS_getdents64,
+            mkdirat => SYS_mkdirat,
+            unlinkat => SYS_unlinkat,
+            renameat => SYS_renameat,
+            readlinkat => SYS_readlinkat,
+            fchmodat => SYS_fchmodat,
+            utimensat => SYS_utimensat,
+            renameat2 => SYS_renameat2,
+            open => SYS_open,
+            stat => SYS_stat,
+            lstat => SYS_lstat,
+            ioctl => SYS_ioctl,
+            readv => SYS_readv,
+            writev => SYS_writev,
+            pipe => SYS_pipe,
+            sched_yield => SYS_sched_yield,
+            madvise => SYS_madvise,
+            dup => SYS_dup,
+            dup2 => SYS_dup2,
+            nanosleep => SYS_nanosleep,
+            shutdown => SYS_shutdown,
+            bind => SYS_bind,
+            listen => SYS_listen,
+            getsockname => SYS_getsockname,
+            getpeername => SYS_getpeername,
+            socketpair => SYS_socketpair,
+            setsockopt => SYS_setsockopt,
+            clone => SYS_clone,
+            vfork => SYS_vfork,
+            wait4 => SYS_wait4,
+            kill => SYS_kill,
+            uname => SYS_uname,
+            flock => SYS_flock,
+            symlink => SYS_symlink,
+            chmod => SYS_chmod,
+            fchown => SYS_fchown,
+            umask => SYS_umask,
+            getrusage => SYS_getrusage,
+            sysinfo => SYS_sysinfo,
+            getuid => SYS_getuid,
+            getgid => SYS_getgid,
+            geteuid => SYS_geteuid,
+            getegid => SYS_getegid,
+            setpgid => SYS_setpgid,
+            getppid => SYS_getppid,
+            getpgrp => SYS_getpgrp,
+            setsid => SYS_setsid,
+            getgroups => SYS_getgroups,
+            getresuid => SYS_getresuid,
+            getresgid => SYS_getresgid,
+            statfs => SYS_statfs,
+            fstatfs => SYS_fstatfs,
+            link => SYS_link,
+            waitid => SYS_waitid,
+            pidfd_send_signal => SYS_pidfd_send_signal,
+            sched_getparam => SYS_sched_getparam,
+            sched_getscheduler => SYS_sched_getscheduler,
+            prctl => SYS_prctl,
+            listxattr => SYS_listxattr,
+            restart_syscall => SYS_restart_syscall,
+            clock_nanosleep => SYS_clock_nanosleep,
+            epoll_ctl => SYS_epoll_ctl,
+            inotify_add_watch => SYS_inotify_add_watch,
+            inotify_rm_watch => SYS_inotify_rm_watch,
+            pselect6 => SYS_pselect6,
+            splice => SYS_splice,
+            epoll_pwait => SYS_epoll_pwait,
+            eventfd2 => SYS_eventfd2,
+            epoll_create1 => SYS_epoll_create1,
+            pipe2 => SYS_pipe2,
+            inotify_init1 => SYS_inotify_init1,
+            copy_file_range => SYS_copy_file_range,
+            preadv2 => SYS_preadv2,
+            pwritev2 => SYS_pwritev2,
+            pidfd_open => SYS_pidfd_open,
+            clone3 => SYS_clone3,
+            close_range => SYS_close_range,
+            faccessat2 => SYS_faccessat2,
+            epoll_pwait2 => SYS_epoll_pwait2,
+            sendmmsg => SYS_sendmmsg,
+            fchdir => SYS_fchdir,
+            creat => SYS_creat,
+            fsetxattr => SYS_fsetxattr,
+            llistxattr => SYS_llistxattr,
+            fadvise64 => SYS_fadvise64,
+            symlinkat => SYS_symlinkat,
+            dup3 => SYS_dup3,
+            openat2 => SYS_openat2,
+            sendfile => SYS_sendfile,
+            capget => SYS_capget,
+            rt_sigsuspend => SYS_rt_sigsuspend,
+            sync => SYS_sync,
+            getxattr => SYS_getxattr,
+            lgetxattr => SYS_lgetxattr,
+            fgetxattr => SYS_fgetxattr,
+            flistxattr => SYS_flistxattr,
+            timer_create => SYS_timer_create,
+            timer_settime => SYS_timer_settime,
+            timer_delete => SYS_timer_delete,
+            mknodat => SYS_mknodat,
+            fchownat => SYS_fchownat,
+            linkat => SYS_linkat,
+            io_uring_setup => SYS_io_uring_setup,
+            fchmodat2 => SYS_fchmodat2,
+    ];
+    #[cfg(target_arch = "aarch64")]
+    const KERNEL: &[(&str, i64)] = kernel![
+            read => SYS_read,
+            write => SYS_write,
+            close => SYS_close,
+            mmap => SYS_mmap,
+            mprotect => SYS_mprotect,
+            munmap => SYS_munmap,
+            mremap => SYS_mremap,
+            brk => SYS_brk,
+            rt_sigaction => SYS_rt_sigaction,
+            rt_sigprocmask => SYS_rt_sigprocmask,
+            rt_sigreturn => SYS_rt_sigreturn,
+            socket => SYS_socket,
+            connect => SYS_connect,
+            getsockopt => SYS_getsockopt,
+            execve => SYS_execve,
+            exit => SYS_exit,
+            sigaltstack => SYS_sigaltstack,
+            getpid => SYS_getpid,
+            gettid => SYS_gettid,
+            futex => SYS_futex,
+            clock_gettime => SYS_clock_gettime,
+            exit_group => SYS_exit_group,
+            openat => SYS_openat,
+            set_tid_address => SYS_set_tid_address,
+            set_robust_list => SYS_set_robust_list,
+            getrandom => SYS_getrandom,
+            rseq => SYS_rseq,
+            fstatat => SYS_newfstatat,
+            fstat => SYS_fstat,
+            ppoll => SYS_ppoll,
+            lseek => SYS_lseek,
+            pread64 => SYS_pread64,
+            sched_getaffinity => SYS_sched_getaffinity,
+            statx => SYS_statx,
+            prlimit64 => SYS_prlimit64,
+            sendto => SYS_sendto,
+            recvfrom => SYS_recvfrom,
+            fcntl => SYS_fcntl,
+            faccessat => SYS_faccessat,
+            unshare => SYS_unshare,
+            bind => SYS_bind,
+    ];
+
+    /// A wrong number would allow another call.
+    #[test]
+    fn every_number_is_the_kernels() {
+        for (name, number) in KERNEL {
+            assert_eq!(syscall_number(name).map(i64::from), Some(*number), "{name}");
+        }
+        // None is left out of the check, or there twice.
+        let checked: std::collections::BTreeSet<_> = KERNEL.iter().map(|(name, _)| name).collect();
+        assert_eq!(checked.len(), SYSCALL_TABLE.len());
+    }
+
+    /// The other profiles' calls were tried on `x86_64` alone, so elsewhere
+    /// each is refused, and none is the agent's under another name.
+    #[test]
+    fn the_other_profiles_are_only_where_they_were_tried() {
+        for (name, profile) in [
+            ("harness", SeccompProfile::harness()),
+            ("harness_cli", SeccompProfile::harness_cli()),
+            ("browser", SeccompProfile::browser()),
+        ] {
+            assert_eq!(profile.is_ok(), cfg!(target_arch = "x86_64"), "{name}");
+        }
+    }
+
     #[test]
     fn agent_profile_builds() {
         // If a curated name ever leaves the table, this fails loudly
@@ -1592,43 +1846,30 @@ mod tests {
         // glibc's realloc moves a block over its mmap threshold with
         // mremap: without it a long model reply killed the agent (#945).
         assert!(numbers.contains(&syscall_number("mremap").unwrap()));
-        // glibc >= 2.43's ld.so probes /etc/ld.so.preload with access()
-        // before main; dropping it from the profile SIGSYS-kills the
-        // agent at startup on newer distros.
+        // Before main, the C library and the standard library make these
+        // (`fstatat` only when LD_LIBRARY_PATH is set, as cargo sets it);
+        // `sendto`, `recvfrom` and `fcntl` are the handshake's. Dropping
+        // any kills the agent with SIGSYS.
         #[cfg(target_arch = "x86_64")]
-        assert!(numbers.contains(&syscall_number("access").unwrap()));
-        // The startup set (x86_64, glibc >= 2.43): ld.so's
-        // pread64/fstat/fstatat/statx, std's poll, and the runtime's
-        // lseek, sched_getaffinity, and prlimit64 — all before main.
-        // Dropping any of them SIGSYS-kills the agent at startup.
-        // (`fstatat` was caught by the seccomp_startup test, not the
-        // strace: cargo's LD_LIBRARY_PATH makes ld.so probe
-        // glibc-hwcaps subdirs with newfstatat.)
-        #[cfg(target_arch = "x86_64")]
-        for name in [
+        let own = ["arch_prctl", "access", "poll"];
+        #[cfg(target_arch = "aarch64")]
+        let own = ["faccessat", "ppoll"];
+        let shared = [
             "fstatat",
             "fstat",
-            "poll",
             "lseek",
             "pread64",
             "sched_getaffinity",
             "prlimit64",
             "statx",
-        ] {
+            "sendto",
+            "recvfrom",
+            "fcntl",
+        ];
+        for name in shared.iter().chain(&own) {
             assert!(
                 numbers.contains(&syscall_number(name).unwrap()),
-                "startup syscall {name} must be in the agent profile"
-            );
-        }
-        // Handshake I/O (x86_64): std's UnixStream writes HELLO with
-        // sendto and reads WELCOME with recvfrom; fcntl(fd, F_GETFD)
-        // fires once on the broker socket during teardown. Dropping any
-        // of them SIGSYS-kills the agent partway through the handshake.
-        #[cfg(target_arch = "x86_64")]
-        for name in ["sendto", "recvfrom", "fcntl"] {
-            assert!(
-                numbers.contains(&syscall_number(name).unwrap()),
-                "handshake syscall {name} must be in the agent profile"
+                "{name} must be in the agent profile"
             );
         }
         // Sorted, for the deterministic program layout.
@@ -1846,14 +2087,17 @@ mod tests {
     /// land short, inside the program, on the wrong instruction.
     #[test]
     fn every_profiles_jumps_land_where_they_should() {
-        let mut profiles = vec![("agent", SeccompProfile::agent().unwrap())];
-        #[cfg(target_arch = "x86_64")]
-        profiles.extend([
+        let profiles = [
+            ("agent", SeccompProfile::agent().unwrap()),
+            #[cfg(target_arch = "x86_64")]
             ("harness", SeccompProfile::harness().unwrap()),
+            #[cfg(target_arch = "x86_64")]
             ("harness_cli", SeccompProfile::harness_cli().unwrap()),
+            #[cfg(target_arch = "x86_64")]
             ("browser", SeccompProfile::browser().unwrap()),
+            #[cfg(target_arch = "x86_64")]
             ("room", SeccompProfile::room().unwrap()),
-        ]);
+        ];
         for (name, profile) in profiles {
             let prog = profile.build().unwrap();
             let kill = prog.len() - 1;
@@ -3026,7 +3270,6 @@ mod tests {
             },
             otherwise: Refusal::Kill,
         };
-        #[cfg(target_arch = "x86_64")]
         let agent_rules = vec![
             standing_socket,
             Rule {
@@ -3039,8 +3282,6 @@ mod tests {
                 otherwise: Refusal::Errno(EPERM),
             },
         ];
-        #[cfg(not(target_arch = "x86_64"))]
-        let agent_rules = vec![standing_socket];
         assert_eq!(
             SeccompProfile::agent().unwrap().effective_rules(),
             agent_rules
@@ -3135,16 +3376,20 @@ mod tests {
             );
         }
         #[cfg(not(target_arch = "x86_64"))]
-        assert!(SeccompProfile::agent().unwrap().ruled_numbers().is_empty());
+        assert_eq!(
+            SeccompProfile::agent().unwrap().ruled_numbers(),
+            vec![syscall_number("prlimit64").unwrap()]
+        );
     }
 
     #[test]
     fn the_older_profiles_decide_as_before() {
         let no = [0u64; 6];
-        for profile in [
-            SeccompProfile::agent().unwrap(),
-            SeccompProfile::harness().unwrap(),
-        ] {
+        // Where there's no harness profile, there's the agent's alone.
+        for profile in [SeccompProfile::agent(), SeccompProfile::harness()]
+            .into_iter()
+            .flatten()
+        {
             let prog = profile.build().unwrap();
             assert_eq!(call(&prog, "read", no), SECCOMP_RET_ALLOW);
             assert_eq!(
@@ -3161,7 +3406,6 @@ mod tests {
                 .filter(|ins| ins.code == BPF_RET_K)
                 .map(|ins| ins.k)
                 .collect();
-            #[cfg(target_arch = "x86_64")]
             assert_eq!(
                 returns,
                 [
@@ -3170,12 +3414,6 @@ mod tests {
                     SECCOMP_RET_KILL_PROCESS
                 ],
                 "allow, kill, and EPERM for the core limit alone"
-            );
-            #[cfg(not(target_arch = "x86_64"))]
-            assert_eq!(
-                returns,
-                [SECCOMP_RET_ALLOW, SECCOMP_RET_KILL_PROCESS],
-                "allow and kill only: no errno answers"
             );
             #[cfg(target_arch = "x86_64")]
             assert_eq!(
