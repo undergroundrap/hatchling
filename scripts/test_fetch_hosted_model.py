@@ -1,3 +1,4 @@
+import email.message
 import hashlib
 import io
 from pathlib import Path
@@ -74,6 +75,41 @@ class RetryTests(unittest.TestCase):
         self.fetch(served)
         self.assertEqual(self.target.read_bytes(), WHOLE)
         self.assertEqual(served.opened, 3)
+
+    def test_a_busy_host_is_waited_for_as_long_as_it_asks(self):
+        def busy(code, asked=None):
+            headers = email.message.Message()
+            if asked is not None:
+                headers['Retry-After'] = asked
+            return urllib.error.HTTPError(PIN['url'], code, 'busy', headers, None)
+
+        for replies, paused in [
+            ([busy(429), busy(503), busy(429)], [30, 60, 120]),
+            ([busy(429, '17'), busy(429, '0'), busy(429, '86400')], [17, 5, 120]),
+            ([busy(429, 'Wed, 21 Oct 2026 07:28:00 GMT'), busy(429, '-3')], [30, 60]),
+            # It isn't one of the tries a broken download has.
+            ([WHOLE[:5], busy(429, '9'), WHOLE[:5]], [5, 9, 5]),
+        ]:
+            with self.subTest(paused=paused):
+                self.target.unlink(missing_ok=True)
+                self.paused.clear()
+                self.fetch(Served(*replies, WHOLE))
+                self.assertEqual(self.target.read_bytes(), WHOLE)
+                self.assertEqual(self.paused, paused)
+
+        self.target.unlink()
+        self.paused.clear()
+        served = Served(*[busy(429, '7') for _ in range(5)])
+        with self.assertRaises(urllib.error.HTTPError):
+            self.fetch(served)
+        self.assertEqual((served.opened, self.paused), (4, [7, 7, 7]))
+        self.assertFalse(self.target.exists())
+
+    def test_another_refusal_is_not_waited_for(self):
+        gone = [urllib.error.HTTPError(PIN['url'], 404, 'gone', None, None) for _ in range(ATTEMPTS)]
+        with self.assertRaises(urllib.error.HTTPError):
+            self.fetch(Served(*gone))
+        self.assertEqual(self.paused, [5] * (ATTEMPTS - 1))
 
     def test_one_never_right_is_refused_as_before_and_nothing_is_left(self):
         served = Served(*[WHOLE[:5]] * ATTEMPTS)

@@ -14,6 +14,10 @@ import urllib.request
 # no error) is fetched again, from scratch, at most this many times (#624).
 ATTEMPTS = 3
 PAUSE_SECONDS = 5
+# A host that says it's busy is waited for instead, as long as it asks and
+# never longer than the last of these, which are for one that doesn't say.
+BUSY = (429, 503)
+BUSY_SECONDS = (30, 60, 120)
 
 
 class Oversize(ValueError):
@@ -38,14 +42,24 @@ def fetch_once(pin, destination, opener):
         raise Mismatch('Fixture does not match its pinned size and SHA-256')
 
 
+def busy_pause(error, otherwise):
+    """The seconds a busy host asked for in `error`, or `otherwise`."""
+    asked = (error.headers or {}).get('Retry-After') or ''
+    if not (asked.isascii() and asked.isdigit()):
+        return otherwise
+    return min(max(int(asked), PAUSE_SECONDS), BUSY_SECONDS[-1])
+
+
 def download(pin, destination, opener=urllib.request.urlopen, sleep=time.sleep):
     """Fetches `pin` to `destination`, a file that mustn't exist, checked
     against its pinned size and SHA-256. A short or garbled download, or a
-    connection that fails, is fetched again from an empty file; one bigger
-    than its pin is refused at once. Nothing is left behind on failure."""
+    connection that fails, is fetched again from an empty file, and so is one
+    from a busy host, after longer; one bigger than its pin is refused at
+    once. Nothing is left behind on failure."""
     if destination.exists() or destination.is_symlink():
         raise FileExistsError(destination)
-    for attempt in range(1, ATTEMPTS + 1):
+    attempt, waits = 1, list(BUSY_SECONDS)
+    while True:
         try:
             fetch_once(pin, destination, opener)
             return
@@ -56,10 +70,19 @@ def download(pin, destination, opener=urllib.request.urlopen, sleep=time.sleep):
             raise
         except (Mismatch, OSError) as error:
             destination.unlink(missing_ok=True)
+            if getattr(error, 'code', None) in BUSY:
+                if not waits:
+                    raise
+                pause = busy_pause(error, waits.pop(0))
+                print(f'{pin["url"]}: the host is busy ({error}); fetching it again in {pause} s',
+                      file=sys.stderr)
+                sleep(pause)
+                continue
             if attempt == ATTEMPTS:
                 raise
             print(f'{pin["url"]}: attempt {attempt} of {ATTEMPTS} failed ({error}); fetching it again',
                   file=sys.stderr)
+            attempt += 1
             sleep(PAUSE_SECONDS)
 
 
