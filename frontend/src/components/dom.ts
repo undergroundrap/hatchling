@@ -20,6 +20,8 @@ export function h<K extends keyof HTMLElementTagNameMap>(tag: K, attributes: Att
 export function replacePreservingFocus(root: HTMLElement, ...content: HTMLElement[]): void {
     const active = document.activeElement;
     const activeId = active instanceof HTMLElement && root.contains(active) ? active.id : '';
+    // A control that goes as it's used names those to go on from: the first that's there.
+    const next = active instanceof HTMLElement ? (active.dataset['focusNext'] ?? '').split(' ') : [];
     const selection = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement ? [active.selectionStart, active.selectionEnd] : null;
     const scrolls = [...root.querySelectorAll<HTMLElement>('[data-scroll]')].map((element) => ({ key: element.dataset['scroll'], top: element.scrollTop, left: element.scrollLeft }));
     root.replaceChildren(...content);
@@ -31,7 +33,7 @@ export function replacePreservingFocus(root: HTMLElement, ...content: HTMLElemen
         }
     }
     if (activeId) {
-        const target = document.getElementById(activeId);
+        const target = [activeId, ...next].map(id => id === '' ? null : document.getElementById(id)).find(found => found !== null);
         target?.focus({ preventScroll: true });
         if (selection && (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) && target.type !== 'number') {
             try {

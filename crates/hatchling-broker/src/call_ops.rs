@@ -30,9 +30,8 @@ pub const DEFAULT_VOICE: &str = "harper";
 /// about two and a half, and what's left keeps the computer out of its swap.
 const ROOM: u64 = 3_221_225_472;
 
-/// How many pieces of sound there are to each look at whether Hatchling is
-/// paused: about a second's.
-const PIECES_A_LOOK: u32 = 10;
+/// How often it's looked whether Hatchling is paused.
+const LOOK_EVERY: Duration = Duration::from_secs(1);
 
 /// The broker's calls, if it was set up to speak.
 static CALLS: OnceLock<Calls> = OnceLock::new();
@@ -94,8 +93,8 @@ impl Listens for Box<dyn Listens> {
         (**self).ready(wait)
     }
 
-    fn hear(&mut self, sound: &[u8]) -> Result<Heard, String> {
-        (**self).hear(sound)
+    fn hear(&mut self, sound: &[u8], over: &AtomicBool) -> Result<Option<Heard>, String> {
+        (**self).hear(sound, over)
     }
 }
 
@@ -204,6 +203,8 @@ struct On {
     /// The last of the chat's events that was looked at.
     mark: Option<u64>,
     began: Instant,
+    /// When it was last looked whether Hatchling is paused.
+    looked: Instant,
     // Dropped last: the cells have ended when another call may start.
     _only: Only,
 }
@@ -234,6 +235,12 @@ impl Calling {
     pub const fn on(mut self, calls: Option<&'static Calls>) -> Self {
         self.calls = calls;
         self
+    }
+
+    /// Whether a call is on.
+    #[must_use]
+    pub const fn is_on(&self) -> bool {
+        self.on.is_some()
     }
 
     /// What the page is to be told now, each with its call's id.
@@ -317,6 +324,7 @@ impl Calling {
             next: 0,
             mark: chat.last(),
             began: now,
+            looked: now,
             _only: only,
         });
         Ok(id)
@@ -332,6 +340,14 @@ impl Calling {
     ) -> Result<(), CallRefusal> {
         use base64::Engine as _;
         let on = self.of(call_id)?;
+        // Before anything that can refuse the piece.
+        if now.saturating_duration_since(on.looked) >= LOOK_EVERY {
+            on.looked = now;
+            if chat.paused() {
+                self.end(CallOver::Paused, now);
+                return Ok(());
+            }
+        }
         let due = on.next;
         on.next = due.max(seq.saturating_add(1));
         let sound = base64::engine::general_purpose::STANDARD.decode(data);
@@ -340,14 +356,11 @@ impl Calling {
             .ok()
             .filter(|sound| seq == due && sound.len() <= most)
             .ok_or(CallRefusal::OutOfStep)?;
-        let updates = if seq % PIECES_A_LOOK == 0 && chat.paused() {
-            on.line.end_for(CallOver::Paused)
-        } else {
-            let (mark, came) = chat.came(on.mark);
-            on.mark = mark;
-            on.line
-                .sound(&sound, came, now, &mut |words| chat.send(words))
-        };
+        let (mark, came) = chat.came(on.mark);
+        on.mark = mark;
+        let updates = on
+            .line
+            .sound(&sound, came, now, &mut |words| chat.send(words));
         self.tell(updates, now);
         Ok(())
     }

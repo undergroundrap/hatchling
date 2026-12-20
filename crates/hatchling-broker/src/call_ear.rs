@@ -4,8 +4,10 @@
 //! The one rule a call rests on is here: nothing the app says can come back as
 //! something the owner said. The broker knows when it speaks, as the sound is
 //! its own to send, so whatever was recorded until a moment after that is
-//! dropped before anything turns it into words. It isn't left to the page, nor
-//! to a browser taking its own sound out of the microphone's.
+//! dropped before anything turns it into words. A browser taking its own sound
+//! out of the microphone's isn't relied on. Sound that the page plays later than
+//! it came is the one thing only the page knows of, so it sends silence while
+//! any can still be heard.
 //!
 //! - **By when it was recorded, not when it came.** A page that was held up
 //!   sends what it recorded all at once, later. The sound itself says how long

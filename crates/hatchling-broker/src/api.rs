@@ -69,6 +69,10 @@ pub const API_MAX_CONNECTIONS: usize = 8;
 /// How long a new connection may take to say `hello`.
 pub const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How long a connection with a call on may send nothing. A page in a call
+/// sends sound about ten times a second.
+const CALL_SILENT: Duration = Duration::from_secs(10);
+
 /// How long a write may block on a slow caller before the connection
 /// ends.
 pub const API_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -461,7 +465,19 @@ fn answer<'a>(
     replies: &mut Replies<'a>,
 ) -> Result<(), Error> {
     let mut subscribed = false;
-    while let Some(frame) = next_frame(stream)? {
+    let mut on_call = false;
+    loop {
+        // A page in a call sends sound all the time: one that stopped has
+        // stopped for good, and its call would be kept on.
+        if on_call != replies.calling.is_on() {
+            on_call = !on_call;
+            stream
+                .set_read_timeout(on_call.then_some(CALL_SILENT))
+                .map_err(|source| Error::SessionIo { source })?;
+        }
+        let Some(frame) = next_frame(stream)? else {
+            return Ok(());
+        };
         match decode(&frame)? {
             UiRequest::Hello { .. } => {
                 audit.record(Some(caller), ApiRequest::Hello, ApiOutcome::Refused);
@@ -494,7 +510,6 @@ fn answer<'a>(
             }
         }
     }
-    Ok(())
 }
 
 /// Keeps one action of `caller`'s in the audit trail, as the API answered
@@ -1009,6 +1024,70 @@ mod tests {
             2,
             "one line a call, the one left too: {written}"
         );
+    }
+
+    /// A page that froze with its connection open has no call any more, and
+    /// another can have one. Without a call, it may be silent for good.
+    #[test]
+    fn a_call_nothing_comes_from_is_over() {
+        let dir = scratch("silent-call");
+        let config = config_in(&dir);
+        let log = config.scheduler.activity_log();
+        let key = MasterKey::generate().unwrap();
+        let skills = Skills::load(&SkillConfig::disabled()).unwrap();
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let (api, _socket) = api_with(
+            Box::new(PeerProvider::new(
+                real_uid(),
+                crate::schedule_ops::held_grants(&config),
+            )),
+            log.clone(),
+            "silent-call",
+        );
+        let calls = crate::call_ops::Calls::that_start();
+        let ops =
+            Ops::new(&config, &key, &skills, Some(&hub), Arc::clone(api.bus())).calling_on(calls);
+        let start = || UiAction::StartCall {
+            chat_id: String::from("local"),
+            voice: None,
+        };
+        session(&api, &ops, |client| {
+            client.set_read_timeout(Some(CALL_SILENT * 3)).unwrap();
+            write(client, &hello(None));
+            read(client);
+            write(client, &action("start", start()));
+            assert!(matches!(
+                read(client),
+                UiResponse::ActionResult {
+                    result: UiActionResult::CallStarted { .. },
+                    ..
+                }
+            ));
+            let began = Instant::now();
+            assert!(matches!(read_frame_or_eof(client), Ok(None)));
+            assert!(began.elapsed() >= CALL_SILENT / 2, "{:?}", began.elapsed());
+        });
+        let written = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(written.matches("\"called\"").count(), 1, "{written}");
+        session(&api, &ops, |client| {
+            write(client, &hello(None));
+            read(client);
+            write(client, &action("again", start()));
+            let UiResponse::ActionResult {
+                result: UiActionResult::CallStarted { call_id },
+                ..
+            } = read(client)
+            else {
+                unreachable!("the first is still on")
+            };
+            write(client, &action("end", UiAction::EndCall { call_id }));
+            read(client);
+            read(client);
+            // Longer than a call may be silent.
+            std::thread::sleep(CALL_SILENT + Duration::from_secs(2));
+            write(client, &action("more", UiAction::ListInbox {}));
+            assert!(matches!(read(client), UiResponse::ActionResult { .. }));
+        });
     }
 
     #[test]

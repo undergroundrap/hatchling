@@ -38,11 +38,13 @@ export interface CallSound {
     /**
      * Asks for the microphone and opens it. `heard` is given its sound, 16,000
      * samples a second, about ten times a second; `lost` is called once if it
-     * stops by itself.
+     * stops by itself, or nothing comes from it.
      */
     open(heard: (samples: Int16Array) => void, lost: () => void): Promise<'open' | 'refused' | 'missing'>;
     /** Plays `samples`, 24,000 a second, after what's still to be played. */
     play(samples: Int16Array): void;
+    /** Whether some of that can still be heard. */
+    sounding(): boolean;
     /** Plays nothing more of what it was given. */
     hush(): void;
     /** Closes both. The microphone is let go of. */

@@ -25,12 +25,16 @@ const NOT_STARTED: Readonly<Record<CallRefusal, string>> = {
     unknown_call: 'The call is over.',
     out_of_step: 'The call is over.',
 };
+/** How many pieces of sound, a tenth of a second each, may wait for their answers: more, and what's said comes too late. */
+const WAITING = 50;
 const ENDED: Readonly<Record<CallOver, string>> = {
     ended: 'The call is over.',
     listener_stopped: 'The call ended: Hatchling’s listening stopped. Its log says why.',
     speaker_stopped: 'The call ended: Hatchling’s voice stopped. Its log says why.',
     too_far_behind: 'The call ended: this computer couldn’t keep up with what was said.',
     paused: 'The call ended because Hatchling was paused.',
+    long_silence: 'The call ended: nobody had said anything for ten minutes.',
+    too_long: 'The call ended: one lasts an hour at most. You can call again.',
 };
 /** A call, from the owner asking for it. */
 interface Calling {
@@ -38,6 +42,10 @@ interface Calling {
     id: string | undefined;
     /** The place of the next piece of sound. */
     seq: number;
+    /** How many pieces aren't answered yet. */
+    waiting: number;
+    /** How often the owner asked for no more of an answer, and wasn't answered yet: what comes until then is of before. */
+    hushing: number;
 }
 const NONE: CallView = { kind: 'none' };
 const ASKING: CallView = { kind: 'on', phase: 'microphone', muted: false, unsent: '' };
@@ -60,6 +68,8 @@ export class LiveCall implements CallPort {
     readonly #sound: CallSound | undefined;
     #view: CallView = NONE;
     #calling: Calling | undefined;
+    /** The last call asked of the broker, and what it answered: the next is asked for after it, or the broker finds that one on. */
+    #asked: Promise<unknown> = Promise.resolve();
     /** Without `sound`, as on a page with no microphone to offer, no call is offered. */
     constructor(client: LiveClient, publish: () => void, nextId: () => string, sound?: CallSound) {
         this.#client = client;
@@ -77,7 +87,7 @@ export class LiveCall implements CallPort {
     start(): void {
         if (this.#sound === undefined || this.#calling !== undefined)
             return;
-        const calling: Calling = { id: undefined, seq: 0 };
+        const calling: Calling = { id: undefined, seq: 0, waiting: 0, hushing: 0 };
         this.#calling = calling;
         this.#show(ASKING);
         void this.#begin(calling, this.#sound);
@@ -95,7 +105,12 @@ export class LiveCall implements CallPort {
             return;
         }
         this.#change({ phase: 'starting' });
-        const reply = await this.#client.request(this.#nextId(), { action: 'start_call', chat_id: wireChat(MAIN_CHAT) });
+        await this.#asked;
+        if (calling !== this.#calling)
+            return;
+        const asked = this.#client.request(this.#nextId(), { action: 'start_call', chat_id: wireChat(MAIN_CHAT) });
+        this.#asked = asked;
+        const reply = await asked;
         const started = reply.kind === 'answered' && reply.result.result === 'call_started' ? reply.result.call_id : undefined;
         if (calling !== this.#calling) {
             // Ended before the broker answered: the call it made is ended too.
@@ -121,10 +136,18 @@ export class LiveCall implements CallPort {
     #heard(calling: Calling, samples: Int16Array): void {
         if (calling !== this.#calling || calling.id === undefined)
             return;
-        const muted = this.#view.kind === 'on' && this.#view.muted;
-        const data = base64(bytesOf(muted ? new Int16Array(samples.length) : samples));
+        if (calling.waiting >= WAITING) {
+            this.#over(calling, 'The call ended: the connection to Hatchling is too slow for one.');
+            return;
+        }
+        calling.waiting++;
+        // The broker hears nothing while it speaks, by its own clock. An
+        // answer that plays later than that is still never heard as the owner.
+        const silent = (this.#view.kind === 'on' && this.#view.muted) || this.#sound?.sounding() === true;
+        const data = base64(bytesOf(silent ? new Int16Array(samples.length) : samples));
         const action = { action: 'call_sound', call_id: calling.id, seq: calling.seq++, data } as const;
         void this.#client.request(this.#nextId(), action).then(reply => {
+            calling.waiting--;
             if (reply.kind === 'answered' && reply.result.result === 'call_taken')
                 return;
             // One piece out of step is let go of: those after it are taken.
@@ -142,7 +165,7 @@ export class LiveCall implements CallPort {
         switch (update.told) {
             case 'state':
                 if (update.now.state === 'over')
-                    this.#over(calling, ENDED[update.now.why]);
+                    this.#letGo({ kind: 'over', detail: ENDED[update.now.why] });
                 else
                     this.#change({ phase: update.now.state });
                 return;
@@ -151,7 +174,8 @@ export class LiveCall implements CallPort {
                 this.#change({ unsent: update.became === 'sent' ? '' : update.words });
                 return;
             case 'speech':
-                this.#sound?.play(samplesOf(update.data));
+                if (calling.hushing === 0)
+                    this.#sound?.play(samplesOf(update.data));
                 return;
             case 'hush':
                 this.#sound?.hush();
@@ -162,28 +186,34 @@ export class LiveCall implements CallPort {
         this.#change({ muted });
     }
     hush(): void {
-        const id = this.#calling?.id;
-        if (id === undefined)
+        const calling = this.#calling;
+        if (calling?.id === undefined)
             return;
         this.#sound?.hush();
-        void this.#client.request(this.#nextId(), { action: 'stop_speaking', call_id: id });
+        calling.hushing++;
+        void this.#client.request(this.#nextId(), { action: 'stop_speaking', call_id: calling.id }).then(() => { calling.hushing--; });
     }
     end(): void {
         const calling = this.#calling;
         if (calling === undefined)
             return;
-        if (calling.id !== undefined)
-            void this.#client.request(this.#nextId(), { action: 'end_call', call_id: calling.id });
+        this.#hangUp(calling);
         this.#letGo(NONE);
     }
     dismiss(): void {
         if (this.#view.kind === 'over')
             this.#show(NONE);
     }
-    /** `calling` ended, and not by the owner. */
+    /** `calling` ended here, and not by the owner. The broker is told: it would keep the call on, and refuse the next. */
     #over(calling: Calling, detail: string): void {
-        if (calling === this.#calling)
-            this.#letGo({ kind: 'over', detail });
+        if (calling !== this.#calling)
+            return;
+        this.#hangUp(calling);
+        this.#letGo({ kind: 'over', detail });
+    }
+    #hangUp(calling: Calling): void {
+        if (calling.id !== undefined)
+            void this.#client.request(this.#nextId(), { action: 'end_call', call_id: calling.id });
     }
     #letGo(view: CallView): void {
         this.#calling = undefined;

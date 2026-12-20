@@ -14,7 +14,7 @@ import { browserMessageCard } from '../browser/session.js';
 import { messageActions, nativeAttachment } from './message-actions.js';
 import { floatingAgent } from '../context/presence.js';
 import { bindIconMotion } from '../../components/motion.js';
-import { callButton, callRow } from './call.js';
+import { callButton } from './call.js';
 import { fileSendRows, giveFile, offersFiles } from './file-in.js';
 import { givenElsewhere, givenInReply } from './file-out.js';
 import type { AppContext } from '../../app/context.js';
@@ -251,9 +251,6 @@ function renderComposer(ctx: AppContext, readOnly: boolean): HTMLElement {
         const failed = item.phase === 'failed';
         area.append(h('div', { class: `file-import-status ${failed ? 'failed' : ''}`, role: 'status' }, h('span', { class: failed ? 'status-glyph' : 'status-glyph is-spinning' }, icon(failed ? 'warning' : 'refresh', 14)), h('span', {}, failed ? `${item.file.name}: ${item.error}` : `Preparing ${item.file.name}…`), failed ? button('Retry file', () => { void importLocalFile(ctx, item.id); }, { variant: 'link', id: `retry-import-${item.id}` }) : null, iconButton('close', `Remove ${item.file.name}`, () => { ctx.ui.fileImports.delete(item.id); ctx.render(); })));
     }
-    const onCall = callRow(ctx);
-    if (onCall)
-        area.append(onCall);
     area.append(...fileSendRows(ctx));
     if (ctx.state.turn !== 'idle') {
         // Live, the broker says what the run is doing: the chat says that, and how long it has been.

@@ -8,7 +8,10 @@
 //! What's said goes nowhere but to the listener's cell, and its words to
 //! whoever holds the line: none of it is in a log, or written down here.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use hatchling_core::ui::{CallOver, CallState, CallUpdate, HeardWords};
@@ -23,6 +26,15 @@ const READY_WITHIN: Duration = Duration::from_secs(120);
 /// How often the listener's thread looks whether the call is over, while its
 /// cell isn't ready.
 const LOOK_EVERY: Duration = Duration::from_millis(200);
+
+/// How long nobody says anything before the call is over.
+const SILENCE: Duration = Duration::from_secs(600);
+
+/// How long a call may be: its cells end after an hour. From the first of these
+/// it's over as soon as nobody is in the middle of anything, and at the second
+/// whatever is going on.
+const LONG: Duration = Duration::from_secs(3_300);
+const LONGEST: Duration = Duration::from_secs(3_480);
 
 /// The most of one piece of sound the page is sent, in bytes: whole samples.
 const PIECE: usize = 32 * 1024;
@@ -41,12 +53,12 @@ pub trait Listens: Send {
     /// Why it never will be.
     fn ready(&mut self, wait: Duration) -> Result<bool, String>;
 
-    /// What's heard in `sound`.
+    /// What's heard in `sound`. None, once the call is `over`.
     ///
     /// # Errors
     ///
     /// Why it hears no more.
-    fn hear(&mut self, sound: &[u8]) -> Result<Heard, String>;
+    fn hear(&mut self, sound: &[u8], over: &AtomicBool) -> Result<Option<Heard>, String>;
 }
 
 impl Listens for ListenerCell {
@@ -54,8 +66,8 @@ impl Listens for ListenerCell {
         Self::ready(self, wait)
     }
 
-    fn hear(&mut self, sound: &[u8]) -> Result<Heard, String> {
-        Self::hear(self, sound)
+    fn hear(&mut self, sound: &[u8], over: &AtomicBool) -> Result<Option<Heard>, String> {
+        self.hear_until(sound, over)
     }
 }
 
@@ -138,14 +150,43 @@ enum Told {
     Over(String),
 }
 
-/// A call that's on. Dropped, its cells end.
+/// The listener's thread. Dropped, it has ended, and its cell with it, whatever
+/// it was in the middle of.
+struct Listening {
+    /// Recordings for it. It's the call that bounds how many wait.
+    recordings: Option<Sender<Vec<u8>>>,
+    over: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Listening {
+    /// Gives it a recording. Nothing, if it has ended.
+    fn give(&self, recording: Vec<u8>) -> Option<()> {
+        self.recordings.as_ref()?.send(recording).ok()
+    }
+}
+
+impl Drop for Listening {
+    fn drop(&mut self) {
+        self.over.store(true, Ordering::Relaxed);
+        self.recordings = None;
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// A call that's on. Dropped, its cells have ended.
 pub struct Line<S> {
     call: Call,
     speaker: S,
-    /// Recordings for the listener's thread. Dropped, the thread ends, and its
-    /// cell with it. It's the call that bounds how many wait.
-    recordings: Sender<Vec<u8>>,
+    listening: Listening,
     told: Receiver<Told>,
+    /// Answers that came before the cells were ready.
+    early: Vec<String>,
+    began: Instant,
+    /// When somebody last said something, or the agent was last at work.
+    said: Instant,
     /// Whether the listener and the speaker are ready.
     ready: (bool, bool),
     /// When they have to be.
@@ -176,15 +217,24 @@ impl<S: Speaks> Line<S> {
     pub fn new(listener: impl Listens + 'static, speaker: S, now: Instant) -> Result<Self, String> {
         let (recordings, given) = channel();
         let (tells, told) = channel();
-        std::thread::Builder::new()
+        let over = Arc::new(AtomicBool::new(false));
+        let is_over = Arc::clone(&over);
+        let thread = std::thread::Builder::new()
             .name(String::from("call-listener"))
-            .spawn(move || listen(listener, &given, &tells))
+            .spawn(move || listen(listener, &given, &tells, &is_over))
             .map_err(|error| format!("a call's thread couldn't be started: {error}"))?;
         Ok(Self {
             call: Call::default(),
             speaker,
-            recordings,
+            listening: Listening {
+                recordings: Some(recordings),
+                over,
+                thread: Some(thread),
+            },
             told,
+            early: Vec::new(),
+            began: now,
+            said: now,
             ready: (false, false),
             ready_by: now.checked_add(READY_WITHIN).unwrap_or(now),
             working: false,
@@ -227,8 +277,26 @@ impl<S: Speaks> Line<S> {
         } else {
             CallState::Listening
         };
-        self.tell(state, &mut updates);
+        match self.ends_by_itself(state, now) {
+            Some(why) => self.end(why, &mut updates),
+            None => self.tell(state, &mut updates),
+        }
         updates
+    }
+
+    /// Why the call is over though nobody ended it, if it is: in `state`, at
+    /// `now`.
+    fn ends_by_itself(&mut self, state: CallState, now: Instant) -> Option<CallOver> {
+        let is_idle = state == CallState::Listening && self.call.is_quiet();
+        if !is_idle {
+            self.said = now;
+        }
+        let long = now.saturating_duration_since(self.began);
+        if long >= LONGEST || (is_idle && long >= LONG) {
+            return Some(CallOver::TooLong);
+        }
+        let silent = now.saturating_duration_since(self.said) >= SILENCE;
+        silent.then_some(CallOver::LongSilence)
     }
 
     /// Reads no more of any answer out.
@@ -237,6 +305,7 @@ impl<S: Speaks> Line<S> {
         if self.over() {
             return updates;
         }
+        self.early.clear();
         let to_do = self.call.stop(now);
         if let Err(why) = self.carry_out(to_do, &mut |_| false, &mut updates) {
             self.end(why, &mut updates);
@@ -281,8 +350,9 @@ impl<S: Speaks> Line<S> {
                     continue;
                 }
                 Ok(Told::Heard(Heard::Words(words))) => self.call.words(&words, now),
-                Ok(Told::Heard(Heard::Not(why))) => {
-                    tracing::warn!(%why, "a part of what was said in a call wasn't heard");
+                Ok(Told::Heard(Heard::Not(_))) => {
+                    // Why is in the cell's own words, which could be the owner's.
+                    tracing::warn!("a part of what was said in a call couldn't be heard");
                     self.call.words("", now)
                 }
                 Ok(Told::Over(why)) => {
@@ -303,8 +373,7 @@ impl<S: Speaks> Line<S> {
         for came in came {
             self.working = false;
             if let Came::Answer(answer) = came {
-                let to_do = self.call.answer(answer, now);
-                self.carry_out(to_do, send, updates)?;
+                self.early.push(answer);
             }
         }
         if !(self.ready.0 && self.ready.1) {
@@ -317,12 +386,17 @@ impl<S: Speaks> Line<S> {
                 Err(CallOver::ListenerStopped)
             };
         }
+        for answer in std::mem::take(&mut self.early) {
+            let to_do = self.call.answer(answer, now);
+            self.carry_out(to_do, send, updates)?;
+        }
         for _ in 0..AT_A_TIME {
             let to_do = match self.speaker.next().map_err(|why| stopped(&why))? {
                 Some(Spoken::Sound(sound)) => self.call.sound(sound, now),
                 Some(Spoken::Said) => self.call.said(now),
-                Some(Spoken::Not(why)) => {
-                    tracing::warn!(%why, "a sentence of an answer couldn't be read out");
+                Some(Spoken::Not(_)) => {
+                    // As above: these could be the agent's.
+                    tracing::warn!("a sentence of an answer couldn't be read out");
                     continue;
                 }
                 None => break,
@@ -342,10 +416,7 @@ impl<S: Speaks> Line<S> {
     ) -> Result<(), CallOver> {
         for one in to_do {
             match one {
-                Do::Hear(part) => self
-                    .recordings
-                    .send(part)
-                    .map_err(|_| CallOver::ListenerStopped)?,
+                Do::Hear(part) => self.listening.give(part).ok_or(CallOver::ListenerStopped)?,
                 Do::Send(words) => {
                     let became = if send(&words) {
                         self.working = true;
@@ -392,14 +463,16 @@ fn base64(bytes: &[u8]) -> String {
 }
 
 /// The listener's thread: `listener` is made ready, then hears each recording
-/// it's `given` and `tells` what was in it, until the call ends.
-fn listen(mut listener: impl Listens, given: &Receiver<Vec<u8>>, tells: &Sender<Told>) {
-    loop {
+/// it's `given` and `tells` what was in it, until the call is `over`.
+fn listen(
+    mut listener: impl Listens,
+    given: &Receiver<Vec<u8>>,
+    tells: &Sender<Told>,
+    over: &AtomicBool,
+) {
+    while !over.load(Ordering::Relaxed) {
         match listener.ready(LOOK_EVERY) {
             Ok(true) => break,
-            // Nothing is given before it's ready: this is whether the call is
-            // still on.
-            Ok(false) if matches!(given.try_recv(), Err(TryRecvError::Disconnected)) => return,
             Ok(false) => {}
             Err(why) => {
                 let _ = tells.send(Told::Over(why));
@@ -407,15 +480,16 @@ fn listen(mut listener: impl Listens, given: &Receiver<Vec<u8>>, tells: &Sender<
             }
         }
     }
-    if tells.send(Told::Ready).is_err() {
-        return;
-    }
+    // Nobody is told, once it's over.
+    let _ = tells.send(Told::Ready);
     while let Ok(recording) = given.recv() {
-        let told = listener
-            .hear(&recording)
-            .map_or_else(Told::Over, Told::Heard);
-        let over = matches!(told, Told::Over(_));
-        if tells.send(told).is_err() || over {
+        let told = match listener.hear(&recording, over) {
+            Ok(Some(heard)) => Told::Heard(heard),
+            Ok(None) => return,
+            Err(why) => Told::Over(why),
+        };
+        let is_last = matches!(told, Told::Over(_));
+        if tells.send(told).is_err() || is_last {
             return;
         }
     }

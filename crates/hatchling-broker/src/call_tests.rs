@@ -164,7 +164,7 @@ fn a_stop_ends_it_all_and_its_sound_is_dropped() {
     it.reads(600);
     it.quiet(10);
     assert_eq!(it.call.stop(it.now), [Do::Stop]);
-    assert!(!it.call.speaking());
+    assert!(!it.call.speaking() && it.call.is_quiet());
     assert_eq!(it.call.due(), None);
     // What was on its way.
     assert_eq!(it.call.sound(vec![1; 4800], it.now), []);
@@ -175,6 +175,31 @@ fn a_stop_ends_it_all_and_its_sound_is_dropped() {
     assert_eq!(it.words("Shorter."), send("Shorter."));
     let answer = it.call.answer(String::from("Three."), it.now);
     assert_eq!(answer, say("Three."));
+}
+
+/// Stopped before its first sound, an answer leaves nothing half said: what the
+/// owner had begun is shown, and isn't joined to what they say next.
+#[test]
+fn a_stop_ends_what_was_being_said() {
+    let mut it = Through::new();
+    it.call.answer(String::from("One."), it.now);
+    it.talks(5);
+    assert!(matches!(it.quiet(10).as_slice(), [Do::Hear(_)]));
+    assert_eq!(it.call.stop(it.now), [Do::Stop]);
+    assert_eq!(it.words("Delete"), [Do::Show(String::from("Delete"))]);
+    let answer = it.call.answer(String::from("Two."), it.now);
+    assert_eq!(answer, say("Two."));
+    it.call.stop(it.now);
+    it.quiet(10);
+    it.says_it();
+    assert_eq!(it.words("Keep it."), send("Keep it."));
+    // Made out before the stop, it's shown at once.
+    it.call.answer(String::from("Three."), it.now);
+    it.talks(5);
+    it.quiet(10);
+    assert_eq!(it.words("And"), []);
+    let both = [Do::Stop, Do::Show(String::from("And"))];
+    assert_eq!(it.call.stop(it.now), both);
 }
 
 /// Sound that comes as it's needed is as long as all of it, and what comes late
@@ -224,6 +249,9 @@ fn someone_who_goes_on_is_sent_as_more_than_one() {
     assert_eq!(it.quiet(10), []);
     it.says_it();
     assert_eq!(it.words("b"), send("b"));
+    // Under it, with a minute's words after, it's still one the chat takes.
+    let most = hatchling_channel::MAX_INGRESS_TEXT_BYTES;
+    assert!(WORDS + 4_000 < most, "{most}");
 }
 
 #[test]

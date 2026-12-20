@@ -21,8 +21,9 @@ const SPOKEN: u64 = 48_000;
 /// keeping up.
 const WAITING: usize = 8;
 
-/// The most of one message, in bytes. Someone who goes on is heard in the next.
-const WORDS: usize = 16_000;
+/// How much of one message is enough, in bytes: someone who goes on is heard in
+/// the next. The chat takes 16,384, and the last of it may be a minute's words.
+const WORDS: usize = 12_000;
 
 /// What's to be done.
 #[derive(Clone, PartialEq, Eq)]
@@ -168,10 +169,7 @@ impl Call {
         let from = reading.until.max(now);
         reading.until = from.checked_add(lasts).unwrap_or(from);
         self.ear.speaks(reading.until);
-        if let Some(said) = self.said.back_mut().filter(|said| !said.over) {
-            said.over = true;
-            said.lost = true;
-        }
+        self.cut_into();
         let mut to_do = vec![Do::Play(sound)];
         to_do.extend(self.next(now));
         to_do
@@ -192,7 +190,16 @@ impl Call {
             return Vec::new();
         }
         self.ear.hushed(now);
-        vec![Do::Stop]
+        self.cut_into();
+        let mut to_do = vec![Do::Stop];
+        to_do.extend(self.next(now));
+        to_do
+    }
+
+    /// Whether nothing is being said, by anyone, or waits to be.
+    #[must_use]
+    pub fn is_quiet(&self) -> bool {
+        self.said.is_empty() && !self.ear.in_turn() && self.reading.is_none()
     }
 
     /// When there may be something to do though nothing comes in.
@@ -216,8 +223,7 @@ impl Call {
         if self.due().is_some_and(|due| due <= now) {
             self.reading = None;
         }
-        let is_quiet = self.said.is_empty() && !self.ear.in_turn() && self.reading.is_none();
-        let answer = is_quiet.then(|| self.answers.pop_front()).flatten();
+        let answer = self.is_quiet().then(|| self.answers.pop_front()).flatten();
         if let Some(answer) = answer {
             self.reading = Some(Reading {
                 until: now,
@@ -226,6 +232,14 @@ impl Call {
             to_do.push(Do::Say(answer));
         }
         to_do
+    }
+
+    /// What the owner was in the middle of saying isn't heard to its end.
+    fn cut_into(&mut self) {
+        if let Some(said) = self.said.back_mut().filter(|said| !said.over) {
+            said.over = true;
+            said.lost = true;
+        }
     }
 
     fn turn_over(&mut self) {

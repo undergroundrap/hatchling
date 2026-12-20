@@ -1,4 +1,5 @@
 import { pauseNote } from './pause-note.js';
+import { callNote } from '../features/chat/call.js';
 import { writeRouteHash } from './route-location.js';
 import { ContentLoading } from './content-loading.js';
 import { FrameDraw } from './frame-draw.js';
@@ -232,6 +233,12 @@ export class App implements AppContext {
         if (paused !== null) {
             main.classList.add('has-pause-notice');
             main.append(paused);
+        }
+        // So does a call, as the microphone is open on every page (WO-049).
+        const onCall = callNote(this);
+        if (onCall !== null) {
+            main.classList.add('has-pause-notice');
+            main.append(onCall);
         }
         switch (this.ui.route) {
             case 'chat':

@@ -25,10 +25,13 @@ impl Listens for Hears {
             .unwrap_or(Ok(false))
     }
 
-    fn hear(&mut self, _sound: &[u8]) -> Result<Heard, String> {
-        self.words
-            .recv()
-            .unwrap_or_else(|_| Err(String::from("no more words")))
+    fn hear(&mut self, _sound: &[u8], over: &AtomicBool) -> Result<Option<Heard>, String> {
+        while !over.load(Ordering::Relaxed) {
+            if let Ok(heard) = self.words.recv_timeout(Duration::from_millis(5)) {
+                return heard.map(Some);
+            }
+        }
+        Ok(None)
     }
 }
 
@@ -49,6 +52,10 @@ impl Speaks for Says {
     }
 
     fn say(&mut self, answer: &str) -> Result<(), String> {
+        // As a real one does.
+        if self.ready(Duration::ZERO) != Ok(true) {
+            return Err(String::from("it isn't ready yet"));
+        }
         self.0.borrow_mut().asked.push(format!("say {answer}"));
         Ok(())
     }
@@ -164,6 +171,47 @@ impl Through {
 
 fn answer(text: &str) -> Vec<Came> {
     vec![Came::Answer(text.to_owned())]
+}
+
+/// The cells these tests make up do as real ones do, where a call rests on it:
+/// nothing is taken before they're ready, and an answer nobody wants isn't
+/// waited for.
+#[test]
+fn the_cells_here_do_as_real_ones_do() {
+    let real = |script| crate::speech_cell::Held::shell(script, std::path::Path::new("/none"));
+    let (to, from, held) = real("exec sleep 60");
+    let made_up = Says::default();
+    made_up.0.borrow_mut().ready = Some(Ok(false));
+    let speakers: [Box<dyn Speaks>; 2] = [
+        Box::new(made_up),
+        Box::new(SpeakerCell::over_in(to, from, held)),
+    ];
+    for mut speaker in speakers {
+        assert_eq!(speaker.ready(Duration::ZERO), Ok(false));
+        assert!(speaker.say("hi").is_err());
+        assert!(matches!(speaker.next(), Ok(None)));
+        assert_eq!(speaker.stop(), Ok(()));
+        assert_eq!(speaker.ready(Duration::ZERO), Ok(false));
+    }
+    let (ready, is_ready) = channel();
+    let (_words, words) = channel();
+    let (gone, _) = channel();
+    let made_up = Hears {
+        ready: is_ready,
+        words,
+        _gone: gone,
+    };
+    ready.send(Ok(true)).unwrap();
+    let cell = ListenerCell::shell("printf '\\0\\0\\0\\0'; exec sleep 60");
+    let listeners: [Box<dyn Listens>; 2] = [Box::new(made_up), Box::new(cell)];
+    for mut listener in listeners {
+        let began = Instant::now();
+        while listener.ready(Duration::from_millis(50)) != Ok(true) {
+            assert!(began.elapsed() < Duration::from_secs(20), "never ready");
+        }
+        let over = AtomicBool::new(true);
+        assert!(matches!(listener.hear(b"hi", &over), Ok(None)));
+    }
 }
 
 /// What's said is sent once it's been made out, and the answer is read out.
@@ -317,6 +365,81 @@ fn a_call_that_never_gets_ready_is_over() {
     }
 }
 
+/// An answer that comes while the cells get ready is read out once both are,
+/// and not if the owner wants no more of it before then.
+#[test]
+fn an_answer_waits_for_the_cells() {
+    for hushed in [false, true] {
+        let mut it = Through::new();
+        it.says.0.borrow_mut().ready = Some(Ok(false));
+        let getting_ready = [state(CallState::GettingReady)];
+        assert_eq!(it.step(20, answer("Early.")), getting_ready);
+        it.ready.send(Ok(true)).unwrap();
+        while !it.line.ready.0 {
+            assert_eq!(it.sounds(1, 20), []);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(it.asked(), [""; 0]);
+        if hushed {
+            it.line.hush(it.now);
+        }
+        it.says.0.borrow_mut().ready = Some(Ok(true));
+        it.sounds(1, 20);
+        let expected: &[&str] = if hushed { &[] } else { &["say Early."] };
+        assert_eq!(it.asked(), expected);
+    }
+}
+
+/// Ten minutes in which nobody says anything end the call, and what's said
+/// starts them again.
+#[test]
+fn a_long_silence_ends_the_call() {
+    let mut it = Through::on();
+    let quiet = it.now;
+    it.now = quiet + Duration::from_secs(590);
+    it.words
+        .send(Ok(Heard::Words(String::from("hello"))))
+        .unwrap();
+    it.sounds(10, 3000);
+    it.until(2);
+    it.now += Duration::from_secs(1200);
+    assert_eq!(it.step(20, Vec::new()), [], "the agent is at work");
+    it.step(20, vec![Came::Notice]);
+    let quiet = it.now;
+    it.now = quiet + Duration::from_secs(599);
+    assert_eq!(it.sounds(5, 20), []);
+    it.now = quiet + Duration::from_millis(599_900);
+    assert_eq!(it.step(20, Vec::new()), [over(CallOver::LongSilence)]);
+    assert!(it.line.over());
+}
+
+/// Its cells end after an hour: before that it's over, between things said if
+/// it can be.
+#[test]
+fn a_call_is_over_before_its_hour() {
+    let mut it = Through::new();
+    let began = it.now;
+    it.ready.send(Ok(true)).unwrap();
+    it.until(2);
+    it.now = began + Duration::from_secs(3_299);
+    it.step(20, answer("A long one."));
+    it.now = began + Duration::from_secs(3_400);
+    it.step(20, Vec::new());
+    assert!(!it.line.over(), "an answer is being read out");
+    let mut other = Through::new();
+    std::mem::swap(&mut it, &mut other);
+    it.ready.send(Ok(true)).unwrap();
+    it.until(2);
+    let began = it.line.began;
+    it.line.said = began + Duration::from_secs(3_299);
+    it.now = began + Duration::from_millis(3_299_800);
+    assert_eq!(it.step(20, Vec::new()), []);
+    assert_eq!(it.step(20, Vec::new()), [over(CallOver::TooLong)]);
+    other.now = other.line.began + Duration::from_millis(3_479_800);
+    assert_eq!(other.step(20, Vec::new()), []);
+    assert_eq!(other.step(20, Vec::new()), [over(CallOver::TooLong)]);
+}
+
 /// What ends a cell ends the call, and the page is told once which it was.
 #[test]
 fn a_cell_that_stops_ends_the_call() {
@@ -378,13 +501,17 @@ fn an_ended_call_lets_its_cells_go() {
     let mut it = Through::on();
     assert_eq!(it.line.end_for(CallOver::Paused), [over(CallOver::Paused)]);
     assert_eq!(it.line.end_for(CallOver::Ended), []);
-    for mut it in [it, Through::new()] {
+    // And one that's making out what was said, which nobody will tell it.
+    let mut busy = Through::on();
+    busy.sounds(10, 3000);
+    busy.sounds(20, 20);
+    for mut it in [it, Through::new(), busy] {
         let (_, unused) = channel();
         let gone = std::mem::replace(&mut it.gone, unused);
+        // Its words may still come, and it's let go of all the same.
+        let _words = it.words.clone();
         drop(it);
-        assert_eq!(
-            gone.recv_timeout(Duration::from_secs(5)),
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
-        );
+        // It has gone by now: another call may start.
+        assert_eq!(gone.try_recv(), Err(TryRecvError::Disconnected));
     }
 }

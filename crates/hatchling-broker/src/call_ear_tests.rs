@@ -169,7 +169,7 @@ fn what_came_before_it_spoke_is_dropped() {
         assert_eq!(call.records(30, ROOM), []);
         assert_eq!(call.records(40, SPEECH), []);
         let whole = [sound(40, SPEECH), sound(PAUSE, ROOM)].concat();
-        assert!(call.records(END, ROOM) == [Turn::Part(whole), Turn::Over]);
+        assert_eq!(call.records(END, ROOM), [Turn::Part(whole), Turn::Over]);
     }
 }
 

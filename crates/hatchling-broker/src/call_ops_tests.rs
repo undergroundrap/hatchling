@@ -21,8 +21,8 @@ impl Listens for Listener {
         Ok(true)
     }
 
-    fn hear(&mut self, _sound: &[u8]) -> Result<Heard, String> {
-        Ok(Heard::Words(String::from("hello")))
+    fn hear(&mut self, _sound: &[u8], _over: &AtomicBool) -> Result<Option<Heard>, String> {
+        Ok(Some(Heard::Words(String::from("hello"))))
     }
 }
 
@@ -370,29 +370,33 @@ fn whats_said_is_sent_in_the_chat() {
     assert_eq!(marks.get(..3), Some(&[Some(7), Some(8), Some(9)][..]));
 }
 
-/// Hatchling paused, the call is over within a second, and each piece of
-/// sound isn't a look at it.
+/// Hatchling paused, the call is over within a second, whatever the page sends,
+/// and each piece of sound isn't a look at it.
 #[test]
 fn a_pause_ends_the_call() {
     let now = Instant::now();
+    let at = |tenths: u32| now + Duration::from_millis(100) * tenths;
     let (calls, _) = calls(|_| {});
     let mut room = Room::default();
     let (mut calling, id) = on(calls, &mut room, now);
     for seq in 0..=10 {
-        calling.act(&piece(&id, seq, ""), &mut room, now);
+        calling.act(&piece(&id, seq, ""), &mut room, at(seq));
     }
-    assert_eq!(room.looks.get(), 3, "as it starts, then every tenth piece");
+    assert_eq!(room.looks.get(), 2, "as it starts, then once a second");
     room.paused.set(true);
     for seq in 11..20 {
-        calling.act(&piece(&id, seq, ""), &mut room, now);
+        calling.act(&piece(&id, seq, ""), &mut room, at(seq));
     }
+    assert!(calling.is_on());
     calling.take_news();
-    calling.act(&piece(&id, 20, ""), &mut room, now);
+    // One that's out of step is as good as any other.
+    calling.act(&piece(&id, 5, ""), &mut room, at(20));
+    assert!(!calling.is_on());
     let why = CallOver::Paused;
     assert_eq!(states(&mut calling), [state(CallState::Over { why })]);
     assert_eq!(
         calling.take_ended(),
-        Some(SubagentEvent::Called { seconds: 0 })
+        Some(SubagentEvent::Called { seconds: 2 })
     );
     on(calls, &mut Room::default(), now);
 }

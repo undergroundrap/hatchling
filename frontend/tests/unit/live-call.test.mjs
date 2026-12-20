@@ -38,6 +38,8 @@ class FakeSound {
         return this.answer;
     }
     play(samples) { this.log.push([...samples]); }
+    still = false;
+    sounding() { return this.still; }
     hush() { this.log.push('hush'); }
     close() { this.log.push('close'); }
 }
@@ -119,6 +121,32 @@ test('what is heard goes up in order, and silence while it is muted', async () =
     assert.deepEqual(transport.actions().slice(1), [sound(0, [1, -2, 32767, -32768]), sound(1, [0, 0]), sound(2, [7])]);
     assert.equal(call.current().kind, 'on');
 });
+test('what the loudspeaker still plays is never heard as the owner', async () => {
+    const { transport, sound: mic } = await calling();
+    mic.still = true;
+    mic.heard(Int16Array.of(5, 6));
+    mic.still = false;
+    mic.heard(Int16Array.of(7));
+    await settle();
+    assert.deepEqual(transport.actions().slice(1), [sound(0, [0, 0]), sound(1, [7])]);
+});
+test('a connection too slow for the sound ends the call, and not one that is only behind', async () => {
+    const { transport, sound: mic, call } = await calling(action => action.action === 'call_sound' ? undefined : broker(action));
+    const answer = () => {
+        const asked = transport.sent.find(frame => frame.action?.action === 'call_sound');
+        transport.deliver({ type: 'action_result', request_id: asked.request_id, result: { result: 'call_taken', call_id: 'call-1' } });
+    };
+    for (let i = 0; i < 50; i++)
+        mic.heard(Int16Array.of(1));
+    answer();
+    await settle();
+    mic.heard(Int16Array.of(1));
+    assert.equal(call.current().kind, 'on');
+    mic.heard(Int16Array.of(1));
+    assert.match(call.current().detail, /too slow/u);
+    assert.equal(transport.actions().at(-1).action, 'end_call');
+    assert.deepEqual(mic.log, ['open', 'close']);
+});
 test('samples travel 16-bit and little-endian', () => {
     assert.deepEqual([...bytesOf(Int16Array.of(1, -2))], [1, 0, 254, 255]);
     assert.deepEqual([...samplesOf(base64(Uint8Array.of(1, 0, 254, 255, 9)))], [1, -2]);
@@ -151,6 +179,22 @@ test('stopping the answer hushes it here at once and tells the broker', async ()
     assert.deepEqual(mic.log, ['open', 'hush']);
     assert.deepEqual(transport.actions().at(-1), { action: 'stop_speaking', call_id: 'call-1' });
     assert.equal(call.current().kind, 'on');
+});
+test('what was on its way when the owner stopped the answer isn’t played, and the next answer is', async () => {
+    const { transport, sound: mic, call, told } = await calling(action => action.action === 'stop_speaking' ? undefined : broker(action));
+    const speech = () => told({ told: 'speech', seq: 0, data: base64(bytesOf(Int16Array.of(3))) });
+    const stopped = () => transport.sent.filter(frame => frame.action?.action === 'stop_speaking');
+    const answer = (asked) => transport.deliver({ type: 'action_result', request_id: asked.request_id, result: { result: 'call_taken', call_id: 'call-1' } });
+    call.hush();
+    call.hush();
+    speech();
+    answer(stopped()[0]);
+    await settle();
+    speech();
+    answer(stopped()[1]);
+    await settle();
+    speech();
+    assert.deepEqual(mic.log, ['open', 'hush', 'hush', [3]]);
 });
 test('the owner ends it: the broker is told, the microphone is let go of, and nothing more is sent or shown', async () => {
     const { transport, sound: mic, call, told } = await calling();
@@ -207,6 +251,37 @@ test('ended before the broker answered, the call it made is ended too', async ()
         assert.deepEqual(call.current(), { kind: 'none' });
     }
 });
+test('a call asked for before the last one was answered waits for it, and for its end', async () => {
+    const { transport, call } = connected(action => action.action === 'start_call' ? undefined : broker(action));
+    const started = (asked, call_id) => transport.deliver({ type: 'action_result', request_id: asked.request_id, result: { result: 'call_started', call_id } });
+    call.start();
+    await settle();
+    const first = transport.sent.at(-1);
+    call.end();
+    call.start();
+    await settle();
+    assert.deepEqual(transport.actions().map(action => action.action), ['start_call']);
+    assert.deepEqual(call.current(), on({ phase: 'starting' }));
+    started(first, 'call-1');
+    await settle();
+    assert.deepEqual(transport.actions().map(action => action.action), ['start_call', 'end_call', 'start_call']);
+    started(transport.sent.at(-1), 'call-2');
+    await settle();
+    assert.deepEqual(call.current(), on({}));
+    // One given up while it waited is never asked for.
+    call.end();
+    call.start();
+    await settle();
+    const third = transport.sent.at(-1);
+    call.end();
+    call.start();
+    await settle();
+    call.end();
+    const sent = transport.actions().length;
+    started(third, 'call-3');
+    await settle();
+    assert.deepEqual(transport.actions().slice(sent).map(action => action.action), ['end_call']);
+});
 test('a call that cannot start says why, until it is dismissed', async () => {
     const { call, sound: mic } = await calling(() => ({ result: 'call_refused', reason: 'no_room' }));
     assert.match(call.current().detail, /enough memory/u);
@@ -238,9 +313,10 @@ test('without a microphone no call is made', async () => {
     }
 });
 test('the broker ends it, and the page says why', async () => {
-    for (const [why, words] of [['listener_stopped', /listening stopped/u], ['speaker_stopped', /voice stopped/u], ['too_far_behind', /keep up/u], ['paused', /paused/u], ['ended', /is over/u]]) {
-        const { sound: mic, call, told } = await calling();
+    for (const [why, words] of [['listener_stopped', /listening stopped/u], ['speaker_stopped', /voice stopped/u], ['too_far_behind', /keep up/u], ['paused', /paused/u], ['long_silence', /ten minutes/u], ['too_long', /an hour/u], ['ended', /is over/u]]) {
+        const { transport, sound: mic, call, told } = await calling();
         told({ told: 'state', now: { state: 'over', why } });
+        assert.equal(transport.actions().length, 1, 'it knows');
         assert.match(call.current().detail, words);
         assert.deepEqual(mic.log, ['open', 'close']);
     }
@@ -272,6 +348,7 @@ test('the connection lost, or the microphone, ends the call', async () => {
     unplugged.sound.lost();
     assert.match(unplugged.call.current().detail, /microphone stopped/u);
     assert.deepEqual(unplugged.sound.log, ['open', 'close']);
+    assert.deepEqual(unplugged.transport.actions().at(-1), { action: 'end_call', call_id: 'call-1' }, 'or the broker keeps it on');
 });
 test('closing the app ends the call', async () => {
     const { adapter, transport, sound: mic } = await calling();

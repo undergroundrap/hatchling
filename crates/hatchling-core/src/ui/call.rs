@@ -46,6 +46,10 @@ pub enum CallOver {
     TooFarBehind,
     /// The owner paused Hatchling, or it paused itself.
     Paused,
+    /// Nobody said anything for ten minutes.
+    LongSilence,
+    /// It was as long as a call can be, just under an hour.
+    TooLong,
 }
 
 /// Why an action on a call wasn't done.
