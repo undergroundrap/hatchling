@@ -305,6 +305,23 @@ fn what_the_chat_doesnt_take_is_shown_as_not_sent() {
     assert_eq!(it.sounds(3, 20), [], "nothing is being worked on");
 }
 
+/// What's left of a turn when a part of it couldn't be heard isn't sent.
+#[test]
+fn a_turn_with_a_part_that_isnt_heard_is_not_sent() {
+    let mut it = Through::on();
+    it.sounds(10, 3000);
+    it.sounds(7, 20);
+    it.sounds(10, 3000);
+    assert_eq!(it.sounds(20, 20), []);
+    for heard in [
+        Heard::Not(String::from("too noisy")),
+        Heard::Words(String::from("delete it")),
+    ] {
+        it.words.send(Ok(heard)).unwrap();
+    }
+    assert_eq!(it.until(1), [heard("delete it", HeardWords::SpokenOver)]);
+}
+
 /// A part that couldn't be heard is left out, and the call goes on.
 #[test]
 fn a_part_that_isnt_heard_doesnt_end_the_call() {
@@ -487,14 +504,17 @@ fn a_cell_that_stops_ends_the_call() {
 #[test]
 fn a_call_too_far_behind_is_over() {
     let mut it = Through::on();
-    let mut updates = Vec::new();
-    for _ in 0..8 {
-        updates.extend(it.sounds(10, 3000));
-        updates.extend(it.sounds(20, 20));
-    }
-    assert_eq!(updates, []);
-    assert_eq!(it.sounds(10, 3000), []);
-    assert_eq!(it.sounds(20, 20), [over(CallOver::TooFarBehind)]);
+    let mut seconds = 0;
+    let updates = loop {
+        assert_eq!(it.sounds(100, 3000), []);
+        seconds += 10;
+        let updates = it.sounds(20, 20);
+        if !updates.is_empty() || seconds > 200 {
+            break updates;
+        }
+    };
+    assert_eq!(updates, [over(CallOver::TooFarBehind)]);
+    assert_eq!(seconds, 90, "a minute and a half may wait");
 }
 
 /// A call that ended in the middle of an answer plays and stops no more.

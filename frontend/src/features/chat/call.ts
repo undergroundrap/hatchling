@@ -15,6 +15,11 @@ const DOING: Readonly<Record<CallPhase, string>> = {
     working: 'Working on it. You can keep talking.',
     speaking: 'Speaking. It isn’t listening until it’s done.',
 };
+/** Where it would say to talk, to an owner who's muted. */
+const MUTED: Readonly<Partial<Record<CallPhase, string>>> = {
+    listening: 'You’re muted.',
+    working: 'Working on it. You’re muted.',
+};
 /** Where the keyboard goes from what goes away as it's used: never to a button, or the next press of the same key would use that. */
 const NEXT = 'call-note main';
 function leadsOn<T extends HTMLElement>(node: T, id: string): T {
@@ -40,7 +45,7 @@ export function callNote(ctx: AppContext): HTMLElement | null {
         return null;
     if (view.kind === 'over')
         return note(' failed', h('span', { class: 'status-glyph', 'aria-hidden': 'true' }, icon('warning', 14)), h('span', { role: 'status' }, view.detail), leadsOn(iconButton('close', 'Dismiss', () => port.dismiss()), 'call-dismiss'));
-    const doing = view.muted && view.phase === 'listening' ? 'You’re muted.' : DOING[view.phase];
+    const doing = (view.muted ? MUTED[view.phase] : undefined) ?? DOING[view.phase];
     const unsent = view.unsent === '' ? null : h('span', { class: 'call-unsent' }, ' Not sent, please say it again: ', h('bdi', {}, view.unsent));
     return note('', h('span', { class: 'status-glyph', 'aria-hidden': 'true' }, icon('phone', 14)), h('span', { role: 'status' }, doing, unsent), view.phase === 'speaking' ? leadsOn(button('Stop speaking', () => port.hush(), { variant: 'link' }), 'call-hush') : null, view.phase === 'microphone' ? null : leadsOn(button(view.muted ? 'Unmute' : 'Mute', () => port.mute(!view.muted), { variant: 'link' }), 'call-mute'), leadsOn(button('End call', () => port.end(), { variant: 'link' }), 'call-end'));
 }

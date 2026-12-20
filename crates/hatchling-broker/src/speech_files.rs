@@ -295,6 +295,16 @@ pub fn stands(dir: &Path, file: &SpeechFile) -> Result<Stands, String> {
     })
 }
 
+/// Whether each of `files` is in `dir`, by its size alone: what they hold was
+/// checked as root put them where nobody else writes, and [`stands`] reads them.
+#[must_use]
+pub fn all_there(dir: &Path, files: &[SpeechFile]) -> bool {
+    files.iter().all(|file| {
+        std::fs::symlink_metadata(dir.join(file.name))
+            .is_ok_and(|there| there.is_file() && there.len() == file.size)
+    })
+}
+
 /// Where the files are kept.
 #[derive(Debug, Clone, Copy)]
 pub struct Home<'d> {

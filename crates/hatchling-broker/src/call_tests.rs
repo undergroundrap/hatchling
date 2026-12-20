@@ -232,11 +232,27 @@ fn an_answer_without_sound_is_over_at_once() {
 #[test]
 fn a_listener_that_doesnt_keep_up_ends_it() {
     let mut it = Through::new();
-    for _ in 0..WAITING {
+    // A minute and a half of it waits, however many times it was said in: not
+    // one more.
+    let one = {
+        assert_eq!(it.talks(5), []);
+        let said = it.quiet(17);
+        let [Do::Hear(sound)] = said.as_slice() else {
+            unreachable!("{said:?}")
+        };
+        sound.len()
+    };
+    for _ in 1..WAITING / one {
         it.says_it();
     }
     it.talks(5);
     assert_eq!(it.quiet(17), [Do::End]);
+    // What was made into words waits no more.
+    let mut it = Through::new();
+    for _ in 0..2 * WAITING / one {
+        it.says_it();
+        assert_eq!(it.words("yes"), send("yes"));
+    }
 }
 
 /// However much is made out of what was said, each message is one the chat takes.
@@ -260,6 +276,21 @@ fn someone_who_goes_on_is_sent_as_more_than_one() {
     assert_eq!(it.words("b"), send(&last));
     it.says_it();
     assert_eq!(it.words("c"), send("c"));
+}
+
+/// What couldn't be made out could have been "Don't", so the rest isn't sent.
+#[test]
+fn a_turn_with_a_gap_is_shown_and_not_sent() {
+    for rest in ["delete it", "End the call"] {
+        let mut it = Through::new();
+        assert_eq!(it.talks(5), []);
+        assert!(matches!(it.quiet(7).as_slice(), [Do::Hear(_)]));
+        it.says_it();
+        it.says_it();
+        assert_eq!(it.call.missed(it.now), []);
+        assert_eq!(it.words(rest), [Do::Show(String::from(rest))]);
+        assert_eq!(it.words("Keep it"), send("Keep it"));
+    }
 }
 
 /// A message is sent as it's full, whatever more of the turn is waited for, and

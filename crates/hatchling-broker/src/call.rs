@@ -5,8 +5,8 @@
 //! be done about it, in order, so a call can be gone through without a
 //! microphone, a cell or a page.
 //!
-//! What's said is a message as a whole or not at all: words the app spoke over
-//! are shown to the owner as not sent. And nothing is read out while the owner
+//! What's said is a message as a whole or not at all: words the app spoke over,
+//! or that some are missing from, are shown to the owner as not sent. And nothing is read out while the owner
 //! is in the middle of a turn.
 
 use std::collections::VecDeque;
@@ -17,9 +17,10 @@ use crate::call_ear::{Ear, Turn};
 /// The speaker's sound, in bytes a second: 16-bit samples, 24,000 a second.
 const SPOKEN: u64 = 48_000;
 
-/// How much may wait to be turned into words: more, and the listener isn't
-/// keeping up.
-const WAITING: usize = 8;
+/// How much sound may wait to be turned into words, in bytes: a minute and a
+/// half. With more, the listener isn't keeping up. As much as a page that was
+/// held up sends at once may, which is a minute.
+const WAITING: usize = 90 * crate::speech_wire::SECOND;
 
 /// The most one message holds, in bytes: what the chat takes. Someone who goes on
 /// is heard in the next.
@@ -35,7 +36,8 @@ pub enum Do {
     Hear(Vec<u8>),
     /// Send this as the owner's message.
     Send(String),
-    /// Show that this was heard, and wasn't sent: the app spoke over it.
+    /// Show that this was heard, and wasn't sent: the app spoke over it, or the
+    /// rest of it couldn't be made out.
     Show(String),
     /// Say this, all of it, and tell what comes of it to [`Call::sound`] and
     /// [`Call::said`].
@@ -73,7 +75,8 @@ struct Said {
     /// How much of it is still being turned into words.
     waiting: usize,
     over: bool,
-    /// Whether the app spoke before it was over.
+    /// Whether some of it wasn't heard: the app spoke before it was over, or it
+    /// couldn't be turned into words.
     lost: bool,
 }
 
@@ -126,6 +129,8 @@ pub struct Call {
     said: VecDeque<Said>,
     answers: VecDeque<String>,
     reading: Option<Reading>,
+    /// How long each sound is that's being turned into words, in bytes.
+    waiting: VecDeque<usize>,
 }
 
 impl std::fmt::Debug for Call {
@@ -149,8 +154,8 @@ impl Call {
         for turn in self.ear.hear(sound, now) {
             match turn {
                 Turn::Part(part) => {
-                    let waiting: usize = self.said.iter().map(|said| said.waiting).sum();
-                    if waiting >= WAITING {
+                    self.waiting.push_back(part.len());
+                    if self.waiting.iter().sum::<usize>() > WAITING {
                         return vec![Do::End];
                     }
                     if self.said.back().is_none_or(|said| said.over) {
@@ -171,6 +176,7 @@ impl Call {
     /// The first sound that was to be turned into words, and wasn't yet, is
     /// `words`. None, if there were none in it.
     pub fn words(&mut self, words: &str, now: Instant) -> Vec<Do> {
+        self.waiting.pop_front();
         let at = self.said.iter().position(|said| said.waiting > 0);
         if let Some((at, said)) = at.and_then(|at| Some((at, self.said.get_mut(at)?))) {
             said.waiting -= 1;
@@ -179,6 +185,15 @@ impl Call {
             }
         }
         self.next(now)
+    }
+
+    /// The first sound that was to be turned into words can't be. What's left of
+    /// the turn could say the opposite without it, so it isn't sent.
+    pub fn missed(&mut self, now: Instant) -> Vec<Do> {
+        if let Some(said) = self.said.iter_mut().find(|said| said.waiting > 0) {
+            said.lost = true;
+        }
+        self.words("", now)
     }
 
     /// There's an `answer` to read out, once nothing else is being said.

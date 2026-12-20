@@ -7,7 +7,7 @@ import type { CallFrame, LiveClient, Refusal, Reply } from './client.js';
 import type { CallOver, CallRefusal } from './protocol/generated.js';
 import { MAIN_CHAT, wireChat } from './chat.js';
 import { base64 } from './inbox.js';
-const NO_VOICE = 'Hatchling’s voice isn’t on this computer yet. In a terminal, run: sudo hatchling-broker voice on';
+const NO_VOICE = 'Hatchling’s voice isn’t on this computer yet. In a terminal, run: sudo hatchling-broker voice on. On Windows, open Turn on voice from the Start menu.';
 const CUT_OFF = 'The call ended: the app lost its connection to Hatchling.';
 const REFUSED: Readonly<Record<Refusal, string>> = {
     not_granted: 'This connection may not call Hatchling.',
@@ -46,6 +46,8 @@ interface Calling {
     seq: number;
     /** How many pieces aren't answered yet. */
     waiting: number;
+    /** Whether they wait for something else the broker was busy with: until they're few again, they may be many. */
+    behind: boolean;
     /** How often the owner asked for no more of an answer, and wasn't answered yet: what comes until then is of before. */
     hushing: number;
     /** Whether the microphone is being asked for again. */
@@ -91,7 +93,7 @@ export class LiveCall implements CallPort {
     start(): void {
         if (this.#sound === undefined || this.#calling !== undefined)
             return;
-        const calling: Calling = { id: undefined, seq: 0, waiting: 0, hushing: 0, unmuting: false };
+        const calling: Calling = { id: undefined, seq: 0, waiting: 0, behind: false, hushing: 0, unmuting: false };
         this.#calling = calling;
         this.#show(ASKING);
         void this.#begin(calling, this.#sound);
@@ -141,7 +143,8 @@ export class LiveCall implements CallPort {
         if (calling !== this.#calling || calling.id === undefined)
             return;
         const isAlone = this.#client.waiting() <= calling.waiting;
-        if (calling.waiting >= (isAlone ? WAITING : BEHIND)) {
+        calling.behind = !isAlone || (calling.behind && calling.waiting >= WAITING);
+        if (calling.waiting >= (calling.behind ? BEHIND : WAITING)) {
             this.#over(calling, 'The call ended: the connection to Hatchling is too slow for one.');
             return;
         }

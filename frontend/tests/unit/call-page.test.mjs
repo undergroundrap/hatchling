@@ -57,7 +57,8 @@ class FakeContext {
         audio.sources.push(source);
         return source;
     }
-    createMediaStreamSource(stream) { assert.equal(stream, audio.stream); return { connect: node => { audio.connected = audio.node = node; }, disconnect: () => { audio.connected = undefined; } }; }
+    createMediaStreamSource(stream) { if (audio.unfit)
+        throw new Error('another rate'); assert.equal(stream, audio.stream); return { connect: node => { audio.connected = audio.node = node; }, disconnect: () => { audio.connected = undefined; } }; }
 }
 function microphone() {
     const track = new FakeTrack();
@@ -218,6 +219,14 @@ test('muted, the microphone is let go of, and it’s asked for again', async () 
     sound.mute();
     audio.ask = async () => { throw new DOMException('no', 'NotAllowedError'); };
     assert.equal(await sound.unmute(), 'refused');
+    // One the browser won't take after all isn't left open.
+    const unfit = microphone();
+    audio.stream = unfit.stream;
+    audio.ask = async () => unfit.stream;
+    audio.unfit = true;
+    assert.equal(await sound.unmute(), 'missing');
+    assert.equal(unfit.track.stopped, 1);
+    audio.unfit = false;
     // Ended while the owner is being asked: what opens since is let go of.
     const third = microphone();
     audio.stream = third.stream;
@@ -227,6 +236,22 @@ test('muted, the microphone is let go of, and it’s asked for again', async () 
     sound.close();
     go();
     assert.equal(await asked, 'missing');
+    // And it's no microphone of the next call's.
+    audio.ask = async () => third.stream;
+    assert.equal(await sound.open(() => undefined, () => undefined), 'open');
+    sound.mute();
+    const late = microphone();
+    audio.ask = () => new Promise(resolve => { go = () => resolve(late.stream); });
+    const before = sound.unmute();
+    sound.close();
+    audio.ask = async () => third.stream;
+    assert.equal(await sound.open(() => undefined, () => undefined), 'open');
+    audio.stream = late.stream;
+    go();
+    assert.equal(await before, 'missing');
+    assert.equal(late.track.stopped, 1);
+    sound.close();
+    third.track.stopped = 1;
     assert.deepEqual([second.track.stopped, third.track.stopped], [1, 1]);
     assert.equal(audio.connected, undefined);
 });
@@ -342,6 +367,8 @@ test('while the microphone is open every page says so, with the way to mute and 
     named(other, 'call-mute').press();
     assert.deepEqual(speaking.asked, ['hush', false]);
     assert.match(text(callNote(page(on({ muted: true })))), /muted/u);
+    assert.match(text(callNote(page(on({ phase: 'working', muted: true })))), /Working on it. You’re muted/u);
+    assert.match(text(callNote(page(on({ phase: 'getting_ready', muted: true })))), /ready/u);
     assert.match(text(callNote(page(on({ unsent: 'delete it' })))), /Not sent.*delete it/u);
     assert.equal(named(callNote(page(on({ phase: 'microphone' }))), 'call-mute'), undefined, 'there is none to let go of yet');
     assert.equal(callNote(page({ kind: 'none' })), null);

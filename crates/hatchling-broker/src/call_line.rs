@@ -353,7 +353,7 @@ impl<S: Speaks> Line<S> {
                 Ok(Told::Heard(Heard::Not(_))) => {
                     // Why is in the cell's own words, which could be the owner's.
                     tracing::warn!("a part of what was said in a call couldn't be heard");
-                    self.call.words("", now)
+                    self.call.missed(now)
                 }
                 Ok(Told::Over(why)) => {
                     tracing::warn!(%why, "a call's listener stopped");

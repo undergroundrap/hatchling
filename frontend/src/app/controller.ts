@@ -128,6 +128,8 @@ export class App implements AppContext {
     private readonly frame = new FrameDraw(() => this.render(), window);
     private readonly colorScheme = window.matchMedia('(prefers-color-scheme: light)');
     private lastViewportWidth = window.innerWidth;
+    /** Where a call's note is while something covers the page it's on. */
+    private readonly callRoot = h('div', { id: 'call-root' });
     private lastViewportHeight = window.innerHeight;
     constructor(readonly adapter: ProtocolAdapter & {
         readonly chatSession?: ChatSessionPort;
@@ -150,6 +152,7 @@ export class App implements AppContext {
     }, private readonly root: HTMLElement, dialogRoot: HTMLElement, private readonly toastRoot: HTMLElement) {
         this.dialogs = new DialogManager(dialogRoot, this.acknowledgeVisible);
         this.dock = new ArtifactDock(dialogRoot, this.onDockChange);
+        dialogRoot.after(this.callRoot);
         this.contentLoading = new ContentLoading(this.render);
         this.delivery = new ChatDelivery(adapter, this.render, undefined, this.frame.soon);
         this.approvals = new ApprovalReview(adapter.taskApprovals, this.render, undefined, this.frame.soon);
@@ -168,6 +171,7 @@ export class App implements AppContext {
         window.addEventListener('popstate', this.readLocation);
         window.addEventListener('resize', this.onResize);
         window.addEventListener('keydown', this.onKeyboard);
+        window.addEventListener('keydown', this.onStopSpeaking, true);
         window.addEventListener('focus', this.onFocus);
         window.addEventListener('pointerdown', this.pressed, true);
         window.addEventListener('pointerup', this.frame.release, true);
@@ -237,7 +241,9 @@ export class App implements AppContext {
         }
         // So does a call, as the microphone is open on every page (WO-049).
         const onCall = callNote(this);
-        if (onCall !== null) {
+        // What lies over the page doesn't cover it, or stop it being used.
+        const isCovered = this.dock.coversConversation || (showContext && innerWidth <= 1100);
+        if (onCall !== null && !isCovered) {
             main.classList.add('has-pause-notice');
             main.append(onCall);
         }
@@ -300,6 +306,7 @@ export class App implements AppContext {
         // The chat's open menu stays open, unless it's another chat's now.
         const reopenMenu = previousChat === this.ui.chatId ? keepOpenMenu(this.root) : (): void => undefined;
         replacePreservingFocus(this.root, shell);
+        replacePreservingFocus(this.callRoot, ...(onCall !== null && isCovered ? [onCall] : []));
         reopenMenu();
         animateChatNavigation(this.root, previousChat, previousSidebar);
         const stream = this.root.querySelector<HTMLElement>('.chat-scroll');
@@ -598,17 +605,22 @@ export class App implements AppContext {
         if (changed || resized)
             this.render();
     };
+    /** Esc stops an answer being read out, before anything else it would close: but for a dialog, a menu, or what's typed in a field. */
+    private onStopSpeaking = (event: KeyboardEvent): void => {
+        const call = this.call?.current();
+        if (event.key !== 'Escape' || event.isComposing || call?.kind !== 'on' || call.phase !== 'speaking' || document.querySelector('dialog:modal, details.menu[open]') !== null)
+            return;
+        if (event.target instanceof HTMLInputElement && event.target.value !== '')
+            return;
+        event.preventDefault();
+        event.stopPropagation();
+        this.call?.hush();
+    };
     private onKeyboard = (event: KeyboardEvent): void => {
         if (event.isComposing || event.repeat || event.defaultPrevented)
             return;
         if (event.key === 'Escape' && event.composedPath().some(node => node instanceof HTMLDialogElement))
             return;
-        const call = this.call?.current();
-        if (event.key === 'Escape' && call?.kind === 'on' && call.phase === 'speaking' && !document.querySelector('dialog:modal, details.menu[open]')) {
-            event.preventDefault();
-            this.call?.hush();
-            return;
-        }
         if (event.key === 'Escape' && this.ui.route === 'chat' && this.ui.navOpen && !this.dock.isOpen && !document.querySelector('dialog:modal, details.menu[open]')) {
             const active = document.activeElement;
             if (!this.state.settings.keepChatPanelVisible || innerWidth <= 800 || active?.closest('.navigation-panel, .conversation-location')) {
@@ -705,6 +717,8 @@ export class App implements AppContext {
         window.removeEventListener('popstate', this.readLocation);
         window.removeEventListener('resize', this.onResize);
         window.removeEventListener('keydown', this.onKeyboard);
+        window.removeEventListener('keydown', this.onStopSpeaking, true);
+        this.callRoot.remove();
         document.removeEventListener('click', this.closeMenus);
         this.dialogs.closeAll();
     }

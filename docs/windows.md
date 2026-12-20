@@ -70,6 +70,7 @@ One tool asks for an administrator each time you run it: **Free up disk space**,
 | **Hatchling Tools → Protect your vault** | Registers a security key, such as a YubiKey | Your key's PIN, then you touch it |
 | **Hatchling Tools → Make a backup** | Saves one sealed file with everything Hatchling knows | Your key's PIN, if you use one |
 | **Hatchling Tools → Unlock** | Opens a locked vault, after a restart | Your key's PIN, then you touch it; or a code from your [authenticator app](authenticator.md) |
+| **Hatchling Tools → Turn on voice** | Fetches the speech models, 796 MB, so you can call Hatchling. To take them away again, in PowerShell: `wsl -d hatchling-wsl -u root -- hatchling-broker voice off` | Nothing |
 | **Hatchling Tools → Free up disk space** | Gives Windows back the space WSL keeps after files are deleted: [Freeing disk space](#freeing-disk-space) | `yes`, then Windows asks for an administrator |
 
 Windows search finds these by name, not by their folder: open the Start menu and type **Unlock**, say.

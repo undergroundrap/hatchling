@@ -223,9 +223,13 @@ impl Ear {
         let room = self.room.unwrap_or(strength).min(strength);
         let is_loud = strength >= LOUD && strength / ABOVE >= room;
         // It's found at once when it gets quieter, and slowly when it doesn't. No
-        // sound at all is a microphone that's muted, and says nothing of it.
-        if strength > 0 || self.room.is_none() {
+        // sound at all is a microphone that's muted, and says nothing of it: until
+        // it's known, the room is taken to be as strong as one can be without
+        // drowning what's only just loud.
+        if strength > 0 {
             self.room = Some(room + room / 200 + 1);
+        } else if self.room.is_none() {
+            self.room = Some(LOUD / ABOVE);
         }
         self.quiet = if is_loud { 0 } else { self.quiet + 1 };
         if !is_loud && self.loud == 0 {

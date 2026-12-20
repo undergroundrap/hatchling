@@ -192,6 +192,34 @@ test('a broker busy with something else of this page’s is waited for, though n
     assert.match(call.current().detail, /too slow/u);
     assert.equal(transport.actions().at(-1).action, 'end_call');
 });
+test('what waited for something else may go on waiting once that is done, until it is few again', async () => {
+    const { transport, sound: mic, call } = await calling(action => action.action === 'start_call' ? broker(action) : undefined);
+    const answered = new Set();
+    const answer = (is, count) => {
+        for (const frame of transport.sent.filter(sent => sent.action !== undefined && sent.action.action !== 'start_call' && is(sent.action.action) && !answered.has(sent.request_id)).slice(0, count)) {
+            answered.add(frame.request_id);
+            transport.deliver({ type: 'action_result', request_id: frame.request_id, result: { result: 'call_taken', call_id: 'call-1' } });
+        }
+    };
+    const says = (count) => {
+        for (let i = 0; i < count; i++)
+            mic.heard(Int16Array.of(1));
+    };
+    says(200);
+    // What's asked because of an answer is answered too.
+    for (let i = 0; i < 5; i++) {
+        answer(name => name !== 'call_sound', Infinity);
+        await settle();
+    }
+    says(1);
+    assert.equal(call.current().kind, 'on', 'its answer came before the sound’s');
+    answer(name => name === 'call_sound', 152);
+    await settle();
+    says(1);
+    assert.equal(call.current().kind, 'on');
+    says(1);
+    assert.match(call.current().detail, /too slow/u);
+});
 test('samples travel 16-bit and little-endian', () => {
     assert.deepEqual([...bytesOf(Int16Array.of(1, -2))], [1, 0, 254, 255]);
     assert.deepEqual([...samplesOf(base64(Uint8Array.of(1, 0, 254, 255, 9)))], [1, -2]);
@@ -334,7 +362,7 @@ test('a call that cannot start says why, until it is dismissed', async () => {
     call.dismiss();
     assert.deepEqual(call.current(), { kind: 'none' });
     for (const [answer, words] of [
-        [{ result: 'call_refused', reason: 'no_voice' }, /voice on/u],
+        [{ result: 'call_refused', reason: 'no_voice' }, /voice on\. On Windows, open Turn on voice/u],
         [{ result: 'call_refused', reason: 'busy' }, /another window/u],
         [{ result: 'refused', reason: 'unavailable' }, /voice on/u],
         [{ result: 'refused', reason: 'not_granted' }, /may not call/u],

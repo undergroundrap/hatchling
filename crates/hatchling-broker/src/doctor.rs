@@ -164,6 +164,7 @@ pub fn doctor_main(args: &[String]) -> ExitCode {
                 cfg!(target_arch = "x86_64"),
             ),
         ),
+        ("voice", check_voice(&lookup, cgroup.is_some())),
         ("agent uid", nobody_said(&lookup)),
         ("model", {
             let endpoint = lookup(env::HATCHLING_SCHEDULER_MODEL_ENDPOINT.name);
@@ -188,22 +189,7 @@ pub fn doctor_main(args: &[String]) -> ExitCode {
         ("decisions", decisions_said(&lookup)),
         ("schedules", check_held(&lookup)),
         ("room disk", check_room_disk(&lookup)),
-        (
-            "the Room",
-            room_image_said(room_missing([
-                (cfg!(target_arch = "x86_64"), RoomMissing::Arch),
-                (
-                    crate::room_launch::read_admission(Path::new(crate::room_launch::RECORD))
-                        .is_ok(),
-                    RoomMissing::Admission,
-                ),
-                (
-                    Path::new(crate::room_launch::IMAGE_DIR).is_dir(),
-                    RoomMissing::Image,
-                ),
-                (cgroup.is_some(), RoomMissing::Cgroup),
-            ])),
-        ),
+        ("the Room", check_room(cgroup.is_some())),
         ("windows seal", wsl_seal::check()),
         (
             "keep running",
@@ -626,6 +612,20 @@ fn cell_limits_found(
     }
 }
 
+/// Whether the Room can start here, for cells with a `cgroup` or without.
+fn check_room(cgroup: bool) -> Finding {
+    let admission = crate::room_launch::read_admission(Path::new(crate::room_launch::RECORD));
+    room_image_said(room_missing([
+        (cfg!(target_arch = "x86_64"), RoomMissing::Arch),
+        (admission.is_ok(), RoomMissing::Admission),
+        (
+            Path::new(crate::room_launch::IMAGE_DIR).is_dir(),
+            RoomMissing::Image,
+        ),
+        (cgroup, RoomMissing::Cgroup),
+    ]))
+}
+
 /// What stops the agent's computer, the Room, starting here (WO-037).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RoomMissing {
@@ -744,6 +744,38 @@ fn browser_said(set: bool, cgroup: bool, tried: bool) -> Finding {
         ),
         (true, true) => Finding::Fine(String::from(
             "in a cell of its own, reaching only the sites its session holds, through the broker's proxy",
+        )),
+    }
+}
+
+/// How calls stand here, for cells with a `cgroup` or without.
+fn check_voice(lookup: &dyn Fn(&str) -> Option<String>, cgroup: bool) -> Finding {
+    use crate::{speech_cell, speech_files};
+    voice_said(
+        is_set(lookup(env::HATCHLING_SPEECH.name)),
+        speech_files::all_there(speech_cell::models(), &speech_files::MODELS),
+        cgroup,
+    )
+}
+
+/// What doctor says of calls: off, for want of the `program` that hears and
+/// speaks or of its `models`, set where its cells can't start, or on. The
+/// models go by their sizes here: `voice status` reads them whole.
+fn voice_said(program: bool, models: bool, cgroup: bool) -> Finding {
+    match (program, models, cgroup) {
+        (false, ..) => Finding::Fine(String::from(
+            "off: this install can't make calls (HATCHLING_SPEECH isn't set)",
+        )),
+        (true, false, _) => Finding::Note {
+            what: String::from("off: the speech models aren't here, or not all of them"),
+            fix: String::from("To talk with Hatchling, fetch them: sudo hatchling-broker voice on"),
+        },
+        (true, true, false) => Finding::problem(
+            "the speech models are here, but cells are held by process limits alone: a call can't start without a cgroup",
+            PROCESS_LIMITS_FIX,
+        ),
+        (true, true, true) => Finding::Fine(String::from(
+            "on: what hears a call and what speaks run in cells of their own, which can reach nothing",
         )),
     }
 }
@@ -2650,6 +2682,26 @@ mod tests {
         assert!(
             PROCESS_LIMITS.contains("the agent's computer (the Room) and its browser can't run")
         );
+    }
+
+    /// Calls are off until the program and its models are here, and a
+    /// machine whose cells have no cgroup is told they can't start (WO-049).
+    #[test]
+    fn how_calls_stand_is_said() {
+        for cgroup in [true, false] {
+            for models in [true, false] {
+                let (kind, words) = said(&voice_said(false, models, cgroup));
+                assert!(kind == "fine" && words.starts_with("off:"), "{words}");
+            }
+            let (kind, words) = said(&voice_said(true, false, cgroup));
+            assert_eq!(kind, "note");
+            assert!(words.contains("hatchling-broker voice on"), "{words}");
+        }
+        let (kind, words) = said(&voice_said(true, true, false));
+        assert_eq!(kind, "problem");
+        assert!(words.contains("can't start without a cgroup"), "{words}");
+        let (kind, words) = said(&voice_said(true, true, true));
+        assert!(kind == "fine" && words.starts_with("on:"), "{words}");
     }
 
     /// Nobody accepted as the agent's uid is said (WO-037).

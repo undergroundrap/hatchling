@@ -69,10 +69,7 @@ pub trait MakesCells: Send + Sync {
 
 impl MakesCells for SpeechLauncher {
     fn has_voice(&self) -> bool {
-        MODELS.iter().all(|file| {
-            std::fs::symlink_metadata(models().join(file.name))
-                .is_ok_and(|there| there.is_file() && there.len() == file.size)
-        })
+        crate::speech_files::all_there(models(), &MODELS)
     }
 
     fn free(&self) -> Option<u64> {

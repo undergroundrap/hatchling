@@ -97,7 +97,6 @@ fn a_loud_room_isnt_a_turn() {
     assert_eq!(call.records(END, 400).len(), 2);
 }
 
-/// Someone who stops just as the minute is up has ended their turn too.
 /// While the microphone is muted there's no sound at all, and after it the room is
 /// still the room.
 #[test]
@@ -108,8 +107,23 @@ fn a_room_is_known_after_it_was_muted() {
     assert_eq!(call.records(500, 0), []);
     assert_eq!(call.records(500, 400), []);
     assert!(!call.ear.in_turn());
+    // Muted before it was ever heard, what's loud in it is known in seconds.
+    let mut call = Call::new();
+    call.ear = Ear::default();
+    assert_eq!(call.records(500, 0), []);
+    call.records(400, 400);
+    call.records(END, 400);
+    assert!(!call.ear.in_turn());
+    assert_eq!(call.records(500, 400), []);
+    // And someone who speaks first is heard.
+    let mut call = Call::new();
+    call.ear = Ear::default();
+    assert_eq!(call.records(500, 0), []);
+    call.records(20, 3000);
+    assert!(call.ear.in_turn());
 }
 
+/// Someone who stops just as the minute is up has ended their turn too.
 #[test]
 fn a_minute_is_the_most_at_once() {
     let mut call = Call::new();

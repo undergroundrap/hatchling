@@ -118,7 +118,14 @@ class BrowserSound implements CallSound {
             letGo(stream);
             return 'missing';
         }
-        this.#plug(hears, capture, stream, this.#lost);
+        try {
+            this.#plug(hears, capture, stream, this.#lost);
+        }
+        catch {
+            // As where a browser won't take it at the call's rate: it isn't left open behind a page that says it's muted.
+            this.mute();
+            return 'missing';
+        }
         return 'open';
     }
     /** Keeps when the last of what's been given to play will have been carried, going by both clocks now. */
